@@ -2267,3 +2267,28 @@ seen2(n) :- decoded_in_head(n), node(_, n, _, _, _).
     assert!(named.get("decoded").is_some_and(|w| w.contains("decoded.n") && w.contains("@path_node")), "{named:#?}");
     assert!(named.get("decoded_in_head").is_some_and(|w| w.contains("@path_node")), "{named:#?}");
 }
+
+/// Decision 0710 setting qualifiers on `.decl` (`setting`, `keyed`, `by_path`) keep rules reading those inputs
+/// per-file alongside decision 0705's `.keyed` directive, so existing user programs written for `main` keep
+/// their exact syntax and per-file semantics.
+#[test]
+fn setting_qualifiers_on_decl_stay_per_file() {
+    let text = r#"
+.decl doc(d: number, path: symbol, module: symbol)
+.input doc
+.decl cfg(k: symbol, v: symbol) setting
+.input cfg
+.decl ignored(path: symbol) by_path
+.input ignored
+.decl pkg_field(dir: symbol, k: symbol, v: symbol) keyed
+.input pkg_field
+.decl derived_cfg(v: symbol)
+derived_cfg(v) :- cfg("mode", v).
+.decl active(d: number)
+active(d) :- doc(d, p, _), !ignored(p), derived_cfg("on"), pkg_field("root", "x", "1").
+.output active
+"#;
+    let split = split_of(&read(text));
+    assert!(split.constants.contains("derived_cfg"), "derived from `setting` alone: {:?} {:?}", split.constants, split.causes);
+    assert!(split.local.contains("active"), "reads `setting`/`by_path`/`keyed` inputs: {:?} {:?}", split.local, split.causes);
+}

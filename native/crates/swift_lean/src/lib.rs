@@ -80,7 +80,7 @@ pub fn tape(src: &[u8]) -> Result<Tape, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
-    parse::parse(src)
+    parse::parse(src, rerail_tape_format::guard::Guard::new(src.len(), &|| false))
 }
 
 /// [`tape`], the parser's writer writing to `finish`'s target and finished by it: format 16 or 16z, written by its ops

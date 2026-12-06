@@ -62,8 +62,8 @@ pub fn measures_only(name: &str) -> bool {
 }
 
 /// Every engine switch that can change what a run outputs (`RERAIL_*` less `NOT_OUTPUTS`), in name order, as bytes for
-/// the run's key.
-fn switches() -> Vec<u8> {
+/// the run's key, and for any key of what the engine derives that they may change (a rule file's description).
+pub fn switches() -> Vec<u8> {
     // The process's and those the run's context sets for its runs (`profile::vars`, a test's `switches::set`), by name.
     let switches: Vec<(String, String)> = crate::code_rule_dsl::logic::profile::vars().into_iter().filter(|(k, _)| !measures_only(k)).collect();
     let mut out = Vec::new();

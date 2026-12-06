@@ -712,7 +712,7 @@ export class RemoteOutbox {
     addSnapshot: (item: OutboxRecord) => boolean,
     unsent: (item: OutboxRecord) => boolean,
   ): boolean {
-    const rows = rerail.prepare("SELECT audit_id, session_id, repository_id, origin, status, started_at, finished_at, length(violations_json) AS size FROM audits WHERE finished_at IS NOT NULL ORDER BY started_at").all() as FinishedAuditRow[];
+    const rows = rerail.prepare("SELECT audit_id, session_id, repository_id, origin, status, started_at, finished_at, length(violations_json) AS size, attribution FROM audits WHERE finished_at IS NOT NULL ORDER BY started_at").all() as FinishedAuditRow[];
     // An audit the repository owns has no session: its repository's exclusions decide.
     const excludedAudit = (row: FinishedAuditRow): boolean =>
       row.session_id === null ? isExcludedRepository(row.repository_id, row.started_at) : isExcluded(row.session_id, row.started_at);
@@ -895,17 +895,22 @@ function violationKeysOf(rerail: Database.Database, audit: AuditRecord): Readonl
   return new Map(rows.map(entry => [entry.ordinal, entry]));
 }
 
-/** A finished audit as `#collectAudits` lists it; an audit the repository owns has `repository_id` and no session. */
-interface FinishedAuditRow { audit_id: string; session_id: string | null; repository_id: string | null; origin: string; status: string; started_at: number; finished_at: number; size: number }
+/** A finished audit as `#collectAudits` lists it; an audit no session owns has `repository_id` and no session. */
+interface FinishedAuditRow { audit_id: string; session_id: string | null; repository_id: string | null; origin: string; status: string; started_at: number; finished_at: number; size: number; attribution: string | null }
 
 /**
- * What decides whether an audit is sent again: a change to its status, end or violations, its marking as a scan, or
- * whether it was sent with a stored list its record reads as none (`unreadable`). An ongoing audit's hash leaves
- * `origin` out, so the update that added it resends none of them; a scan sent before then goes again, with
- * `origin: "scan"`. A readable audit's hash leaves `unreadable` out the same way, so no audit sent before goes again.
+ * What decides whether an audit is sent again: a change to its status, end or violations, its marking as a scan, its
+ * attribution, or whether it was sent with a stored list its record reads as none (`unreadable`). An ongoing audit's
+ * hash leaves `origin` out, so the update that added it resends none of them; a scan sent before then goes again, with
+ * `origin: "scan"`. A readable audit's hash leaves `unreadable` out the same way, so no audit sent before goes again,
+ * and an audit from before attribution (`attribution` null) leaves its attribution out: only one the upgrade marked
+ * unattributed goes again.
  */
 function auditHash(row: FinishedAuditRow, unreadable: boolean): string {
-  return hashOf([row.status, row.finished_at, row.size, ...(row.origin === "scan" ? ["scan"] : []), ...(unreadable ? ["unreadable"] : [])]);
+  return hashOf([
+    row.status, row.finished_at, row.size, ...(row.origin === "scan" ? ["scan"] : []), ...(unreadable ? ["unreadable"] : []),
+    ...(row.attribution === null ? [] : [row.attribution]),
+  ]);
 }
 
 /** The rule document a provenance names, for `#addRule`; undefined for one stored without a payload hash. */
@@ -955,6 +960,9 @@ function auditRecord(audit: AuditRecord, hash: string): OutboxRecord {
     paths: audit.paths,
     failures: audit.failures,
     failureCount: audit.failureCount,
+    attribution: audit.attribution,
+    logReason: audit.logReason,
+    claimants: audit.claimants,
   }, { hash });
 }
 
@@ -971,6 +979,8 @@ function violationRecords(audit: AuditRecord, keys: ReadonlyMap<number, { violat
       ruleId: violation.ruleId,
       violationKey: key.violation_key,
       logged: key.logged === 1,
+      // Left out for a violation from before attribution, so the update that added it resends none of them.
+      ...(audit.attribution === null ? {} : { attribution: audit.attribution }),
       code: violation.code,
       clauseId: violation.clauseId,
       mode: violation.mode,
@@ -1035,11 +1045,12 @@ export function startRemoteSink(options: OutboxOptions & { intervalMs?: number; 
 
 /**
  * What the remote sink is sent of a rule: its kind, a code rule's mode, and its document; a rule written in `.rerail`
- * without where its file and the files it includes are on this computer.
+ * without where its files and the files they include are on this computer.
  */
 function remoteRuleBody(ruleId: string, document: RuleDocument): Record<string, unknown> {
   if (document.kind === "conversation") return { ruleId, kind: document.kind, mode: null, document: document.rule };
   if (document.kind === "code") return { ruleId, kind: document.kind, mode: document.rule.mode, document: document.rule };
-  const { path: _path, includes: _includes, ...portable } = document.rule;
-  return { ruleId, kind: document.kind, mode: document.rule.mode, document: portable };
+  const { path: _path, includes: _includes, parts, ...portable } = document.rule;
+  const portableParts = parts.map(({ path: _partPath, includes: _partIncludes, ...part }) => part);
+  return { ruleId, kind: document.kind, mode: document.rule.mode, document: { ...portable, parts: portableParts } };
 }

@@ -38,6 +38,8 @@ import {
   auditViolationsStaging,
   ruleViolationRollup,
   mergeAssistState,
+  auditClaimants,
+  provenanceClaims,
 } from "../../../src/engine/index.js";
 
 export const SCHEMA_SQL_PATH = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..", "src", "engine", "storage", "schema-sql.generated.ts");
@@ -59,6 +61,8 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
   auditRuleProvenances,
   auditRuleProvenanceStep,
   auditResultPages: auditResultPages,
+  auditClaimants,
+  provenanceClaims,
   auditViolations,
   auditViolationsStaging,
   ruleViolationRollup,

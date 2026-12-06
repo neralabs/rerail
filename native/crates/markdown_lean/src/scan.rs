@@ -314,6 +314,7 @@ impl<'s> Scanner<'s> {
                 }
             }
             BLOCK_QUOTE => {
+                // Any number of blanks before `>`: the C's `uint8_t` arithmetic, as `list_item`'s.
                 while self.blank() {
                     self.v.indentation = self.v.indentation.wrapping_add(self.advance());
                 }

@@ -15,6 +15,7 @@ import {
   type RuleCatalog,
   CALLER_CWD_HEADER,
   codeRuleSchema,
+  defaultRerailHome,
   PACKAGE_ROOT,
   readRuleCatalog,
   recordCheckout,
@@ -22,15 +23,22 @@ import {
   ruleSettings,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
+import { withJsonRules } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
-import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
+import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("BLOCK_MODE");
 
 const RULE = "typescript-eslint-consistent-type-definitions";
-const typescriptPack = readRuleCatalog([join(PACKAGE_ROOT, "packs", "typescript"), fixturesPath("packs", "config-regex")]);
+// Option values, their declared types and Block mode are a JSON rule's: a `.rerail` rule declares no option type and
+// does not take Block yet, nor does a pack that holds one. The pack is the JSON rules it shipped before it was written
+// in `.rerail`.
+const typescriptPack = readRuleCatalog([
+  withJsonRules(join(PACKAGE_ROOT, "packs", "typescript"), join(defaultRerailHome(), "json-packs", "typescript")),
+  fixturesPath("packs", "config-regex"),
+]);
 
 /** The API over a machine whose rule catalog is the TypeScript pack and a fixture pack, whose rules declare options. */
 class TypeScriptPackStores extends DatabaseApiStores {
@@ -57,7 +65,7 @@ describe("rule settings: suppressions and config", () => {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
-    repositoryKey = recordCheckout(stores.database(), checkout).repositoryKey;
+    repositoryKey = recordCheckout(stores.database(), checkout, "person").repositoryKey;
     setUpRepository(stores.database(), repositoryKey, { packs: [{ packId: "typescript", folder: "" }] });
     app = createRerailApi(stores, operations, { version: "0.0.0-test" });
   });
@@ -92,6 +100,31 @@ describe("rule settings: suppressions and config", () => {
     expect(await ruleView()).toMatchObject({ suppressions: "honour", suppressionsSource: { by: "pack-start", packId: "typescript" } });
   });
 
+  it("lists your rule written in .rerail, and refuses Block and options for it, as it refuses them for a pack's", { timeout: 120_000 }, async () => {
+    const read = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
+      id: "mine-no-print",
+      source: [
+        '.policy "mine-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+        '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+      ].join("\n"),
+      files: {},
+    });
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: read.rule });
+
+    const listed = await (await app.request("/api/library-rules")).json() as { rules: unknown[] };
+    expect(listed.rules).toEqual([expect.objectContaining({ kind: "rerail", rule: expect.objectContaining({ id: "mine-no-print", description: "Use logging, not print.", codes: ["P1"] }) })]);
+    expect(await setting({ mode: "block" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({
+      status: 400,
+      body: { message: "block mode is not supported yet for a rule written in .rerail (mine-no-print); use steer" },
+    });
+    expect(await setting({ config: { ceiling: 3 } }, { kind: "rule", id: "mine-no-print" })).toMatchObject({
+      status: 400,
+      body: { message: "config applies to rules by Rerail; mine-no-print is your library rule" },
+    });
+    expect(await setting({ mode: "log" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({ status: 200 });
+  });
+
   it("stores a rule's option values and lists the resolved rule with them", async () => {
     expect(await setting({ config: { option: "type" } })).toMatchObject({ status: 200, body: { settings: [{ config: { option: "type" } }] } });
     const view = await ruleView();
@@ -99,6 +132,52 @@ describe("rule settings: suppressions and config", () => {
     expect(JSON.stringify(view.rule)).toContain("\"config\":{\"option\":\"type\"}");
     expect(await setting({ config: null })).toMatchObject({ status: 200, body: { settings: [{ config: null }] } });
     expect(await ruleView()).toMatchObject({ config: null });
+  });
+
+  it("shows a rule whose setting's stored options are no JSON as not running, with why, until a change writes its options", async () => {
+    expect(await setting({ mode: "log", config: { option: "type" } })).toMatchObject({ status: 200 });
+    // The closing brace gone, as a damaged file or a hand edit leaves it.
+    const stored = stores.database().$client.prepare("SELECT config_json FROM rule_settings WHERE target_id = ?").pluck();
+    stores.database().$client.prepare("UPDATE rule_settings SET config_json = ? WHERE target_id = ?").run('{"option":"type"', RULE);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await ruleView()).toMatchObject({ mode: "log", config: null, configError: expect.stringMatching(/no JSON object/u) });
+      expect((await app.request(`/api/library-rules`)).status).toBe(200);
+
+      // A change that names no options keeps them as stored, and the rule still runs nowhere.
+      expect(await setting({ mode: "steer" })).toMatchObject({ status: 200, body: { settings: [{ mode: "steer", config: null }] } });
+      expect(stored.get(RULE)).toBe('{"option":"type"');
+      expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: expect.stringMatching(/no JSON object/u) });
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(await setting({ config: null })).toMatchObject({ status: 200, body: { settings: [{ mode: "steer", config: null }] } });
+    expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: null });
+  });
+
+  // An attachments call writes its settings beside its attachments where the repository is set up, and in the set-up it
+  // records where it is not.
+  it.each([
+    { state: "set up", add: [] },
+    { state: "not set up yet", add: [{ sourceKind: "pack", sourceId: "typescript" }] },
+  ])("keeps a setting's stored options that are no JSON through an attachments call that names no options, repository $state", async ({ state, add }) => {
+    if (state === "not set up yet") {
+      // As a repository is before its set-up: no attachments and no set-up time; a person may give it settings then.
+      stores.database().$client.exec("DELETE FROM rule_attachments; UPDATE repositories SET configured_at = NULL");
+    }
+    expect(await setting({ mode: "log", config: { option: "type" } })).toMatchObject({ status: 200 });
+    const stored = stores.database().$client.prepare("SELECT config_json FROM rule_settings WHERE target_id = ?").pluck();
+    stores.database().$client.prepare("UPDATE rule_settings SET config_json = ? WHERE target_id = ?").run('{"option":"type"', RULE);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const settings = [{ targetKind: "rule", targetId: RULE, mode: "steer" }];
+      expect(await put("/api/repository/attachments", { repository: repositoryKey, add, settings })).toMatchObject({ status: 200, body: { repository: { setUp: true } } });
+      expect(stored.get(RULE)).toBe('{"option":"type"');
+      expect(await ruleView()).toMatchObject({ mode: "steer", config: null, configError: expect.stringMatching(/no JSON object/u) });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("answers a write that puts a rule on Block with the note that it steers in this release, and stores block", async () => {

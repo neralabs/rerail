@@ -1,0 +1,1 @@
+The dashboard lists the rules that come from no rule pack in one place, Custom rules, which takes the place of Created by you and the This worktree page. A rule there that is not in the repo's `.rerail/rules` folder is tagged On this computer, and a rule's details say where it lives, as `/rerail-create` now does.

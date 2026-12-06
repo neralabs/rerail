@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { data, ui } from "../../ui/state.js";
-import { filterRanked, historyEmpty, historyRuleId, outcomesOf, rankedRules } from "../../ui/history-model.js";
+import { filterRanked, findingsOwner, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf } from "../../ui/history-model.js";
 import { parseRoute } from "../../ui/routes.js";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, rerails: 0 };
+const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 const fired = (distinctViolations: number, extra: object = {}) => ({ ...NONE, distinctViolations, audits: 1, ...extra });
 
 const storedRule = (id: string, title: string, enabled = true) => ({
@@ -23,6 +23,7 @@ afterEach(() => {
   data.activityAllSessions = null;
   ui.actRule = null;
   ui.histOutcome = "all";
+  ui.histAttribution = null;
   ui.range = 7;
 });
 
@@ -38,7 +39,7 @@ describe("History's rule list", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")]]);
     data.activity = { a: fired(3, { measured: false }), gone: fired(1) };
 
-    expect(rankedRules()).toEqual([{ id: "gone", title: "gone", origin: "No longer in this repo", count: 1, declined: 0 }]);
+    expect(rankedRules()).toEqual([{ id: "gone", title: "gone", origin: "No longer in this repo", count: 1, declined: 0, unattributed: 0 }]);
   });
 
   it("follows the range: the counts are the range's activity answer", () => {
@@ -64,20 +65,63 @@ describe("History's rule list", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = { a: fired(6, { loggedViolations: 1, declinedViolations: 2 }), b: fired(3, { declinedViolations: 3 }), c: fired(2) };
 
-    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, declined: 2 });
-    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, declined: 3 });
+    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, unsent: 0, declined: 2 });
+    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, unsent: 0, declined: 3 });
     expect(rankedRules("declined").map(r => [r.id, r.count])).toEqual([["b", 3], ["a", 2]]);
     expect(rankedRules("steered").map(r => [r.id, r.count])).toEqual([["a", 3], ["c", 2]]);
     // Whatever the chip, each row says how many of the rule's violations were declined.
     expect(rankedRules("all").map(r => [r.id, r.declined])).toEqual([["a", 2], ["b", 3], ["c", 0]]);
   });
 
-  it("counts a declined violation another audit recorded on Log as declined, never also as Log only", () => {
-    data.activity = { a: fired(4, { loggedViolations: 3, declinedViolations: 2, declinedLoggedViolations: 1 }), old: { ...fired(2), declinedViolations: undefined } };
+  it("decides each violation once: Declined, else Log only (logged and steered by no audit), else Steered", () => {
+    data.activity = { a: fired(5, { loggedViolations: 2, declinedViolations: 2 }), old: { ...fired(2), declinedViolations: undefined } };
 
-    expect(outcomesOf("a")).toEqual({ all: 4, logged: 2, steered: 0, declined: 2 });
-    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, declined: 0 });
-    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, declined: 0 });
+    expect(outcomesOf("a")).toEqual({ all: 5, logged: 2, steered: 1, unsent: 0, declined: 2 });
+    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
+    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 });
+  });
+
+  it("never counts more outcomes than violations, Declined first, from an answer whose figures overlap", () => {
+    data.activity = { a: fired(3, { loggedViolations: 3, declinedViolations: 2, declinedLoggedViolations: 1 }) };
+
+    expect(outcomesOf("a")).toEqual({ all: 3, logged: 1, steered: 0, unsent: 0, declined: 2 });
+  });
+});
+
+describe("unattributed violations in History", () => {
+  it("stay out of every outcome, and list beside the rule's figures under All only", () => {
+    data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
+    data.activity = {
+      a: fired(2, { unattributedViolations: 4 }),
+      b: fired(0, { unattributedViolations: 3 }),
+      c: fired(1, { loggedViolations: 1 }),
+      off: fired(0, { measured: false, unattributedViolations: 5 }),
+    };
+
+    expect(outcomesOf("a")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
+    expect(unattributedOf("a")).toBe(4);
+    expect(unattributedOf("off")).toBe(0);
+    // A rule whose only violations in range are unattributed lists under All, after those with counted ones.
+    expect(rankedRules("all").map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 2, 4], ["c", 1, 0], ["b", 0, 3]]);
+    expect(rankedRules("steered").map(r => r.id)).toEqual(["a"]);
+    expect(rankedRules("logged").map(r => r.id)).toEqual(["c"]);
+  });
+
+  it("keep History from reading empty, in range or before it", () => {
+    data.rules = new Map([["a", storedRule("a", "Alpha")]]);
+    data.activity = { a: fired(0, { unattributedViolations: 1 }) };
+    expect(historyEmpty()).toBeNull();
+
+    data.activity = {};
+    data.activityAll = { a: fired(0, { unattributedViolations: 1 }) };
+    data.activityAllSessions = { started: 2, withViolations: 0 };
+    expect(historyEmpty()).toEqual({ kind: "nothingInRange" });
+  });
+
+  it("are fetched apart: the filtered list is held under its own owner, from #history?attribution=unattributed", () => {
+    expect(findingsOwner("lib:a")).toBe("lib:a");
+    ui.histAttribution = parseRoute("#history?rule=lib:a&attribution=unattributed").attribution ?? null;
+    expect(findingsOwner("lib:a")).toBe("lib:a\u0000unattributed");
   });
 });
 
@@ -89,7 +133,7 @@ describe("History's rule search", () => {
 
     expect(filterRanked(ranked, "  MONEY ").map(r => r.id)).toEqual(["lib:cents"]);
     expect(filterRanked(ranked, "lib:").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
-    expect(filterRanked(ranked, "created by you").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
+    expect(filterRanked(ranked, "custom rules").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
     expect(filterRanked(ranked, "")).toEqual(ranked);
     expect(filterRanked(ranked, "nothing like it")).toEqual([]);
   });

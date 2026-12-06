@@ -131,7 +131,9 @@ fn foldable_by(v: &std::sync::Arc<Version>, outside: &dyn Fn(&BTreeSet<String>, 
     // 0729 rule 2 an output of them was a per-file relation, which a run of no chunks made empty
     // (`relations_named_like_sql_keywords_run`). One reading an earlier phase's export is not here: its rows are known
     // once that phase has run.
-    let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
+    // The run's settings (`env`) are given whole, rows or none (decision 0665 §5): a run with no settings adds no
+    // `env` row (`added::Added`), and `py_version` read through it is still one value for the run, its default.
+    let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || rel == "env" || world(rel) || fact(rel)), true);
     // Those read by a rule outside the fold, or output.
     let mut kept: BTreeSet<String> = BTreeSet::new();
     let mut keep = |r: &str| {

@@ -9,9 +9,24 @@ import * as fs from "node:fs";
 import { afterAll, afterEach, describe, expect, inject, it, vi } from "vitest";
 
 vi.mock("node:fs", { spy: true });
+/** What every scan's router was handed to record and steer with, as the scan used them. */
+const routed = vi.hoisted(() => ({ audits: [] as Array<{ origin: string | undefined; mode: string }>, steers: [] as unknown[] }));
+vi.mock("../../src/engine/code-rule/checkout-code-rule-router.js", async () => {
+  const original = await vi.importActual<typeof import("../../src/engine/code-rule/checkout-code-rule-router.js")>("../../src/engine/code-rule/checkout-code-rule-router.js");
+  class RecordingRouter extends original.CheckoutCodeRuleRouter {
+    constructor(options: ConstructorParameters<typeof original.CheckoutCodeRuleRouter>[0]) {
+      const { audits, steerDelivery } = options;
+      super({
+        ...options,
+        audits: { ...audits, start: input => { routed.audits.push({ origin: input.origin, mode: input.mode }); return audits.start(input); } },
+        steerDelivery: { ...steerDelivery, requestSteer: async (...args) => { routed.steers.push(args); return steerDelivery.requestSteer(...args); } },
+      });
+    }
+  }
+  return { ...original, CheckoutCodeRuleRouter: RecordingRouter };
+});
 import { runAuditCommand, SCAN_VIOLATIONS_EXIT } from "../../src/cli/audit-cli.js";
-import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
-import { describeScan, runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
+import { describeScan, runHeadlessScan, staysInRulesFolder, type ScanReport } from "../../src/cli/headless-scan.js";
 import {
   acquireDirectoryAnalysisGeneration, acquireNamedAnalysisRun, analysisScopeHome, codeRuleSchema, collectAnalysisCaches,
   deleteNamedAnalysisScope, finishNamedAnalysisRegistration, listAnalysisStores, loadNativeBinding, mainContentStoreDirectory, openRerailDatabase,
@@ -28,7 +43,7 @@ import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 import { stubUserHome } from "../support/user-home.js";
 
-withExperiments("HEADLESS_SCAN", "REMOTE_SINK");
+withExperiments("REMOTE_SINK");
 
 const windowsStoreRoot = process.platform === "win32" ? inject("windowsStoreRoot") : undefined;
 const fixtureParent = windowsStoreRoot ?? tmpdir();
@@ -141,8 +156,8 @@ describe("headless rerail scan", () => {
       summary: { violations: 1, failures: 0 },
     });
     expect(report.repository.key).toMatch(/^clone:/u);
-    // Worktree rules nobody approved run in Log.
-    expect(report.rules).toEqual([{ ruleId: "needle", payloadHash: expect.stringMatching(/^sha256:/u), mode: "log", source: { kind: "pack", id: "worktree", packId: "worktree" } }]);
+    // Worktree rules are listed as they are set; what a scan finds is logged, whatever the rule's mode.
+    expect(report.rules).toEqual([{ ruleId: "needle", payloadHash: expect.stringMatching(/^sha256:/u), mode: "steer", source: { kind: "pack", id: "worktree", packId: "worktree" } }]);
     expect(report.violations).toEqual([{
       ruleId: "needle", payloadHash: report.rules[0]!.payloadHash, mode: "log", code: "NEEDLE", clauseId: "needle", path: "a.py",
       start: { line: 2, column: 7 }, end: { line: 2, column: 13 }, message: "No NEEDLE", fingerprint: expect.stringMatching(/^[0-9a-f]{32}$/u),
@@ -4600,6 +4615,20 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     expect(after.violations.map(row => [row.path, row.message])).toEqual([["src/shop/renamed.py", "shop.renamed"]]);
   });
 
+  it("runs a rule set to Steer as a scan, in Log, and steers no one: no coding agent's tool call triggered it", async () => {
+    const root = checkout();
+    routed.audits.length = 0;
+    routed.steers.length = 0;
+
+    const report = await scan(root);
+
+    expect(report.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer" })]);
+    expect(report.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
+    expect(routed.audits).toEqual([{ origin: "scan", mode: "log" }]);
+    expect(routed.steers).toEqual([]);
+    expect(describeScan(report)).not.toMatch(/steer/iu);
+  });
+
   it("keeps a finding's fingerprint when its line moves, and gives identical matches their own", async () => {
     const root = checkout();
     const before = (await scan(root)).violations[0]!.fingerprint;
@@ -4626,7 +4655,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     } finally { edit.mockRestore(); }
   });
 
-  it("runs the rules at --rules-ref, not the working tree's, in Log until a person approves that content", async () => {
+  it("runs the rules at --rules-ref, not the working tree's", async () => {
     const root = checkout();
     git(root, "checkout", "--quiet", "-b", "feature");
     // The change under review weakens the rule and adds one of its own; neither may judge it.
@@ -4637,34 +4666,12 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     const home = realpathSync(mkdtempSync(join(fixtureParent, "rerail-headless-home-")));
     roots.push(home);
     const databasePath = join(home, "rerail.sqlite");
-    const quiet = { stdout: { write: () => true } };
 
-    const unapproved = await scan(root, { rulesRef: "main", databasePath });
+    const report = await scan(root, { rulesRef: "main", databasePath });
     const provenance = { kind: "ref", ref: "main", commit: git(root, "rev-parse", "main") };
-    expect(unapproved.rulesSource).toEqual(provenance);
-    expect(unapproved.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", source: { ...provenance, id: "needle", packId: null } })]);
-    expect(unapproved.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
-
-    // Approving the pull request's own content approves nothing the base branch runs.
-    runRuleApproveCommand(["needle", "--repo", root], () => "usage", quiet, databasePath);
-    expect((await scan(root, { rulesRef: "main", databasePath })).violations[0]!.mode).toBe("log");
-
-    // Approving the base branch's content, from a checkout of it, does.
-    const base = join(home, "base");
-    git(root, "worktree", "add", "--quiet", "--detach", base, "main");
-    runRuleApproveCommand(["needle", "--repo", base], () => "usage", quiet, databasePath);
-    const approved = await scan(root, { rulesRef: "main", databasePath });
-    expect(approved.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer" })]);
-    expect(approved.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer", path: "a.py" })]);
-  });
-
-  it("runs the working tree's own rules at their mode once a person approved them in the Rerail home", async () => {
-    const root = checkout();
-    const home = realpathSync(mkdtempSync(join(fixtureParent, "rerail-headless-home-")));
-    roots.push(home);
-    const databasePath = join(home, "rerail.sqlite");
-    runRuleApproveCommand(["needle", "--repo", root], () => "usage", { stdout: { write: () => true } }, databasePath);
-    expect((await scan(root, { databasePath })).violations).toEqual([expect.objectContaining({ mode: "steer" })]);
+    expect(report.rulesSource).toEqual(provenance);
+    expect(report.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer", source: { ...provenance, id: "needle", packId: null } })]);
+    expect(report.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
   });
 
   it("never writes the home's database: it scans with a read-only copy of its configuration, and refuses one it would have to upgrade", async () => {
@@ -4748,6 +4755,79 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
       expect.objectContaining({ code: "rule-left-out", path: "HEAD:.rerail/rules/z-again.json", message: expect.stringContaining("rule needle is already in needle.json") }),
     ]));
     expect(report.status).toBe("completed");
+  });
+
+  it("runs a checkout's .rerail rules with no resident session: a scan makes no edits for one to check", { timeout: 120_000 }, async () => {
+    const root = checkout();
+    writeFileSync(join(root, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "scan-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"',
+      'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+    ].join("\n"));
+    writeFileSync(join(root, "b.py"), "print(1)\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "a .rerail rule");
+    // The checkout's resident session, which the scan's own module imports: no other test seam names it.
+    const { CheckoutRrSession } = await vi.importActual<typeof import("../../src/engine/rr/rr-checkout-session.js")>("../../src/engine/rr/rr-checkout-session.js");
+    const warm = vi.spyOn(CheckoutRrSession.prototype, "warm");
+    const check = vi.spyOn(CheckoutRrSession.prototype, "check");
+    try {
+      const report = await scan(root, { rulesRef: "HEAD" });
+      expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "scan-no-print", code: "P1", path: "b.py" })]));
+      expect([...warm.mock.calls, ...check.mock.calls]).toEqual([]);
+    } finally {
+      warm.mockRestore();
+      check.mockRestore();
+    }
+  });
+
+  it("runs a .rerail rule at --rules-ref with the files it includes from beside it, as a checkout's own", { timeout: 120_000 }, async () => {
+    const root = checkout();
+    mkdirSync(join(root, ".rerail", "rules", "lib"), { recursive: true });
+    writeFileSync(join(root, ".rerail", "rules", "lib", "calls.rerail"), '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeFileSync(join(root, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "ref-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '#include "lib/calls.rerail"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- named_call(c, "print").', "",
+    ].join("\n"));
+    writeFileSync(join(root, "b.py"), "print(1)\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "a .rerail rule");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId).sort()).toEqual(["needle", "ref-no-print"]);
+    expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", code: "P1", path: "b.py" })]));
+    expect(report.failures).toEqual([]);
+
+    // The same content runs at the ref as in the working tree, set as it is there, at the digest the worktree reports.
+    const inTree = (await scan(root)).rules.find(rule => rule.ruleId === "ref-no-print");
+    expect(report.rules.find(rule => rule.ruleId === "ref-no-print")).toMatchObject({ mode: "steer", payloadHash: inTree!.payloadHash });
+    expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", mode: "log", path: "b.py" })]));
+  });
+
+  it.each(["x.json", "lib/x.rerail", "lib/deeper/x.rerail"])("keeps the entry %s at --rules-ref, which stays in the rules folder", name => {
+    expect(staysInRulesFolder(name)).toBe(true);
+  });
+
+  // Tested by name, on every platform: a `\` is a separator and `c:` a drive only on Windows.
+  it.each(["..\\x.json", "c:x.json", "lib/..\\x.rerail", "lib/c:x.rerail", "../x.json", "lib/../../x.json", "./x.json", "lib//x.rerail"])(
+    "leaves out the entry %s at --rules-ref, which would leave the rules folder on some platform or is no plain path",
+    name => {
+      expect(staysInRulesFolder(name)).toBe(false);
+    },
+  );
+
+  // Git for Windows refuses such a name in its index ("Invalid path"), so this end-to-end case runs elsewhere only.
+  it.skipIf(process.platform === "win32")("writes no entry at --rules-ref whose name holds a \\ or a :, which on Windows would leave the rules folder", async () => {
+    const root = checkout();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "escaped", encoding: "utf8" }).trim();
+    for (const name of ["..\\..\\escaped.json", "c:escaped.json"]) git(root, "update-index", "--add", "--cacheinfo", `100644,${blob},.rerail/rules/${name}`);
+    git(root, "commit", "--quiet", "-m", "names that leave the folder on Windows");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId)).toEqual(["needle"]);
+    expect(report.failures).toEqual([]);
   });
 
   it("leaves out a symlink entry at --rules-ref, as a checkout's loader does, on a Windows that makes no symlinks", async () => {
@@ -4930,6 +5010,52 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     const report = await scan(copy, { databasePath });
     expect({ status: report.status, rulesSource: report.rulesSource, failures: report.failures }).toEqual({ status: "completed", rulesSource: { kind: "home" }, failures: [] });
     expect(report.violations).toHaveLength(1);
+  });
+
+  describe("run by a coding agent", () => {
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    /** A started checkout set up in a home of its own: the checkout, and the home's database. */
+    function startedInHome(): { root: string; databasePath: string } {
+      const root = checkout();
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
+      roots.push(home);
+      const databasePath = join(home, "rerail.sqlite");
+      setUpTestRepository(root, {}, databasePath);
+      return { root, databasePath };
+    }
+
+    it("runs the home's rules in a checkout the home accepted, and in a worktree of it the home's records list", async () => {
+      const { root, databasePath } = startedInHome();
+      const worktree = `${root}-worktree`;
+      roots.push(worktree);
+      git(root, "worktree", "add", "--quiet", "--detach", worktree, "main");
+      vi.stubEnv("CLAUDECODE", "1");
+      for (const folder of [root, realpathSync(worktree)]) {
+        const report = await scan(folder, { databasePath });
+        expect({ status: report.status, rulesSource: report.rulesSource, failures: report.failures }, folder).toEqual({ status: "completed", rulesSource: { kind: "home" }, failures: [] });
+        expect(report.violations, folder).toHaveLength(1);
+      }
+    });
+
+    it("runs no rules in a copy of a started checkout no person accepted, and says a person runs rerail start there", async () => {
+      const { root, databasePath } = startedInHome();
+      const copy = `${root}-copy`;
+      roots.push(copy);
+      cpSync(root, copy, { recursive: true });
+      vi.stubEnv("CLAUDECODE", "1");
+      const report = await scan(copy, { databasePath });
+      expect({ status: report.status, violations: report.violations, failures: report.failures }).toEqual({
+        status: "failed",
+        violations: [],
+        failures: [{
+          code: "checkout-not-audited",
+          message: expect.stringMatching(/-copy was not audited, so no rules ran: no person accepted .+-copy into the repository it is recorded under, so Rerail checks nothing there until a person runs rerail start there, in a terminal of their own$/u),
+          path: null, ruleId: null,
+        }],
+      });
+      expect(report.failures[0]?.message).not.toContain("has no record of");
+    });
   });
 
   it.each(["worktree", "home"] as const)(

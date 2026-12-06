@@ -1,5 +1,5 @@
 /**
- * Internal testing: the headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
+ * The headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
  * and no session, and reports a stable JSON document (`rerail.scan/1`, docs/headless-scan.md) a CI job or another tool
  * can read. Nothing is added to the Rerail database's session history: the audit is recorded in memory. (With the
  * home's configuration it opens that database as the daemon would, which applies this version's schema to it.)
@@ -10,28 +10,32 @@
  *   the file sets for their rules, and the tree's own rules, on a throwaway database: the Rerail home's attachments,
  *   settings and installed packs are not used, so every machine runs the same rules for the same commit.
  * - Otherwise the Rerail home's configuration for the checkout, when Rerail is started and set up in it there (packs
- *   attached, approvals, settings), the tree declares no packs, and neither `--pack` nor `--rules-ref` is given.
- * - Otherwise a throwaway database: the checkout's own `.rerail/rules/` (unapproved, so they run in Log), plus each
- *   `--pack` installed in the Rerail home. `--pack` replaces the packs `.rerail/packs.json` declares, which is then not
+ *   attached, settings), the tree declares no packs, and neither `--pack` nor `--rules-ref` is given.
+ * - Otherwise a throwaway database: the checkout's own `.rerail/rules/`, plus each `--pack` installed in the Rerail
+ *   home. `--pack` replaces the packs `.rerail/packs.json` declares, which is then not
  *   read: a scan of experimental packs. With `--rules-ref <ref>` the rules come from `.rerail/rules/` at that Git ref
- *   instead of the working tree, which the change under review cannot edit. Either way the approval policy is a
- *   session's: content no one approved in the Rerail home (`rerail rules approve`) runs in Log.
+ *   instead of the working tree, which the change under review cannot edit.
+ * Either way every rule runs in Log, whatever it is set to, and every finding is reported as logged: the scan triggered
+ * the check, not a coding agent's tool call, so nothing it finds is a steer.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { type Dirent, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, parse, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { textRealPath } from "../engine/catalog/checkout-control.js";
-import { checkoutStatus, lookupCheckout, parentCheckouts, recordCheckout, standaloneRepository } from "../engine/catalog/repository-registry.js";
+import {
+  acceptCheckout, checkoutStatus, cliRecordedBy, createCheckoutResolver, lookupCheckout, parentCheckouts, placedCheckout,
+  recordCheckout, standaloneRepository,
+} from "../engine/catalog/repository-registry.js";
 import type { DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RrPolicySource, RuleCatalog, RuleSetting } from "../engine/catalog/repository-model.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
-import { upsertLibraryRule } from "../engine/catalog/rule-library.js";
+import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
@@ -47,7 +51,8 @@ import { isUtf8 } from "node:buffer";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, type RerailDatabase } from "../engine/storage/database.js";
-import { repositories } from "../engine/storage/schema.js";
+import { libraryRules, repositories } from "../engine/storage/schema.js";
+import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
@@ -85,7 +90,11 @@ export interface GitCommitLocation {
 export interface ScanViolation {
   ruleId: string;
   payloadHash: string | null;
-  mode: string;
+  /**
+   * Always `log`, whatever the rule is set to: the scan triggered the check, not a coding agent's tool call, so no
+   * finding of a scan is a steer. The rule's set mode is its entry's in `rules`.
+   */
+  mode: "log";
   code: string;
   clauseId: string;
   path: string | null;
@@ -243,6 +252,63 @@ interface RefRules {
   readonly rr?: { catalog: RuleCatalog; source: NativeGitRevisionSource };
 }
 
+/** An entry of `git ls-tree` below the rules folder at a ref: its mode, type, object and path in that folder. */
+interface RefEntry {
+  readonly mode: string;
+  readonly type: string;
+  readonly object: string;
+  readonly name: string;
+}
+
+/**
+ * Whether `name`, a path in the rules folder at a ref in `/` form, stays inside that folder on every platform: it has
+ * no empty, `.` or `..` part, and no part holding a `\` or a `:` (a separator or a drive on Windows).
+ */
+export function staysInRulesFolder(name: string): boolean {
+  return name.split("/").every(part => part !== "" && part !== "." && part !== ".." && !part.includes("\\") && !part.includes(":"));
+}
+
+/**
+ * The entries of `.rerail/rules/` at the commit `resolved`, its subfolders' among them: the files a `.rerail` rule
+ * includes from beside it (`lib/<name>.rerail`). `<mode> <type> <object>\t<name>`; a name that would leave the folder
+ * on some platform is left out ({@link staysInRulesFolder}).
+ */
+function refRuleEntries(root: string, resolved: string): RefEntry[] {
+  return nulList(git(root, ["ls-tree", "-r", "-z", `${resolved}:${WORKTREE_RULES_FOLDER}`])).flatMap(entry => {
+    const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/su.exec(entry);
+    if (match === null) return [];
+    const [, mode, type, object, name] = match as unknown as [string, string, string, string, string];
+    return staysInRulesFolder(name) ? [{ mode, type, object, name }] : [];
+  });
+}
+
+/**
+ * Writes `.rerail/rules/` at the commit `resolved` into `folder`: regular files as they are, anything else as what it
+ * is, so the loader leaves it out as it would leave it out of a checkout.
+ */
+async function writeRefRules(root: string, resolved: string, folder: string): Promise<void> {
+  const entries = refRuleEntries(root, resolved);
+  const blobs = await readGitBlobs(root, entries.filter(entry => entry.type === "blob").map(entry => entry.object), { maxBlobBytes: MAX_REF_RULE_BYTES });
+  for (const entry of entries) {
+    const target = join(folder, ...entry.name.split("/"));
+    const inside = relative(folder, target);
+    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    writeRefEntry(target, entry, blobs.get(entry.object));
+  }
+}
+
+/** Writes `entry` at `target`, with `blob`, its bytes where they were read (undefined: larger than the loader reads). */
+function writeRefEntry(target: string, { mode, type }: RefEntry, blob: Buffer | undefined): void {
+  // A symlink entry becomes a folder, which the loader leaves out as it leaves out a link: Windows refuses to make a
+  // symlink without Developer Mode or admin rights, and the link's target never mattered.
+  if (type !== "blob" || mode === "120000") return void mkdirSync(target);
+  if (blob !== undefined) return writeFileSync(target, blob);
+  // Larger than the loader reads: a file of that size, which it leaves out as too large.
+  writeFileSync(target, "");
+  truncateSync(target, MAX_REF_RULE_BYTES + 1);
+}
+
 /**
  * The commit `ref` (`--rules-ref`) names in `root`, and its tree as the scan reads it: resolved once, before anything
  * is read at it, and read through by the declared packs and the ref's policies alike. Throws, with Git's reason, when
@@ -322,7 +388,7 @@ function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, loadedR
     ? []
     : pack.rules.flatMap(rule => {
       const document = catalog.documents.get(rule.id);
-      return document?.kind === "code" ? [document] : [];
+      return document?.kind === "code" || document?.kind === "rerail" ? [document] : [];
     });
   const skipped = catalog.skipped.filter(entry => !installed.skipped.includes(entry)).map((entry): ScanFailure => ({
     code: entry.path.endsWith(".rerail") ? "adapter-error" : "rule-left-out",
@@ -371,10 +437,10 @@ function homeIsEligible(home: RerailDatabase, root: string): boolean {
 }
 
 /**
- * The tables that say which rules run where, and the approvals: what a scan with the home's configuration copies into
- * its own database. Session history is never read.
+ * The tables that say which rules run where: what a scan with the home's configuration copies into its own database.
+ * Session history is never read.
  */
-const CONFIGURATION_TABLES = ["rules", "rule_catalog_identities", "repositories", "checkouts", "rule_attachments", "rule_settings", "library_rules", "rule_approvals"] as const;
+const CONFIGURATION_TABLES = ["rules", "rule_catalog_identities", "repositories", "checkouts", "rule_attachments", "rule_settings", "library_rules"] as const;
 
 /**
  * Copies `tables` from the home's database into the scan's, column by column (the columns both have), replacing what
@@ -401,40 +467,43 @@ function copyTables(home: RerailDatabase, scratch: RerailDatabase, tables: reado
 
 /**
  * Sets up the scan's own database. With the home's configuration (`useHome`), a copy of it with `root` recorded, as a
- * session started there records its folder. Otherwise a throwaway configuration (`setUpThrowawayConfiguration`).
- * Returns the ids of the rules read from the ref.
+ * session started there records its folder, and accepted where the home places a coding agent there. Otherwise a
+ * throwaway configuration (`setUpThrowawayConfiguration`). Returns the ids of the rules read from the ref.
  */
 function prepareScanConfiguration(
   database: RerailDatabase, root: string, home: RerailDatabase | undefined, useHome: boolean,
   packs: readonly ScanPackAttachment[], ruleConfigs: readonly DeclaredRuleConfig[], refRules: RefRules | undefined,
   ruleDocuments: Map<string, RuleDocument> | undefined, catalog: RuleCatalog,
 ): Set<string> {
-  if (!useHome || home === undefined) return setUpThrowawayConfiguration(database, root, home, packs, ruleConfigs, refRules, ruleDocuments, catalog);
+  if (!useHome || home === undefined) return setUpThrowawayConfiguration(database, root, packs, ruleConfigs, refRules, ruleDocuments, catalog);
   copyTables(home, database, CONFIGURATION_TABLES);
-  // A copy of a started checkout made with its `.git` has no row: the home finds it by its clone id, but no session
-  // recorded it. Recorded here, it runs the home's rules as a session started in it would.
-  recordCheckout(database, root);
+  // A copy of a started checkout made with its `.git`, or a linked worktree no session recorded, has no row: the home
+  // finds it by its clone id or its remote. Recorded here as the command runs (`cliRecordedBy`), it runs the home's
+  // rules where the recording accepts it, as a session started in it would. The home's own acceptance decides too: a
+  // checkout its records place (its own accepted row, or a worktree an accepted checkout of its clone lists) is
+  // accepted here. Anywhere else a coding agent's scan runs no rules, and its failure says a person runs rerail start there.
+  const placedByHome = placedCheckout(createCheckoutResolver(home), root)?.recorded === true;
+  const recorded = recordCheckout(database, root, cliRecordedBy());
+  if (placedByHome) acceptCheckout(database, recorded.checkoutPath);
   return new Set();
 }
 
 /**
  * `root` recorded, started and set up with `packs`, each rule's `ruleConfigs` as its whole-repository `config`
- * setting, the ref's rules, and the home's approvals: approval is of content, by its digest, so a rule read from a
- * ref, a worktree's rule or a pack from a folder steers here exactly when a person approved that content in the
- * Rerail home, as it would in a session. The ref's rules are stored against `catalog`, the packs the scan runs.
- * Returns the ids of the rules read from the ref.
+ * setting, and the ref's rules, stored against `catalog`, the packs the scan runs. Returns the ids of the rules read
+ * from the ref.
  */
 function setUpThrowawayConfiguration(
-  database: RerailDatabase, root: string, home: RerailDatabase | undefined,
+  database: RerailDatabase, root: string,
   packs: readonly ScanPackAttachment[], ruleConfigs: readonly DeclaredRuleConfig[], refRules: RefRules | undefined,
   ruleDocuments: Map<string, RuleDocument> | undefined, catalog: RuleCatalog,
 ): Set<string> {
   const refRuleIds = new Set<string>();
-  const { repositoryKey } = recordCheckout(database, root);
+  const { repositoryKey } = recordCheckout(database, root, cliRecordedBy());
   const libraryRules: Array<{ sourceKind: "library_rule"; sourceId: string; folder: string }> = [];
   if (refRules !== undefined) {
     for (const document of refRules.documents) {
-      const stored = upsertLibraryRule(database, catalog, document.rule, "code");
+      const stored = storeRefRule(database, catalog, document);
       const ruleId = stored.document.rule.id;
       refRuleIds.add(ruleId);
       ruleDocuments?.set(stored.payloadHash, stored.document);
@@ -449,8 +518,21 @@ function setUpThrowawayConfiguration(
     setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: root }, folder: "", targetKind: "pack", targetId: WORKTREE_PACK_ID, on: false, mode: null });
   }
   setRepositoryStarted(database, repositoryKey, true);
-  if (home !== undefined) copyTables(home, database, ["rule_approvals"]);
   return refRuleIds;
+}
+
+/**
+ * The ref's rule `document` stored in the scan's database at the digest it has as a worktree's own rule
+ * (`ruleDocumentDigest`), which its provenance and the documents a remote receives are keyed by. A `.rerail` rule is
+ * stored as its text and its own files, read from the ref's copy while the scan runs; the library's digest of one
+ * (`libraryRuleDigest`) leaves core's library out, so its row takes the worktree's digest of the rule that runs here.
+ */
+function storeRefRule(database: RerailDatabase, catalog: RuleCatalog, document: RuleDocument): { payloadHash: string; document: RuleDocument } {
+  if (document.kind !== "rerail") return upsertLibraryRule(database, catalog, document.rule, "code");
+  const stored = storeLibraryRule(database, catalog, document);
+  const payloadHash = ruleDocumentDigest(stored.document);
+  database.update(libraryRules).set({ payloadHash }).where(eq(libraryRules.ruleId, stored.document.rule.id)).run();
+  return { payloadHash, document: stored.document };
 }
 
 function repositoryOf(database: RerailDatabase | undefined, root: string): { key: string; displayName: string } {
@@ -613,7 +695,8 @@ async function runScanAudits(
     progress(auditId, result) { audits[Number(auditId)]!.result = { status: "interrupted", ...result }; },
     interrupt() {},
   };
-  const catalogs = new CheckoutCatalogs(databasePath, { checkoutRules, database });
+  // The scan's packs are its own (`scan-packs.ts`, `--pack`): the working tree's packs.json never adds to them.
+  const catalogs = new CheckoutCatalogs(databasePath, { checkoutRules, database, listedPacks: false });
   const owners = new CheckoutOwners(catalogs.database);
   const start = startingCheckout(owners, root).checkoutRoot;
   const router = new CheckoutCodeRuleRouter({
@@ -627,6 +710,8 @@ async function runScanAudits(
     analysisStore,
     ...(analysisRun === undefined ? {} : { analysisRun }),
     ...(revisionSource === undefined ? {} : { revisionSource }),
+    // No `editCheckWaitMs`: a scan makes no edits, so its checkouts' `.rerail` rules open no resident session; its
+    // audits run them as a scan's runs do (`CheckoutRerailRuns.beginAudit`).
   });
   try {
     if (revisionSource !== undefined) {
@@ -637,7 +722,7 @@ async function runScanAudits(
     if (paths === null) await router.audit(sessionId, { scope: "repository", mode: "log" });
     else if (paths.length > 0) await router.audit(sessionId, { scope: "touched-files", mode: "log", paths: [...paths] });
     const nothingRan = audits.length === 0 && paths?.length !== 0;
-    return { audits, unaudited: nothingRan ? unauditedCheckouts(router, start, paths) : [], notRun: rulesNotRun(catalogs, start, audits) };
+    return { audits, unaudited: nothingRan ? unauditedCheckouts(router, catalogs, start, paths) : [], notRun: rulesNotRun(catalogs, start, audits) };
   } finally {
     await router.close();
     catalogs.close();
@@ -662,10 +747,10 @@ function rulesNotRun(catalogs: CheckoutCatalogs, start: string, audits: readonly
  * A `checkout-not-audited` failure for each checkout a scan that ran no audit meant to audit: the one it starts in, or
  * those that own `paths` (a submodule's own, say), each with why the router runs no rules there.
  */
-function unauditedCheckouts(router: CheckoutCodeRuleRouter, start: string, paths: readonly string[] | null): ScanFailure[] {
+function unauditedCheckouts(router: CheckoutCodeRuleRouter, catalogs: CheckoutCatalogs, start: string, paths: readonly string[] | null): ScanFailure[] {
   const owners = (paths ?? []).map(path => router.sourceRoot(path)).filter((owner): owner is string => owner !== undefined);
   const checkouts = owners.length === 0 ? [start] : [...new Set(owners)].sort((left, right) => left.localeCompare(right));
-  return checkouts.map(checkout => notAudited(checkout, router.whyNoRules(checkout)));
+  return checkouts.map(checkout => notAudited(checkout, router.whyNoRules(checkout), catalogs));
 }
 
 /** Why the router runs no rules in a checkout, as that checkout's eligibility says. */
@@ -675,9 +760,15 @@ const NO_RULES_BECAUSE: Record<Exclude<CheckoutEligibility, "ok">, (checkout: st
   "not-set-up": checkout => `Rerail is not set up in ${checkout}'s repository`,
 };
 
+/** Why no rules run in a checkout recorded where no person accepted it into its repository ({@link CheckoutCatalogs.unaccepted}). */
+const unacceptedBecause = (checkout: string): string =>
+  `no person accepted ${checkout} into the repository it is recorded under, so Rerail checks nothing there until a person runs rerail start there, in a terminal of their own`;
+
 /** The failure that stands for a checkout a scan meant to audit and did not, so no rules ran there. */
-function notAudited(checkout: string, why: ReturnType<CheckoutCodeRuleRouter["whyNoRules"]>): ScanFailure {
-  const reason = why === undefined ? "Rerail runs in it, but no audit started" : NO_RULES_BECAUSE[why.eligibility](why.checkoutRoot);
+function notAudited(checkout: string, why: ReturnType<CheckoutCodeRuleRouter["whyNoRules"]>, catalogs: CheckoutCatalogs): ScanFailure {
+  const reason = why === undefined ? "Rerail runs in it, but no audit started"
+    : why.eligibility === "unrecorded" && catalogs.unaccepted(why.checkoutRoot) ? unacceptedBecause(why.checkoutRoot)
+      : NO_RULES_BECAUSE[why.eligibility](why.checkoutRoot);
   return { code: "checkout-not-audited", message: `${checkout} was not audited, so no rules ran: ${reason}`, path: null, ruleId: null };
 }
 
@@ -702,7 +793,7 @@ function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string,
   const violations = audits.flatMap(audit => audit.result?.violations ?? []).map((violation): ScanViolation => ({
     ruleId: violation.ruleId,
     payloadHash: rules.get(violation.ruleId)?.payloadHash ?? null,
-    mode: violation.mode,
+    mode: "log",
     code: violation.code,
     clauseId: violation.clauseId,
     path: violation.path ?? null,

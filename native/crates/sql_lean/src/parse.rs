@@ -23,6 +23,7 @@ use crate::block::Blocks;
 use crate::kinds::{self, K, f};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{first_of2, load8};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 mod expr;
@@ -33,13 +34,17 @@ pub(crate) type R<T> = Result<T, Refusal>;
 /// The deepest nesting the parser follows (the stack's bound).
 const MAX_DEPTH: u32 = 160;
 
-/// `src` parsed.
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
     parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
 /// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
 pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     // Stage 1 once, for every width tried.
     let mut blocks = Blocks::of(src);
     if let Some(at) = blocks.first_nul() {
@@ -54,6 +59,7 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     loop {
         let w = {
             let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
             let mut p = P {
                 src,
                 b: blocks,
@@ -71,13 +77,12 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                 keep: Vec::with_capacity(64),
                 depth: 0,
                 memo: (usize::MAX, Tok { t: T::Eof, s: 0, e: 0, w: 0 }),
-                budget: &budget,
-                ticks: 0,
+                guard,
                 no_tx: std::collections::HashSet::new(),
                 no_block: std::collections::HashSet::new(),
                 no_unit_args: std::collections::HashSet::new(),
             };
-            p.program()?;
+            guard::run(|| p.program()).map_err(Refusal::Stopped)??;
             blocks = p.b;
             p.w
         };
@@ -431,8 +436,8 @@ pub(crate) struct P<'s, 'b> {
     /// The last token read (`lex`), and where its read started: read again from there, it is the
     /// same token. `restore` clears it (the extras it read may be gone).
     memo: (usize, Tok),
-    budget: &'b dyn Fn() -> bool,
-    ticks: u32,
+    /// The parse's budget, read as tokens are read (`lex`).
+    guard: Guard<'b>,
     no_tx: std::collections::HashSet<usize>,
     no_block: std::collections::HashSet<usize>,
     no_unit_args: std::collections::HashSet<usize>,
@@ -480,10 +485,7 @@ impl<'s, 'b> P<'s, 'b> {
 
     #[inline(always)]
     fn tick(&mut self) -> R<()> {
-        self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks & 4095 == 0 && (self.budget)() {
-            return Err(Refusal::TooLarge);
-        }
+        self.guard.step();
         Ok(())
     }
 
@@ -914,9 +916,11 @@ impl<'s, 'b> P<'s, 'b> {
         }
     }
 
-    /// The next token, read from the text (`peek` when none is read ahead).
+    /// The next token, read from the text (`peek` when none is read ahead). Every token read
+    /// passes here, so it is the guard's step.
     #[inline(never)]
     fn lex(&mut self) -> R<Tok> {
+        self.guard.step();
         // A token read ahead and given back (a two-token look) is not read again.
         if self.memo.0 == self.at {
             self.look = Some(self.memo.1);
@@ -1281,6 +1285,31 @@ impl<'s, 'b> P<'s, 'b> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"SELECT a FROM b;\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
+
     /// `operator_at` a byte at a time, as it was before it read 8 bytes a step.
     fn operator_by_bytes(src: &[u8], s: usize) -> (bool, usize) {
         const A: &[u8] = b"+-*/<>=";

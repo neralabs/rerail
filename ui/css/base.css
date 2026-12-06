@@ -177,6 +177,8 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 .status .vnew{padding:1px 8px;border-radius:var(--pill);background:var(--info-subtle);color:var(--info-foreground);font-weight:500}
 .status .vnew:hover{filter:brightness(.96)}
 .status .vnew[aria-expanded="true"]{filter:brightness(.94)}
+/* "Pre-release" beside the version (a `next` install): Steer's amber, the chip's pill shape, not a button. */
+.status .vpre{padding:1px 8px;border-radius:var(--pill);background:var(--steer-bg);color:var(--steer-fg);font-weight:500;cursor:default}
 /* "Update available"'s popover (frame/topbar.js), under the chip like the repository menu: slightly see-through over a
  * blur, no outline, as round as Overview's tiles; the command in its grey box with Copy beside it. */
 .updpop{position:fixed;z-index:30;width:300px;max-width:calc(100vw - 24px);background:color-mix(in srgb,var(--popover) 78%,transparent);-webkit-backdrop-filter:blur(16px) saturate(1.6);backdrop-filter:blur(16px) saturate(1.6);color:var(--popover-foreground);border:0;border-radius:var(--radius-xl);box-shadow:var(--card-shadow);padding:12px 14px;display:grid;gap:8px;font-size:13px;line-height:1.45;text-align:left}
@@ -193,6 +195,8 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 #sidenav{position:sticky;top:calc(var(--tb) + var(--sat) + 8px);max-height:calc(100vh - var(--tb) - var(--sat) - 24px);overflow:auto;overscroll-behavior:contain;padding:8px 4px 24px 0}
 .sn-h{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted-foreground);margin:18px 10px 6px}
 .sn-h:first-child{margin-top:0}
+/* The space under Overview, over Custom rules and Create a rule: as large as a heading's space above it. */
+.sn-gap{height:18px}
 /* A long pack name wraps to a second line; its icon and on-count stay on the first. */
 .sn-item{display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;line-height:20px;color:var(--foreground);min-width:0}
 .sn-item:hover{background:var(--subtle)}
@@ -212,6 +216,7 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
   .cwrap{display:block}
   #sidenav{position:static;max-height:none;padding:12px 0 0;display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center}
   #sidenav .sn-h{width:100%;margin:10px 10px 2px}
+  #sidenav .sn-gap{display:none}
   #sidenav .sn-item{width:auto}
   #sidenav .sn-foot{margin:8px 0 0;padding:0;border:0}
 }
@@ -238,6 +243,9 @@ body[data-panel="open"] .panel{display:flex}
 /* A link-style button set in running text or beside a button: the brand's colour, no box. */
 .textlink{color:var(--brand-foreground);white-space:nowrap}
 .textlink:hover{text-decoration:underline;text-underline-offset:3px}
+/* A link inside a sentence (a rule's title, Custom rules): it wraps with the sentence. */
+.textlink.inline{white-space:normal;cursor:pointer;border-radius:3px}
+.textlink.inline:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .btn.danger{background:var(--danger-subtle);color:var(--danger-foreground);border-color:transparent}
 .btn.danger:hover{background:var(--danger-subtle);filter:brightness(.97)}
 /* Remove pack on its page: an outline, danger text and a 45% danger stroke, no fill until hovered. */
@@ -276,6 +284,8 @@ body[data-panel="open"] .panel{display:flex}
 .welcome .ico{margin-top:1px}
 .welcome b{font-size:14px}
 .welcome p{margin:4px 0 0;font-size:13px;line-height:1.5;color:var(--info-foreground);opacity:.9}
+/* A banner's lines of text: 18px lines, 2px apart. Its row of buttons keeps its own spacing. */
+.welcome p:not(.acts){margin-top:2px;line-height:1.4}
 .welcome p.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;opacity:1}
 .welcome p.acts:has(> .textlink){align-items:center;column-gap:16px}
 .welcome .x{margin-left:auto;width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--info-foreground);flex:none}
@@ -283,9 +293,9 @@ body[data-panel="open"] .panel{display:flex}
 .welcome.warn{background:var(--warning-subtle);color:var(--warning-foreground)}
 .welcome.warn p{color:var(--warning-foreground)}
 /* One recipe for every banner: its colour stays on its surface and its icon; the title, the text, a command, a button
- * that goes somewhere and the dismiss read in the page's own colours. A button that changes something (Start Rerail,
- * Approve) keeps the solid brand colour; one that goes somewhere has a soft fill, the text colour at low strength, so
- * it darkens a light banner and lightens a dark one. */
+ * that goes somewhere and the dismiss read in the page's own colours. A button that changes something (Start Rerail)
+ * keeps the solid brand colour; one that goes somewhere has a soft fill, the text colour at low strength, so it darkens
+ * a light banner and lightens a dark one. */
 .welcome,.welcome.warn{color:var(--foreground)}
 .welcome p,.welcome.warn p{color:var(--foreground);opacity:1}
 .welcome > .ico{color:var(--info-foreground)}
@@ -363,6 +373,8 @@ body[data-panel="open"] .rside{grid-template-columns:92px minmax(40px,max-conten
 body[data-panel="open"] .colhead.enfcols{grid-template-columns:minmax(0,1fr) 92px minmax(40px,max-content) 40px;gap:0 14px}
 body[data-panel="open"] .rmeta{flex-wrap:nowrap;overflow:hidden;min-width:0}
 body[data-panel="open"] .rmeta > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+/* A tag keeps its words whole beside the sheet: the id and the date after it give way first. */
+body[data-panel="open"] .rmeta > .badge{flex:none}
 @media (max-width:1100px){
   .rside{grid-template-columns:92px minmax(40px,max-content) 40px;gap:0 14px}
   .colhead.enfcols{grid-template-columns:minmax(0,1fr) 92px minmax(40px,max-content) 40px;gap:0 14px}

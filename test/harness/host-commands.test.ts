@@ -91,7 +91,7 @@ function withSession({ status, repositoryState }: { status: string; repositorySt
 }
 
 /** `/rerail`'s read of a session Rerail is on in, with its counts and the rules page the daemon's answer gives. */
-function sessionOn(counts: { rules: number; steered: number; awaitingApproval: number }, rulesUrl: string | null) {
+function sessionOn(counts: { rules: number; steered: number }, rulesUrl: string | null) {
   return {
     presentation: {
       status: "on", text: "", url: "http://127.0.0.1:4737/?sessionId=session-1&host=omp#sessions", parts: [],
@@ -104,7 +104,7 @@ function sessionOn(counts: { rules: number; steered: number; awaitingApproval: n
 
 describe("/rerail", () => {
   it("says what Rerail is doing in this session, then lists every command", async () => {
-    mocks.summary.mockResolvedValueOnce(sessionOn({ rules: 26, steered: 1, awaitingApproval: 0 }, "http://127.0.0.1:4737/#rules"));
+    mocks.summary.mockResolvedValueOnce(sessionOn({ rules: 26, steered: 1 }, "http://127.0.0.1:4737/#rules"));
     const { run, notices } = commandHarness();
     await run("rerail");
     expect(mocks.summary).toHaveBeenCalledWith({
@@ -123,19 +123,8 @@ describe("/rerail", () => {
     expect(notice?.message).not.toContain("rerail-test");
   });
 
-  it("counts what runs in Log waiting for approval, linked to the dashboard, whose Overview lists it", async () => {
-    mocks.summary.mockResolvedValueOnce(
-      sessionOn({ rules: 26, steered: 0, awaitingApproval: 2 }, "http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp#rules"),
-    );
-    const { run, notices } = commandHarness();
-    await run("rerail");
-    expect(notices[0]?.message).toContain(
-      "  2 to approve, running in Log → http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp#rules\n",
-    );
-  });
-
   it("answers /rerail-help exactly as /rerail", async () => {
-    const read = sessionOn({ rules: 26, steered: 1, awaitingApproval: 0 }, "http://127.0.0.1:4737/#rules");
+    const read = sessionOn({ rules: 26, steered: 1 }, "http://127.0.0.1:4737/#rules");
     mocks.summary.mockResolvedValueOnce(read).mockResolvedValueOnce(read);
     const { run, notices } = commandHarness();
     await run("rerail");
@@ -174,6 +163,17 @@ describe("/rerail", () => {
     expect(notices[0]?.message.split("\n").slice(0, 2)).toEqual([
       "○ Rerail is on in acme-web, which is not set up yet: no rules are checked.",
       "  Set it up with /rerail-start (rerail start).",
+    ]);
+  });
+
+  it("says /rerail-start accepts a checkout no person accepted, since it runs as the person here", async () => {
+    const read = withSession({ status: "not-set-up", repositoryState: "not-set-up" });
+    mocks.summary.mockResolvedValueOnce({ ...read, presentation: { ...read.presentation, accepted: false } });
+    const { run, notices } = commandHarness();
+    await run("rerail");
+    expect(notices[0]?.message.split("\n").slice(0, 2)).toEqual([
+      "○ Rerail is on in acme-web, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.",
+      "  Accept it with /rerail-start, or `rerail start` here in a terminal of your own.",
     ]);
   });
 
@@ -250,9 +250,9 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain("\"use design tokens, not hex colours\"");
     // The session's own launcher, as one POSIX shell word: OMP and Pi run Git Bash on Windows.
     const cli = shellWord("posix", join(resolve("."), "dist", "cli", "cli.js"));
-    expect(sent[0]).toContain(`${cli} rules test <draft.json> --json`);
+    expect(sent[0]).toContain(`${cli} rules test <rule.rerail | draft.json> --json`);
     expect(sent[0]).toContain("Add this rule?");
-    expect(sent[0]).toContain(`${cli} rules add <draft.json>`);
+    expect(sent[0]).toContain(`${cli} rules add <rule.rerail | draft.json>`);
     expect(sent[0]).toContain(`${cli} rules evidence --json`);
     expect(sent[0]).toContain(`Read ${resolve(".")}/skills/rerail-create/SKILL.md and follow it.`);
   });
@@ -418,6 +418,18 @@ describe("/rerail-start", () => {
     expect(selections).toEqual([["Yes, read acme-web"]]);
     expect(notices.at(-1)).toEqual({ message: SETUP_CANCELLED, level: "info" });
     expect(reattach).not.toHaveBeenCalled();
+  });
+
+  it("runs the person's start without the marks of the agent's shell, which the host's own process carries", async () => {
+    // OMP's extension marks OMP's environment for its agent's shell; the person's `/rerail-start` is still the person's.
+    vi.stubEnv("OMP_CODING_AGENT", "1");
+    vi.stubEnv("PI_CODING_AGENT", "1");
+    const root = await launcherPackage(
+      `printf '{"step":"done","screen":"omp=%s pi=%s","question":null}\\n' "\${OMP_CODING_AGENT:-none}" "\${PI_CODING_AGENT:-none}"`,
+    );
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root });
+    await run("rerail-start");
+    expect(notices).toEqual([{ message: "omp=none pi=none", level: "info" }]);
   });
 
   it("hands over to the launcher's text without a UI (print mode)", async () => {

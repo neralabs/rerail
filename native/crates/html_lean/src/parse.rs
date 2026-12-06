@@ -16,6 +16,7 @@ use crate::block::{Blocks, is_blank};
 use crate::kinds::K;
 use crate::tags;
 use crate::{Refusal, Tape, key};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
@@ -37,10 +38,12 @@ struct P<'a> {
     /// The open tags' size as the scanner serializes them (`tags::serialized_size`).
     serialized: usize,
     at: usize,
+    /// The parse's cap and budget: the document's items (each a byte at least) are its tokens.
+    guard: Guard<'a>,
 }
 
 
-/// `src` parsed.
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
     parse_into(src, &mut crate::sink()).map(crate::written)
 }
@@ -59,6 +62,10 @@ pub enum Start {
 
 /// [`parse_into`] from `start`.
 pub fn parse_from<Out>(src: &[u8], start: Start, finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_from_guarded(src, start, None, finish)
+}
+
+fn parse_from_guarded<Out>(src: &[u8], start: Start, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     // The scanner reads a NUL as the text's end.
     if src.contains(&0) {
         return Err(Refusal::Lex(src.iter().position(|&c| c == 0).unwrap_or(0) as u32));
@@ -66,12 +73,18 @@ pub fn parse_from<Out>(src: &[u8], start: Start, finish: &mut dyn Sink<Out>) -> 
     let b = Blocks::of(src);
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P { src, b: &b, w: Writer::new(widths, src.len() / 4 + 16).to(finish.target(), src).omitting(finish.omissions()), open: Vec::new(), serialized: tags::SERIALIZED_EMPTY, at: 0 };
-        match start {
-            Start::Document => p.document()?,
-            Start::Element => p.element_fragment()?,
-        }
-        match finish.finish(p.w) {
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P { src, b: &b, w: Writer::new(widths, src.len() / 4 + 16).to(finish.target(), src).omitting(finish.omissions()), open: Vec::new(), serialized: tags::SERIALIZED_EMPTY, at: 0, guard };
+            guard::run(|| match start {
+                Start::Document => p.document(),
+                Start::Element => p.element_fragment(),
+            })
+            .map_err(Refusal::Stopped)??;
+            p.w
+        };
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -166,7 +179,12 @@ impl<'a> P<'a> {
         }
         self.blanks()?;
         let root = self.open_node(K::Document, self.at);
+        // Each item read takes a byte at least: no more items than bytes (the guard's cap).
+        let mut items = 0usize;
         loop {
+            self.guard.tokens(items);
+            self.guard.step();
+            items += 1;
             self.blanks()?;
             if self.at >= self.src.len() {
                 // At the end, the scanner ends a void element, a `colgroup`, and `html`, `head` and
@@ -566,5 +584,34 @@ impl<'a> P<'a> {
         self.leaf(K::Text, from, end);
         self.at = end;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_from_guarded(src, Start::Document, Some(guard), &mut crate::sink()).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the parse, or as it
+    /// goes) or it reads the guard's cap of items.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"<p>a</p>\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(guarded(one, Guard::with_cap(2, &never)), Some(Refusal::Stopped(Stop::Runaway)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
     }
 }

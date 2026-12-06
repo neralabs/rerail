@@ -3,7 +3,9 @@ import { appendFile, mkdtemp, readFile, realpath, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodeRuleBridge, renderSteer, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource } from "../../../src/engine/index.js";
+import {
+  CodeRuleBridge, RepositoryWorktreeWalks, renderSteer, SqliteAuditControlStore, type CodeRuleViolation, type RuleSteerDelivery, type SteerRuleSource,
+} from "../../../src/engine/index.js";
 import type { FileDigests } from "../../../src/runtime/owed-ledger.js";
 import { RerailRuntime, type SessionSuspension, type SuspendedSessions } from "../../../src/runtime/runtime.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -95,9 +97,10 @@ const BAD = "export const a = 1;\nconst bad = 2;\n";
  * when the test asks (`steer`, `hold`), as a check that finishes after the boundary that waited for it does. `reopen`
  * makes the runtime a daemon would make after a restart, over the same records. An evaluator opened after the first
  * opens once `reopened` settles, as one whose rules compile again does, and fails to open when `failsToOpen` says so of
- * its number (the first is 1). The session is Claude Code's unless `host` says otherwise.
+ * its number (the first is 1). The session is Claude Code's unless `host` says otherwise. Its runtimes share `walks`,
+ * the daemon's, when given.
  */
-async function owingSession(options: { reopened?: Promise<void>; host?: "claude-code" | "omp"; failsToOpen?: (evaluator: number) => boolean } = {}) {
+async function owingSession(options: { reopened?: Promise<void>; host?: "claude-code" | "omp"; failsToOpen?: (evaluator: number) => boolean; walks?: RepositoryWorktreeWalks } = {}) {
   // The real path: macOS's temporary folder is reached through a symlink, which would name the file twice.
   const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-session-owed-")));
   directories.push(root);
@@ -112,6 +115,7 @@ async function owingSession(options: { reopened?: Promise<void>; host?: "claude-
   const open = () => new RerailRuntime({
     autostart: false,
     suspendedSessions,
+    ...(options.walks === undefined ? {} : { worktreeWalks: options.walks }),
     workspaceRoot: root,
     storageRoot: join(root, "sessions"),
     databasePath: join(root, "rerail.sqlite"),
@@ -261,7 +265,7 @@ describe("what a session owes its agent while it is closed", () => {
     try {
       await owing.runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write",
-        input: { file_path: join(owing.root, "a.ts"), content: BAD },
+        input: { file_path: join(owing.root, "a.ts"), content: BAD }, effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
       });
       // Left at the permission prompt past the day, then allowed: the write lands, and its result opens the session again.
       expect(await owing.runtime.closeIdleSession(session.sessionId, { evenIfOwing: true })).toMatchObject({ kind: "suspended" });
@@ -284,6 +288,7 @@ describe("what a session owes its agent while it is closed", () => {
     const tool = (toolCallId: string) => ({ sessionId: session.sessionId, session, toolCallId, toolName: "Write" }) as const;
     const call = (toolCallId: string) => owing.runtime.ingest({
       kind: "call", eventId: `${toolCallId}:call`, ...tool(toolCallId), input: { file_path: join(owing.root, "a.ts"), content: "" },
+      effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
     });
     const result = (toolCallId: string) => owing.runtime.ingest({ kind: "result", eventId: `${toolCallId}:result`, ...tool(toolCallId), output: "ok" });
     let begins: ReturnType<typeof beginAfterFirstWalk> | undefined;
@@ -321,7 +326,7 @@ describe("what a session owes its agent while it is closed", () => {
       expect((await owing.prompt("back")).map(delivery => delivery.content)).toEqual(["Fix a.py."]);
       await owing.runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write",
-        input: { file_path: join(owing.root, "a.ts"), content: BAD },
+        input: { file_path: join(owing.root, "a.ts"), content: BAD }, effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
       });
       await writeFile(join(owing.root, "a.ts"), BAD);
       const result = await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });
@@ -509,4 +514,74 @@ describe("what a session owes its agent while it is closed", () => {
       await owing.runtime.dispose();
     }
   });
+
+  // A steer another session's audit found while the session opened again, after its ledger was read, went to the
+  // suspension's owner, which wrote it to the ledger the open had already read: the session never gave it.
+  it("gives the agent a steer found for it while it opens again, after its ledger was read", async () => {
+    const walks = new RepositoryWorktreeWalks();
+    const owing = await owingSession({ walks });
+    const { sessionId } = owing.session;
+    const settings = SqliteAuditControlStore.prototype.getWorkspaceSettings;
+    let found: Promise<void> | undefined;
+    // The open reads the checkout's settings by its folder alone, once its ledger is read.
+    const spy = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(function (this: SqliteAuditControlStore, ...args) {
+      if (args.length === 1 && found === undefined) found = walks.readers.ownerOf(sessionId)?.(unheldSteer(owing.root));
+      return settings.apply(this, args);
+    });
+    try {
+      expect(await owing.runtime.closeIdleSession(sessionId)).toMatchObject({ kind: "suspended" });
+      const first = await owing.prompt("next-morning");
+      expect(found).toBeDefined();
+      await found;
+      await owing.runtime.codeRulesOpened(sessionId);
+      const next = await owing.prompt("later");
+      expect([...first, ...next].map(delivery => delivery.content)).toEqual([STEER]);
+    } finally {
+      spy.mockRestore();
+      await owing.runtime.dispose();
+      walks.close();
+    }
+  });
+
+  it("keeps in the ledger a steer the suspension was writing as the session opened again, and gives it", async () => {
+    const walks = new RepositoryWorktreeWalks();
+    const owing = await owingSession({ walks });
+    const { sessionId } = owing.session;
+    try {
+      expect(await owing.runtime.closeIdleSession(sessionId)).toMatchObject({ kind: "suspended" });
+      // Not waited for: the open starts while the suspension still writes the steer.
+      const found = walks.readers.ownerOf(sessionId)?.(unheldSteer(owing.root));
+      expect((await owing.prompt("next-morning")).map(delivery => delivery.content)).toEqual([STEER]);
+      await found;
+    } finally {
+      await owing.runtime.dispose();
+      walks.close();
+    }
+  });
+
+  it("leaves no owner for a session whose suspension a runtime took back, once it ends", async () => {
+    const walks = new RepositoryWorktreeWalks();
+    const owing = await owingSession({ walks });
+    const { sessionId } = owing.session;
+    try {
+      const idle = await owing.runtime.closeIdleSession(sessionId);
+      if (idle.kind !== "suspended") throw new Error(`expected a suspension, got ${idle.kind}`);
+      expect(walks.readers.ownerOf(sessionId)).toBe(idle.suspension.steerOwner);
+      await owing.prompt("next-morning");
+      expect(walks.readers.ownerOf(sessionId)).not.toBe(idle.suspension.steerOwner);
+      await owing.runtime.ingest({ kind: "session-end", eventId: "end", sessionId, session: owing.session });
+      expect(walks.readers.ownerOf(sessionId)).toBeUndefined();
+    } finally {
+      await owing.runtime.dispose();
+      walks.close();
+    }
+  });
 });
+
+/** A steer for the session's own agent on `a.ts` of `root`, as another session's audit finds it. */
+function unheldSteer(root: string) {
+  return {
+    files: [join(root, "a.ts")], agents: [undefined], content: STEER,
+    metadata: { revision: 0, scope: ["a.ts"], ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" as const }] },
+  };
+}

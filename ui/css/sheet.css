@@ -50,11 +50,11 @@
 .pask.sees-edit{margin-top:0;border:0;border-radius:var(--radius-xl);background:var(--sheet-inset);padding:16px 18px}
 .enf{margin:0 0 24px;padding:24px 18px;border-radius:var(--radius-xl);background:var(--sheet-inset)}
 .enf .lbl{font-size:14px;font-weight:600;letter-spacing:-.005em;color:var(--foreground)}
-/* "On a violation" with the rule's enforcement tag at the right of the same line; what it means, and how to change it,
- * close together under it. */
+/* "On a violation" with the rule's enforcement tag at the right of the same line; the Steer · Log only choice, then
+ * what the mode means, close together under it. */
 .enf .enfhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.enf .modechoice{display:flex;gap:6px;margin-bottom:10px}
 .pbody .enf > p{margin:0;font-size:13px;line-height:1.5;color:var(--muted-foreground)}
-.pbody .enf > p.enfhint{margin-top:2px}
 /* Three separate cards. */
 .pstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:6px}
 /* Three cards of three single lines each (how many, what, over when), so numbers and words line up across them. */
@@ -82,6 +82,7 @@
 .ract .dir{font-family:var(--font-mono);font-size:11.5px;color:var(--muted-foreground);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ract .when{font-size:11.5px;color:var(--muted-foreground);white-space:nowrap;justify-self:end}
 .ract .open{font-family:var(--font-mono);font-size:11.5px;color:var(--brand-foreground);justify-self:end;white-space:nowrap}
+.ract .owners{display:flex;flex-wrap:wrap;gap:2px 10px;justify-self:end}
 /* Delete: a footer pinned to the sheet's bottom while the content runs past it, resting at the end when it does not. */
 .pbody:has(> .pfoot:not([hidden])){display:flex;flex-direction:column;padding-bottom:0}
 .pbody:has(> .pfoot:not([hidden])) > *{flex:none}

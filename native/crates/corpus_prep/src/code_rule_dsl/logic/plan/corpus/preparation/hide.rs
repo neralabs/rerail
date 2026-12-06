@@ -97,6 +97,8 @@ struct W {
     head: String,
     head_args: Vec<S>,
     body: Vec<(u32, L)>,
+    /// Variables a clone bounds to guests' documents (`@doc(x) >= GUEST_KEYS`, O110).
+    guest_floors: Vec<Slot>,
 }
 
 impl W {
@@ -114,8 +116,33 @@ impl W {
                 })
             })
             .collect();
-        W { src: r.id(), head: v.rel_name(r.head().rel()).to_owned(), head_args: r.head().args().map(|t| S::of(v, t)).collect(), body }
+        W { src: r.id(), head: v.rel_name(r.head().rel()).to_owned(), head_args: r.head().args().map(|t| S::of(v, t)).collect(), body, guest_floors: Vec::new() }
     }
+}
+
+/// The clone `hide` makes of `rule` for the variables `maybe` that may be a guest's nodes (O110), over the guests'
+/// nodes alone where a negation tests one (`@doc(v) >= GUEST_KEYS`). The rule as it is covers the host's rows; the
+/// clone names its kinds in the guest's grammar, where a host's node has none, so a negation in it held for every host
+/// node run through it (`h(k), !kind(k, "property_identifier")`). A variable no negation reads is left as it is, and so
+/// is a document.
+fn guests_only(rule: &W, maybe: impl Iterator<Item = Slot>, prog: &dyn ProgramFields) -> W {
+    let negated = |v: Slot| rule.body.iter().any(|(_, l)| matches!(l, L::Atom(a) if a.neg && a.args.iter().any(|t| matches!(t, S::Var(x) if *x == v))));
+    let mut clone = rule.clone();
+    for v in maybe.filter(|&v| negated(v) && node_variable(rule, v, prog)) {
+        if !clone.guest_floors.contains(&v) {
+            clone.guest_floors.push(v);
+        }
+    }
+    clone
+}
+
+/// Whether `rule` reads `v` in a column declared a node or place (else a document's key, a location's other column).
+fn node_variable(rule: &W, v: Slot, prog: &dyn ProgramFields) -> bool {
+    let col_is_node = |rel: &str, c: usize| prog.columns_of(rel).and_then(|d| d.get(c).map(|(_, ty)| ty == "node" || ty == "place")).unwrap_or(false);
+    if rule.head_args.iter().enumerate().any(|(c, t)| matches!(t, S::Var(x) if *x == v) && col_is_node(&rule.head, c)) {
+        return true;
+    }
+    rule.body.iter().filter_map(|(_, l)| l.atom()).any(|a| a.args.iter().enumerate().any(|(c, t)| matches!(t, S::Var(x) if *x == v) && col_is_node(&a.rel, c)))
 }
 
 type Facts = BTreeMap<Slot, Fact>;
@@ -241,9 +268,10 @@ impl ProgramPass for Hide {
                     .map(|(v, f)| (*v, Fact { definite: true, ..f.clone() }))
                     .collect();
                 if !maybe.is_empty() && split.insert(i) {
+                    let clone = guests_only(rule, maybe.keys().copied(), &prog);
                     let mut seed = seeds[i].clone();
                     seed.extend(maybe);
-                    copies.push((rule.clone(), seed, true));
+                    copies.push((clone, seed, true));
                     changed = true;
                 }
                 let grammar_of = |s: Slot| facts.get(&s).filter(|f| f.scoped && f.definite).and_then(|f| f.grammar.clone()).filter(|g| !g.is_empty());
@@ -895,6 +923,7 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     let src = v.rule(rule.src).expect("a rule of the input");
     let mut rw = Writing::new(b, v, rule, fin);
     let bounds: Vec<(AtomId, i64)> = fin.bounds.iter().map(|(x, n)| (b.atom(x), *n)).collect();
+    let guest_floors: Vec<AtomId> = rule.guest_floors.iter().map(|&s| b.atom(v.text(src.var(s)))).collect();
     let mut out = b.rule().source(rule.src);
     out = out.head_with(v, src, src.head(), &mut rw);
     for l in src.body() {
@@ -903,6 +932,9 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     }
     for (i, (x, n)) in bounds.into_iter().enumerate() {
         out = shown_below(out, x, n, i);
+    }
+    for x in guest_floors {
+        out = out.cmp(T::Call("doc", vec![T::VarAtom(x)]), CmpOp::Ge, T::Int(i64::from(crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS)));
     }
     out.finish()?;
     Ok(())

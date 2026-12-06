@@ -1,8 +1,8 @@
 /**
  * Add rule packs (`#packs`; `#rule-packs` before v8): every rule pack installed on this machine, then, once the daemon
  * has read them from npm, every other published pack that fits this Rerail, each part alphabetical, filtered by kind,
- * as a list or as cards; once the recommendations are read, the packs Rerail suggests for this repository first, each
- * with why, then the others. Each installed pack has its version and where it stands (Added, or Removed with Undo
+ * as cards (as it opens) or as a list; once the recommendations are read, the packs Rerail suggests for this repository
+ * first, each with why and one button that adds those not added yet, then the others. Each installed pack has its version and where it stands (Added, or Removed with Undo
  * until the page is left) on a line under its name, and Add pack or a quiet Remove pack that asks first, its question
  * on a line of its own under the pack's text. A pack is added whole: its rules arrive as the pack starts them, opt-in
  * ones off. A pack only published has its version on npm and the command that installs it, with Copy; once it is
@@ -11,13 +11,13 @@
  * and a switch, then the others with Add pack. The person starts Rerail back in the terminal or coding agent.
  */
 import { h, setContent, icon } from "../dom.js";
-import { failed, fmt, plural } from "../format.js";
+import { andList, failed, fmt, plural } from "../format.js";
 import { isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
-import { data, ui, isAttached, repoName, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
+import { data, ui, isAttached, packById, repoName, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
 import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
-import { invalidate, toast } from "../shell.js";
+import { invalidate, toast, writes } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedReason, suggestedSplit } from "../pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedAddition, suggestedReason, suggestedSplit } from "../pack-model.js";
 import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
 
 export const needs = ["rules", "packs", "activity"];
@@ -121,8 +121,8 @@ function catalog() {
       h("div.chips", { role: "group", "aria-label": "Pack kind" },
         kinds.map(([k, label]) => h("button.chip", { "data-act": "catkind", "data-i": k, "aria-pressed": String(kind === k) }, label))),
       h("div.rangectl.viewctl", { role: "group", "aria-label": "View" },
-        h("button", { "data-act": "catview", "data-i": "list", "aria-pressed": String(ui.catView === "list") }, "List"),
-        h("button", { "data-act": "catview", "data-i": "cards", "aria-pressed": String(ui.catView === "cards") }, "Cards"))),
+        h("button", { "data-act": "catview", "data-i": "cards", "aria-pressed": String(ui.catView === "cards") }, "Cards"),
+        h("button", { "data-act": "catview", "data-i": "list", "aria-pressed": String(ui.catView === "list") }, "List"))),
     catalogBody(shown),
     publishedNote());
 }
@@ -137,8 +137,17 @@ function publishedNote() {
 /** Packs as the view chosen shows them: cards or a list. */
 const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
 
-/** A group's heading in the catalog: its title, its count, and one line. */
-const groupHead = (title, n, line) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line));
+/** A group's heading in the catalog: its title, its count, one line, and the group's own action if it has one. */
+const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),
+  action === null ? null : h("div.act", null, action));
+
+/** "Add all 5" on the suggested packs, or "Add the other 3" (`suggestedAddition`). */
+function addSuggested(suggested) {
+  const addition = suggestedAddition(suggested);
+  if (addition === null) return null;
+  const { packs, label } = addition;
+  return h("button.btn.sm.solid", { "data-act": "addsuggested", "data-i": packs.map(pack => pack.id).join(","), title: `Add ${andList(packs.map(pack => pack.name))}` }, icon("plus"), label);
+}
 
 /**
  * The catalog's packs: one list until the recommendations or the published packs are read and suggest a pack; then the
@@ -149,7 +158,7 @@ function catalogBody(shown) {
   if (split === null) return packBox(shown);
   const repo = repoName() || "this repo", { suggested, others } = split;
   return h("div.groups", null,
-    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`), packBox(suggested)] : null,
+    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`, addSuggested(suggested)), packBox(suggested)] : null,
     others.length ? [othersHead(repo, others.length, suggested.length > 0), packBox(others)] : null);
 }
 
@@ -250,4 +259,9 @@ export const actions = {
   reviewtoggle: id => keepPack(id, !keptPacks().includes(id)),
   // A pack removed from this page, wanted back: added again, as Add pack would.
   undoremove: id => { ui.removedPacks.delete(id); commonActions.addpack(id); },
+  // The suggested packs not added yet, in one write; the first pack added sets the repository up.
+  addsuggested: ids => {
+    const list = ids.split(","), names = list.map(id => packById(id)?.name ?? id);
+    writes.addPacks(list, `${andList(names)} added. Each pack starts some of its rules on and the rest off.`, "Couldn’t add the suggested rule packs");
+  },
 };

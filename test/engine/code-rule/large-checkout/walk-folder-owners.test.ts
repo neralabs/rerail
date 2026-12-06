@@ -5,6 +5,7 @@
  * checkout, give each file it found.
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import type * as FileSystem from "node:fs";
 import { appendFile, mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -347,10 +348,16 @@ describe("the checkout a walk gives each file it found", () => {
     expect(await handedTo(session, view, ["a/b/x.py", "a/y.py"])).toEqual([["a/b/x.py", repo, repo], ["a/y.py", repo, repo]]);
   }, 60_000);
 
-  it.runIf(process.platform === "win32" || process.platform === "darwin")("is the full lookup's for a session named in another letter case", async () => {
+  it("is the full lookup's for a session named in another letter case, where the file system ignores letter case (Windows, macOS)", async context => {
     const base = await temporaryRoot();
     const repo = join(base, "repo");
     await smallCheckout(repo);
+    if (!existsSync(join(base, "REPO"))) {
+      // A file system that matches names by their letter case (Linux's, a case-sensitive APFS volume): no other
+      // spelling reaches the folder.
+      context.skip();
+      return;
+    }
     const session = await routedSession(join(base, "REPO"), join(base, "rerail.sqlite"), repo);
     await session.bridge.openWorkspace("session");
     await session.bridge.settleWalk();
@@ -419,7 +426,8 @@ describe("the checkout a walk gives each file it found", () => {
     await mkdir(join(repo, "stray", "c"), { recursive: true });
     await writeFile(join(repo, "stray", ".git"), `gitdir: ${join(base, "gone")}\n`);
     await writeFile(join(repo, "stray", "c", "x.py"), "x = 1\n");
-    // A worktree whose .git file is spelled .GIT: Windows and macOS find it as .git, and Git with them; Linux finds none.
+    // A worktree whose .git file is spelled .GIT: a file system that ignores letter case (Windows, macOS by default)
+    // finds it as .git, and Git with it; one that matches names by their letter case finds none.
     const upper = join(repo, "upper");
     git(repo, "worktree", "add", "--quiet", "--detach", upper);
     await rename(join(upper, ".git"), join(upper, ".GIT"));
@@ -431,6 +439,6 @@ describe("the checkout a walk gives each file it found", () => {
 
     const handed = await handedTo(session, view, ["stray/c/x.py", "upper/a/b/x.py"]);
     expect(handed.map(([path, , full]) => [path, full, full])).toEqual(handed);
-    expect(handed[1]![2]).toBe(process.platform === "linux" ? repo : upper);
+    expect(handed[1]![2]).toBe(existsSync(join(upper, ".git")) ? upper : repo);
   }, 60_000);
 });

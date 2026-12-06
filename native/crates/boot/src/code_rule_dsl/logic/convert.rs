@@ -1127,7 +1127,7 @@ pub(in crate::code_rule_dsl) fn overlay(converted: &Arc<Version>, authored: &Arc
             if !(derived.contains(rel) || base_types(rel).is_some() || GIVEN.contains(&rel) || a_inputs.iter().any(|i| i == rel)
                 || super::plan::corpus::phases::is_phased(rel)
                 || rel == crate::code_rule_dsl::facts::vtab::syntax::GUEST_POLICY || rel == "env"
-                || crate::code_rule_dsl::logic::rr::FILE_SYSTEM.iter().any(|(answer, _)| *answer == rel)
+                || crate::code_rule_dsl::logic::rr::WORLD.iter().any(|(answer, _)| *answer == rel)
                 || crate::code_rule_dsl::logic::rr::lower::findings::REFERENCE_SETTING.contains(&rel)) {
                 return err(format!("{rel} is read, and nothing derives or inputs it"));
             }
@@ -1211,7 +1211,44 @@ pub(in crate::code_rule_dsl) fn overlay(converted: &Arc<Version>, authored: &Arc
         p.program(&mut super::plan::corpus::preparation::on_request::SourcesOnRequest { round });
     }
     let merged = p.finish()?.0;
-    Ok((reachable(&merged)?, authored_clauses))
+    let kept = reachable(&merged)?;
+    Ok((library_line_used(&kept)?, authored_clauses))
+}
+
+/// The relations a program uses: those its rules make or read, and those it states facts of.
+#[cfg(test)]
+pub(in crate::code_rule_dsl) fn used_relations(prog: &Version) -> BTreeSet<String> {
+    let mut used: BTreeSet<String> = prog.fact_names().into_iter().collect();
+    for rule in prog.rules() {
+        used.insert(prog.rel_name(rule.head().rel()).to_owned());
+        used.extend(rule.reads().map(|a| prog.rel_name(a.rel()).to_owned()));
+    }
+    used
+}
+
+/// `prog` with its `.global library …` naming only the relations it uses (`used_relations`), sorted. Reading the
+/// authored file wrote every relation its included files declare, in their order (`rr::read_file`), and `reachable`
+/// dropped the rules `violation` does not reach: a relation the program no longer has is no library relation of it, and
+/// listed, or listed in the included files' order, an edit of an included file anywhere changed the merged program's
+/// text.
+#[cfg(test)]
+pub(in crate::code_rule_dsl) fn library_line_used(prog: &Arc<Version>) -> Result<Arc<Version>, String> {
+    let used = used_relations(prog);
+    let library = format!("{} ", front::LIBRARY);
+    let settings: Vec<(String, String)> = ProgramFields::settings(&**prog)
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let Some(names) = value.strip_prefix(&library).filter(|_| key == front::GLOBAL) else { return Some((key, value)) };
+            let kept: BTreeSet<&str> = names.split(',').map(str::trim).filter(|n| used.contains(*n)).collect();
+            (!kept.is_empty()).then(|| (key, format!("{library}{}", kept.into_iter().collect::<Vec<_>>().join(", "))))
+        })
+        .collect();
+    let mut b = Builder::derive(prog);
+    for r in prog.rules() {
+        b.copy(prog, r);
+    }
+    b.fields().set_field(Field::Settings(&settings));
+    Ok(b.finish()?.0)
 }
 
 fn quote(s: &str) -> String {

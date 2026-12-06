@@ -544,7 +544,11 @@ pub fn tape_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>) ->
 }
 
 /// A module's tape, its text lexed by `lex` (a file's, or a pattern's with metavariables as names).
-fn module_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>, lex: fn(&[u8], &[u32]) -> Result<lex::Lexed, Refusal>) -> Result<T, Refusal> {
+fn module_into<T>(
+    src: &[u8],
+    finish: &mut dyn rerail_tape_format::Sink<T>,
+    lex: fn(&[u8], &[u32], rerail_tape_format::guard::Guard<'_>) -> Result<lex::Lexed, Refusal>,
+) -> Result<T, Refusal> {
     if src.len() >= u32::MAX as usize / 2 {
         return Err(Refusal::TooLarge);
     }
@@ -552,7 +556,10 @@ fn module_into<T>(src: &[u8], finish: &mut dyn rerail_tape_format::Sink<T>, lex:
     // there), and the text read again.
     let mut joins: Vec<u32> = Vec::new();
     loop {
-        let lexed = lex(src, &joins)?;
+        let lexed = {
+            let budget = || finish.exhausted();
+            lex(src, &joins, lex::token_guard(src.len(), &budget))?
+        };
         match parse::parse(src, &lexed, &joins, finish) {
             Ok(t) => return Ok(t),
             Err(Ok(parse::Relex::Join(at))) => joins.insert(joins.partition_point(|&j| j < at), at),
@@ -588,7 +595,10 @@ fn tape_from_into_kept(src: &[u8], start: &str, finish: &mut dyn rerail_tape_for
             if src.len() >= u32::MAX as usize / 2 {
                 return Err(Refusal::TooLarge);
             }
-            let lexed = lex::lex_inside(src, &[], 1)?;
+            let lexed = {
+                let budget = || finish.exhausted();
+                lex::lex_inside(src, &[], 1, lex::token_guard(src.len(), &budget))?
+            };
             parse::parse_from(src, &lexed, &[], parse::Start::Type, finish).map_err(|e| match e {
                 Ok(_) => Refusal::Parse(0),
                 Err(r) => r,
@@ -703,5 +713,53 @@ mod tests {
         assert_eq!(KINDS.len(), K::TUnderscore as usize + 1);
         assert_eq!(FIELDS.len(), f::VALUE as usize + 1);
         assert!(KINDS.len() < 256 && FIELDS.len() <= 64 && CLASSES.len() <= 8);
+    }
+
+    fn guarded(src: &[u8], budget: &dyn Fn() -> bool) -> Option<Refusal> {
+        struct BudgetSink<'a, S> {
+            inner: S,
+            budget: &'a dyn Fn() -> bool,
+        }
+        impl<T, S: rerail_tape_format::Sink<T>> rerail_tape_format::Sink<T> for BudgetSink<'_, S> {
+            fn target(&self) -> rerail_tape_format::Target<'_> {
+                self.inner.target()
+            }
+            fn omissions(&self) -> rerail_tape_format::Omissions<'_> {
+                self.inner.omissions()
+            }
+            fn again(&self) -> bool {
+                self.inner.again()
+            }
+            fn exhausted(&self) -> bool {
+                (self.budget)()
+            }
+            fn finish(&mut self, w: rerail_tape_format::Writer) -> Result<T, rerail_tape_format::Redo> {
+                self.inner.finish(w)
+            }
+        }
+        tape_into(src, &mut BudgetSink { inner: sink(), budget }).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the lex, as the lex
+    /// goes, or as the parse goes) or its token buffer holds the guard's cap.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        use rerail_tape_format::guard::{Guard, Stop};
+        let never = || false;
+        let one = b"a = 1\n";
+        assert_eq!(guarded(one, &never), None);
+        assert_eq!(guarded(one, &|| true), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(lex::lex_joined(one, &[], Guard::with_cap(3, &never)).err(), Some(Refusal::Stopped(Stop::Runaway)));
+        let lexed = lex::lex(one).expect("lexed");
+        let parsed = parse::parse_guarded(one, &lexed, &[], Guard::new(one.len(), &|| true), &mut sink());
+        assert!(matches!(parsed, Err(Err(Refusal::Stopped(Stop::Deadline)))));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, &never), None);
+        assert_eq!(guarded(&many, &spent_later), Some(Refusal::Stopped(Stop::Deadline)));
     }
 }

@@ -71,7 +71,7 @@ function run(args: string[]): { exit: number; stdout: string; stderr: string } {
 function rulesOf(repo: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
-    const checkout = recordCheckout(database, repo);
+    const checkout = recordCheckout(database, repo, "person");
     return {
       library: listLibraryRules(database).map(rule => rule.document.rule.id).sort(),
       setUp: checkoutStatus(database, checkout).setUp,
@@ -236,6 +236,31 @@ describe("rerail show-me", () => {
     const after = openRerailDatabase(defaultRerailDatabasePath(), { readonly: true });
     try {
       expect(after.select().from(libraryRules).all().map(row => row.document)).toEqual([document]);
+    } finally {
+      after.$client.close();
+    }
+  });
+
+  it("never replaces or removes a rule with the demo's id whose stored document is no JSON", async () => {
+    const repo = await repository();
+    setUpTestRepository(repo);
+    // The closing brace gone, as a damaged file or a hand edit leaves it.
+    const text = `{"kind":"code","rule":{"id":"${SHOW_ME_RULE_ID}","description":"Mine."}`;
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      database.$client.prepare("INSERT INTO library_rules (rule_id, kind, document_json, revision, payload_hash, created_at, updated_at) VALUES (?, 'code', ?, 1, 'mine', 1, 1)")
+        .run(SHOW_ME_RULE_ID, text);
+    } finally {
+      database.$client.close();
+    }
+
+    const start = run(["--repo", repo]);
+    expect(start.exit).toBe(1);
+    expect(start.stderr).toContain("the demo did not add");
+    expect(JSON.parse(run(["--cleanup", "--repo", repo, "--json"]).stdout)).toEqual({ fileRemoved: false, ruleRemoved: false });
+    const after = openRerailDatabase(defaultRerailDatabasePath(), { readonly: true });
+    try {
+      expect(after.$client.prepare("SELECT document_json FROM library_rules").pluck().all()).toEqual([text]);
     } finally {
       after.$client.close();
     }

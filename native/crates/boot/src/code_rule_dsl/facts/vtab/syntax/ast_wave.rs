@@ -46,7 +46,8 @@ fn compiled(matchers: &[(String, String, Vec<String>)], demand: &[Option<rerail_
             let groups = crate::code_rule_dsl::waves::findings::node_groups(&captor.grammar, &grouped);
             let direct = direct_captures(&captor, captures, &texts, &groups);
             let identity = lowered.identity();
-            Ok(Matcher { rel: rel.clone(), lowered, gates, captures: captures.clone(), captor, demanded_by: demand.get(k).cloned().flatten(), direct, texts, groups, identity })
+            let tag = crate::code_rule_dsl::language::tape_tag(captor.grammar.language).ok_or_else(|| format!("{rel}: the matcher's grammar is not registered"))?;
+            Ok(Matcher { rel: rel.clone(), tag, lowered, gates, captures: captures.clone(), captor, demanded_by: demand.get(k).cloned().flatten(), direct, texts, groups, identity })
         })
         .collect::<Result<Vec<_>, String>>()
         .and_then(Wave::new)
@@ -58,6 +59,8 @@ fn compiled(matchers: &[(String, String, Vec<String>)], demand: &[Option<rerail_
 /// for the transducer, and the conditions on a document's path and text it runs under.
 pub(crate) struct Matcher {
     pub(crate) rel: String,
+    /// The tape grammar the compiled matcher reads, resolved once from its captor.
+    tag: u8,
     pub(in crate::code_rule_dsl) lowered: Arc<crate::code_rule_dsl::transducer::packed::LoweredMatcher>,
     pub(in crate::code_rule_dsl) gates: Vec<crate::code_rule_dsl::matcher::DocumentGate>,
     /// The metavariables the atom captures, in its relation's column order after `n` (decision 0107).
@@ -198,6 +201,9 @@ impl Wave {
 impl AstWave for Wave {
     fn len(&self) -> usize {
         self.list.len()
+    }
+    fn accepts(&self, tag: u8) -> bool {
+        self.list.iter().any(|m| m.tag == tag)
     }
     fn identities(&self) -> Vec<[u8; 32]> {
         self.list.iter().map(|m| m.identity).collect()
@@ -366,7 +372,9 @@ fn matched(
                 .zip(&errors)
                 .map(|(&i, errors)| {
                     let source = tapes[i].0.source.as_str();
-                    m.gates.iter().all(|g| g.holds(&tapes[i].2, source)) && m.captor.grammar.admits_source(source, errors, &mut rustc_hash::FxHashMap::default())
+                    m.tag == crate::code_rule_dsl::facts::core::facts_tag(&tapes[i].0)
+                        && m.gates.iter().all(|g| g.holds(&tapes[i].2, source))
+                        && m.captor.grammar.admits_source(source, errors, &mut rustc_hash::FxHashMap::default())
                 })
                 .collect()
         })

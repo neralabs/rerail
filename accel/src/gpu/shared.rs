@@ -229,6 +229,40 @@ fn other_ledger() -> Option<std::sync::Arc<std::sync::atomic::AtomicUsize>> {
 }
 
 
+#[cfg(test)]
+thread_local! {
+    /// A test's live leases, on its thread alone, once it counts them (`count_own_leases`): tests run side by side
+    /// and `LIVE` is the process's, so a test that reads it sees other tests' leases come and go.
+    static OWN_LIVE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// From now on, the budget on this test's thread counts this thread's leases and releases alone (from zero).
+#[cfg(test)]
+fn count_own_leases() {
+    OWN_LIVE.with(|c| c.set(Some(0)));
+}
+
+/// The bytes leased now: `LIVE`, or a test's own (`count_own_leases`).
+fn live() -> usize {
+    #[cfg(test)]
+    if let Some(own) = OWN_LIVE.with(std::cell::Cell::get) {
+        return own;
+    }
+    dev().live.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn live_add(bytes: usize) {
+    dev().live.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    OWN_LIVE.with(|c| c.set(c.get().map(|own| own + bytes)));
+}
+
+fn live_sub(bytes: usize) {
+    dev().live.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    OWN_LIVE.with(|c| c.set(c.get().map(|own| own - bytes)));
+}
+
 /// A profiler's hook (`set_lease_hook`): told each lease's buffer address and length when it is leased, and its address
 /// with length 0 when it is dropped.
 static LEASE_HOOK: OnceLock<fn(usize, usize)> = OnceLock::new();
@@ -540,12 +574,15 @@ struct Pool {
     held: usize,
     held_slabs: usize,
     returned: u64,
-    /// Leases made and served from the pool, for the profile.
+    /// Buffer leases made and served from the pool, for the profile.
     made: u64,
     reused: u64,
     /// Idle buffers released (to fit the budget, or all at once): a returned block another lease of its class did
     /// not take (`released_idle`).
     released: u64,
+    /// Deferrable leases whose file was made, and reused (`return_deferrable`).
+    files_made: u64,
+    files_reused: u64,
     /// Idle deferrable files (archived segments) by directory and class, the oldest first, and how many in all.
     files: HashMap<(std::path::PathBuf, usize), Vec<(u64, std::path::PathBuf)>>,
     files_idle: usize,
@@ -841,9 +878,9 @@ fn lease_file(kind: u32, bytes: usize, path: &std::path::Path, for_device: bool)
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
     if fresh {
-        p.made += 1;
+        p.files_made += 1;
     } else {
-        p.reused += 1;
+        p.files_reused += 1;
     }
     Ok(d)
 }
@@ -1174,11 +1211,18 @@ pub fn lease_zeroed(bytes: usize) -> Result<Pooled, String> {
     Ok(b)
 }
 
-/// The pool's counts: bytes idle, leases made, leases served from the pool.
+/// The pool's counts: bytes idle, buffer leases made, buffer leases served from the pool.
 pub fn pool_counts() -> (usize, u64, u64) {
     let st_ = dev();
     let p = st_.pool.lock().expect("the pool");
     (p.held, p.made, p.reused)
+}
+
+/// Deferrable leases whose file was made, and reused.
+pub fn file_counts() -> (u64, u64) {
+    let st_ = dev();
+    let p = st_.pool.lock().expect("the pool");
+    (p.files_made, p.files_reused)
 }
 
 /// Releases every idle buffer and every pipeline (the engine's drop after its last execution, decision 0032).
@@ -1238,6 +1282,13 @@ mod tests {
     /// Whether the pool holds an idle buffer at `at`.
     fn idle_at(at: usize) -> bool {
         dev().pool.lock().unwrap().idle.values().flatten().any(|(_, b)| b.buffer.as_ref().is_some_and(|b| b.contents() as usize == at))
+    }
+
+    /// Held by each test that leases tens of MB at once, or trims the pool to a small budget (which would release the
+    /// idle slabs a recycling test expects back).
+    fn big_leases() -> std::sync::MutexGuard<'static, ()> {
+        static BIG: Mutex<()> = Mutex::new(());
+        BIG.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Decision 0487 steps 2 and 3: what the process's queue reaches is held by the submission's fence, with no caller
@@ -1530,7 +1581,6 @@ mod tests {
         if layer().is_none() {
             return;
         }
-        let _big = big_leases();
         let dir = std::env::temp_dir().join(format!("rerail-deferrable-pool-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // The user's alone, whatever the umask (a mapped file's folder: decision 0574).
@@ -1565,10 +1615,10 @@ mod tests {
         drop(back);
         assert!(journal::open(&dir.join("seg-1")).is_ok(), "frozen on disk");
 
-        let (_, _, reused) = pool_counts();
+        let (_, reused) = file_counts();
         return_deferrable(dir.join("seg-1"), slab_len);
         let again = lease_deferrable(kind::JOURNAL, 1 << 20, &dir.join("seg-2")).unwrap();
-        assert_eq!(pool_counts().2, reused + 1, "the archived file is reused");
+        assert_eq!(file_counts().1, reused + 1, "the archived file is reused");
         assert!(!dir.join("seg-1").exists() && dir.join("seg-2").exists(), "renamed to the new segment");
         let (_, fresh) = again.block().try_alloc_fresh(4096, 64).unwrap();
         assert!(!fresh, "a reused file's allocation is not fresh (its holder writes before it reads)");

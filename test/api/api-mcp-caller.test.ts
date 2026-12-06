@@ -26,7 +26,7 @@ import {
   listLibraryRules,
 } from "../../src/engine/index.js";
 import { MOCK_CODE_RULES, MOCK_CONVERSATION_RULES } from "../../src/cli/index.js";
-import { installPack } from "../support/installed-packs.js";
+import { installJsonPack } from "../support/installed-packs.js";
 import { shortSpelling } from "../engine/support/short-path.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -34,8 +34,9 @@ import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("REPOSITORY_SCAN");
 
-// Core ships no packs; these tests add, configure and copy the complexity pack's rules.
-installPack("complexity");
+// Core ships no packs; these tests add, configure and copy the complexity pack's rules. A rule created by you cannot be
+// a copy of a `.rerail` rule, so its Python rule is the JSON rule the pack shipped before it was written in `.rerail`.
+installJsonPack("complexity", ["complexity-cyclomatic-python"]);
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
@@ -77,8 +78,8 @@ describe("MCP callers and the agent guard", () => {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
-    parentKey = recordCheckout(stores.database(), parent).repositoryKey;
-    nestedKey = recordCheckout(stores.database(), nested).repositoryKey;
+    parentKey = recordCheckout(stores.database(), parent, "person").repositoryKey;
+    nestedKey = recordCheckout(stores.database(), nested, "person").repositoryKey;
     mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
   });
 
@@ -159,7 +160,7 @@ describe("MCP callers and the agent guard", () => {
     // A nested repository inside the caller's own tree is its work too; a sibling is not.
     expect(await call("repository_context_get", { checkout: nested }, from(parent))).toMatchObject({ result: { repository: { repositoryKey: nestedKey } } });
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     for (const [name, args] of [["repository_context_get", { checkout: sibling }], ["repository_rules_get", { checkout: sibling }], ["rule_packs_recommend", { checkout: sibling }]] as const) {
       expect((await call(name, args, from(parent))).result, name).toMatch(/^agent-not-permitted: a coding agent reads only in the repository it works in/u);
     }
@@ -194,9 +195,49 @@ describe("MCP callers and the agent guard", () => {
     });
     // `tools/` becomes a repository of its own, and Rerail records it.
     const toolsRoot = gitRepository(tools, "https://github.com/acme/tools.git");
-    const toolsKey = recordCheckout(stores.database(), toolsRoot).repositoryKey;
+    const toolsKey = recordCheckout(stores.database(), toolsRoot, "person").repositoryKey;
     expect(await call("repository_context_get", {}, from(tools))).toMatchObject({
       result: { repository: { repositoryKey: toolsKey }, checkout: { checkoutPath: toolsRoot, folder: "" } },
+    });
+  });
+
+  /** A caller folder of `parent`'s checkout, and the folder `git init` then makes a repository of its own. */
+  const madeRepositories: Record<string, { readonly folder: readonly string[]; readonly top: readonly string[] }> = {
+    "the caller's folder": { folder: ["tools"], top: ["tools"] },
+    "a folder between the caller's folder and its top level": { folder: ["tools", "src", "lib"], top: ["tools"] },
+  };
+  /** The refusal of a caller whose checkout at `top` only its remote or a clone id file would place. */
+  const unplaced = (answer: ToolAnswer, top: string): void => {
+    expect(answer.result).toMatch(/^agent-not-permitted: a coding agent works only in a checkout Rerail recorded/u);
+    expect(answer.result).toContain(`${top} is neither`);
+  };
+  for (const [made, layout] of Object.entries(madeRepositories)) {
+    it(`places a caller folder in the repository ${made} became at the next call, once Rerail records it, never by its remote`, async () => {
+      const folder = join(parent, ...layout.folder);
+      mkdirSync(folder, { recursive: true });
+      expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
+        result: { repository: { repositoryKey: parentKey }, checkout: { checkoutPath: parent, folder: layout.folder.join("/") } },
+      });
+      // Its remote names the nested repository Rerail knows; no checkout is recorded at the new top level.
+      const top = gitRepository(join(parent, ...layout.top), "https://github.com/acme/lib.git");
+      unplaced(await call("repository_context_get", {}, from(folder)), top);
+      // A person's recording (`rerail start` there) accepts it into the repository its remote names.
+      recordCheckout(stores.database(), top, "person");
+      expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
+        result: { repository: { repositoryKey: nestedKey }, checkout: { checkoutPath: top, folder: layout.folder.slice(layout.top.length).join("/") } },
+      });
+    });
+  }
+
+  it("places a caller folder outside Git in the repository a folder above it became at the next call, once Rerail records it", async () => {
+    const folder = join(root, "loose", "notes");
+    mkdirSync(folder, { recursive: true });
+    expect((await call("repository_context_get", {}, from(folder))).result).toMatch(/^(?:checkout|repository)-not-found/u);
+    const top = gitRepository(join(root, "loose"), "https://github.com/acme/lib.git");
+    unplaced(await call("repository_context_get", {}, from(folder)), top);
+    recordCheckout(stores.database(), top, "person");
+    expect(await call("repository_context_get", {}, from(folder))).toMatchObject({
+      result: { repository: { repositoryKey: nestedKey }, checkout: { checkoutPath: top, folder: "notes" } },
     });
   });
 
@@ -230,19 +271,40 @@ describe("MCP callers and the agent guard", () => {
       .toMatch(/^agent-not-permitted/u);
     expect((await call("library_rules_remove", { id: created.id }, caller)).result).toMatch(/^agent-not-permitted/u);
 
-    // Editing a By Rerail rule stores a copy, added where the original is. The copy runs in Log until a person approves
-    // it, and only that approval switches the original off: an agent's copy weakens nothing.
+    // Editing a By Rerail rule stores a copy, added where the original is, and switches the original off there.
     const ruleCatalog = loadRuleCatalog();
     const [ruleId, packId] = [...ruleCatalog.packOf].find(([id]) => ruleCatalog.documents.get(id)?.kind === "code")!;
     addAttachment(stores.database(), { repositoryKey: parentKey, folder: "web", sourceKind: "pack", sourceId: packId });
     const original = ruleCatalog.documents.get(ruleId)!.rule as CodeRule;
     const copied = await call("library_rules_upsert", { id: ruleId, kind: "code", rule: { ...original, title: "Our copy", revision: original.revision + 1 } }, caller);
     expect(copied.result).toMatchObject({ copiedFromRuleId: ruleId, attached: { repositoryKey: parentKey, folders: ["web"] } });
-    expect(stores.database().select().from(ruleSettings).where(eq(ruleSettings.targetId, ruleId)).all()).toEqual([]);
+    expect(stores.database().select({ ownerId: ruleSettings.ownerId, folder: ruleSettings.folder, on: ruleSettings.on }).from(ruleSettings)
+      .where(eq(ruleSettings.targetId, ruleId)).all()).toEqual([{ ownerId: parentKey, folder: "web", on: false }]);
     // Editing its own copy later is allowed, as making it was.
     const copy = (copied.result as { rule: { rule: CodeRule } }).rule.rule;
     expect((await call("library_rules_upsert", { id: copy.id, kind: "code", rule: { ...copy, revision: copy.revision + 1 } }, caller)).result)
       .toMatchObject({ rule: { revision: copy.revision + 1 } });
+  });
+
+  it("lets an agent add packs to its own set-up repository, alone, and to no other", async () => {
+    const caller = from(join(parent, "web"));
+    setUpRepository(stores.database(), parentKey, { packs: [] });
+    setUpRepository(stores.database(), nestedKey, { packs: [] });
+    const pack = { sourceKind: "pack", sourceId: "complexity" };
+
+    expect((await call("repository_attachments_set", { add: [pack] }, caller)).result)
+      .toMatchObject({ attachments: [{ sourceKind: "pack", sourceId: "complexity", folder: "" }] });
+    // Settings, a rule or a removal in the same call, and any other repository, stay refused.
+    expect((await call("repository_attachments_set", { add: [{ ...pack, folder: "web" }], settings: [{ folder: "web", targetKind: "pack", targetId: "complexity", on: false }] }, caller)).result)
+      .toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { add: [{ ...pack, folder: "web" }, { sourceKind: "library_rule", sourceId: "x" }] }, caller)).result)
+      .toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { remove: [pack] }, caller)).result).toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { repository: nestedKey, add: [pack] }, caller)).result)
+      .toMatch(/^agent-not-permitted: a coding agent changes rules and settings only in the repository it works in/u);
+    // A checkout nested in the agent's own is in reach, but it is another repository's: no pack is added to it.
+    expect((await call("repository_attachments_set", { checkout: nested, add: [pack] }, from(parent))).result)
+      .toMatch(/^agent-not-permitted: .* is set up, so a coding agent can't change its rules for the whole repository/u);
   });
 
   it("folds attachment settings for one target and folder before writing them, and writes them with the attachments", async () => {
@@ -346,7 +408,7 @@ describe("MCP callers and the agent guard", () => {
 
   it("lets an agent change checkout settings and start state only in its own checkout tree", async () => {
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     const caller = from(parent);
     const off = { owner: "checkout", targets: [{ kind: "pack", id: "complexity" }], on: false };
     expect((await call("repository_settings_set", { ...off, checkout: nested }, caller)).result).toMatchObject({ settings: [{ ownerId: nested }] });
@@ -358,7 +420,7 @@ describe("MCP callers and the agent guard", () => {
 
   it("lets an agent change rules and settings only in its own repository, set up or not", async () => {
     const sibling = gitRepository(join(root, "sibling"), "https://github.com/acme/sibling.git");
-    recordCheckout(stores.database(), sibling);
+    recordCheckout(stores.database(), sibling, "person");
     const caller = from(parent);
     const rule = MOCK_CODE_RULES[1]!;
     // The sibling is not set up, which is no licence for an agent at work elsewhere to set it up with rules of its choosing.
@@ -480,6 +542,20 @@ describe("MCP callers and the agent guard", () => {
       expect((await call(name, { sessionId: "missing" }, caller)).result).toBe("session-not-found: session missing does not exist");
     }
     expect((await call("work_links_add", { sessionId: "in-lib", kind: "branch", reference: "main" }, caller)).result).toMatch(/^session-not-found: /u);
+    // Provenance names only sessions of the agent's own repository, as the claimed session and as the dispatcher.
+    const generated = join(parent, "web", "src", "generated.ts");
+    expect((await call("provenance_claims_add", { sessionId: "in-lib", paths: [generated] }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_dispatch", { sessionId: "in-app", by: { sessionId: "in-lib" } }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_dispatch", { sessionId: "in-lib", by: { sessionId: "in-app" } }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_claims_add", { sessionId: "in-app", paths: [generated, generated] }, caller)).result).toEqual({ claims: 1 });
+    // And only files of its own repository: not one of the repository inside it, nor one reached through a link into
+    // that repository, nor one outside every checkout.
+    const linked = join(parent, "web", "lib-link");
+    linkFolder(nested, linked);
+    for (const elsewhere of [join(nested, "src", "lib.ts"), join(linked, "lib.ts"), join(root, "outside.ts")]) {
+      expect((await call("provenance_claims_add", { sessionId: "in-app", paths: [generated, elsewhere] }, caller)).result)
+        .toMatch(/^agent-not-permitted: a coding agent claims only files of the repository it works in/u);
+    }
     expect((await call("repository_audit_entries_list", { auditId: repositoryAuditIds.get("in-lib") }, caller)).result)
       .toBe(`repository-audit-not-found: repository audit ${repositoryAuditIds.get("in-lib")} does not exist`);
 

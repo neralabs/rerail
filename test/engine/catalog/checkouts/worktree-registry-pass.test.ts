@@ -66,25 +66,7 @@ async function sessionRouter(clone: { readonly main: string; readonly catalogs: 
   return router;
 }
 
-/** How many turns of the event loop pass while `work` runs, and how far `count` moved in each run of the thread between them. */
-async function turnsDuring<T>(work: () => Promise<T>, count: () => number = () => 0): Promise<{ readonly result: T; readonly turns: number; readonly most: number }> {
-  let turns = 0;
-  let running = true;
-  const marks = [count()];
-  const tick = (): void => {
-    if (!running) return;
-    turns += 1;
-    marks.push(count());
-    setImmediate(tick);
-  };
-  setImmediate(tick);
-  const result = await work();
-  running = false;
-  marks.push(count());
-  return { result, turns, most: Math.max(...marks.slice(1).map((mark, index) => mark - marks[index]!)) };
-}
-
-/** The cases that add 12 to 40 worktrees with Git: on a busy Windows machine each add takes up to a second. */
+/** The cases that add 8 to 16 worktrees with Git: on a busy Windows machine each add takes up to a second. */
 const WORKTREES_TIMEOUT_MS = 120_000;
 
 const registryReads = (): number => vi.mocked(fs.readFileSync).mock.calls
@@ -117,60 +99,21 @@ describe("a read of the recorded checkouts that records many worktrees", () => {
     expect(many.realPaths - few.realPaths).toBeLessThan(1);
   }, WORKTREES_TIMEOUT_MS);
 
-  it("reads it once for a session's first list of the other worktrees, which records each of them", async () => {
+  it("reads it once for the worktree a session first works in, which it records, and not again for that worktree", async () => {
     const clone = startedClone(12);
     const router = await sessionRouter(clone);
     try {
+      const [worktree] = clone.worktrees as [string];
       const reads = registryReads();
 
-      expect(router.worktreeRoots().toSorted()).toEqual(clone.worktrees.toSorted());
+      expect(router.workingCheckout(join(worktree, ".rerail-call-folder"))).toBe(worktree);
 
-      // The list's own read and one for the worktrees it records, where a read per worktree recorded made 13.
-      expect(registryReads() - reads).toBe(2 * 12);
+      // One read of each registry file to record it.
+      expect(registryReads() - reads).toBe(12);
+      const recorded = registryReads();
+      expect(router.workingCheckout(join(worktree, "api", "x.py"))).toBe(worktree);
+      expect(registryReads() - recorded).toBe(0);
     } finally {
-      await router.close();
-      clone.close();
-    }
-  }, WORKTREES_TIMEOUT_MS);
-
-  it("gives the event loop a turn after each 16 worktrees a session's first list records, and none once they are read", async () => {
-    const clone = startedClone(40);
-    const router = await sessionRouter(clone);
-    const lookups = vi.spyOn(CheckoutOwners.prototype, "ownerOf");
-    try {
-      const first = await turnsDuring(() => router.worktreeRootsInTurns(), () => lookups.mock.calls.length);
-      const again = await turnsDuring(() => router.worktreeRootsInTurns());
-
-      expect(first.result?.toSorted()).toEqual(clone.worktrees.toSorted());
-      // 40 worktrees first seen: 16, 16 and 8, with a turn between each, and no run of the thread looks up the owners of
-      // more than one group (each worktree's owner before it is recorded and after): filtering all 40 after the last
-      // turn looked up 48 at once.
-      expect(first.turns).toBe(2);
-      expect(first.most).toBeLessThanOrEqual(2 * 16);
-      expect(again.result?.toSorted()).toEqual(clone.worktrees.toSorted());
-      expect(again.turns).toBe(0);
-    } finally {
-      lookups.mockRestore();
-      await router.close();
-      clone.close();
-    }
-  }, WORKTREES_TIMEOUT_MS);
-
-  it("records no group after the router is interrupted between two turns of a session's first list, and gives no list", async () => {
-    const clone = startedClone(40);
-    const router = await sessionRouter(clone);
-    const refreshes = vi.spyOn(clone.catalogs, "refreshAll");
-    try {
-      // The first group is recorded before the first turn, in which the session closes.
-      const listing = router.worktreeRootsInTurns();
-      router.interrupt();
-      const before = refreshes.mock.calls.length;
-
-      expect(await listing).toBeUndefined();
-      // The two groups left are not recorded after the interrupt: no further read of the recorded checkouts.
-      expect(refreshes.mock.calls.length - before).toBe(0);
-    } finally {
-      refreshes.mockRestore();
       await router.close();
       clone.close();
     }
@@ -233,7 +176,7 @@ describe("a read of the recorded checkouts that records many worktrees", () => {
       expect(clone.catalogs.refresh(clone.main)).toBe("ok");
       const elsewhere = openRerailDatabase(clone.databasePath);
       try {
-        recordCheckout(elsewhere, worktree);
+        recordCheckout(elsewhere, worktree, "person");
       } finally {
         elsewhere.$client.close();
       }

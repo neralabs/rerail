@@ -1351,6 +1351,10 @@ pub(super) fn encode_tape(
         };
     let image = if let Some(image) = own_image {
         Some(image)
+    } else if own.is_some() && interrupted() {
+        // The own parser stops once the workspace closes or the budget is spent, and leaves the
+        // file then: an interrupted encode does not read it again with tree-sitter.
+        None
     } else if language == GrammarDialect::Rr {
         // A `.rerail` file: the rule engine's own parser (decision 0061).
         tape::TapeImage::parse(grammar, &file.input.source, &interrupted)

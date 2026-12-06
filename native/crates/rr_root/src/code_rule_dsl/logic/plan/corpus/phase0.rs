@@ -401,7 +401,7 @@ pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
     let dirs_here = Dirs::here();
     let own_seed = |s: &Seed| match s {
         Seed::Text { .. } => true,
-        Seed::File(p) => dirs_here.as_ref().is_some_and(|d| !p.starts_with(&d.lib) && !p.starts_with(&d.phases)),
+        Seed::File(p) => dirs_here.as_ref().is_some_and(|d| !p.starts_with(&d.lib) && !d.phases.iter().any(|dir| p.starts_with(dir))),
     };
     if !wanted.is_empty() && compose != "off" && wanted.iter().all(own_seed) && let Some(dirs) = dirs_here.clone() {
         let mut made = HashMap::new();
@@ -520,14 +520,15 @@ pub(in crate::code_rule_dsl) fn keep_text(seed: &Seed, file: &Graph, dirs: &Dirs
     asks.sort();
     // The phases the text names are the file's (its declarations are the text's): their candidates, as
     // `bootstrap.rerail` makes them, each one the file's graph holds an answer for.
-    let phase_lib = &dirs.phases;
-    let mut named: Vec<(String, PathBuf)> = Vec::with_capacity(phases.len());
+    let mut named: Vec<(String, PathBuf)> = Vec::with_capacity(phases.len() * dirs.phases.len());
     for p in phases {
-        let path = candidate_path(&phase_lib.to_string_lossy(), &format!("{p}.rerail"));
-        if !file.digests.contains_key(&path) && !file.absent.contains(&path) {
-            return false;
+        for phase_lib in &dirs.phases {
+            let path = candidate_path(&phase_lib.to_string_lossy(), &format!("{p}.rerail"));
+            if !file.digests.contains_key(&path) && !file.absent.contains(&path) {
+                return false;
+            }
+            named.push((p.clone(), path));
         }
-        named.push((p.clone(), path));
     }
     let mut whole = file.clone();
     whole.includes.insert(text_key(0), asks);
@@ -579,7 +580,7 @@ fn composition(seed: &Seed, dirs: &Dirs) -> Option<Composition> {
         // A program file of the run's own, beside no module of the library or the phase programs (a policy, a
         // test's rule file): those are seeds of the template's run, which `graphs` derives in one run for all.
         Seed::File(path) => {
-            if path.starts_with(&dirs.lib) || path.starts_with(&dirs.phases) {
+            if path.starts_with(&dirs.lib) || dirs.phases.iter().any(|d| path.starts_with(d)) {
                 return None;
             }
             let (Some((bytes, _)), Some(digest)) = (super::observe(|o| o.read(path)), super::observe(|o| o.digest(path))) else { return None };
@@ -621,16 +622,17 @@ fn composition(seed: &Seed, dirs: &Dirs) -> Option<Composition> {
         asks.push((at, name, path));
     }
     asks.sort();
-    let phase_lib = dirs.phases.to_string_lossy();
-    let mut named: Vec<(String, PathBuf)> = Vec::with_capacity(phases.len());
+    let mut named: Vec<(String, PathBuf)> = Vec::with_capacity(phases.len() * dirs.phases.len());
     for p in &phases {
-        let path = candidate_path(&phase_lib, &format!("{p}.rerail"));
-        match super::observe(|o| o.kind(&path)) {
-            Kind::File => files.push(Seed::File(path.clone())),
-            Kind::Missing => absent.push(path.clone()),
-            _ => return None,
+        for phase_lib in &dirs.phases {
+            let path = candidate_path(&phase_lib.to_string_lossy(), &format!("{p}.rerail"));
+            match super::observe(|o| o.kind(&path)) {
+                Kind::File => files.push(Seed::File(path.clone())),
+                Kind::Missing => absent.push(path.clone()),
+                _ => return None,
+            }
+            named.push((p.clone(), path));
         }
-        named.push((p.clone(), path));
     }
     named.sort();
     named.dedup();
@@ -723,17 +725,17 @@ pub fn same_graph(a: &Graph, b: &Graph) -> bool {
     a.digest() == b.digest() && a.rules == b.rules && sorted(&a.absent) == sorted(&b.absent) && a.phases == b.phases && a.plan == b.plan && a.lowered == b.lowered && a.tailed == b.tailed
 }
 
-/// The rule library and the engine's phase programs' directory, canonical, as `bootstrap.rerail` is handed them: found
-/// once by a caller that keeps many texts (`keep_text`).
+/// The rule library and the phase programs' directories (`phase_libs`), canonical, as `bootstrap.rerail` is handed
+/// them: found once by a caller that keeps many texts (`keep_text`).
 #[derive(Clone, Eq, PartialEq, Hash)]
 pub(in crate::code_rule_dsl) struct Dirs {
     pub(in crate::code_rule_dsl) lib: PathBuf,
-    pub(in crate::code_rule_dsl) phases: PathBuf,
+    pub(in crate::code_rule_dsl) phases: Vec<PathBuf>,
 }
 
 impl Dirs {
     pub(in crate::code_rule_dsl) fn here() -> Option<Dirs> {
-        Some(Dirs { lib: dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).ok()?, phases: phase_lib()? })
+        Some(Dirs { lib: dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).ok()?, phases: phase_libs() })
     }
 
     /// Library file `path` (canonical), which a program of the run includes, as the seed whose graph plans it as a
@@ -746,7 +748,7 @@ impl Dirs {
     /// A text names only the library's files (`p0_cand`, rank 1), and a file beside a program is written into the
     /// program's text (`settings::program_texts`), so every library file of a run has such a name.
     pub(in crate::code_rule_dsl) fn module_seed(&self, path: PathBuf) -> Seed {
-        if path.starts_with(&self.lib) || path.starts_with(&self.phases) {
+        if path.starts_with(&self.lib) || self.phases.iter().any(|d| path.starts_with(d)) {
             return Seed::File(path);
         }
         let name = crate::code_rule_dsl::logic::settings::from_library(&path, &self.lib);
@@ -757,6 +759,12 @@ impl Dirs {
 /// The engine's phase programs' directory (`phases::locate`'s builtin), canonical, as `bootstrap.rerail` is handed it.
 pub(in crate::code_rule_dsl) fn phase_lib() -> Option<PathBuf> {
     dunce::canonicalize(super::phases::builtin_dir()).ok()
+}
+
+/// The directories phase programs are found in (`phases::dirs`: the library's, then the engine's), canonical, as
+/// `bootstrap.rerail` is handed them; one that is not there is left out.
+pub(in crate::code_rule_dsl) fn phase_libs() -> Vec<PathBuf> {
+    super::phases::dirs().iter().filter_map(|d| dunce::canonicalize(d).ok()).collect()
 }
 
 /// Graphs as images (`rr::graph_images`): keyed by the engine's build and the seed, their paths written relative to the
@@ -1245,8 +1253,8 @@ pub fn derive(seeds: &[Seed]) -> Result<Graph> {
     if let Some(parent) = lib.parent() {
         text.push_str(&format!("env(\"rerail.library_parent\", {}).\n", quote(&bootstrap_spelling(&parent.to_string_lossy()))));
     }
-    // The phase programs' directory, where a declaration's phase is found (`p0_phase`).
-    if let Some(dir) = phase_lib() {
+    // The phase programs' directories, where a declaration's phase is found (`p0_phase`).
+    for dir in phase_libs() {
         text.push_str(&format!("env(\"rerail.phase_lib\", {}).\n", quote(&bootstrap_spelling(&dir.to_string_lossy()))));
     }
     let mut dirs = std::collections::BTreeSet::new();
@@ -1280,9 +1288,10 @@ pub fn derive(seeds: &[Seed]) -> Result<Graph> {
         }
     }
     // The roots the loader may read (`world::World::new`: each setting that is a directory), canonical.
-    let roots: Vec<PathBuf> = [Some(lib.clone()), lib.parent().map(std::path::Path::to_path_buf), phase_lib()]
+    let roots: Vec<PathBuf> = [Some(lib.clone()), lib.parent().map(std::path::Path::to_path_buf)]
         .into_iter()
         .flatten()
+        .chain(phase_libs())
         .chain(dirs.iter().cloned())
         .filter_map(|d| dunce::canonicalize(d).ok())
         .collect();

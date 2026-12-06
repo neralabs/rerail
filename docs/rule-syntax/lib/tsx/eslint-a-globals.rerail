@@ -34,7 +34,7 @@
 // es_builtin: the `globals` package's es2026 set, which ESLint 9.39 ships as ECMASCRIPT_GLOBALS, plus the four
 // names ESLint 10.11 (the recorded tool) adds: AsyncDisposableStack, DisposableStack, SuppressedError, Temporal.
 // A fact table, not a list in a rule: no-extend-native reads the capitalised ones, no-eval reads eval and
-// globalThis. The engine's es_global has these too; rrlab has no es_global rows, so they are written out here.
+// globalThis. Which of them is a global variable is es_global's (tsx/names), by the run's ecmaVersion.
 .decl es_builtin(x: symbol)
 es_builtin("AggregateError"). es_builtin("Array"). es_builtin("ArrayBuffer"). es_builtin("Atomics").
 es_builtin("AsyncDisposableStack"). es_builtin("BigInt"). es_builtin("BigInt64Array").
@@ -55,7 +55,6 @@ es_builtin("undefined"). es_builtin("unescape"). es_builtin("URIError"). es_buil
 es_builtin("WeakRef"). es_builtin("WeakSet").
 
 .decl global_var(d: number, x: symbol)
-global_var(d, x) :- program(d, _), es_builtin(x).
 global_var(d, x) :- program(d, _), es_global(x).
 global_var(d, x) :- directive_global(d, x).
 // ESLint gives a CommonJS file four more globals of its own (conf/globals.js).

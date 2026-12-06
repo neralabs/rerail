@@ -1,5 +1,5 @@
 /**
- * The page's rule setting writes: rules on or off, and a whole rule pack on or off. Each change is one
+ * The page's rule setting writes: rules on or off, rules' mode, and a whole rule pack on or off. Each change is one
  * `PUT /api/repository/settings` per folder and setting it writes, owned by this worktree or the repository
  * (`owner(packId)`, given the pack the change is to, when it is to one pack), sent in click order. The page shows the change at once; after a failed write it puts back what nothing saved and reads
  * the rules in full, so it ends on what the daemon holds. `toast` and `invalidate` are the page's.
@@ -32,17 +32,17 @@ async function put(body) {
 }
 
 /**
- * Send `puts` in order to `scope`'s target for owner `by`, while the page shows that scope. Resolves how many were
- * `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
+ * Send `puts` in order to `scope`'s target for owner `by` (a put's own `owner`, when it has one), while the page shows
+ * that scope. Resolves how many were `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
  * on the disk (`madeButUnconfirmed`) stops nothing: the writes after it go out, and it is the `failure` only when no
  * other write failed.
  */
 async function sendAll(scope, by, puts) {
   let saved = 0, unconfirmed = null;
-  for (const { folder, targets, setting } of puts) {
+  for (const { folder, targets, setting, owner = by } of puts) {
     if (!inScope(scope)) break;
     try {
-      await put({ ...scope.target, folder, owner: by, targets, ...setting });
+      await put({ ...scope.target, folder, owner, targets, ...setting });
     } catch (error) {
       if (!madeButUnconfirmed(error)) return { saved, failure: error };
       unconfirmed = error;
@@ -95,8 +95,9 @@ const writing = new Map();
 
 export function settingWrites({ toast, invalidate, owner }) {
   /**
-   * Send `puts` (`{ folder, targets, setting }` each) in order, and show the change on `rules` at once with `show`.
-   * The repository, owner and rows are fixed when the action starts: switching repository mid-save writes nothing there.
+   * Send `puts` (`{ folder, targets, setting }` each, and an `owner` of its own when it has one) in order, and show
+   * the change on `rules` at once with `show`. The repository, owner and rows are fixed when the action starts:
+   * switching repository mid-save writes nothing there.
    * `label` is the toast once saved, the daemon's words once a change was made but not confirmed on the disk
    * (`sendAll`); `failed` begins the toast when a write fails, before the error. `packId` is the one pack the change is
    * to, which decides its owner.
@@ -138,10 +139,13 @@ export function settingWrites({ toast, invalidate, owner }) {
   /** Switch rules on or off, at every folder each is added at. */
   function setEnabled(ids, enabled, label, failed) {
     const rules = storedRules(ids);
-    // Rules all present through one pack are a change to that pack's rules.
-    const packs = new Set(rules.map(r => (r.source?.kind === "pack" ? r.source.id : null)));
-    const packId = packs.size === 1 ? [...packs][0] ?? undefined : undefined;
-    return save(writesOf(ruleTargets(rules), { on: enabled }), rules, r => { r.enabled = enabled; }, label, failed, packId);
+    return save(writesOf(ruleTargets(rules), { on: enabled }), rules, r => { r.enabled = enabled; }, label, failed, onePackOf(rules));
+  }
+
+  /** Set rules' mode (`steer`, `log`), at every folder each is added at; the rule keeps following its pack. */
+  function setMode(ids, mode, label, failed) {
+    const rules = storedRules(ids);
+    return save(writesOf(ruleTargets(rules), { mode }), rules, r => { r.rule = { ...r.rule, mode }; }, label, failed, onePackOf(rules));
   }
 
   /** Switch every rule of pack `packId` on or off (`packSwitchWrites`). */
@@ -150,10 +154,33 @@ export function settingWrites({ toast, invalidate, owner }) {
     return save(packSwitchWrites(packId, enabled), rules, r => { r.enabled = enabled; }, label, failed, packId);
   }
 
-  return { setEnabled, setPackEnabled };
+  /**
+   * Switch every rule of Custom rules on or off, as one change: one toast, and every row shown at once. The checkout's
+   * own rules (`packId`, the pack of `.rerail/rules`; none when undefined) follow their pack's setting, written for
+   * whoever owns that pack (`owner(packId)`, this worktree); the rules kept on this computer (`ids`) are written one
+   * by one for the repository. The writes go in that order, and as for any change, a write that fails stops the rest.
+   * The checkout's own rows switch only when there is a write for them: none while their pack's folder is unknown.
+   * `labelOf(n)` is the toast once saved, for the `n` rows that switched.
+   */
+  function setCustomEnabled(packId, ids, enabled, labelOf, failed) {
+    const packPuts = packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }));
+    const own = packPuts.length === 0 ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
+    const kept = storedRules(ids), rows = [...own, ...kept];
+    const puts = [...packPuts, ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() }))];
+    return save(puts, rows, r => { r.enabled = enabled; }, labelOf(rows.length), failed);
+  }
+
+  return { setEnabled, setMode, setPackEnabled, setCustomEnabled };
+}
+
+/** Rules all present through one pack are a change to that pack's rules: that pack, else undefined. */
+function onePackOf(rules) {
+  const packs = new Set(rules.map(r => (r.source?.kind === "pack" ? r.source.id : null)));
+  return packs.size === 1 ? [...packs][0] ?? undefined : undefined;
 }
 
 /** Put back on stored rule `r` what a write that saved nothing showed (`shown`, over `was`), unless a later change has replaced it since. */
 function undo(r, was, shown) {
   if (r.enabled === shown.enabled) r.enabled = was.enabled;
+  if (r.rule === shown.rule) r.rule = was.rule;
 }

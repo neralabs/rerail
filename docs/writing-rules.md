@@ -7,11 +7,11 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 
 | You type | What happens |
 |---|---|
-| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and adds the ones that pass in Log until you approve them |
+| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and adds the ones that pass, each in the mode its draft sets |
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and added only after you say yes. Rules it suggests are added once they pass, and listed for you. Every rule the agent adds runs in Log, steering no one, until you approve it on its page in the dashboard: the dashboard's Overview says what they caught in Log and sends you to Created by you, where you read each one. The agent cannot approve a rule for you ([coding agents](rule-scoping.md#coding-agents)).
+The agent tests each draft. A rule you asked for is read back and added only after you say yes, as a file in the repo's `.rerail/rules/` unless you ask to keep it on this computer only. Rules it suggests are added once they pass, and listed for you with what each one tells the agent. Every rule the agent adds runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes a rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in the repo shows in the pull request like any other change, and a rule it keeps on this computer, as it does the rules it suggests, shows in none.
 
 <details>
 <summary>Where the agent's method comes from</summary>
@@ -90,7 +90,7 @@ the calls just before it, even ones from before that time.
 
 Code rules check the files the agent edits; command rules check the commands it runs.
 
-- **A code rule** is a `rerail.policy/v1` document: globs for scope, clauses that match text, paths or syntax.
+- **A code rule** is a `.rerail` file in Rerail's rule language, or a `rerail.policy/v1` JSON document; either gives a scope and clauses that match text, paths or syntax.
 - **A command rule** is a conversation rule that matches `input.command`. Conversation rules are
   [internal testing](internal-testing.md) and experimental: none runs unless `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1`.
 
@@ -148,16 +148,45 @@ A draft is the rule plus the cases it must catch and pass; test it before adding
 ```sh
 rerail rules test draft.json            # validate, run the cases, list the matches in the repo; writes nothing
 rerail rules test draft.json --json     # the same, listing every match and every file the rule could not check
-rerail rules test rule.rerail           # a .rerail rule file: run the tests it carries (.test ... .end); none is an error
+rerail rules test rule.rerail           # a .rerail rule file: run its .test blocks and list its matches in the repo
 rerail rules add draft.json             # store it in your library and add it, on, to this repo
-rerail rules approve <id>               # after reading it: it steers instead of running in Log
+rerail rules add rule.rerail            # the same for a .rerail rule file: its tests must pass
 rerail rules export --output rules.json # your rules, to read or edit one
 rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one too; adding it back stores your copy
 ```
 
-A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install. Rule packs can
-ship `.rerail` rules ([rules written in .rerail](pack-format.md#rules-written-in-rerail)), but `rules add` takes only a
-JSON draft, and a worktree's `.rerail/rules/` loads only JSON.
+A `.rerail` file is a rule in Rerail's new rule language. `rules test` runs its tests from any install, and checks
+the repo as it does a draft ([what the report shows](#what-the-report-shows-and-skips)).
+
+<details>
+<summary>Adding a rule written in .rerail</summary>
+
+`rerail rules add <rule>.rerail` stores the file as your rule, as `rules add` stores a draft: added to the whole
+repository, or where it is added already, and run as it is set at once. Its `.policy` id is its id, and its
+`.description` is how the dashboard lists it, so `rules add` refuses a file without one.
+
+- **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
+  files are stored with the rule.
+- **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
+  rule. A test that reads a fixture file that is not there (a pack's `cases/`, which npm does not publish) is not run,
+  and `rules add` says which; the others run and count. One test at least must run: `rules add` refuses a file none of
+  whose tests ran, and says why. `rules test` runs them first, then counts the rule's matches in the repo; a file with
+  no `.test` blocks, or none that ran, is never a pass there.
+  It reads the file as `rules add` will: an edited copy saved without the original's `lib/` takes the original's, and
+  the tests it does not run are named (`testsNotRun` in `--json`).
+- **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
+  no Block, no `.scope tool_calls`, no `fix`, no options.
+- **Editing.** `rerail rules show <id>` prints the file. Save it, edit it, and add it again. A pack's `.rerail` rule
+  is stored as your copy (`<id>-copy`, its `.policy` changed to match), added where the original is, and turns the
+  original off there. It keeps the files the original includes from beside it, unless the edited file has its own
+  beside it.
+- **Where it is kept.** The library holds its text; Rerail writes it out under `created-rules/` beside the database
+  for the `.rerail` runner, one folder for each version, and never removes one. A file there edited or removed by
+  hand fails the rule's runs until Rerail reads the rule again (the daemon's next start, or a change to the rule).
+- **Rules dump.** `rerail rules export` writes it as the library stores it (`"written": "rerail"`), and `rerail
+  rules import` reads it back the same way. A Rerail older than this one refuses such a dump.
+
+</details>
 
 <details>
 <summary>What the report shows and skips</summary>
@@ -175,6 +204,18 @@ Where `rules add` would refuse a code rule's draft as it is, the report says why
 your copy here, or your copy made for another repo where the original runs. The cases alone still decide the exit
 code. Where Rerail cannot read where the rule is added, the report says so (`repository.notNarrowed`), and the count
 covers the draft's `folder`, else the whole repo.
+
+A `.rerail` file's report has the same fields, with its `.test` blocks in `tests` in place of `cases`. Its repo pass
+reads the files a draft's would, those its `.language` and `.scope` take, and runs them through the `.rerail` runner,
+which has a deadline and a memory budget (`RERAIL_RR_DEADLINE_MS`, `RERAIL_RR_MEMORY_MB`). Two things differ from a
+draft:
+
+- **What could not be checked** is reported for the rule as a whole (`repository.unchecked.unattributed`), never for
+  one file: the runner does not name the file.
+- **A run that stops** past its deadline or its memory budget, or that fails, lists no match. The report says the repo
+  was not checked, and why (`repository.notCompleted`), and it is no pass: never a rule that matched nothing.
+
+The exit code is 1 when a `.test` block fails, when the run stopped, or when the file has no `.test` blocks.
 
 The repo pass skips, and counts without naming:
 
@@ -203,55 +244,45 @@ A rule's mode decides whether the agent hears about a violation.
 - **Steer (`steer`)** tells the agent in the session. Use it when you are sure of the rule.
 - **Log (`log`)** records it and tells no one. Use it on trial, or when existing code breaks it too often.
 
-A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in, unless you keep it to one
-worktree.
+A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in: in the repository's own
+`.rerail/rules/`, or kept on this computer.
 
-## Approving a rule
+## A repository's own rules
 
-A rule you add with `rerail rules add`, or an agent writes, runs in Log until a person approves its message.
+<a id="a-rule-for-one-worktree-only"></a>
 
-Say yes to `/rerail-create` after its read-back, or approve on the rule's page in the dashboard. An edit needs approval
-again.
+A JSON or `.rerail` file in the repository's `.rerail/rules/` folder is a rule of the repository's own. It runs as soon
+as the file is there, and for everyone using Rerail in the repository once it is committed.
 
-<details>
-<summary>Why, and what else waits for approval</summary>
-
-Every coding agent in the repository acts on a steer, so a person reads it first. On your yes, `/rerail-create` runs
-`rerail rules approve <id>`. The same approval applies to a worktree's own rules and to packs Rerail does not publish
-([approval](rule-scoping.md#approval)).
-
-</details>
-
-## A rule for one worktree only
-
-A JSON file in the worktree's `.rerail/rules/` folder is a rule that runs in that worktree only.
-
-Use it for a branch experiment, a migration in progress, or a convention on trial. Each file holds one rule document
-(the draft's `rule`, without the cases).
+Use it for a convention the team shares, or, kept out of Git, for a branch experiment, a migration in progress or a
+convention on trial. Each JSON file holds one rule document (the draft's `rule`, without the cases). A `.rerail` file is the rule, with the limits a pack's `.rerail` rule
+has; the files it includes from beside it go in a folder below, such as `.rerail/rules/lib/`.
 
 ```text
-feature/                  a linked worktree of the repository
+acme-web/                 the repository
 └── .rerail/
     └── rules/
         ├── no-legacy-client.json
         └── use-new-logger.json
 ```
 
-**Keep the folder out of Git** unless you mean to share it: add `.rerail/rules/` to `.git/info/exclude`.
+**Keep the folder out of Git** while a rule is an experiment: add `.rerail/rules/` to `.git/info/exclude`.
 
 <details>
-<summary>How worktree rules run</summary>
+<summary>How a repository's own rules run</summary>
 
-- **Scope.** Each rule is on, in its own mode, for every folder in the worktree. The main checkout and other worktrees
-  never see it.
-- **Edits.** A changed file applies at the agent's next edit, with nothing else to do.
-- **Setup.** Nothing to install or add, but the worktree must be started and its repository set up, as for any rule.
-- **Approval.** Each rule runs in Log until you run `rerail rules approve <id>` in the worktree, and again after each edit.
+- **Scope.** Each rule is on, in its own mode, for every folder in the repository. Until its file is committed, it runs
+  only in the checkout that holds the file.
+- **Edits.** A changed file applies at the agent's next edit, with nothing else to do. So does a changed file a
+  `.rerail` rule includes.
+- **Setup.** Nothing to install or add, but Rerail must be started and the repository set up, as for any rule.
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
   the coding agent there.
 
-`/rerail-create` writes a rule here when you ask for this worktree only, or pick it under **Change something** in the
-read-back.
+`/rerail-create` writes a rule you ask for here, as a file on the branch you have checked out: commit it like any other
+change, and everyone using Rerail in the repository gets it once it is merged. To keep a rule to yourself, ask for it on
+this computer only, or pick On this computer only under **Change something** in the read-back. The rules it suggests on
+its own are kept on this computer.
 
 </details>
 
@@ -259,26 +290,28 @@ read-back.
 <summary>Checking what Rerail loaded</summary>
 
 `rerail rules test .rerail/rules/<name>.json` validates a hand-written file and counts its repo matches, as it does a
-draft. It has no cases to run, so a draft with cases is still how you prove a rule.
+draft. It has no cases to run, so a draft with cases is still how you prove a rule. `rerail rules test
+.rerail/rules/<name>.rerail` runs a `.rerail` file's own tests and counts its repo matches the same way, and `rerail
+rules show <id>` prints the file.
 
-`rerail packs list` in the worktree shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
+`rerail packs list` in the repository shows what Rerail loaded, whether it runs, and why a file was left out (invalid, an id
 another rule already has, a rule the engine cannot run):
 
 ```text
-This worktree's own rules, in /src/acme-web-feature/.rerail/rules (pack worktree, here only): 2
+This repository's own rules, in /src/acme-web/.rerail/rules (pack worktree): 2
   Not running: this repo is not set up yet, so no rule runs here. `rerail start` sets it up.
   local:no-legacy-client (code, steer)
-    waiting for approval, runs in Log until then: rerail rules approve local:no-legacy-client
   local:use-new-logger (code, log)
   left out: draft.json: clauses Too small: expected array to have >=1 items
 ```
 
-The `Not running` line shows only while Rerail is off in the worktree or the repo is not set up.
+The `Not running` line shows only while Rerail is off here or the repo is not set up.
 
-In the dashboard for the worktree (`rerail manage`), these rules are the pack **This worktree**. Turning the pack or a
-rule on or off there changes this worktree only. Its Overview lists each left-out file and why, until it is fixed or
-removed.
+In the dashboard (`rerail manage`), these rules are in **Custom rules**, and a rule's details say where it lives: In the
+repo, in `.rerail/rules`. The rules kept on this computer are listed beside them, tagged On this computer. Turning one
+of the repository's own rules on or off there changes it only here, not for anyone else. Its Overview lists each
+left-out file and why, until it is fixed or removed.
 
 </details>
 
-[A worktree's own rules](rule-packs.md#a-worktrees-own-rules) has every check Rerail makes.
+[A repository's own rules](rule-packs.md#a-repositorys-own-rules) has every check Rerail makes.

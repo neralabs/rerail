@@ -64,13 +64,17 @@ their actions, the files they edit) to check them against your rules?
 
 - **Yes** (`--answer allow`): kept in `~/.rerail/consent.json`, never asked again.
 - **No** (`--answer decline`): stops set-up. Rerail stays installed and off.
+- **Yes, from a script** (`--allow-sessions`): kept as the yes is, without using up the run's `--answer`, so the run
+  goes on to the next question in the same command ([Set-up in one command](#set-up-in-one-command)).
 
 <details>
 <summary>Consent details</summary>
 
 - The question comes before set-up reads a repository or connects an agent. A yes also lets Rerail show the
   sessions' events in the dashboard.
-- A yes is kept with the run's folder (`--repo`). Reading that folder is still asked.
+- A yes is kept with the run's folder (`--repo`). Reading that folder is still asked. With `--allow-sessions` the
+  run's `--repo` is the go-ahead to read it, as in any other run that names one.
+- `--allow-sessions` with `--answer allow` or `--answer decline` is an error, and nothing changes.
 - A no connects and starts nothing new, and clears an earlier yes so the next set-up asks again. Agents connected
   before stay until `rerail install --remove`. `rerail` stays on `PATH`; the screen says `rerail install --remove`
   takes it off the computer.
@@ -310,6 +314,7 @@ Set-up asks as a terminal menu, as text a coding agent relays, or as JSON for a 
   Enter answers.
 - **Relay:** otherwise, or with `--relay`, each run prints the next question and exits 0. The agent reruns set-up
   with the person's answer as flags.
+- **Script:** with `--allow-sessions`, a run that stops at a question exits 1 instead and says which flags answer it.
 - **JSON:** `--json` on `rerail setup` and `rerail start` prints one `{ step, screen, question }` object per run.
 
 <details>
@@ -327,6 +332,8 @@ with one command per answer. Answer flags:
 - `--agents <ids>` (`omp,pi,claude-code,codex,cursor`): works on its own or with any answer; no question asks for it.
 - `--packs <id@version,…>`: the exact versions an answer installs; a third party's pack by its package name
   (`@acme/rerail-pack-sql@1.0.0`); `none` for none.
+- `--allow-sessions`: the yes to reading sessions, without using up `--answer`. Never in an answer command: the run
+  that has it records the yes for good.
 
 Each answer run starts from what it is told, so running one twice repeats no earlier step's side effect. Claude
 Code's, Cursor's and Codex's `/rerail-start` runs `rerail start --relay`, and every answer command carries `--relay`,
@@ -350,7 +357,8 @@ rest, and a `%NAME%` in one would expand.
 The JSON object is the only thing on stdout.
 
 - **`step`**: `sessions`, `read-repo`, `confirm-packs`, `pick-packs` or `no-repo` at a question, else `done`,
-  `stopped`, or `error` (exit 1).
+  `stopped`, or `error` (exit 1). With `--allow-sessions` a question exits 1 too, its `screen` ending with the line
+  that says set-up stopped there.
 - **`screen`**: plain text for the person.
 - **`question`**: each option carries its answer key, label, `detail`, and the arguments that give it (`next.args`,
   starting with `setup` and carrying `--json`). An answer that needs a folder or agent ids also carries `input`, the
@@ -366,14 +374,30 @@ The JSON object is the only thing on stdout.
 
 In OMP and Pi, `/rerail-start` always runs this picker through the launcher's `rerail start --json`. Each question's
 text shows as a notice, then the question as a select (a text box for a folder or agent ids); the summary shows when
-set-up ends. In a set-up repository the first step starts Rerail and says so. Closing a picker stops set-up and turns
-nothing on. Without a UI (print mode) it shows `rerail start`'s text. Claude Code, Codex and Cursor relay the
-questions as text.
+set-up ends. In a set-up repository the first step starts Rerail and says so, with the dashboard link, as
+`rerail start` does. Closing a picker stops set-up and turns nothing on. Without a UI (print mode) it shows
+`rerail start`'s text. Claude Code, Codex and Cursor relay the questions as text.
 
 </details>
 
 `rerail install` (see [Commands after set-up](#commands-after-set-up)) still connects coding agents on its own, with
 `--agents <list>`, `--root` and `--dry-run`.
+
+### Set-up in one command
+
+A script, such as the `install` of a Cursor cloud agent's `.cursor/environment.json`, sets a repository up in one run
+by giving every answer at once:
+
+```sh
+npx -y @neralabs/rerail@latest setup --agents cursor --repo "$PWD" --allow-sessions \
+  --answer pick-myself --packs react@0.1.12,rerail-pack-team@0.1.0
+```
+
+- `--allow-sessions` agrees to session reading; `--repo` names the repository and is the go-ahead to start there.
+- `--answer pick-myself --packs …` installs exactly those packs, reading no code; `--packs none` starts with none.
+- A run that starts Rerail exits 0. A run that still stops at a question (no `--packs`, or a pack or version npm
+  doesn't have, which asks for the packs again) exits 1, and its last line says set-up stopped at the question above
+  and which flags answer it.
 
 ## Which Git and Node Rerail runs
 
@@ -454,14 +478,21 @@ rerail settings --session ID --mode log             # save this workspace's defa
 rerail update check      # is a newer version on the channel?
 rerail update            # install it
 rerail reset             # delete this repository's session history, across all worktrees; rules stay
-rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log)
-rerail rules approve     # list the rules and packs that run in Log, waiting for your approval
-rerail rules approve ID  # print a waiting rule's content and approve it so it steers
+rerail scrub             # redact secrets from history earlier versions stored (database, ledgers, held steers, daemon.log), and remove rule child folders a stopped process left
 rerail rules export      # dump your rules and every repository's configuration to ~/.rerail/rules.json
 rerail support-bundle    # write a file of diagnostics to attach to an issue, to ~/rerail-support-bundle.json
 rerail install --remove  # take Rerail out of every coding agent, stop the daemon, back up the database, delete the install
 rerail install --remove --delete-data  # the same, deleting the database, backups, cache, checkouts' session ledgers and the rest of the Rerail home instead
 ```
+
+In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
+running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
+that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
+port the old one had first, so the link still points at it unless another program took that port; each start has a
+new access capability, so a browser that opens it after that restart is asked to run `rerail manage` first. Where no
+daemon runs, `rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says,
+in place of the link, that the daemon is not running and how to start it, as a session's start does. Where no daemon
+could be had for another reason, it shows the link with the reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.
@@ -471,8 +502,9 @@ installing or rebuilding to load them.
 
 The commands are `/rerail`, `/rerail-manage`, `/rerail-create`, `/rerail-start`, `/rerail-stop`, `/rerail-update`,
 `/rerail-uninstall`, `/rerail-help`, `/rerail-show-me` and `/rerail-bug-report` (`$rerail`, `$rerail-manage`, and so
-on in Codex). In Claude Code and Cursor, `/rerail-manage` opens the dashboard as a tab in the Orca or Cursor window it
-runs in, else in the system browser.
+on in Codex). In Claude Code, Cursor and Codex, `/rerail-manage` has the daemon open the dashboard; in OMP and
+Pi, Rerail's extension opens it itself. Either opens it as a tab in the Orca window when running under Orca, else in the
+system browser.
 
 After activating a version, `rerail update` runs that version's `rerail install --refresh`: each connected agent gets
 its commands, skills and hooks and loses retired ones; an agent never connected is left alone. Generated command
@@ -673,6 +705,13 @@ only reads) runs the pending migration steps in one transaction. A failing step 
 that cannot write the file gets an error naming those steps, and the file is left as it was. Once the file has this
 version's shape, an open only reads it, so it does not wait while another process writes, as `rerail scrub` does.
 
+On a large history the steps can hold the write lock for minutes, and the daemon runs them in its start, before it
+answers anything. It logs `rerail: upgrading …` to `daemon.log` and records the upgrade in `rerail.sqlite.upgrading`
+until the steps commit or fail. Meanwhile hooks leave their events in `untaken-events` (up to 256 events and 16 MiB),
+and the daemon checks them once it answers. `rerail status` says the daemon is upgrading, for how long, and how many
+events wait; `rerail update` says it is replacing the daemon; a command that needs the steps, such as `rerail stop`,
+says to try again later ([troubleshooting](troubleshooting.md#the-database-is-being-upgraded-by-another-process)).
+
 Moving each audit's rule provenance to one shared copy is not part of a step: the step adds two tables and a column,
 and records the last audit the database holds; the daemon moves the provenance of the audits up to that one once it
 starts, on a thread of its own, so it keeps answering hooks during the move. Each transaction moves as many audits as
@@ -718,6 +757,13 @@ Most steps add a column or a table, which older versions read correctly: the flo
 the file, and a hook or the status line runs such steps itself. A step an older version would misread raises the
 floor. It waits for the new version's daemon or a command that writes; until then a hook or the status line says to
 run `rerail daemon start`.
+
+A scan request or an audit whose stored JSON is not a JSON array, which only a damaged file or a hand edit leaves,
+fails no step. A step that reads that JSON (a scan request's audit ids, an audit's violations and rule revisions)
+leaves the row out of what it derives, and the process that ran the step names the row once on its error output, which
+is `daemon.log` for the daemon and the terminal for a `rerail` command; a hook's error output reaches no one. The
+audits such a scan request names stay in its session's history, even once the row is mended, since each step runs
+once.
 
 Storing each new audit's rule provenance once sets no floor, so coding agents on different Rerail versions keep
 sharing the file. An older Rerail reads an empty rule provenance for each audit a newer one wrote or moved, in its
@@ -831,7 +877,10 @@ Nothing it deletes can be restored, so export your rules first if you may want t
 <summary>What it deletes</summary>
 
 - **Databases:** `rerail.sqlite` and `harness.sqlite` in the Rerail home, with every file named after them (`-wal`,
-  `-shm`, journals).
+  `-shm`, journals). Set-up keeps `harness.sqlite`, the coding agents' recovery records, in `~/.rerail` whatever the
+  Rerail home, so with `RERAIL_HOME` elsewhere it is deleted from `~/.rerail`, and `~/.rerail` too once it held nothing
+  else. When `~/.rerail` is another Rerail home (it holds `rerail.sqlite` or `current`), the records stay for that
+  home's own uninstall, and the output says so.
 - **Backups:** every earlier backup, `~/.rerail-clean-*`.
 - **Session ledgers:** `<checkout>/.rerail/sessions` of every checkout the database recorded (read before the
   database goes), and the checkout's `.rerail` when the ledgers were all it held. A checkout that no longer exists is

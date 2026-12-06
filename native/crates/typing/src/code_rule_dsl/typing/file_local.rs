@@ -228,6 +228,36 @@ pub fn option_input(rel: &str) -> bool {
 /// Which relations are settings, and how each is keyed, is their makers' to declare (`phased::declared_key`): the
 /// library's `core.rerail` for the project's (`.keyed package_for by_path 1, package by_key, env`), each phase for
 /// its exports. No list here names them.
+pub use crate::code_rule_dsl::logic::front::ast::{BY_PATH, KEYED, SETTING, Setting};
+
+/// The setting `rel` declares in `prog`, whether by decision 0710's `.decl ... setting / keyed / by_path [c]`
+/// qualifiers or by decision 0705's `.keyed` / `.export` declarations (`phased::declared_key`).
+pub fn setting_of(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> Option<Setting> {
+    if let Some(s) = Setting::of(prog.qualifiers().get(rel).into_iter().flatten().map(String::as_str)) {
+        return Some(s);
+    }
+    setting_of_declared(rel)
+}
+
+/// [`setting_of`] read off `Fields` directly, avoiding building the full qualifiers map.
+pub fn setting_of_fields(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, rel: &str) -> Option<Setting> {
+    Setting::of(f.qualifiers_of(rel)).or_else(|| setting_of_declared(rel))
+}
+
+fn setting_of_declared(rel: &str) -> Option<Setting> {
+    match crate::code_rule_dsl::logic::plan::phased::declared_key(rel)? {
+        crate::code_rule_dsl::logic::plan::phased::Keyed::Whole => Some(Setting::Whole),
+        crate::code_rule_dsl::logic::plan::phased::Keyed::ByKey(_) => Some(Setting::Keyed),
+        crate::code_rule_dsl::logic::plan::phased::Keyed::ByPath(c) => Some(Setting::ByPath(c)),
+    }
+}
+
+/// Whether `rel` is one of the project's settings in `prog` (decision 0705 `.keyed`/`.export` or decision 0710
+/// `.decl ... setting/keyed/by_path`).
+pub fn setting_input_in(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> bool {
+    setting_of(prog, rel).is_some()
+}
+
 pub fn setting_input(rel: &str) -> bool {
     crate::code_rule_dsl::logic::plan::phased::declared_key(rel).is_some()
 }
@@ -289,7 +319,7 @@ pub fn path_key_column(rel: &str) -> Option<usize> {
 /// (`setting_input`), or an earlier phase's export (`corpus::phases`), bound once its rows are known. A rule reading
 /// one joins no document by it.
 pub fn run_constant(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> bool {
-    option_input(rel) || setting_input(rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && prog.input_names().iter().any(|i| i == rel))
+    option_input(rel) || setting_input_in(prog, rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && prog.input_names().iter().any(|i| i == rel))
 }
 
 /// Rule `rule`'s `a = b` between two variables, and its `d = @doc(n)` (decision 0091's scope guards), by their slots:

@@ -30,13 +30,9 @@ pub fn files(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Python pack's compiled policies, by file stem.
+/// The Python pack's compiled policies (`json_rule_documents`), by file stem.
 pub fn policies() -> Vec<(String, CompiledCodeRuleDsl)> {
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    documents
+    crate::code_rule_dsl::test_support::json_rule_documents(&pack())
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;

@@ -724,7 +724,7 @@ fn a_syntax_sources_column_bounds_hold_its_rows() {
     // (decision 0431 §4), a key the batch does not hold.
     let mut tree = document(HIDDEN_KEYS + 5, "t.py", "python", src);
     let whole = Placement::Copied { delta: 0, within: [0, src.len() as u32] };
-    tree.guest = Some(Arc::new(Guest { host: 7, file: 7, at: 7 << 32, grammar: "python".to_owned(), role: "file".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::File }));
+    tree.guest = Some(Arc::new(Guest { host: 7, file: 7, at: 7 << 32, grammar: "python".to_owned(), embedding: None, role: "file".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::File }));
     let alone = read(shaped(&store, vec![tree], &projection).unwrap());
     let node = &alone.iter().find(|(n, _)| *n == "node").unwrap().1;
     assert!((0..node.len()).any(|r| node.value(r, 0) == 7), "the tree's nodes are its file's");
@@ -4550,7 +4550,7 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     // spans would be rows of no one relation, and a layered read refuses them).
     let mut value = document(3, "m3.py", "python", "List[int]");
     let whole = Placement::Copied { delta: 0, within: [0, 9] };
-    value.guest = Some(Arc::new(Guest { host: 1, file: 1, at: 1 << 32, grammar: "python".to_owned(), role: "annotation".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::Tape { places: Vec::new() } }));
+    value.guest = Some(Arc::new(Guest { host: 1, file: 1, at: 1 << 32, grammar: "python".to_owned(), embedding: None, role: "annotation".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::Tape { places: Vec::new() } }));
     values.add(&[3], &[1], grower.admit(&store, vec![value], &[], &tests, binding, &projection).unwrap());
     assert!(within.len() > before.0 && docof.len() > before.1, "the value's rows are the chunk's too: {before:?}");
     let solved = within.in_block_whole().expect("within: the axis solved on the host into one relation in its block");

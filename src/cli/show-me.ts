@@ -11,10 +11,9 @@ import { parseArguments } from "../daemon/daemon.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import type { RepositoryKey } from "../engine/catalog/repository-model.js";
-import { lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import { addAttachment, removeAttachment } from "../engine/catalog/rule-configuration.js";
-import { removeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
-import { approve, ruleSubject } from "../engine/catalog/rule-approval.js";
+import { removeLibraryRule, storedLibraryRows, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, ruleAttachments } from "../engine/storage/schema.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
@@ -86,10 +85,12 @@ function fileOwner(file: string): "absent" | "demo" | "foreign" {
  * stored row, so a row this build cannot read back (quarantined) is still someone else's unless it is the demo's.
  */
 function ruleOwner(database: RerailDatabase): "absent" | "demo" | "foreign" {
-  const row = database.select().from(libraryRules).where(eq(libraryRules.ruleId, SHOW_ME_RULE_ID)).get();
+  const [row] = storedLibraryRows(database, eq(libraryRules.ruleId, SHOW_ME_RULE_ID));
   if (row === undefined) return "absent";
-  const stored = row.document as { rule?: { description?: unknown } } | null;
-  return row.kind === "code" && stored?.rule?.description === SHOW_ME_DESCRIPTION ? "demo" : "foreign";
+  const stored = row.document;
+  // A document that is no JSON object, which only a damaged file or a hand edit leaves, is not the demo's.
+  const rule = typeof stored === "string" ? undefined : stored.rule as { description?: unknown } | null | undefined;
+  return row.kind === "code" && rule?.description === SHOW_ME_DESCRIPTION ? "demo" : "foreign";
 }
 
 /** Delete the demo file when it is the demo's own; anyone else's file is left alone. */
@@ -130,10 +131,11 @@ export function startShowMe(repo: string, databasePath = defaultRerailDatabasePa
     if (fileOwner(file) === "foreign") throw new ShowMeError(`${file} was not written by the demo, so the demo left it alone. Move it, then try again.`);
     if (ruleOwner(database) === "foreign") throw new ShowMeError(`Your library has a rule ${SHOW_ME_RULE_ID} the demo did not add, so the demo left it alone.`);
     removeDemoFile(file);
-    const { repositoryKey } = recordCheckout(database, workspace);
-    // The demo's rule is Rerail's own text, run because the person asked for the demo: approved as it is written.
-    const stored = upsertLibraryRule(database, loadRuleCatalog(), SHOW_ME_RULE, "code");
-    approve(database, ruleSubject(SHOW_ME_RULE_ID, stored.payloadHash));
+    const by = cliRecordedBy();
+    const checkout = recordCheckout(database, workspace, by);
+    refuseUnacceptedForAgent(database, checkout, by);
+    const { repositoryKey } = checkout;
+    upsertLibraryRule(database, loadRuleCatalog(), SHOW_ME_RULE, "code");
     addAttachment(database, { repositoryKey, sourceKind: "library_rule", sourceId: SHOW_ME_RULE_ID, folder: "" });
   } finally {
     database.$client.close();

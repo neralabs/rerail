@@ -16,32 +16,30 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
- * Who publishes a pack, as the page names it: "By Rerail", "In this worktree", "By @acme · not reviewed", and for one
+ * The list of the rules that come from no installed pack: the checkout's own (`.rerail/rules`) and the ones kept on
+ * this computer (the library). It is named for what it holds, never for who wrote a rule: Rerail cannot know that.
+ */
+export const CUSTOM_RULES = "Custom rules";
+/** The two places a custom rule lives, as its row, its details and the Filter say them. */
+export const IN_REPO = "In the repo";
+export const ON_COMPUTER = "On this computer";
+/**
+ * Who publishes a pack, as the page names it: "By Rerail", "In this repository", "By @acme · not reviewed", and for one
  * installed from a folder or tarball "From a folder · not reviewed" (a third party's: "By @acme · From a folder · not
  * reviewed"). A third party is always marked as one, so a scope that reads like Rerail's (`@rerail`) is never mistaken
  * for it, and a folder never passes for Rerail's published pack whatever its package.json says.
  */
 export const publisherLabel = pack => {
-  if (isWorktreePack(pack)) return "In this worktree";
+  if (isWorktreePack(pack)) return "In this repository";
   if (isRerailPack(pack)) return "By Rerail";
   const by = pack.publisher === "rerail" ? "" : `By ${pack.publisher} · `;
   return pack.installedFrom === undefined ? `${by}not reviewed` : `${by}From a ${pack.installedFrom} · not reviewed`;
 };
-/** A pack as a rule's origin names it: its name, with its publisher when that is a third party ("Acme SQL · By @acme · not reviewed"). */
-export const packOriginName = pack => (isRerailPack(pack) || isWorktreePack(pack) ? pack.name : `${pack.name} · ${publisherLabel(pack)}`);
-
-/** Whether a rule (or a pack, from `GET /api/rule-packs`) waits for a person's approval, and runs in Log until then. */
-export const awaitingApproval = item => item.approval?.approved === false;
-
 /**
- * Whether a rule is one created by you (the library) that waits for your approval: `/rerail-create` adds the rules it
- * finds there, unapproved, so they run in Log until you approve them. A worktree's own rules and packs Rerail did not
- * publish are not: someone else wrote those, and each is read on its own page before it is approved. Nor is an edited
- * copy (of a rule Rerail ships, or of your approved rule a coding agent edited): approving it turns the original off
- * where the copy is added, which its page says.
+ * A pack as a rule's origin names it: its name, with its publisher when that is a third party ("Acme SQL · By @acme ·
+ * not reviewed"). The checkout's own rules are listed in Custom rules, so that is their origin's name.
  */
-export const awaitingYourApproval = stored => awaitingApproval(stored) && !isFromPack(stored) && stored.approval.subject.kind === "rule"
-  && !stored.copiedFromRuleId;
+export const packOriginName = pack => (isWorktreePack(pack) ? CUSTOM_RULES : isRerailPack(pack) ? pack.name : `${pack.name} · ${publisherLabel(pack)}`);
 
 /** The origin of a rule that came in a rule pack this page does not know (its pack was removed): no publisher is claimed. */
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
@@ -130,10 +128,13 @@ export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stor
 export const isLog = stored => ruleMode(stored) === "log";
 /**
  * How Rerail handled one past violation, as recorded then (the rule may have changed mode since): logged when the
- * audit ran in Log mode or the rule was in Log mode, the same `logged` the session row's steered count reads. Block
- * shows as Steered (not in this version).
+ * audit ran in Log mode or the rule was in Log mode; steered when a steer of it reached the coding agent (`delivered`,
+ * read from the ledger's receipts, as the session's own Steered count is); unsent when it was on Steer and no steer of
+ * it has reached the agent: Rerail dropped it (a newer edit of its file, or the session's end) or has yet to send it,
+ * or the repository's own audit found it, with no session. An answer without `delivered` (an older daemon's) reads
+ * steered. Block shows as Steered (not in this version).
  */
-export const violationOutcome = finding => (finding.logged ? "logged" : "steered");
+export const violationOutcome = finding => (finding.logged ? "logged" : finding.delivered === false ? "unsent" : "steered");
 
 /** One sentence per mode, as the rule panel explains it. */
 export const MODE_PLAIN = {
@@ -248,11 +249,9 @@ function storedRule(entry) {
     inactive: entry.inactive ?? null,
     revision: entry.revision,
     addedAt: entry.addedAt ?? null,
-    // Present for a rule Rerail did not publish: until `approved`, it runs in Log (`mode` says so).
-    approval: entry.approval ?? null,
-    // An edited copy (`<id>-copy`, of a rule Rerail ships or of your approved rule): the rule it was copied from.
-    copiedFromRuleId: entry.copiedFromRuleId ?? null,
     updatedAt: entry.updatedAt ?? null,
+    // The By Rerail rule an edited copy was made from; null for any other rule (`render/rule-changes.js`).
+    copiedFromRuleId: entry.copiedFromRuleId ?? null,
   };
 }
 
@@ -268,16 +267,30 @@ const folderState = entry => ({
 });
 
 /**
- * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Log only (recorded
- * on Log, so the coding agent was not told), Declined (a steer the agent declined with `rerail feedback`, even when
- * another audit recorded it on Log), or Steered (sent to the agent, and not declined). History by rule's chips and
- * Overview's Violations steered both read it. An answer without the declined counts reads none declined.
- * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number }} a
- * @returns {{ all: number, logged: number, steered: number, declined: number }}
+ * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (a steer
+ * the agent declined with `rerail feedback`), else Log only (recorded on Log by every audit that saw it, so the agent
+ * was not told; one steered by any audit, though another logged it, is not), else Steered (a steer of it reached the
+ * agent), else Not sent (on Steer, and no steer of it reached the agent). Unattributed violations are in none of them.
+ * History by rule's chips and Overview's Violations steered both read it. An answer without the declined counts reads
+ * none declined; one without `deliveredViolations` reads none not sent.
+ * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }} a
+ * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
 export function violationOutcomes(a) {
   const all = a.distinctViolations;
   const declined = Math.min(a.declinedViolations ?? 0, all);
   const logged = Math.max(0, Math.min((a.loggedViolations ?? 0) - (a.declinedLoggedViolations ?? 0), all - declined));
-  return { all, logged, steered: all - logged - declined, declined };
+  const onSteer = all - logged - declined;
+  const steered = Math.min(deliveredNotDeclined(a) ?? onSteer, onSteer);
+  return { all, logged, steered, unsent: onSteer - steered, declined };
+}
+
+/**
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is Log only), those
+ * not declined: the daemon counts the declined ones among them (`declinedDeliveredViolations`), since a declined
+ * violation is not always a delivered one. Undefined without the delivered count.
+ */
+function deliveredNotDeclined(a) {
+  if (a.deliveredViolations === undefined) return undefined;
+  return Math.max(0, a.deliveredViolations - (a.declinedDeliveredViolations ?? 0));
 }

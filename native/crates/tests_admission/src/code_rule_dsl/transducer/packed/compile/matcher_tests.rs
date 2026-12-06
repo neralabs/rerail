@@ -9,7 +9,7 @@ use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::matcher::{GrammarMatcher, MatchTree, Stop, match_tree, node_at};
 use crate::code_rule_dsl::model::{ClauseKind, Query};
 use crate::code_rule_dsl::tape::{Grammar, TapeImage};
-use crate::code_rule_dsl::test_support::CAPABILITIES;
+use crate::code_rule_dsl::test_support::{CAPABILITIES, json_rule_documents};
 use ast_grep_core::AstGrep as Root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -58,13 +58,9 @@ fn a_restored_document_lies_where_the_device_reads_it() {
     assert!(doc.in_place().is_some(), "the document is not in place");
 }
 
-/// The Python pack's AST clauses: (policy/clause, matcher).
+/// The Python pack's AST clauses (`json_rule_documents`): (policy/clause, matcher).
 fn clauses() -> Vec<(String, crate::code_rule_dsl::CompiledCodeRuleDsl)> {
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    documents
+    json_rule_documents(&pack())
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;

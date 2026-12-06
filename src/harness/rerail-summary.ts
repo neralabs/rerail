@@ -7,10 +7,18 @@ export interface RerailSummaryInput {
   presentation: SessionPresentation | null;
   /** The repository's state when there is no session presentation; ignored otherwise. */
   repositoryState: SummaryState;
+  /**
+   * False where a coding agent's session recorded this checkout and no person accepted it, which reads as not set up;
+   * the session presentation's own `accepted` decides when there is one.
+   */
+  accepted?: false;
+  /**
+   * True where this host's `/rerail-start` runs as the person, not as the coding agent (Rerail's OMP and Pi extension), so
+   * it accepts a checkout no person accepted.
+   */
+  startAccepts?: true;
   /** Rules on in this repository, for the no-session form. */
   ruleCount: number | null;
-  /** Rules and packs on in this repository that run in Log waiting for the person's approval, for the no-session form. */
-  awaitingApproval: number | null;
   /** The dashboard's rules page, when a daemon answers. */
   rulesUrl: string | null;
   repositoryName: string;
@@ -30,19 +38,25 @@ const NOT_ANSWERING: readonly string[] = [
 const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>
   [`○ Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];
 
-const notSetUpLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>
-  [`○ Rerail is on in ${repositoryName}, which is not set up yet: no rules are checked.`, `  Set it up with ${sigil}rerail-start (rerail start).`];
+/**
+ * A checkout no person accepted reads as not set up. In Claude Code, Cursor and Codex, `/rerail-start` runs in the
+ * agent's session and cannot accept it (`refuseUnacceptedForAgent`), so only `rerail start` in the person's own terminal
+ * is named; where the host's `/rerail-start` runs as the person (`startAccepts`), it is named first.
+ */
+const notSetUpLines = (input: RerailSummaryInput): string[] => {
+  const { repositoryName, sigil } = input;
+  if ((input.presentation === null ? input.accepted : input.presentation.accepted) === false) {
+    return [
+      `○ Rerail is on in ${repositoryName}, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.`,
+      input.startAccepts === true
+        ? `  Accept it with ${sigil}rerail-start, or \`rerail start\` here in a terminal of your own.`
+        : "  Accept it with `rerail start` here, in a terminal of your own.",
+    ];
+  }
+  return [`○ Rerail is on in ${repositoryName}, which is not set up yet: no rules are checked.`, `  Set it up with ${sigil}rerail-start (rerail start).`];
+};
 
 const onLine = ({ repositoryName }: RerailSummaryInput): string => `● Rerail is on in this repo · ${repositoryName}`;
-
-/**
- * `N to approve, running in Log`, linked to the dashboard, whose Overview lists them, or to `rerail rules approve`,
- * which lists them too; nothing when none wait.
- */
-function awaitingLines(awaiting: number | null, rulesUrl: string | null): string[] {
-  if (awaiting === null || awaiting === 0) return [];
-  return [`  ${awaiting} to approve, running in Log → ${rulesUrl ?? "rerail rules approve"}`];
-}
 
 /**
  * The headline without a session (Cursor, or OMP/Pi where none is attached): from the repository's state. Every state
@@ -71,7 +85,6 @@ function startedLines(input: RerailSummaryInput): string[] {
   const { ruleCount, rulesUrl } = input;
   const lines = [onLine(input)];
   if (ruleCount !== null) lines.push(`  ${plural(ruleCount, "rule")}`);
-  lines.push(...awaitingLines(input.awaitingApproval, rulesUrl));
   if (rulesUrl !== null) lines.push(`  Manage rules → ${rulesUrl}`);
   return lines;
 }
@@ -99,9 +112,9 @@ function headline(input: RerailSummaryInput): readonly string[] {
     case "unavailable":
       return [onLine(input), "  This session could not be read."];
     case "on": {
-      const { rules, steered, awaitingApproval } = presentation.counts ?? { rules: null, steered: null, awaitingApproval: null };
+      const { rules, steered } = presentation.counts ?? { rules: null, steered: null };
       const coverage = rules === null ? "rules unavailable" : plural(rules, "rule");
-      const lines = [onLine(input), `  ${coverage} · ${steeringText(steered)}`, ...awaitingLines(awaitingApproval, input.rulesUrl)];
+      const lines = [onLine(input), `  ${coverage} · ${steeringText(steered)}`];
       if (presentation.url !== null) lines.push(`  See what it logged → ${presentation.url}`);
       return lines;
     }

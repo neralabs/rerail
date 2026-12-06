@@ -12,7 +12,7 @@ use super::*;
 use crate::code_rule_dsl::facts::observe::roots::directory_root;
 use crate::code_rule_dsl::matcher::{GrammarMatcher, match_tree, node_at};
 use crate::code_rule_dsl::model::{ClauseKind, Query};
-use crate::code_rule_dsl::test_support::CAPABILITIES;
+use crate::code_rule_dsl::test_support::{CAPABILITIES, json_originals, json_rule_documents};
 use crate::content_store::ContentStore;
 use ast_grep_core::AstGrep as Root;
 use std::collections::BTreeMap;
@@ -373,13 +373,9 @@ fn the_wave_is_one_evaluation_on_metal() {
     assert!(outcome.dispatches <= crate::code_rule_dsl::transducer::packed::metal_backend::launch::KERNEL_LAUNCH_LIMIT, "the launch budget's target");
 }
 
-/// The Python pack's compiled policies, by file stem (the clauses' `policy` prefix).
+/// The Python pack's compiled policies (`json_rule_documents`), by file stem (the clauses' `policy` prefix).
 fn policies() -> Vec<(String, crate::code_rule_dsl::CompiledCodeRuleDsl)> {
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    documents
+    json_rule_documents(&pack())
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
@@ -420,10 +416,10 @@ fn the_findings_follow_ws_anchors_suppressions_and_ceilings() {
     let (store, paths) = ingested_sources(&sources);
     let mut policies = policies();
     let e722 = std::fs::read_to_string(pack().join("candidates/rules/ruff-e722-bare-except.json"))
-        .or_else(|_| std::fs::read_to_string(pack().join("rules/ruff-e722-bare-except.json")))
+        .or_else(|_| std::fs::read_to_string(json_originals("python").join("ruff-e722-bare-except.json")))
         .unwrap();
     let e731 = std::fs::read_to_string(pack().join("candidates/rules/ruff-e731-lambda-assignment.json"))
-        .or_else(|_| std::fs::read_to_string(pack().join("rules/ruff-e731-lambda-assignment.json")))
+        .or_else(|_| std::fs::read_to_string(json_originals("python").join("ruff-e731-lambda-assignment.json")))
         .unwrap();
     let probe = |text: &str, id: &str, edit: &dyn Fn(&mut serde_json::Value)| {
         let mut document: serde_json::Value = serde_json::from_str(text).unwrap();

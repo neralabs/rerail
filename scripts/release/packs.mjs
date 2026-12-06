@@ -4,7 +4,7 @@
 // but not on npm is planned again by every later run (planPacks), so any re-run or the next push publishes it, which
 // npm's refusal to publish over a version it has makes safe.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -488,8 +488,9 @@ export function syncPackLockfile(lock, packs) {
 }
 
 /**
- * What a vitest JSON report of test/engine/catalog/packs.test.ts says against publishing `ids`: each pack's tests
- * ran, none failed, and at least `checkCount` checks passed (a filter matching nothing would otherwise pass).
+ * What a vitest JSON report of the pack validation (test/engine/catalog/packs.test.ts and packs-rerail/)
+ * says against publishing `ids`: each pack's tests ran, none failed, and at least `checkCount` checks passed (a filter
+ * matching nothing would otherwise pass).
  */
 export function gateFailures(report, ids, checkCount) {
   const results = report.testResults.flatMap((file) => file.assertionResults);
@@ -515,4 +516,32 @@ export function packIds(args, packs = listPacks()) {
   const unknown = args.filter((id) => !known.has(id));
   if (unknown.length > 0) throw new Error(`not a pack under packs/: ${unknown.join(", ")}`);
   return args;
+}
+
+/**
+ * Gathers the tarballs of the release workflow's validate jobs, downloaded into `parts` as one `packed-<id>` folder each
+ * (packs-pack.ts's tarball and one-entry manifest.json), into the one folder `out` the tag and publish jobs read: the
+ * tarball of each pack `ids` names, the plan's, and one manifest.json in that order. Reads only the planned packs'
+ * folders, since a run's artifacts outlive its attempts: re-running every job after a partial publish plans fewer
+ * packs, and the earlier attempt's folders of the others are downloaded too. Throws unless each planned pack's folder
+ * holds its own manifest and tarball.
+ */
+export function collectTarballs(parts, out, ...ids) {
+  const collected = ids.map((id) => packedEntry(join(parts, `packed-${id}`), id));
+  mkdirSync(out, { recursive: true });
+  for (const { folder, entry } of collected) {
+    copyFileSync(join(folder, entry.file), join(out, entry.file));
+    console.log(`collected ${entry.name}@${entry.version}`);
+  }
+  writeFileSync(join(out, "manifest.json"), `${JSON.stringify(collected.map(({ entry }) => entry), null, 2)}\n`);
+}
+
+/** The manifest entry of pack `id` in its validate job's `folder`; throws unless the folder holds that pack alone. */
+function packedEntry(folder, id) {
+  const manifestPath = join(folder, "manifest.json");
+  if (!existsSync(manifestPath)) throw new Error(`${id} was planned but not packed: no ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (manifest.length !== 1 || manifest[0].id !== id) throw new Error(`${folder} holds ${manifest.map((entry) => entry.id).join(", ") || "no pack"}, not ${id} alone`);
+  if (!existsSync(join(folder, manifest[0].file))) throw new Error(`${id}: its manifest names ${manifest[0].file}, which ${folder} does not hold`);
+  return { folder, entry: manifest[0] };
 }

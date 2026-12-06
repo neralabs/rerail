@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import { execFile } from "../../engine/child-process.js";
+import { markAgentShell, OMP_AGENT_VARIABLE } from "../../engine/agent-session.js";
 import type * as RepositoryStart from "../../runtime/repository-start.js";
 import {
   assistantAbortEvent,
@@ -17,7 +18,6 @@ import {
   sendNativeDeliveries,
   resultWithSteers,
   STEER_LINE_MESSAGE_TYPE,
-  callEvent,
   resultEvent,
   turnEndEvent,
   userPromptEvent,
@@ -44,6 +44,8 @@ import { SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, type SessionNoteRules } fr
 import { registerConversationRulesTool } from "./tool.js";
 import { conversationRulesEnabled, semanticToolsEnabled } from "../../engine/experimental-features.js";
 import { registerOmpSteerRenderer } from "./steer-renderer.js";
+import { ompCallEvent, ompSession } from "./omp-events.js";
+import { noteSubagentSpawn } from "./omp-lineage.js";
 export { EVENTS_DROPPED_ENTRY_TYPE, MATCH_ENTRY_TYPE, MUTATION_ENTRY_TYPE, TURN_ENTRY_TYPE } from "../../runtime/session-state.js";
 
 
@@ -142,6 +144,9 @@ export function deliverOmpGuidance(pi: Pick<ExtensionAPI, "sendMessage">, delive
 
 export function createConversationRulesExtension(options: ConversationRulesOptions = {}): ExtensionFactory {
   return function conversationRulesExtension(pi: ExtensionAPI): void {
+    // OMP's shell tool inherits OMP's environment and sets no variable of its own that says an agent runs the command:
+    // without one, `rerail start` the agent runs reads as the person's (`agentSession`).
+    markAgentShell(process.env, OMP_AGENT_VARIABLE);
     pi.setLabel("Cosine Rules");
     registerOmpSteerRenderer(pi);
 
@@ -159,6 +164,8 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
     let indexing: Indexing | undefined;
     /** The session OMP is in: set when a session event delivers it, so a runtime of a session OMP left cannot write into this one. */
     let liveSessionId: string | undefined;
+    /** Each session this extension built, so a rebuild keeps the lineage its first build took. */
+    const builtSessions = new Map<string, AdapterSession & { host: "omp" }>();
 
     const activeSemantic = (): NativeSemanticToolRuntime => {
       if (semantic === undefined) throw new Error("rerail semantic tools received an event before session_start");
@@ -308,6 +315,7 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       reportDropped: count => presentation.dropped(count),
       // With no runtime left, the footer follows the failing session, so it can say what is being dropped.
       failed: ctx => { if (remote === undefined) presentation.start(ctx); },
+      say: (ctx, line) => ctx.ui.notify(line, "info"),
       recorder: sessionId => remote !== undefined && activeSession?.sessionId === sessionId ? remote : undefined,
     });
     const attach = (ctx: ExtensionContext): Promise<void> => {
@@ -391,7 +399,10 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
 
     const initializeNow = async (ctx: ExtensionContext, options_: InitializeOptions = {}): Promise<void> => {
       if (options_.onlyIfCurrent === true && currentContext !== ctx) return;
-      const session = { host: "omp", sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd } satisfies AdapterSession;
+      const sessionId = ctx.sessionManager.getSessionId();
+      const built = builtSessions.get(sessionId);
+      const session = built === undefined ? ompSession(sessionId, ctx.cwd) : { ...built, cwd: ctx.cwd };
+      builtSessions.set(sessionId, session);
       const databasePath = options.databasePath === undefined ? undefined : resolve(ctx.cwd, options.databasePath);
       if (!await rerailStarted(ctx.cwd, databasePath)) {
         // Nothing runs here; the footer still says so, without a daemon to ask.
@@ -586,17 +597,16 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
     });
 
     // Awaited hooks bracket the actual tool; execution notifications can arrive after the write.
-    pi.on("tool_call", (event) => {
+    pi.on("tool_call", (event, ctx) => {
       codeRuleTools.set(event.toolCallId, event.toolName);
       return contained("tool_call", sequenceCodeRuleEvent(async () => {
-        await ingestEvent(sessionId => callEvent(
-          sessionId,
-          `tool-call:${event.toolCallId}`,
-          event.toolCallId,
-          event.toolName,
-          event.input,
-        ), undefined, { quietAttachFailure: true });
+        await ingestEvent(sessionId => ompCallEvent(sessionId, event, ctx.cwd), undefined, { quietAttachFailure: true });
       }));
+    });
+    // A `task` subagent starts a session of its own in this process; the spawn tells that session whose it is.
+    pi.on("before_subagent_spawn", () => {
+      if (activeSession !== undefined) noteSubagentSpawn(activeSession.sessionId);
+      return undefined;
     });
     pi.on("tool_result", async (event) => {
       codeRuleTools.delete(event.toolCallId);

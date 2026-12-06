@@ -2,7 +2,7 @@
 
 A suggestion is worth making only when evidence from this repo shows the agent breaking the rule, or would break it, and when
 steering on it would make the code better. This page covers where that evidence comes from, how to judge a candidate, and what the
-shortlist carries into the approval list.
+shortlist carries into the list of rules added.
 
 ## Where the evidence comes from
 
@@ -61,7 +61,8 @@ Signals that predict a bad rule before any agent runs:
 - The existing code already breaks it hundreds of times. This flagged every bad rule on a large repo.
 - The steer says "remove" or "delete".
 - The rule's purpose is formatting, which belongs to the formatter.
-- The rule depends on a fact it cannot see, such as compiler settings or another file.
+- The rule depends on a fact it cannot see, such as compiler settings or the environment it runs in. Another file in the
+  repository is not such a fact: a rule can read one file against another.
 
 ## Scoring a candidate
 
@@ -91,8 +92,8 @@ Score each one and keep the best five at most.
 ## The shortlist
 
 The shortlist is the at most five candidates you go on to write and test, best first. You don't show it as a list to pick
-from: the ones that pass are added in Log, and the person sees them in Suggest's approval list
-([SKILL.md, Suggest step 6](../SKILL.md#suggest)). For each candidate, keep what the approval list needs:
+from: the ones that pass are added in the mode each draft sets, and the person sees them in Suggest's list of rules
+added ([SKILL.md, Suggest step 6](../SKILL.md#suggest)). For each candidate, keep what that list needs:
 
 - **From**: where it came from. Quote the person's words at most 80 characters long, and give dates, not session ids:
   `You corrected this 3 times, last: '<quote>' (Oct 12)`, `CLAUDE.md: '<quote>'`, `140 files use logger, 3 use console.log`,

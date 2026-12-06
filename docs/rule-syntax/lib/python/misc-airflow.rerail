@@ -4,7 +4,8 @@
 //
 // Interface
 //   air_ref(e, at, q)        e reads q: a Name in load context, or an Attribute, that resolves to q through
-//                            imports; at is where Ruff reports: the name, or the attribute's last part
+//                            imports; at is where Ruff reports: the name, or the attribute's last part. A name
+//                            imported again from elsewhere before e reads the later import only, as in Ruff
 //                              from airflow.hooks.S3_hook import S3Hook
 //                              S3Hook()                      air_ref(<S3Hook>, <S3Hook>, "airflow.hooks.S3_hook.S3Hook")
 //                              airflow.hooks.S3_hook.S3Hook  air_ref(<the attribute>, <S3Hook>, …)
@@ -41,7 +42,24 @@
 seen_ask("airflow").
 .decl air_ref(e: node, at: node, q: symbol)
 air_ref(e, e, q) :- ast_name(e, _), expr_ctx(e, "load"), ruff_qual(e, q), prefix("airflow", q), docof(e, d),
-    seen_module(d, "airflow").
+    seen_module(d, "airflow"), !air_reimported(e, q).
+// air_reimported(e, q): an import gave e's name q, but e reads another import of it: a later one still before e
+// in that scope, or, where e runs at the module's top level (in order, not deferred as a def's body is), one
+// before e when q's comes after it:
+//   from airflow.providers.mysql.datasets.mysql import sanitize_uri
+//   sanitize_uri                  air_reimported(<sanitize_uri>, "airflow.providers.trino.datasets.trino.sanitize_uri")
+//   from airflow.providers.trino.datasets.trino import sanitize_uri
+//   sanitize_uri                  air_reimported(<sanitize_uri>, "airflow.providers.mysql.datasets.mysql.sanitize_uri")
+.decl air_reimported(e: node, q: symbol)
+air_reimported(e, q) :- ast_name(e, x), expr_ctx(e, "load"), look(e, x, s), binding(s, x, a, "import"),
+    air_import_q(a, q), binding(s, x, b, "import"), a < b, b < e, air_import_q(b, q2), q2 != q.
+air_reimported(e, q) :- ast_name(e, x), expr_ctx(e, "load"), look(e, x, s), kind(s, "module"), nearest(e, s, scope),
+    binding(s, x, a, "import"), air_import_q(a, q), e < a, binding(s, x, b, "import"), b < e, air_import_q(b, q2),
+    q2 != q.
+.decl air_import_q(a: node, q: symbol)  // the qualified name import alias a binds its local name to
+air_import_q(a, @dot(m, y)) :- import_alias(_, a, m, y, _), y != "".
+air_import_q(a, m) :- import_alias(_, a, m, "", _), kind(a, "aliased_import").
+air_import_q(a, @head(m)) :- import_alias(_, a, m, "", _), kind(a, "dotted_name").
 air_ref(e, a, q) :- kind(e, "attribute"), field(e, "attribute", a), ruff_qual(e, q), prefix("airflow", q),
     docof(e, d), seen_module(d, "airflow").
 .decl air_kw(c: node, x: symbol, n: node)

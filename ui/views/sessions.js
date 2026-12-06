@@ -346,7 +346,7 @@ function renderStats(sess) {
   const violations = sessionViolationTotal(sess.sessionId) ?? sess.violationCount ?? 0;
   setCount(v.violations, violations, plural(violations, "violation"));
   // A deep-linked session past the loaded list has no list row, so no steered count to show.
-  setCount(v.steered, sess.steeredViolations ?? 0, "steered", true);
+  setCount(v.steered, violationCounts(sess).steered, "steered", true);
   setCount(v.declined, sessionDeclinedTotal(sess), "declined", true);
   setAttr(v.declined, "title", "Steered violations whose steer the coding agent declined, with its reason on each card.");
 }

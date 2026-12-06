@@ -38,7 +38,7 @@ lz4-sys = "=1.11.1"
 # Suffix arrays on the CPU, the reference and the cost measure for the device's (SA-IS, one thread: libsais).
 libsais-sys = { version = "=0.2.0", default-features = false }
 # Dictionaries trained from a tape's pieces (zstd's trainers), for 16z's matches across pieces (decision 0727).
-zstd = "=0.14.4"
+zstd = "=0.14.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.33.0"

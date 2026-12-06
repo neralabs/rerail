@@ -1479,8 +1479,8 @@ describe("mechanical code rule regressions", () => {
     await writeFile(capabilitiesPath, await readFile(join(bundledCodeRuleDslDirectory(), "capabilities.json")));
     const json = testCodeRuleCatalog([needleCodeRule(1)], capabilitiesPath);
     const rerailRule: RerailRuleEntry = {
-      id: "rr-lib-rule", path: join(root, "rr-lib-rule.rerail"), placement: [{ folder: "", mode: "steer" }], files: [],
-      scope: { include: ["lib/**/*.py"], exclude: [], text: [] }, language: "python",
+      id: "rr-lib-rule", placement: [{ folder: "", mode: "steer" }], files: [], config: null,
+      documents: [{ path: join(root, "rr-lib-rule.rerail"), scope: { include: ["lib/**/*.py"], exclude: [], text: [] }, language: "python" }],
       provenance: { ruleId: "rr-lib-rule", revision: 1, payloadHash: "hash", source: { kind: "pack", id: "rr", packId: "rr" }, repositoryKey: "repository", checkoutPath: root, placement: [] },
     };
     const catalog: CodeRuleDslCatalog = {
@@ -1510,27 +1510,30 @@ describe("mechanical code rule regressions", () => {
         edits: [{ path: "lib/report.py", language: "python", generatedText: "assert True\n" }],
       });
       await enforcer.settleGeneratedEdits();
-      expect([...audits.values()].filter(audit => audit.scope === "repository" && audit.origin === "ongoing")).toEqual([]);
+      // The write's own `.rerail` check is an audit of the `.rerail` rule alone; no audit carries the JSON rule.
+      const ongoing = [...audits.values()].filter(audit => audit.scope === "repository" && audit.origin === "ongoing");
+      expect(ongoing.flatMap(audit => audit.ruleRevisions.map(rule => rule.ruleId))).not.toContain("test:needle");
     } finally { await enforcer.close(); }
   });
 
-  // A change no session made is recorded once, for the repository, in Log: a `.rerail` run's audit and steer would be
-  // the recording session's own, as if it had made the change.
-  it.each([["session", 1], ["repository", 0]] as const)("gathers a %s-owned write for the checkout's .rerail runs %i times", async (owner, gathered) => {
+  // A change no agent made is checked for the repository, in Log (`rr-edit-checks.ts`): its owner goes with it. One only
+  // another session's agent claims is that session's to check.
+  it.each([
+    ["writer", {}, "session"],
+    ["unattributed", { attribution: "unattributed" }, "repository"],
+    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }] }, undefined],
+  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner", async (name, attributed, owner) => {
     const { recorder } = recordingAudits();
     const enforcer = await rerailOnlyFixture(recorder, "touched-files");
     const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);
     try {
-      await enforcer.openWorkspace(`rerail-${owner}`);
-      await enforcer.auditGeneratedEdits(`rerail-${owner}`, {
-        revision: 1,
-        checkpoints: ["edit"],
-        mode: owner === "repository" ? "log" : "steer",
-        owner,
-        edits: [{ path: "lib/report.py", language: "python", generatedText: "assert True\n" }],
-      });
+      await enforcer.openWorkspace(`rerail-${name}`);
+      const mode = owner === "repository" ? "log" : "steer";
+      const edits = [{ path: "lib/report.py", language: "python" as const, generatedText: "assert True\n" }];
+      await enforcer.auditGeneratedEdits(`rerail-${name}`, { revision: 1, checkpoints: ["edit"], mode, attributed, edits });
       await enforcer.settleGeneratedEdits();
-      expect(gather).toHaveBeenCalledTimes(gathered);
+      if (owner === undefined) expect(gather).not.toHaveBeenCalled();
+      else expect(gather).toHaveBeenCalledExactlyOnceWith(edits, 1, "touched-files", mode, owner);
     } finally {
       gather.mockRestore();
       await enforcer.close();
@@ -1997,7 +2000,7 @@ describe("mechanical code rule regressions", () => {
       expect(requestSteer).toHaveBeenCalledTimes(1);
       expect(requestSteer.mock.calls[0]![2]).toBe([
         "Rerail found 1 problem in your last edit:",
-        "- web/App.tsx:2:15 — Log user through the logger [test:logger]",
+        "- `web/App.tsx:2:15` — Log user through the logger [test:logger]",
         "  Suggested fix: replace 2:3–2:20 with `logger.info(user)`",
         "Fix it, or tell the user in one line why you won't and run `rerail feedback test:logger '<that line>'`.",
       ].join("\n"));

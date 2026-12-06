@@ -1,24 +1,45 @@
 /** What `rerail status` says of the folder it runs in. */
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
-import { PACKAGE_ROOT, RERAIL_DATABASE_FILE } from "../../../src/engine/index.js";
+import Database from "better-sqlite3";
+import { afterAll, describe, expect, it, type TestContext } from "vitest";
+import { LOCKS_DIR, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { holdHomeAsDaemon } from "../../support/processes/home-lock.js";
+import { registerHarnesses } from "../../../src/setup/index.js";
+import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../support/repository-rules.js";
+import { startTestRepository } from "../../support/started-repository.js";
 
 // By its file URL: the run starts outside the package, where a bare `tsx` does not resolve.
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+/** The folder under the user's home whose presence makes each coding agent found on this computer. */
+const AGENT_FOLDERS = { "claude-code": ".claude", codex: ".codex", cursor: ".cursor", pi: join(".pi", "agent") } as const;
+
+/** `rerail status` from the source in `cwd`, with `env` over this process's environment and no daemon started. */
+function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, ["--import", TSX, join(PACKAGE_ROOT, "src/cli/cli.ts"), "--rerail-managed-child", "status"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env, RERAIL_AUTOSTART: "0" },
+    // The test's own timeout cannot end a synchronous spawn, so a hung child is ended here, before it.
+    timeout: 50_000,
+  });
+}
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));
   // A folder outside every Git repository, as its real path: the message names `process.cwd()`.
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-folder-")));
+  const users: string[] = [];
 
   afterAll(() => {
-    for (const directory of [home, folder]) removeFolderSync(directory);
+    for (const directory of [home, folder, ...users]) removeFolderSync(directory);
   });
 
   it("outside a Git repository, says Rerail works in one and how to start it in one from here", () => {
@@ -26,16 +47,224 @@ describe("rerail status", () => {
     writeFileSync(join(home, RERAIL_DATABASE_FILE), "");
     expect(spawnSync("git", ["-C", folder, "rev-parse", "--git-dir"]).status).not.toBe(0);
 
-    const run = spawnSync(process.execPath, ["--import", TSX, join(PACKAGE_ROOT, "src/cli/cli.ts"), "--rerail-managed-child", "status"], {
-      cwd: folder,
-      encoding: "utf8",
-      env: { ...process.env, RERAIL_HOME: home, HOME: home, RERAIL_AUTOSTART: "0" },
-      // The test's own timeout cannot end a synchronous spawn, so a hung child is ended here, before it.
-      timeout: 50_000,
-    });
+    const run = status(folder, { RERAIL_HOME: home, HOME: home });
 
     expect(run.stdout.split("\n")[0], run.stderr).toBe(
       `No Git repository here (${folder}). Rerail works in a Git repository: run rerail status inside one, or start Rerail in one with rerail start --repo <folder>.`,
     );
+  }, 60_000);
+
+  /** Each state a started clone's id file was put in, and why Rerail refuses it; null where the file is removed. */
+  const STATES: ReadonlyArray<readonly [string, (path: string, context: TestContext) => void, string | null]> = [
+    ["emptied", path => { writeFileSync(path, ""); }, "malformed Rerail repository identity at <file>"],
+    ["given a second line", path => { writeFileSync(path, `${readFileSync(path, "utf8").trim()}\nsecond\n`); }, "malformed Rerail repository identity at <file>"],
+    ["cut to 20 characters", path => { writeFileSync(path, readFileSync(path, "utf8").slice(0, 20)); }, "malformed Rerail repository identity at <file>"],
+    ["made not readable", (path, context) => {
+      if (process.platform === "win32" || process.getuid?.() === 0) context.skip();
+      chmodSync(path, 0o000);
+    }, "Rerail repository identity at <file> cannot be read: permission denied"],
+    ["replaced by a folder", path => { rmSync(path); mkdirSync(path); }, "Rerail repository identity at <file> is not a regular file"],
+    ["replaced by a link", (path, context) => {
+      writeFileSync(`${path}.elsewhere`, readFileSync(path));
+      rmSync(path);
+      symlinkOrSkip(context, `${path}.elsewhere`, path);
+    }, "Rerail repository identity at <file> is not a regular file"],
+    ["removed", path => { rmSync(path); }, null],
+  ];
+
+  it.for(STATES)("in a started clone not set up whose id file is %s, says Rerail is on there as recorded, not set up, and names the file, why and the id it was recorded with, never that it is stopped; a removed file reads as before", { timeout: 60_000 }, ([, damage, refusal], context) => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
+    const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clone-")));
+    let identityPath = join(clone, ".git", "rerail-repository-id");
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: clone });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      startTestRepository(clone, join(own, RERAIL_DATABASE_FILE));
+      identityPath = repositoryIdentityLocation(clone).identityPath;
+      const cloneId = readFileSync(identityPath, "utf8").trim();
+      damage(identityPath, context);
+
+      const run = status(clone, { RERAIL_HOME: own, HOME: own });
+
+      const name = basename(clone);
+      expect(run.stdout.split("\n").slice(0, refusal === null ? 1 : 2), run.stderr).toEqual(refusal === null
+        ? [`Rerail is stopped in ${name}. Start it with rerail start.`]
+        : [
+          `Rerail is on in ${name}, which is not set up yet, as recorded for this checkout.`,
+          `Rerail cannot read this clone's id: ${refusal.replace("<file>", identityPath)}. Until that file holds the clone's id again, a session started here is neither checked nor recorded. This checkout was recorded with the id ${cloneId}.`,
+        ]);
+    } finally {
+      if (lstatSync(identityPath, { throwIfNoEntry: false })?.isFile() === true) chmodSync(identityPath, 0o600);
+      for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  // #1393: status used to fail with SQLite's bare busy error while the daemon upgraded. Here the test's process stands
+  // in for that daemon: it holds the home and the write lock, with the last step unrecorded.
+  it("while the daemon upgrades the database in its start, says so, and that it cannot tell yet whether Rerail is on", { timeout: 60_000 }, () => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-upgrade-home-"));
+    const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-upgrade-clone-")));
+    const databasePath = join(own, RERAIL_DATABASE_FILE);
+    let releaseHome = (): void => undefined;
+    let holder: Database.Database | undefined;
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: clone });
+      git("init", "-q", "-b", "main");
+      startTestRepository(clone, databasePath);
+      holder = new Database(databasePath);
+      // The last step this build ran, unrecorded again: the file needs it, as one an older Rerail wrote does.
+      const step = holder.prepare("SELECT id FROM schema_migrations ORDER BY rowid DESC LIMIT 1").pluck().get() as string;
+      holder.prepare("DELETE FROM schema_migrations WHERE id = ?").run(step);
+      holder.exec("BEGIN IMMEDIATE");
+      releaseHome = holdHomeAsDaemon(own);
+      writeFileSync(join(own, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: process.pid, starting: true }));
+      writeFileSync(`${databasePath}.upgrading`, JSON.stringify({ pid: process.pid, since: Date.now() - 125_000, what: `this Rerail's schema steps (${step})` }));
+
+      const run = status(clone, { RERAIL_HOME: own, HOME: own });
+      // The child takes a few seconds to start, so the time so far is past the 2 min 5 s recorded.
+      const stdout = run.stdout.replaceAll(/\(2 min \d+ s so far/gu, "(2 min N s so far");
+
+      expect(stdout, run.stderr).toContain(
+        `Rerail in ${basename(clone)}: unknown until the database upgrade finishes. Run rerail status again then.\n`,
+      );
+      expect(stdout).toContain(
+        `Rerail daemon (pid ${process.pid}): starting, upgrading the database (2 min N s so far; this can take minutes). `
+          + "Hook events are kept until it's ready. See ",
+      );
+      expect(run.stderr).not.toContain("BEGIN IMMEDIATE");
+      expect(run.status).toBe(4);
+    } finally {
+      holder?.exec("ROLLBACK");
+      holder?.close();
+      releaseHome();
+      for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  it("in a set-up clone whose id file is emptied, says Rerail is on there as recorded, and nothing of set-up", { timeout: 60_000 }, () => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
+    const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clone-")));
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: clone });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      setUpTestRepository(clone, {}, join(own, RERAIL_DATABASE_FILE));
+      writeFileSync(repositoryIdentityLocation(clone).identityPath, "");
+
+      const run = status(clone, { RERAIL_HOME: own, HOME: own });
+
+      expect(run.stdout.split("\n")[0], run.stderr).toBe(`Rerail is on in ${basename(clone)}, as recorded for this checkout.`);
+    } finally {
+      for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  it("in a clone with no row at its path whose id file is emptied, its repository found by its remote and not set up, names the file and why and no recorded id", { timeout: 60_000 }, () => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-id-clones-")));
+    try {
+      const clone = (name: string): string => {
+        const dir = join(root, name);
+        mkdirSync(dir);
+        const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir });
+        git("init", "-q", "-b", "main");
+        git("commit", "-q", "--allow-empty", "-m", "first");
+        git("remote", "add", "origin", "git@github.com:acme/app.git");
+        return dir;
+      };
+      startTestRepository(clone("first"), join(own, RERAIL_DATABASE_FILE));
+      const second = clone("second");
+      const { identityPath } = repositoryIdentityLocation(second);
+      writeFileSync(identityPath, "");
+
+      const run = status(second, { RERAIL_HOME: own, HOME: own });
+
+      expect(run.stdout.split("\n").slice(0, 2), run.stderr).toEqual([
+        "Rerail is on in second, which is not set up yet.",
+        `Rerail cannot read this clone's id: malformed Rerail repository identity at ${identityPath}. Until that file holds the clone's id again, a session started here is neither checked nor recorded.`,
+      ]);
+    } finally {
+      for (const directory of [own, root]) removeFolderSync(directory);
+    }
+  });
+
+  /**
+   * A user folder whose Rerail home was set up and used (a database), with `agent` connected to `<home>/current`, which
+   * links to a version folder holding no scripts; then `change` runs on that home. Returns the lines `rerail status`
+   * prints, and `current`.
+   */
+  async function statusOfConnected(agent: keyof typeof AGENT_FOLDERS, change: (rerailHome: string) => void): Promise<{ lines: string[]; current: string }> {
+    const user = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-user-")));
+    users.push(user);
+    const rerailHome = join(user, ".rerail");
+    const version = join(rerailHome, "versions", "0.2.2", "node_modules", "@neralabs", "rerail");
+    mkdirSync(join(version, "dist"), { recursive: true });
+    writeFileSync(join(version, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.2" }));
+    writeFileSync(join(rerailHome, RERAIL_DATABASE_FILE), "");
+    const current = join(rerailHome, "current");
+    // A folder link a test account can make on every system: a junction on Windows.
+    symlinkSync(version, current, process.platform === "win32" ? "junction" : "dir");
+    mkdirSync(join(user, AGENT_FOLDERS[agent]), { recursive: true });
+    // Registered in the Rerail home `rerail status` reads, as set-up registers: Claude Code's settings keep that home's
+    // folders from the agent, so a registration for another home reads as not connected.
+    const testHome = process.env.RERAIL_HOME;
+    process.env.RERAIL_HOME = rerailHome;
+    try {
+      await registerHarnesses({ root: current, home: user, harnesses: [agent] });
+    } finally {
+      if (testHome === undefined) delete process.env.RERAIL_HOME;
+      else process.env.RERAIL_HOME = testHome;
+    }
+    change(rerailHome);
+    // The coding agents' home is HOME on macOS and Linux and USERPROFILE on Windows.
+    const run = status(folder, { RERAIL_HOME: rerailHome, HOME: user, USERPROFILE: user });
+    return { lines: run.stdout.split("\n").filter(line => line !== ""), current };
+  }
+
+  // As a removal by hand or a clean-up tool leaves it: `current` dangles, and `install --refresh` would change nothing.
+  const removeVersions = (rerailHome: string): void => removeFolderSync(join(rerailHome, "versions"));
+
+  it.each([["codex", "Codex"], ["cursor", "Cursor"], ["pi", "Pi"], ["claude-code", "Claude Code"]] as const)(
+    "once the managed install's version folders are gone and only %s is connected, says so first and once, and names set-up through npx",
+    async (agent, name) => {
+      const { lines, current } = await statusOfConnected(agent, removeVersions);
+
+      expect(lines[0], lines.join("\n")).toContain(`${current} is gone: Rerail does not run in ${name}, so nothing is recorded`);
+      expect(lines[0]).toMatch(/ Run npx @neralabs\/rerail setup first\.$/u);
+      expect(lines.filter(line => line.includes("npx @neralabs/rerail setup")), lines.join("\n")).toHaveLength(1);
+    },
+    60_000,
+  );
+
+  it("once the managed install's version folders are gone in a home with no database yet, names the install, not a computer without Rerail", async () => {
+    const { lines, current } = await statusOfConnected("codex", rerailHome => {
+      removeVersions(rerailHome);
+      rmSync(join(rerailHome, RERAIL_DATABASE_FILE));
+    });
+
+    expect(lines[0], lines.join("\n")).toContain(`${current} is gone: Rerail does not run in Codex, so nothing is recorded`);
+  }, 60_000);
+
+  it("with `current` itself removed, names Claude Code's missing scripts and set-up, since a refresh would register this package", async () => {
+    let current = "";
+    const { lines } = await statusOfConnected("claude-code", rerailHome => {
+      current = join(rerailHome, "current");
+      removeFolderSync(join(rerailHome, "versions"));
+      removeFolderSync(current);
+    });
+    const line = lines.find(text => text.startsWith("Claude Code's Rerail hooks run "));
+
+    expect(line, lines.join("\n")).toContain(join(current, "dist", "hosts", "claude"));
+    expect(line).toMatch(/ Run npx @neralabs\/rerail setup\.$/u);
+  }, 60_000);
+
+  it("while `current` holds an install that lacks the scripts the settings name, as after an update, names the status line's script and install --refresh", async () => {
+    const { lines, current } = await statusOfConnected("claude-code", () => undefined);
+    const line = lines.find(text => text.startsWith("Claude Code's Rerail hooks run "));
+
+    expect(line, lines.join("\n")).toContain(join(current, "dist", "hosts", "claude", process.platform === "win32" ? "claude-status.js" : "claude-status.sh"));
+    expect(line).toMatch(/ Run rerail install --refresh\.$/u);
+    expect(lines.join("\n")).not.toContain(" is gone");
   }, 60_000);
 });

@@ -204,7 +204,7 @@ pub fn tape_value_again(grammar_name: &str, text: &str) -> Option<(Arc<core::Fac
     let (label, fragment) = grammar(grammar_name)?;
     let (facts, root, _) = parse("", label, fragment, text.to_owned(), &Parses::new(None)).ok().flatten()?;
     let none = Placement::At([0, 0]);
-    Some((facts, Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), role: "fragment".to_owned(), root, place: none.clone(), in_file: none, made: Made::Tape { places: Vec::new() } }))
+    Some((facts, Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), embedding: None, role: "fragment".to_owned(), root, place: none.clone(), in_file: none, made: Made::Tape { places: Vec::new() } }))
 }
 
 /// The tag a grammar's tapes are stored under: a fragment's own, else its dialect's.
@@ -265,7 +265,7 @@ pub fn file_and_tree(parsed: Document, keys: &GuestKeys) -> [Document; 2] {
 /// position.
 pub(super) fn file_tree_guest(file: u32, grammar: String, len: usize) -> Guest {
     let whole = Placement::Copied { delta: 0, within: [0, u32::try_from(len).unwrap_or(u32::MAX)] };
-    Guest { host: file, file, at: rerail_blocks::located::Located::new(file, 0).0, grammar, role: "file".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::File }
+    Guest { host: file, file, at: rerail_blocks::located::Located::new(file, 0).0, grammar, embedding: None, role: "file".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::File }
 }
 
 /// Whether `d` is a file the run reads for its programs, as parsed and not yet split (`file_and_tree`).
@@ -388,6 +388,8 @@ pub struct Guests {
     /// The programs built on demand (`GrammarDialect::demand_embeds`, decision 0597), by host and embedding: each at
     /// its host node, taken when a rule asks for it there. A host's are built at the first ask, all at once.
     demanded: HashMap<(u32, crate::code_rule_dsl::language::Via), Vec<(i64, Option<crate::code_rule_dsl::embed::Program>)>>,
+    /// Whether the guests it makes are recorded (`record`): not those made again for a reader (`remake`).
+    records: bool,
 }
 
 /// A program to place in its file (`Guests::placed_program`): an embedder's, or one read off the file's record (decision
@@ -482,7 +484,7 @@ impl Guests {
     /// For a run over `run`'s files (a dialect label) in `shape`, whose guests' keys are `keys` (read before the
     /// first wave: `ContentStore::guest_keys`, or `GuestKeys::in_memory` without a store).
     pub fn new(run: &'static str, shape: syntax::Shape, keys: Arc<GuestKeys>) -> Self {
-        Self { run, shape, keys, ..Self::default() }
+        Self { run, shape, keys, records: true, ..Self::default() }
     }
 
     /// Makes only the guests a program that sees `seen` can see (a chunk of partial hits, whose cone is all it runs).
@@ -628,6 +630,7 @@ impl Guests {
         // template, its holes the marker (decision 0597).
         let text = host_text(host, ids, local).or_else(|| if fragment.is_none() { template_text(host, ids, local) } else { None });
         let Some((text, place)) = text else { return Ok(Got::Not) };
+        let place = annotation_place(grammar_name, place);
         self.tape_value(host, host_key, at, grammar_name, "fragment", label, fragment, text, place, range, parses)
     }
 
@@ -651,6 +654,9 @@ impl Guests {
         }
         self.values.insert((grammar_name.to_owned(), identity), i64::from(key));
         self.files.insert(i64::from(key), files);
+        if self.records {
+            record(i64::from(key), &host.path, GuestDoc { at, grammar: grammar_name.to_owned(), role: role.to_owned(), text: None });
+        }
         let none = Placement::At([0, 0]);
         Ok(Got::New(Box::new(Document {
             key,
@@ -658,7 +664,7 @@ impl Guests {
             core: format!("#tape:{grammar_name}:{key}"),
             digest,
             facts,
-            guest: Some(Arc::new(Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), role: role.to_owned(), root, place: none.clone(), in_file: none, made: Made::Tape { places: vec![here] } })),
+            guest: Some(Arc::new(Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), embedding: None, role: role.to_owned(), root, place: none.clone(), in_file: none, made: Made::Tape { places: vec![here] } })),
             // A tape value is no module's, and no package's: its text is a string's, not a file's.
             module: None,
             unpackaged: false,
@@ -814,17 +820,21 @@ impl Guests {
         let file = file as u32;
         // A file's own tree stands at its file's bytes as they are (decision 0512): its program's are its own place's.
         let in_file = host.guest.as_ref().filter(|h| h.made != Made::File).map_or_else(|| place.clone(), |h| h.in_file.then(place.clone()));
-        Ok(Some(Document {
+        let doc = Document {
             key,
             path: host.path.clone(),
             core: format!("{}#guest:{}:{at}", host.core, via.id()),
             digest,
             facts,
-            guest: Some(Arc::new(Guest { host: host_key, file, at, grammar: asked.unwrap_or(label).to_owned(), role: role.to_owned(), root, place, in_file, made: Made::Host })),
+            guest: Some(Arc::new(Guest { host: host_key, file, at, grammar: asked.unwrap_or(label).to_owned(), embedding: Some(via.id()), role: role.to_owned(), root, place, in_file, made: Made::Host })),
             module: host.module.clone(),
             unpackaged: host.unpackaged,
             tape,
-        }))
+        };
+        if self.records {
+            record(i64::from(doc.key), &doc.path, GuestDoc { at, grammar: asked.unwrap_or(via.id()).to_owned(), role: role.to_owned(), text: None });
+        }
+        Ok(Some(doc))
     }
 
     /// A value document (decision 0058 §4): `text` parsed as `grammar_name`, with no host, in the hidden documents,
@@ -849,7 +859,7 @@ impl Guests {
             core: format!("#value:{grammar_name}:{key}"),
             digest,
             facts,
-            guest: Some(Arc::new(Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), role: "value".to_owned(), root, place: Placement::At([0, 0]), in_file: Placement::At([0, 0]), made })),
+            guest: Some(Arc::new(Guest { host: 0, file: 0, at: 0, grammar: grammar_name.to_owned(), embedding: None, role: "value".to_owned(), root, place: Placement::At([0, 0]), in_file: Placement::At([0, 0]), made })),
             // A value is no module's: its text is a rule's, not a file's.
             module: None,
             unpackaged: false,
@@ -905,6 +915,110 @@ impl Guests {
 /// Each program's file among `docs` (`Guests::host_of`'s, for a chunk that makes no guest of its own).
 pub fn hosts_of(docs: &[Document]) -> HashMap<i64, i64> {
     docs.iter().filter_map(|d| d.guest.as_ref().filter(|g| matches!(g.made, Made::Host | Made::File) && g.file != 0 && g.file != d.key).map(|g| (i64::from(d.key), i64::from(g.file)))).collect()
+}
+
+/// The last guest of `chain` (decision 0725) made again as the run made it: each guest of the chain in turn, over its
+/// file's document `host` (its tree as the run read it, under the key the run gave it) or the guest before, under the
+/// key the run gave it. A reader of the run's outputs places the guest's nodes in its file by it: its tree, numbered
+/// as the run numbered it in `shape`, and where its bytes stand (`Guest::in_file`). `None` where one is not made.
+pub fn remake(host: Document, chain: &[(i64, GuestDoc)], shape: syntax::Shape) -> Result<Option<Document>, String> {
+    let mut made = Guests { records: false, ..Guests::new("", shape, GuestKeys::in_memory()) };
+    let parses = Parses::default();
+    let mut docs = vec![host];
+    for (key, guest) in chain {
+        let got = made.admit(&mut docs, guest.at, &guest.grammar, &parses)?;
+        let Got::New(_) = got else { return Ok(None) };
+        if let Some(doc) = docs.last_mut() {
+            doc.key = u32::try_from(*key).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(docs.pop().filter(|_| !chain.is_empty()))
+}
+
+/// What a guest document was made from (decision 0055), as a rule asked for it: the host node `at` (`host << 32 |
+/// local`; the host a file of the run or another guest), the grammar asked for (a dialect's label, a fragment's or an
+/// embedding's name), the role, and the text given where it is a value's (`embed_value`). Made again from these over
+/// its host's tree (`remake`), it is the document the run made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDoc {
+    pub at: i64,
+    pub grammar: String,
+    pub role: String,
+    pub text: Option<String>,
+}
+
+/// The guests made, each by its key, with its file's path and what it was made from; `None` for a key two guests
+/// took (`key` gives a chunk's guests distinct keys, not two chunks').
+type Recorded = std::sync::Arc<std::sync::Mutex<HashMap<i64, Option<(String, GuestDoc)>>>>;
+
+thread_local! {
+    /// The guests the runs on this thread and their jobs make, where a `Recording` lives (carried to the jobs).
+    static RECORDED: std::cell::RefCell<Option<Recorded>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The run context's recording, for a job on another thread (`run_state`).
+pub fn carried(c: &mut crate::code_rule_dsl::logic::run_state::Capture) {
+    c.cloned(&["RECORDED"], &RECORDED);
+}
+
+/// Guest `key`, of the file at `path`, made from `asked`: recorded where a `Recording` lives.
+fn record(key: i64, path: &str, asked: GuestDoc) {
+    RECORDED.with(|recorded| {
+        let Some(made) = recorded.borrow().clone() else { return };
+        let mut made = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = Some((path.to_owned(), asked));
+        made.entry(key).and_modify(|kept| if *kept != entry { *kept = None }).or_insert(entry);
+    });
+}
+
+/// While it lives, the guests the runs on this thread make (and their jobs, which carry it) are recorded (decision
+/// 0725): a reader of their outputs, where a node names a guest document, finds its file and what made it
+/// (`chain`), and places the node in the file (`remake`). Entered within another, the inner one records alone until
+/// it ends.
+#[must_use = "the guests are recorded only while it lives"]
+pub struct Recording {
+    made: Recorded,
+    outer: Option<Recorded>,
+}
+
+impl Recording {
+    pub fn start() -> Recording {
+        let made = Recorded::default();
+        let outer = RECORDED.with(|recorded| recorded.borrow_mut().replace(std::sync::Arc::clone(&made)));
+        Recording { made, outer }
+    }
+
+    /// Guest document `key`'s file and the guests from it to `key`, outermost first, each with its key and what made
+    /// it; `None` where a guest of the chain was not recorded, or two guests took its key.
+    pub fn chain(&self, key: i64) -> Option<(String, Vec<(i64, GuestDoc)>)> {
+        let made = self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, guest) = made.get(&key)?.clone()?;
+        let mut chain = vec![(key, guest)];
+        // A guest inside a guest (a string in a parsed annotation): its host is a guest made before it.
+        while let Some(host_key) = Some(i64::from(rerail_blocks::located::Located(chain[0].1.at).doc()))
+            && let Some(host) = made.get(&host_key)
+        {
+            let (_, guest) = host.clone()?;
+            chain.insert(0, (host_key, guest));
+        }
+        Some((path, chain))
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        RECORDED.with(|recorded| *recorded.borrow_mut() = self.outer.take());
+    }
+}
+
+/// Where a guest in `grammar` stands: an `annotation` whose text is no plain copy of its string (escaped, or a
+/// concatenation) stands at the whole string, every node of it, as Ruff places such a type string's nodes; any other
+/// as its text was placed.
+fn annotation_place(grammar: &str, place: Placement) -> Placement {
+    match place {
+        Placement::Mapped { within, .. } if grammar == "annotation" => Placement::At(within),
+        place => place,
+    }
 }
 
 /// The programs `build` makes from `host`'s tape, read in place where its facts hold it (whichever parser wrote it,

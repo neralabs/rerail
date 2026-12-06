@@ -42,7 +42,13 @@ pub fn projection_of(v: &Version, reads: BTreeSet<String>) -> Projection {
 
 /// `projection_of`, with the spans whose text is read found by the caller (`span_text_demand`'s).
 pub fn projection_of_spans(v: &Version, reads: BTreeSet<String>, (spans, token_text): (BTreeSet<SpanIn>, bool)) -> Projection {
-    let derived: BTreeSet<String> = v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).collect();
+    let mut derived: BTreeSet<String> = v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).collect();
+    // A specialized request may no longer have VALUE_REQ's original name. The native reader still demands
+    // its backing value tapes: preserve that canonical request marker in the projection, not an alias spelling.
+    let value_req = crate::code_rule_dsl::facts::vtab::syntax::VALUE_REQ;
+    if !derived.contains(value_req) && calls_value(v) {
+        derived.insert(value_req.to_owned());
+    }
     let outputs: BTreeSet<String> = v.output_names().into_iter().collect();
     { let _s = crate::code_rule_dsl::logic::profile::span(|| "the projection's plan, for the profile".into()); crate::code_rule_dsl::logic::profile::projection_plan_of(|| users(v), &outputs, &reads); }
     let core = crate::code_rule_dsl::facts::core::core_names();
@@ -62,6 +68,25 @@ pub fn projection_of_spans(v: &Version, reads: BTreeSet<String>, (spans, token_t
     let parts = ProjectionParts { spans, token_text, core_shape, partial, error_triple, derived, rx_spans: rx_spans.into_iter().collect(), ast_patterns: ast_patterns.into_iter().collect() };
     let _s = crate::code_rule_dsl::logic::profile::span(|| "the projection, of its parts".into());
     Projection::of_parts(parts, reads)
+}
+
+/// Lazy value reads survive request relation renaming, guest specialization and relation simplification.
+fn calls_value(v: &Version) -> bool {
+    let Some(val_fn) = v.find("rr_node_value") else { return false };
+    fn has_call(t: TermRef<'_>, want: crate::code_rule_dsl::logic::program_image::AtomId) -> bool {
+        match t {
+            TermRef::Call(name, args) => name == want || args.into_iter().any(|a| has_call(a, want)),
+            _ => false,
+        }
+    }
+    v.rules().any(|r| {
+        r.head().args().any(|t| has_call(t, val_fn))
+            || r.body().any(|l| match l.view() {
+                Lit::Atom(a) | Lit::Agg { atom: a, .. } => a.args().any(|t| has_call(t, val_fn)),
+                Lit::Cmp { l, r, .. } => has_call(l, val_fn) || has_call(r, val_fn),
+                _ => false,
+            })
+    })
 }
 
 /// Each relation's readers: the heads of the rules reading it, and the natives reading it.

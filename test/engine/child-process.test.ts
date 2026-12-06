@@ -168,6 +168,15 @@ describe("endProcessTree", () => {
       .toEqual(Array.from(cannotStart, () => ["taskkill.exe", ["/T", "/F", "/PID", "4242"]]));
   });
 
+  it("on Windows starts taskkill in the system folder, so it never holds the folder this process runs in", () => {
+    // Nothing waits for taskkill, and on Windows a running process holds the folder it runs in.
+    vi.mocked(childProcess.spawn).mockImplementationOnce((() => undefined) as unknown as typeof childProcess.spawn);
+    endProcessTree({ pid: 4242, exitCode: null, signalCode: null, kill: () => true }, { platform: "win32" });
+    const [program, args, options] = vi.mocked(childProcess.spawn).mock.calls.at(-1)! as unknown as [string, string[], childProcess.SpawnOptions];
+    expect([win32.basename(program), args]).toEqual(["taskkill.exe", ["/T", "/F", "/PID", "4242"]]);
+    expect(options.cwd).toBe(win32.dirname(program));
+  });
+
   it("ends a child and the process it started, which holds the child's output, so that output closes", async () => {
     // The grandchild writes its pid to the output it shares with the child, then both wait; on macOS and Linux the
     // child leads a process group of its own (`detached`), which goes whole.
@@ -263,9 +272,23 @@ describe("Git runs with its window hidden", () => {
   it("and a read whose launcher exits answers soon after, without waiting for the Git it left running", async () => {
     const root = await repository();
     vi.mocked(childProcess.spawn).mockImplementationOnce(launcherWhoseGitOutlivesIt).mockImplementationOnce(launcherWhoseGitOutlivesIt);
-    const started = performance.now();
-    expect((await readGitBlobs(root, ["HEAD:a.txt"], { maxBlobBytes: 1024 })).size).toBe(0);
-    expect((await readGitBlobIds(root, ["HEAD:a.txt"])).size).toBe(0);
-    expect(performance.now() - started).toBeLessThan(3_000);
+    // Each wait set while the reads run, recorded and then waited as asked. Neither stand-in ever closes its output, so
+    // a read that waited for the close would never answer: each answers on the wait it sets once its launcher exits,
+    // and the case decides by that wait, not by how long this machine took.
+    const waits: number[] = [];
+    const onTime = globalThis.setTimeout;
+    const asked = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      waits.push(ms ?? 0);
+      return onTime(callback, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      expect((await readGitBlobs(root, ["HEAD:a.txt"], { maxBlobBytes: 1024 })).size).toBe(0);
+      expect((await readGitBlobIds(root, ["HEAD:a.txt"])).size).toBe(0);
+    } finally {
+      asked.mockRestore();
+    }
+    // For each read: its launcher's exit 10 ms in, then the read's 500 ms for the output after that exit
+    // (EXIT_DRAIN_MS of src/engine/git.ts).
+    expect(waits).toEqual([10, 500, 10, 500]);
   }, 10_000);
 });

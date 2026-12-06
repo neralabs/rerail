@@ -2,11 +2,12 @@ use super::*;
 use crate::code_rule_dsl::logic::program_image::{Lit, Version};
 use crate::code_rule_dsl::logic::rr::parse_version;
 
+/// Every pack's JSON rules (its JSON catalog, `docs/rule-syntax/packs/<pack>/originals`) that are policies, by path.
 fn packs() -> Vec<(String, Value)> {
-    let root = rerail_store::source_tree::native().join("../packs");
+    let root = rerail_store::source_tree::native().join("../docs/rule-syntax/packs");
     let mut out = Vec::new();
     for pack in std::fs::read_dir(root).unwrap() {
-        let rules = pack.unwrap().path().join("rules");
+        let rules = pack.unwrap().path().join("originals");
         for f in std::fs::read_dir(&rules).into_iter().flatten() {
             let path = f.unwrap().path();
             if path.extension().is_some_and(|e| e == "json") {

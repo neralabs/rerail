@@ -144,11 +144,21 @@ function isConversationRuleShape(value) {
 
 /**
  * A `.rerail` file in a pack's `rules/`: a rule written in `.rerail` that its pack.json lists, or a library file of the
- * pack's that such a rule includes. Only the engine tells which files a rule includes, so the pack validation's check 1
- * judges an unlisted one (docs/pack-format.md, "Rules written in .rerail").
+ * pack's that such a rule includes; or one under `candidates/rules/`, a rule left out of the pack. Only the engine tells
+ * which files a rule includes, so the pack validation's check 1 judges an unlisted one (docs/pack-format.md, "Rules
+ * written in .rerail").
  */
 export function isPackRerailFile(path) {
-  return /^packs\/[^/]+\/rules\/.+\.rerail$/u.test(path);
+  return /^packs\/[^/]+\/(?:candidates\/)?rules\/.+\.rerail$/u.test(path);
+}
+
+/**
+ * The JSON original of a shipped `.rerail` rule, `docs/rule-syntax/packs/<pack>/originals/<id>.json`: the rule document
+ * the pack shipped before its translation replaced it, kept for the translation suite's proof
+ * (scripts/ship/translations.ts), shipped by no pack and loaded as no rule set.
+ */
+export function isTranslationOriginal(path) {
+  return /^docs\/rule-syntax\/packs\/[^/]+\/originals\/[^/]+\.json$/u.test(path);
 }
 
 /** A rule document: a JSON object whose `format` is rerail.policy/v1, or a conversation rule. */

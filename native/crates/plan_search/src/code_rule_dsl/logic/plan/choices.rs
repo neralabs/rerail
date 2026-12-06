@@ -112,7 +112,7 @@ pub fn kept() -> std::sync::Arc<KeptChoices> {
 }
 
 /// At most this many programs' choices are kept in the process.
-const KEPT_PROGRAMS: usize = 16;
+const KEPT_PROGRAMS: usize = 128;
 
 /// The durable side of the corpus run, while it holds `Durable`: the tape cache's store and the prepared program's
 /// key, which names the source the entries live under. With the entries, by path, and the texts of the programs they

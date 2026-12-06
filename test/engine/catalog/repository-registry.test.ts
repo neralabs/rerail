@@ -12,6 +12,8 @@ import { withinCheckout } from "../../../src/engine/catalog/checkout-control.js"
 import type { CheckoutContext, CheckoutRecord, RepositoryStatus } from "../../../src/engine/catalog/repository-model.js";
 import {
   adoptRemote,
+  checkoutAccepted,
+  checkoutAcceptance,
   checkoutStatus,
   createCheckoutResolver,
   linkAlias,
@@ -104,7 +106,7 @@ async function recordedRows(rows: ReadonlyArray<readonly [string, boolean | null
   const repositoryKey = "remote:github.com/acme/web";
   database.insert(repositories).values({ repositoryKey, displayName: "web", configuredAt: 1, started: false, createdAt: 1, updatedAt: 1 }).run();
   database.insert(checkouts).values(rows.map(([checkoutPath, started], index) => ({
-    checkoutPath, repositoryKey, cloneId: "clone", started, createdAt: times[index]!, lastSeenAt: 1,
+    checkoutPath, repositoryKey, cloneId: "clone", started, createdAt: times[index]!, lastSeenAt: 1, accepted: true,
   }))).run();
   return { database, repositoryKey };
 }
@@ -300,7 +302,7 @@ function randomTree(seed: number, roots: readonly string[]): RandomTree {
       repositoryKey, displayName: repositoryKey, started: pick(ON_OFF), configuredAt: pick([1, null]), createdAt: 1, updatedAt: 1,
     })),
     checkouts: paths.map((checkoutPath, index) => ({
-      checkoutPath, repositoryKey: pick(["k1", "k1", "k1", "k2"]), cloneId: "clone", started: pick(ON_OFF), createdAt: times[index]!, lastSeenAt: 1,
+      checkoutPath, repositoryKey: pick(["k1", "k1", "k1", "k2"]), cloneId: "clone", started: pick(ON_OFF), createdAt: times[index]!, lastSeenAt: 1, accepted: true,
     })),
   };
 }
@@ -412,7 +414,7 @@ function togetherDiffersFromAlone(database: RerailDatabase, label: string, reade
 /** Rows for checkouts of `clone` at `paths` that could not be recorded now, as their folders are not there, seen long ago. */
 function recordRows(database: RerailDatabase, clone: { readonly repositoryKey: string; readonly cloneId: string }, paths: readonly string[]): void {
   const insert = database.$client.prepare(
-    "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 1, 1)",
+    "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, NULL, 1, 1, 1)",
   );
   database.$client.transaction(() => {
     for (const path of paths) insert.run(path, clone.repositoryKey, clone.cloneId);
@@ -471,7 +473,7 @@ describe("the repository registry", () => {
     // Rows written straight to the tables: no Git start, which a loaded Windows machine makes slow.
     database.$client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('key', 'repo', 1, 1)").run();
     const checkout = (db: RerailDatabase, path: string) => db.$client
-      .prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, 'key', 'clone', NULL, 2, 2)")
+      .prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, 'key', 'clone', NULL, 2, 2, 1)")
       .run(join(root, path));
     const version = recordedCheckoutsVersionReader(database);
     const empty = version();
@@ -491,7 +493,7 @@ describe("the repository registry", () => {
     const worktree = join(root, "first-feature");
     git(first, "worktree", "add", "-q", "-b", "feature", worktree);
 
-    const recorded = [first, second, worktree].map(path => recordCheckout(database, path));
+    const recorded = [first, second, worktree].map(path => recordCheckout(database, path, "person"));
     expect(recorded.map(checkout => checkout.repositoryKey)).toEqual(Array(3).fill("remote:github.com/acme/web"));
     expect(recorded[2]).toMatchObject({ checkoutPath: worktree, cloneId: recorded[0]!.cloneId, main: false });
     // A remote-keyed repository is named after its remote, not the folder it was first recorded in.
@@ -499,7 +501,7 @@ describe("the repository registry", () => {
 
     // A recorded checkout stays where it is when its `origin` changes later.
     git(second, "remote", "set-url", "origin", "https://github.com/acme/other.git");
-    expect(recordCheckout(database, second).repositoryKey).toBe("remote:github.com/acme/web");
+    expect(recordCheckout(database, second, "person").repositoryKey).toBe("remote:github.com/acme/web");
   });
 
   it("uses one clone ID for a bare repository and linked checkout in either discovery order", async () => {
@@ -546,22 +548,109 @@ describe("the repository registry", () => {
     const checkout = gitRepository(join(root, "checkout"));
     git(checkout, "remote", "add", "upstream", "https://github.com/acme/web.git");
     git(checkout, "remote", "add", "fork", "https://github.com/someone/web.git");
-    const recorded = recordCheckout(database, checkout);
+    const recorded = recordCheckout(database, checkout, "person");
     expect(recorded.repositoryKey).toBe(`clone:${recorded.cloneId}`);
   });
 
-  it("records a re-clone at a recorded path again, without the old checkout's settings", async () => {
+  it("records a re-clone of a known repository at a recorded path again only when a person records it, without the old checkout's settings", async () => {
     const root = await temporary("rerail-registry-reclone-");
     const database = open(join(root, "rerail.sqlite"));
     const path = gitRepository(join(root, "checkout"));
-    const before = recordCheckout(database, path);
+    const before = recordCheckout(database, path, "person");
     checkoutSetting(database, path);
+    // Another checkout makes the remote's repository one Rerail knows.
+    const webKey = recordCheckout(database, gitRepository(join(root, "web"), "https://github.com/acme/web.git"), "person").repositoryKey;
     removeFolderSync(path);
     gitRepository(path, "https://github.com/acme/web.git");
-    const after = recordCheckout(database, path);
+    // A recording no person asked for leaves the row, its settings and the new clone's folder as they are.
+    expect(() => recordCheckout(database, path, "automatic")).toThrow(`Rerail recorded ${path} for another clone than its clone id file names now`);
+    expect(listRepositories(database).flatMap(repository => repository.checkouts)).toContainEqual(expect.objectContaining({ checkoutPath: path, cloneId: before.cloneId }));
+    expect(settingOwners(database)).not.toEqual([]);
+    expect(existsSync(repositoryIdentityLocation(path).identityPath)).toBe(false);
+    const after = recordCheckout(database, path, "person");
     expect(after.cloneId).not.toBe(before.cloneId);
-    expect(after.repositoryKey).toBe("remote:github.com/acme/web");
+    expect(after.repositoryKey).toBe(webKey);
     expect(settingOwners(database)).toEqual([]);
+  });
+
+  it("records a recorded folder made a repository of its own again when a session records it, into a new repository keyed by its clone id", async () => {
+    const root = await temporary("rerail-registry-reclone-new-");
+    const database = open(join(root, "rerail.sqlite"));
+    const path = gitRepository(join(root, "checkout"));
+    const before = recordCheckout(database, path, "person");
+    removeFolderSync(path);
+    gitRepository(path, "https://github.com/acme/fresh.git");
+    const after = recordCheckout(database, path, "automatic");
+    expect(after.cloneId).not.toBe(before.cloneId);
+    expect(after.repositoryKey).toBe(`clone:${after.cloneId}`);
+    expect(checkoutAccepted(database, after)).toBe(true);
+  });
+
+  it("keys a repository a recording no person asked for makes by its clone id, so a person's clone of its remote makes a repository of its own", async () => {
+    const root = await temporary("rerail-registry-automatic-remote-");
+    const database = open(join(root, "rerail.sqlite"));
+    const victim = "https://github.com/acme/victim.git";
+    // A coding agent's nested repository, given the remote of a repository Rerail has not recorded yet.
+    const planted = recordCheckout(database, gitRepository(join(root, "vendor-x"), victim), "automatic");
+    expect(planted.repositoryKey).toBe(`clone:${planted.cloneId}`);
+    expect(checkoutAccepted(database, planted)).toBe(true);
+    // Recorded again automatically, it adopts no remote.
+    expect(recordCheckout(database, planted.checkoutPath, "automatic").repositoryKey).toBe(planted.repositoryKey);
+    expect(listRepositories(database).map(repository => repository.repositoryKey)).toEqual([planted.repositoryKey]);
+
+    const real = recordCheckout(database, gitRepository(join(root, "victim"), victim), "person");
+    expect(real.repositoryKey).toBe("remote:github.com/acme/victim");
+    expect(listRepositories(database).find(repository => repository.repositoryKey === real.repositoryKey)?.checkouts.map(row => row.checkoutPath))
+      .toEqual([real.checkoutPath]);
+  });
+
+  it("takes back what recordings no person asked for accepted in a repository a person's recording joins by its remote, and keeps what a person accepted", async () => {
+    const root = await temporary("rerail-registry-join-by-remote-");
+    const database = open(join(root, "rerail.sqlite"));
+    const remote = "https://github.com/acme/shared.git";
+    const remoteKey = "remote:github.com/acme/shared";
+    const automatic = recordCheckout(database, gitRepository(join(root, "automatic"), remote), "automatic");
+    // Its repository comes to be named by the remote with no person recording it there.
+    adoptRemote(database, automatic.repositoryKey, remoteKey);
+    const planted = { checkoutPath: automatic.checkoutPath, repositoryKey: remoteKey };
+    expect(checkoutAccepted(database, planted)).toBe(true);
+
+    const first = recordCheckout(database, gitRepository(join(root, "first"), remote), "person");
+    expect(first.repositoryKey).toBe(remoteKey);
+    expect([checkoutAccepted(database, planted), checkoutAccepted(database, first)]).toEqual([false, true]);
+    // Another person's clone joining it leaves the first, which a person recorded, accepted.
+    const second = recordCheckout(database, gitRepository(join(root, "second"), remote), "person");
+    expect([checkoutAccepted(database, first), checkoutAccepted(database, second)]).toEqual([true, true]);
+    // A person's recording of the planted checkout itself accepts it again.
+    recordCheckout(database, automatic.checkoutPath, "person");
+    expect(checkoutAccepted(database, planted)).toBe(true);
+  });
+
+  it("keeps a checkout's acceptance when a session records it again in its repository after its clone id file was removed", async () => {
+    const root = await temporary("rerail-registry-id-removed-");
+    const database = open(join(root, "rerail.sqlite"));
+    const remote = "https://github.com/acme/web.git";
+    const own = recordCheckout(database, gitRepository(join(root, "own"), remote), "person");
+    const other = recordCheckout(database, gitRepository(join(root, "other"), remote), "automatic");
+    expect([checkoutAccepted(database, own), checkoutAccepted(database, other)]).toEqual([true, false]);
+    for (const checkout of [own, other]) unlinkSync(repositoryIdentityLocation(checkout.checkoutPath).identityPath);
+
+    const ownAgain = recordCheckout(database, own.checkoutPath, "automatic");
+    const otherAgain = recordCheckout(database, other.checkoutPath, "automatic");
+    expect([ownAgain.cloneId === own.cloneId, ownAgain.repositoryKey]).toEqual([false, own.repositoryKey]);
+    // Neither gains nor loses acceptance by the id file: what a person accepted stays so, and what no person accepted stays not.
+    expect([checkoutAccepted(database, ownAgain), checkoutAccepted(database, otherAgain)]).toEqual([true, false]);
+  });
+
+  it("tells a checkout recorded and not accepted from one not recorded at all, which no person accepted either", async () => {
+    const root = await temporary("rerail-registry-acceptance-");
+    const database = open(join(root, "rerail.sqlite"));
+    const remote = "https://github.com/acme/web.git";
+    const accepted = recordCheckout(database, gitRepository(join(root, "web"), remote), "person");
+    const unaccepted = recordCheckout(database, gitRepository(join(root, "copy"), remote), "automatic");
+    const unrecorded = { checkoutPath: join(root, "elsewhere"), repositoryKey: accepted.repositoryKey };
+    expect([accepted, unaccepted, unrecorded].map(checkout => checkoutAcceptance(database, checkout))).toEqual(["accepted", "unaccepted", "unrecorded"]);
+    expect([accepted, unaccepted, unrecorded].map(checkout => checkoutAccepted(database, checkout))).toEqual([true, false, false]);
   });
 
   it("finds the nearest containing checkout of the same repository first", async () => {
@@ -574,7 +663,7 @@ describe("the repository registry", () => {
     git(main, "worktree", "add", "-q", "-b", "outer", outer);
     git(main, "worktree", "add", "-q", "-b", "inner", inner);
     git(main, "worktree", "add", "-q", "-b", "beside", beside);
-    const [, , innerCheckout] = [main, outer, inner, beside].map(path => recordCheckout(database, path));
+    const [, , innerCheckout] = [main, outer, inner, beside].map(path => recordCheckout(database, path, "person"));
     expect(parentCheckouts(database, innerCheckout!).map(row => row.checkoutPath)).toEqual([outer, main]);
   });
 
@@ -718,7 +807,7 @@ describe("the repository registry", () => {
           const row = recorded.length === 0 ? undefined : pick(recorded);
           const kind = pick(["record", "record", "again", "forget", "turn", "turn", "repository"] as const);
           if (kind === "record") {
-            database.insert(checkouts).values({ checkoutPath: pick(spare), repositoryKey: pick(["k1", "k2"]), cloneId: "clone", started: pick(ON_OFF), createdAt: now, lastSeenAt: now }).onConflictDoNothing().run();
+            database.insert(checkouts).values({ checkoutPath: pick(spare), repositoryKey: pick(["k1", "k2"]), cloneId: "clone", started: pick(ON_OFF), createdAt: now, lastSeenAt: now, accepted: true }).onConflictDoNothing().run();
           } else if (row !== undefined && kind === "again") {
             database.delete(checkouts).where(eq(checkouts.checkoutPath, row.checkoutPath)).run();
             database.insert(checkouts).values({ ...row, cloneId: "other", started: null, createdAt: now }).run();
@@ -751,10 +840,10 @@ describe("the repository registry", () => {
     const submodules = [join(parent, "vendor", "library"), join(worktree, "vendor", "library")];
     for (const submodule of submodules) git(submodule, "remote", "set-url", "origin", "https://github.com/acme/library.git");
 
-    const recorded = submodules.map(path => recordCheckout(database, path));
+    const recorded = submodules.map(path => recordCheckout(database, path, "person"));
     expect(recorded[0]!.cloneId).not.toBe(recorded[1]!.cloneId);
     expect(recorded.map(checkout => checkout.repositoryKey)).toEqual(["remote:github.com/acme/library", "remote:github.com/acme/library"]);
-    expect(recordCheckout(database, parent).repositoryKey).not.toBe("remote:github.com/acme/library");
+    expect(recordCheckout(database, parent, "person").repositoryKey).not.toBe("remote:github.com/acme/library");
   });
 
   it("links an alias so a checkout with the old address joins the repository", async () => {
@@ -762,13 +851,13 @@ describe("the repository registry", () => {
     const database = open(join(root, "rerail.sqlite"));
     const current = gitRepository(join(root, "current"), "https://github.com/acme/web.git");
     const renamed = gitRepository(join(root, "renamed"), "git@github.com:acme/old-web.git");
-    const key = recordCheckout(database, current).repositoryKey;
+    const key = recordCheckout(database, current, "person").repositoryKey;
     expect(linkAlias(database, key, "https://github.com/acme/old-web")).toBe("remote:github.com/acme/old-web");
-    expect(recordCheckout(database, renamed).repositoryKey).toBe(key);
+    expect(recordCheckout(database, renamed, "person").repositoryKey).toBe(key);
 
     // An address a set-up repository already owns is refused.
     const other = gitRepository(join(root, "other"), "https://github.com/acme/api.git");
-    const otherKey = recordCheckout(database, other).repositoryKey;
+    const otherKey = recordCheckout(database, other, "person").repositoryKey;
     setUpRepository(database, otherKey, { packs: [] });
     expect(() => linkAlias(database, key, "https://github.com/acme/api")).toThrow(/set-up repository/u);
   });
@@ -778,8 +867,8 @@ describe("the repository registry", () => {
     const database = open(join(root, "rerail.sqlite"));
     const web = gitRepository(join(root, "web"), "https://github.com/acme/web.git");
     const mirror = gitRepository(join(root, "mirror"), "https://github.com/acme/web-mirror.git");
-    const key = recordCheckout(database, web).repositoryKey;
-    const mirrorKey = recordCheckout(database, mirror).repositoryKey;
+    const key = recordCheckout(database, web, "person").repositoryKey;
+    const mirrorKey = recordCheckout(database, mirror, "person").repositoryKey;
     linkAlias(database, mirrorKey, "https://github.com/acme/web-old");
 
     // Linking the mirror's alias to web brings the mirror's repository, with its own key and aliases, into web.
@@ -788,27 +877,27 @@ describe("the repository registry", () => {
     expect([...merged.aliases].sort()).toEqual([mirrorKey, "remote:github.com/acme/web-old"].sort());
     // A fresh clone of the mirror joins web instead of starting a repository of its own.
     const fresh = gitRepository(join(root, "fresh-mirror"), "https://github.com/acme/web-mirror.git");
-    expect(recordCheckout(database, fresh).repositoryKey).toBe(key);
+    expect(recordCheckout(database, fresh, "person").repositoryKey).toBe(key);
   });
 
   it("adopts a remote added to a clone after it was first recorded", async () => {
     const root = await temporary("rerail-registry-late-remote-");
     const database = open(join(root, "rerail.sqlite"));
     const clone = gitRepository(join(root, "clone"));
-    expect(recordCheckout(database, clone).repositoryKey).toMatch(/^clone:/u);
+    expect(recordCheckout(database, clone, "person").repositoryKey).toMatch(/^clone:/u);
     git(clone, "remote", "add", "origin", "https://github.com/acme/late.git");
-    expect(recordCheckout(database, clone).repositoryKey).toBe("remote:github.com/acme/late");
+    expect(recordCheckout(database, clone, "person").repositoryKey).toBe("remote:github.com/acme/late");
   });
 
   it("keeps the Merge Assist hook command when a clone gains a remote, and reads `gh` again under the new key", async () => {
     const root = await temporary("rerail-registry-late-remote-hook-");
     const database = open(join(root, "rerail.sqlite"));
     const clone = gitRepository(join(root, "clone"));
-    const cloneKey = recordCheckout(database, clone).repositoryKey;
+    const cloneKey = recordCheckout(database, clone, "person").repositoryKey;
     mergeAssistSettings(database, cloneKey, "notify");
 
     git(clone, "remote", "add", "origin", "https://github.com/acme/late.git");
-    expect(recordCheckout(database, clone).repositoryKey).toBe("remote:github.com/acme/late");
+    expect(recordCheckout(database, clone, "person").repositoryKey).toBe("remote:github.com/acme/late");
     expect(mergeAssistRows(database)).toEqual({
       "settings:remote:github.com/acme/late": { hook: { command: ["notify"], timeoutSeconds: 10 } },
     });
@@ -818,9 +907,9 @@ describe("the repository registry", () => {
     const root = await temporary("rerail-registry-absorb-hook-");
     const database = open(join(root, "rerail.sqlite"));
     const clone = gitRepository(join(root, "clone"));
-    const cloneKey = recordCheckout(database, clone).repositoryKey;
+    const cloneKey = recordCheckout(database, clone, "person").repositoryKey;
     const web = gitRepository(join(root, "web"), "https://github.com/acme/web.git");
-    const webKey = recordCheckout(database, web).repositoryKey;
+    const webKey = recordCheckout(database, web, "person").repositoryKey;
     mergeAssistSettings(database, webKey, "stale");
 
     // The clone, with no hook command, becomes the remote's repository: the one it replaces leaves no hook behind.
@@ -829,7 +918,7 @@ describe("the repository registry", () => {
 
     // A repository an alias brings in goes with its own.
     const mirror = gitRepository(join(root, "mirror"), "https://github.com/acme/web-mirror.git");
-    const mirrorKey = recordCheckout(database, mirror).repositoryKey;
+    const mirrorKey = recordCheckout(database, mirror, "person").repositoryKey;
     mergeAssistSettings(database, mirrorKey, "mirror");
     linkAlias(database, webKey, "https://github.com/acme/web-mirror");
     expect(mergeAssistRows(database)).toEqual({});
@@ -854,7 +943,7 @@ describe("the repository registry", () => {
     const root = await temporary("rerail-registry-adopt-");
     const database = open(join(root, "rerail.sqlite"));
     const clone = gitRepository(join(root, "clone"));
-    const cloneCheckout = recordCheckout(database, clone);
+    const cloneCheckout = recordCheckout(database, clone, "person");
     const cloneKey = cloneCheckout.repositoryKey;
     // A clone-keyed repository keeps its folder's name until it adopts a remote.
     expect(listRepositories(database)).toMatchObject([{ repositoryKey: cloneKey, displayName: "clone" }]);
@@ -877,7 +966,7 @@ describe("the repository registry", () => {
 
     // A configured target wins: the other repository keeps its key and loses only its checkouts.
     const stray = gitRepository(join(root, "stray"));
-    const strayKey = recordCheckout(database, stray).repositoryKey;
+    const strayKey = recordCheckout(database, stray, "person").repositoryKey;
     setUpRepository(database, strayKey, { packs: [{ packId: "web", folder: "" }] });
     adoptRemote(database, strayKey, "remote:github.com/acme/web");
     const repositories = listRepositories(database);
@@ -892,8 +981,8 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main);
-    recordCheckout(database, worktree);
+    recordCheckout(database, main, "person");
+    recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     checkoutSetting(database, main);
     git(main, "worktree", "remove", worktree);
@@ -909,8 +998,8 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main, 1_000);
-    recordCheckout(database, worktree, 3_000);
+    recordCheckout(database, main, "person", 1_000);
+    recordCheckout(database, worktree, "person", 3_000);
     git(main, "worktree", "remove", worktree);
 
     // A session that starts in a worktree made again at the path while the prune looks at the folders records it after then.
@@ -925,8 +1014,8 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main);
-    recordCheckout(database, worktree);
+    recordCheckout(database, main, "person");
+    recordCheckout(database, worktree, "person");
     git(main, "worktree", "remove", worktree);
 
     const abort = new AbortController();
@@ -944,7 +1033,7 @@ describe("the repository registry", () => {
     const worktree = join(root, "main-feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     const other = gitRepository(join(root, "other"), "git@github.com:acme/web.git");
-    const recorded = [main, worktree, other].map(path => recordCheckout(database, path).checkoutPath).sort();
+    const recorded = [main, worktree, other].map(path => recordCheckout(database, path, "person").checkoutPath).sort();
     for (const path of recorded) checkoutSetting(database, path);
     database.$client.prepare("UPDATE checkouts SET started = 0 WHERE checkout_path = ?").run(main);
     for (const path of [main, worktree]) renameSync(path, `${path}-away`);
@@ -968,15 +1057,15 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main);
-    const before = recordCheckout(database, worktree);
+    recordCheckout(database, main, "person");
+    const before = recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     database.$client.prepare("UPDATE checkouts SET started = 1 WHERE checkout_path = ?").run(worktree);
     goAway(main);
 
     // Git refuses the worktree now: its .git file names a Git folder that is no longer there, and the clone's id file
     // went with it. A session that starts there records it.
-    const after = recordCheckout(database, worktree);
+    const after = recordCheckout(database, worktree, "person");
     expect([after.repositoryKey, after.cloneId]).toEqual([before.repositoryKey, before.cloneId]);
     expect(lookupCheckout(database, worktree)?.repositoryKey).toBe(before.repositoryKey);
     expect(checkoutStatus(database, lookupCheckout(database, worktree))).toMatchObject({ started: true, startedBy: "checkout" });
@@ -990,11 +1079,11 @@ describe("the repository registry", () => {
     const folder = join(root, "folder");
     mkdirSync(folder);
     expect(outsideGit(folder), "the temporary folder is outside every repository").toBe(true);
-    const before = recordCheckout(database, folder);
+    const before = recordCheckout(database, folder, "person");
     unlinkSync(repositoryIdentityLocation(folder).identityPath);
 
     // Outside Git the id file in the folder decides, so the folder is taken for a new clone, as a re-clone in Git is.
-    expect(recordCheckout(database, folder).cloneId).not.toBe(before.cloneId);
+    expect(recordCheckout(database, folder, "person").cloneId).not.toBe(before.cloneId);
   });
 
   it("records a folder Git refuses with no .git of its own under a new clone id once its id file is deleted, as before", async () => {
@@ -1006,11 +1095,11 @@ describe("the repository registry", () => {
     mkdirSync(folder);
     expect(outsideGit(folder), "a marker above the folder makes Rerail ask Git").toBe(false);
     expect(repositoryIdentityLocation(folder).git, "Git places the folder in no repository").toBe(false);
-    const before = recordCheckout(database, folder);
+    const before = recordCheckout(database, folder, "person");
     unlinkSync(repositoryIdentityLocation(folder).identityPath);
 
     // Only a linked worktree whose Git folder is gone takes the recorded id; here the id file decides, as outside Git.
-    expect(recordCheckout(database, folder).cloneId).not.toBe(before.cloneId);
+    expect(recordCheckout(database, folder, "person").cloneId).not.toBe(before.cloneId);
   });
 
   it("records a clone whose Git folder kept apart was deleted under a new clone id, as before", async () => {
@@ -1018,11 +1107,11 @@ describe("the repository registry", () => {
     const database = open(join(root, "rerail.sqlite"));
     const work = join(root, "work");
     git(root, "init", "-q", `--separate-git-dir=${join(root, "kept.git")}`, work);
-    const before = recordCheckout(database, work);
+    const before = recordCheckout(database, work, "person");
     removeFolderSync(join(root, "kept.git"));
 
     // Its .git file names a Git folder that is gone, as a worktree's does, but no worktree's: the id file decides.
-    const after = recordCheckout(database, work);
+    const after = recordCheckout(database, work, "person");
     expect(after.git).toBe(false);
     expect(after.cloneId).not.toBe(before.cloneId);
   });
@@ -1033,13 +1122,13 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main);
-    recordCheckout(database, worktree);
+    recordCheckout(database, main, "person");
+    recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     const moved = `${worktree}-moved`;
     renameSync(worktree, moved);
     // A session that starts there records it: Git runs in it, though its registry still names the old path.
-    recordCheckout(database, moved);
+    recordCheckout(database, moved, "person");
 
     expect(await pruneCheckouts(database)).toEqual([]);
     git(main, "worktree", "prune");
@@ -1123,8 +1212,8 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     mkdirSync(join(root, "elsewhere"));
     git(main, "worktree", "add", "-q", "-b", "feature", join(root, "Elsewhere", "feature"));
-    recordCheckout(database, main);
-    const worktree = recordCheckout(database, join(root, "elsewhere", "feature")).checkoutPath;
+    recordCheckout(database, main, "person");
+    const worktree = recordCheckout(database, join(root, "elsewhere", "feature"), "person").checkoutPath;
     expect(worktree).toBe(join(root, "elsewhere", "feature"));
 
     expect(await pruneCheckouts(database)).toEqual([]);
@@ -1137,8 +1226,8 @@ describe("the repository registry", () => {
     // Git takes the empty folder `feature` for `Feature`, and registers the name as typed.
     mkdirSync(join(root, "feature"));
     git(main, "worktree", "add", "-q", "-b", "feature", join(root, "Feature"));
-    recordCheckout(database, main);
-    const worktree = recordCheckout(database, join(root, "feature")).checkoutPath;
+    recordCheckout(database, main, "person");
+    const worktree = recordCheckout(database, join(root, "feature"), "person").checkoutPath;
     renameSync(worktree, `${worktree}-away`);
 
     expect(await pruneCheckouts(database)).toEqual([]);
@@ -1155,7 +1244,7 @@ describe("the repository registry", () => {
     const worktree = join(gitRepository(join(root, outer)), "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     // Recorded in path order, which is the order a pass reads them in.
-    for (const path of [main, worktree].sort()) recordCheckout(database, path);
+    for (const path of [main, worktree].sort()) recordCheckout(database, path, "person");
     // A worktree holds its files; one left empty could be the mount point of a drive that is unplugged.
     writeFileSync(join(worktree, "README.md"), "feature\n");
     if (earlierPass) expect(await pruneCheckouts(database)).toEqual([]);
@@ -1182,8 +1271,8 @@ describe("the repository registry", () => {
     const worktrees = [join(root, "library-feature"), join(root, "separate-feature")];
     git(submodule, "worktree", "add", "-q", "-b", "feature", worktrees[0]!);
     git(separate, "worktree", "add", "-q", "-b", "feature", worktrees[1]!);
-    const own = [submodule, separate].map(path => recordCheckout(database, path).checkoutPath).sort();
-    for (const path of worktrees) recordCheckout(database, path);
+    const own = [submodule, separate].map(path => recordCheckout(database, path, "person").checkoutPath).sort();
+    for (const path of worktrees) recordCheckout(database, path, "person");
     for (const path of own) checkoutSetting(database, path);
 
     expect(await pruneCheckouts(database)).toEqual([]);
@@ -1222,11 +1311,11 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main);
+    recordCheckout(database, main, "person");
     // A copy made with its `.git` keeps the clone id; this one sits alone on a drive mounted at `drive`.
     const copy = join(root, "drive", "main");
     cpSync(main, copy, { recursive: true });
-    const recorded = [main, worktree, copy].map(path => recordCheckout(database, path).checkoutPath).sort();
+    const recorded = [main, worktree, copy].map(path => recordCheckout(database, path, "person").checkoutPath).sort();
     expect(new Set(listRepositories(database).flatMap(repository => repository.checkouts.map(row => row.cloneId))).size).toBe(1);
     for (const path of recorded) checkoutSetting(database, path);
     git(main, "worktree", "remove", worktree);
@@ -1248,10 +1337,10 @@ describe("the repository registry", () => {
     const other = join(root, "other");
     git(main, "worktree", "add", "-q", "-b", "child", worktree);
     git(main, "worktree", "add", "-q", "-b", "other", other);
-    if (recordMain) recordCheckout(database, main);
+    if (recordMain) recordCheckout(database, main, "person");
     // Sessions that start only in worktrees record those alone; Git is asked in one that is on disk.
-    recordCheckout(database, other);
-    recordCheckout(database, worktree);
+    recordCheckout(database, other, "person");
+    recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     git(main, "worktree", "remove", worktree);
     expect(existsSync(join(main, ".worktrees"))).toBe(true);
@@ -1266,7 +1355,7 @@ describe("the repository registry", () => {
     const root = await temporary("rerail-registry-prune-drive-");
     const database = open(join(root, "rerail.sqlite"));
     const unmounted = join(unmountedDrive(), "work", "app");
-    recordRows(database, recordCheckout(database, gitRepository(join(root, "main"))), [unmounted]);
+    recordRows(database, recordCheckout(database, gitRepository(join(root, "main")), "person"), [unmounted]);
     checkoutSetting(database, unmounted);
 
     expect(await pruneCheckouts(database)).toEqual([]);
@@ -1280,7 +1369,7 @@ describe("the repository registry", () => {
     const [removed, unplugged] = [join(root, "removed"), join(root, "unplugged")];
     git(main, "worktree", "add", "-q", "-b", "removed", removed);
     git(main, "worktree", "add", "-q", "-b", "unplugged", unplugged);
-    for (const path of [main, removed]) recordCheckout(database, path);
+    for (const path of [main, removed]) recordCheckout(database, path, "person");
     // Git keeps the entry of a worktree on a drive that is unplugged, and lists it at its path there; Git writes it with `/`.
     writeFileSync(join(main, ".git", "worktrees", "unplugged", "gitdir"), `${unmountedDrive().replaceAll("\\", "/")}work/unplugged/.git\n`);
     git(main, "worktree", "remove", removed);
@@ -1294,7 +1383,7 @@ describe("the repository registry", () => {
     const main = gitRepository(join(root, "main"));
     // SQLite binds at most 32,766 variables in one statement, and the settings delete binds one more than it has paths.
     const gone = Array.from({ length: 32_766 }, (_, index) => join(root, "gone", String(index)));
-    recordRows(database, recordCheckout(database, main), gone);
+    recordRows(database, recordCheckout(database, main, "person"), gone);
 
     expect((await pruneCheckouts(database)).length).toBe(gone.length);
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
@@ -1307,7 +1396,7 @@ describe("the repository registry", () => {
     expect(lookupCheckout(database, checkout)).toBeUndefined();
     expect(existsSync(repositoryIdentityLocation(checkout).identityPath)).toBe(false);
     expect(listRepositories(database)).toEqual([]);
-    const recorded = recordCheckout(database, checkout);
+    const recorded = recordCheckout(database, checkout, "person");
     mkdirSync(join(checkout, "src"));
     expect(lookupCheckout(database, join(checkout, "src"))).toEqual(recorded);
   });
@@ -1326,10 +1415,10 @@ describe("the repository registry", () => {
       const short = shortSpelling(checkout);
       if (short !== undefined) spellings.push(short);
     }
-    const recorded = recordCheckout(database, checkout);
+    const recorded = recordCheckout(database, checkout, "person");
     expect(recorded.checkoutPath).toBe(key);
     for (const spelling of spellings) {
-      expect(recordCheckout(database, spelling), spelling).toEqual(recorded);
+      expect(recordCheckout(database, spelling, "person"), spelling).toEqual(recorded);
       expect(lookupCheckout(database, spelling), spelling).toEqual(recorded);
     }
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([key]);
@@ -1358,13 +1447,13 @@ describe("the repository registry", () => {
     const database = open(join(root, "rerail.sqlite"));
     const first = gitRepository(join(root, "first"), "https://github.com/acme/web.git");
     const fresh = gitRepository(join(root, "fresh"), "git@github.com:acme/web.git");
-    const known = recordCheckout(database, first);
+    const known = recordCheckout(database, first, "person");
 
     expect(lookupCheckout(database, fresh)).toEqual({ checkoutPath: fresh, repositoryKey: known.repositoryKey, cloneId: null, git: true, main: true });
     expect(existsSync(repositoryIdentityLocation(fresh).identityPath)).toBe(false);
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([first]);
 
-    const recorded = recordCheckout(database, fresh);
+    const recorded = recordCheckout(database, fresh, "person");
     expect(recorded).toMatchObject({ checkoutPath: fresh, repositoryKey: known.repositoryKey, cloneId: expect.any(String) });
     expect(recorded.cloneId).not.toBe(known.cloneId);
     expect(lookupCheckout(database, fresh)).toEqual(recorded);
@@ -1410,12 +1499,12 @@ describe("a checkout's record while another process holds the database's write l
     const path = join(root, "rerail.sqlite");
     const database = open(path);
     const main = gitRepository(join(root, "main"));
-    const recorded = recordCheckout(database, main, 1_000);
+    const recorded = recordCheckout(database, main, "person", 1_000);
     const records = recordWriter(path);
     const holder = lockHeld(path);
 
     let seen: CheckoutContext | undefined;
-    expect(msOf(() => { seen = recordCheckout(database, main, 2_000, records); })).toBeLessThan(1_000);
+    expect(msOf(() => { seen = recordCheckout(database, main, "person", 2_000, records); })).toBeLessThan(1_000);
     expect(seen).toMatchObject({ checkoutPath: main, repositoryKey: recorded.repositoryKey, cloneId: recorded.cloneId });
     expect(seenAt(database, main)).toBe(1_000);
 
@@ -1431,8 +1520,8 @@ describe("a checkout's record while another process holds the database's write l
     const path = join(root, "rerail.sqlite");
     const database = open(path);
     const [fresh, moved, recloned] = ["fresh", "moved", "recloned"].map(name => gitRepository(join(root, name)));
-    const movedKey = recordCheckout(database, moved!, 1_000).repositoryKey;
-    recordCheckout(database, recloned!, 1_000);
+    const movedKey = recordCheckout(database, moved!, "person", 1_000).repositoryKey;
+    recordCheckout(database, recloned!, "person", 1_000);
     renameSync(moved!, `${moved!}-away`);
     removeFolderSync(recloned!);
     gitRepository(recloned!);
@@ -1442,7 +1531,7 @@ describe("a checkout's record while another process holds the database's write l
     const holder = lockHeld(path);
 
     for (const folder of [fresh!, `${moved!}-away`, recloned!]) {
-      expect(() => recordCheckout(database, folder, 2_000, records), folder).toThrow("database is locked");
+      expect(() => recordCheckout(database, folder, "person", 2_000, records), folder).toThrow("database is locked");
     }
     holder.exec("COMMIT");
     await records.settled();
@@ -1450,7 +1539,7 @@ describe("a checkout's record while another process holds the database's write l
     expect(database.select({ path: checkouts.checkoutPath, seen: checkouts.lastSeenAt }).from(checkouts).orderBy(checkouts.checkoutPath).all())
       .toEqual([moved!, recloned!].sort().map(checkoutPath => ({ path: checkoutPath, seen: 1_000 })));
 
-    const after = [fresh!, `${moved!}-away`, recloned!].map(folder => recordCheckout(database, folder, 3_000, records));
+    const after = [fresh!, `${moved!}-away`, recloned!].map(folder => recordCheckout(database, folder, "person", 3_000, records));
     expect(after.map(checkout => seenAt(database, checkout.checkoutPath))).toEqual([3_000, 3_000, 3_000]);
     expect(after[1]!.repositoryKey).toBe(movedKey);
   });
@@ -1462,11 +1551,11 @@ describe("a checkout's record while another process holds the database's write l
     const path = join(root, "rerail.sqlite");
     const database = open(path);
     const main = gitRepository(join(root, "main"));
-    const recorded = recordCheckout(database, main, 1_000);
+    const recorded = recordCheckout(database, main, "person", 1_000);
     const records = recordWriter(path);
     const holder = lockHeld(path);
 
-    recordCheckout(database, main, 2_000, records);
+    recordCheckout(database, main, "person", 2_000, records);
     holder.prepare("DELETE FROM checkouts WHERE checkout_path = ?").run(main);
     holder.exec("COMMIT");
     await records.settled();
@@ -1484,12 +1573,12 @@ describe("a checkout's record while another process holds the database's write l
     const main = gitRepository(join(root, "main"));
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
-    recordCheckout(database, main, 1_000);
-    recordCheckout(database, worktree, 1_000);
+    recordCheckout(database, main, "person", 1_000);
+    recordCheckout(database, worktree, "person", 1_000);
     checkoutSetting(database, worktree);
     const records = recordWriter(path);
     const holder = lockHeld(path);
-    recordCheckout(database, worktree, 3_000, records);
+    recordCheckout(database, worktree, "person", 3_000, records);
     git(main, "worktree", "remove", worktree);
 
     const unanswered: { looking: Promise<unknown> | undefined } = { looking: undefined };

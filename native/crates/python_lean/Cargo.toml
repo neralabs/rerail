@@ -29,4 +29,4 @@ rerail-python-parser = { path = "../python_parser" }
 rerail-json-aot = { path = "../json_aot", features = ["test-hooks"] }
 lz4-sys = "=1.11.1"
 libsais-sys = { version = "=0.2.0", default-features = false }
-zstd = "=0.14.4"
+zstd = "=0.14.5"

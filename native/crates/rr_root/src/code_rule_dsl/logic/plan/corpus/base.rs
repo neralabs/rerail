@@ -399,7 +399,7 @@ pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs
     let files = if none_named || metadata_only && crate::git_workspace::snapshot::contains(root) {
         Vec::new()
     } else {
-        let all = corpus_files(root)?;
+        let all = withheld(corpus_files(root)?, root, options)?;
         // When an earlier phase ran unscoped over files excluded by the outer program's `.scope` (e.g. `.pyi` stubs
         // read by `py_names` for a `**/*.py` policy), verify no new unscoped file of the language appeared either.
         if has_phase_docs {
@@ -450,11 +450,10 @@ pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs
     Ok(Some(changed))
 }
 
-/// The `core.rerail` relations a rule may read that the engine does not make yet (O76): each is empty.
-/// `string_annotation` is made (`facts::vtab::syntax::annotation`, Ruff's table) and `parsed` is a guest (0055).
-/// `npm_ignored`, npm's publish view, is a project setting by path (decision 0665) the node pack reads; its reader of
-/// package.json's `files`, .npmignore and .gitignore is the pack's proposal C2 (docs/rule-syntax/packs/node/NOTES-node.md).
-pub const NOT_MADE: [(&str, &str); 1] = [("npm_ignored", "npm's publish view (the node pack's C2): every file counts as published")];
+/// The `core.rerail` relations a rule may read that the engine does not make yet (O76): each is empty. None now:
+/// `string_annotation` is made (`facts::vtab::syntax::annotation`, Ruff's table), `parsed` is a guest (0055), and
+/// `npm_ignored` is registered by ECMAScript's adapter (`lang_ecma::import_target::project`, decision 0710).
+pub const NOT_MADE: [(&str, &str); 0] = [];
 
 /// The run's program texts, each read once (`rr::read_seed`, in `run_with_options`): their include graphs' digests,
 /// and their library files and names, resolved when the whole-run cutoff first asks (`reuse::rule_files`). Held by
@@ -532,7 +531,7 @@ pub fn combined_kept() -> std::sync::Arc<CombinedPrograms> {
 
 /// `edit` of the program `key` kept for the process (`combined_kept`). A few programs at a time are kept.
 pub fn keep_combined(key: [u8; 32], edit: impl FnOnce(&mut Combined)) {
-    const KEPT: usize = 32;
+    const KEPT: usize = 128;
     let held = combined_kept();
     let mut kept = held.0.lock().expect("the combined programs");
     if kept.len() >= KEPT && !kept.contains_key(&key) {
@@ -1676,6 +1675,7 @@ pub fn own_names<P: link::Part>(part: &P, core: &BTreeSet<String>) -> BTreeSet<S
         use crate::code_rule_dsl::logic::rr::{PLACED_LINE, PLACED_VALUE, UNPLACED, UNPLACED_DOC, UNPLACED_NODE, UNPLACED_THROUGH, UNPLACED_VALUE};
         r == "violation" || [UNPLACED, UNPLACED_NODE, UNPLACED_THROUGH, UNPLACED_DOC, UNPLACED_VALUE, PLACED_VALUE, PLACED_LINE].contains(&r) || crate::code_rule_dsl::logic::rr::is_diagnostic(r)
     };
+    let world_request = |r: &str| WORLD.iter().any(|(_, req)| *req == r);
     let file_inputs = file_inputs(prog);
     let inputs = prog.input_names();
     let (declared, facts) = (prog.declared_names(), prog.fact_names());
@@ -1684,7 +1684,7 @@ pub fn own_names<P: link::Part>(part: &P, core: &BTreeSet<String>) -> BTreeSet<S
         .map(String::as_str)
         .chain(facts.iter().map(String::as_str))
         .chain(heads.iter().map(String::as_str))
-        .filter(|r| (!inputs.iter().any(|i| i == r) || file_inputs.contains(*r)) && !shared_outputs(r) && !core.contains(*r) && !phases::is_phased(r) && !guests::SHARED.contains(r))
+        .filter(|r| (!inputs.iter().any(|i| i == r) || file_inputs.contains(*r)) && !shared_outputs(r) && !core.contains(*r) && !phases::is_phased(r) && !guests::SHARED.contains(r) && !world_request(r))
         .map(str::to_owned)
         .collect()
 }
@@ -2152,11 +2152,126 @@ pub fn json_scopes(policies: &[serde_json::Value]) -> Option<Vec<(Vec<String>, V
     policies.iter().map(|p| p.get("scope").map(|s| (globs(s.get("include")), globs(s.get("exclude"))))).collect()
 }
 
+/// The files the program's policies select (`policies_scope`), and, for a run of one dialect of a language of several
+/// (the `dialect` option), the others' files in scope read as text (`lane::add_other_dialects`, decision 0337).
+pub fn scoped(found: CorpusFiles, prog: &(impl ProgramFields + ?Sized), options: &serde_json::Value) -> CorpusFiles {
+    let mut found = policies_scope(found, prog, options);
+    super::lane::add_other_dialects(&found.by_label, &mut found.text, options);
+    found
+}
+
+/// The files of the corpus under `root` a run of `prog` with `options` reads: those its scope selects (`scoped`), less
+/// those the host names as holding secrets (`withheld`).
+pub fn corpus_documents(root: &Path, prog: &(impl ProgramFields + ?Sized), options: &serde_json::Value) -> Result<CorpusFiles> {
+    Ok(scoped(withheld(corpus_files(root)?, root, options)?, prog, options))
+}
+
+/// The names the run's host judges secret-like (the `secretNames` setting, `{files, folders}` as
+/// `content_store::secret_names` reads them); none where the run is given none.
+pub fn secret_names(options: &serde_json::Value) -> Result<Option<crate::content_store::secret_names::SecretNames>> {
+    let Some(given) = options.get("secretNames") else { return Ok(None) };
+    let list = |key: &str| -> Result<Vec<String>> {
+        given
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| Error::Plan(format!("secretNames.{key} must be a list of names")))?
+            .iter()
+            .map(|name| name.as_str().map(str::to_owned).ok_or_else(|| Error::Plan(format!("secretNames.{key} must contain strings"))))
+            .collect()
+    };
+    crate::content_store::secret_names::SecretNames::compile(&list("files")?, &list("folders")?).map(Some).map_err(Error::Plan)
+}
+
+/// `found` less the files the host names as holding secrets (`secret_names`), by their path or where they really are,
+/// and those that really are outside `root`. A rule's message and fix can carry the text of any file its run reads,
+/// whatever file its finding is at, so a file no run reads is the one way to keep that text out of every finding.
+pub fn withheld(mut found: CorpusFiles, root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
+    let Some(names) = secret_names(options)? else { return Ok(found) };
+    let at = names.at(root);
+    for files in found.by_label.values_mut().chain([&mut found.text]) {
+        files.retain(|p| !at.withholds(p));
+    }
+    Ok(found)
+}
+
+/// The files a run of `options` reads before its scope: the `inputFiles` it is given (it reads those alone), else the
+/// corpus under `root` (`corpus_files`).
+pub fn run_listing(root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
+    match options.get("inputFiles").and_then(serde_json::Value::as_array) {
+        Some(files) => Ok(classified(files.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect(), root)),
+        None => corpus_files(root),
+    }
+}
+
+/// A run's documents when it is given its files (`inputFiles`: `supplied`), in the order given, and the grammar it
+/// parses them in (`supplied_label`). The program's `.scope` selects among them as it does among a listed corpus's
+/// files (`policies_scope`); a file of no grammar is the caller's to send, read as text with no `.scope text` glob.
+/// Of a run of one dialect of a language of several, the other dialects' files are read as text and reported by
+/// their own runs (`lane::add_other_dialects`), as a listed corpus's are.
+pub fn supplied_documents(supplied: &serde_json::Value, root: &Path, prog: &(impl ProgramFields + ?Sized), language: Option<&str>, options: &serde_json::Value) -> Result<(Vec<String>, &'static str)> {
+    let mut files = supplied_paths(supplied)?;
+    if let Some(names) = secret_names(options)? {
+        let at = names.at(root);
+        files.retain(|p| !at.withholds(p));
+    }
+    let label = supplied_label(language, &files)?;
+    let doc_scopes = prog.doc_scopes().or_else(|| json_scopes(&prog.policies()));
+    if doc_scopes.is_some() {
+        let scopes = front::resolve_scopes(&doc_scopes, options);
+        files.retain(|p| front::in_doc_scopes(&scopes, p));
+    }
+    // Only the run's record of the other dialects' files it reads as text is wanted, not the listing it returns.
+    let mut listed = classified(files.clone(), root);
+    super::lane::add_other_dialects(&listed.by_label, &mut listed.text, options);
+    Ok((files, label))
+}
+
+/// A run's `inputFiles` (`supplied`): each a path relative to the root, below it.
+fn supplied_paths(supplied: &serde_json::Value) -> Result<Vec<String>> {
+    let supplied = supplied.as_array().ok_or_else(|| Error::Plan("inputFiles must be a list of relative document paths".to_owned()))?;
+    supplied
+        .iter()
+        .map(|value| {
+            let path = value.as_str().ok_or_else(|| Error::Plan("inputFiles must contain strings".to_owned()))?;
+            if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Plan(format!("inputFiles: invalid relative path {path:?}")));
+            }
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
+/// The grammar a run given its `files` parses them in: its `.language`'s (`language`), else Rust's where most of them
+/// are `.rs` files, else Python's.
+fn supplied_label(language: Option<&str>, files: &[String]) -> Result<&'static str> {
+    Ok(match language {
+        Some(name) if let Some(label) = crate::code_rule_dsl::language::label_named(name) => label,
+        Some(other) => return Err(Error::Plan(format!("explicit input batch: unsupported corpus language {other:?}"))),
+        None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+        None => "python",
+    })
+}
+
+/// `paths` by grammar, each sorted; a path of no grammar is text, but a hidden file (`.env`, `.hidden.md`), as in W.
+fn classified(paths: Vec<String>, root: &Path) -> CorpusFiles {
+    let (mut by_label, mut text): (BTreeMap<&'static str, Vec<String>>, Vec<String>) = (BTreeMap::new(), Vec::new());
+    for p in paths {
+        match crate::code_rule_dsl::language::label_of_path(&p) {
+            Some(label) => by_label.entry(label).or_default().push(p),
+            None if !p.rsplit('/').next().is_some_and(|name| name.starts_with('.')) => text.push(p),
+            None => {}
+        }
+    }
+    by_label.values_mut().for_each(|files| files.sort());
+    text.sort();
+    CorpusFiles { by_label, text, embedded: false, root: root.to_path_buf() }
+}
+
 /// The files the program's policies select (`ProgramFields::doc_scopes`, their `.scope`): a document outside
 /// every policy's scope is not parsed, and gives no facts.
 /// A scope entry taken from a policy option (`.scope dirs option("…")`) reads the option's values, from the run's
 /// `options`. A file of no grammar is read, as text only, when a `.scope text` glob matches it and a scope selects it.
-pub fn scoped(mut found: CorpusFiles, prog: &(impl ProgramFields + ?Sized), options: &serde_json::Value) -> CorpusFiles {
+fn policies_scope(mut found: CorpusFiles, prog: &(impl ProgramFields + ?Sized), options: &serde_json::Value) -> CorpusFiles {
     found.embedded = embedded_on(prog);
     if let Some(paths) = options.get("sourcePaths").and_then(serde_json::Value::as_array) {
         let paths: Vec<&Path> = paths.iter().filter_map(serde_json::Value::as_str).map(Path::new).collect();
@@ -2247,6 +2362,16 @@ pub fn run_with_options(
     run_with_parsed(programs, &[], root, t_facts, out, modes, binding, chunk_nodes, typing, options)
 }
 
+/// `run` under the run's dialect (`lane::RunDialect`, decision 0337), held while it lasts: the memo's space names it,
+/// the run writes its own dialect's findings, and its `files` leave out the other dialects' it read as text, which
+/// their own runs count.
+fn run_in_lane(options: &serde_json::Value, run: impl FnOnce() -> Result<Report>) -> Result<Report> {
+    let lane = super::lane::RunDialect::enter(options);
+    let mut report = run()?;
+    report.files = report.files.saturating_sub(lane.read_as_text());
+    Ok(report)
+}
+
 /// `run_with_options`, each text's parse in `parsed` where its read made one (`settings::program_texts_parsed`): the
 /// run reads, masks and takes the templates of each text off it.
 #[allow(clippy::too_many_arguments)]
@@ -2264,7 +2389,7 @@ pub fn run_with_parsed(
 ) -> Result<Report> {
     // The run's options as it is first given them: a `toolCalls` option not of its shape is an error here (`added`).
     added::check_tool_calls(options).map_err(Error::Plan)?;
-    run_handed_parsed(programs, parsed, None, None, root, t_facts, out, modes, binding, chunk_nodes, typing, options, None, Default::default())
+    run_in_lane(options, || run_handed_parsed(programs, parsed, None, None, root, t_facts, out, modes, binding, chunk_nodes, typing, options, None, Default::default()))
 }
 
 pub fn install_git_inventory() {
@@ -2333,7 +2458,7 @@ pub fn run_read_handing(
 ) -> Result<Report> {
     added::check_tool_calls(options).map_err(Error::Plan)?;
     let key = read_key(read)?;
-    run_handed(&[key.as_str()], Some(read), sources, root, None, out, modes, binding, chunk_nodes, typing, options, image, phase)
+    run_in_lane(options, || run_handed(&[key.as_str()], Some(read), sources, root, None, out, modes, binding, chunk_nodes, typing, options, image, phase))
 }
 
 pub fn run_fact_image(source: &str, root: &Path, options: &serde_json::Value) -> Result<Vec<u8>> {
@@ -2538,6 +2663,10 @@ pub fn walked(root: &Path, enters: fn(&str) -> bool) -> Result<Vec<String>> {
             o.preload(&real);
         }
     });
+    let real_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    // A directory that is a link is entered only where it leads within the root (`real_root`): one that leads out of
+    // it (`~/.kube`, Rerail's own folder) is no part of the checkout, and Git's listing would not enter it either.
+    let within = |path: &Path| !path.is_symlink() || dunce::canonicalize(path).is_ok_and(|real| real.starts_with(&real_root));
     // Every directory's listing, a level of the tree at a time, each level's read at once on the pool: each entry
     // with whether it is a file, as the directory's listing read it (one call a directory; a symbolic link, or a
     // listing kept from an earlier run, by its own `stat`).
@@ -2548,7 +2677,13 @@ pub fn walked(root: &Path, enters: fn(&str) -> bool) -> Result<Vec<String>> {
         let mut next = Vec::new();
         for (dir, listing) in level.into_iter().zip(read) {
             let listing = listing.ok_or_else(|| Error::Plan(format!("{}: not a readable directory", dir.display())))?;
-            next.extend(listing.iter().filter(|(name, is_dir, _)| *is_dir && enters(name)).map(|(name, ..)| dir.join(name)));
+            next.extend(listing.iter().filter_map(|(name, is_dir, _)| {
+                if !*is_dir || !enters(name) {
+                    return None;
+                }
+                let path = dir.join(name);
+                within(&path).then_some(path)
+            }));
             lists.insert(dir, listing);
         }
         level = next;
@@ -2560,7 +2695,7 @@ pub fn walked(root: &Path, enters: fn(&str) -> bool) -> Result<Vec<String>> {
         for (name, is_dir, is_file) in &listing {
             let path = dir.join(name);
             if *is_dir {
-                pending.extend(enters(name).then_some(path));
+                pending.extend((enters(name) && within(&path)).then_some(path));
             } else if *is_file {
                 // A document is named by its path in the repository, with `/` on Windows too: scopes' globs and
                 // findings read it.

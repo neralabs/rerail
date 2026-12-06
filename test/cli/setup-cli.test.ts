@@ -43,12 +43,13 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
     },
   };
 });
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CONSENT_FILE, cleanupCommand, runInstallCommand, setupEnvironment, type SetupContext } from "../../src/cli/setup-cli.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
+import { holdHomeAsDaemon } from "../support/processes/home-lock.js";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
   CURRENT_LINK,
@@ -64,13 +65,16 @@ import {
 } from "../../src/setup/index.js";
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
-import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  DaemonStillStartingError,
   START_LOCK_DIR,
+  WAITED_START_FAILED_FILE,
   type DaemonHealth,
   type DaemonLaunchOptions,
   type DaemonLookup,
@@ -143,7 +147,7 @@ function recordCheckouts(home: string, checkouts: readonly string[]): void {
   const database = openRerailDatabase(join(home, "rerail.sqlite"));
   try {
     database.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0)");
-    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, 'repo', ?, 0, 0)");
+    const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, 'repo', ?, 0, 0, 1)");
     checkouts.forEach((path, index) => insert.run(path, `clone-${index}`));
   } finally {
     database.$client.close();
@@ -393,6 +397,112 @@ describe("rerail install --root", () => {
     expect(text).not.toContain("delete it if you will not install Rerail again");
   });
 
+  it("deletes the coding agents' recovery records in ~/.rerail with --delete-data when the Rerail home is elsewhere, then ~/.rerail", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    // Set-up keeps them in `~/.rerail` whatever the Rerail home, so set-up with another home still finds them.
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(`Would delete ${records} (the coding agents' recovery records).`);
+    expect(existsSync(records)).toBe(true);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(`Deleted ${records} (the coding agents' recovery records).`);
+    expect(existsSync(shared)).toBe(false);
+    expect(existsSync(context.home)).toBe(false);
+  });
+
+  it("keeps another Rerail home's recovery records in ~/.rerail with --delete-data, and says so", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    // `~/.rerail` is another Rerail home: its own uninstall reads the records, and its history is not this one's.
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    await writeFile(join(shared, RERAIL_DATABASE_FILE), "another home's history");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const kept = `Kept ${records} (the coding agents' recovery records): ${shared} is another Rerail home, whose uninstall reads them.`;
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(kept);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(kept);
+    expect((await readdir(shared)).sort()).toEqual([CLAUDE_STATUS_DATABASE_FILE, RERAIL_DATABASE_FILE]);
+    expect(await readFile(join(shared, RERAIL_DATABASE_FILE), "utf8")).toBe("another home's history");
+  });
+
+  it("deletes only the recovery records' own files in ~/.rerail with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    await writeFile(join(shared, `${CLAUDE_STATUS_DATABASE_FILE}.bak`), "the person's copy");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readdir(shared)).toEqual([`${CLAUDE_STATUS_DATABASE_FILE}.bak`]);
+  });
+
+  it.skipIf(process.platform === "win32")("names the recovery records once with --delete-data when RERAIL_HOME is a link to ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const shared = join(hostConfigHome, ".rerail");
+    await mkdir(shared);
+    const home = join(dirname(hostConfigHome), "home-link");
+    await symlink(shared, home);
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+
+    // Each file once, by the home's own path: none again by the path the link leads to.
+    const planned = output.mock.calls.join("");
+    expect(planned.split(`Would delete ${join(home, CLAUDE_STATUS_DATABASE_FILE)} `)).toHaveLength(2);
+    expect(planned).not.toContain(`Would delete ${join(shared, CLAUDE_STATUS_DATABASE_FILE)}`);
+  });
+
+  it.skipIf(process.platform === "win32")("follows no ~/.rerail link with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    const target = join(dirname(hostConfigHome), "linked-rerail");
+    await mkdir(target);
+    await symlink(target, join(hostConfigHome, ".rerail"));
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readlink(join(hostConfigHome, ".rerail"))).toBe(target);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+  });
+
+  it("names the recovery records once with --delete-data when the Rerail home is ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const home = join(hostConfigHome, ".rerail");
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const records = join(home, CLAUDE_STATUS_DATABASE_FILE);
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("").split(`Would delete ${records} `)).toHaveLength(2);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("").split(`Deleted ${records} `)).toHaveLength(2);
+    expect(existsSync(home)).toBe(false);
+  });
+
   it("deletes the pack verdicts a catalog read keeps and the remote sink's files with --delete-data, then the home", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
@@ -630,6 +740,20 @@ describe("rerail install --root", () => {
     expect(output.mock.calls.join("")).toContain(`Removed ${status} (the Claude Code status lines).`);
   });
 
+  // Every Cursor hook of the home reads the mark: left behind, it would put the next install's Cursor hooks in cloud mode.
+  it("removes the mark rerail start --cursor-cloud left, so Cursor's hooks no longer run in cloud mode", async () => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "cursor"], context);
+    const marker = join(context.home, CURSOR_CLOUD_MARKER);
+    await writeFile(marker, "{}\n");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
+
+    expect(existsSync(marker)).toBe(false);
+    expect(output.mock.calls.join("")).toContain(`Removed ${marker} (the mark rerail start --cursor-cloud left for Cursor's hooks).`);
+  });
+
   it("removes only the status lines from a status lines folder that holds files that are not Rerail's", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
@@ -648,11 +772,12 @@ describe("rerail install --root", () => {
   it("counts every name a Rerail writer gives an entry in its home as Rerail's, and what a write cut short leaves beside it", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
-    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR];
+    const folders = [PROFILES_DIR, DEVICE_SECRETS_DIR, LOCKS_DIR, START_LOCK_DIR, UPDATE_LOCK_DIR, VERSIONS_DIR, INSTALLED_PACKS_DIR, LAUNCHER_DIR, RR_CHILDREN_FOLDER];
     const files = [
       CONSENT_FILE, SEEN_AGENTS_FILE, LAUNCHER_PATH_FILE, DAEMON_STATE_FILE, DAEMON_PORT_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, AUTOSTART_CLAIM_FILE,
       RULES_DUMP_FILE, ACTIVE_PROFILE_FILE, UPDATE_STATE_FILE, RERAIL_DATABASE_FILE, `${RERAIL_DATABASE_FILE}-wal`, `${RERAIL_DATABASE_FILE}.pre-update`,
       CLAUDE_STATUS_DATABASE_FILE, `${CLAUDE_STATUS_DATABASE_FILE}-shm`, `${DAEMON_ACCESS_TOKEN_FILE}.4242.tmp`, `${CURRENT_LINK}.4242.0b8f6a3e-6d1c.old`,
+      WAITED_START_FAILED_FILE,
     ];
     for (const name of folders) await mkdir(join(context.home, name), { recursive: true });
     for (const name of files) if (!existsSync(join(context.home, name))) await writeFile(join(context.home, name), "");
@@ -1135,6 +1260,64 @@ describe("rerail install --refresh", () => {
 
       expect(output.stderr()).toContain(said);
     });
+
+    // #1392: the new daemon is upgrading and has no daemon.json yet. While its pid runs, the replacement is under way.
+    it("says the replacement is under way while the daemon the start left running still runs, never to start one", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      const starting = "Rerail daemon (pid 4343) has not answered within 15s and may still be starting; this start leaves it running. "
+        + "Once it answers, rerail status shows it running. See ~/.rerail/daemon.log";
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError(starting, process.pid);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain(`rerail: Rerail is replacing the daemon of Rerail 0.9.0. ${starting}\n`);
+      expect(output.stderr()).not.toContain("run rerail daemon start");
+    });
+
+    it("says the new daemon is upgrading the database, and for how long, when it is", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      // The test's parent process stands in for the new daemon, upgrading in its start; this process holds the home for it.
+      const upgrader = process.ppid;
+      const releaseHome = holdHomeAsDaemon(context.home);
+      writeFileSync(join(context.home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
+      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now() - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError("unused", upgrader);
+      };
+      const output = captureOutput();
+      try {
+        expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+      } finally {
+        releaseHome();
+      }
+
+      expect(output.stderr().replace(/\(1[56] s so far/u, "(15 s so far")).toContain(
+        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
+          + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
+      );
+    });
+
+    it("says none runs once the daemon the start left running has exited too", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        // No process holds a pid this high.
+        throw new DaemonStillStartingError("Rerail daemon (pid 2147483646) has not answered within 15s", 2_147_483_646);
+      };
+      const output = captureOutput();
+
+      expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+
+      expect(output.stderr()).toContain("rerail: Rerail could not replace the daemon (Rerail daemon (pid 2147483646) has not answered within 15s), and none is running now; run rerail daemon start.\n");
+    });
   });
 });
 
@@ -1167,9 +1350,65 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = foundDaemon(await realpath(packageRoot), older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false);
+    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "active");
     expect(daemonStop.machines).toHaveLength(starts.length);
     expect(daemonStop.starts).toEqual(starts);
     expect(link).toMatchObject({ url: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${port ?? 4737}/.*#rules$`, "u")), linkOnly: true });
+  });
+
+  // `rerail start` in a repository set up before keeps the daemon that answers, one of another package too, which a
+  // coding agent's next hook replaces; set-up replaces that one. Both replace one of a release before the engine's
+  // proof, which Rerail sends nothing, on the port it had.
+  it.each([
+    ["a start keeps one of another package", "running", false, []],
+    ["set-up replaces one of another package", "active", false, [4737]],
+    ["a start replaces one of Rerail 0.1.4 or earlier", "running", true, [4737]],
+  ] as const)("%s", async (_what, daemon, older, starts) => {
+    const { context } = await fixture();
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    daemonStop.lookup = foundDaemon("/nowhere/rerail", older);
+    daemonStop.beforeStopped = async () => undefined;
+    daemonStop.starts = [];
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    expect(daemonStop.machines).toHaveLength(starts.length);
+    expect(daemonStop.starts).toEqual(starts);
+    expect(link).toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u), linkOnly: true });
+  });
+
+  // A person who runs the daemon themselves: a link starts and replaces none, and where it has no daemon to keep, it
+  // carries the line a session's start says then, which `rerail start` shows in place of a link no daemon serves.
+  const notRunning = "The Rerail daemon is not running, and RERAIL_AUTOSTART=0 keeps hooks from starting it, so nothing is recorded until it runs. Start it with rerail daemon start.";
+  const otherKept = "The running Rerail daemon is from another Rerail package or an earlier release, and RERAIL_AUTOSTART=0 keeps hooks from replacing it, so nothing is recorded until a daemon from the active package runs. Run rerail daemon stop, then rerail daemon start.";
+  it.each([
+    ["a start with none running says none runs", "running", undefined, notRunning],
+    ["a start beside one of Rerail 0.1.4 or earlier says it is kept", "running", true, otherKept],
+    ["set-up beside one of another package says it is kept", "active", false, otherKept],
+    ["a start beside one of another package keeps its link", "running", false, undefined],
+  ] as const)("under RERAIL_AUTOSTART=0, %s", async (_what, daemon, older, line) => {
+    const { context } = await fixture();
+    vi.stubEnv("RERAIL_AUTOSTART", "0");
+    // None stands in where none runs: the fixture's home has no daemon.
+    daemonStop.lookup = older === undefined ? undefined : foundDaemon("/nowhere/rerail", older);
+    daemonStop.beforeStopped = async () => undefined;
+    daemonStop.starts = [];
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    expect(daemonStop.starts).toEqual([]);
+    expect(link.notRunning).toBe(line);
+  });
+
+  // A daemon that runs but does not answer is no state a session's start names, so the link keeps set-up's reason,
+  // which `rerail start` shows after it, and no line.
+  it("under RERAIL_AUTOSTART=0, a start beside a daemon that does not answer carries the reason and no line", async () => {
+    const { context } = await fixture();
+    vi.stubEnv("RERAIL_AUTOSTART", "0");
+    daemonRun.found = { status: "unresponsive", state: foundDaemon("/nowhere/rerail", false).state };
+    daemonStop.starts = [];
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "running");
+    expect(daemonStop.starts).toEqual([]);
+    expect(link).toEqual({
+      url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u),
+      browserOpened: false,
+      noBrowserReason: "The dashboard did not start: RERAIL_AUTOSTART=0 keeps set-up from starting it",
+    });
   });
 });

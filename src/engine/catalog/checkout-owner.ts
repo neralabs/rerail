@@ -414,7 +414,9 @@ export class CheckoutOwners {
 
 /**
  * The physical top level of the checkout whose `.git` entry `directory` holds, when Git takes `directory` for it;
- * {@link UNANSWERED} when Git gave no answer (the location's `unanswered`).
+ * {@link UNANSWERED} when Git gave no answer (the location's `unanswered`). Spelled as `directory` is: on macOS its
+ * physical path keeps the letter case it was typed in, while Git prints the case the disk stores, so a folder Git takes
+ * is matched by its stored spelling there. A case-sensitive volume stores each spelling as a folder of its own.
  */
 function topLevelAt(directory: string): string | Unanswered | undefined {
   const location = repositoryIdentityLocation(directory);

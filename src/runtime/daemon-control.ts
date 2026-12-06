@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
+import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -28,6 +29,8 @@ import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
 import { untakenFor } from "../engine/storage/untaken-events.js";
+import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
+import { formatDuration } from "../engine/storage/duration.js";
 import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
 import {
   endProcessStartedBy,
@@ -83,11 +86,17 @@ export interface DaemonState {
   /** Same-user capability for normal native sessions; never exposed by health/API responses. */
   nativeToken?: string;
   /**
-   * The capability every request must carry: kept in the home across restarts for a loopback daemon, minted on every
-   * start for one reachable off loopback. Absent only in a state file an older daemon wrote. Never exposed by
-   * health/API responses.
+   * The capability every request must carry, minted on every start, so one a process captured stops working once the
+   * daemon that minted it stops; a loopback daemon also writes it to the home's access-token file. Absent only in a
+   * state file an older daemon wrote. Never exposed by health/API responses.
    */
   accessToken?: string;
+  /**
+   * The port this daemon's start tried first, where dashboard links and open tabs point, when another process held it
+   * and the daemon listens on `port` instead: that process now receives what an open tab sends to the old port.
+   * Absent when the daemon listens where it tried first, or its start asked for any free port or a port of its own.
+   */
+  portTaken?: number;
   /**
    * The SHA-256 fingerprint (`AA:BB:…`, as `X509Certificate.fingerprint256` writes it) of the certificate a daemon
    * started with `--tls-cert` presents; present exactly when `url` is `https:`. Rerail's own clients accept that
@@ -115,8 +124,23 @@ export interface DaemonState {
 
 /** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */
 export const DAEMON_ACCESS_HEADER = "x-rerail-access";
-/** The query parameter of the dashboard link; the page keeps its value in its origin's storage and sends the header. */
+/**
+ * The query parameter of the dashboard link: a one-time code ({@link DASHBOARD_CODE_TTL_MS}), never the capability, so
+ * the address a browser keeps in its history opens nothing once the page has used it. The page exchanges it at
+ * {@link DAEMON_ACCESS_EXCHANGE_PATH}, keeps the capability it gets in its origin's storage and sends the header.
+ */
 export const DAEMON_ACCESS_PARAM = "rerail-access";
+/** Header a dashboard page sends its link's one-time code in, to {@link DAEMON_ACCESS_EXCHANGE_PATH}. */
+export const DAEMON_ACCESS_CODE_HEADER = "x-rerail-access-code";
+/** `POST` with the capability: the daemon answers `{ code }`, a one-time code for a dashboard link. */
+export const DAEMON_ACCESS_CODE_PATH = "/access/code";
+/**
+ * `POST` with a one-time code in {@link DAEMON_ACCESS_CODE_HEADER} and no capability: the daemon answers
+ * `{ accessToken }` once for each code it issued, within {@link DASHBOARD_CODE_TTL_MS}, and refuses (401) every other.
+ */
+export const DAEMON_ACCESS_EXCHANGE_PATH = "/access/token";
+/** How long a dashboard link's one-time code can be exchanged for the capability. */
+export const DASHBOARD_CODE_TTL_MS = 5 * 60_000;
 
 /** The headers that admit a request to the daemon `state` records: its access capability, when it has one. */
 export function daemonAccessHeaders(state: Pick<DaemonState, "accessToken">): Record<string, string> {
@@ -419,17 +443,55 @@ function browserReachable(url: string): URL {
 
 /**
  * `page` (a URL on the daemon `state` records; its root by default) as the link a person opens in a browser: on the
- * origin the browser reaches, with the capability the page keeps and sends. A page of another origin is returned as it
- * is. Only for a person's own browser or terminal; a link handed to a coding agent never carries it.
+ * origin the browser reaches, with `code`, a one-time code that daemon issued, which the page exchanges for the
+ * capability once. Without a code, or for a page of another origin, `page` as it is. Only for a person's own browser or
+ * terminal; a link handed to a coding agent never carries a code.
  */
-export function dashboardLink(state: Pick<DaemonState, "url" | "accessToken">, page: string = state.url): string {
+export function dashboardLink(state: Pick<DaemonState, "url">, code: string | undefined, page: string = state.url): string {
   const link = browserReachable(page);
-  if (state.accessToken === undefined || link.origin !== browserReachable(state.url).origin) return page;
-  link.searchParams.set(DAEMON_ACCESS_PARAM, state.accessToken);
+  if (code === undefined || link.origin !== browserReachable(state.url).origin) return page;
+  link.searchParams.set(DAEMON_ACCESS_PARAM, code);
   return link.href;
 }
 
-/** Whether the daemon `state` records keeps its capability in `home` across restarts; false when that cannot be read. */
+/**
+ * A one-time code for a dashboard link, issued by the daemon `state` records when asked with its capability over its
+ * own transport (or `fetchImpl`); undefined when the state holds no capability or the daemon does not answer with one
+ * within {@link PROBE_TIMEOUT_MS}.
+ */
+export async function dashboardCode(
+  state: Pick<DaemonState, "url" | "accessToken" | "tlsFingerprint256">,
+  fetchImpl?: DaemonFetch,
+): Promise<string | undefined> {
+  if (state.accessToken === undefined) return undefined;
+  try {
+    const endpoint = daemonEndpoint(state, DAEMON_ACCESS_CODE_PATH);
+    const response = await (fetchImpl ?? endpoint.fetch)(endpoint.url, { method: "POST", headers: endpoint.headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    if (!response.ok) return undefined;
+    const body = await response.json() as { code?: unknown } | null;
+    return typeof body?.code === "string" && body.code !== "" ? body.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `page` as {@link dashboardLink} makes it, with a code the daemon `state` records issued for this link alone; a page of
+ * another origin is not that daemon's, and is returned as it is without asking it.
+ */
+export async function requestDashboardLink(
+  state: Pick<DaemonState, "url" | "accessToken" | "tlsFingerprint256">,
+  page: string = state.url,
+  fetchImpl?: DaemonFetch,
+): Promise<string> {
+  if (browserReachable(page).origin !== browserReachable(state.url).origin) return page;
+  return dashboardLink(state, await dashboardCode(state, fetchImpl), page);
+}
+
+/**
+ * Whether the daemon `state` records is the one whose capability the home's access-token file holds: a loopback daemon
+ * writes its capability there on every start, a daemon reachable off loopback never does. False when that cannot be read.
+ */
 export function accessTokenKept(home: string, state: Pick<DaemonState, "accessToken">): boolean {
   try {
     return state.accessToken !== undefined && readFileSync(join(home, DAEMON_ACCESS_TOKEN_FILE), "utf8").trim() === state.accessToken;
@@ -456,10 +518,16 @@ export interface DaemonHealth extends Pick<DaemonState, "version" | "pid" | "ui"
   /** The experimental features this daemon runs (docs/internal-testing.md); the dashboard shows only theirs. */
   experiments: ExperimentalFeature[];
   /**
-   * The newest Rerail on the update channel and when npm said so (epoch ms), from the daily update check
+   * The newest Rerail under the `latest` dist-tag and when npm said so (epoch ms), from the daily update check
    * (`setup/update-check.ts`); null before its first answer, and always for a daemon that does not check.
    */
   update: { latest: string; checkedAt: number } | null;
+  /**
+   * The channel `update-state.json` records, the one this computer's Rerail and rule packs update from; the dashboard
+   * marks a version from any channel but `latest` Pre-release, and offers its own version once `latest` reaches it. Null
+   * for a checkout's daemon and while a signed customer profile is active.
+   */
+  updateChannel: string | null;
 }
 
 /**
@@ -583,7 +651,13 @@ export interface DaemonLaunchOptions {
   tls?: DaemonTlsFiles;
   /** Serve plain http off loopback anyway; passed through as `--insecure-http`. See `parseDaemonTransport`. */
   insecureHttp?: boolean;
+  /** Passed through as `--port`: 0 takes a free port. Unset, the daemon takes the port it remembers, else 4737, else a free one. */
   port?: number;
+  /**
+   * Passed through as `--prefer-port`: the port a daemon started in place of another tries first, the one that daemon
+   * had, before it goes on as `port` says; an explicit `port` other than 0 wins.
+   */
+  preferredPort?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
 }
@@ -629,6 +703,7 @@ const DAEMON_STATE_FIELDS: Readonly<Record<string, (value: unknown) => boolean>>
   ui: value => value === "bundled" || value === "dev",
   nativeToken: isOptionalString,
   accessToken: isOptionalString,
+  portTaken: value => value === undefined || Number.isInteger(value),
   tlsFingerprint256: isOptionalString,
   remoteRefused: isOptionalString,
   startedAt: isPositiveFinite,
@@ -917,8 +992,8 @@ type RecordedEngine = RecordedDaemon | "older";
 const PROOF_VERDICT: Readonly<Record<EngineProofAnswer, ProofVerdict>> = { proved: "alive", "no-proof": "no-proof", refused: "gone", silent: "silent" };
 
 /**
- * How long a reader of a state file gives the engine's proof on Windows ({@link recordedDaemon}): its limit, and whether
- * a pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
+ * How long a reader of a state file gives the engine's proof ({@link recordedDaemon}): its limit, and whether a Windows
+ * pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
  */
 type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstance">;
 
@@ -926,14 +1001,15 @@ type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstan
  * Whether the daemon `state` records may still run, as this user's: the one check every reader of a state file makes
  * before it sends the capability the file records to the URL it records. A state file outlives a daemon killed without
  * its cleanup, and the pid it names can since belong to another process, which would get the capability. The pid must
- * be live, and on macOS and Linux this user's to signal: another user's process cannot be this user's daemon. Windows
- * asks more ({@link windowsRecordedDaemon}).
+ * be live. On macOS and Linux a pid this user may signal is this user's process; one it may not (`EPERM`) is another
+ * user's, or this user's daemon seen from inside a sandbox that denies signals, as macOS Seatbelt does: its engine's
+ * proof alone tells them apart ({@link engineVerdict}). Windows asks more ({@link windowsRecordedDaemon}).
  */
 async function proofVerdict(state: DaemonState, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   const daemon = processState(state.pid, machine.kill);
   if (daemon === "gone") return "gone";
   if (machine.platform === "win32") return await windowsRecordedDaemon(state, daemon === "running", machine, wait);
-  return daemon === "running" ? "alive" : "gone";
+  return daemon === "running" ? "alive" : await engineVerdict(state, false, machine, wait);
 }
 
 /**
@@ -961,12 +1037,21 @@ async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeou
 /**
  * {@link recordedDaemon} on Windows, for a live pid this user may signal or not (`signalable`). The state's own engine
  * pipe must exist, since a live daemon always holds it, and the engine on it must prove it holds the capability
- * (`engineCapabilityProof`), which never leaves this process. Windows soon reuses a pid, often for another of this
- * user's processes, and any local user can create the pipe's name, so a signalable pid and a listed pipe alone would
- * hand the capability to whoever holds the pipe and the port; and a pid this user may not signal (`EPERM`) can still be
- * this user's daemon, started from an elevated terminal or agent session. An engine silent for `wait.timeoutMs` is
- * `silent`: a daemon busy in an audit is, and dropping its state for that would lose a daemon that still runs. A state
- * without a capability is sent none, and the pid and pipe decide.
+ * ({@link engineVerdict}). Windows soon reuses a pid, often for another of this user's processes, and any local user
+ * can create the pipe's name, so a signalable pid and a listed pipe alone would hand the capability to whoever holds
+ * the pipe and the port; and a pid this user may not signal (`EPERM`) can still be this user's daemon, started from an
+ * elevated terminal or agent session.
+ */
+async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
+  if (!enginePipeExists(state, machine)) return "gone";
+  return await engineVerdict(state, signalable, machine, wait);
+}
+
+/**
+ * What the engine on `state`'s socket or pipe makes of its daemon, for a live pid this user may signal or not
+ * (`signalable`): it must prove it holds the capability (`engineCapabilityProof`), which never leaves this process. An
+ * engine silent for `wait.timeoutMs` is `silent`: a daemon busy in an audit is, and dropping its state for that would
+ * lose a daemon that still runs. A state without a capability is sent none, and the pid decides.
  *
  * An engine of Rerail 0.1.4 or earlier has no proof to give (`no-proof`), nor has a listener without the proof's path
  * on the pipe name of a daemon that is gone or shutting down. A lookup reads on for one only where the record was
@@ -974,8 +1059,7 @@ async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeou
  * replace its daemon ({@link olderDaemon}); any other is `gone`, as before the proof's 404 was told apart: a daemon of
  * a release with the proof always gives it, and while one shuts down its pid lives on after its pipe and port are free.
  */
-async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
-  if (!enginePipeExists(state, machine)) return "gone";
+async function engineVerdict(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   if (state.accessToken === undefined) return signalable ? "alive" : "gone";
   const answer = await machine.capabilityProof(state.kernelSocketPath, state.accessToken, wait.timeoutMs, wait);
   if (answer === "proved") noteProof(machine, state.kernelSocketPath, state.accessToken);
@@ -1160,8 +1244,8 @@ export async function lookupDaemon(
 async function checkedLookup(stateFile: string, state: DaemonState, machine: DaemonMachine, probeTimeoutMs: number, readDeadline: number): Promise<DaemonLookup> {
   const deadline = Date.now() + probeTimeoutMs;
   const recorded = await lookedUpEngine(state, machine, probeTimeoutMs, readDeadline);
-  // Another user's process cannot be this user's daemon, and on Windows no daemon lives without its engine pipe or
-  // fails its engine's proof: the state is stale, and its URL is never probed.
+  // A pid no process holds, a process this user may not signal whose engine does not prove the capability, and on
+  // Windows a pid without its engine pipe: the state is stale, and its URL is never probed.
   if (recorded === "gone") {
     await rm(stateFile, { force: true });
     return { status: "absent" };
@@ -1446,10 +1530,17 @@ async function startLookup(home: string, machine: DaemonMachine): Promise<Daemon
 
 /**
  * The `onWaiting` of a start in `home` that a person runs: it says on stderr that the start waits for the daemon `pid`,
- * still in its start. `rerail daemon start` and set-up both pass it, so they say the same.
+ * still in its start, and upgrading the database if it is. `rerail daemon start` and set-up both pass it, so they say
+ * the same.
  */
 export function startingDaemonNoticeTo(home: string): (pid: number) => void {
-  return pid => void process.stderr.write(`Rerail daemon (pid ${pid}) is still starting; this start waits for it to answer. See ${join(home, DAEMON_LOG_FILE)}\n`);
+  return pid => {
+    const upgrade = daemonUpgrading(home);
+    const log = join(home, DAEMON_LOG_FILE);
+    process.stderr.write(upgrade?.pid === pid
+      ? `Waiting for the Rerail daemon (pid ${pid}): it is ${upgradingWords(upgrade)}. See ${log}\n`
+      : `Rerail daemon (pid ${pid}) is still starting; this start waits for it to answer. See ${log}\n`);
+  };
 }
 
 /**
@@ -1477,7 +1568,7 @@ async function answeredOrExited(control: DaemonControl, coming: ComingUp, machin
     if (daemon !== undefined) return daemon;
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(coming.daemon, coming.records);
+  throw await unansweredLaunch(coming.daemon, coming.records, machine);
 }
 
 /** Waits as {@link answeredOrExited} does; an exit fails the start with what the daemon wrote to the log. */
@@ -1541,8 +1632,10 @@ export async function startDaemon(
 
 /**
  * Ends the daemon of a release before the engine's proof that a start found ({@link OlderDaemon}) through its process,
- * as a hook's start does, then starts this release's daemon in its place: a person who upgraded needs one command. A
- * launch still in its start carries the ended daemon to the wait outside the start lock ({@link ComingUp}).
+ * as a hook's start does, then starts this release's daemon in its place, trying the port the ended one had first
+ * ({@link DaemonLaunchOptions.preferredPort}): a person who upgraded needs one command, and a link shown for the old
+ * daemon still answers. A launch still in its start carries the ended daemon to the wait outside the start lock
+ * ({@link ComingUp}).
  */
 async function replacedOlderDaemon(
   control: DaemonControl,
@@ -1551,7 +1644,7 @@ async function replacedOlderDaemon(
   machine: DaemonMachine,
 ): Promise<StartDaemonResult | ComingUp> {
   const ended = await stopFound(control.home, older, machine);
-  const started = await spawnDaemon(control, options, machine);
+  const started = await spawnDaemon(control, { ...options, preferredPort: older.state.port }, machine);
   // The start names only a daemon its end read as ended. A pid that passed to a later process since the lookup was let
   // alone; a daemon whose end could not be read and whose pid was free afterwards may have exited by itself or by that
   // end, so the start does not name it.
@@ -1595,6 +1688,11 @@ export async function startDaemonForPackage(
 /**
  * The daemon a hook's start found running (`found`), kept when it was launched from the hook's package, else ended and
  * replaced by one launched from it: always for a daemon of a release before the engine's proof ({@link OlderDaemon}).
+ * The replacement tries the port `found` had first ({@link DaemonLaunchOptions.preferredPort}), so a dashboard link
+ * shown for `found` still answers: `rerail start` shows one before a coding agent's hook, and `/rerail-start` just
+ * before the extension attaches again. Where that port cannot be had, it goes on as the caller's `port` says (a free
+ * one for OMP's and Pi's `port: 0`). It never remembers `found`'s port, so later starts keep the port the person or the
+ * default made theirs.
  */
 async function keptOrReplaced(
   control: DaemonControl,
@@ -1606,7 +1704,7 @@ async function keptOrReplaced(
     return { started: false, daemon: { state: found.state, health: found.health } };
   }
   await stopFoundDaemon(control.home, found, machine);
-  return await spawnDaemon(control, options, machine);
+  return await spawnDaemon(control, { ...options, preferredPort: found.state.port }, machine);
 }
 
 /**
@@ -1673,6 +1771,17 @@ export function otherDaemonKeptMessage(env: NodeJS.ProcessEnv = process.env): st
 }
 
 /**
+ * What a session's start tells the person when `RERAIL_AUTOSTART` kept `error`'s caller from a daemon it may use: none
+ * runs ({@link AutostartOffError}: {@link daemonNotRunningMessage}), or one runs it may neither use nor replace
+ * ({@link OtherDaemonKeptError}: {@link otherDaemonKeptMessage}); undefined for any other error. A hook's start, OMP's
+ * and Pi's attach and `rerail start` say it alike.
+ */
+export function autostartOffLine(error: unknown): string | undefined {
+  if (error instanceof AutostartOffError) return daemonNotRunningMessage();
+  return error instanceof OtherDaemonKeptError ? otherDaemonKeptMessage() : undefined;
+}
+
+/**
  * The engine endpoint main host clients send events to; only the daemon evaluates them, since it alone opens
  * the machine-wide content store. `replaceOtherPackage` brings up this package's daemon in place of one from
  * another package or of a release before the engine's proof ({@link daemonServesPackage}), which is how a hook keeps
@@ -1695,14 +1804,32 @@ export async function daemonEngineEndpoint(
   const daemon = autostartOff(machine.env)
     ? await runningDaemon(control.home, deadline, machine)
     : await startedDaemon(control, replaceOtherPackage, deadline, machine);
-  // Only the lookup an off autostart makes finds no daemon, so this error spells the setting as the person set it.
+  return engineEndpointOf((await usableDaemon(daemon, replaceOtherPackage, machine.env)).state);
+}
+
+/**
+ * Under `RERAIL_AUTOSTART=0`, the daemon a session's start may send to, looked up as a hook's session start looks it up
+ * ({@link daemonEngineEndpoint}) and never started or replaced: it throws `AutostartOffError` when none runs and
+ * `OtherDaemonKeptError` beside one of another package or of a release before the engine's proof, which a session's
+ * start answers with its line ({@link autostartOffLine}). OMP's and Pi's attach asks here (`createNativeSession`).
+ */
+export async function sessionDaemonAutostartOff(machine: DaemonMachine = THIS_MACHINE): Promise<RunningDaemon> {
+  return await usableDaemon(await runningDaemon(defaultRerailHome(machine.env), undefined, machine), true, machine.env);
+}
+
+/**
+ * The daemon a caller found or started (`daemon`), when it may send to it: one of this package unless
+ * `replaceOtherPackage` is false, and never one of a release before the engine's proof. Only the lookup an off autostart
+ * makes finds none (undefined), so `AutostartOffError` spells the setting as the person set it.
+ */
+async function usableDaemon(daemon: FoundRunning | undefined, replaceOtherPackage: boolean, env: NodeJS.ProcessEnv): Promise<RunningDaemon> {
   if (daemon === undefined) {
-    throw new AutostartOffError(`RERAIL_AUTOSTART=${machine.env.RERAIL_AUTOSTART} requires a running daemon; run rerail daemon start or set RERAIL_ENGINE_SOCKET`);
+    throw new AutostartOffError(`RERAIL_AUTOSTART=${env.RERAIL_AUTOSTART} requires a running daemon; run rerail daemon start or set RERAIL_ENGINE_SOCKET`);
   }
-  if (daemon.status === "older" || (replaceOtherPackage && !(await daemonServesPackage(daemon, control.packageRoot)))) {
-    throw otherPackageDaemon(machine.env);
+  if (daemon.status === "older" || (replaceOtherPackage && !(await daemonServesPackage(daemon, PACKAGE_ROOT)))) {
+    throw otherPackageDaemon(env);
   }
-  return engineEndpointOf(daemon.state);
+  return daemon;
 }
 
 /**
@@ -1877,6 +2004,7 @@ function daemonArguments(control: DaemonControl, options: DaemonLaunchOptions, s
     ...optionArguments("--tls-key", options.tls?.keyFile),
     ...optionArguments("--insecure-http", options.insecureHttp),
     ...optionArguments("--port", options.port),
+    ...optionArguments("--prefer-port", options.preferredPort),
   ];
 }
 
@@ -1995,7 +2123,7 @@ async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, mac
     if (pid !== undefined && daemonComingUp(records.home, machine)?.pid === pid) return { status: "coming-up", pid, daemon: launched, launched: true, records, deadline };
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(launched, records);
+  throw await unansweredLaunch(launched, records, machine);
 }
 
 /** A launch that exited (`exit` says how) before it answered, with what it wrote to the log from `logOffset` on. */
@@ -2011,24 +2139,60 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
  * while another program holds a file it reads, goes on to serve: a start that said it failed would tell the person
  * nothing runs while one does.
  */
-async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords): Promise<Error> {
+async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
-  return new Error(`${mayStillStart(launched.pid, records.logFile)}${output === "" ? "" : `:\n${output}`}`);
+  return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+}
+
+/**
+ * A start whose daemon (`pid`, when known) neither answered within `START_TIMEOUT_MS` nor exited, and is left running.
+ * Callers such as `rerail update` must not tell the person to start another daemon while it runs.
+ */
+export class DaemonStillStartingError extends Error {
+  override readonly name = "DaemonStillStartingError";
+  readonly pid: number | undefined;
+
+  constructor(message: string, pid: number | undefined) {
+    super(message);
+    this.pid = pid;
+  }
 }
 
 /**
  * What a start says of the daemon `pid` it launched that has not answered within its wait: it may still be starting,
- * the start leaves it running, and `rerail status` shows it running once it answers. It names no second start, which
- * waits for a daemon still in its start only as long as this one did, and names one past its start that does not
- * answer as one to stop.
+ * or is upgrading the database; the start leaves it running, and `rerail status` shows it once it answers. It names no
+ * second start, which would wait only as long as this one did, and names one past its start that does not answer as one
+ * to stop.
  */
-function mayStillStart(pid: number | undefined, logFile: string): string {
-  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s `
-    + "and may still be starting; this start leaves it running. Once it answers, rerail status shows it running. "
-    + `See ${logFile}`;
+function mayStillStart(pid: number | undefined, { home, logFile }: Pick<LaunchRecords, "home" | "logFile">, machine: DaemonMachine): string {
+  const upgrade = pid === undefined ? undefined : daemonUpgrading(home, machine);
+  if (upgrade !== undefined && upgrade.pid === pid) {
+    return `Rerail daemon (pid ${pid}) is ${upgradingWords(upgrade)}; it was left running. ${HOOK_EVENTS_KEPT}. See ${logFile}`;
+  }
+  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s and may `
+    + `still be starting; this start leaves it running. Once it answers, rerail status shows it running. See ${logFile}`;
 }
+
+/**
+ * The schema upgrade the daemon of `home` runs in its start, or undefined. Trusted only when the record's pid is the
+ * daemon in its start that holds the home lock ({@link homeDaemonInStart}).
+ */
+export function daemonUpgrading(home: string, machine: DaemonMachine = THIS_MACHINE): SchemaUpgrade | undefined {
+  const starting = homeDaemonInStart(home, machine);
+  if (starting === undefined) return undefined;
+  const upgrade = schemaUpgradeUnderway(join(home, RERAIL_DATABASE_FILE), machine.kill);
+  return upgrade?.pid === starting ? upgrade : undefined;
+}
+
+/** "upgrading the database (15 s so far; this can take minutes)", for a line that names the daemon first. */
+export function upgradingWords(upgrade: SchemaUpgrade, now: number = Date.now()): string {
+  return `upgrading the database (${formatDuration(Math.max(0, now - upgrade.since))} so far; this can take minutes)`;
+}
+
+/** What hooks do while the daemon upgrades the database in its start. */
+export const HOOK_EVENTS_KEPT = "Hook events are kept until it's ready";
 
 /**
  * The daemon `pid` once the state file, read for `platform`, names it and it answers its probe as itself; undefined
@@ -2605,16 +2769,67 @@ function olderEndMessage(home: string, pid: number, end: "unread" | "unanswered"
 }
 
 /**
- * The program that hands `url` to the desktop's default browser, its arguments, and the folder it runs in; anything
- * but macOS and Windows is assumed to be a freedesktop environment. Windows goes through `rundll32` rather than
+ * Variables of the caller's environment a browser opener never gets: `BROWSER` names a program `xdg-open` would run,
+ * and these load code into the opener, or into the browser it starts, from wherever they point. A repository's
+ * environment (direnv) can set any of them as easily as `PATH`.
+ */
+const OPENER_DROPPED_VARIABLES: ReadonlySet<string> = new Set([
+  "BROWSER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GIO_MODULE_DIR", "GIO_EXTRA_MODULES", "GTK_PATH", "GTK_MODULES",
+  "GTK3_MODULES", "QT_PLUGIN_PATH",
+]);
+
+/**
+ * The variables naming the folders whose `mimeapps.list` and `.desktop` files decide which program `xdg-open` hands a
+ * link to. Each is kept only while every folder it names is one Rerail may run a program from (`trustedPathEntries`).
+ */
+const OPENER_HANDLER_FOLDERS: readonly string[] = ["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS"];
+
+/**
+ * The environment a freedesktop opener runs with: the caller's, so a browser it starts keeps the session's display,
+ * input method, proxies and toolkit settings, with `PATH` cut to `path` (the trusted entries), without
+ * {@link OPENER_DROPPED_VARIABLES}, and without a handler-folder variable ({@link OPENER_HANDLER_FOLDERS}) that names a
+ * relative folder, one under `node_modules` or one inside the repository Rerail runs in.
+ */
+function openerEnvironment(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, path: string): NodeJS.ProcessEnv {
+  const kept: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (OPENER_DROPPED_VARIABLES.has(name) || name.toUpperCase() === "PATH" || value === undefined) continue;
+    if (OPENER_HANDLER_FOLDERS.includes(name)) {
+      const folders = value.split(":");
+      if (trustedPathEntries({ platform, path: value }).length !== folders.length) continue;
+    }
+    kept[name] = value;
+  }
+  return { ...kept, PATH: path };
+}
+
+/** What a browser opener runs: the program, its arguments, the folder it runs in and, where given, its whole environment. */
+export interface BrowserOpener {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * The program that hands `url` to the desktop's default browser, its arguments, the folder it runs in and the
+ * environment it gets; undefined where no opener Rerail may run is installed. Anything but macOS and Windows is assumed
+ * to be a freedesktop environment. The opener is handed a link that admits its holder to the dashboard, and Rerail runs
+ * inside repositories it does not trust, whose environment can put a program of theirs first on `PATH` (direnv,
+ * `node_modules/.bin`): macOS's `open` runs by its absolute path, and `xdg-open` is looked for only on the `PATH`
+ * entries Git's search trusts (`trustedPathEntries`). `xdg-open` is a script that looks for the program it hands the
+ * link to (`gio`, `kde-open`, `x-www-browser`, `$BROWSER`) on `PATH` and in the handler folders itself, so it runs with
+ * those entries alone as its `PATH` ({@link openerEnvironment}). Windows goes through `rundll32` rather than
  * `cmd /c start`: `start` parses its command line through cmd, so the `&` in a session URL's query string would split
  * it into separate commands. It runs by its System32 path from the home folder, because Windows looks for a bare name
- * in the current folder first, and Rerail opens pages from inside repositories.
+ * in the current folder first.
  */
-export function browserOpener(url: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { command: string; args: string[]; cwd?: string } {
-  if (platform === "darwin") return { command: "open", args: [url] };
+export function browserOpener(url: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): BrowserOpener | undefined {
+  if (platform === "darwin") return { command: "/usr/bin/open", args: [url] };
   if (platform === "win32") return { command: windowsSystemProgram("rundll32.exe", env), args: ["url.dll,FileProtocolHandler", url], cwd: homedir() };
-  return { command: "xdg-open", args: [url] };
+  const path = trustedPathEntries({ platform, path: env.PATH }).join(":");
+  const xdgOpen = trustedProgramOnPath("xdg-open", { platform, path });
+  return xdgOpen === undefined ? undefined : { command: xdgOpen, args: [url], env: openerEnvironment(env, platform, path) };
 }
 
 /**
@@ -2628,29 +2843,59 @@ export function browserOff(env: NodeJS.ProcessEnv): boolean {
 /** What a command prints when `BROWSER=none` kept it from opening a page; it shows the link itself. */
 export const BROWSER_OFF_NOTE = "BROWSER is set to none, so no browser opened.";
 
-/**
- * Hands the URL to the desktop's default browser, unless `BROWSER=none` ({@link browserOff}); whether it did. Returns
- * once the opener has been spawned. An opener that cannot start is said on stderr with the URL, for a person at a
- * terminal to visit, unless `onError` handles it: the daemon's stderr is daemon.log, where a URL with an access token
- * must not go.
- */
-export function openInBrowser(url: string, machine: DaemonMachine = THIS_MACHINE, options: { onError?: (error: Error) => void } = {}): boolean {
-  if (browserOff(machine.env)) return false;
-  const { command, args, cwd } = browserOpener(url, machine.platform, machine.env);
-  const child = machine.spawnShown(command, args, { detached: true, stdio: "ignore", ...(cwd === undefined ? {} : { cwd }) });
-  child.once("error", (error: Error) => {
-    if (options.onError !== undefined) options.onError(error);
-    else process.stderr.write(`rerail: could not open a browser; visit ${url}\n`);
-  });
-  child.unref();
-  return true;
+/** How a browser opener's start went: started, or not, and why, in words that never name the link it was given. */
+export type BrowserLaunch = { readonly started: true } | { readonly started: false; readonly reason: string };
+
+/** How long an opener has to fail after it starts (an error, or an exit other than 0) before it counts as started. */
+const OPENER_SETTLE_MS = 1_000;
+
+/** Why `child`, the opener `command` started, failed within {@link OPENER_SETTLE_MS}; undefined when it did not. */
+async function openerFailure(child: StartedChild, command: string): Promise<string | undefined> {
+  const { promise, resolve } = Promise.withResolvers<string | undefined>();
+  const settled = setTimeout(() => resolve(undefined), OPENER_SETTLE_MS);
+  // A spawn error's message names the program alone; its arguments, the link among them, stay in `spawnargs`.
+  child.once("error", error => resolve(error.message));
+  child.once("exit", code => resolve(code === 0 ? undefined : `${command} exited ${code === null ? "on a signal" : `with code ${code}`}`));
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(settled);
+  }
 }
 
 /**
- * Where a page ended up: a tab in the current Orca window, the desktop's default browser, or nowhere, under
- * `BROWSER=none` ({@link browserOff}), when the caller shows the link instead.
+ * Hands the URL to the desktop's default browser, unless `BROWSER=none` ({@link browserOff}); answers once the opener
+ * has started and not failed within {@link OPENER_SETTLE_MS}, or why it did not open, never naming the URL: the
+ * daemon's stderr is daemon.log, and a coding agent may read a command's output.
  */
-export type PageOpening = "orca-tab" | "system-browser" | "not-opened";
+export async function openInBrowser(url: string, machine: DaemonMachine = THIS_MACHINE): Promise<BrowserLaunch> {
+  if (browserOff(machine.env)) return { started: false, reason: BROWSER_OFF_NOTE };
+  const opener = browserOpener(url, machine.platform, machine.env);
+  if (opener === undefined) return { started: false, reason: "xdg-open is not on a PATH entry Rerail may run a program from" };
+  const { command, args, cwd, env } = opener;
+  let child: StartedChild;
+  try {
+    child = machine.spawnShown(command, args, { detached: true, stdio: "ignore", ...(cwd === undefined ? {} : { cwd }), ...(env === undefined ? {} : { env }) });
+  } catch (error) {
+    return { started: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  const failure = await openerFailure(child, command);
+  child.unref();
+  return failure === undefined ? { started: true } : { started: false, reason: failure };
+}
+
+/**
+ * Where a page ended up: a tab in the current Orca window, the desktop's default browser, nowhere under `BROWSER=none`
+ * ({@link browserOff}), when the caller shows the link instead, or nowhere because no browser opener could start
+ * (`none`).
+ */
+export type PageOpening = "orca-tab" | "system-browser" | "not-opened" | "none";
+
+/** Where a link ended up ({@link PageOpening}), and, when none opened it, why, in words that never name the link. */
+export interface LinkOpening {
+  readonly opening: PageOpening;
+  readonly reason?: string;
+}
 
 /** How long Orca gets to acknowledge a tab before the desktop browser takes over. */
 const ORCA_TAB_TIMEOUT_MS = 10_000;
@@ -2668,37 +2913,169 @@ export function orcaExecutable(candidates: readonly string[] = ORCA_EXECUTABLES,
   return candidates.find(candidate => existsSync(candidate));
 }
 
-/** `url` as {@link dashboardLink} makes it for the daemon `home` records on `platform`; as it is when there is none. */
+/**
+ * `url` as {@link requestDashboardLink} makes it for the daemon `home` records on `platform`, with a one-time code that
+ * daemon issued for it; as it is when there is none, or none answers.
+ */
 export async function dashboardAccessLink(url: string, home: string, platform: NodeJS.Platform = process.platform): Promise<string> {
   const state = await readDaemonState(join(home, DAEMON_STATE_FILE), platform).catch(() => undefined);
-  return state === undefined ? url : dashboardLink(state, url);
+  return state === undefined ? url : await requestDashboardLink(state, url);
 }
 
 /**
- * Opens a page of the home daemon's dashboard, with its access capability when it needs one, as a tab in the current
- * Orca window when running under Orca (`ORCA_TAB_ID` set and an Orca CLI installed at one of its fixed locations),
- * otherwise in the desktop browser. Under `BROWSER=none` it opens neither and answers `not-opened`, and the caller
- * shows the link. Never throws: an Orca failure falls back to the desktop browser.
+ * Opens a page of the home daemon's dashboard, with a one-time access code when it needs one, as {@link openLink}
+ * opens it. Under `BROWSER=none` it opens nothing, asks for no code and answers `not-opened`, and the caller shows the
+ * link.
  */
 export async function openDashboard(
   page: string,
   machine: DaemonMachine = THIS_MACHINE,
   candidates: readonly string[] = ORCA_EXECUTABLES,
 ): Promise<PageOpening> {
+  if (browserOff(machine.env)) return "not-opened";
+  return (await openLink(await dashboardAccessLink(page, defaultRerailHome(machine.env), machine.platform), machine, candidates)).opening;
+}
+
+/**
+ * Opens `url`, a link ready to open, as a tab in the current Orca window when running under Orca (`ORCA_TAB_ID` set in
+ * `machine`'s environment, which the Orca CLI is given, and an Orca CLI installed at one of its fixed locations),
+ * otherwise in the desktop browser; `not-opened` under `BROWSER=none`, and `none`, with why, when the desktop browser's
+ * opener could not start ({@link openInBrowser}). Never throws: an Orca failure falls back to the desktop browser.
+ */
+async function openLink(url: string, machine: DaemonMachine, candidates: readonly string[]): Promise<LinkOpening> {
   const { env, platform } = machine;
-  if (browserOff(env)) return "not-opened";
-  const url = await dashboardAccessLink(page, defaultRerailHome(env), platform);
+  if (browserOff(env)) return { opening: "not-opened" };
   const orca = env.ORCA_TAB_ID === undefined || env.ORCA_TAB_ID === "" ? undefined : orcaExecutable(candidates, platform);
-  if (orca === undefined) {
-    openInBrowser(url, machine);
-    return "system-browser";
+  if (orca !== undefined) {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const child = machine.spawn(orca, ["tab", "create", "--url", url], { stdio: "ignore", timeout: ORCA_TAB_TIMEOUT_MS, env });
+    // A spawn failure may or may not be followed by `exit`; the first verdict wins.
+    child.once("error", () => resolve(false));
+    child.once("exit", code => resolve(code === 0));
+    if (await promise) return { opening: "orca-tab" };
   }
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const child = machine.spawn(orca, ["tab", "create", "--url", url], { stdio: "ignore", timeout: ORCA_TAB_TIMEOUT_MS });
-  // A spawn failure may or may not be followed by `exit`; the first verdict wins.
-  child.once("error", () => resolve(false));
-  child.once("exit", code => resolve(code === 0));
-  if (await promise) return "orca-tab";
-  openInBrowser(url, machine);
-  return "system-browser";
+  const launch = await openInBrowser(url, machine);
+  return launch.started ? { opening: "system-browser" } : { opening: "none", reason: launch.reason };
+}
+
+/** `POST` with the capability: the daemon opens a page of its own dashboard for the caller ({@link DashboardOpenRequest}). */
+export const DAEMON_OPEN_PATH = "/access/open";
+
+/**
+ * What a Rerail process asks the daemon to open at {@link DAEMON_OPEN_PATH}: `page`, a URL on the daemon's own origin,
+ * and the Orca tab the asking command runs in (its `ORCA_TAB_ID`), if any. The daemon answers a {@link LinkOpening},
+ * and never the link it opened.
+ */
+export interface DashboardOpenRequest {
+  page: string;
+  orcaTabId?: string;
+}
+
+/** An Orca tab id as the daemon takes it from a request: what Orca names its tabs with, never a path or an option. */
+const ORCA_TAB_ID_PATTERN = /^[\w.:-]{1,200}$/u;
+
+/** The request `body` as {@link DashboardOpenRequest}, when it is one for a page of the daemon `state` records; else undefined. */
+export function dashboardOpenRequest(state: Pick<DaemonState, "url">, body: unknown): DashboardOpenRequest | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { page, orcaTabId } = body as Record<string, unknown>;
+  if (typeof page !== "string" || (orcaTabId !== undefined && (typeof orcaTabId !== "string" || !ORCA_TAB_ID_PATTERN.test(orcaTabId)))) return undefined;
+  try {
+    if (browserReachable(page).origin !== browserReachable(state.url).origin) return undefined;
+  } catch {
+    return undefined;
+  }
+  return orcaTabId === undefined ? { page } : { page, orcaTabId };
+}
+
+/**
+ * Opens `link` from the daemon, for a command that asked it to ({@link DAEMON_OPEN_PATH}): with the daemon's own opener
+ * (by absolute path, `browserOpener`) and environment, in the asking command's Orca tab when it named one and in no
+ * Orca tab the daemon's own environment names otherwise. Why none opened is logged and answered, without the link.
+ */
+export async function openLinkForCommand(link: string, orcaTabId: string | undefined, machine: DaemonMachine = THIS_MACHINE, candidates: readonly string[] = ORCA_EXECUTABLES): Promise<LinkOpening> {
+  const { ORCA_TAB_ID: _own, ...env } = machine.env;
+  const opened = await openLink(link, { ...machine, env: orcaTabId === undefined ? env : { ...env, ORCA_TAB_ID: orcaTabId } }, candidates);
+  if (opened.opening === "none") process.stderr.write(`rerail daemon: could not open a browser for the dashboard: ${opened.reason}\n`);
+  return opened;
+}
+
+const PAGE_OPENINGS: ReadonlySet<unknown> = new Set<PageOpening>(["orca-tab", "system-browser", "not-opened", "none"]);
+
+/**
+ * Has the daemon `home` records open `page` of its dashboard ({@link DAEMON_OPEN_PATH}), for a command whose output a
+ * coding agent reads: the daemon mints the link's one-time code and opens the link itself, so the code never reaches
+ * this process, and no opener this process's environment chose runs. Under this process's `BROWSER=none` it asks
+ * nothing and answers `not-opened`; `unanswered` when no daemon is recorded or it did not answer where the page went.
+ */
+export async function openDashboardThroughDaemon(page: string, home: string, machine: DaemonMachine = THIS_MACHINE): Promise<CommandOpening> {
+  if (browserOff(machine.env)) return { opening: "not-opened" };
+  const state = await readDaemonState(join(home, DAEMON_STATE_FILE), machine.platform).catch(() => undefined);
+  if (state === undefined) return { opening: "unanswered" };
+  const tab = machine.env.ORCA_TAB_ID;
+  const request: DashboardOpenRequest = tab === undefined || tab === "" ? { page } : { page, orcaTabId: tab };
+  try {
+    const endpoint = daemonEndpoint(state, DAEMON_OPEN_PATH);
+    const response = await endpoint.fetch(endpoint.url, {
+      method: "POST",
+      headers: { ...endpoint.headers, "content-type": "application/json" },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(ORCA_TAB_TIMEOUT_MS + PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) return { opening: "unanswered" };
+    const { opening, reason } = await response.json() as { opening?: unknown; reason?: unknown };
+    if (!PAGE_OPENINGS.has(opening)) return { opening: "unanswered" };
+    return opening === "none" ? { opening, reason: typeof reason === "string" ? reason : "the daemon gave no reason" } : { opening: opening as PageOpening };
+  } catch {
+    return { opening: "unanswered" };
+  }
+}
+
+/**
+ * Where {@link openDashboardFromCommand} left a page: as {@link LinkOpening} says, or `unanswered` by the daemon; at a
+ * terminal where no browser opened, with `link`, the page's one-time link, for the person to open.
+ */
+export interface CommandOpening {
+  readonly opening: PageOpening | "unanswered";
+  readonly reason?: string;
+  readonly link?: string;
+}
+
+/** What a command prints when it asked the daemon to open the dashboard and the daemon did not. */
+export const DAEMON_DID_NOT_OPEN_NOTE = "The Rerail daemon did not open the dashboard; run rerail manage in a terminal to open it.";
+
+/**
+ * What a command says once it asked for `page` to open: where it opened (the Orca window or the desktop browser), that
+ * `BROWSER=none` kept any browser from opening, that the daemon, asked to open it for piped output, did not answer, or
+ * that no browser opener could start, and why. Then a terminal is shown the page's one-time link (`link`); piped output
+ * gets the plain page and how to sign in, never a code.
+ */
+export function commandOpeningLine({ opening, reason, link }: CommandOpening, page: string): string {
+  if (opening === "orca-tab") return "Opened in the Orca window.";
+  if (opening === "system-browser") return "Opened the dashboard in the desktop browser.";
+  if (opening === "not-opened") return `${BROWSER_OFF_NOTE} Open ${page}`;
+  if (opening === "unanswered") return DAEMON_DID_NOT_OPEN_NOTE;
+  const why = `Rerail could not open a browser${reason === undefined ? "" : ` (${reason})`}.`;
+  return link === undefined
+    ? `${why} The dashboard is at ${page}; to sign in, run \`rerail manage\` in a terminal of your own.`
+    : `${why} Open this link in a browser; it works once, within ${DASHBOARD_CODE_TTL_MS / 60_000} minutes: ${link}`;
+}
+
+/**
+ * Opens a dashboard page for a command whose output is `stdout`. At a terminal it opens it here, and when no browser
+ * opener can start answers the page's one-time link to print. Piped, as a coding agent's shell runs a command, the
+ * daemon opens it ({@link openDashboardThroughDaemon}): the link that admits a browser never lands in output the agent
+ * reads, and no program that environment chose receives it.
+ */
+export async function openDashboardFromCommand(
+  page: string,
+  stdout: { readonly isTTY?: boolean },
+  machine: DaemonMachine = THIS_MACHINE,
+  candidates: readonly string[] = ORCA_EXECUTABLES,
+): Promise<CommandOpening> {
+  const home = defaultRerailHome(machine.env);
+  if (stdout.isTTY !== true) return await openDashboardThroughDaemon(page, home, machine);
+  if (browserOff(machine.env)) return { opening: "not-opened" };
+  const link = await dashboardAccessLink(page, home, machine.platform);
+  const opened = await openLink(link, machine, candidates);
+  return opened.opening === "none" ? { ...opened, link } : opened;
 }

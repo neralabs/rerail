@@ -38,9 +38,68 @@ pub struct Rows {
     pub(crate) package: Vec<(String, String)>,
     pub(crate) package_field: Vec<(String, String, String)>,
     pub(crate) package_for: Vec<(String, String)>,
+    pub(crate) package_export: Vec<(String, String, String)>,
     pub(crate) tsconfig: Vec<(String, String)>,
     pub(crate) tsconfig_for: Vec<(String, String)>,
     pub(crate) tsconfig_path: Vec<(String, String, String)>,
+    /// Each registered reader's relations the program reads: (name, columns, rows).
+    pub(crate) project: Vec<ProjectRelation>,
+}
+
+/// A relation a project reader makes: its name, its columns and its rows.
+pub type ProjectRelation = (&'static str, &'static [&'static str], Vec<Vec<String>>);
+
+/// What a project reader reads (decision 0710): the scanned root, every file listed (from the root, sorted), the
+/// documents', and each `package.json` by its folder (`None` where it does not parse).
+pub struct Tree<'a> {
+    pub root: &'a Path,
+    pub files: &'a [String],
+    pub docs: &'a [String],
+    pub packages: &'a BTreeMap<String, Option<Value>>,
+}
+
+/// A language's project files read as relations (decision 0710), registered by its adapter at load: the relations it
+/// makes, each with its columns, and their rows over a `Tree`. Each relation is declared, with its placement, in the
+/// language's library.
+#[derive(Clone, Copy)]
+pub struct ProjectReader {
+    pub relations: &'static [(&'static str, &'static [&'static str])],
+    pub rows: fn(&Tree<'_>) -> Vec<(&'static str, Vec<Vec<String>>)>,
+}
+
+// state: not relation data
+static READERS: std::sync::RwLock<Vec<ProjectReader>> = std::sync::RwLock::new(Vec::new());
+
+/// Registers a language's project reader (at load; again, it is kept once).
+pub fn install_project_reader(reader: ProjectReader) {
+    let mut readers = READERS.write().unwrap_or_else(|e| e.into_inner());
+    if !readers.iter().any(|r| std::ptr::eq(r.relations, reader.relations)) {
+        readers.push(reader);
+    }
+}
+
+/// The columns of a relation a registered reader makes (`core::input_columns`' fallback).
+pub fn project_columns(rel: &str) -> Option<&'static [&'static str]> {
+    let readers = READERS.read().unwrap_or_else(|e| e.into_inner());
+    readers.iter().flat_map(|r| r.relations.iter()).find(|(n, _)| *n == rel).map(|(_, c)| *c)
+}
+
+/// Whether a registered reader makes `rel`.
+pub fn project_relation(rel: &str) -> bool {
+    project_columns(rel).is_some()
+}
+
+/// The rows of each registered reader that makes a relation the program reads (`reads`), over the walked tree.
+fn project_rows(tree: &Tree<'_>, reads: &dyn Fn(&str) -> bool, rows: &mut Rows) {
+    let readers: Vec<ProjectReader> = READERS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    for reader in readers.iter().filter(|r| r.relations.iter().any(|(n, _)| reads(n))) {
+        let mut made = (reader.rows)(tree);
+        for (name, columns) in reader.relations {
+            let got = made.iter_mut().find(|(n, _)| n == name).map(|(_, r)| std::mem::take(r)).unwrap_or_default();
+            debug_assert!(got.iter().all(|row| row.len() == columns.len()), "{name}: a row of {} columns", columns.len());
+            rows.project.push((name, columns, got));
+        }
+    }
 }
 
 fn scalar(v: &Value) -> String {
@@ -230,7 +289,7 @@ impl Probe {
 
 /// The settings relations kept (decision 0665), by name, with their widths: what `read_settings` reads of the
 /// configuration files.
-const KEPT_SETTINGS: [(&str, usize); 4] = [("package", 2), ("package_field", 3), ("tsconfig", 2), ("tsconfig_path", 3)];
+const KEPT_SETTINGS: [(&str, usize); 5] = [("package", 2), ("package_field", 3), ("package_export", 3), ("tsconfig", 2), ("tsconfig_path", 3)];
 
 /// The fact space the settings of the tree at `root` are kept in, and the identity of its configuration files
 /// (`packages` and `configs`, by folder): their entries' key.
@@ -240,7 +299,7 @@ fn settings_key(root: &Path, packages: &BTreeMap<String, String>, configs: &BTre
     space.update(b"rerail.space/v1\0settings\0");
     space.update(root.to_string_lossy().as_bytes());
     let mut key = sha2::Sha256::new();
-    key.update(b"rerail.settings-kept/v1\0");
+    key.update(b"rerail.settings-kept/v2\0");
     for (dir, file) in packages.iter().chain([(&String::new(), &String::new())]).chain(configs) {
         key.update([0]);
         key.update(dir.as_bytes());
@@ -496,7 +555,7 @@ fn tree_entry(root: &Path, entry: &std::fs::DirEntry, stack: &mut Vec<PathBuf>, 
     rows.file.push(rel);
 }
 
-/// `package` and `package_field` of each `package.json` (`packages`, by folder) that parses to an object.
+/// `package`, `package_field` and `package_export` of each `package.json` (`packages`, by folder) that parses to an object.
 fn package_rows(disk: &Disk<'_>, packages: &BTreeMap<String, String>, rows: &mut Rows) {
     use tsconfig::ConfigFiles;
     for (dir, file) in packages {
@@ -504,10 +563,35 @@ fn package_rows(disk: &Disk<'_>, packages: &BTreeMap<String, String>, rows: &mut
         let Some(json @ Value::Object(o)) = &json else { continue };
         if let Some(Value::String(name)) = o.get("name") {
             rows.package.push((dir.clone(), name.clone()));
+            let mut targets = Vec::new();
+            exports(o.get("exports").unwrap_or(&Value::Null), &mut targets);
+            rows.package_export.extend(targets.into_iter().map(|(s, t)| (name.clone(), s, t)));
         }
         let mut fields = Vec::new();
         strings("", json, &mut fields);
         rows.package_field.extend(fields.into_iter().map(|(k, v)| (dir.clone(), k, v)));
+    }
+}
+
+/// The targets of a `package.json`'s `exports`, by subpath: an object whose keys start with "." maps subpaths, and
+/// anything else is the targets of ".". A subpath's targets are its strings, through condition objects and fallback
+/// arrays, each one row; `null` gives none.
+fn exports(v: &Value, out: &mut Vec<(String, String)>) {
+    match v {
+        Value::Object(o) if o.keys().any(|k| k.starts_with('.')) => {
+            o.iter().filter(|(k, _)| k.starts_with('.')).for_each(|(k, x)| export_targets(k, x, out));
+        }
+        other => export_targets(".", other, out),
+    }
+}
+
+/// The target strings of one `exports` subpath, through condition objects and fallback arrays.
+fn export_targets(subpath: &str, v: &Value, out: &mut Vec<(String, String)>) {
+    match v {
+        Value::String(t) => out.push((subpath.to_owned(), t.clone())),
+        Value::Array(list) => list.iter().for_each(|x| export_targets(subpath, x, out)),
+        Value::Object(o) => o.values().for_each(|x| export_targets(subpath, x, out)),
+        _ => {}
     }
 }
 
@@ -538,7 +622,14 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
     // answered as it was (decision 0665): none of them is read. Else read, and kept.
     let mut kept: Option<Vec<Vec<Vec<i64>>>> = None;
     let mut keep: Option<([u8; 32], [u8; 32], Vec<Probe>)> = None;
-    if ["file", "package", "package_field", "package_for", "tsconfig", "tsconfig_for", "tsconfig_path"].iter().any(|r| reads(r)) {
+    let builtin = ["file", "package", "package_field", "package_for", "package_export", "tsconfig", "tsconfig_for", "tsconfig_path"];
+    let projects = READERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .flat_map(|r| r.relations.iter())
+        .any(|(n, _)| !builtin.contains(n) && reads(n));
+    if projects || builtin.iter().any(|r| reads(r)) {
         let (packages, configs) = walk(root, docs, &mut rows);
         let (space, key) = settings_key(root, &packages, &configs);
         let disk = Disk::new(root, files);
@@ -547,6 +638,17 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
             read_settings(&disk, &packages, &configs, &mut rows);
             keep = Some((space, key, disk.probes.take()));
         }
+        if projects {
+            use tsconfig::ConfigFiles;
+            let parsed_packages: BTreeMap<String, Option<Value>> = packages
+                .iter()
+                .map(|(dir, file)| (dir.clone(), disk.text(&format!("{}/{file}", disk.base)).and_then(|t| serde_json::from_str(&t).ok())))
+                .collect();
+            let files_list = std::mem::take(&mut rows.file);
+            project_rows(&Tree { root, files: &files_list, docs, packages: &parsed_packages }, &|r| !builtin.contains(&r) && reads(r), &mut rows);
+            rows.file = files_list;
+            rows.project.retain(|(name, _, _)| !builtin.contains(name));
+        }
     }
     let mut texts: Vec<&str> = Vec::new();
     rows.option.iter().for_each(|(a, b)| texts.extend([a.as_str(), b.as_str()]));
@@ -554,9 +656,11 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
     texts.extend(rows.file.iter().map(String::as_str));
     rows.package.iter().for_each(|(a, b)| texts.extend([a.as_str(), b.as_str()]));
     rows.package_field.iter().for_each(|(a, b, c)| texts.extend([a.as_str(), b.as_str(), c.as_str()]));
+    rows.package_export.iter().for_each(|(a, b, c)| texts.extend([a.as_str(), b.as_str(), c.as_str()]));
     rows.package_for.iter().for_each(|(a, b)| texts.extend([a.as_str(), b.as_str()]));
     rows.tsconfig.iter().chain(&rows.tsconfig_for).for_each(|(a, b)| texts.extend([a.as_str(), b.as_str()]));
     rows.tsconfig_path.iter().for_each(|(a, b, c)| texts.extend([a.as_str(), b.as_str(), c.as_str()]));
+    rows.project.iter().flat_map(|(_, _, r)| r.iter().flatten()).for_each(|x| texts.push(x.as_str()));
     let atoms = store.intern_atoms(&texts)?;
     let mut next = atoms.iter().map(|&a| i64::from(a));
     let mut sym = || next.next().expect("an atom per string");
@@ -577,6 +681,7 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
     make("file", &["path"], file);
     let package: Vec<Vec<i64>> = rows.package.iter().map(|_| vec![sym(), sym()]).collect();
     let field: Vec<Vec<i64>> = rows.package_field.iter().map(|_| vec![sym(), sym(), sym()]).collect();
+    let export: Vec<Vec<i64>> = rows.package_export.iter().map(|_| vec![sym(), sym(), sym()]).collect();
     let pfor: Vec<Vec<i64>> = rows.package_for.iter().map(|_| vec![sym(), sym()]).collect();
     let tsconfig: Vec<Vec<i64>> = rows.tsconfig.iter().chain(&rows.tsconfig_for).map(|_| vec![sym(), sym()]).collect();
     let (tsconfig, tfor) = {
@@ -586,20 +691,25 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
     };
     let tpath: Vec<Vec<i64>> = rows.tsconfig_path.iter().map(|_| vec![sym(), sym(), sym()]).collect();
     // `KEPT_SETTINGS`' order.
-    let mut settings = vec![package, field, tsconfig, tpath];
+    let mut settings = vec![package, field, export, tsconfig, tpath];
     if let Some(k) = kept {
         settings = k;
     } else if let Some((space, key, probes)) = keep {
         keep_settings(store, space, key, &settings, &probes);
     }
-    let [package, field, tsconfig, tpath]: [Vec<Vec<i64>>; 4] = settings.try_into().expect("the four settings relations");
+    let [package, field, export, tsconfig, tpath]: [Vec<Vec<i64>>; 5] = settings.try_into().expect("the five settings relations");
     let rows_of = |r: Vec<Vec<i64>>| -> Vec<Vector<i64>> { r.into_iter().map(|row| row.into_iter().collect()).collect() };
     make("package", &["dir", "name"], rows_of(package));
     make("package_field", &["dir", "key", "v"], rows_of(field));
+    make("package_export", &["name", "subpath", "target"], rows_of(export));
     make("package_for", &["path", "dir"], rows_of(pfor));
     make("tsconfig", &["dir", "base_url"], rows_of(tsconfig));
     make("tsconfig_for", &["path", "dir"], rows_of(tfor));
     make("tsconfig_path", &["dir", "pattern", "target"], rows_of(tpath));
+    for (name, columns, made) in &rows.project {
+        let interned: Vec<Vector<i64>> = made.iter().map(|row| row.iter().map(|_| sym()).collect()).collect();
+        make(name, columns, interned);
+    }
     Ok(out)
 }
 

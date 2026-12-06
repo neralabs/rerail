@@ -577,7 +577,7 @@ pub mod tests {
     fn rule_files_with_tests_are_the_engines() {
         let machine = crate::compile_with(rerail_bitlex::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         for src in [
-            include_str!("../../../../docs/rule-syntax/packs/python/bandit-b101-assert-used.rerail"),
+            include_str!("../../../../packs/python/rules/bandit-b101-assert-used.rerail"),
             include_str!("../../../../docs/rule-syntax/spikes/rr-tests/print-calls.rerail"),
         ] {
             assert!(src.contains(".test "));
@@ -2678,7 +2678,7 @@ pub mod tests {
     /// codes are the interpreter's, over every file of the corpus and each case's edges: a JSON
     /// string's bad bytes, a comment, a `-`, a leading zero, a form feed, a float before a
     /// comment and at the file's end, and a number tier 1 refuses. In a file tier 1 refuses at a
-    /// token, the CPU's codes stop before that token (`refusing_token`).
+    /// token, the CPU's codes stop before that token and Metal's with it (`refusing_token`).
     #[test]
     fn the_marks_tests_are_the_masks() {
         let forms = MarksForms::new();
@@ -2864,7 +2864,8 @@ pub mod tests {
     /// escapes (`records::walk`'s `read` and `checked`). There the CPU branches out of its loop
     /// to its end, the file's flag set, as the lean lexer leaves its loop at its `BAD` token: the
     /// file goes to the fallback, and nothing after it is read (`native_cpu_block`). Its codes
-    /// stop before that token; the interpreter's, and Metal's, go on to the file's end.
+    /// stop before that token; Metal's stop after it (its record pass's `stop`), and the
+    /// interpreter's go on to the file's end.
     fn refusing_token(r: &rerail_compiler::records::Records, f: &[u8], run: &rerail_compiler::block::BlockRun) -> Option<usize> {
         use rerail_compiler::records::{CheckThen, EndRule, read_last, test_holds};
         let (starts, lasts) = (&run.positions[usize::from(r.starts)], &run.positions[usize::from(r.lasts)]);

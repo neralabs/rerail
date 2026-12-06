@@ -3,7 +3,7 @@
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
-import { isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
 
 /**
  * History by rule's chips: the `ui.histOutcome` value and its label. Every violation is logged; "logged" keeps its
@@ -14,11 +14,11 @@ export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered"
 /**
  * Rule `id`'s distinct violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
  * rule the range has no activity for, or one not measured.
- * @returns {{ all: number, logged: number, steered: number, declined: number }}
+ * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
 export function outcomesOf(id) {
   const a = data.activity[id];
-  return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, declined: 0 } : violationOutcomes(a);
+  return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 } : violationOutcomes(a);
 }
 
 /** Rule `id`'s distinct violations in the range that `outcome` counts (`outcomesOf`); every one for "all". */
@@ -26,17 +26,29 @@ export function inRange(id, outcome = "all") {
   return outcomesOf(id)[outcome];
 }
 
+/**
+ * Rule `id`'s violations in the range from changes no agent claimed: in none of its outcomes, shown beside them.
+ * Zero for a rule not measured, or an answer from before attribution.
+ */
+export function unattributedOf(id) {
+  const a = data.activity[id];
+  return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;
+}
+
+/** What `data.findings` holds for rule `id` under History's attribution filter: its owner, as the poll writes it. */
+export const findingsOwner = id => (ui.histAttribution === null ? id : `${id}\u0000${ui.histAttribution}`);
+
 /** A row's title: the stored rule's, else (a rule no longer here) its id. */
 export const historyTitle = id => {
   const stored = data.rules.get(id);
   return stored ? titleOf(stored) : id;
 };
 
-/** Where a rule comes from, as its list row and heading read: its rule pack (with a third party's publisher), else who made it. */
+/** Where a rule comes from, as its list row and heading read: its rule pack (with a third party's publisher), else Custom rules. */
 export function historyOrigin(id) {
   const stored = data.rules.get(id);
   if (!stored) return "No longer in this repo";
-  if (!isFromPack(stored)) return "Created by you";
+  if (!isFromPack(stored)) return CUSTOM_RULES;
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
   return pack === undefined ? UNKNOWN_PACK_ORIGIN : packOriginName(pack);
 }
@@ -50,14 +62,19 @@ export function filterRanked(ranked, query) {
 
 /**
  * The rules History lists: every rule with a violation in the range that `outcome` counts, most first, ties by title.
- * Each row also carries how many of its violations the coding agent declined (`declined`), shown whatever the chip.
- * Rules no longer here still list (their violations stay in history) under their id.
+ * All also lists a rule whose only violations in range are unattributed, below those with counted ones. Each row also
+ * carries how many of its violations the coding agent declined (`declined`) and how many no agent claimed
+ * (`unattributed`), shown whatever the chip. Rules no longer here still list (their violations stay in history) under
+ * their id.
  */
 export function rankedRules(outcome = ui.histOutcome) {
   return Object.keys(data.activity)
-    .filter(id => inRange(id, outcome) > 0)
-    .map(id => ({ id, title: historyTitle(id), origin: historyOrigin(id), count: inRange(id, outcome), declined: inRange(id, "declined") }))
-    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    .filter(id => inRange(id, outcome) > 0 || (outcome === "all" && unattributedOf(id) > 0))
+    .map(id => ({
+      id, title: historyTitle(id), origin: historyOrigin(id), count: inRange(id, outcome), declined: inRange(id, "declined"),
+      unattributed: unattributedOf(id),
+    }))
+    .sort((a, b) => b.count - a.count || b.unattributed - a.unattributed || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 }
 
 /**
@@ -83,7 +100,8 @@ function sessionsSinceInstall() {
 export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
   const everLogged = (sessionsSinceInstall()?.withViolations ?? 0) > 0
-    || Object.values(sinceFor() === 0 ? data.activity : data.activityAll).some(a => a.measured !== false && a.distinctViolations > 0);
+    || Object.values(sinceFor() === 0 ? data.activity : data.activityAll)
+      .some(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0));
   if (everLogged) return { kind: "nothingInRange" };
   if (![...data.rules.values()].some(stored => stored.enabled)) return { kind: "noRules" };
   const sessions = sessionsSinceInstall()?.started ?? 0;

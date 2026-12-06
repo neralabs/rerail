@@ -468,8 +468,12 @@ fn print_written(v: &Version) -> Result<String, Error> {
         if let Some(k) = lattice.and_then(|l| l.widen) {
             write!(out, " widen {k}").expect("a string");
         }
-        for q in qualifiers.get(&name).into_iter().flatten().filter(|q| crate::code_rule_dsl::logic::front::QUALIFIERS.contains(&q.as_str()) || *q == "extensible") {
-            write!(out, " {q}").expect("a string");
+        let own = qualifiers.get(&name);
+        let moved = own.is_some_and(|q| q.contains(crate::code_rule_dsl::logic::front::MOVED_CROSS_FILE));
+        for q in own.into_iter().flatten().filter(|q| crate::code_rule_dsl::logic::front::QUALIFIERS.contains(&q.as_str()) || *q == "extensible" || crate::code_rule_dsl::logic::front::Setting::of([q.as_str()]).is_some()) {
+            if !(moved && q == crate::code_rule_dsl::logic::front::CROSS_FILE) {
+                write!(out, " {q}").expect("a string");
+            }
         }
         out.push('\n');
     }

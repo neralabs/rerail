@@ -498,13 +498,9 @@ fn all_catalog_ast_rules_select_identically_on_native_and_restored_tape() {
             .expect("an AST clause")
     }
 
-    let root = crate::source_tree::native().join("..");
-    let mut pending = vec![
-        root.join("packs/complexity/rules"),
-        root.join("packs/javascript/rules"),
-        root.join("packs/python/rules"),
-        root.join("packs/typescript/rules"),
-    ];
+    // The packs' JSON catalogs, as the packs shipped them before their rules were `.rerail`.
+    use crate::code_rule_dsl::test_support::json_originals;
+    let mut pending = vec![json_originals("complexity"), json_originals("javascript"), json_originals("python"), json_originals("typescript")];
     // Each query with its document's `define` clauses, which declare the options and utilities
     // it may use.
     let mut queries: Vec<(Value, Vec<Value>)> = Vec::new();

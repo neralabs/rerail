@@ -13,6 +13,8 @@ pub use format::Format;
 pub mod home;
 pub mod newlines;
 pub mod phases;
+/// A lean parser's limits: its token cap and its budget, checked as it parses.
+pub mod guard;
 /// The tape's reads in Rust, written directly (decision 0534): this crate's readers'.
 // The reads (decision 0534), in the crate below every reader of a tape (`rerail_reads::tape`), where they were.
 pub use rerail_reads::tape as reads;

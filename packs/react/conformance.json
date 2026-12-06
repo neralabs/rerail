@@ -26,7 +26,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-danger"
       },
-      "policy": "rules/react-no-danger.json",
+      "policy": "rules/react-no-danger.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -39,7 +39,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-find-dom-node"
       },
-      "policy": "rules/react-no-find-dom-node.json",
+      "policy": "rules/react-no-find-dom-node.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -52,7 +52,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-is-mounted"
       },
-      "policy": "rules/react-no-is-mounted.json",
+      "policy": "rules/react-no-is-mounted.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -65,7 +65,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-render-return-value"
       },
-      "policy": "rules/react-no-render-return-value.json",
+      "policy": "rules/react-no-render-return-value.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -78,7 +78,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-duplicate-props"
       },
-      "policy": "rules/react-jsx-no-duplicate-props.json",
+      "policy": "rules/react-jsx-no-duplicate-props.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -92,7 +92,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-children-prop"
       },
-      "policy": "rules/react-no-children-prop.json",
+      "policy": "rules/react-no-children-prop.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -108,7 +108,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-comment-textnodes"
       },
-      "policy": "rules/react-jsx-no-comment-textnodes.json",
+      "policy": "rules/react-jsx-no-comment-textnodes.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -121,7 +121,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/void-dom-elements-no-children"
       },
-      "policy": "rules/react-void-dom-elements-no-children.json",
+      "policy": "rules/react-void-dom-elements-no-children.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -137,7 +137,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/self-closing-comp"
       },
-      "policy": "rules/react-self-closing-comp.json",
+      "policy": "rules/react-self-closing-comp.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -150,7 +150,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-string-refs"
       },
-      "policy": "rules/react-no-string-refs.json",
+      "policy": "rules/react-no-string-refs.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -163,7 +163,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-direct-mutation-state"
       },
-      "policy": "rules/react-no-direct-mutation-state.json",
+      "policy": "rules/react-no-direct-mutation-state.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -176,7 +176,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-danger-with-children"
       },
-      "policy": "rules/react-no-danger-with-children.json",
+      "policy": "rules/react-no-danger-with-children.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -191,7 +191,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/button-has-type"
       },
-      "policy": "rules/react-button-has-type.json",
+      "policy": "rules/react-button-has-type.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -206,7 +206,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-key"
       },
-      "policy": "rules/react-jsx-key.json",
+      "policy": "rules/react-jsx-key.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -219,7 +219,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-undef"
       },
-      "policy": "rules/react-jsx-no-undef.json",
+      "policy": "rules/react-jsx-no-undef.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -233,7 +233,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-unescaped-entities"
       },
-      "policy": "rules/react-no-unescaped-entities.json",
+      "policy": "rules/react-no-unescaped-entities.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -246,7 +246,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-target-blank"
       },
-      "policy": "rules/react-jsx-no-target-blank.json",
+      "policy": "rules/react-jsx-no-target-blank.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -261,7 +261,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/rules-of-hooks"
       },
-      "policy": "rules/react-hooks-rules-of-hooks.json",
+      "policy": "rules/react-hooks-rules-of-hooks.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -274,7 +274,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/exhaustive-deps"
       },
-      "policy": "rules/react-hooks-exhaustive-deps.json",
+      "policy": "rules/react-hooks-exhaustive-deps.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -289,7 +289,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-array-index-key"
       },
-      "policy": "rules/react-no-array-index-key.json",
+      "policy": "rules/react-no-array-index-key.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -304,7 +304,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/iframe-missing-sandbox"
       },
-      "policy": "rules/react-iframe-missing-sandbox.json",
+      "policy": "rules/react-iframe-missing-sandbox.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -319,7 +319,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-constructed-context-values"
       },
-      "policy": "rules/react-jsx-no-constructed-context-values.json",
+      "policy": "rules/react-jsx-no-constructed-context-values.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -333,7 +333,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-leaked-render"
       },
-      "policy": "rules/react-jsx-no-leaked-render.json",
+      "policy": "rules/react-jsx-no-leaked-render.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -347,7 +347,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/jsx-no-script-url"
       },
-      "policy": "rules/react-jsx-no-script-url.json",
+      "policy": "rules/react-jsx-no-script-url.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -361,7 +361,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-access-state-in-setstate"
       },
-      "policy": "rules/react-no-access-state-in-setstate.json",
+      "policy": "rules/react-no-access-state-in-setstate.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -375,7 +375,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-deprecated"
       },
-      "policy": "rules/react-no-deprecated.json",
+      "policy": "rules/react-no-deprecated.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -389,7 +389,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-did-mount-set-state"
       },
-      "policy": "rules/react-no-did-mount-set-state.json",
+      "policy": "rules/react-no-did-mount-set-state.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -402,7 +402,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-did-update-set-state"
       },
-      "policy": "rules/react-no-did-update-set-state.json",
+      "policy": "rules/react-no-did-update-set-state.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -415,7 +415,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-object-type-as-default-prop"
       },
-      "policy": "rules/react-no-object-type-as-default-prop.json",
+      "policy": "rules/react-no-object-type-as-default-prop.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -430,7 +430,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-unknown-property"
       },
-      "policy": "rules/react-no-unknown-property.json",
+      "policy": "rules/react-no-unknown-property.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -443,7 +443,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-unsafe"
       },
-      "policy": "rules/react-no-unsafe.json",
+      "policy": "rules/react-no-unsafe.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -456,7 +456,7 @@
         "tool": "eslint-plugin-react",
         "rule": "react/no-unstable-nested-components"
       },
-      "policy": "rules/react-no-unstable-nested-components.json",
+      "policy": "rules/react-no-unstable-nested-components.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -472,7 +472,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/error-boundaries"
       },
-      "policy": "rules/react-hooks-error-boundaries.json",
+      "policy": "rules/react-hooks-error-boundaries.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -486,7 +486,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/globals"
       },
-      "policy": "rules/react-hooks-globals.json",
+      "policy": "rules/react-hooks-globals.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -500,7 +500,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/immutability"
       },
-      "policy": "rules/react-hooks-immutability.json",
+      "policy": "rules/react-hooks-immutability.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -515,7 +515,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/purity"
       },
-      "policy": "rules/react-hooks-purity.json",
+      "policy": "rules/react-hooks-purity.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -530,7 +530,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/refs"
       },
-      "policy": "rules/react-hooks-refs.json",
+      "policy": "rules/react-hooks-refs.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -545,7 +545,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/set-state-in-effect"
       },
-      "policy": "rules/react-hooks-set-state-in-effect.json",
+      "policy": "rules/react-hooks-set-state-in-effect.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -559,7 +559,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/set-state-in-render"
       },
-      "policy": "rules/react-hooks-set-state-in-render.json",
+      "policy": "rules/react-hooks-set-state-in-render.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -575,7 +575,7 @@
         "tool": "eslint-plugin-react-hooks",
         "rule": "react-hooks/static-components"
       },
-      "policy": "rules/react-hooks-static-components.json",
+      "policy": "rules/react-hooks-static-components.rerail",
       "capabilities": [
         "syntax",
         "scope",

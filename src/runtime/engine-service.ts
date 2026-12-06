@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
-import { Agent, createServer, request, type ClientRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Agent, request, Server, type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import { dirname, resolve as resolvePath } from "node:path";
 import { setFlagsFromString } from "node:v8";
@@ -17,6 +17,7 @@ import {
   encodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_FACTS,
+  EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
   RERAIL_EVENT_MAX_FRAME_BYTES,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
@@ -37,6 +38,7 @@ import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/untaken-events.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
+import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access.js";
 import {
   endSuspendedSessions, failQueuedScans, type IngestOptions, RerailRuntime, type RerailRuntimeOptions, type SessionSuspension, type SuspendedSessions,
 } from "./runtime.js";
@@ -244,6 +246,12 @@ type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
    */
   accessToken?: string;
   /**
+   * The capabilities this home's earlier daemon starts recorded (each start mints its own): a daemon of this home still
+   * holding the engine pipe proves itself with its own, so a start never runs beside it (`listenBesideHeldPipe`). Used
+   * only to check a proof; never sent, nor accepted from any request.
+   */
+  earlierAccessTokens?: readonly string[];
+  /**
    * A pipe name to listen on instead when `socketPath`, a Windows named pipe, is held by a process that cannot prove it
    * is this home's engine service (`engineHoldsCapability`). Any local user can create a pipe of any name, and
    * `socketPath` is derived from the database path, which anyone can work out, so without one a pipe made first stops
@@ -288,7 +296,12 @@ function answerFactsReader(incoming: IncomingMessage, event: AdapterEvent, optio
   const version = Number(incoming.headers[EVENT_ANSWER_HEADER]);
   const { answerFacts } = options;
   if (!Number.isInteger(version) || version < EVENT_ANSWER_WITH_FACTS || answerFacts === undefined) return undefined;
-  return (runtime, deliveries) => answerFacts(event, deliveries, () => runtime.heldSession(event));
+  return (runtime, deliveries) => {
+    const facts = answerFacts(event, deliveries, () => runtime.heldSession(event));
+    // A hook older than the note of a checkout no person accepted refuses it: it gets the note of one not set up.
+    if (version >= EVENT_ANSWER_WITH_UNACCEPTED_NOTE || facts?.sessionNote?.setUp !== false) return facts;
+    return { ...facts, sessionNote: { setUp: false } };
+  };
 }
 
 /**
@@ -410,11 +423,13 @@ function suspendedSessions(state: EngineRoutingState, runtimeKey: string): Suspe
 /**
  * Takes the suspended session `sessionId` out of the service, and ends the wait for the write lock its open for a scan
  * met (`retryResume`): a session opened or ended otherwise needs no such open, and the wait's worker would go on until
- * the lock is given back.
+ * the lock is given back. Its suspension no longer keeps its steers (`SessionSuspension.steerOwner`): a runtime that
+ * took it back owns them already, and an ended session has none.
  */
 function takeSuspended(state: EngineRoutingState, sessionId: string): SuspendedEntry | undefined {
   const entry = state.suspended.get(sessionId);
   state.suspended.delete(sessionId);
+  if (entry !== undefined) state.worktreeWalks.readers.disown(sessionId, entry.suspension.steerOwner);
   state.resumeRetries.get(sessionId)?.abort();
   state.resumeRetries.delete(sessionId);
   return entry;
@@ -442,8 +457,8 @@ function eventSession(event: AdapterEvent): RoutedSession {
 }
 
 /**
- * The runtime the work of `session` goes to: the one its configuration and folder name, or, for a request that names
- * neither, the one runtime the session already uses.
+ * The runtime the work of `session` goes to: the one its configuration and folder name (`checkoutRoute`), or, for a
+ * request that names neither, the one runtime the session already uses.
  */
 function resolveRuntimeRoute(
   { sessionId, cwd }: RoutedSession,
@@ -454,15 +469,31 @@ function resolveRuntimeRoute(
   const workspaceRoot = configuration?.workspaceRoot ?? options.workspaceRoot ?? cwd;
   const configurationKey = configurationKeyOf(configuration, options);
   if (workspaceRoot === undefined) return { runtimeKey: knownRuntimeKey(sessionId, configurationKey, state) };
-  const runtimeOptions = routedRuntimeOptions(workspaceRoot, configuration, options);
-  const runtimeKey = JSON.stringify([
-    runtimeOptions.storageRoot,
-    runtimeOptions.modelPath,
-    runtimeOptions.databasePath,
-    runtimeOptions.workspaceRoot,
-  ]);
-  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, runtimeKey);
-  return { runtimeKey, runtimeOptions };
+  const route = checkoutRoute(sessionId, routedRuntimeOptions(workspaceRoot, configuration, options), state);
+  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, route.runtimeKey);
+  return route;
+}
+
+/**
+ * The runtime made with `runtimeOptions`, unless a runtime of this service already holds `sessionId` over the same
+ * database and checkout: then that one, whatever model folder or storage root it was made with. One session's hooks
+ * can name two of either: an event a hook left while the daemon did not read names the model folder of the Rerail
+ * version it ran, and the hooks after an update name the new version's; `RERAIL_MODEL_PATH` or `RERAIL_STORAGE_ROOT`
+ * can be set for some of a session's hooks and not others. A second runtime's claim on the session is refused while
+ * the first holds it, so each event sent there went unrecorded. Another database or checkout keeps a runtime of its own.
+ */
+function checkoutRoute(sessionId: string, runtimeOptions: RerailRuntimeOptions, state: EngineRoutingState): RuntimeRoute {
+  for (const runtimeKey of state.runtimeKeysBySession.get(sessionId) ?? []) {
+    const held = state.runtimeOptions.get(runtimeKey);
+    if (held !== undefined && sameCheckout(held, runtimeOptions)) return { runtimeKey, runtimeOptions: held };
+  }
+  const { storageRoot, modelPath, databasePath, workspaceRoot } = runtimeOptions;
+  return { runtimeKey: JSON.stringify([storageRoot, modelPath, databasePath, workspaceRoot]), runtimeOptions };
+}
+
+/** Whether runtimes made with `a` and `b` record one checkout in one database, whatever model folder or storage root each has. */
+function sameCheckout(a: RerailRuntimeOptions, b: RerailRuntimeOptions): boolean {
+  return a.databasePath === b.databasePath && a.workspaceRoot === b.workspaceRoot;
 }
 
 /** What names a request's configuration among the runtimes: its storage, model and database; none without one. */
@@ -492,7 +523,7 @@ function routedRuntimeOptions(
 ): RerailRuntimeOptions {
   const serviceDatabasePath = resolvePath(options.databasePath ?? defaultRerailDatabasePath());
   if (configuration === undefined) {
-    const { accessToken: _accessToken, ...serviceDefaults } = options;
+    const { accessToken: _accessToken, earlierAccessTokens: _earlierAccessTokens, ...serviceDefaults } = options;
     return { ...serviceDefaults, storageRoot: resolvePath(options.storageRoot), databasePath: serviceDatabasePath, workspaceRoot: resolvePath(workspaceRoot) };
   }
   const databasePath = resolvePath(configuration.databasePath ?? serviceDatabasePath);
@@ -517,23 +548,28 @@ async function routeEngineEvent(
   const { sessionId } = session;
   const { runtimeKey, runtimeOptions } = resolveRuntimeRoute(session, configuration, options, state);
   const lane = laneOf(runtimeKey, sessionId);
-  // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
-  // too, which notes no use.
-  const release = state.kept.claim(runtimeKey);
-  const execution = state.lanes.run(lane, async () => {
-    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
-    // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
-    if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-    const deliveries = await runtime.ingest(event, { signal, observedAt });
-    // Read in the session's lane, so the facts are this event's and not those of the session's next one.
-    const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
-    // A hook past its own limit has closed its connection: the steers its answer took go to the session's next answer.
-    if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
-    return routed;
-  });
-  void execution.then(release, release);
-  track(state, execution);
   try {
+    // Made and held for the session when its route is chosen, not when its lane runs: the session's next event routed
+    // meanwhile (a pass of untaken events hands on its events without waiting) goes to this runtime (`checkoutRoute`).
+    // A runtime that cannot be made holds nothing, and a session's end it fails is still handled below.
+    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
+    if (event.kind !== "session-end") holdSessionRuntime(state, sessionId, runtimeKey);
+    // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
+    // too, which notes no use.
+    const release = state.kept.claim(runtimeKey);
+    const execution = state.lanes.run(lane, async () => {
+      // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
+      if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
+      const deliveries = await runtime.ingest(event, { signal, observedAt });
+      // Read in the session's lane, so the facts are this event's and not those of the session's next one.
+      const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
+      // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
+      // answer.
+      if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
+      return routed;
+    });
+    void execution.then(release, release);
+    track(state, execution);
     return await execution;
   } finally {
     if (event.kind === "session-end") afterSessionEnd(state, sessionId, runtimeKey);
@@ -639,10 +675,15 @@ function runtimeFor(
 
 /** `sessionId` uses the runtime at `runtimeKey` from now on, and was last heard from `at`. */
 function noteSessionUse(state: EngineRoutingState, sessionId: string, runtimeKey: string, at: number): void {
+  holdSessionRuntime(state, sessionId, runtimeKey);
+  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
+}
+
+/** `sessionId`'s work goes to the runtime at `runtimeKey` (`checkoutRoute`) until the session lets it go (`releaseSessionRuntime`). */
+function holdSessionRuntime(state: EngineRoutingState, sessionId: string, runtimeKey: string): void {
   const keys = state.runtimeKeysBySession.get(sessionId) ?? new Set<string>();
   keys.add(runtimeKey);
   state.runtimeKeysBySession.set(sessionId, keys);
-  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
 }
 
 /** Keeps `work` among what `close` waits for until it settles. */
@@ -896,6 +937,7 @@ function failScans(suspension: SessionSuspension, reason: string): void {
 function endSuspended(state: EngineRoutingState): void {
   const entries = [...state.suspended.values()];
   state.suspended.clear();
+  for (const { suspension } of entries) state.worktreeWalks.readers.disown(suspension.descriptor.sessionId, suspension.steerOwner);
   endEntries(entries);
 }
 
@@ -1015,10 +1057,10 @@ const STALLED_REQUEST_MS = 1_000;
  * check that enforces the server's request and headers timeouts. A connection that owes an answer to a request whose
  * body has arrived is never cut, whatever came in after that request: its event runs and its hook gets the whole
  * answer; a next request that stalls is cut after that answer. Idle connections are left to `server.close()`, which
- * ends them once as the close begins: Node counts a connection whose answer is ended but still being written as idle,
- * so ending idle ones at each look would cut an answer larger than the socket's buffer. Each look runs after the event
- * loop has read what arrived meanwhile (`setImmediate`), so a loop kept busy past the wait cuts off nothing that came
- * in time. Returns the function that stops the looks.
+ * ends them once as the close begins (`EngineServer`): Node counts a connection whose answer is ended but still being
+ * written as idle, so ending idle ones at each look would cut an answer larger than the socket's buffer. Each look runs
+ * after the event loop has read what arrived meanwhile (`setImmediate`), so a loop kept busy past the wait cuts off
+ * nothing that came in time. Returns the function that stops the looks.
  */
 function cutStalledRequests(connections: ReadonlyMap<Socket, ConnectionState>): () => void {
   let seen = new Map<Socket, number>();
@@ -1096,6 +1138,24 @@ export function trackConnections(server: Server): ReadonlyMap<Socket, Connection
   return connections;
 }
 
+/**
+ * The engine's HTTP server, with each open connection's `ConnectionState` (`trackConnections`). Its close ends the
+ * connections idle between requests as Node's does, but leaves one that has sent nothing yet to the close's looks
+ * (`cutStalledRequests`), so a hook whose request is still on its way gets the time to send it and its answer. Node 26
+ * counts such a connection as idle too (nodejs/node#63470) and cuts it as the close begins, losing that hook's event.
+ * While one is open, the close ends as idle each connection whose last request had all arrived and been answered and
+ * that has sent nothing since.
+ */
+class EngineServer extends Server {
+  readonly states = trackConnections(this);
+
+  override closeIdleConnections(): void {
+    const silent = [...this.states].some(([socket, state]) => state === undefined && socket.bytesRead === 0);
+    if (!silent) return super.closeIdleConnections();
+    for (const [socket, state] of this.states) if (typeof state === "number" && socket.bytesRead === state) socket.destroy();
+  }
+}
+
 function listen(server: Server, socketPath: string): Promise<void> {
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
@@ -1122,13 +1182,16 @@ async function socketAnswers(socketPath: string): Promise<boolean> {
 }
 
 /**
- * Whether this home's engine service answers on the pipe `socketPath`: it proves it holds `accessToken` by answering a
- * challenge (`engineHoldsCapability`), which never shows the holder the capability. Any local user can create the pipe
- * name first, and a probe that presented the capability would hand it to them. Without a capability to check, any
- * holder counts as this home's.
+ * Whether this home's engine service answers on the pipe `socketPath`: it proves it holds `accessToken`, or one of
+ * `earlierTokens`, by answering a challenge (`engineHoldsCapability`), which never shows the holder a capability. Every
+ * daemon start mints its own capability, so a daemon of this home still running answers with an earlier start's. Any
+ * local user can create the pipe name first, and a probe that presented a capability would hand it to them. Without a
+ * capability to check, any holder counts as this home's.
  */
-async function ownEngineAnswers(socketPath: string, accessToken: string | undefined): Promise<boolean> {
-  return accessToken === undefined || await engineHoldsCapability(socketPath, accessToken);
+async function ownEngineAnswers(socketPath: string, accessToken: string | undefined, earlierTokens: readonly string[] = []): Promise<boolean> {
+  if (accessToken === undefined) return true;
+  for (const token of [accessToken, ...earlierTokens]) if (await engineHoldsCapability(socketPath, token)) return true;
+  return false;
 }
 
 /** Answers a challenge sent to {@link ENGINE_PROOF_PATH} with the proof that this engine holds `accessToken`. */
@@ -1338,7 +1401,7 @@ export async function listenBesideHeldPipe(pipe: string, cause: unknown, listeni
 async function listenOnSocket(
   server: Server,
   socketPath: string,
-  options: Pick<EngineServiceOptions, "accessToken" | "pipeFallback">,
+  options: Pick<EngineServiceOptions, "accessToken" | "earlierAccessTokens" | "pipeFallback">,
 ): Promise<string> {
   try {
     await listen(server, socketPath);
@@ -1348,7 +1411,7 @@ async function listenOnSocket(
     if (isNamedPipe(socketPath)) {
       return await listenBesideHeldPipe(socketPath, error, {
         listen: async path => await listen(server, path),
-        ownEngineAnswers: async path => await ownEngineAnswers(path, options.accessToken),
+        ownEngineAnswers: async path => await ownEngineAnswers(path, options.accessToken, options.earlierAccessTokens),
         fallback: options.pipeFallback,
       });
     }
@@ -1411,6 +1474,14 @@ export async function startEngineService(options: EngineServiceOptions): Promise
   const databasePath = resolvePath(options.databasePath ?? defaultRerailDatabasePath());
   // Before any runtime registers an owner: every row this service's runtimes write names it.
   const ownerLock = holdOwnerLock(databasePath);
+  // Git's answer for the engine's in-process reads, asked now without holding the start: the server listens at once,
+  // and a session's first events wait for no Git ask. The close ends the asks still running (`endGitAsks`).
+  const gitAsks = new AbortController();
+  askGitWithoutBlocking(gitAsks.signal);
+  const endGitAsks = async (): Promise<void> => {
+    gitAsks.abort();
+    await gitAsksEnded();
+  };
   const routing: EngineRoutingState = {
     runtimes: new Map(),
     runtimeKeysBySession: new Map(),
@@ -1445,9 +1516,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     },
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
   };
-  const server = createServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
+  const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;
-  const connections = trackConnections(server);
+  const connections = server.states;
   const engineService: EngineService = {
     get socketPath() {
       return socketPath;
@@ -1486,6 +1557,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
         for (const writer of routing.receiptWriters.values()) writer.close();
         routing.receiptWriters.clear();
       } finally {
+        // No reader is left to take an answer, also when the server's or a runtime's close failed: ending the asks waits
+        // for their Git to exit, never for Git to answer, and never fails.
+        await endGitAsks();
         // Also when the server's or a runtime's close failed: a suspended session left open would read as live with no
         // daemon. Its lock goes once its sessions have ended, and its file stays, so a later sweep ends any session a
         // failed close left open (`OwnerLock.release`). The engine's watch thread and its handles go however the sessions'
@@ -1514,6 +1588,8 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     try {
       await Promise.all([...routing.runtimes.values()].map(runtime => runtime.dispose()));
     } finally {
+      // First, as it never fails: what follows may.
+      await endGitAsks();
       closeWalks();
       ownerLock.release();
     }
@@ -1553,8 +1629,9 @@ function endAbandonedSessions(databasePath: string, idleMs: number, now: () => n
  * Writes `body` as the answer and says whether it reaches a client that still waits for it, decided by what the
  * connection does, never by a time limit. Refused when the connection had already closed or ended (a hook past its own
  * limit closes it), or the write failed at once (EPIPE: the daemon wrote before it read the hook's close). Else heard
- * once the answer is all handed to the connection (`finish`), and not when the connection closes first. An answer queued
- * behind an earlier one on its connection is written on it once that one is.
+ * once the answer is all handed to the connection (`finish`) with no error on it, and not when the connection closes
+ * first. Node 26 also finishes an answer whose write failed as its hook closed the connection (EPIPE), which leaves that
+ * error on the connection. An answer queued behind an earlier one on its connection is written on it once that one is.
  */
 function answered(response: ServerResponse, body: string): AnswerFate {
   const connection = response.req.socket;
@@ -1566,7 +1643,7 @@ function answered(response: ServerResponse, body: string): AnswerFate {
     response.once("finish", () => {
       // A connection carries many answers: each leaves nothing on it once written.
       connection.off("close", onClose);
-      done(true);
+      done(connection.errored === null);
     });
   });
   response.end(body);
@@ -1593,15 +1670,16 @@ export async function ingestEngineEvent(
 /**
  * The daemon's whole answer to `event`: its deliveries and, from a daemon that has them, the facts a hook builds the
  * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `agent`'s, or of its own
- * (`false`) that closes after the answer.
+ * (`false`) that closes after the answer. `written` is called once the request is written.
  */
 export async function ingestEngineEventAnswer(
   endpoint: EngineEndpoint,
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
   agent: Agent | false = false,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } });
+  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) } }, written);
 }
 
 async function postEngineEvent(
@@ -1609,9 +1687,12 @@ async function postEngineEvent(
   event: AdapterEvent,
   configuration: EngineRuntimeConfiguration | undefined,
   call: EngineCall,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
   const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
+  // Once the whole body is handed to the connection.
+  if (written !== undefined) sent.once("finish", written);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
@@ -1722,8 +1803,8 @@ async function handEngineReceipt(
  * again. A connection kept open between requests never keeps the hook's process alive.
  */
 export interface EngineLink {
-  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`). */
-  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): Promise<RerailEventSuccessFrame>;
+  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`); `written` once it is sent. */
+  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration, written?: () => void): Promise<RerailEventSuccessFrame>;
   /**
    * Hands `receipt` to the service that answered the events (`handEngineReceipt`); false when it did not take it.
    * `signal` ends the wait for its answer.
@@ -1734,7 +1815,7 @@ export interface EngineLink {
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
   const agent = new Agent({ keepAlive: true });
   return {
-    ingest: (event, configuration) => ingestEngineEventAnswer(endpoint, event, configuration, agent),
+    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
   };
 }

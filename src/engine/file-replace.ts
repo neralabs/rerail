@@ -15,7 +15,7 @@
  * process still writes in refuses removal anywhere.
  */
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, fchmodSync, openSync, renameSync as fsRenameSync, rmSync, statSync, writeFileSync, type RmOptions } from "node:fs";
+import { chmodSync, closeSync, fchmodSync, fsyncSync, openSync, renameSync as fsRenameSync, rmSync, statSync, writeFileSync, type RmOptions } from "node:fs";
 import { chmod, open, rename as fsRename, rm as fsRm, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -162,8 +162,10 @@ export function sidecarWriter(name: string): number | undefined {
 /**
  * Makes `text` the whole of the file at `path`: a reader sees the old file or the new one, never part of either, and
  * the old file is never removed first. The text goes to a new file beside `path`, which {@link renameWithRetry} then
- * moves over it, so a file another program holds on Windows is retried and the give-up says what held it. When any
- * step fails the new file is removed, the old one stays, and the error is the step's. The folder must exist.
+ * moves over it, so a file another program holds on Windows is retried and the give-up says what held it. The new file
+ * is synced to the disk before the rename: without it a power cut or an operating system crash just after the rename
+ * can leave `path` empty or cut short, as the rename may reach the disk before the text. When any step fails the new
+ * file is removed, the old one stays, and the error is the step's. The folder must exist.
  */
 export async function replaceFile(path: string, text: string, options: ReplaceFileOptions): Promise<void> {
   const { mode, ...renameOptions } = options;
@@ -172,6 +174,7 @@ export async function replaceFile(path: string, text: string, options: ReplaceFi
     const handle = await open(sidecar, "wx", mode);
     try {
       await handle.writeFile(text, "utf8");
+      await handle.sync();
       await handle.chmod(mode);
     } finally {
       await handle.close();
@@ -192,6 +195,7 @@ export function replaceFileSync(path: string, text: string, options: ReplaceFile
     const descriptor = openSync(sidecar, "wx", mode);
     try {
       writeFileSync(descriptor, text, "utf8");
+      fsyncSync(descriptor);
       fchmodSync(descriptor, mode);
     } finally {
       closeSync(descriptor);

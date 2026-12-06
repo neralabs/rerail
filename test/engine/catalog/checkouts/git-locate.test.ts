@@ -152,11 +152,11 @@ describe("a read of where a folder's repository is, whose Git gives no answer", 
       // Recording asks twice: whether the folder is one Rerail may record, then where its clone id lives.
       next.ending = "never-ran";
       next.asks = 2;
-      expect(() => recordCheckout(database, top)).toThrow(SAID["never-ran"]!);
+      expect(() => recordCheckout(database, top, "person")).toThrow(SAID["never-ran"]!);
       expect(existsSync(join(top, ".rerail"))).toBe(false);
       expect(database.$client.prepare("select count(*) as n from checkouts").get()).toEqual({ n: 0 });
       expect(database.$client.prepare("select count(*) as n from repositories").get()).toEqual({ n: 0 });
-      expect(recordCheckout(database, top).git).toBe(true);
+      expect(recordCheckout(database, top, "person").git).toBe(true);
     } finally {
       database.$client.close();
     }
@@ -166,7 +166,7 @@ describe("a read of where a folder's repository is, whose Git gives no answer", 
     const top = checkout();
     const database = openRerailDatabase(join(root, `lookup-${made}.sqlite`));
     try {
-      const recorded = recordCheckout(database, top).repositoryKey;
+      const recorded = recordCheckout(database, top, "person").repositoryKey;
       // A process that has placed nothing yet, as `rerail status` or a hook's start check, asks Git where the folder is.
       vi.resetModules();
       const registry = await import("../../../../src/engine/catalog/repository-registry.js");
@@ -249,9 +249,9 @@ describe("a read of where a folder's repository is, whose Git gives no answer", 
     const database = openRerailDatabase(join(root, `home-${made}.sqlite`));
     try {
       next.ending = "never-ran";
-      expect(() => recordCheckout(database, top)).toThrow(SAID["never-ran"]!);
+      expect(() => recordCheckout(database, top, "person")).toThrow(SAID["never-ran"]!);
       expect(existsSync(join(top, ".rerail"))).toBe(false);
-      expect(recordCheckout(database, top).git).toBe(true);
+      expect(recordCheckout(database, top, "person").git).toBe(true);
     } finally {
       database.$client.close();
     }
@@ -293,10 +293,10 @@ describe("a read of a clone's legacy id from Git's config, whose Git gives no an
       try {
         next.ask = "rerail.repository-id";
         next.ending = ending;
-        expect(() => recordCheckout(database, top)).toThrow(said);
+        expect(() => recordCheckout(database, top, "person")).toThrow(said);
         expect(next.ending).toBeUndefined();
         expect(existsSync(join(top, ".git", "rerail-repository-id"))).toBe(false);
-        expect(recordCheckout(database, top).cloneId).toBe("legacy-id");
+        expect(recordCheckout(database, top, "person").cloneId).toBe("legacy-id");
       } finally {
         database.$client.close();
       }
@@ -310,7 +310,7 @@ describe("a read of a clone's legacy id from Git's config, whose Git gives no an
     try {
       next.ask = "rerail.repository-id";
       next.ending = "never-ran";
-      expect(() => recordCheckout(database, top)).toThrow(`Git could not say which clone id the config of the repository of ${top} holds: `);
+      expect(() => recordCheckout(database, top, "person")).toThrow(`Git could not say which clone id the config of the repository of ${top} holds: `);
       expect(database.$client.prepare("select count(*) as n from checkouts").get()).toEqual({ n: 0 });
       expect(database.$client.prepare("select count(*) as n from repositories").get()).toEqual({ n: 0 });
     } finally {
@@ -323,7 +323,7 @@ describe("a read of a clone's legacy id from Git's config, whose Git gives no an
     const database = openRerailDatabase(join(root, `legacy-${made}.sqlite`));
     try {
       // The common Git folder's own id (`checkoutIdentity`), or a new random one where its file system keeps no birth time.
-      expect(recordCheckout(database, top).cloneId).toMatch(/^git:(fs-[0-9a-f]{64}|[0-9a-f-]{36})$/u);
+      expect(recordCheckout(database, top, "person").cloneId).toMatch(/^git:(fs-[0-9a-f]{64}|[0-9a-f-]{36})$/u);
     } finally {
       database.$client.close();
     }

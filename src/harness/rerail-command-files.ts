@@ -56,10 +56,11 @@ const CODEX_APPROVAL = [
 
 /**
  * The dashboard URL a coding agent reads carries no access capability (only the browser `rerail manage` opens gets
- * it), so it shows the dashboard only in a browser already connected to Rerail. Said wherever an agent relays it, so
- * nobody copies it into another browser expecting the same page.
+ * it), so it shows the dashboard only in a browser connected to Rerail since the daemon last started, which makes a new
+ * capability at every start. Said wherever an agent relays it, so nobody copies it into another browser, or keeps it
+ * across a restart, expecting the same page.
  */
-const OTHER_BROWSER = "The URL shows the dashboard only in a browser already connected to Rerail. For another browser, run `rerail manage` in a terminal.";
+const OTHER_BROWSER = "The URL shows the dashboard only in a browser connected to Rerail since its daemon last started. For another browser, run `rerail manage` in a terminal.";
 
 function runOne(command: string, lead: string, shell: Shell): string {
   return [lead, "", "Run exactly this and report its output verbatim:", "", commandFence(shell), command, "```", "", REPORT_VERBATIM].join("\n");
@@ -145,15 +146,17 @@ function dashboardBody(agent: CommandFileAgent, cli: string, shell: Shell): Comm
       "",
       "If the command fails, show the error and stop.",
       "",
-      "Open the URL as a tab in this window before reaching for the desktop browser, in this order:",
+      "Then open it with the launcher, which has Rerail's daemon open the page with the one-time access code a browser needs; that code never appears in this output. Run exactly this:",
       "",
-      ...(agent === "claude-code"
-        ? [`- Under Orca (\`ORCA_TAB_ID\` set): run \`${cli} manage\`. It opens the page as a tab in the Orca window and falls back to the desktop browser on its own.`]
-        : []),
-      "- In Cursor with a built-in browser tool: navigate that browser to the URL; it opens as a tab in the Cursor window.",
-      `- Otherwise let the launcher open the desktop browser: \`${cli} manage\`.`,
+      commandFence(shell),
+      `${cli} manage`,
+      "```",
       "",
-      "Say where it opened, without the URL; if no browser opened, show the command's output instead. Then add:",
+      agent === "claude-code"
+        ? "Under Orca (`ORCA_TAB_ID` set) the page opens as a tab in the Orca window, else in the desktop browser."
+        : "The page opens in the desktop browser. Do not open the URL in a built-in browser: without the code it shows only Rerail's access page.",
+      "",
+      "Relay exactly what that command printed, word for word: where the page opened, or why no browser opened and how to open it. Then add:",
       "",
       OTHER_BROWSER,
       "",
@@ -172,9 +175,10 @@ const typedWords = (agent: CommandFileAgent, name: RerailCommandName): string =>
 function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentCommandContext): CommandBody {
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
-    // `rules export --output` writes any path, so Claude Code asks before it runs; the others only read or propose a
-    // rule (`rules show` prints one). `rules approve` and `rules import` (whose `--approve` approves a whole dump) are
-    // never pre-approved: the host asks the person, whose approval it is, before it runs.
+    // `rules export --output` writes any path, so Claude Code asks before it runs. `rules evidence`, `rules show` and
+    // `rules test` only read; `rules add` adds or changes a rule that runs at once (a copy turns its original off), and
+    // is pre-approved as the risk the threat model accepts (T1). `rules import` replaces the person's rules and is
+    // refused in a coding agent's session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };
 }
@@ -198,7 +202,7 @@ const COMMAND_BODIES: Record<RerailCommandName, BodyBuilder> = {
   }),
   // The demo file's write and fix still go through the coding agent's own edit permission.
   "rerail-show-me": (agent, { cli, shell }) => ({
-    text: showMeInstructions({ cli, sigil: ADAPTER_CAPABILITIES[agent].commandSigil, write: ADAPTER_CAPABILITIES[agent].observedFileWrite, shell }),
+    text: showMeInstructions({ cli, sigil: ADAPTER_CAPABILITIES[agent].commandSigil, shell }),
     allowed: [`${cli} show-me --json`, `${cli} show-me --cleanup`],
   }),
   // `--output` writes any path and `rules add` changes a rule, so both are left out; reading and editing the bundle, and

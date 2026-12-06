@@ -1404,8 +1404,9 @@ oracles and messages; the census counts 100.
 ## O73. Hand-written `.rr` constructs that lowering refuses
 
 Lowered now (decision 0046, reader section): `.violation` at a node, a span or a `@place`; `code "X"`,
-`code {c} in "re"`, `tag` and `suppress` lines (`suppress TOOL "rule", … [over {c}]`, and `fix [safe] F "title"`,
-kept as findings-layer settings and not applied yet); `match` captures, `match_all` and `match_group`,
+`code {c} in "re"`, `tag` and `suppress` lines (`suppress TOOL "rule", … [over {c}]`, applied after the run by the
+product's matchers, `rr_host::suppressions`; and `fix [safe] F "title"`, kept as a findings-layer setting and not
+applied yet); `match` captures, `match_all` and `match_group`,
 arithmetic, the string functions, Soufflé's `cat` (any arity)/`max`/`min`/`to_number`/`to_float`/`%`, floats;
 `@lower` as Unicode lowercase; `@dot("", b) = b`; `sum` (0 of nothing) and `join x by k sep "s"` (the distinct
 rows of its value and keys; no `sep` joins as they are; `""` of nothing), aggregates over terms, inside terms,
@@ -1536,8 +1537,10 @@ tokens have no field.
   report CODE [at line 1]` and `.on input_error report CODE` report (2026-11-07); T's shape keeps every document;
   the tape's `syntax_error(d)` is tree-sitter's ERROR/MISSING.
 - `static_value` is `value`: file-local constants are not followed.
-- `tsconfig*`, `package_export`, `git_*`, `signed_list` and `list_len` are not read. `input_error` has its
+- `git_*`, `signed_list` and `list_len` are not read. `input_error` has its
   `missing` rows (a `.input` file that is absent, decision 0054); the other kinds wait on reading files (O76).
+  2026-11-24: `package_export` is made, from the repository walk that makes `package*` (`facts::repository`,
+  decision 0046 item 10); `tsconfig`, `tsconfig_for` and `tsconfig_path` by TypeScript's project reader (0710).
 - `earlier` compares `visit_index`, CPython's `ast.NodeVisitor` order, made for Python documents only
   (`facts::vtab::syntax::tree`); other languages have no `visit_index` row, so no `earlier` row.
 **Closure:** each made as `core.rr` says, or `core.rr`'s description changed.

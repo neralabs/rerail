@@ -214,7 +214,9 @@ Bad(n, "second", 8) :- kind(n, "identifier").
         assert_eq!(row["path"], "a.py");
         assert_eq!(row["line"], 1);
         assert_eq!(row["tag"], row["parameters"]["why"]);
-        assert_eq!(row["message"], format!("{}:{}:1", row["tag"].as_str().unwrap(), row["parameters"]["count"].as_i64().unwrap()));
+        // The tag and parameters keep the value whole; the message shows it as a capture: its first line, cut.
+        let why = crate::code_rule_dsl::lines::message_capture(row["tag"].as_str().unwrap()).into_owned();
+        assert_eq!(row["message"], format!("{why}:{}:1", row["parameters"]["count"].as_i64().unwrap()));
     }
 }
 
@@ -324,7 +326,8 @@ selected(d, t) :- document_source(d, sp), place_text(sp, t), contains("marker", 
 Seen(n, t) :- selected(d, t), kind(n, "identifier"), docof(n, d).
 "#);
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row["message"] == "# marker\nx = y\n"));
+    // The message shows the symbol as a capture: its first line, cut.
+    assert!(rows.iter().all(|row| row["message"] == "# marker…"), "{rows:?}");
 }
 
 fn repo() -> PathBuf {
@@ -347,7 +350,8 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The hand-written `.rerail` files: the library, the data-layer rules and the spikes (`site/` is the page's code).
+/// The hand-written `.rerail` files: the library, the data-layer rules and the spikes (`site/` is the page's code), and
+/// the translated packs' rules and tables (`packs/<pack>/rules`).
 fn rr_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
     files(&rule_syntax(), "rerail", &mut out);
@@ -356,6 +360,9 @@ fn rr_files() -> Vec<PathBuf> {
     // refuses too, so a test over every rule of main sees them all; its own check is `reader-check.txt`.
     let generated = rule_syntax().join("packs/python-main");
     out.retain(|p| !p.starts_with(rule_syntax().join("site")) && !p.starts_with(rule_syntax().join("typing")) && !p.starts_with(&generated));
+    for rules in crate::code_rule_dsl::test_support::translated_packs() {
+        files(&rules, "rerail", &mut out);
+    }
     out
 }
 
@@ -372,7 +379,7 @@ fn phase_programs() -> Vec<PathBuf> {
 }
 
 fn short(p: &Path) -> String {
-    p.strip_prefix(rule_syntax()).unwrap_or(p).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    p.strip_prefix(rule_syntax()).or_else(|_| p.strip_prefix(repo())).unwrap_or(p).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 #[test]
@@ -896,7 +903,7 @@ fn violation_codes_suppressions_and_places_lower() {
         ".violation font(at: node, why: symbol) code \"@next/next/no-page-custom-font\"\n",
         "    \"{why} is discouraged.\"\n",
         "    suppress eslint \"@next/next/no-page-custom-font\"\n",
-        "    suppress phpcs \"A.B\", \"A.B.C\",\n        \"A.D\"\n",
+        "    suppress phpcs \"A.B.C\", \"A.B.C.D\",\n        \"A.D.E\"\n",
         "font(n, w) :- text(n, w).\n",
         ".violation SEC(at: place, c: symbol) code {c} in \"SEC\\d+\" \"{c}\"\n",
         "SEC(n, c) :- text(n, c).\n",
@@ -912,7 +919,7 @@ fn violation_codes_suppressions_and_places_lower() {
     assert!(rules_of(&p, |h| h == "rr_place_missing").iter().any(|r| matches!(r.head().args().nth(1), Some(TermRef::Int(1)))));
     let settings: Vec<String> = ProgramFields::settings(&*p).iter().map(|(k, t)| format!("{k} {t}")).collect();
     assert!(settings.contains(&"suppress font eslint \"@next/next/no-page-custom-font\"".to_owned()), "{settings:?}");
-    assert!(settings.contains(&"suppress font phpcs \"A.B\", \"A.B.C\", \"A.D\"".to_owned()), "{settings:?}");
+    assert!(settings.contains(&"suppress font phpcs \"A.B.C\", \"A.B.C.D\", \"A.D.E\"".to_owned()), "{settings:?}");
     assert!(settings.contains(&"code_in SEC \"SEC\\\\d+\"".to_owned()), "{settings:?}");
     // The printed program reads back as itself.
     let printed = print_version(&p).unwrap();
@@ -4263,7 +4270,7 @@ fn rule_files_pass_their_own_tests() {
 #[test]
 fn a_rule_files_tests_are_no_part_of_its_program() {
     let files: Vec<(PathBuf, String)> = files_with_tests().into_iter().map(|f| {
-        let text = std::fs::read_to_string(&f).unwrap();
+        let text = crate::code_rule_dsl::logic::settings::program_text(&f).unwrap();
         (f, text)
     }).collect();
     let blank: Vec<String> = files.iter().map(|(_, t)| without_tests(t)).collect();
@@ -4647,7 +4654,7 @@ fn a_flattened_file_keeps_its_tests() {
 /// none. They are printed for a rule that needs a hand-written port too, and read back one test a case.
 #[test]
 fn converted_cases_are_tests() {
-    let rule = repo().join("packs/rerail/rules/rerail-fixed-value-lists.json");
+    let rule = std::path::PathBuf::from(crate::code_rule_dsl::fixtures::fixtures_dir!()).join("rerail/rerail-fixed-value-lists.json");
     let cases = std::path::PathBuf::from(crate::code_rule_dsl::fixtures::fixtures_dir!()).join("rerail/rerail-fixed-value-lists.cases.json");
     let report = crate::code_rule_dsl::tools::convert_rr_with(&[(rule, Some(cases.clone()))]);
     let tests = report[0]["tests"].as_str().unwrap_or_else(|| panic!("{report}"));
@@ -4692,18 +4699,28 @@ fn aggregate_demand_keeps_the_candidates_a_whole_stratification_keeps() {
     assert!(read > 20 && demanded > 3, "{read} policies read, {demanded} with aggregate demand");
 }
 
-/// Lowering is idempotent: each program file under `dirs` (shard `k` of `n`, by its place in name order), printed and
-/// lowered again, prints as the same text, statement for statement and in order.
+/// The directories of `dir`'s pack files: `dir` (from the repository's root) and its `lib/` (a translated pack's
+/// tables), and for a translated pack's rules (`packs/<pack>/rules`) the workbench's directory of the pack
+/// (`docs/rule-syntax/packs/<pack>`), which keeps a table no rule includes beside the scripts that make it.
+fn pack_dirs(dir: &str) -> Vec<PathBuf> {
+    let workbench = dir.strip_prefix("packs/").and_then(|d| d.strip_suffix("/rules")).map(|pack| rule_syntax().join("packs").join(pack));
+    [repo().join(dir), repo().join(dir).join("lib")].into_iter().chain(workbench).collect()
+}
+
+/// The `.rerail` files directly in each of `dirs`' directories (`pack_dirs`), in `test_support::pack_order`: a pack's
+/// by name, its tables among its rules as in the workbench.
+fn pack_files(dirs: &[&str]) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = dirs.iter().copied().flat_map(pack_dirs).flat_map(|d| crate::code_rule_dsl::test_support::files_in(&d, "rerail")).collect();
+    paths.sort_by_key(|p| crate::code_rule_dsl::test_support::pack_order(p));
+    paths
+}
+
+/// Lowering is idempotent: each program file of `dirs` (`pack_files`; shard `k` of `n`, by its place in that order),
+/// printed and lowered again, prints as the same text, statement for statement and in order.
 /// A file that is no program of its own (a library module's part) is passed over. `RERAIL_IDEMPOTENCY_DUMP=<dir>`
 /// writes both prints of each that differs.
 fn lowers_back(dirs: &[&str], k: usize, n: usize) {
-    let root = crate::source_tree::native().join("../docs/rule-syntax");
-    let mut paths: Vec<_> = dirs
-        .iter()
-        .flat_map(|d| std::fs::read_dir(root.join(d)).unwrap().map(|e| e.unwrap().path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rerail"))
-        .collect();
-    paths.sort();
+    let paths = pack_files(dirs);
     crate::code_rule_dsl::logic::plan::corpus::phase0::keep_files(paths.iter().skip(k).step_by(n));
     let (mut read, mut differ) = (0, Vec::new());
     for path in paths.iter().skip(k).step_by(n) {
@@ -4734,57 +4751,57 @@ fn lowers_back(dirs: &[&str], k: usize, n: usize) {
 
 #[test]
 fn lowering_is_idempotent_data_layer() {
-    lowers_back(&["data-layer"], 0, 1);
+    lowers_back(&["docs/rule-syntax/data-layer"], 0, 1);
 }
 
 #[test]
 fn lowering_is_idempotent_python_0() {
-    lowers_back(&["packs/python"], 0, 8);
+    lowers_back(&["packs/python/rules"], 0, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_1() {
-    lowers_back(&["packs/python"], 1, 8);
+    lowers_back(&["packs/python/rules"], 1, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_2() {
-    lowers_back(&["packs/python"], 2, 8);
+    lowers_back(&["packs/python/rules"], 2, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_3() {
-    lowers_back(&["packs/python"], 3, 8);
+    lowers_back(&["packs/python/rules"], 3, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_4() {
-    lowers_back(&["packs/python"], 4, 8);
+    lowers_back(&["packs/python/rules"], 4, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_5() {
-    lowers_back(&["packs/python"], 5, 8);
+    lowers_back(&["packs/python/rules"], 5, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_6() {
-    lowers_back(&["packs/python"], 6, 8);
+    lowers_back(&["packs/python/rules"], 6, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_python_7() {
-    lowers_back(&["packs/python"], 7, 8);
+    lowers_back(&["packs/python/rules"], 7, 8);
 }
 
 #[test]
 fn lowering_is_idempotent_javascript_typescript() {
-    lowers_back(&["packs/javascript", "packs/typescript"], 0, 1);
+    lowers_back(&["packs/javascript/rules", "packs/typescript/rules"], 0, 1);
 }
 
 #[test]
 fn lowering_is_idempotent_other_packs() {
-    lowers_back(&["packs/react", "packs/node", "packs/rust", "packs/vue", "packs/sql", "packs/next", "packs/php", "packs/blade", "packs/complexity", "packs/rr"], 0, 1);
+    lowers_back(&["packs/react/rules", "packs/node/rules", "packs/rust/rules", "packs/vue/rules", "packs/sql/rules", "packs/next/rules", "packs/php/rules", "packs/blade/rules", "packs/complexity/rules", "docs/rule-syntax/packs/rr"], 0, 1);
 }
 
 /// `unreached_dropped`: an included file's clauses that nothing reaches are dropped before they are checked and
@@ -5007,6 +5024,15 @@ fn dropping_unreached_clauses_in(dirs: &[&str], skip: &[&str], part: (usize, usi
     compared
 }
 
+/// `dropping_unreached_clauses_in` over the translated packs `packs` (each one's rules and tables, `packs/<pack>/rules`,
+/// and what the workbench keeps of it, `docs/rule-syntax/packs/<pack>`) and the workbench's directories `more`: the
+/// directories that function reads are under `docs/rule-syntax`.
+fn dropping_unreached_clauses_in_packs(packs: &[&str], more: &[&str], part: (usize, usize)) -> usize {
+    let shipped: Vec<String> = packs.iter().flat_map(|pack| [format!("../../packs/{pack}/rules"), format!("packs/{pack}")]).collect();
+    let dirs: Vec<&str> = shipped.iter().map(String::as_str).chain(more.iter().copied()).collect();
+    dropping_unreached_clauses_in(&dirs, &[], part)
+}
+
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program() {
     let n = dropping_unreached_clauses_in(&["data-layer"], &[], (0, 1));
@@ -5015,55 +5041,65 @@ fn dropping_unreached_clauses_prunes_to_the_same_program() {
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_0() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (0, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (0, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_1() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (1, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (1, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_2() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (2, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (2, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_python_pack_3() {
-    let n = dropping_unreached_clauses_in(&["packs/python"], &[], (3, 4));
+    let n = dropping_unreached_clauses_in_packs(&["python"], &[], (3, 4));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_script_packs() {
-    let n = dropping_unreached_clauses_in(&["packs/javascript", "packs/typescript", "packs/react", "packs/next", "packs/node", "packs/vue"], &[], (0, 1));
+    let n = dropping_unreached_clauses_in_packs(&["javascript", "typescript", "react", "next", "node", "vue"], &[], (0, 1));
     assert!(n > 50, "{n} programs compared");
 }
 
 #[test]
 fn dropping_unreached_clauses_prunes_to_the_same_program_other_packs() {
-    let n = dropping_unreached_clauses_in(&["packs/php", "packs/blade", "packs/rust", "packs/sql", "packs/rr", "packs/complexity"], &[], (0, 1));
+    let n = dropping_unreached_clauses_in_packs(&["php", "blade", "rust", "sql", "complexity"], &["packs/rr"], (0, 1));
     assert!(n > 20, "{n} programs compared");
 }
 
 
-/// tsx/es-globals.rerail is es_global's rows: the engine's ECMAScript globals table for `ecmaVersion: "latest"`, name for
-/// name (the scope code reads the same table, `scope::options::EsGlobals`).
+/// tsx/es-globals.rerail is es_global_since's and es_latest's rows: for every ecmaVersion of the engine's ECMAScript
+/// globals table, the names since it or before are that version's, name for name, and es_latest is the year
+/// `ecmaVersion: "latest"` is (the scope code reads the same table, `scope::options::EsGlobals`).
 #[test]
 fn es_globals_match_the_engines_table() {
     let table: serde_json::Value = serde_json::from_str(include_str!("../../../../../../src/code_rule_dsl/scope/data/es_globals.generated.json")).unwrap();
-    let latest = table["latest"].as_u64().unwrap().to_string();
-    let want: std::collections::BTreeSet<String> = table["versions"][&latest].as_object().unwrap().keys().cloned().collect();
     let rows = include_str!("../../../../../../../docs/rule-syntax/lib/tsx/es-globals.rerail");
-    let got: std::collections::BTreeSet<String> = rows
+    let since: Vec<(String, u64)> = rows
         .lines()
-        .filter_map(|l| l.strip_prefix("es_global(\"")?.strip_suffix("\").").map(str::to_owned))
+        .filter_map(|l| {
+            let (name, version) = l.strip_prefix("es_global_since(\"")?.strip_suffix(").")?.split_once("\", ")?;
+            Some((name.to_owned(), version.parse().ok()?))
+        })
         .collect();
-    assert!(!want.is_empty());
-    assert_eq!(got, want, "regenerate tsx/es-globals.rerail from es_globals.generated.json's version {latest}");
+    let versions = table["versions"].as_object().unwrap();
+    assert!(!since.is_empty() && !versions.is_empty());
+    for (version, names) in versions {
+        let v: u64 = version.parse().unwrap();
+        let want: std::collections::BTreeSet<&str> = names.as_object().unwrap().keys().map(String::as_str).collect();
+        let got: std::collections::BTreeSet<&str> = since.iter().filter(|(_, s)| *s <= v).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(got, want, "regenerate tsx/es-globals.rerail from es_globals.generated.json: version {version}");
+    }
+    let latest = table["latest"].as_u64().unwrap();
+    assert!(rows.lines().any(|l| l == format!("es_latest({latest}).")), "es_latest is {latest}");
 }
 
 /// What only the engine reads is reached: a library's request rule, whose head nothing reads but whose body reads
@@ -5116,13 +5152,14 @@ fn has_over_a_guest_holds_with_two_programs() {
 #[test]
 fn library_modules_link_to_the_lowering_of_them_together() {
     let packs = crate::code_rule_dsl::logic::rr::library().join("../packs");
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&packs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let workbench = std::fs::read_dir(&packs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir());
+    let mut dirs: Vec<PathBuf> = workbench.chain(crate::code_rule_dsl::test_support::translated_packs()).collect();
     dirs.sort();
     let mut checked = 0;
     // Every pack's programs' include graphs in one run of phase 0 (`modules_of`), not one a program or a pack (Q361).
     let srcs: Vec<(PathBuf, String)> = dirs.iter().flat_map(|dir| {
         let mut programs = walk_rr(dir);
-        programs.sort();
+        programs.sort_by_key(|p| crate::code_rule_dsl::test_support::pack_order(p));
         programs.into_iter().filter_map(|p| Some((dir.clone(), std::fs::read_to_string(&p).ok()?))).collect::<Vec<_>>()
     }).collect();
     let mut found: Vec<(PathBuf, Result<Option<Modules>, Error>)> = srcs.iter().map(|(d, _)| d.clone()).zip(super::modules_of(&srcs.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>())).collect();
@@ -8875,4 +8912,533 @@ fn a_keyed_rules_docof_of_a_keyed_place_is_its_key() {
 
 fn x_reads_def(rule: &str) -> bool {
     rule.split(":-").nth(1).is_some_and(|b| b.contains("def_rr_dk("))
+}
+
+/// A `suppress` line names a linter whose comments the findings layer reads (`SUPPRESS_TOOLS`), and its `over` a
+/// column of its `.violation`: lowering refuses either, where the run would otherwise drop nothing.
+#[test]
+fn a_suppress_line_naming_no_linter_or_no_column_is_refused() {
+    let program = |line: &str| format!(".decl text(n: node, s: symbol)\n.input text\n.violation V(at: node, why: symbol) code \"X1\" \"{{why}}\"\n    {line}\nV(n, w) :- text(n, w).\n");
+    let unknown = parse(&program("suppress pylint \"X1\"")).expect_err("no linter is named pylint");
+    assert!(unknown.to_string().contains("suppress pylint: no linter of that name"), "{unknown}");
+    let column = parse(&program("suppress nosec \"B201\" over {call}")).expect_err("V has no column call");
+    assert!(column.to_string().contains(".violation V: no column call"), "{column}");
+    parse(&program("suppress nosec \"B201\" over {why}")).expect("a column V has");
+}
+
+/// A `suppress` line's names are names its linter's comments carry, and its linter one whose comments the files of
+/// the policy's `.language` carry: lowering refuses either.
+#[test]
+fn a_suppress_line_naming_a_bad_rule_or_a_linter_its_language_lacks_is_refused() {
+    let program = |language: &str, line: &str| format!(".policy \"t:suppress\" revision 1\n.language {language}\n.decl text(n: node, s: symbol)\n.input text\n.violation V(at: node, why: symbol) code \"X1\" \"{{why}}\"\n    {line}\nV(n, w) :- text(n, w).\n");
+    let lowercase = parse(&program("python", "suppress ruff \"t201\"")).expect_err("a noqa code is uppercase letters, then digits");
+    assert!(lowercase.to_string().contains(".violation V: suppress ruff: suppress/noqa/codes/0 must be a rule code"), "{lowercase}");
+    let foreign = parse(&program("python", "suppress eslint \"x\"")).expect_err("Python files carry no eslint-disable comments");
+    assert!(foreign.to_string().contains(".violation V: suppress eslint: eslint: eslint-disable comments are ESLint's; a python policy has none"), "{foreign}");
+    parse(&program("python", "suppress ruff \"T201\"")).expect("a Ruff code, in a Python policy");
+    parse(&program("typescript", "suppress eslint \"x\"")).expect("an ESLint rule, in a TypeScript policy");
+    parse(&program("vue", "suppress eslint \"x\"")).expect("an ESLint rule, in a Vue policy: its scripts carry eslint-disable comments");
+}
+
+/// Each dialect's run of a `.language typescript` policy reads the other dialects' files as text (decision 0337): a
+/// rule of a `.tsx` or `.js` file sees a `.ts` file's `doc` and source lines.
+#[test]
+fn a_dialects_run_reads_the_others_files_as_text() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrlanes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.rerail");
+    std::fs::write(&file, r#".policy "contract:lanes" revision 1
+.language typescript
+.scope include "**/*"
+.violation SeesA(at: node) code "A" "sees a.ts"
+SeesA(n) :- kind(n, "program"), doc(d, "a.ts", _), src_line(d, 1, _).
+.violation Doc(at: span) code "D" "a document"
+Doc(@place(p, 1)) :- doc(_, p, _).
+.test lanes exactly
+    .fixture "a.ts" ```
+        export function useA() {}
+        ```
+    .fixture "b.tsx" ```
+        export const b = <p/>;
+        ```
+    .fixture "c.js" ```
+        export const c = 1;
+        ```
+    .expect A at "a.ts":1
+    .expect A at "b.tsx":1
+    .expect A at "c.js":1
+    .expect D at "a.ts":1
+    .expect D at "b.tsx":1
+    .expect D at "c.js":1
+.end
+"#).unwrap();
+    let tests = super::testing::tests(&file).unwrap();
+    let outcome = super::testing::run(&file, &tests[0], &dir.join("work")).unwrap();
+    assert!(outcome.passed(), "{outcome:?}");
+    let root = dir.join("work").join("root");
+    let report = crate::code_rule_dsl::tools::run_rr(&file, &root, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let mut actual: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|r| (r["code"].as_str().unwrap(), r["path"].as_str().unwrap())).collect();
+    actual.sort();
+    assert_eq!(actual, [("A", "a.ts"), ("A", "b.tsx"), ("A", "c.js"), ("D", "a.ts"), ("D", "b.tsx"), ("D", "c.js")]);
+    assert_eq!(report["files"], 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// eslint-sort-imports' fix: an atom computing an argument from the clause's aggregates is no binding of a context
+/// that leaves the aggregates out.
+#[test]
+fn a_context_leaves_out_an_atom_computing_from_what_it_does_not_bind() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("computedctx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl doc(d: number, p: symbol, m: symbol)
+.input node, doc
+.decl named(i: number, m: number, k: number, x: symbol)
+named(1, 10, 0, "b"). named(1, 11, 1, "a"). named(1, 12, 2, "c"). named(2, 20, 5, "z").
+.decl moved(o: number, a: number)
+moved(o, a) :- named(i, o, _, x), lo = min j : { named(i, _, j, _) }, r = count : { named(i, _, _, y), y < x },
+    named(i, a, lo + r, _).
+.output moved
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let moved = crate::code_rule_dsl::logic::plan::output::shown(&out, "moved").unwrap();
+    assert_eq!(moved, [["10", "11"], ["11", "10"], ["12", "12"], ["20", "20"]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A rule edited without a new id or revision is tested as it now reads, over the same store.
+#[test]
+fn a_rule_edited_under_the_same_id_and_revision_is_tested_as_it_now_reads() {
+    let dir = crate::code_rule_dsl::prefilter::fixtures::temp().with_extension("rr-test-edited");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.rerail");
+    let rule = |extra: &str| format!(r#".policy "t:edited" revision 1
+.language python
+.scope include "**/*.py"
+.decl fdef(kind: symbol)
+fdef("function_definition").
+{extra}.violation S(at: node) code "S1" "a blocking sleep in async code"
+S(c) :- kind(c, "call"), field(c, "function", fn), text(fn, "time.sleep"), nearest(c, f, fdef), op(f, "async").
+.test a_lambdas_sleep_is_not_reported exactly
+    .fixture "a.py" ```
+        import time
+        async def main(loop):
+            await loop.run_in_executor(None, lambda: time.sleep(1))
+        ```
+.end
+"#);
+    let status = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let report = super::testing::report(std::slice::from_ref(&file), None).unwrap();
+        report[0]["status"].as_str().unwrap().to_owned()
+    };
+    crate::code_rule_dsl::logic::plan::corpus::tape_cache_path().expect("the test's store");
+    let seen = [status(&rule("")), status(&rule("fdef(\"lambda\").\n")), status(&rule(""))];
+    let inside = |kind: &str| format!(r#".policy "t:edited-inside" revision 1
+.language python
+.scope include "**/*.py"
+.decl blk(kind: symbol)
+blk("{kind}").
+.violation C(at: node) code "C1" "a call inside a block"
+C(c) :- kind(c, "call"), inside(c, _, blk).
+.test a_call_in_a_function_is_reported
+    .fixture "a.py" ```
+        def f():
+            g()
+        ```
+    .expect C1 at "a.py":2
+.end
+"#);
+    let axis = [status(&inside("function_definition")), status(&inside("class_definition")), status(&inside("function_definition"))];
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(seen, ["fail", "pass", "fail"]);
+    assert_eq!(axis, ["pass", "fail", "pass"]);
+}
+
+#[test]
+fn review_regressions_preserve_library_rule_results() {
+    let parameter_rule = std::fs::read_to_string(repo().join("packs/typescript/rules/typescript-eslint-parameter-properties.rerail")).unwrap();
+    let typed = format!("{parameter_rule}\n{}", r#"
+.decl hit(p: symbol)
+hit(p) :- parameter_properties(f, _), docof(f, d), doc(d, p, _).
+.test typed_fields
+    .given prefer_params
+    prefer_params().
+    .fixture "a.ts" `class A { member: string; constructor(member: string) { this.member = member; } }`
+    .fixture "b.ts" `class B { member: number; constructor(member: string) { this.member = member; } }`
+    .expect only hit("a.ts")
+.end
+"#);
+    let cases = [
+        ("review-typed-fields", typed),
+        ("review-module-terms", r#"
+#include "python/points-to-file.rerail"
+.decl terms(p: symbol, t: symbol)
+terms(p, t) :- kind(n, "module"), docof(n, d), doc(d, p, _), pt_tm(n, t).
+.decl defs(t: symbol)
+defs(t) :- kind(n, "function_definition"), pt_tm(n, t).
+.test distinct_domains
+    .fixture "pkg/__init__.py" `def cli(): pass`
+    .fixture "pkg/cli.py" `x = 1`
+    .expect only terms("pkg/__init__.py", "module:pkg")
+    .expect only terms("pkg/cli.py", "module:pkg.cli")
+    .expect only defs("pkg.cli")
+.end
+"#.to_owned()),
+        ("review-django-reexports", r#"
+#include "python/names.rerail"
+.decl dj_names__view_model(m: symbol, q: symbol, s: symbol) keyed
+.decl dj_names__deferred_task(m: symbol, f: symbol) keyed
+.decl models(q: symbol, s: symbol) cross_file
+models(q, s) :- dj_names__view_model(_, q, s).
+.decl tasks(f: symbol) cross_file
+tasks(f) :- dj_names__deferred_task(_, f).
+.test reexports
+    .fixture "models/__init__.py" `from .real import Order`
+    .fixture "models/real.py" `from django.db import models
+class Order(models.Model): pass`
+    .fixture "tasks/__init__.py" `from .base import Deferred`
+    .fixture "tasks/base.py" `from django.db import transaction
+class Deferred:
+    def delay(self):
+        transaction.on_commit(lambda: None)`
+    .fixture "views.py" `from models import Order
+from tasks import Deferred
+from celery import shared_task
+class View:
+    model = Order
+class QueryView:
+    queryset = Order.objects.all()
+@shared_task(base=Deferred)
+def job(): pass`
+    .expect only models("views.View", "models.real.Order")
+    .expect only models("views.QueryView", "models.real.Order")
+    .expect only tasks("views.job")
+.end
+"#.to_owned()),
+        ("review-stub-privacy", r#"
+#include "python/docstrings.rerail"
+.decl public(p: symbol)
+public(p) :- doc_public(f), kind(f, "function_definition"), docof(f, d), doc(d, p, _).
+.test stub_is_not_package_marker
+    .fixture "_stub/__init__.pyi" `x: int`
+    .fixture "_stub/m.py" `def f(): pass`
+    .fixture "_regular/__init__.py" `x = 1`
+    .fixture "_regular/m.py" `def f(): pass`
+    .expect only public("_stub/m.py")
+.end
+"#.to_owned()),
+        ("review-ts-modules", r#"
+.language typescript
+#include "tsx/names.rerail"
+.decl used(x: symbol, q: symbol)
+used(x, q) :- kind(n, "identifier"), text(n, x), sym_of(n, q), docof(n, d), doc(d, "main.ts", _).
+.decl module(p: symbol, m: symbol)
+module(p, m) :- doc(d, p, _), ts_module(d, m).
+.test a_package_is_told_by_its_specifier_not_its_name
+    .fixture "src/a.ts" `export const value = 1;`
+    .fixture "redis.ts" `export const local = 1;`
+    .fixture "main.ts" `import { value } from "./src/a"; import { createClient } from "redis"; value; createClient;`
+    .expect module("redis.ts", "redis")
+    .expect used("value", "src/a#value")
+    .expect used("createClient", "redis#createClient")
+.end
+"#.to_owned()),
+        ("review-js-modules", r#"
+.language javascript
+#include "tsx/names.rerail"
+.decl used(x: symbol, q: symbol)
+used(x, q) :- kind(n, "identifier"), text(n, x), sym_of(n, q), docof(n, d), doc(d, "main.js", _).
+.decl module(p: symbol, m: symbol)
+module(p, m) :- doc(d, p, _), ts_module(d, m).
+.test files_of_one_stem_are_modules_of_their_own
+    .fixture "lib/index.mjs" `export const value = 1;`
+    .fixture "lib/index.cjs" `export const other = 2;`
+    .fixture "main.js" `import { value, other } from "./lib/index.mjs"; value; other;`
+    .expect module("lib/index.mjs", "lib/index")
+    .expect module("lib/index.cjs", "lib/index.cjs")
+    .expect no module("lib/index.cjs", "lib/index")
+    .expect used("value", "lib/index#value")
+    .expect no used("other", "lib/index#other")
+.end
+"#.to_owned()),
+    ];
+    for (name, text) in cases {
+        let results = run_tests_of(name, &text);
+        assert!(!results.is_empty(), "{name}: no test was read");
+        for (case, result) in results {
+            assert_eq!(result, Ok(Vec::new()), "{name}/{case}");
+        }
+    }
+}
+
+/// TypeScript's project reader (decision 0710) reaches `tsx/names.rerail` through the phase `tsx_names`.
+#[test]
+fn tsconfig_paths_resolve_names_across_files() {
+    let policy = r##".policy "t:tsconfig-paths" revision 1
+.language typescript
+.scope include "**/*"
+#include "tsx/names.rerail"
+
+.violation UsesHelper(at: node) code "uses-helper" "calls util's helper"
+UsesHelper(f) :- kind(c, "call_expression"), field(c, "function", f), sym_of(f, "web/src/lib/util#helper").
+
+.test aliases_resolve_across_files exactly
+    .fixture "web/tsconfig.base.json" ```
+        { "compilerOptions": { "strict": true } }
+        ```
+    .fixture "web/tsconfig.json" ```
+        {
+          // comments and trailing commas, as TypeScript allows
+          "extends": "./tsconfig.base.json",
+          "compilerOptions": {
+            "paths": { "@/*": ["./src/*"], "~util": ["./src/lib/util.ts"], },
+          },
+        }
+        ```
+    .fixture "web/src/lib/util.ts" ```
+        export function helper() { return 1; }
+        ```
+    .fixture "web/src/lib/other.ts" ```
+        export function helper() { return 2; }
+        ```
+    .fixture "web/src/ui/index.ts" ```
+        export { helper as uiHelper } from "@/lib/util";
+        ```
+    .fixture "web/src/app/page.ts" ```
+        import { helper } from "@/lib/util";
+        import { helper as h2 } from "~util";
+        import { helper as h3 } from "@/lib/other";
+        import { uiHelper } from "@/ui";
+        import { uiHelper as u2 } from "@/ui/index";
+        helper();
+        h2();
+        h3();
+        uiHelper();
+        u2();
+        ```
+    .fixture "web/src/app/rel.ts" ```
+        import { helper } from "../lib/util";
+        helper();
+        ```
+    .decl tgt(s: symbol, t: symbol)
+    tgt(s, t) :- target(_, s, t).
+    .decl sym(q: symbol)
+    sym(q) :- sym_of(_, q).
+    .expect only tgt("@/lib/util", "web/src/lib/util")
+    .expect only tgt("~util", "web/src/lib/util")
+    .expect only tgt("@/lib/other", "web/src/lib/other")
+    .expect only tgt("@/ui", "web/src/ui/index")
+    .expect only tgt("@/ui/index", "web/src/ui/index")
+    .expect only tgt("../lib/util", "web/src/lib/util")
+    .expect sym("web/src/lib/util#helper")
+    .expect sym("web/src/lib/other#helper")
+    .expect "uses-helper" at "web/src/app/page.ts":6
+    .expect "uses-helper" at "web/src/app/page.ts":7
+    .expect "uses-helper" at "web/src/app/page.ts":9
+    .expect "uses-helper" at "web/src/app/page.ts":10
+    .expect "uses-helper" at "web/src/app/rel.ts":2
+.end
+"##;
+    assert_eq!(run_tests_of("rr-tsconfig-paths", policy), [("aliases_resolve_across_files".to_owned(), Ok(vec![]))]);
+}
+
+/// `tsx/project.rerail`'s `tsconfig`, `tsconfig_for` and `tsconfig_path` are the repository's (decision 0710).
+#[test]
+fn tsconfig_inputs_are_the_repositorys() {
+    let policy = r##".policy "t:tsconfig-inputs" revision 1
+.language typescript
+.scope include "**/*"
+#include "tsx/project.rerail"
+
+.violation Governed(at: node) code "governed" "a tsconfig governs this file"
+Governed(n) :- doc(d, p, _), tsconfig_for(p, _), doc_root(d, n).
+
+.test configurations_are_read
+    .fixture "web/tsconfig.base.json" ```
+        { "compilerOptions": { "baseUrl": "src", "paths": { "@/*": ["./*"] } } }
+        ```
+    .fixture "web/tsconfig.json" ```
+        {
+          // comments and trailing commas, as TypeScript allows
+          "extends": "./tsconfig.base",
+          "compilerOptions": { "strict": true, },
+        }
+        ```
+    .fixture "web/jsconfig.json" ```
+        { "compilerOptions": { "baseUrl": "other" } }
+        ```
+    .fixture "web/src/a.ts" ```
+        export const a = 1;
+        ```
+    .fixture "pkg/jsconfig.json" ```
+        { "compilerOptions": {} }
+        ```
+    .fixture "pkg/c.ts" ```
+        export const c = 1;
+        ```
+    .fixture "lib/b.ts" ```
+        export const b = 1;
+        ```
+    .decl base(d: symbol, b: symbol)
+    base(d, b) :- tsconfig(d, b).
+    .decl alias(d: symbol, pat: symbol, t: symbol)
+    alias(d, pat, t) :- tsconfig_path(d, pat, t).
+    .decl governs(p: symbol, d: symbol)
+    governs(p, d) :- tsconfig_for(p, d).
+    .expect only base("web", "web/src")
+    .expect only base("pkg", "pkg")
+    .expect only alias("web", "@/*", "./*")
+    .expect governs("web/src/a.ts", "web")
+    .expect governs("pkg/c.ts", "pkg")
+    .expect no governs("lib/b.ts", _)
+    .expect "governed" at "web/src/a.ts":1
+    .expect "governed" at "pkg/c.ts":1
+.end
+"##;
+    assert_eq!(run_tests_of("rr-tsconfig-inputs", policy), [("configurations_are_read".to_owned(), Ok(vec![]))]);
+}
+
+/// `tsx/node-resolve.rerail`'s `spec_resolved` is the phase node_resolve's answer (decision 0710).
+#[test]
+fn node_resolves_targets_through_its_phase() {
+    let policy = r##".policy "t:node-resolve-phase" revision 1
+.language typescript
+.scope include "**/*"
+#include "tsx/node-resolve.rerail"
+
+.violation Target(at: node) code "target" "a module this file requires"
+Target(n) :- node_target(n, _, "require"), node_target_file(n, _).
+
+.test targets_resolve
+    .fixture "src/a.js" ```
+        const u = require("./util");
+        const n = require("./nope");
+        const d = require("domain/");
+        ```
+    .fixture "src/util.js" ```
+        module.exports = 1;
+        ```
+    .decl failed(x: symbol)
+    failed(x) :- spec_failed(n), node_target(n, x, _).
+    .decl file_of(x: symbol, f: symbol)
+    file_of(x, f) :- node_target(n, x, _), node_target_file(n, f).
+    .expect only failed("./nope")
+    .expect only file_of("./util", "src/util.js")
+    .expect only file_of("./nope", "src/nope")
+    .expect "target" at "src/a.js":1
+    .expect "target" at "src/a.js":2
+.end
+"##;
+    assert_eq!(run_tests_of("rr-node-resolve-phase", policy), [("targets_resolve".to_owned(), Ok(vec![]))]);
+}
+
+/// Decision 0710: a setting's placement is declared on its `.decl` (`setting`, `keyed`, `by_path`, `by_path c`), the
+/// most specific word of every declaration wins, a column past the relation's is refused, and the words print back.
+#[test]
+fn a_settings_placement_is_declared_on_its_decl() {
+    use crate::code_rule_dsl::logic::front::ast::Setting;
+    let prog = parse(concat!(
+        ".decl env(key: symbol, value: symbol) setting\n.input env\n",
+        ".decl package(dir: symbol, name: symbol) keyed\n.input package\n",
+        ".decl package_for(path: symbol, dir: symbol) by_path 1\n.input package_for\n",
+        ".decl ignored(path: symbol) by_path\n.input ignored\n",
+        ".decl plain(path: symbol)\n.input plain\n",
+        ".decl out(k: symbol)\nout(k) :- env(k, _), package(_, k), package_for(k, _), ignored(k), plain(k).\n.output out\n",
+    ))
+    .unwrap();
+    let quals = ProgramFields::qualifiers(&*prog);
+    let of = |rel: &str| Setting::of(quals.get(rel).into_iter().flatten().map(String::as_str));
+    assert_eq!(of("env"), Some(Setting::Whole));
+    assert_eq!(of("package"), Some(Setting::Keyed));
+    assert_eq!(of("package_for"), Some(Setting::ByPath(Some(1))));
+    assert_eq!(of("ignored"), Some(Setting::ByPath(None)));
+    assert_eq!(of("plain"), None);
+    assert_eq!(Setting::of(["setting", "by_path 1", "keyed"]), Some(Setting::ByPath(Some(1))), "the most specific word wins");
+    let printed = print_version(&prog).unwrap();
+    for line in [".decl env(key: symbol, value: symbol) setting", ".decl package(dir: symbol, name: symbol) keyed", ".decl package_for(path: symbol, dir: symbol) by_path 1", ".decl ignored(path: symbol) by_path"] {
+        assert!(printed.lines().any(|l| l.trim() == line), "{line} in:\n{printed}");
+    }
+    let refused = parse(".decl r(path: symbol) by_path 3\n.input r\n").expect_err("column 3 of a relation of one");
+    assert!(refused.to_string().contains("names no column"), "{refused}");
+}
+
+/// A library's `.edit` relations expanded (`lower::edits`): the clauses of `f` in `text` once expanded, each one's body
+/// and edits, as written.
+fn edits_expanded(text: &str) -> Vec<(Vec<syntax::Lit>, Vec<syntax::Term>)> {
+    let statements = super::from_tape::statements(text, &super::nodes(text)).unwrap();
+    let rules = lower::edits::rules(&statements);
+    let expanded = lower::edits::expand(statements, &rules).into_iter().filter_map(|(item, _)| match item {
+        syntax::Item::Clause { heads, body, edits } if heads[0].rel == "f" => Some((body, edits)),
+        _ => None,
+    });
+    expanded.collect()
+}
+
+/// An edit of a library's `.edit` relation is each of the relation's rules, its head bound to the edit's arguments,
+/// its variables renamed apart, a regex's named groups with them.
+#[test]
+fn a_library_edit_is_each_of_its_rules_with_its_head_bound_and_its_variables_renamed_apart() {
+    let text = ".edit unbrace(b: node)\n\
+        unbrace(b) :- match(\"(?<o>[{]).*(?<c>[}])\", b), !glued(b) => replace(o, \"\"), replace(c, \"\").\n\
+        unbrace(b) :- match(\"(?<o>[{]).*(?<c>[}])\", b), glued(b) => replace(o, ` `), replace(c, \"\").\n\
+        f(x, o) :- g(x, o) => unbrace(x).\n";
+    let ways = edits_expanded(text);
+    assert_eq!(ways.len(), 2);
+    let var = |v: &str| syntax::Term::Var(v.to_owned());
+    let call = |name: &str, args: Vec<syntax::Term>| syntax::Term::Call { name: name.to_owned(), functor: false, args };
+    let (tick, empty) = (|t: &str| syntax::Term::Tick(t.to_owned()), syntax::Term::Str(String::new()));
+    assert_eq!(ways[0].1, [call("replace", vec![var("rr_e1_o"), empty.clone()]), call("replace", vec![var("rr_e1_c"), empty])]);
+    assert_eq!(ways[1].1[0], call("replace", vec![var("rr_e2_o"), tick(" ")]));
+    let syntax::Lit::Atom { rel, args, .. } = &ways[0].0[1] else { panic!("{:?}", ways[0].0) };
+    assert_eq!((rel.as_str(), &args[0], &args[1]), ("match", &syntax::Term::Str("(?<rr_e1_o>[{]).*(?<rr_e1_c>[}])".to_owned()), &var("x")));
+}
+
+/// A text argument stands for its parameter in the relation's edits, and a constant in a rule's head is an equality
+/// with the argument (none where the argument is another constant).
+#[test]
+fn a_text_argument_stands_for_its_parameter_and_a_constant_head_is_an_equality() {
+    let text = ".edit add_top(d: number, text: symbol)\n\
+        add_top(d, t) :- last_import(d, i) => insert_after(i, t).\n\
+        .edit ensure(d: number, m: symbol, x: symbol)\n\
+        ensure(d, m, \"\") :- !has(d, m) => add_top(d, `import $m`).\n\
+        f(n, d, m) :- g(n, d, m) => ensure(d, m, \"\").\n\
+        f(n, d, m) :- g(n, d, m) => ensure(d, m, \"x\").\n";
+    let ways = edits_expanded(text);
+    assert_eq!(ways.len(), 1, "{ways:?}");
+    let (body, edits) = &ways[0];
+    let args = vec![syntax::Term::Var("rr_e2_i".to_owned()), syntax::Term::Tick("import $m".to_owned())];
+    assert_eq!(edits, &[syntax::Term::Call { name: "insert_after".to_owned(), functor: false, args }]);
+    assert!(matches!(&body[1], syntax::Lit::Atom { rel, neg: true, .. } if rel == "has"), "{body:?}");
+}
+
+/// A rule of a `.edit` relation that reads a text argument in its body gives no rule, and neither does an edit more
+/// relations deep than the expansion goes.
+#[test]
+fn a_text_read_in_a_body_or_an_edit_too_deep_gives_no_rule() {
+    let text = ".edit put(n: node, t: symbol)\nput(n, t) :- text(n, t) => replace(n, t).\nf(n) :- g(n) => put(n, `x`).\n";
+    assert!(edits_expanded(text).is_empty());
+    let text = ".edit again(n: node)\nagain(n) :- g(n) => again(n).\nf(n) :- g(n) => again(n).\n";
+    assert!(edits_expanded(text).is_empty());
+}
+
+/// A `.edit` relation whose rule calls it twice comes out past `WAYS` and gives no rule; calling itself once gives 8.
+#[test]
+fn a_library_edit_past_its_ways_gives_no_rule() {
+    let twice = ".edit strip(n: node)\nstrip(n) :- kind(n, \"x\") => delete(n).\n\
+        strip(n) :- field(n, \"left\", l), field(n, \"right\", r) => strip(l), strip(r).\nf(n) :- g(n) => strip(n).\n";
+    assert!(edits_expanded(twice).is_empty());
+    let once = ".edit strip(n: node)\nstrip(n) :- kind(n, \"x\") => delete(n).\nstrip(n) :- field(n, \"left\", l) => strip(l).\nf(n) :- g(n) => strip(n).\n";
+    assert_eq!(edits_expanded(once).len(), 8);
+}
+
+/// A regex group renamed as the argument its variable takes is not renamed again by another group taking that name.
+#[test]
+fn a_regex_group_is_renamed_once() {
+    let text = ".edit e(o: node)\ne(o) :- match(\"(?<o>a)(?<p>b)\", n), g(o, n) => replace(n, \"x\").\nf(p) :- h(p) => e(p).\n";
+    let ways = edits_expanded(text);
+    let syntax::Lit::Atom { rel, args, .. } = &ways[0].0[1] else { panic!("{ways:?}") };
+    assert_eq!((rel.as_str(), &args[0]), ("match", &syntax::Term::Str("(?<p>a)(?<rr_e1_p>b)".to_owned())));
 }

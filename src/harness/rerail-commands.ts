@@ -5,8 +5,8 @@
  * everywhere.
  */
 
-import type { CommandSigil, ObservedFileWrite } from "../engine/adapter-contract.js";
-import { powershellQuotesTwice, type Shell } from "../engine/command-line.js";
+import type { CommandSigil } from "../engine/adapter-contract.js";
+import type { Shell } from "../engine/command-line.js";
 
 export type RerailCommandName =
   | "rerail"
@@ -90,7 +90,7 @@ export function createRuleSkillPath(packageRoot: string): string {
 /**
  * `/rerail-create`: suggest rules from this repo's sessions and standards, or write the one the person names. The skill in
  * the package holds the steps; this keeps the commands and the one promise that matters in the command itself: test before
- * showing, and nothing steers until the person says yes. Suggested rules are added unapproved, so they run in Log.
+ * showing. A rule the person asks for is added once they say yes; Suggest's tested rules are added as they are set.
  */
 export function createRuleInstructions({ cli, packageRoot, request, shell }: CreateRuleInstructionsInput): string {
   return [
@@ -100,7 +100,7 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `Wherever it says \`rerail\`, run \`${cli}\`.`,
     "",
     "- With words: write that rule (the skill's Write).",
-    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, add the ones that pass, and list them for the person to approve in the dashboard.",
+    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, add the ones that pass, and list what you added.",
     "- If the words say a rule is wrong or noisy: tune it (the skill's Tune).",
     "- If the words change only where a rule applies: change its scope and nothing else (the skill's Scope).",
     "",
@@ -110,14 +110,13 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `${cli} rules evidence --json`,
     `${cli} rules export --output <tmp>/rules.json`,
     `${cli} rules show <id>`,
-    `${cli} rules test <draft.json> --json`,
-    `${cli} rules add <draft.json>`,
-    `${cli} rules approve`,
+    `${cli} rules test <rule.rerail | draft.json> --json`,
+    `${cli} rules add <rule.rerail | draft.json>`,
     "```",
     "",
     "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and run `rules add` only after they say yes. A rule from Suggest: run `rules add` once it passes.",
-    "An added rule runs in Log, steering no one, until the person approves it on its page in the dashboard. `rules approve` with no id lists what waits; with an id it is the person's, refused from your session. Audit any rule you did not write before they approve it (the skill's Approve).",
-    "Never add a rule the person has not confirmed, except Suggest's tested rules, unapproved. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
+    "An added rule runs at once, in the mode it is set to. The person changes its mode, turns it off or removes it on its page in the dashboard.",
+    "Never add a rule the person has not confirmed, except Suggest's tested rules. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
   ].join("\n");
 }
 
@@ -206,9 +205,7 @@ export interface ShowMeInstructionsInput {
   /** The shell-quoted launcher the agent runs. */
   cli: string;
   sigil: CommandSigil;
-  /** How the agent writes the demo file so the hooks see it: its capability profile's `observedFileWrite`. */
-  write: ObservedFileWrite;
-  /** The shell the agent runs commands in: PowerShell for Codex on Windows (`windowsCommandShell`), which has no heredoc. */
+  /** The shell the agent runs commands in: PowerShell for Codex and Cursor on Windows (`windowsCommandShell`). */
   shell?: Shell;
 }
 
@@ -217,13 +214,7 @@ export interface ShowMeInstructionsInput {
  * the file straight after so the steer reaches it (Claude Code and Cursor deliver it with the next tool call), fixes
  * it, and always runs `rerail show-me --cleanup`. The steer is recognised by the rule id, never faked.
  */
-export function showMeInstructions({ cli, sigil, write, shell = "posix" }: ShowMeInstructionsInput): string {
-  const example = shell === "powershell"
-    ? `\`Set-Content -NoNewline -LiteralPath '<file>' -Value @'\` … \`'@\`, with ${powershellQuotesTwice("`<file>`")}`
-    : "`cat > '<file>' <<'EOF'` … `EOF`";
-  const how = write === "shell"
-    ? `with one shell command, not a file-change, edit, write or apply_patch tool (for example ${example})`
-    : "with your file edit or write tool";
+export function showMeInstructions({ cli, sigil, shell = "posix" }: ShowMeInstructionsInput): string {
   return [
     "Show the person how Rerail works, on this repo, in under a minute: add a demo rule, break it on purpose, let Rerail",
     "steer you to the fix, then clean up.",
@@ -240,7 +231,7 @@ export function showMeInstructions({ cli, sigil, write, shell = "posix" }: ShowM
     "",
     "2. Tell the person, in one line: \"I'll add a demo rule, break it on purpose, and let Rerail steer me. Then I'll clean up.\"",
     "",
-    `3. Create \`file\` containing exactly the \`violating\` text, ${how}. Touch no other file.`,
+    "3. Create `file` containing exactly the `violating` text, with your file edit or write tool. Touch no other file.",
     "",
     "4. Do not end your turn or say that you are waiting. Straight after the write, make a separate read-only tool call that",
     "   reads `file`: Rerail's steer comes with the write's result or with that read, and names the rule `ruleId`.",
@@ -310,7 +301,7 @@ export function bugReportInstructions({ cli, packageRoot, request, shell }: BugR
     `${cli} support-bundle --json`,
     `${cli} support-bundle --json --session <id>`,
     `${cli} update check`,
-    `${cli} rules test <draft.json> --json`,
+    `${cli} rules test <rule.rerail | draft.json> --json`,
     "```",
     "",
     "If this is a security vulnerability, it does not go in an issue: tell the person to follow SECURITY.md instead.",

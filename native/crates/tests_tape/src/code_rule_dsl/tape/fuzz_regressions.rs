@@ -453,6 +453,7 @@ fn replay_corpus_dir() {
             continue;
         }
 
+        use crate::code_rule_dsl::logic::profile::{CarriedExt, on_cores};
         use rayon::prelude::*;
         use std::sync::atomic::AtomicUsize;
 
@@ -463,7 +464,7 @@ fn replay_corpus_dir() {
         let diffs = AtomicUsize::new(0);
 
         if let Some(aot) = aot_fuzz::AotTarget::from_label(&label) {
-            files.par_iter().for_each(|path| {
+            on_cores(|| files.par_iter().carried().for_each(|path| {
                 let bytes = std::fs::read(path).expect("read aot input");
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return;
@@ -521,35 +522,35 @@ fn replay_corpus_dir() {
                     }
                 }
                 checked.fetch_add(1, Ordering::Relaxed);
-            });
+            }));
         } else if label == "tape" {
-            files.par_iter().for_each(|path| {
+            on_cores(|| files.par_iter().carried().for_each(|path| {
                 let bytes = std::fs::read(path).expect("read tape input");
                 if tape_model::check(&bytes).is_err() {
                     diffs.fetch_add(1, Ordering::Relaxed);
                 }
                 checked.fetch_add(1, Ordering::Relaxed);
-            });
+            }));
         } else if let Some(name) = label.strip_prefix("tree-") {
             if let Some(&dialect) = GrammarDialect::all()
                 .iter()
                 .find(|d| d.built() && language::label(**d) == Some(name))
             {
                 let grammar = Grammar::embedded(dialect).expect("grammar");
-                files.par_iter().for_each(|path| {
+                on_cores(|| files.par_iter().carried().for_each(|path| {
                     let bytes = std::fs::read(path).expect("read tree input");
                     if large_trees::check_recipe(&grammar, &bytes, 4).is_err() {
                         diffs.fetch_add(1, Ordering::Relaxed);
                     }
                     checked.fetch_add(1, Ordering::Relaxed);
-                });
+                }));
             }
         } else if let Some(name) = label.strip_prefix("fragment-") {
             if let Some((dialect, start)) = language::fragment(name)
                 && dialect.built()
             {
                 let grammar = Grammar::embedded(dialect).expect("grammar");
-                files.par_iter().for_each(|path| {
+                on_cores(|| files.par_iter().carried().for_each(|path| {
                     let bytes = std::fs::read(path).expect("read fragment input");
                     if let Ok(text) = std::str::from_utf8(&bytes) {
                         if check_fragment(&grammar, text, start).is_err() {
@@ -557,11 +558,11 @@ fn replay_corpus_dir() {
                         }
                         checked.fetch_add(1, Ordering::Relaxed);
                     }
-                });
+                }));
             }
         } else if let Some(name) = label.strip_prefix("literal-") {
             let grammar = crate::code_rule_dsl::literal::Grammar::expect(name);
-            files.par_iter().for_each(|path| {
+            on_cores(|| files.par_iter().carried().for_each(|path| {
                 let bytes = std::fs::read(path).expect("read literal input");
                 if let Ok(text) = std::str::from_utf8(&bytes) {
                     if check_literal(grammar, text).is_err() {
@@ -569,7 +570,7 @@ fn replay_corpus_dir() {
                     }
                     checked.fetch_add(1, Ordering::Relaxed);
                 }
-            });
+            }));
         } else if let Some(&dialect) = GrammarDialect::all()
             .iter()
             .find(|d| d.built() && language::label(**d) == Some(label.as_str()))
@@ -585,7 +586,7 @@ fn replay_corpus_dir() {
                 .map(|name| Format::parse(name).expect("format"))
                 .collect();
             let has_ts = dialect.kinds().grammar().is_some();
-            files.par_iter().enumerate().for_each(|(idx, path)| {
+            on_cores(|| files.par_iter().enumerate().carried().for_each(|(idx, path)| {
                 let bytes = std::fs::read(path).expect("read source input");
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     return;
@@ -666,7 +667,7 @@ fn replay_corpus_dir() {
                     }
                 }
                 checked.fetch_add(1, Ordering::Relaxed);
-            });
+            }));
         }
 
         let checked = checked.load(Ordering::Relaxed);

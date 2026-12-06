@@ -1,0 +1,27 @@
+.policy "eslint-no-console" revision 5
+.description "Remove console calls; use a proper logger instead of leaving debug output in the code."
+.language typescript
+.mode steer
+.scope include "**/*"
+#include "tsx/eslint-a-globals.rerail"
+//   free_ref(r, x), static_prop(m, o, x), deparen(e, x)
+
+// ESLint's no-console: any member of the global console that the `allow` list does not name.
+//   console.log(x);        console["error"](e);    console.foo;       → reported, at the member access
+//   function f(console) { console.log(x); }                           not reported: console is a parameter
+// allow (a list, default none): methods that may be used, e.g. ["warn", "error"]; the message lists them.
+// ESLint only suggests deleting the call (hasSuggestions, no fixable), so no fix is offered.
+.violation no_console(at: node, msg: symbol) code "no-console" "{msg}"
+    suppress eslint "no-console"
+    suppress oxlint "no-console"
+    suppress biome "lint/suspicious/noConsole"
+no_console(m, "Unexpected console statement.") :- console_use(m), !option_item("allow", _, _).
+no_console(m, cat("Unexpected console statement. Only these console methods are allowed: ", s, ".")) :-
+    console_use(m), s = join x by i sep ", " : { option_item("allow", i, x) }, s != "".
+// console_use(m): m reads a member of console that is not allowed, parentheses or not: (console).log(x). A computed one with no static name,
+// console[k], is never allowed.
+.decl console_use(m: node)
+console_use(m) :- free_ref(o, "console"), field(m, "object", w), deparen(w, o), (kind(m, "member_expression") ;
+    kind(m, "subscript_expression")), !allowed(m).
+.decl allowed(m: node)
+allowed(m) :- static_prop(m, _, x), option_item("allow", _, x).

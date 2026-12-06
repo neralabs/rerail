@@ -1,0 +1,269 @@
+// The phase `dj_names` (decisions 0677, 0705, 0710, 0729): what Django's rules read across files, over the class line
+// and the names' resolution the phase py_names hands on. Each file's rules turn its own classes, Meta options, hooks,
+// receivers, tasks and apps into symbols; this phase joins them by symbol across the run and hands them on keyed by
+// each symbol (or module, for model_class; whole, for app_defers), so a per-file rule reading them stays per-file, no
+// node crosses (0677), and a reader's memo entry is keyed by its own symbols (0705).
+// Django's knowledge is here and in the Django pack's library, which reads these as `dj_names__model_group`, … ;
+// py_names is Python's alone.
+//   own_rcv_at(p, f)           function f of the file at path p is connected as a pre_save/post_save receiver
+//   model_group(q, m, g, x)    field x is in group g, kept unique together for model q of module m
+//   model_cond_group(q, m, g, x)  the same of a UniqueConstraint with a condition=
+//   model_opaque(q, m)         q's Meta options hold a uniqueness option not read
+//   model_unmanaged(q, m)      q's Meta options set `managed` to anything but True
+//   model_abstract(q, m)       q's own Meta says `abstract = True`
+//   manager_method(q, m, a, x) q's attribute a names a manager class defining or inheriting method x
+//   model_hook(q, m, k, h)     a hook of kind k ("save" or "delete") skipped by a bulk write on model q
+//   receiver_fn(f, m, q)       function f of module m is connected as a pre_save/post_save receiver for sender q
+//   deferred_task(f, m)        function f of module m is a Celery task whose base task class waits for on_commit
+//   app_defers(b)              the run's Celery app makes such a class every task's class (handed on whole)
+//   task_def(f, m)             function f of module m is decorated as a Celery task
+//   view_model(q, m, s)        class q, or an ancestor of the run, says `model = S` or `queryset = S.objects…`
+//   anc_clean_call(q, m, x)    an ancestor of class q calls `self.x()`, x a `clean_…` method
+//   model_class(m, q)          class q of module m is a model (read by module for proven types / views)
+//   number_fields(q, m, x)     class q, or an ancestor of the run, declares x a number field
+// It reads py_names' exports, never its own: this program includes python/scopes and python/django-shared, not
+// python/names.
+
+#include "core.rerail"
+#include "python/scopes.rerail"
+#include "python/django-shared.rerail"  // dj_model_base, dj_test_doc, dj_qs_root: one definition with python/django
+
+.phase dj_names
+.export own_rcv_at by_path 1, model_group by_key, model_cond_group by_key, model_opaque by_key,
+    model_unmanaged by_key, model_abstract by_key, manager_method by_key, model_hook by_key,
+    receiver_fn by_key, deferred_task by_key, task_def by_key, view_model by_key,
+    anc_clean_call by_key, model_class by_key, app_defers whole, number_fields by_key
+
+// py_names' exports, keyed by symbol (or path) as py_names hands them on (decision 0705).
+.decl py_names__asked_at(p: symbol, k: symbol)
+.decl py_names__resolved(k: symbol, q: symbol)
+.decl py_names__exported_name(k: symbol)
+.decl py_names__own_class(q: symbol, m: symbol)
+.decl py_names__own_def(q: symbol, m: symbol)
+.decl py_names__bases(q: symbol, m: symbol, b: symbol)
+.decl py_names__ancestor(q: symbol, m: symbol, b: symbol)
+.decl py_names__member_method(q: symbol, m: symbol, x: symbol)
+.decl py_names__member_ref(q: symbol, m: symbol, x: symbol, s: symbol)
+.decl py_names__member_call(q: symbol, m: symbol, x: symbol, f: symbol)
+.decl py_names__anc_call(q: symbol, m: symbol, x: symbol, f: symbol)
+
+// dj_run(q): q is a class of the run. dj_anc(q, b): b is among class q's bases, at any depth.
+.decl dj_run(q: symbol) cross_file
+dj_run(q) :- py_names__own_class(q, _).
+.decl dj_anc(q: symbol, b: symbol) cross_file
+dj_anc(q, b) :- py_names__ancestor(q, _, b).
+.decl dj_method(q: symbol, x: symbol) cross_file
+dj_method(q, x) :- py_names__member_method(q, _, x).
+// dj_own_def(d, p, f): a definition of document d, at path p, for own_rcv_at.
+.decl dj_own_def(d: doc, p: symbol, f: symbol) staged
+dj_own_def(d, p, f) :- qualname(fn, f), docof(fn, d), doc(d, p, _).
+
+// ---- Django's model options and managers (0677 fix 3c) -------------------------------------------------------------
+.decl dj_meta_node(c: node, n: node)
+dj_meta_node(c, n) :- kind(c, "class_definition"), kind(n, "class_definition"), def_name(n, "Meta"), nearest(n, c, scope).
+.decl dj_meta_q(d: doc, q: symbol, mt: symbol) staged
+dj_meta_q(d, q, mt) :- class_def(c, q), dj_meta_node(c, n), class_def(n, mt), docof(c, d).
+.decl dj_opt(q: symbol, k: symbol, v: node)
+dj_opt(q, k, v) :- class_def(c, q), dj_meta_node(c, n), field(n, "body", b), child(b, s, _), kind(s, "expression_statement"),
+    child(s, a, 0), kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, k), field(a, "right", r),
+    unparen(r, v).
+.decl dj_seq(n: node)
+dj_seq(n) :- kind(n, "list") ; kind(n, "tuple").
+.decl dj_odd(g: node)
+dj_odd(g) :- dj_seq(g), child(g, e, _), !kind(e, "string"), !kind(e, "comment").
+.decl dj_strings(g: node)
+dj_strings(g) :- dj_seq(g), child(g, e, _), kind(e, "string"), !dj_odd(g).
+.decl dj_constraint(k: node)
+dj_constraint(k) :- kind(k, "call"), field(k, "function", f), (sym_of(f, q) ; qn(f, q)), suffix(".UniqueConstraint", q).
+.decl dj_kwarg(k: node, x: symbol, v: node)
+dj_kwarg(k, x, v) :- call_arg(k, -1, x, w), unparen(w, v).
+.decl dj_group_node(q: symbol, g: symbol, gn: node, c: symbol)
+dj_group_node(q, cat(q, "#unique_together"), v, "") :- dj_opt(q, "unique_together", v), dj_strings(v).
+dj_group_node(q, cat(q, "#unique_together.", to_string(i)), g, "") :- dj_opt(q, "unique_together", v), dj_seq(v),
+    child(v, e, i), unparen(e, g), dj_strings(g).
+dj_group_node(q, cat(q, "#constraints.", to_string(i)), g, "") :- dj_opt(q, "constraints", v), dj_seq(v), child(v, k, i),
+    dj_constraint(k), dj_kwarg(k, "fields", g), dj_strings(g), !dj_kwarg(k, "condition", _).
+dj_group_node(q, cat(q, "#constraints.", to_string(i)), g, "condition") :- dj_opt(q, "constraints", v), dj_seq(v),
+    child(v, k, i), dj_constraint(k), dj_kwarg(k, "fields", g), dj_strings(g), dj_kwarg(k, "condition", _).
+.decl dj_own_group(d: doc, q: symbol, g: symbol, c: symbol, x: symbol) staged
+dj_own_group(d, q, g, c, x) :- dj_group_node(q, g, gn, c), child(gn, e, _), str(e, x), docof(gn, d).
+.decl dj_own_opaque(d: doc, q: symbol) staged
+dj_own_opaque(d, q) :- (dj_opt(q, "unique_together", v) ; dj_opt(q, "constraints", v)), !dj_seq(v), docof(v, d).
+dj_own_opaque(d, q) :- dj_opt(q, "unique_together", v), !dj_strings(v), child(v, e, _), !kind(e, "comment"), unparen(e, g),
+    !dj_strings(g), docof(v, d).
+dj_own_opaque(d, q) :- dj_opt(q, "constraints", v), child(v, k, _), dj_constraint(k), posarg(k, _, _), docof(v, d).
+dj_own_opaque(d, q) :- dj_opt(q, "constraints", v), child(v, k, _), dj_constraint(k), !dj_fields_lit(k), docof(v, d).
+dj_own_opaque(d, q) :- dj_opt(q, "constraints", v), child(v, k, _), !kind(k, "comment"), !kind(k, "call"), docof(v, d).
+.decl dj_fields_lit(k: node)
+dj_fields_lit(k) :- dj_kwarg(k, "fields", g), dj_strings(g).
+.decl dj_own_unmanaged(d: doc, q: symbol) staged
+dj_own_unmanaged(d, q) :- dj_opt(q, "managed", v), !text(v, "True"), docof(v, d).
+.decl dj_own_abstract(d: doc, q: symbol) staged
+dj_own_abstract(d, q) :- dj_opt(q, "abstract", v), text(v, "True"), docof(v, d).
+
+.decl dj_meta_from(c: symbol, b: symbol) cross_file
+dj_meta_from(c, b) :- py_names__bases(c, _, b), dj_run(b), !dj_has_meta(c).
+dj_meta_from(c, b) :- py_names__bases(c, _, b), dj_meta_q(_, c, mt), py_names__bases(mt, _, mb), dj_meta_q(_, b, mb).
+dj_meta_from(c, a) :- dj_meta_from(c, b), dj_meta_from(b, a).
+.decl dj_has_meta(q: symbol) cross_file
+dj_has_meta(q) :- dj_meta_q(_, q, _).
+
+// Model evidence agrees with the consumer library: ancestry or an own field, excluding query expressions.
+.decl dj_expression_q(q: symbol) cross_file
+dj_expression_q(q) :- dj_run(q), dj_anc(q, b), (prefix("django.db.models.expressions.", b) ;
+    prefix("django.db.models.functions.", b) ; prefix("django.db.models.aggregates.", b) ;
+    prefix("django.db.models.lookups.", b) ; dj_expression_base(b)).
+.decl dj_model_q(q: symbol) cross_file
+dj_model_q(q) :- dj_run(q), dj_model_base(q).
+dj_model_q(q) :- dj_run(q), dj_anc(q, b), dj_model_base(b).
+dj_model_q(q) :- py_names__member_call(q, _, x, f), x != "output_field", split_dot(f, fm, t),
+    dj_field_module(fm), (suffix("Field", t) ; dj_relation_class(t)), !dj_expression_q(q).
+
+// model_class(m, q): class q of module m is a model, keyed by module for dj_model_at.
+.decl model_class(m: symbol, q: symbol) cross_file
+model_class(m, q) :- py_names__own_class(q, m), dj_model_q(q).
+
+.decl dj_opts_from(q: symbol, s: symbol) cross_file
+dj_opts_from(q, q) :- dj_run(q).
+dj_opts_from(q, s) :- dj_meta_from(q, s), dj_own_abstract(_, s).
+dj_opts_from(q, s) :- py_names__bases(q, _, b), dj_run(b), !dj_own_abstract(_, b), dj_model_q(b), dj_opts_from(b, s).
+
+.decl model_group(q: symbol, m: symbol, g: symbol, x: symbol) cross_file
+model_group(q, m, g, x) :- py_names__own_class(q, m), dj_opts_from(q, s), dj_own_group(_, s, g, "", x).
+.decl model_cond_group(q: symbol, m: symbol, g: symbol, x: symbol) cross_file
+model_cond_group(q, m, g, x) :- py_names__own_class(q, m), dj_opts_from(q, s), dj_own_group(_, s, g, "condition", x).
+.decl model_opaque(q: symbol, m: symbol) cross_file
+model_opaque(q, m) :- py_names__own_class(q, m), dj_opts_from(q, s), dj_own_opaque(_, s).
+.decl model_unmanaged(q: symbol, m: symbol) cross_file
+model_unmanaged(q, m) :- py_names__own_class(q, m), dj_opts_from(q, s), dj_own_unmanaged(_, s).
+.decl model_abstract(q: symbol, m: symbol) cross_file
+model_abstract(q, m) :- py_names__own_class(q, m), dj_own_abstract(_, q).
+
+// Managers. dj_gq_call(d, k, f): class k's own get_queryset() calls f, resolved per-file through py_names.
+.decl dj_gq_call(d: doc, k: symbol, f: symbol) staged
+dj_gq_call(dd, k, f) :- class_def(c, k), kind(d, "function_definition"), nearest(d, c, scope), def_name(d, "get_queryset"),
+    kind(e, "call"), within(e, d), field(e, "function", fn), dj_resolved_name(fn, f), docof(c, dd).
+.decl dj_mgr_class(s: symbol, k: symbol) cross_file
+dj_mgr_class(s, s) :- dj_run(s).
+dj_mgr_class(s, k) :- dj_method(s, "get_queryset"), dj_gq_call(_, s, k), dj_run(k).
+dj_mgr_class(s, k) :- dj_run(s), !dj_method(s, "get_queryset"), dj_anc(s, o), dj_gq_call(_, o, k), dj_run(k).
+.decl dj_row_maker(x: symbol)
+dj_row_maker("get_or_create"). dj_row_maker("update_or_create").
+.decl manager_method(q: symbol, m: symbol, a: symbol, x: symbol) cross_file
+manager_method(q, m, a, x) :- py_names__own_class(q, m),
+    (py_names__member_ref(q, _, a, s) ; dj_anc(q, o), py_names__member_ref(o, _, a, s)), dj_mgr_class(s, k),
+    dj_row_maker(x), (dj_method(k, x) ; dj_anc(k, o2), dj_method(o2, x)).
+
+// number_fields(q, m, x): class q declares field x, in its body or an ancestor's of the run, of a field class holding
+// a number (dj_number_field), a query expression's `output_field` aside.
+.decl number_fields(q: symbol, m: symbol, x: symbol) cross_file
+number_fields(q, m, x) :- (py_names__member_call(q, m, x, f) ; py_names__anc_call(q, m, x, f)), x != "output_field",
+    split_dot(f, fm, t), dj_field_module(fm), dj_number_field(t).
+
+// ---- Django's model hooks (0677 fix 3d) ----------------------------------------------------------------------------
+.decl dj_place(n: node, p: symbol)
+dj_place(n, p) :- docof(n, d), doc(d, path, _), node_line_number(n, l), p = cat(path, ":", to_string(l)).
+.decl dj_bare_super(f: node)
+dj_bare_super(f) :- def_name(f, x), field(f, "body", b), dj_code_len(f, b, 1), body_stmt(b, s, _), !doc_stmt(s, _),
+    text(s, t), match(cat("(?s)(return\\s+)?(super\\([^)]*\\)\\.", x, "\\(.*\\)|[\\w.]+\\.", x, "\\(\\s*self\\b.*\\))"), t).
+.decl dj_code_len(f: node, b: node, k: number)
+dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, n), docstring(f, _), k = n - 1.
+dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, k), !docstring(f, _).
+.decl dj_own_hook(d: doc, o: symbol, k: symbol, h: symbol) staged
+dj_own_hook(d, o, k, h) :- class_def(c, o), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, k),
+    (k = "save" ; k = "delete"), !dj_bare_super(f), def_name(c, cn), dj_place(f, p),
+    h = cat(cn, ".", k, "() (", p, ")"), docof(c, d).
+.decl dj_signal(e: node, x: symbol)
+dj_signal(e, x) :- (sym_of(e, q) ; qn(e, q)), split_dot(q, "django.db.models.signals", x), (x = "pre_save" ; x = "post_save").
+.decl dj_sig_arg(a: node, x: symbol)
+dj_sig_arg(a, x) :- dj_signal(a, x).
+dj_sig_arg(a, x) :- (kind(a, "list") ; kind(a, "tuple")), child(a, e, _), dj_signal(e, x).
+.decl dj_receiver_deco(e: node)
+dj_receiver_deco(e) :- (sym_of(e, q) ; qn(e, q)), (q = "django.dispatch.receiver" ; q = "django.dispatch.dispatcher.receiver").
+.decl dj_rcv_site(k: node, v: node, x: symbol, fname: symbol, a: node)
+dj_rcv_site(e, v, x, fname, f) :- decorator(f, e), kind(e, "call"), field(e, "function", rf), dj_receiver_deco(rf),
+    posarg(e, 0, s), dj_sig_arg(s, x), call_arg(e, -1, "sender", v), def_name(f, fname), docof(e, d), !dj_test_doc(d).
+dj_rcv_site(k, v, x, fname, a) :- kind(k, "call"), field(k, "function", fn), attr_of(fn, o, "connect"), dj_signal(o, x),
+    call_arg(k, -1, "sender", v), (posarg(k, 0, a) ; call_arg(k, -1, "receiver", a)), text(a, fname), docof(k, d),
+    !dj_test_doc(d).
+.decl dj_rcv(k: node, x: symbol, fname: symbol)
+dj_rcv(k, x, fname) :- dj_rcv_site(k, _, x, fname, _).
+.decl dj_rcv_sender(k: node, q: symbol)
+dj_rcv_sender(k, q) :- dj_rcv_site(k, v, _, _, _), dj_resolved_name(v, q).
+.decl dj_rcv_fn(k: node, f: symbol)
+dj_rcv_fn(k, fq) :- dj_rcv_site(k, _, _, _, a), kind(a, "function_definition"), qualname(a, fq).
+dj_rcv_fn(k, fq) :- dj_rcv_site(k, _, _, _, a), !kind(a, "function_definition"), dj_resolved_name(a, fq).
+// dj_rcv_hook_at(d, q, h): per-file receiver hook description, keyed by doc for cross-file handoff.
+.decl dj_rcv_hook_at(d: doc, q: symbol, h: symbol) staged
+dj_rcv_hook_at(d, q, h) :- dj_rcv_sender(k, q), dj_rcv(k, _, fname), s = join x by x sep "/" : { dj_rcv(k, x, fname) },
+    dj_place(k, p), h = cat(s, " receiver `", fname, "` (", p, ")"), docof(k, d).
+.decl dj_rcv_pair_at(d: doc, f: symbol, q: symbol) staged
+dj_rcv_pair_at(d, fq, q) :- dj_rcv_fn(k, fq), dj_rcv_sender(k, q), docof(k, d).
+
+.decl model_hook(q: symbol, m: symbol, k: symbol, h: symbol) cross_file
+model_hook(q, m, k, h) :- py_names__own_class(q, m), dj_own_hook(_, q, k, h).
+model_hook(q, m, k, h) :- py_names__own_class(q, m), dj_anc(q, o), dj_own_hook(_, o, k, h).
+model_hook(q, m, "save", h) :- py_names__own_class(q, m), dj_rcv_hook_at(_, q, h).
+.decl receiver_fn(f: symbol, m: symbol, q: symbol) cross_file
+receiver_fn(fq, m, q) :- dj_rcv_pair_at(_, fq, q), py_names__own_def(fq, m).
+.decl own_rcv_at(p: symbol, f: symbol) cross_file
+own_rcv_at(p, f) :- dj_own_def(_, p, f), receiver_fn(f, _, _).
+
+// ---- Django's task classes and forms (0677, the tail) --------------------------------------------------------------
+.decl dj_own_defer(d: doc, o: symbol, x: symbol) staged
+dj_own_defer(d, o, x) :- class_def(c, o), kind(h, "function_definition"), nearest(h, c, scope), def_name(h, x),
+    (x = "delay" ; x = "apply_async"), kind(oc, "call"), within(oc, h), field(oc, "function", of),
+    (sym_of(of, q) ; qn(of, q)), q = "django.db.transaction.on_commit", docof(c, d).
+.decl dj_defer_q(q: symbol) cross_file
+dj_defer_q(q) :- dj_own_defer(_, q, _).
+dj_defer_q(q) :- dj_run(q), (x = "delay" ; x = "apply_async"), !dj_method(q, x), dj_anc(q, o), dj_own_defer(_, o, x).
+.decl dj_task_base_here(d: doc, f: symbol, b: symbol) staged
+dj_task_base_here(d, fq, bq) :- kind(g, "function_definition"), qualname(g, fq), decorator(g, e), kind(e, "call"),
+    call_arg(e, _, "base", bv), dj_resolved_name(bv, bq), docof(g, d).
+.decl deferred_task(f: symbol, m: symbol) cross_file
+deferred_task(fq, m) :- py_names__own_def(fq, m), dj_task_base_here(_, fq, bq), dj_defer_q(bq).
+.decl dj_task_here(d: doc, f: symbol) staged
+dj_task_here(d, fq) :- kind(g, "function_definition"), qualname(g, fq), decorator(g, e), unparen(e, m), dj_task_deco(m),
+    docof(g, d).
+.decl dj_task_deco(e: node)
+dj_task_deco(e) :- attr_of(e, _, "task").
+dj_task_deco(e) :- (sym_of(e, q) ; qn(e, q)), (split_dot(q, _, "task") ; split_dot(q, _, "shared_task")).
+dj_task_deco(e) :- kind(e, "call"), field(e, "function", f), dj_task_deco(f).
+.decl task_def(f: symbol, m: symbol) cross_file
+task_def(fq, m) :- py_names__own_def(fq, m), dj_task_here(_, fq).
+.decl dj_app_cls_here(d: doc, b: symbol) staged
+dj_app_cls_here(d, bq) :- kind(k, "call"), field(k, "function", f), dj_resolved_name(f, "celery.Celery"),
+    call_arg(k, _, "task_cls", v), dj_resolved_name(v, bq), docof(k, d).
+.decl app_defers(b: symbol) cross_file
+app_defers(bq) :- dj_app_cls_here(_, bq), dj_defer_q(bq).
+.decl dj_own_view_model(d: doc, o: symbol, s: symbol) staged
+dj_own_view_model(d, o, s) :- class_asg(o, x, r), (x = "model" ; x = "queryset"), unparen(r, e),
+    (w = e ; dj_qs_root(e, w)), dj_resolved_name(w, s), docof(r, d).
+.decl view_model(q: symbol, m: symbol, s: symbol) cross_file
+view_model(q, m, s) :- py_names__own_class(q, m), dj_own_view_model(_, q, s).
+view_model(q, m, s) :- py_names__own_class(q, m), dj_anc(q, o), dj_own_view_model(_, o, s).
+.decl dj_own_clean_call(d: doc, o: symbol, x: symbol) staged
+dj_own_clean_call(d, o, x) :- class_def(a, o), kind(k, "call"), field(k, "function", fn), attr_of(fn, s, x), prefix("clean_", x),
+    text(s, "self"), nearest(k, a, "class_definition"), docof(a, d).
+.decl anc_clean_call(q: symbol, m: symbol, x: symbol) cross_file
+anc_clean_call(q, m, x) :- py_names__own_class(q, m), dj_anc(q, o), dj_own_clean_call(_, o, x).
+
+// Resolve only the names these declarations ask for, keeping the node in its own file while joining py_names'
+// asked exports. An exported name with no resolved target must not fall back to its barrel name.
+.decl dj_resolved_name(n: node, q: symbol)
+dj_resolved_name(n, q) :- dj_name_request(n), sym_of(n, q).
+dj_resolved_name(n, q) :- dj_name_request(n), qn(n, raw), docof(n, d), doc(d, p, _),
+    py_names__asked_at(p, raw), py_names__resolved(raw, q).
+dj_resolved_name(n, raw) :- dj_name_request(n), qn(n, raw), !dj_name_exported(n).
+.decl dj_name_exported(n: node)
+dj_name_exported(n) :- dj_name_request(n), qn(n, raw), docof(n, d), doc(d, p, _),
+    py_names__asked_at(p, raw), py_names__exported_name(raw).
+.decl dj_name_request(n: node)
+dj_name_request(n) :- kind(g, "function_definition"), decorator(g, e), kind(e, "call"), call_arg(e, _, "base", n).
+dj_name_request(f) :- kind(k, "call"), field(k, "function", f).
+dj_name_request(n) :- kind(k, "call"), call_arg(k, _, "task_cls", n).
+dj_name_request(w) :- class_asg(_, x, r), (x = "model" ; x = "queryset"), unparen(r, e), (w = e ; dj_qs_root(e, w)).
+dj_name_request(v) :- dj_rcv_site(_, v, _, _, _).
+dj_name_request(a) :- dj_rcv_site(_, _, _, _, a), !kind(a, "function_definition").
+dj_name_request(fn) :- class_def(c, _), kind(d, "function_definition"), nearest(d, c, scope), def_name(d, "get_queryset"),
+    kind(e, "call"), within(e, d), field(e, "function", fn).

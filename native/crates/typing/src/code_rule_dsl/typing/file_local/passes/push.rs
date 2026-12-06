@@ -457,7 +457,7 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
                 // decision 0729 staged `dead_traits`, `flow0`'s `dead_traits(p, _, pn, …), dead_traits(m, _, pn, _,
                 // cm, …)` was pushed so: 20 M rows of every method paired with each of its name, 17.9 s of idc_0729
                 // on `all` before any chunk ran, for the 2.5 M the cross part's `flowd` binds.
-                if !must && atoms.iter().all(|a| (base(rel(a)) && super::super::placeless_input(rel(a))) || split.constants.contains(rel(a)) || stated(rel(a))) {
+                if !must && atoms.iter().all(|a| (base(rel(a)) && (super::super::placeless_input(rel(a)) || super::super::setting_of_fields(&f, rel(a)).is_some())) || split.constants.contains(rel(a)) || stated(rel(a))) {
                     continue;
                 }
                 // Each file relation's atom of a join names where it is (a node, a document): two joined by a value

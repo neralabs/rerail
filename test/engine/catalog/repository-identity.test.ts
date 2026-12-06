@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeRemoteAddress,
   readCloneId,
+  readCloneIdAt,
   readRemoteAddress,
   resolveCloneId,
 } from "../../../src/engine/catalog/repository-identity.js";
@@ -14,6 +15,8 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 /** When set, the next `mkdirSync` of a `.rerail` folder loses a race: another process creates it first. */
 const race = vi.hoisted(() => ({ armed: false }));
+/** When set, the next `openSync` or `readSync` throws this error, as the system (a code) or a fault (none) would. */
+const failing = vi.hoisted(() => ({ next: undefined as { readonly call: "openSync" | "readSync"; readonly error: Error } | undefined }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const mkdirSync = ((path: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
@@ -24,7 +27,21 @@ vi.mock("node:fs", async importOriginal => {
     }
     return fs.mkdirSync(path, options);
   }) as typeof fs.mkdirSync;
-  return { ...fs, mkdirSync, default: { ...fs, mkdirSync } };
+  const fail = (call: "openSync" | "readSync"): void => {
+    const next = failing.next;
+    if (next?.call !== call) return;
+    failing.next = undefined;
+    throw next.error;
+  };
+  const openSync = ((...parameters: Parameters<typeof fs.openSync>) => {
+    fail("openSync");
+    return fs.openSync(...parameters);
+  }) as typeof fs.openSync;
+  const readSync = ((...parameters: Parameters<typeof fs.readSync>) => {
+    fail("readSync");
+    return fs.readSync(...parameters);
+  }) as typeof fs.readSync;
+  return { ...fs, mkdirSync, openSync, readSync, default: { ...fs, mkdirSync, openSync, readSync } };
 });
 
 describe("normalizeRemoteAddress", () => {
@@ -160,5 +177,29 @@ describe("clone identity files", () => {
     expect(cloneId).toMatch(/^[0-9a-f-]{36}$/u);
     expect(resolveCloneId(root).cloneId).toBe(cloneId);
     expect(readCloneId(root)).toBe(cloneId);
+  });
+
+  it.for(["git:myproject", "git:42", "git:cafe", "git:deadbeef", "deadbeef-0"])("adopts a clone's rerail.repository-id config value %s, which starts as an id Rerail makes but is none, and reads it back", id => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "rerail.repository-id", id], { cwd: root });
+    expect(resolveCloneId(root).cloneId).toBe(id);
+    expect(readCloneId(root)).toBe(id);
+  });
+
+  it("names the system's code where the id file's open fails for any reason but a link or a folder", () => {
+    const path = join(folder(), "id");
+    writeFileSync(path, "legacy-id\n");
+    failing.next = { call: "openSync", error: Object.assign(new Error(`EMFILE: too many open files, open '${path}'`), { code: "EMFILE" }) };
+    expect(readCloneIdAt(path)).toEqual({ kind: "refused", reason: `Rerail repository identity at ${path} cannot be read: EMFILE` });
+  });
+
+  it.for(["openSync", "readSync"] as const)("throws on an error with no system code from %s, a fault in Rerail rather than a refused file", call => {
+    const path = join(folder(), "id");
+    writeFileSync(path, "legacy-id\n");
+    const fault = new TypeError("a fault");
+    failing.next = { call, error: fault };
+    expect(() => readCloneIdAt(path)).toThrow(fault);
+    expect(readCloneIdAt(path)).toEqual({ kind: "id", cloneId: "legacy-id" });
   });
 });

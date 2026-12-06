@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   cpSync,
@@ -12,24 +12,23 @@ import {
   symlinkSync,
   writeFileSync,
   writeSync,
+  type BigIntStats,
   type PathLike,
   type StatSyncOptions,
 } from "node:fs";
 import { chmod, mkdtemp, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkoutRealpath, physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { CheckoutOwners } from "../../../../src/engine/catalog/checkout-owner.js";
-import { placeWorktrees, placingWorktrees } from "../../../../src/engine/catalog/checkouts/checkout-placement.js";
 import { declaredSubmodulePaths } from "../../../../src/engine/catalog/checkouts/declared-submodules.js";
 import {
   learnRemoteAddress,
-  learnWorktreeList,
   learnWorktreeRegistry,
   placeWithoutBlocking,
   readRemoteAddress,
+  readRemoteAnswer,
   repositoryIdentityLocation,
   resolveCloneId,
   worktreeRegistry,
@@ -38,8 +37,7 @@ import {
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
-import { storedRegistry, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
-import { GitReads, gitText, isRepositoryVariable, runGit, runGitAsync, runGitBytes } from "../../../../src/engine/git.js";
+import { gitText, isRepositoryVariable, runGit, runGitAsync, runGitBytes } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
@@ -99,11 +97,6 @@ const GIT_SETTINGS = ["-c", "user.name=Rerail", "-c", "user.email=rerail@local",
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync("git", [...GIT_SETTINGS, ...args], { cwd, stdio: "ignore" });
-}
-
-/** {@link git} as a process the caller awaits, as another program changes the repository while Rerail waits. */
-async function gitMeanwhile(cwd: string, ...args: string[]): Promise<void> {
-  await promisify(execFile)("git", [...GIT_SETTINGS, ...args], { cwd });
 }
 
 /** A repository at `path` with one commit; returns its real path. */
@@ -374,6 +367,216 @@ describe("every other folder, and every worktree whose files Git might read othe
   });
 });
 
+/** A checkout whose top level is placed, and its folder `packages/web`, two below it. */
+async function placedTop(): Promise<{ readonly root: string; readonly top: string; readonly web: string }> {
+  const root = await temporaryRoot();
+  const top = repository(join(root, "top"));
+  const web = join(top, "packages", "web");
+  mkdirSync(web, { recursive: true });
+  expect(expectGitsAnswers(top)).toBe(1);
+  return { root, top, web };
+}
+
+/** How many Git processes run off the thread placed `folder`. */
+function locateCallsWithoutBlocking(folder: string): number {
+  return vi.mocked(runGitAsync).mock.calls.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
+}
+
+describe("a folder below a checkout's top level keeps Git's answer while what Git read to give it stands", () => {
+  it("asks Git once for a folder two below the top level and none at the next ask, the top level's own included", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web)).toBe(1);
+    expect(expectGitsAnswers(web, web, top)).toBe(0);
+  });
+
+  it("placed without blocking after a first ask, places the top level by Git, the folder by its kept answer, and keeps both", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    expect(expectGitsAnswers(web)).toBe(1);
+
+    const before = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top) };
+    const first = await placeWithoutBlocking(web);
+    expect(first).toEqual(gitsAnswer(web));
+    expect(await placeWithoutBlocking(top)).toEqual(gitsAnswer(top));
+    expect({ web: locateCallsWithoutBlocking(web) - before.web, top: locateCallsWithoutBlocking(top) - before.top }).toEqual({ web: 0, top: 1 });
+    expect(expectGitsAnswers(web, top)).toBe(0);
+
+    // Placed again off the thread, the folder takes its kept answer with no Git, reading the top level's real path once
+    // for that answer: placing the top level again first would read it a second time.
+    const again = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top), realPaths: vi.mocked(physicalPath).mock.calls.length };
+    expect(await placeWithoutBlocking(web)).toEqual(first);
+    expect({ web: locateCallsWithoutBlocking(web) - again.web, top: locateCallsWithoutBlocking(top) - again.top, realPaths: vi.mocked(physicalPath).mock.calls.length - again.realPaths }).toEqual({ web: 0, top: 0, realPaths: 1 });
+  });
+
+  it("placed without blocking once another account owns the top level, asks Git once for the folder and none for the top level", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web)).toBe(1);
+    takeOwnersAway();
+
+    const before = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top) };
+    expect(await placeWithoutBlocking(web)).toEqual(gitsAnswer(web));
+    expect({ web: locateCallsWithoutBlocking(web) - before.web, top: locateCallsWithoutBlocking(top) - before.top }).toEqual({ web: 1, top: 0 });
+  });
+
+  it("placed without blocking where the Git placing the top level fails, asks Git once for the folder", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    expect(expectGitsAnswers(web)).toBe(1);
+    // Each Git off the thread placing the top level fails as it starts; the folder's runs as it is.
+    const actual = vi.mocked(runGitAsync).getMockImplementation()!;
+    vi.mocked(runGitAsync).mockImplementation(async (cwd, ...ask) => (cwd === top ? await Promise.reject(new Error("Git failed")) : await actual(cwd, ...ask)));
+    cleanups.push(async () => {
+      vi.mocked(runGitAsync).mockImplementation(actual);
+    });
+
+    const before = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top) };
+    expect(await placeWithoutBlocking(web)).toEqual(gitsAnswer(web));
+    expect({ web: locateCallsWithoutBlocking(web) - before.web, top: locateCallsWithoutBlocking(top) - before.top }).toEqual({ web: 1, top: 1 });
+  });
+
+  it("asks Git again once `git init` makes the folder a repository of its own", async () => {
+    const { web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(web, "init", "--quiet");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once `git init` makes a folder between a repository", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(join(top, "packages"), "init", "--quiet");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the checkout is moved away and another checkout is moved into its place", async () => {
+    const { root, top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    const other = repository(join(root, "other"));
+    mkdirSync(join(other, "packages", "web"), { recursive: true });
+    await rename(top, join(root, "moved"));
+    await rename(other, top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  // NTFS gives a file a 64-bit id; past 2^53 a number rounds it, so two Git folders made one after the other could read
+  // as one, as they did on a Windows runner where the case above failed.
+  it("asks Git again once another checkout whose Git folder's file ids a number reads as the first's is moved into its place", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const other = repository(join(root, "other"));
+    const web = join(top, "packages", "web");
+    for (const checkout of [top, other]) mkdirSync(join(checkout, "packages", "web"), { recursive: true });
+    idsPastANumbersPrecision([join(top, ".git"), join(top, ".git", "objects"), join(other, ".git"), join(other, ".git", "objects")]);
+    expect(expectGitsAnswers(top)).toBe(1);
+    expect(expectGitsAnswers(web, web)).toBe(1);
+
+    await rename(top, join(root, "moved"));
+    await rename(other, top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once a link the folder is reached through is pointed at another checkout", async () => {
+    const root = await temporaryRoot();
+    const first = repository(join(root, "first"));
+    const second = repository(join(root, "second"));
+    for (const top of [first, second]) mkdirSync(join(top, "packages", "web"), { recursive: true });
+    expect(expectGitsAnswers(first, second)).toBe(2);
+    const link = join(root, "link");
+    linkFolder(first, link);
+    const web = join(link, "packages", "web");
+    expect(expectGitsAnswers(web, web)).toBe(1);
+
+    await unlink(link);
+    linkFolder(second, link);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the checkout is removed", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    await removeFolder(top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the top level's config names another folder as its work tree", async () => {
+    const { root, top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    mkdirSync(join(root, "elsewhere"));
+    git(top, "config", "core.worktree", join(root, "elsewhere"));
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the top level's config makes the repository bare", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(top, "config", "core.bare", "true");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git at every ask while the folder's checkout names another checkout's top level as its work tree", async () => {
+    const root = await temporaryRoot();
+    const other = repository(join(root, "other"));
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    git(top, "config", "core.worktree", other);
+    expect(expectGitsAnswers(other)).toBe(1);
+    // Git names the other checkout's top level with this repository's common Git folder: no answer held there says so.
+    expect(expectGitsAnswers(web, web)).toBe(2);
+  });
+
+  it("asks Git at every ask while a lookup variable is set, under each one Rerail reads", async () => {
+    const { top, web } = await placedTop();
+    const variables: Array<[string, string]> = [
+      ["GIT_DIR", join(top, ".git")],
+      ["GIT_WORK_TREE", top],
+      ["GIT_COMMON_DIR", join(top, ".git")],
+      ["GIT_OBJECT_DIRECTORY", join(top, ".git", "objects")],
+      ["GIT_IMPLICIT_WORK_TREE", "1"],
+      ["GIT_TEST_ASSUME_DIFFERENT_OWNER", "0"],
+    ];
+    for (const [name, value] of variables) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(name, value);
+      expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
+    }
+  });
+
+  it("asks Git at every ask for a folder below the top level holding a .git Git passes over, as for any folder holding one", async () => {
+    const { root, top } = await placedTop();
+    const emptyGitFolder = join(top, "packages", "empty");
+    mkdirSync(join(emptyGitFolder, ".git"), { recursive: true });
+    const linkedGitFolder = join(top, "packages", "linked");
+    mkdirSync(linkedGitFolder, { recursive: true });
+    mkdirSync(join(root, "not-a-git-folder"));
+    linkFolder(join(root, "not-a-git-folder"), join(linkedGitFolder, ".git"));
+    expect(gitsAnswer(linkedGitFolder).workspaceRoot).toBe(top);
+
+    expect(expectGitsAnswers(emptyGitFolder, emptyGitFolder, linkedGitFolder, linkedGitFolder)).toBe(4);
+    expect(expectGitsAnswers(top)).toBe(0);
+  });
+
+  it("asks Git at every ask below a folder between whose .git link Git passes over, and answers as Git once `git init` fills what the link names", async () => {
+    const { root, top } = await placedTop();
+    const middle = join(top, "middle");
+    const inner = join(middle, "inner");
+    mkdirSync(inner, { recursive: true });
+    mkdirSync(join(root, "middle.git"));
+    linkFolder(join(root, "middle.git"), join(middle, ".git"));
+    expect(gitsAnswer(inner).workspaceRoot).toBe(top);
+    expect(expectGitsAnswers(inner, inner)).toBe(2);
+
+    // `git init` fills the folder behind the link: the link itself, and every fact Git's search read in front of it, stay.
+    git(middle, "init", "--quiet");
+    expect(expectGitsAnswers(inner)).toBe(1);
+    expect(gitsAnswer(inner).workspaceRoot).toBe(middle);
+  });
+});
+
 describe("a placement asked without blocking the caller's thread", () => {
   it("asks Git as a process no thread waits on, shares one ask per folder, and holds its answer for the placements after it", async () => {
     const root = await temporaryRoot();
@@ -456,173 +659,24 @@ describe("a placement asked without blocking the caller's thread", () => {
   });
 });
 
-describe("a walk's learn step of Git's list of the worktrees", () => {
-  /** How many Git processes have started on the caller's thread and as processes no thread waits on. */
-  const gitRuns = () => ({ blocking: vi.mocked(runGit).mock.calls.length, waiting: vi.mocked(runGitAsync).mock.calls.length });
-
-  it("gives the list stored for the registry's contents, with no Git started, while those contents stand", async () => {
-    const root = await temporaryRoot();
-    const main = repository(join(root, "main"));
-    git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
-    const before = gitRuns();
-
-    expect(learnWorktreeList(main, new GitReads())).toEqual({ kind: "stored", registry: expect.objectContaining({ worktrees: gitsRegistry(main) }) });
-    expect(gitRuns()).toEqual(before);
-  });
-
-  it("learns nothing, and starts no Git, for a checkout placed by a kept acceptance, whose list the registry reads as before", async () => {
-    const root = await temporaryRoot();
-    // A folder its files cannot describe: Git's acceptance places it, kept for the registry.
-    const folder = join(repository(join(root, "main")), "src");
-    expect(worktreeRegistry(folder)?.worktrees).toEqual(gitsRegistry(folder));
-    const before = gitRuns();
-
-    expect(learnWorktreeList(folder, new GitReads())).toBeUndefined();
-    expect(gitRuns()).toEqual(before);
-  });
-
-  it("learns nothing, and throws nothing, where the checkout's placement cannot be read", async () => {
-    const root = await temporaryRoot();
-    const main = repository(join(root, "main"));
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
-    const common = join(main, ".git").toLowerCase();
-    const real = vi.mocked(physicalPath).getMockImplementation()!;
-    // As the system fails a real path for a reason other than a refusal, which the placement throws.
-    vi.mocked(physicalPath).mockImplementation((path, platform) => {
-      if (resolve(path).toLowerCase() === common) throw Object.assign(new Error(`EIO: i/o error, realpath '${path}'`), { code: "EIO" });
-      return real(path, platform);
-    });
-    try {
-      expect(learnWorktreeList(main, new GitReads())).toBeUndefined();
-    } finally {
-      vi.mocked(physicalPath).mockImplementation(real);
-    }
-  });
-
-  /**
-   * A started repository in `root` with one worktree Git added, `first`, and a router opened in its main checkout whose
-   * worktrees' list is stored.
-   */
-  async function routerWithStoredList(root: string): Promise<{ main: string; first: string; auditor: CheckoutCodeRuleRouter }> {
-    const databasePath = join(root, "rerail.sqlite");
-    const main = repository(join(root, "main"));
-    setUpTestRepository(main, {}, databasePath);
-    const first = join(root, "first");
-    git(main, "worktree", "add", "--quiet", "-b", "first", first);
-    const catalogs = new CheckoutCatalogs(databasePath);
-    const owners = new CheckoutOwners(catalogs.database);
-    const auditor = new CheckoutCodeRuleRouter({
-      sessionRoot: main,
-      startingCheckout: startingCheckout(owners, main).checkoutRoot,
-      owners,
-      catalogs,
-      steerDelivery: { requestSteer: async () => undefined },
-      audits: { start: () => "0", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
-    });
-    cleanups.push(async () => {
-      await auditor.close();
-      catalogs.close();
-    });
-    await auditor.openWorkspace("start");
-    expect(auditor.worktreeRoots()).toEqual([first]);
-    return { main, first, auditor };
-  }
-
-  // A started repository, a router opened in it and two worktrees Git adds: under half a second on a quiet machine, past
-  // the default 5 s on one busy with other runs. The same holds for the two cases after it.
-  it("has the router take the list its learn step handed over, and read the registry again at an ask given none", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    const learnt = auditor.learnWorktreeRoots(new GitReads());
-    expect(learnt?.kind).toBe("stored");
-    expect(auditor.worktreeRoots(storedRegistry(learnt))).toEqual([first]);
-
-    // A worktree added after the list the learn step read was taken: an ask given no list reads the registry again.
-    git(main, "worktree", "add", "--quiet", "-b", "later", later);
-    expect(auditor.worktreeRoots().toSorted()).toEqual([first, later].toSorted());
-  });
-
-  it("has the router read the registry again at an ask after an await, so a worktree Git added meanwhile is listed", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    expect(auditor.learnWorktreeRoots(new GitReads())?.kind).toBe("stored");
-
-    // Git adds a worktree while the caller awaits, as a walk's start waits for another session's learn step.
-    await gitMeanwhile(main, "worktree", "add", "--quiet", "-b", "later", later);
-    expect(auditor.worktreeRoots().toSorted()).toEqual([first, later].toSorted());
-  });
-
-  it("has a session's walk list a worktree Git adds while another session of the repository learns Git's list", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    const [entered, learning, listed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<string[]>()];
-    let stood: boolean | undefined;
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    // The session whose list stands lists the worktrees as its part in the walk begins, as its bridge's start does.
-    const standing = walks.watch({
-      clock: async () => Date.now(),
-      prepare: git => {
-        const learnt = auditor.learnWorktreeRoots(git);
-        stood = learnt?.kind === "stored";
-        return learnt;
-      },
-      start: registry => {
-        listed.resolve(auditor.worktreeRoots(registry));
-        return undefined;
-      },
-    });
-    // A session in another checkout of the repository, still learning Git's list as the walk begins.
-    const learner = walks.watch({
-      clock: async () => Date.now(),
-      prepare: () => {
-        entered.resolve();
-        return { kind: "learning", done: learning.promise };
-      },
-      start: () => undefined,
-    });
-    cleanups.push(async () => {
-      learning.resolve();
-      await Promise.all([standing.close(), learner.close()]);
-    });
-    standing.request();
-    await entered.promise;
-
-    await gitMeanwhile(main, "worktree", "add", "--quiet", "-b", "later", later);
-    learning.resolve();
-    expect({ stood, listed: (await listed.promise).toSorted() }).toEqual({ stood: true, listed: [first, later].toSorted() });
-  });
-
-  it("has the router's learn step join a pass placing the listed worktrees under way, so a walk waits for that pass", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, auditor } = await routerWithStoredList(root);
-    const registry = worktreeRegistry(main)!;
-    // A session opening in the repository places the other worktrees after its open.
-    const passing = placeWorktrees(registry);
-    const learnt = auditor.learnWorktreeRoots(new GitReads());
-    expect(learnt?.kind).toBe("learning");
-    await (learnt?.kind === "learning" ? learnt.done : undefined);
-    expect(placingWorktrees(registry)).toBe(false);
-    await passing;
-    // With no pass under way, the stored list stands and nothing is waited for.
-    expect(auditor.learnWorktreeRoots(new GitReads())?.kind).toBe("stored");
-  });
-});
-
 describe("a clone's remote, kept while the files Git reads it from read the same", () => {
-  it("keeps no answer from a Git that failed, and asks Git again at the next call", async () => {
-    const root = await temporaryRoot();
-    const main = repository(join(root, "main"));
-    git(main, "remote", "add", "origin", "https://example.invalid/team/main.git");
-    const failed = { status: null, stdout: "", stderr: "", error: new Error("Git ran past its time limit") };
-    vi.mocked(runGit).mockReturnValueOnce(failed).mockReturnValueOnce(failed);
+  /** A Git that gave no answer: ended at its time limit as `spawnSync` ends one (`ETIMEDOUT`), or failed otherwise. */
+  const unanswered = {
+    "ran past its time limit": { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }), ranToLimit: true },
+    "failed otherwise": { error: new Error("Git failed"), ranToLimit: false },
+  };
+  for (const [ended, { error, ranToLimit }] of Object.entries(unanswered)) {
+    it(`keeps no answer from a Git that ${ended}, says so, and asks Git again at the next call`, async () => {
+      const root = await temporaryRoot();
+      const main = repository(join(root, "main"));
+      git(main, "remote", "add", "origin", "https://example.invalid/team/main.git");
+      // The read ends at the first ask Git gives no answer to.
+      vi.mocked(runGit).mockReturnValueOnce({ status: null, stdout: "", stderr: "", error });
 
-    expect(readRemoteAddress(main)).toBeUndefined();
-    expect(readRemoteAddress(main)).toEqual({ name: "origin", url: "https://example.invalid/team/main.git" });
-  });
+      expect(readRemoteAnswer(main)).toEqual({ remote: undefined, answered: false, ranToLimit });
+      expect(readRemoteAddress(main)).toEqual({ name: "origin", url: "https://example.invalid/team/main.git" });
+    });
+  }
 
   it("asks Git nothing ahead for a remote it keeps", async () => {
     const root = await temporaryRoot();
@@ -692,6 +746,26 @@ function searchReadsFrom(before: number, folder: string): string[] {
   return vi.mocked(lstatSync).mock.calls.slice(before).map(([path]) => resolve(String(path))).filter(path => {
     const down = relative(dirname(path), folder);
     return [".git", "HEAD"].includes(basename(path)) && !down.startsWith("..") && !isAbsolute(down);
+  });
+}
+
+/**
+ * Has the lstat of each of `paths`, wherever it is moved, give a file id of its own past 2^53 (2^60 and its place among
+ * `paths`): each is exact as a bigint, and every one reads as the same number.
+ */
+function idsPastANumbersPrecision(paths: readonly string[]): void {
+  const ids = new Map(paths.map((path, index) => [String(lstatSync(path, { bigint: true }).ino), 2n ** 60n + BigInt(index)]));
+  expect(ids.size).toBe(paths.length);
+  expect(new Set([...ids.values()].map(Number)).size).toBe(1);
+  const actual = vi.mocked(lstatSync).getMockImplementation()!;
+  vi.mocked(lstatSync).mockImplementation(((path: PathLike, options?: StatSyncOptions) => {
+    const stats = actual(path, options);
+    const id = stats === undefined ? undefined : ids.get(String(stats.ino));
+    if (stats === undefined || id === undefined) return stats;
+    return Object.assign(Object.create(Object.getPrototypeOf(stats) as object) as typeof stats, stats, { ino: typeof stats.ino === "bigint" ? id : Number(id) });
+  }) as typeof lstatSync);
+  cleanups.push(async () => {
+    vi.mocked(lstatSync).mockImplementation(actual);
   });
 }
 
@@ -925,11 +999,13 @@ async function relink(path: string, target: string): Promise<void> {
  * Has every lstat of the link `path` give the mode, device and file id of `kept`, the lstat of the link it replaced, as
  * when the file system gives a new link the freed file id of the old one (ext4 often does; NTFS never gives one again).
  */
-function sameFileId(path: string, kept: Stats): void {
+function sameFileId(path: string, kept: BigIntStats): void {
   const actual = vi.mocked(lstatSync).getMockImplementation()!;
   vi.mocked(lstatSync).mockImplementation(((target: PathLike, options?: StatSyncOptions) => {
     const stats = actual(target, options);
-    return stats instanceof Stats && resolve(String(target)) === path ? Object.assign(stats, { mode: kept.mode, dev: kept.dev, ino: kept.ino }) : stats;
+    if (stats === undefined || resolve(String(target)) !== path) return stats;
+    const as = typeof stats.ino === "bigint" ? (value: bigint) => value : Number;
+    return Object.assign(stats, { mode: as(kept.mode), dev: as(kept.dev), ino: as(kept.ino) });
   }) as typeof lstatSync);
   cleanups.push(async () => {
     vi.mocked(lstatSync).mockImplementation(actual);
@@ -1822,7 +1898,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     // Unlinked and linked again at once, as a person or a tool points the link elsewhere; Rerail's lstat of the new link
     // gives the old link's mode, device and file id, whether or not the file system gave that id out again.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await relink(link, join(root, "other.git"));
     sameFileId(link, old);
     expectGitsRegistries(inner);
@@ -1838,7 +1914,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
 
     // The same Git folder and objects folder behind the link: only the link's text tells Git's answer has moved.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     const listed = gitsRegistry(inner);
     await rename(join(root, "outer.git"), join(root, "moved.git"));
     await relink(link, join(root, "moved.git"));
@@ -1989,7 +2065,7 @@ describe.skipIf(process.platform !== "win32")("a .git symbolic link on Windows, 
     expect(registryPlacements(inner)).toBe(1);
 
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await unlink(link);
     symlinkSync(join(root, "other.git"), link, "dir");
     sameFileId(link, old);
@@ -2274,7 +2350,7 @@ describe("each caller gets an answer of its own", () => {
 });
 
 describe("a repository start", () => {
-  it("places every registered worktree with no Git process per worktree", async () => {
+  it("places every worktree a session works in with no Git process per worktree", async () => {
     const root = await temporaryRoot();
     const databasePath = join(root, "rerail.sqlite");
     const main = repository(join(root, "main"));
@@ -2303,8 +2379,9 @@ describe("a repository start", () => {
     const textBefore = vi.mocked(gitText).mock.calls.length;
 
     // Each worktree gets recorded on the way, and each record makes every kept answer of the owners go.
-    expect(auditor.worktreeRoots().toSorted()).toEqual(worktrees.toSorted());
-    expect(auditor.worktreeRoots().toSorted()).toEqual(worktrees.toSorted());
+    for (let ask = 0; ask < 2; ask += 1) {
+      expect(worktrees.map(worktree => auditor.workingCheckout(join(worktree, ".rerail-call-folder")))).toEqual(worktrees);
+    }
 
     const started = gitStarted.slice(gitBefore).map(([, args]) => args[0]);
     expect({ started, configReads: vi.mocked(gitText).mock.calls.length - textBefore }).toEqual({ started: ["worktree"], configReads: 0 });

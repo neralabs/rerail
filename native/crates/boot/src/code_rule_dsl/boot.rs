@@ -228,6 +228,12 @@ pub fn install_languages(tests: bool) {
     logic::strings::functions::install_to_precision(value::ecma::to_precision);
     // `@py_repr`'s formatting (Python's), likewise.
     logic::strings::functions::install_py_repr(|s| cpython::value::str_repr(&cpython::value::PyStr::Text(s.to_owned())));
+    // `@py_parses` and `@py_consecutive_names` (Python's CPython syntax).
+    logic::strings::functions::install_py_parses(cpython::syntax::parses);
+    logic::strings::functions::install_py_consecutive_names(cpython::syntax::consecutive_names);
+    // `module_target` (Node's module resolution) and ECMAScript's adapter-registered project readers (decision 0710).
+    logic::plan::corpus::world::install_module_resolver(import_target::resolver);
+    facts::repository::install_project_reader(import_target::project::READER);
     // The canonical AST stage's producer (Python's CPython `ast`).
     residency::install_ast_producer(&residency::admission::relational::python_ast::PythonAst);
     // What ECMAScript's import targets resolve among (`resolution`).

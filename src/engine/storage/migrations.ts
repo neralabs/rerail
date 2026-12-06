@@ -28,9 +28,11 @@ export interface Migration {
    * transaction, where foreign keys are enforced and `PRAGMA foreign_keys` cannot change: a step that rebuilds a
    * table others reference keeps them valid (or sets `PRAGMA defer_foreign_keys`); `rebuildTable` is only for a
    * table nothing references. It must tolerate a table this step changes not existing yet: the generated DDL that
-   * runs after the steps creates it in its current shape. `addColumn` and `rebuildTable` do both.
+   * runs after the steps creates it in its current shape. `addColumn` and `rebuildTable` do both. A line for the
+   * person, naming a damaged row the step left out, goes to `say`: the open writes it on its error output once its
+   * transaction has committed, so a row is named once, and only by a step the file records as run.
    */
-  up(database: RerailDatabase): void;
+  up(database: RerailDatabase, say: (line: string) => void): void;
 }
 
 /** The step that keeps each rule provenance once; `rule-provenance-move.ts` moves what audits held before it. */
@@ -83,13 +85,15 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
   {
     // The derived audit history the dashboard reads (`audit-history.ts`), filled from the audits a file already
     // holds. Steps run before the DDL, so the tables and the backfill are written out here, frozen as this step
-    // introduced them; the triggers that keep the tables current come with the DDL right after. No floor: an older
-    // build never reads these tables, and its writes to `audits` reach them through the triggers.
+    // introduced them; the triggers that keep the tables current come with the DDL right after. An audit whose stored
+    // violations or rule revisions do not read is left out of what they give and named (`sayHistoryLeftOut`). No floor:
+    // an older build never reads these tables, and its writes to `audits` reach them through the triggers.
     id: "audit-history-derived-tables",
-    up(database) {
+    up(database, say) {
       if (database.all(sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audits'`).length === 0) return;
       for (const statement of AUDIT_HISTORY_TABLES) database.run(sql.raw(statement));
       for (const statement of AUDIT_HISTORY_BACKFILL) database.run(sql.raw(statement));
+      sayHistoryLeftOut(database, say);
     },
   },
   {
@@ -101,11 +105,11 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
-    // Rules created by you, and packs Rerail does not publish, run in Log only until a person approves their content
-    // (`rule-approval.ts`). The library rules a file already holds were in force before approvals existed, so each is
-    // recorded approved at the content it has; only new rules and later edits wait. Steps run before the DDL, so the
-    // table is created here as this step introduced it. No floor: an older build never reads the table, and runs
-    // every rule as before.
+    // Rules created by you, and packs Rerail does not publish, ran in Log only until a person approved their content
+    // (until `rule-approvals-retired`). The library rules a file already held were in force before approvals
+    // existed, so each was recorded approved at the content it had; only new rules and later edits waited. Steps run
+    // before the DDL, so the table is created here as this step introduced it. No floor: an older build never reads
+    // the table, and runs every rule as before.
     id: "rule-approvals",
     up(database) {
       database.run(sql.raw(RULE_APPROVALS_TABLE));
@@ -171,15 +175,16 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
   {
     // An audit's `origin`: `ongoing`, or `scan` for one someone asked for, whose violations the dashboard leaves out.
     // The four triggers that derive history from `audits` are dropped, and the DDL right after creates them again
-    // skipping scans. The scans a file already holds are marked where it still names them (`markRecordedScans`). No
-    // floor: an older build never reads the column, its inserts take the default, and it creates a trigger only when
-    // the trigger is missing, so it keeps these.
+    // skipping scans. The scans a file already holds are marked where it still names them (`markRecordedScans`), and a
+    // scan request whose stored audit ids do not read is left out and named (`markRequestedScans`). No floor: an older
+    // build never reads the column, its inserts take the default, and it creates a trigger only when the trigger is
+    // missing, so it keeps these.
     id: "audits-origin",
-    up(database) {
+    up(database, say) {
       for (const trigger of ["audits_history_insert", "audits_history_violations_append", "audits_history_violations_update", "audits_history_rule_set_update"])
         database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
       addColumn(database, "audits", "origin", `text DEFAULT 'ongoing' NOT NULL CONSTRAINT "audits_origin" CHECK("audits"."origin" IN ('ongoing', 'scan'))`);
-      markRecordedScans(database);
+      markRecordedScans(database, say);
     },
   },
   {
@@ -226,6 +231,92 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "analysis_scope_release_probes", "last_error", "text");
     },
   },
+  {
+    // Rule approval is gone: every rule and pack runs as it is set, and a copy of a rule switches the original off
+    // where it is added when it is made (`copyRerailRuleToLibrary`), not at its first approval. A copy that was still
+    // waiting for that first approval (no approval recorded for it since it was created) switches its original off
+    // here, wherever it is added, as that approval would have, so the copy and its original do not both run. The
+    // setting is a person's (no origin), so calibrating the lint config never turns the original back on.
+    // `rule_approvals` stays, unread: an older build sharing the file still reads it. No floor: an older build reads
+    // these settings as before, and runs the copy in Log until someone approves it there.
+    id: "rule-approvals-retired",
+    up(database) {
+      const tables = sql`SELECT 1 FROM sqlite_master WHERE type = 'table'
+        AND name IN ('library_rules', 'rule_approvals', 'rule_attachments', 'rule_settings')`;
+      if (database.all(tables).length < 4) return;
+      database.run(sql`INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, \`on\`, mode, updated_at)
+        SELECT 'repository', a.repository_key, a.folder, 'rule', l.copied_from_rule_id, 0, NULL, ${Date.now()}
+        FROM library_rules l JOIN rule_attachments a ON a.source_kind = 'library_rule' AND a.source_id = l.rule_id
+        WHERE l.copied_from_rule_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM rule_approvals r
+          WHERE r.subject_kind = 'rule' AND r.subject_id = l.rule_id AND r.approved_at >= l.created_at)
+        ON CONFLICT (owner_kind, owner_id, folder, target_kind, target_id) DO UPDATE SET \`on\` = 0, origin = NULL, updated_at = excluded.updated_at`);
+    },
+  },
+  {
+    // Attribution (docs/attribution-registry.md): an audit's `attribution` and `log_reason`, the derived violations'
+    // copy of the attribution, the rollup's `last_steered_at` (a violation steered anywhere counts as steered, #1031),
+    // and a session's lineage (`dispatched_by_*`). `audit_claimants` and `provenance_claims` are new tables, which the
+    // DDL creates. `audits` is not rebuilt (see `audits-repository-owner`): its columns are added in place. The history
+    // triggers are dropped, and the DDL right after creates them again carrying the attribution and leaving
+    // unattributed violations out of the rollup. The changes the walk of other worktrees found no session made become
+    // `unattributed`, and what was derived from them is repaired (`UNATTRIBUTED_REPAIR`): the ongoing audits no session
+    // owns, and those an older build recorded as a session's own, in Log, in a checkout other than the session's
+    // (`OTHER_WORKTREE_AUDITS`), which move to the repository as this build records an unattributed change (#1034). A
+    // session's Log audit of another writer's change in its own checkout cannot be told apart, and stays null. No floor:
+    // an older build never reads the new columns or tables, its audits take a null attribution, which counts as before,
+    // and it creates a trigger only when the trigger is missing, so it keeps these.
+    id: "audit-attribution",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      addColumn(database, "audits", "attribution",
+        `text CONSTRAINT "audits_attribution" CHECK("audits"."attribution" IN ('writer', 'tie', 'unattributed'))`);
+      addColumn(database, "audits", "log_reason",
+        `text CONSTRAINT "audits_log_reason" CHECK("audits"."log_reason" IN ('rule', 'approval', 'unattributed', 'rewind'))`);
+      addColumn(database, "audit_violations", "attribution", "text");
+      addColumn(database, "audit_violations_staging", "attribution", "text");
+      addColumn(database, "rule_violation_rollup", "last_steered_at", "integer");
+      addColumn(database, "sessions", "dispatched_by_session_id", "text");
+      addColumn(database, "sessions", "dispatched_by_agent_id", "text");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("audits")) return;
+      const history = ["audit_violations", "audit_rule_set_uses", "rule_violation_rollup"].every(table => tables.has(table));
+      if (tables.has("sessions") && tables.has("checkouts")) {
+        database.run(sql.raw(OTHER_WORKTREE_AUDITS));
+        // Only the owner and attribution columns change, to values their CHECKs take: the rows' own CHECKs, which a
+        // damaged row fails, have nothing to say about them.
+        withoutRowChecks(database, () => database.run(sql.raw(MOVE_OTHER_WORKTREE_AUDITS)));
+        if (history) for (const statement of OTHER_WORKTREE_REPAIR) database.run(sql.raw(statement));
+        database.run(sql.raw("DROP TABLE temp.other_worktree_audits"));
+      }
+      // Only the new column changes, and its value meets its CHECK, as above.
+      withoutRowChecks(database, () => database.run(sql.raw(MARK_UNATTRIBUTED_AUDITS)));
+      if (history) for (const statement of UNATTRIBUTED_REPAIR) database.run(sql.raw(statement));
+    },
+  },
+  {
+    // A library rule's `changed_by_agent`: whether a coding agent wrote it as it is now, so such a JSON code rule runs on
+    // no file named like one holding secrets. Rules the file holds were written before the record, and are taken as a
+    // person's. No floor: an older build never reads the column, and its inserts take the default.
+    id: "library-rules-changed-by-agent",
+    up(database) {
+      addColumn(database, "library_rules", "changed_by_agent", "integer DEFAULT false NOT NULL");
+    },
+  },
+  {
+    // A checkout's `accepted`: false for one a recording no person asked for filed under a repository Rerail already
+    // knew by its remote, or by a clone id no recorded checkout's Git lists it under, which a coding agent in the folder
+    // can set; such a checkout places no coding agent in that repository until a person accepts it. `accepted_by_person`:
+    // a person recorded or accepted it. The checkouts a file holds were recorded before the record, and are taken as a
+    // person's. No floor: an older build never reads the columns, and its inserts take the defaults, not accepted, so a
+    // checkout it records places no coding agent until a person runs this build's rerail start there.
+    id: "checkouts-accepted",
+    up(database) {
+      addColumn(database, "checkouts", "accepted", "integer DEFAULT false NOT NULL");
+      addColumn(database, "checkouts", "accepted_by_person", "integer DEFAULT false NOT NULL");
+      const hasCheckouts = database.all(sql`SELECT 1 FROM pragma_table_info('checkouts')`).length > 0;
+      if (hasCheckouts) database.run(sql`UPDATE checkouts SET accepted = true, accepted_by_person = true`);
+    },
+  },
 ];
 
 /**
@@ -235,17 +326,76 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
  * interrupted or failed first repository audit, replaced it, and the first audit it named stays `ongoing`. Nothing
  * else tells such an audit apart: an ongoing audit of the repository scope looks the same.
  */
-function markRecordedScans(database: RerailDatabase): void {
+function markRecordedScans(database: RerailDatabase, say: (line: string) => void): void {
   const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
   if (!tables.has("audits")) return;
-  if (tables.has("audit_requests")) database.run(sql.raw(MARK_REQUESTED_SCANS));
+  if (tables.has("audit_requests")) markRequestedScans(database, say);
   if (tables.has("repository_audits")) database.run(sql.raw(MARK_REPOSITORY_AUDIT_SCANS));
   if (tables.has("audit_violations")) for (const statement of SCAN_HISTORY_REPAIR) database.run(sql.raw(statement));
 }
 
-/** `audits-origin`: the audits `rerail scan --session` (an audit request) recorded are scans. */
+/**
+ * `audits-origin`: the audits `rerail scan --session` (an audit request) recorded are scans. A request whose stored audit
+ * ids are no JSON array (`isJsonArray`) is left out, and named on the error output of the process whose open runs the
+ * step: `daemon.log` in the daemon. The audits it ran stay in the session's history, as before the step, and stay there
+ * once the row is mended, since the step runs once.
+ */
+function markRequestedScans(database: RerailDatabase, say: (line: string) => void): void {
+  database.run(sql.raw(MARK_REQUESTED_SCANS));
+  const file = database.$client.name;
+  for (const request of unreadRows(database, "audit_requests", "audit_ids_json", "id || ' of session ' || session_id")) {
+    say(`rerail: ${file}: marking the scans recorded before this Rerail's upgrade leaves out scan request ${request}: `
+      + "the audit_ids_json of its audit_requests row is not a JSON array, which only a damaged file or a hand edit leaves, so "
+      + "the audits it ran stay in the session's history, even once the row is mended.\n");
+  }
+}
+
+/** `markRequestedScans`' mark, over the requests whose audit ids are a JSON array (`listOrNone`). */
 const MARK_REQUESTED_SCANS = `UPDATE audits SET origin = 'scan' WHERE audit_id IN (
-    SELECT requested.value FROM audit_requests request, json_each(request.audit_ids_json) requested)`;
+    SELECT requested.value FROM audit_requests request, json_each(${listOrNone("request.audit_ids_json")}) requested)`;
+
+/**
+ * `audit-history-derived-tables`: names each audit whose violations or rule revisions its backfill read as no items (no
+ * JSON array, `isJsonArray`), as `markRequestedScans` names a request. The history then holds none of its violations,
+ * or none of the rules it ran; its own row is left as it is.
+ */
+function sayHistoryLeftOut(database: RerailDatabase, say: (line: string) => void): void {
+  const file = database.$client.name;
+  const lists = [["violations_json", "the violations of audit"], ["rule_revisions_json", "the rules run by audit"]] as const;
+  for (const [column, what] of lists) {
+    for (const auditId of unreadRows(database, "audits", column, "audit_id")) {
+      say(`rerail: ${file}: filling the violation history from the audits recorded before this Rerail's upgrade leaves `
+        + `out ${what} ${auditId}: the ${column} of its audits row is not a JSON array, which only a damaged file or a hand edit leaves.\n`);
+    }
+  }
+}
+
+/**
+ * Whether the text the SQL expression `value` gives is a JSON array, in SQL that never fails its statement: `json_valid`
+ * comes first, since `json_type` and `json_each` fail the whole statement on text that is not JSON. Only a damaged file
+ * or a hand edit leaves such text where Rerail stores a list, and a step whose statement failed on it failed the open,
+ * at every open, since a failed step runs again. A step reads such a list as no items (`listOrNone`) and names its row
+ * (`unreadRows`) instead, so the row costs its own entries, as `stored-list.ts` has readers do. The rule provenance move
+ * tests the text of an audit's provenance the same way (`holdable`).
+ */
+function isJsonArray(value: string): string {
+  return `CASE WHEN json_valid(${value}) THEN json_type(${value}) = 'array' ELSE 0 END`;
+}
+
+/** The text the SQL expression `value` gives where it is a JSON array (`isJsonArray`), else null, which `json_each` reads as no items. */
+function listOrNone(value: string): string {
+  return `CASE WHEN ${isJsonArray(value)} THEN ${value} END`;
+}
+
+/**
+ * What `nameSql` gives for each row of `table` whose `column` holds no JSON array (`isJsonArray`). `table` and `column`
+ * are checked as identifiers; `nameSql` is a trusted SQL expression over the row, which each caller writes as a literal,
+ * and goes into the statement as it is.
+ */
+function unreadRows(database: RerailDatabase, table: string, column: string, nameSql: string): string[] {
+  return database.all<{ name: string }>(sql.raw(`SELECT ${nameSql} AS name FROM ${identifier(table)} WHERE NOT ${isJsonArray(identifier(column))}`))
+    .map(row => row.name);
+}
 
 /** `audits-origin`: the first repository audit each checkout's row still names is a scan. */
 const MARK_REPOSITORY_AUDIT_SCANS = `UPDATE audits SET origin = 'scan'
@@ -272,6 +422,101 @@ const SCAN_HISTORY_REPAIR: readonly string[] = [
       ON kept.session_id = scanned.session_id AND kept.rule_id = scanned.rule_id AND kept.violation_key = scanned.violation_key
     GROUP BY kept.session_id, kept.rule_id, kept.violation_key`,
   "DROP TABLE temp.scan_violation_keys",
+];
+
+/** `audit-attribution`: the ongoing audits no session owns are unattributed. */
+const MARK_UNATTRIBUTED_AUDITS = `UPDATE audits SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND origin = 'ongoing' AND attribution IS NULL`;
+
+/**
+ * `audit-attribution`: the ongoing Log audits an older build recorded as a session's own in a checkout other than the
+ * session's, each with its session and the repository that owns it now (the checkout's, else the session's). Each open
+ * session then audited the other worktrees of its repository in Log as its own (#1034). The session's checkout is the
+ * recorded checkout holding its folder, the deepest one; a session whose folder no recorded checkout holds is left
+ * alone. Checkouts are compared, so a worktree nested under the session's folder (`.claude/worktrees/…`) is another
+ * checkout, and one holding the session's folder, which the session works in, is not.
+ */
+const OTHER_WORKTREE_AUDITS = `CREATE TEMP TABLE other_worktree_audits AS
+  -- Once per session: inlined, each audit's row would look its session's checkout up again.
+  WITH homes AS MATERIALIZED (
+    SELECT session.session_id, session.cwd, session.repository_id, (
+      SELECT home.checkout_path FROM checkouts home
+      WHERE session.cwd = home.checkout_path OR substr(session.cwd, 1, length(home.checkout_path) + 1) IN (home.checkout_path || '/', home.checkout_path || '\\')
+      ORDER BY length(home.checkout_path) DESC LIMIT 1
+    ) AS home
+    FROM sessions session
+  )
+  SELECT audit.audit_id, audit.session_id, coalesce(owner.repository_key, homes.repository_id) AS repository_id
+  FROM audits audit
+  JOIN homes ON homes.session_id = audit.session_id AND homes.home IS NOT NULL
+  LEFT JOIN checkouts owner ON owner.checkout_path = audit.workspace_root
+  WHERE audit.origin = 'ongoing' AND audit.mode = 'log' AND audit.attribution IS NULL
+    AND audit.workspace_root <> homes.home AND audit.workspace_root <> homes.cwd
+    AND substr(homes.cwd, 1, length(audit.workspace_root) + 1) NOT IN (audit.workspace_root || '/', audit.workspace_root || '\\')
+    AND coalesce(owner.repository_key, homes.repository_id) IS NOT NULL`;
+
+/** Moves each audit of `other_worktree_audits` to its repository, unattributed, recorded by the session that ran it. */
+const MOVE_OTHER_WORKTREE_AUDITS = `UPDATE audits SET session_id = NULL, repository_id = moved.repository_id, recorded_by = moved.session_id,
+    attribution = 'unattributed', log_reason = 'unattributed'
+  FROM temp.other_worktree_audits moved WHERE audits.audit_id = moved.audit_id`;
+
+/**
+ * The derived violations of the audits `MOVE_OTHER_WORKTREE_AUDITS` moved go with them, and each of their sessions'
+ * rollup rows of those keys is recomputed from the sightings that still count (or dropped). `UNATTRIBUTED_REPAIR`
+ * then drops their rule sets' uses and recomputes the repository's rows.
+ */
+const OTHER_WORKTREE_REPAIR: readonly string[] = [
+  `CREATE TEMP TABLE other_worktree_keys AS
+    SELECT DISTINCT violation.session_id, violation.rule_id, violation.violation_key
+    FROM audit_violations violation JOIN temp.other_worktree_audits moved ON moved.audit_id = violation.audit_id
+    WHERE violation.rule_id IS NOT NULL AND violation.session_id IS NOT NULL`,
+  `UPDATE audit_violations SET session_id = NULL, repository_id = moved.repository_id, attribution = 'unattributed'
+    FROM temp.other_worktree_audits moved WHERE audit_violations.audit_id = moved.audit_id`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NOT NULL
+    AND (session_id, rule_id, violation_key) IN (SELECT session_id, rule_id, violation_key FROM temp.other_worktree_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at)
+    SELECT kept.session_id, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END)
+    FROM temp.other_worktree_keys moved
+    JOIN audit_violations kept
+      ON kept.session_id = moved.session_id AND kept.rule_id = moved.rule_id AND kept.violation_key = moved.violation_key
+        AND kept.attribution IS NOT 'unattributed'
+    GROUP BY kept.session_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.other_worktree_keys",
+];
+
+/**
+ * `audit-attribution`'s repair: the derived violations of the audits it marked take their attribution, their rule sets'
+ * uses go, and each repository rollup row of their keys is recomputed from the sightings that count (or dropped); then
+ * every rollup row takes its latest steered sighting. It does the rollup's work itself: the triggers are dropped.
+ */
+const UNATTRIBUTED_REPAIR: readonly string[] = [
+  `UPDATE audit_violations SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')`,
+  "DELETE FROM audit_rule_set_uses WHERE audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')",
+  `CREATE TEMP TABLE unattributed_violation_keys AS
+    SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
+    WHERE attribution = 'unattributed' AND rule_id IS NOT NULL`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NULL
+    AND (repository_id, rule_id, violation_key) IN (SELECT repository_id, rule_id, violation_key FROM temp.unattributed_violation_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id)
+    SELECT NULL, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END), kept.repository_id
+    FROM temp.unattributed_violation_keys unattributed
+    JOIN audit_violations kept
+      ON kept.session_id IS NULL AND kept.repository_id = unattributed.repository_id AND kept.rule_id = unattributed.rule_id
+        AND kept.violation_key = unattributed.violation_key AND kept.attribution IS NOT 'unattributed'
+    GROUP BY kept.repository_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.unattributed_violation_keys",
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id = rule_violation_rollup.session_id AND steered.rule_id = rule_violation_rollup.rule_id
+        AND steered.violation_key = rule_violation_rollup.violation_key AND steered.logged = 0)
+    WHERE session_id IS NOT NULL`,
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id IS NULL AND steered.repository_id = rule_violation_rollup.repository_id
+        AND steered.rule_id = rule_violation_rollup.rule_id AND steered.violation_key = rule_violation_rollup.violation_key
+        AND steered.logged = 0 AND steered.attribution IS NOT 'unattributed')
+    WHERE session_id IS NULL`,
 ];
 
 /**
@@ -327,7 +572,9 @@ const AUDIT_HISTORY_TABLES: readonly string[] = [
 /**
  * The audits a file holds, replayed into those tables as the triggers would have built them: one row per distinct
  * (rule, violation key) in each audit at its first copy, `logged` when any copy was in Log mode; each key's latest
- * sighting; each audit's rule set. The violation key is `audit-history.ts`'s `violationKeySql`.
+ * sighting; each audit's rule set. The violation key is `audit-history.ts`'s `violationKeySql`. A list that is no JSON
+ * array reads as no items (`listOrNone`), and an item that is no JSON object is passed over before `json_extract`
+ * reads it (it fails the statement on a string): each costs its own entries, never the open.
  */
 const AUDIT_HISTORY_BACKFILL: readonly string[] = [
   `INSERT INTO audit_violations (audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged)
@@ -344,7 +591,8 @@ const AUDIT_HISTORY_BACKFILL: readonly string[] = [
           AS violation_key,
         row_number() OVER copies AS copy,
         max(coalesce(json_extract(violation.value, '$.mode') = 'log', 0)) OVER copies AS logged
-      FROM audits audit, json_each(audit.violations_json) violation
+      FROM audits audit, json_each(${listOrNone("audit.violations_json")}) violation
+      WHERE violation.type = 'object'
       WINDOW copies AS (PARTITION BY audit.audit_id, json_extract(violation.value, '$.ruleId'),
         coalesce(json_extract(violation.value, '$.clauseId'), '') || char(31) || coalesce(json_extract(violation.value, '$.path'), '')
           || char(31) || coalesce(json_extract(violation.value, '$.span'), '') || char(31) || coalesce(json_extract(violation.value, '$.code'), '')
@@ -358,8 +606,8 @@ const AUDIT_HISTORY_BACKFILL: readonly string[] = [
   "INSERT INTO audit_rule_sets (rule_revisions_json) SELECT DISTINCT rule_revisions_json FROM audits",
   `INSERT INTO audit_rule_set_rules (rule_set_id, rule_id)
     SELECT DISTINCT rule_set.rule_set_id, json_extract(revision.value, '$.ruleId')
-    FROM audit_rule_sets rule_set, json_each(rule_set.rule_revisions_json) revision
-    WHERE json_extract(revision.value, '$.ruleId') IS NOT NULL`,
+    FROM audit_rule_sets rule_set, json_each(${listOrNone("rule_set.rule_revisions_json")}) revision
+    WHERE json_extract(CASE revision.type WHEN 'object' THEN revision.value END, '$.ruleId') IS NOT NULL`,
   `INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id)
     SELECT audit.audit_id, audit.session_id, audit.started_at, rule_set.rule_set_id
     FROM audits audit JOIN audit_rule_sets rule_set ON rule_set.rule_revisions_json = audit.rule_revisions_json`,
@@ -397,12 +645,33 @@ function identifier(name: string): string {
 /**
  * Adds `column` to `table` with `definition` (`text`, `integer DEFAULT 0 NOT NULL`, ...), unless the table does
  * not exist yet or already has the column. SQLite adds a column in place without copying the table; a
- * `NOT NULL` column needs a `DEFAULT`.
+ * `NOT NULL` column needs a `DEFAULT`, and a column with a CHECK a `DEFAULT` that meets it. The column goes in with
+ * the rows' CHECKs off (`withoutRowChecks`), so one row a damaged file left fails no step. A column added with a
+ * CHECK therefore has its `DEFAULT` unchecked against the rows that exist, so a step that adds such a column checks
+ * them itself.
  */
 export function addColumn(database: RerailDatabase, table: string, column: string, definition: string): void {
   const columns = database.all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`);
   if (columns.length === 0 || columns.some(existing => existing.name === column)) return;
-  database.run(sql.raw(`ALTER TABLE ${identifier(table)} ADD COLUMN ${identifier(column)} ${definition}`));
+  withoutRowChecks(database, () => database.run(sql.raw(`ALTER TABLE ${identifier(table)} ADD COLUMN ${identifier(column)} ${definition}`)));
+}
+
+/**
+ * Runs `change` with this connection's CHECK constraints off, and puts the setting back: for an `ALTER TABLE ... ADD
+ * COLUMN` whose column has a CHECK of its own, for which SQLite checks every row against every CHECK of the table
+ * (`pragma_quick_check`). One row whose stored JSON a damaged file or a hand edit left fails such a CHECK, and with it
+ * the step and the open, at every open. The new column's default meets its own CHECK, and the other CHECKs are the
+ * rows' own, which no step changes: checking them adds only that failure.
+ */
+function withoutRowChecks(database: RerailDatabase, change: () => void): void {
+  const client = database.$client;
+  const before = client.pragma("ignore_check_constraints", { simple: true }) as number;
+  client.pragma("ignore_check_constraints = ON");
+  try {
+    change();
+  } finally {
+    client.pragma(`ignore_check_constraints = ${before === 1 ? "ON" : "OFF"}`);
+  }
 }
 
 /** The steps of `migrations` an existing file has not recorded, in list order; every step for a file without the record. */
@@ -459,16 +728,17 @@ function dropNotNull(database: RerailDatabase, table: string, column: string): v
 /**
  * Brings a file a writer holds under `BEGIN IMMEDIATE` to the current shape and returns the floor to stamp.
  * A new file (`fresh`) gets the DDL and every step recorded as run without running it. An existing file
- * runs the steps it has not recorded, in order, then the DDL, which only creates what is missing.
+ * runs the steps it has not recorded, in order, then the DDL, which only creates what is missing. Each step's
+ * lines for the person go to `say`, for the caller to write once it has committed.
  */
 export function migrate(
   database: RerailDatabase,
-  { fresh, floor }: { fresh: boolean; floor: number },
+  { fresh, floor, say }: { fresh: boolean; floor: number; say: (line: string) => void },
   statements: readonly string[],
   migrations: readonly Migration[],
 ): number {
   const pending = fresh ? [] : pendingMigrations(database, migrations);
-  for (const migration of pending) migration.up(database);
+  pending.forEach(migration => migration.up(database, say));
   for (const statement of statements) database.run(sql.raw(statement));
   const recorded = fresh ? migrations : pending;
   const appliedAt = Date.now();

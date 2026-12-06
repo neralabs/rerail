@@ -11,12 +11,14 @@
 //                         "unknown"
 //   spec_package(n, m)    the package target n loads: "@a/b/c" gives "@a/b", "lodash/fp" "lodash", a built-in its
 //                         module ("node:fs/promises" gives "fs"); relative names have none
-//   spec_resolved(n, file)    PROPOSED core input: the file n resolves to, from n's document, as the plugin's
-//                         resolver finds it (below); no row when resolution fails
+//   spec_resolved(n, file)    the file n resolves to, from n's document, as the plugin's resolver finds it (below);
+//                         no row when resolution fails; the name itself where it resolves to no file (spec_no_file)
+//   spec_no_file(n)       n resolves, but to no file: a built-in's fallback or an alias to `false` (the resolver's
+//                         `Ignored`, answered as the name itself)
 //   spec_failed(n)        resolution fails (the plugin's resolveError): no file, and not a data: or http(s):
 //                         import, which the plugin takes as found
 //   node_target_file(n, file) the plugin's target.filePath: the resolved file; for a relative or absolute name
-//                         whose resolution fails, the path it names
+//                         whose resolution fails, the path it names; none where n resolves to no file
 //   pkg_lists(d, m)       document d's package.json names m: its own name, or a key of dependencies,
 //                         devDependencies, peerDependencies or optionalDependencies, there or in the workspace
 //                         root that lists d's package among its workspaces
@@ -46,17 +48,22 @@
 // (Node's conditions "node", "require", plus "import" for imports and "types" for type imports; `main` and index
 // files for require and packages; tryExtensions .js, .json, .node, .mjs, .cjs, and for TypeScript files the
 // tsconfig `paths` aliases and the .js -> .ts extension map), reading node_modules, which the repository walk
-// skips. Until core has it, it is declared here and has no rows: every target then fails to resolve.
+// skips. Resolution reads other files, so a file's own part cannot answer it: the phase node_resolve
+// (phases/node_resolve.rerail) resolves each file's specifiers, and hands the files on by path.
 //
 // Builds on tsx/values (api_use for the global require and require.resolve, const_str, first_arg), tsx/node
-// (builtin_spec, the Node.js module table), tsx/node-package (pkg_file) and core (package_for, package_field,
-// tsconfig_for, tsconfig_path).
+// (builtin_spec, the Node.js module table), tsx/node-package (pkg_file), tsx/project (tsconfig_for, tsconfig_path:
+// ECMAScript's project reader, decision 0710) and core (package_for, package_field).
 
 #include "tsx/node.rerail"   // builtin_spec
 #include "tsx/node-package.rerail"
+#include "tsx/project.rerail"  // tsconfig, tsconfig_for, tsconfig_path
 
+// spec_resolved(n, f): the phase node_resolve's answer for n's file, specifier and style, read at n's own path. The
+// phase resolves every string a specifier may be (a superset of node_target's), so each of node_target's is asked.
+.decl node_resolve__file_at(p: symbol, x: symbol, st: symbol, f: symbol) by_path 3
 .decl spec_resolved(n: node, file: symbol)
-.input spec_resolved
+spec_resolved(n, f) :- node_target(n, x, st), docof(n, d), doc(d, p, _), node_resolve__file_at(p, x, st, f).
 
 // The global require, as values.rerail traces it: a CommonJS file's require, `const r = require; r(x)`, and
 // require.resolve. (Rows for values.rerail's tables; the same rows may come with other tables.)
@@ -99,8 +106,13 @@ spec_package(n, m) :- spec_kind(n, "node"), node_target(n, x, _), match("(node:)
 spec_failed(n) :- node_target(n, _, _), !spec_resolved(n, _), !spec_as_is(n).
 .decl spec_as_is(n: node)  // a data: or http(s): import, whose name is its file
 spec_as_is(n) :- node_target(n, _, "import"), (spec_kind(n, "data") ; spec_kind(n, "http")).
+// spec_no_file(n): the resolver answers a target that resolves to no file with its own name. A file it finds is a
+// path (in node_modules, or outside the root), never a bare name; a data: or http(s): import's file is its name.
+.decl spec_no_file(n: node)
+spec_no_file(n) :- node_target(n, x, _), spec_resolved(n, x), (spec_kind(n, "npm") ; spec_kind(n, "node") ;
+    spec_kind(n, "unknown")).
 .decl node_target_file(n: node, file: symbol)
-node_target_file(n, f) :- node_target(n, _, _), spec_resolved(n, f).
+node_target_file(n, f) :- node_target(n, _, _), spec_resolved(n, f), !spec_no_file(n).
 node_target_file(n, @join(@dir(p), x)) :- node_target(n, x, _), !spec_resolved(n, _), spec_kind(n, "relative"), docof(n, d),
     doc(d, p, _).
 node_target_file(n, x) :- node_target(n, x, _), !spec_resolved(n, _), spec_kind(n, "absolute").
@@ -126,10 +138,13 @@ pkg_ws_nearer(dir, root) :- pkg_ws_in(dir, root), pkg_ws_in(dir, r), strlen(r) >
 pkg_ws_in(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 0), glob(p, rel), !pkg_ws_out(dir, root).
 .decl pkg_ws_out(dir: symbol, root: symbol)
 pkg_ws_out(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 1), glob(p, rel).
-.decl pkg_ws_pat(root: symbol, p: symbol, neg: number) staged // "./pkgs/*/" gives "pkgs/*"; "!x" is negated
-pkg_ws_pat(root, @replace_all(@replace_all(q, "^\\./", ""), "/+$", ""), n) :- package_field(root, k, raw),
+// "./pkgs/*/" gives "pkgs/*"; "!x" is negated; an extglob group "@(packages|apps)/*", which the plugin's matcher
+// reads, is the glob's alternatives "{packages,apps}/*".
+.decl pkg_ws_pat(root: symbol, p: symbol, neg: number) staged
+pkg_ws_pat(root, @replace_all(@replace_all(t, "@\\(([^()]*)\\)", "{${1}}"), "\\|", ","), n) :- package_field(root, k, raw),
     match("workspaces/([0-9]+|packages/[0-9]+)", k),
-    (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "".
+    (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "",
+    t = @replace_all(@replace_all(q, "^\\./", ""), "/+$", "").
 .decl pkg_ws_rel(dir: symbol, root: symbol, rel: symbol)  // dir's path from root, a package.json above it
 pkg_ws_rel(dir, "", dir) :- pkg_file(_, dir, _), dir != "", pkg_ws_pat("", _, _).
 pkg_ws_rel(dir, root, substr(dir, strlen(root) + 1, strlen(dir) - strlen(root) - 1)) :- pkg_file(_, dir, _),

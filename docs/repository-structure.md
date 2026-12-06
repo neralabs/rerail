@@ -38,9 +38,11 @@ Some trees stay in git outside this layout, by decision, each through a named ex
 metrics it would fail, with a reason per path:
 
 - **`kept-records` / `workbench`:** the engine line's design notes (`docs/final-shape/`, `docs/rule-engine-direction/`)
-  and its `.rerail` workbench (`docs/rule-syntax/`): rule translations beside their source documents, one `.rerail` per rule
-  with the scripts that generate or check it, and the `.rerail` library the engine embeds. They are records, kept as
-  written.
+  and its `.rerail` workbench (`docs/rule-syntax/`): the shipped packs' JSON originals
+  (`docs/rule-syntax/packs/<pack>/originals/`, the rule documents their `.rerail` rules replaced) with each
+  translation's notes, results and table scripts, the rr and python-main rule sets with the scripts that generate or
+  check them, and the `.rerail` library the engine embeds.
+  They are records, kept as written.
 - **`engine-layout`:** directories and files of the engine line (`native/`, its tests, `tools/cratify/`) whose layout,
   names or storage are settled with their owner in a follow-up, listed by exact path, never by glob.
 
@@ -210,9 +212,10 @@ Exemptions `workbench` (an include of `docs/rule-syntax/**`, the `.rerail` libra
 
 Every test file is under `test/`, `integration/` or `e2e/`. `e2e/` holds the dashboard's Playwright browser specs,
 kept out of `test/` because vitest runs every spec file under it. Exemptions: `data-roots` (upstream projects'
-copied tests), `workbench-samples` (the workbench explorer's sample sources) and `rule-cases` (a pack rule's cases,
-`docs/rule-syntax/packs/<pack>/cases/<rule>/` or `packs/<id>/cases/<rule>/`, the small repository its `.test` blocks
-read, named as the code they stand for), both [Kept as they are](#kept-as-they-are). Rust `#[cfg(test)]` modules are
+copied tests and a published pack's cases under `packs/<id>/upstream/`), `workbench-samples` (the workbench explorer's
+sample sources) and `rule-cases` (a workbench rule's cases, `docs/rule-syntax/packs/<pack>/cases/<rule>/`, the small
+repository its `.test` blocks read, named as the code they stand for), both [Kept as they are](#kept-as-they-are). A
+published pack's cases are pack test data, never in git. Rust `#[cfg(test)]` modules are
 part of the crate and not counted.
 
 ### 6. Generators follow one known pattern — target 0 misplaced
@@ -446,8 +449,9 @@ A file is generated when it is named `*.generated.*`, or its first five lines sa
 at-sign generated tag, or say "do not edit". Commentable means not JSON and not binary.
 
 Exemptions: `data-roots` (pack test data follows the fixtures convention), `tool-owned` (`*.lock`,
-`package-lock.json`, `.changeset/README.md`), `vendored` (upstream's own markers), and `workbench` and
-`engine-layout` ([Kept as they are](#kept-as-they-are)). The manifest and this gate are not scanned.
+`package-lock.json`, `.changeset/README.md`), `vendored` (upstream's own markers), `pack-data-waiting` (a file in a
+tool-pack's `publish/`, such as a rule case's Prisma `migration_lock.toml`, which #3 keeps from merging), and
+`workbench` and `engine-layout` ([Kept as they are](#kept-as-they-are)). The manifest and this gate are not scanned.
 
 </details>
 

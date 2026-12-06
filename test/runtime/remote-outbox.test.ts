@@ -493,7 +493,7 @@ describe("remote sink outbox", () => {
   /** An audit the repository owns (a change in another worktree no session made), of a checkout of {@link REPOSITORY}. */
   function seedRepositoryAudit(sessionId: string): string {
     const database = new Database(databasePath());
-    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/work/w', ?, 'c', 1, 1)").run(REPOSITORY);
+    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/work/w', ?, 'c', 1, 1, 1)").run(REPOSITORY);
     database.close();
     const audits = new SqliteAuditStore(databasePath());
     const auditId = audits.start({
@@ -520,6 +520,27 @@ describe("remote sink outbox", () => {
     expect(records.filter(item => item.type === "audit").map(item => [item.id, item.sessionId, item.repositoryKey]))
       .toEqual(expect.arrayContaining([[sessions, sessionId, null], [owned, null, REPOSITORY]]));
     expect(records.find(item => item.type === "violation" && item.auditId === owned)).toMatchObject({ sessionId: null, logged: true });
+  });
+
+  it("sends an audit's attribution, log reason and claimants, and sends again an audit the upgrade marked unattributed, its violations with it", async () => {
+    const { sessionId, auditId: sessions } = seed();
+    const owned = seedRepositoryAudit(sessionId);
+    addRemote({ url: sink.url, token: "test-token", content: true }, home);
+    await outbox().sync({ force: true });
+    const first = sink.requests[0]!.records;
+    expect(first.find(item => item.type === "audit" && item.id === owned)).toMatchObject({ attribution: null, logReason: null, claimants: [] });
+    // A violation from before attribution carries none, so the update that added it resends none of them.
+    expect(first.find(item => item.type === "violation" && item.auditId === owned)).not.toHaveProperty("attribution");
+
+    // As the upgrade marks an ongoing audit no session owns.
+    const database = new Database(databasePath());
+    database.prepare("UPDATE audits SET attribution = 'unattributed', log_reason = 'unattributed' WHERE audit_id = ?").run(owned);
+    database.close();
+    await outbox().sync({ force: true });
+    const again = sink.requests[1]!.records;
+    expect(again.filter(item => item.type === "audit").map(item => [item.id, item.attribution, item.logReason])).toEqual([[owned, "unattributed", "unattributed"]]);
+    expect(again.find(item => item.type === "violation" && item.auditId === owned)).toMatchObject({ sessionId: null, attribution: "unattributed" });
+    expect(again.some(item => item.id === sessions)).toBe(false);
   });
 
   it("holds back an audit the repository owns while that repository is excluded", async () => {
@@ -571,7 +592,7 @@ describe("remote sink outbox", () => {
     const database = new Database(databasePath());
     // The repository was known by a clone id before it had a remote: sessions from then carry the old key.
     database.prepare("UPDATE repositories SET aliases_json = ? WHERE repository_key = ?").run(JSON.stringify(["clone:old"]), REPOSITORY);
-    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/work/app', ?, 'c', 1, 1)").run(REPOSITORY);
+    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/work/app', ?, 'c', 1, 1, 1)").run(REPOSITORY);
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('old-key', 'omp', '/elsewhere', 'clone:old', 1)").run();
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('by-folder', 'omp', '/work/app/sub', NULL, 1)").run();
     database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('unplaced', 'omp', '/nowhere', NULL, 1)").run();

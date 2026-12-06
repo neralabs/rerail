@@ -159,6 +159,11 @@ pub const STATE: &[(&str, &str, Class, &str)] = &[
     ("src/reactor.rs", "KEPT", Outermost, "the reactor's session between its commands, taken by each command (decision 0204)"),
     ("src/reactor.rs", "SHARED", Outermost, "what the instance's commands share by design (decision 0442): its one caller's object"),
     ("crates/rr_root/src/code_rule_dsl/logic/plan/corpus/test_store.rs", "OWN", Carried, ""),
+    ("crates/rr_root/src/code_rule_dsl/logic/plan/corpus/test_store.rs", "SINKS", Carried, ""),
+    ("crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/guests.rs", "RECORDED", Carried, ""),
+    ("crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/lane.rs", "RUNS", Carried, ""),
+    ("crates/boot/src/code_rule_dsl/tools.rs", "ALONE", Call, "the test's switch to run each policy alone, set and read on its thread within the test's run_policies"),
+    ("src/code_rule_dsl/rr_host/spans.rs", "SHARED", Call, "the spans one request's run read, kept for its findings while its guard lives on this thread; a finding not found reads its file again"),
     ("crates/plan_search/src/code_rule_dsl/logic/plan/keeps.rs", "OWN_OBSERVED", Carried, ""),
     ("crates/prof/src/code_rule_dsl/logic/profile.rs", "DECIDING", Call, "the decisions of the step open on this thread (decision 0269): a pool job's are the profile's alone"),
     ("crates/prof/src/code_rule_dsl/logic/profile.rs", "BEHIND", Thread, "marks the store's writer thread"),
@@ -277,9 +282,31 @@ pub trait Part: Send + Sync {
 pub struct Capture(Vec<(&'static [&'static str], Box<dyn Part>)>);
 
 impl Capture {
+    /// Carries `key` (named `name`) by a clone of its value.
+    pub fn cloned<T: Clone + Send + Sync + 'static>(&mut self, name: &'static [&'static str], key: &'static std::thread::LocalKey<std::cell::RefCell<T>>) {
+        let v = key.with(|c| c.borrow().clone());
+        self.0.push((name, Box::new(Cloned(key, v))));
+    }
+
     /// Carries the thread-locals `names` by `part` (shared state, merged back as the job ends).
     pub fn part(&mut self, names: &'static [&'static str], part: impl Part + 'static) {
         self.0.push((names, Box::new(part)));
+    }
+}
+
+struct Cloned<T: Clone + Send + Sync + 'static>(&'static std::thread::LocalKey<std::cell::RefCell<T>>, T);
+struct RestoreCloned<T: 'static>(&'static std::thread::LocalKey<std::cell::RefCell<T>>, Option<T>);
+impl<T: 'static> Drop for RestoreCloned<T> {
+    fn drop(&mut self) {
+        if let Some(prev) = self.1.take() {
+            self.0.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+}
+impl<T: Clone + Send + Sync + 'static> Part for Cloned<T> {
+    fn enter(&self, into: &mut Entered) {
+        let prev = self.0.with(|c| std::mem::replace(&mut *c.borrow_mut(), self.1.clone()));
+        into.push(RestoreCloned(self.0, Some(prev)));
     }
 }
 

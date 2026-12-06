@@ -9,8 +9,6 @@ import { z } from "zod";
 import {
   languageFor,
   loadNativeBinding,
-  loadPackRuleDocuments,
-  PACKAGE_ROOT,
   resolveNativeBindingPath,
   type NativeBinding,
   type NativeCompiledCodeRuleDsl,
@@ -135,7 +133,11 @@ function capabilities(): string {
   return JSON.stringify({ ...bundled, limits: { maxGraphDepth: 16, ...bundled.limits } });
 }
 
-/** `bundled` is the complexity pack's code rules (core shipped them until it loaded installed packs); semantic kinds read `fixtures/host/benchmark/<kind>`. */
+/**
+ * `bundled` is the complexity pack's code rules (core shipped them until it loaded installed packs), as the JSON code
+ * rules this engine runs: the pack writes them in `.rerail` now, so these are their originals, pinned at
+ * docs/rule-syntax/packs/complexity/originals/. Semantic kinds read `fixtures/host/benchmark/<kind>`.
+ */
 function catalog(kind: CatalogKind): { capabilities: string; documents: RuleDocument[] } {
   if (isSynthetic(kind)) {
     const { clauses } = synthetic[kind];
@@ -146,13 +148,7 @@ function catalog(kind: CatalogKind): { capabilities: string; documents: RuleDocu
       }) }],
     };
   }
-  if (kind === "bundled") {
-    const documents = loadPackRuleDocuments([resolve(PACKAGE_ROOT, "packs", "complexity")]).flatMap(document => document.kind === "code" ? [document.rule] : []).map(rule => {
-      const source = JSON.stringify(rule);
-      return { path: `${rule.id}.json`, source, clauses: clausesSchema.parse(rule).clauses };
-    });
-    return { capabilities: capabilities(), documents: documents.sort((a, b) => compare(a.path, b.path)) };
-  }
+  if (kind === "bundled") return { capabilities: capabilities(), documents: readDocuments(resolve(rerailRoot, "docs", "rule-syntax", "packs", "complexity", "originals")) };
   return { capabilities: capabilities(), documents: readDocuments(fixturesPath("host", "benchmark", kind)).sort((a, b) => compare(a.path, b.path)) };
 }
 export function coverage(documents: RuleDocument[], failures: readonly z.infer<typeof failureSchema>[]) {

@@ -204,8 +204,24 @@ pub fn builtin_phase_dir() -> std::path::PathBuf {
     rerail_store::source_tree::native().join("src/code_rule_dsl/typing/programs")
 }
 
-/// The file of the engine's phase program `name`.
+/// The rule library's phase programs (`docs/rule-syntax/lib/phases`, decision 0710).
+pub fn library_phase_dir() -> std::path::PathBuf {
+    rerail_rr::code_rule_dsl::logic::rr::library().join("phases")
+}
+
+/// The directories a phase program is found in, in order: the library's, then the engine's own.
+pub fn phase_dirs() -> [std::path::PathBuf; 2] {
+    [library_phase_dir(), builtin_phase_dir()]
+}
+
+/// The file of the phase program `name`: library's first, then the engine's own.
 pub fn builtin_phase_file(name: &str) -> std::path::PathBuf {
+    for dir in phase_dirs() {
+        let p = dir.join(format!("{name}.rerail"));
+        if p.exists() {
+            return p;
+        }
+    }
     builtin_phase_dir().join(format!("{name}.rerail"))
 }
 

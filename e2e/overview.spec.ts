@@ -54,9 +54,14 @@ test.describe("mature", () => {
     await expect(page).toHaveURL(/#sessions\?filter=violations$/u);
     await expect(content(page).locator('.sess aside .chip[aria-pressed="true"]')).toHaveText("With violations");
     await page.goto(await rerail.dashboard("mature"));
-    // Two rules created by you: Rules on opens them, the first rule source in the sidebar.
+    // Two rules created by you: Rules on opens them, the first rule source in the sidebar. The tile links to the
+    // catalog until the rules are read, so wait for its link before following it.
+    await expect(content(page).locator('[data-tile="on"]')).toHaveAttribute("data-i", "created");
     await content(page).locator('[data-tile="on"]').click();
     await expect(page).toHaveURL(/#created$/u);
+    // They are listed as Custom rules: named for what the list holds, not for who wrote a rule.
+    await expect(content(page).locator(".ppage h2")).toHaveText("Custom rules");
+    await expect(page.locator('#sidenav [data-i="created"]')).toContainText("Custom rules");
 
     // The wordmark in the top bar goes back to Overview.
     await page.locator(".topbar h1").getByRole("button", { name: "Rerail" }).click();
@@ -171,13 +176,21 @@ test("stopped: the banner starts Rerail, and it stays started", async ({ page, r
   await expect(content(page).locator(".welcome.warn")).toHaveCount(0);
 });
 
-test("not-set-up: set up in the page with the recommended packs", async ({ page, rerail }) => {
+test("not-set-up: its one button opens Add rule packs, where adding the suggested packs sets the repo up", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("not-set-up"));
-  const setup = content(page).locator('[data-act="setup"]');
 
   await expect(content(page).locator(".notsetup")).toBeVisible();
-  await expect(content(page).locator('.notsetup [data-act="nav"][data-i="packs?review=1"]')).toBeVisible();
-  await setup.click();
+  await expect(content(page).locator(".notsetup button")).toHaveCount(1);
+  await content(page).locator('.notsetup [data-act="nav"][data-i="packs"]').click();
+  await expect(page).toHaveURL(/#packs$/u);
+  // Add rule packs opens as cards, and none of the suggested packs is added yet.
+  await expect(content(page).locator('.viewctl [data-i="cards"]')).toHaveAttribute("aria-pressed", "true");
+  const addAll = content(page).locator('[data-act="addsuggested"]');
+  await expect(addAll).toHaveText(/^Add all \d+$/u);
+  await addAll.click();
+  await expect(addAll).toHaveCount(0);
+  await expect(content(page).locator(".pcard .added").first()).toBeVisible();
+  await page.locator('#sidenav [data-i="overview"]').click();
   await expect(content(page).locator(".notsetup")).toHaveCount(0);
   await page.reload();
   await expect(content(page).locator(".rollup")).toBeVisible();

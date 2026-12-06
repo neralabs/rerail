@@ -105,6 +105,122 @@ impl Family {
     }
 }
 
+/// Where a document's lines end in a run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Breaks {
+    /// `\n`, a `\r` before it left out of the line's text: a document read as text, and the languages below do not
+    /// name.
+    Newline,
+    /// `\r\n`, a lone `\r` and `\n` (Ruff's).
+    Python,
+    /// `\r\n`, a lone `\r`, `\n`, U+2028 and U+2029: where the dialect's adapter declares ESLint's terminators
+    /// (`lines::Terminators::Eslint`), as the JSON engine's spans and ESLint count its lines.
+    Eslint,
+}
+
+impl Breaks {
+    /// The lines of a document in `dialect` (`None`: read as text).
+    #[allow(dead_code)]
+    pub(super) fn of(dialect: Option<&Dialect>) -> Self {
+        match dialect {
+            Some(d) if super::from_tape_tag(d.tag).map(crate::code_rule_dsl::lines::terminators) == Some(crate::code_rule_dsl::lines::Terminators::Eslint) => Self::Eslint,
+            Some(d) if d.family == Family::Python => Self::Python,
+            _ => Self::Newline,
+        }
+    }
+
+    /// The terminator at byte `i` of `b`: where the line's text ends and the next line starts.
+    fn at(self, b: &[u8], i: usize) -> Option<(usize, usize)> {
+        let length = match (b[i], b.get(i + 1)) {
+            (b'\r', Some(b'\n')) => 2,
+            (b'\n', _) => 1,
+            (b'\r', _) if self != Self::Newline => 1,
+            // U+2028 and U+2029: E2 80 A8 and E2 80 A9.
+            (0xE2, Some(0x80)) if self == Self::Eslint && matches!(b.get(i + 2), Some(0xA8 | 0xA9)) => 3,
+            _ => return None,
+        };
+        Some((i, i + length))
+    }
+}
+
+/// A document's lines: where each starts and where its text ends (before its terminator).
+pub struct Lines {
+    source: std::sync::Arc<String>,
+    breaks: Breaks,
+    index: std::sync::OnceLock<LineIndex>,
+}
+struct LineIndex {
+    starts: Vec<u32>,
+    ends: Vec<u32>,
+}
+
+impl Lines {
+    /// A line ends at `breaks`' terminators. A last line without a terminator counts, and so an empty file has one
+    /// empty line (Ruff, ESLint and the JSON engine report a finding in it at line 1); a lone `\r` that ends a
+    /// `Breaks::Newline` document is left out of its last line's text.
+    pub fn new(src: &str, breaks: Breaks) -> Self {
+        // A borrowed, one-shot source is indexed immediately without copying its text.
+        Self { source: std::sync::Arc::new(String::new()), breaks, index: std::sync::OnceLock::from(Self::build(src, breaks)) }
+    }
+    /// The lines of `source`, a document in `dialect` (`None`: read as text), indexed on first use.
+    #[allow(dead_code)]
+    pub(super) fn shared(source: std::sync::Arc<String>, dialect: Option<&Dialect>) -> Self {
+        Self { source, breaks: Breaks::of(dialect), index: Default::default() }
+    }
+    /// Each line's first byte, from line 1 (the device's `Loc` views read them in a chunk block).
+    #[allow(dead_code)]
+    pub(super) fn starts(&self) -> &[u32] {
+        &self.index().starts
+    }
+    fn index(&self) -> &LineIndex {
+        self.index.get_or_init(|| {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "projection lines".into());
+            Self::build(&self.source, self.breaks)
+        })
+    }
+    fn build(src: &str, breaks: Breaks) -> LineIndex {
+        let b = src.as_bytes();
+        let (mut starts, mut ends) = (vec![0u32], Vec::new());
+        let mut i = 0;
+        while i < b.len() {
+            match breaks.at(b, i) {
+                Some((text_end, next)) => {
+                    ends.push(text_end as u32);
+                    starts.push(next as u32);
+                    i = next;
+                }
+                None => i += 1,
+            }
+        }
+        let last = *starts.last().unwrap() as usize;
+        if last < b.len() || b.is_empty() {
+            let end = if breaks == Breaks::Newline && b.last() == Some(&b'\r') { b.len() - 1 } else { b.len() };
+            ends.push(end.max(last) as u32);
+        } else {
+            starts.pop();
+        }
+        LineIndex { starts, ends }
+    }
+    /// Physical lines, as `src_line` numbers them.
+    pub fn count(&self) -> usize {
+        self.index().ends.len()
+    }
+    /// Line `l`'s text, `[start, end)`, from 1.
+    pub fn span(&self, l: usize) -> [u32; 2] {
+        [self.index().starts[l - 1], self.index().ends[l - 1]]
+    }
+    /// The 1-based line holding byte `at`.
+    pub fn line(&self, at: u32) -> u32 {
+        self.index().starts.partition_point(|&s| s <= at).max(1) as u32
+    }
+    /// A span's first line, last line (of its last character) and 0-based start column (bytes).
+    pub fn place(&self, [start, end]: [u32; 2]) -> (u32, u32, u32) {
+        let line = self.line(start);
+        let last = if end > start { self.line(end - 1) } else { line };
+        (line, last, start - self.index().starts[line as usize - 1])
+    }
+}
+
 /// Punctuation a node's tokens leave out (`tree_digest`'s): brackets, quotes and separators are structure, not operators.
 pub(super) fn is_punct(t: &str) -> bool {
     matches!(t, "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | ":" | "." | "\"" | "'" | "`")
@@ -584,7 +700,7 @@ pub(super) struct Skip {
     pub(super) literal: bool,
     /// `str`'s strings, where the literals are read for another relation: each literal's contents interned.
     pub(super) str: bool,
-    /// The literal values (`value`, `static_value`, `static_value_type_of`, `value_type`, `rr_value_lit`), likewise.
+    /// The literal values (`value`, `static_value`, `value_type_of`, `static_value_type_of`, `value_type`, `rr_value_lit`), likewise.
     pub(super) literal_value: bool,
     /// `str`, `strprefix`, `value` rows themselves. `literal` may be off for `text` alone (a prefix makes a node
     /// token-like), which reads no literal's value: 139 k of execution_authority_bypass's strings were string values.
@@ -911,6 +1027,7 @@ impl CoreRows {
             // Named as `Extra`'s W's values are, which a batch binds instead where the program reads them.
             ("value", make(&["n", "v"], &value, [false, true], atom)),
             ("static_value", make(&["n", "v"], &value, [false, true], atom)),
+            ("value_type_of", make(&["n", "t"], &value_type_of, [false, true], atom)),
             ("static_value_type_of", make(&["n", "t"], &value_type_of, [false, true], atom)),
             ("value_type", make(&["v", "t"], &value_type, [true, true], atom)),
             ("comment", node_sym(&self.comment)),

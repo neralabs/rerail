@@ -447,6 +447,18 @@ Rerail is not installed on this computer. Install it with npx @neralabs/rerail s
 
 There is no installation in `~/.rerail` (or `RERAIL_HOME`, when set). Run set-up.
 
+### `rerail status` says `Rerail's install at … is gone`
+
+```text
+Rerail's install at /home/me/.rerail/current is gone: Rerail does not run in Codex, so nothing is recorded, and the rerail command, which runs from there, does not start. Run npx @neralabs/rerail setup first.
+```
+
+The version folders under `~/.rerail/versions` were deleted, by hand or by a clean-up tool, so `~/.rerail/current`
+points at nothing. Each coding agent the line names is connected to `current`, so Rerail does not run in its sessions,
+and the `rerail` command fails with `Cannot find module`, since it runs from `current` too. Run set-up through npx: it
+installs a version and points `current` at it again. `rerail status` prints this line first; the steps the lines after
+it name work once set-up has run.
+
 ### `Git could not say where the repository of … is`
 
 ```text
@@ -638,6 +650,32 @@ After moving `RERAIL_HOME` or Node, run `rerail setup` again so the entries name
 Agents load hooks and commands when a session starts. Open a new session after set-up, `rerail install`,
 `rerail update` and `rerail install --remove`.
 
+### `Rerail recorded … for another clone than its clone id file names now`
+
+A Rerail command run in a coding agent's session (`/rerail-start` included) fails with this, and `daemon.log` names a
+coding agent's session that started there with it, when the folder holds another clone than the one Rerail recorded
+there: you deleted the clone and cloned again at the same path, or its clone id file (`rerail-repository-id` in Git's
+folder) was removed or replaced. Neither records the folder again on its own, since anything in the folder can do
+either: the session runs as in a folder Rerail has not recorded, with no rules and filed under no repository, and its
+coding agent is told a person must accept it. Run `rerail start` there in a terminal of your own, not through your
+coding agent: that records the new clone, with the repository's rules, and the next session works as before.
+
+### `A coding agent's session recorded … by its remote alone, so Rerail runs none of that repository's rules here`
+
+`rerail status` says this, and the session-start note tells the coding agent the same, in a checkout a coding agent's
+session recorded under a repository Rerail already knew by its remote alone, such as a new clone of a repository you
+set up elsewhere. It also says this for every checkout a Rerail older than this one records while it shares the
+database, and for a coding agent's own clone of a repository once your `rerail start` in another clone joins that
+repository by its remote. Until you accept the checkout, Rerail treats it as unrecorded: none of that repository's
+rules run there (a checkout around it, if any, checks its files with its own), its sessions are filed under no
+repository, the agent's MCP tools answer `403 agent-not-permitted` (`a coding agent works only in a checkout Rerail
+recorded and a person accepted`), and `rerail start`, `rerail stop`, set-up or `rerail rules add` run from the
+agent's session fail, saying a person must run `rerail start` there.
+
+Run `rerail start` in that checkout in a terminal of your own, not through your coding agent: in Claude Code, Cursor and Codex
+`/rerail-start` runs in the agent's session and accepts nothing. In OMP and Pi, `/rerail-start` is your own command and
+accepts it. The repository's rules then run there, and the agent's tools reach it.
+
 ### `rerail status` says `Hooks run but nothing was recorded`
 
 A coding agent ran Rerail's hooks, and Rerail could not record their events (or the `rerail events` stream's, under
@@ -652,7 +690,11 @@ the event is larger than the 1 MiB one event may hold` (a tool call that large, 
 too), `… and the event could not be left for it` with the error that kept it out of `untaken-events`,
 `the Rerail daemon (pid …) refused the access capability in daemon.json` (`daemon.json` was edited or written by
 another daemon; run `rerail daemon stop`, then `rerail daemon start`) or a payload field the coding agent sent in a
-shape Rerail did not expect. The failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
+shape Rerail did not expect. Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, the
+reason can be `line N of the Cursor transcript <path> is no JSON` (or `is not a transcript record`; `the line at byte N`
+when the transcript was gone before Rerail counted its lines): that line was damaged, so the prompt or reply it held
+was not checked, the end of its turn is checked with no reply unless a reply follows that line, and Rerail recorded
+the lines after it as usual. The failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
 moves it to `hook-failures.jsonl.1`, replacing the one there, and the line counts both. While it cannot be moved, as
 when another program holds `hook-failures.jsonl.1`, it stops taking failures at 1 MB. Update Rerail with
 `rerail update`; if the line stays, report it with `rerail support-bundle`.
@@ -666,9 +708,19 @@ was: `since <time>, as far back as the log goes`; when another program keeps `ho
 it counts from when `hook-failures.jsonl` began. When every failure it still holds came after the last recorded
 event, hooks may have failed before the time it leads with, and the line says `as far back as the log goes` too.
 
+Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
+file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
+leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
+JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
+transcript's first line, and the daemon records only the lines it did not have. The line is written once. That file
+also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: such a session
+has its prompts and replies recorded a second time until its next prompt. Rerail flushes that file to the disk before
+it puts it in place, so a crash leaves the old file or the new one, whole.
+
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
-its own behind it at once without asking the daemon. A session's start still waits. As soon as the daemon reads again
+its own behind it at once without asking the daemon. A session's start still waits, unless the daemon is upgrading the
+database. As soon as the daemon reads again
 it checks those events as it checks any event, in the order their hooks met them and before any later event; what a
 check finds reaches the agent with the session's next answer, not with the hook that left the event. Rerail never saw
 such a tool call's files before it ran, so it tells the call its own lines only where the file before the call is
@@ -690,17 +742,31 @@ an event it could not check, and is removed where it can be. While events wait, 
 has checked them it says how many it checked late, and how many it could not check. In Cursor, prompts and answers
 read from the transcript stay unread until the next hook the daemon answers, which checks them.
 
-With `RERAIL_AUTOSTART=0` (or `false`) hooks start no daemon, and a hook that finds none logs nothing, since that is
-what you asked for. A session that starts with no daemon running says so as it starts: Claude Code and Codex
-show the line under the session's start, and Cursor's agent is asked to begin its first reply with it. The line, which
-`rerail status` prints too, says the daemon is not running, that `RERAIL_AUTOSTART=0` keeps hooks from starting it, so
-nothing is recorded until it runs, and to start it with `rerail daemon start`. A daemon that runs but that hooks may
+A steer that cannot reach the agent at the hook that found it, such as one found at the person's prompt in Claude
+Code or at a turn's end Rerail does not continue, waits in a file of `<host>-pending/` under the checkout's
+`.rerail/sessions/` for the session's next hook that can carry it. When a hand edit or a system crash just after
+Rerail wrote that file leaves it unreadable, the line's reason is `<path>, where Rerail holds steers for the coding
+agent's next turn, is no JSON` (or `is not the list Rerail writes there`) `: the steers it held are dropped`. The hook
+still records its event, gives the agent its own steers and holds the next ones in a new file, so the line is written
+once. The steers the damaged file held are lost, since Rerail keeps them nowhere else.
+
+With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
+nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
+Code, Codex, OMP and Pi show the line under the session's start, and Cursor's agent is asked to begin its first reply
+with it. The line, which `rerail status` and `rerail start` print too, says the daemon is not running, that
+`RERAIL_AUTOSTART=0` keeps hooks from starting it, so nothing is recorded until it runs, and to start it with
+`rerail daemon start`; an OMP or Pi session attaches once it runs. A daemon that runs but that hooks may
 not use, one of another Rerail package or, on Windows, one of Rerail 0.1.4 or earlier, is not replaced either: the
 session's start says that nothing is recorded until a daemon from the active package runs, and to run
 `rerail daemon stop`, then `rerail daemon start`. Each event lost beside it goes to the hook failure log above.
 
-If `rerail status` instead names Claude Code hook scripts that are missing, Claude Code's settings point at a Rerail
-that is gone, and every hook fails before Rerail runs. Run `rerail install --refresh` and open a new session.
+If `rerail status` instead names Claude Code hook or status line scripts that are missing, Claude Code's settings point
+at a Rerail that is gone, and every hook fails before Rerail runs. Run the command the line ends with, then open a new
+session: `rerail install --refresh` while `~/.rerail/current` holds an install, as after an update to a version without
+a script the settings name; otherwise `npx @neralabs/rerail setup`, since set-up installs a version again and the
+`rerail` command itself runs from `current`. Once the version folders under `~/.rerail/versions` are gone, the first
+line of `rerail status` says so for Claude Code and every other coding agent connected to `current`
+([above](#rerail-status-says-rerails-install-at--is-gone)).
 
 ### Windows: a build from a checkout records nothing
 
@@ -799,7 +865,28 @@ there too. `rerail status` says whether the daemon is running.
 
 The daemon reuses the port in `~/.rerail/daemon-port.json`: 4737 at first, or the one `rerail daemon start --port <n>`
 named. Only when another program holds that port and 4737 does it take a free port, and keep it, so old links stop
-working. A taken `--port` fails the start instead (below).
+working. A taken `--port` fails the start instead (below). A daemon an OMP or Pi session starts takes a free port and
+does not keep it. A daemon started in place of another, by a coding agent's hook or session when the running one is
+another Rerail version's, or by the daemon's own restart, tries that daemon's port first, so dashboard tabs keep their
+address, but does not keep it in place of the remembered port; where another program took that port meanwhile, it
+goes on as above. Every start has a new access capability, so an open tab asks for a new link after a restart.
+
+</details>
+
+### `Port 4737, where dashboard links and open dashboard tabs point, is held by another process`
+
+`rerail status` and `rerail daemon start` say this, with the port the daemon took instead, when another program held
+the port the daemon tried first as it started. Dashboard tabs still open on the old port now talk to that program,
+not to Rerail: close them, and open the dashboard again with `rerail manage`.
+
+<details>
+<summary>Finding what holds the port</summary>
+
+On macOS and Linux, `lsof -nP -iTCP:4737 -sTCP:LISTEN` names the process (use the port the message names); on
+Windows, `Get-NetTCPConnection -LocalPort 4737 -State Listen` gives its `OwningProcess`. A program of yours (another
+development server) is harmless once you know it; one you do not recognise, especially another account's, could
+receive what an old tab sends. Stop it, then `rerail daemon stop` and `rerail daemon start` to move Rerail back. The
+message goes once the daemon starts on the port it tries first.
 
 </details>
 
@@ -812,6 +899,19 @@ rerail: Rerail daemon exited with code 1 before it was ready:
 
 The following lines are what this start wrote to `~/.rerail/daemon.log`, and say why. A taken `--port` reads
 `listen EADDRINUSE: address already in use 127.0.0.1:<n>`: pick another port, or leave `--port` out.
+
+### `The database is being upgraded by another process`
+
+```text
+rerail: The database is being upgraded by another process (pid 65883, 2 min 5 s so far). Try again once it's done.
+```
+
+A new version upgrades the database when it first opens it, usually in the daemon's start after `rerail update`. On
+a long history that takes minutes ([how migrations run](how-setup-works.md#database-compatibility)). A command that
+needs the upgrade, such as `rerail stop`, waits 5 s and then says this; run it again once the upgrade is done.
+`rerail status` prints what it can and says the daemon is upgrading. Hook events wait in `untaken-events` and are
+checked once the daemon answers. Without an upgrade record, the line reads `The database is locked by another process`:
+another program, such as `rerail scrub`, held the file.
 
 ### `Engine: unavailable: no code rule can run: …`
 
@@ -885,8 +985,10 @@ pass `--tls-cert <pem> --tls-key <pem>` instead so the capability is not sent in
 
 Off loopback:
 
-- The capability changes on every start. After a restart, open the new link `rerail daemon start` prints.
-- Anyone holding the link can read and change your rules. Do not paste it anywhere.
+- The capability changes on every start, as on loopback. After a restart, open the new link `rerail daemon start`
+  prints.
+- Until a browser uses it, within 5 minutes, anyone holding the link can read and change your rules. Do not paste it
+  anywhere.
 - `127.0.0.1` keeps the port off the host's network, but in the container the daemon listens on every interface.
   Other containers on its Docker network (a Compose service, a sidecar) reach it directly, and are refused without
   the capability.
@@ -896,19 +998,21 @@ Off loopback:
 ### The dashboard asks to connect this browser
 
 The page says "Connect this browser to Rerail" in place of every view. Run `rerail manage` (or
-`rerail daemon start --open`) in a terminal to open the page with the daemon's access capability, a secret carried in
-the dashboard link. The page that asked then continues on its own. If it opens in a browser other than the one you
-want, paste the link it prints into that one.
+`rerail daemon start --open`) in a terminal to open the page with a one-time code that gives this browser the
+daemon's access capability, a secret every request needs. The page that asked then continues on its own. If it opens
+in a browser other than the one you want, paste the link it prints into that one; it works once, within 5 minutes.
 
 <details>
 <summary>Why the link is needed, scripts, and a refused capability</summary>
 
 Every data request needs the capability. The browser keeps it once you open the link `rerail manage` opens or
-`rerail daemon start` prints. A bookmark, a new browser or profile, cleared site data, or a link pasted from an
-agent's session has none.
+`rerail daemon start` prints. A bookmark, a new browser or profile, cleared site data, a link used already or more
+than 5 minutes old, or a link pasted from an agent's session has none.
 
-- **On loopback** the capability lasts across restarts, as `access-token` in your Rerail home. Delete it to rotate,
-  then open the link again.
+- **After every daemon start** the capability is new, on loopback too, so a browser that held the last one asks
+  again: open a new link. Each link `rerail manage` or `rerail daemon start` gives is new too.
+- **Piped output** (as a coding agent's shell runs commands) prints no link: `rerail manage` and
+  `rerail daemon start --open` have the daemon open the dashboard, so the code never reaches the output.
 - **`curl` and scripts** send it as the `x-rerail-access` header, read from `accessToken` in `daemon.json`. Without
   it they get `401 {"error":"access-required"}`.
 

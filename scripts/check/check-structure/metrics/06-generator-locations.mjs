@@ -10,6 +10,9 @@
 // `packs/<id>/upstream/` (the fixtures convention, fixtures/README.md); generated files there are not
 // scanned for headers.
 // Exemption `engine-layout`: the engine line's generators ENGINE_LAYOUT lists by exact path, with what each writes.
+// Exemption `translation-tables`: a translation's table script, `docs/rule-syntax/packs/<pack>/gen-*.py`, sits beside
+// the JSON originals it reads (`originals/`) and the check script that compares the two; it writes the table its pack's
+// `.rerail` rule includes, `packs/<pack>/rules/lib/<file>.rerail`, marked and listed in the manifest (#20, #25).
 
 import { basename, finding, sortFindings } from "../lib.mjs";
 import { isGeneratorLocation, namedGenerators } from "../generated.mjs";
@@ -46,6 +49,9 @@ const ENGINE_LAYOUT = new Map([
   ["tools/cratify/runtime_hosts.py", "the crate split's runtime hosts (tools/cratify/runtime-hosts.tsv), from a split's test run"],
 ]);
 
+/** Exemption `translation-tables`: a translation's table script beside the originals it reads. */
+const TRANSLATION_TABLE_SCRIPT = /^docs\/rule-syntax\/packs\/[^/]+\/gen-[^/]+\.py$/u;
+
 const GENERATOR = /^generate(?:[-_][^/]*)?\.(mjs|cjs|js|ts|mts|py|php)$/;
 const WHERE = "outside scripts/generate/ (engine/host/pack data) or fixtures/, packs/<id>/upstream/ (expected findings)";
 
@@ -58,7 +64,7 @@ export function check(repo) {
     findings.push(finding(path, `generator ${WHERE}`));
   }
   for (const { generator, path, line } of namedGenerators(repo)) {
-    if (isGeneratorLocation(generator) || ENGINE_LAYOUT.has(generator)) continue;
+    if (isGeneratorLocation(generator) || ENGINE_LAYOUT.has(generator) || TRANSLATION_TABLE_SCRIPT.test(generator)) continue;
     misplaced.add(generator);
     findings.push(finding(path, `names generator ${generator}, ${WHERE}`, line));
   }

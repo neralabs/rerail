@@ -184,13 +184,16 @@ describe("RerailHostRuntime session concurrency", () => {
 
 class SamplePort implements HostRuntimePort {
   readonly samples: AdapterSample[] = [];
+  readonly events: AdapterEvent[] = [];
 
   async openSession(): Promise<HostRuntimeSessionState> {
     return { processedEventIds: [] };
   }
 
   async closeSession(): Promise<void> {}
-  async persistEvent(): Promise<void> {}
+  async persistEvent(event: AdapterEvent): Promise<void> {
+    this.events.push(event);
+  }
   async persistTurn(): Promise<void> {}
   async persistDelivery(): Promise<void> {}
 
@@ -212,6 +215,7 @@ describe("RerailHostRuntime tool samples", () => {
     await runtime.ingest({
       kind: "call", eventId: "call", sessionId: session.sessionId, toolCallId: "t1", toolName: "Bash",
       input: { command: "git push --force", description: "push" },
+      effect: { kind: "command", command: "git push --force", shell: "posix", background: false },
     });
     await runtime.ingest({
       kind: "result", eventId: "result", sessionId: session.sessionId, toolCallId: "t1", toolName: "Bash",
@@ -226,5 +230,22 @@ describe("RerailHostRuntime tool samples", () => {
       },
       { eventId: "result", sessionId: "tools", source: "tool:Bash", boundary: "tool-call", text: "rejected: git push --force" },
     ]);
+  });
+});
+
+describe("RerailHostRuntime prompts", () => {
+  it("stores a prompt the host never sent (captured: false) and gives the rules no sample of it", async () => {
+    const profile = ADAPTER_CAPABILITIES.cursor;
+    const port = new SamplePort();
+    const runtime = new RerailHostRuntime(profile, port);
+    const session = { host: profile.host, sessionId: "cloud", cwd: "/workspace" };
+    await runtime.ingest({ kind: "session-start", eventId: "start", session });
+
+    const standIn: AdapterEvent = { kind: "user-prompt", eventId: "cloud:prompt:not-captured", sessionId: "cloud", text: "Never use print.", captured: false };
+    await runtime.ingest(standIn);
+    await runtime.ingest({ kind: "user-prompt", eventId: "cloud:prompt:g2", sessionId: "cloud", text: "Never use print." });
+
+    expect(port.events.filter(event => event.kind === "user-prompt")).toEqual([standIn, expect.objectContaining({ eventId: "cloud:prompt:g2" })]);
+    expect(port.samples.map(sample => [sample.eventId, sample.source])).toEqual([["cloud:prompt:g2", "user-input"]]);
   });
 });

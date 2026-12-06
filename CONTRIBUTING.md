@@ -136,8 +136,10 @@ is open to others again.
 6. Open a pull request against `main` that links the issue (`Fixes #123`) and says how you tested the change. The pull
    request takes the issue's labels, except the triage ones such as `needs-triage`.
 7. A code owner reviews it, and the `neralabs-reviewer` bot may too (never on a pull request from a fork). The bot
-   approves when it finds nothing blocking and the pull request touches no high-risk path in
-   [REVIEW.md](REVIEW.md#high-risk-areas); that approval counts as the one main requires. Push fixes to the same
+   approves when it finds nothing blocking, the pull request touches no high-risk path in
+   [REVIEW.md](REVIEW.md#high-risk-areas), and it makes no user-facing change
+   ([REVIEW.md, "User-facing changes"](REVIEW.md#user-facing-changes)); that approval counts as the one main
+   requires. Otherwise a code owner approves. Push fixes to the same
    branch. Pack data the pull request stages is published by a maintainer first
    ([docs/upstream.md, "Publishing pack data"](docs/upstream.md#publishing-pack-data)); once it is approved and CI
    passes, it is squash-merged.
@@ -258,7 +260,7 @@ runtime load an engine from another path instead.
 | --- | --- | --- | --- |
 | Runtime, CLI and coding-agent hosts | `src/` | `npm run build` | `npm run check`, `npm test` |
 | Native engine (Rust) | `native/` | `npm run build:native` | `npm run check:native`, `npm run test:native` |
-| Rule packs | `packs/` | none | `npm test` (the pack validation, `test/engine/catalog/packs.test.ts`), `npm run conformance:languages -- --pack <id>` |
+| Rule packs | `packs/` | none | `npm test` (the pack validation, `test/engine/catalog/packs.test.ts` and `packs-rerail/`), `npm run conformance:languages -- --pack <id>` |
 | Dashboard | `ui/` | `npm run build:ui` | `npm run check:ui-tokens` |
 | Integration suites | `integration/` | `npm run build` | `npm run test:integration:built` (needs a real OMP, below) |
 | Repository scripts | `scripts/` | none | `npm run test:scripts` |
@@ -491,15 +493,34 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what
   changed.
+- Skills and slash commands match the CLI and the engine. A change to a `rerail` command (its arguments, flags, output
+  or exit codes) or to the engine (the rule format, what a rule can match, the languages it parses) updates, in the
+  same pull request, every skill and slash command that runs or describes it: `skills/`, `plugins/*/skills/` and the
+  `/rerail-*` commands in `src/harness/rerail-commands.ts`. Run the changed commands, and each skill or slash command
+  that runs or describes what changed or that you changed, end to end in a coding agent on your branch
+  ([Developing from a checkout](docs/how-setup-works.md#developing-from-a-checkout)). Reading the text does not count.
+  `test/cli/rule-writing-skill.test.ts` fails when the `/rerail-create` skill holds no tested draft of a rule format
+  `rules add` stores, names other languages than the engine's registry or other JSON clause kinds than the engine's,
+  or holds no `.rerail` draft that reads one file against another.
 - A feature that enters, graduates from or leaves internal testing updates
   [docs/internal-testing.md](docs/internal-testing.md), which lists exactly what is in
   ([governance](docs/GOVERNANCE.md#internal-testing-features) says who approves a graduation or removal).
 - It carries only approved Rerail context ([Keeping private context out](#keeping-private-context-out)).
 - A change to what a package does keeps its npm page current: its `README.md`, and `keywords` and `repository` in its
   `package.json`, for core and for a pack.
+- `npm run report:hotspots -- --branch` says whether the change touches a refactor candidate: a code file that at
+  least 10 bug fixes changed on `main` in the last 21 days, when they were at least half of the pull requests that
+  changed it. When it names one, say so in the pull request; a coding agent also tells the person it works for. It
+  never blocks a merge, and the **Refactor candidates** check shows the same on the pull request. From a fork, pass
+  `--ref upstream/main` (or whatever remote names this repository), since `origin/main` is the fork's own.
 
 Whoever merges the Release pull request checks the same of the release as a whole
 ([docs/release.md](docs/release.md#before-merging)).
+
+If a coding agent builds your pull request, check it against the
+[pull request rubric](docs/pull-request-rubric/README.md) before you ask for review: it adds what the maintainers'
+reviews of agent-built pull requests asked for most often. It is a draft under the maintainers' review, and where it
+and this guide differ, this guide stands.
 
 ### Keeping private context out
 

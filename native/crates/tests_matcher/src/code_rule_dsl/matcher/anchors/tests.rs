@@ -482,13 +482,13 @@ fn all_catalog_ast_rules_select_identically_on_native_and_restored_tape() {
             .expect("an AST clause")
     }
 
-    let root = crate::source_tree::native()
-    .join("..");
+    // The packs' JSON catalogs, as the packs shipped them before their rules were `.rerail`.
+    use crate::code_rule_dsl::test_support::json_originals;
     let mut pending = vec![
-        root.join("packs/complexity/rules"),
-        root.join("packs/javascript/rules"),
-        root.join("packs/python/rules"),
-        root.join("packs/typescript/rules"),
+        json_originals("complexity"),
+        json_originals("javascript"),
+        json_originals("python"),
+        json_originals("typescript"),
     ];
     // Each query with its document's `define` clauses, which declare the options and utilities
     // it may use.
@@ -1484,11 +1484,12 @@ fn a_pattern_selection_spends_a_unit_per_256_roots_not_per_root() {
 /// check through their shared `seen-airflow` utility (`inside module has dotted_name ^airflow`),
 /// a root gate `compile_util` keeps, so the anchor index selects no root in a file without an
 /// `airflow` import. Reduced to its root kinds, as any other relation utility is, the gate would
-/// keep every finding and make AIR302 about a hundred times slower on such files (#375).
+/// keep every finding and make AIR302 about a hundred times slower on such files (#375). The
+/// ports' JSON documents are the Python pack's as it shipped them.
 #[test]
 fn airflow_ports_select_no_root_in_a_file_without_an_airflow_import() {
-    let rules = crate::source_tree::native()
-    .join("../packs/python/rules");
+    let rules = std::path::Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!())
+        .join("python/matcher/json-rules");
     // Names the rules report, with no `airflow` import: `airflowx` has the prefix, not the module.
     let without = "import airflowx\nfrom airflowx.hooks import PostgresHook\nimport os.path as airflow_path\n\nclass Dataset: ...\n\ndef run(h: \"PostgresHook\", d: \"Dataset\") -> \"BashOperator\":\n    airflow_path.join(h.conn, airflowx.DAG)\n    return BashOperator(bash_command=\"x\", sla=d)\n";
     let with = "from airflow.hooks.S3_hook import S3Hook\nfrom airflow import Dataset\nfrom airflow.operators.bash import BashOperator\n\ndef run(h: \"S3Hook\") -> \"BashOperator\":\n    return BashOperator(bash_command=\"x\", sla=Dataset(uri=\"x\"))\n";
@@ -1553,11 +1554,12 @@ fn airflow_ports_select_no_root_in_a_file_without_an_airflow_import() {
 /// dotted_name ^builtins`, a root gate) only through `static-ref` and `class-ref`: under a `not`
 /// in their first arm (a `staticmethod` / `classmethod` identifier no `builtins` import shadows)
 /// and directly in their second (a name that resolves to the builtin). Selection stays sound and
-/// complete on a file with a `builtins` import and on one without.
+/// complete on a file with a `builtins` import and on one without. The ports' JSON documents are
+/// the Python pack's as it shipped them.
 #[test]
 fn ann_ports_select_soundly_with_and_without_a_builtins_import() {
-    let rules = crate::source_tree::native()
-    .join("../packs/python/rules");
+    let rules = std::path::Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!())
+        .join("python/matcher/json-rules");
     let without = "from typing import Any\n\nclass A:\n    def __init__(self):\n        pass\n\n    @staticmethod\n    def s(x):\n        return x\n\n    @classmethod\n    def c(cls):\n        return cls\n\ndef f(a: Any):\n    return a\n";
     let with = "import builtins\nfrom typing import Any\n\nclass A:\n    def __init__(self):\n        pass\n\n    @builtins.staticmethod\n    def s(x):\n        return x\n\n    @builtins.classmethod\n    def c(cls):\n        return cls\n\n    @staticmethod\n    def t(x):\n        return x\n\ndef f(a: Any):\n    return a\n";
     let without = tape_doc(without, GrammarDialect::Python);

@@ -149,6 +149,8 @@ export const CLAUDE_HOOK_EVENTS: readonly string[] = [
   "PostToolUseFailure",
   "Stop",
   "StopFailure",
+  "SubagentStart",
+  "SubagentStop",
 ];
 const CLAUDE_TOOL_EVENTS: readonly string[] = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
 
@@ -204,7 +206,7 @@ async function removeIfEmpty(directory: string): Promise<void> {
 }
 
 /** The path cannot exist: it, or a directory on the way to it, is missing or is not a directory. */
-function isAbsent(error: unknown): boolean {
+export function isAbsent(error: unknown): boolean {
   return isMissing(error) || (error instanceof Error && "code" in error && error.code === "ENOTDIR");
 }
 
@@ -822,6 +824,17 @@ function planMutation(
   };
 }
 
+/**
+ * Where a JSON config file registration writes lives: the folder it must stay inside (`label` names it in the refusal),
+ * and whether a change backs the file up first. A coding agent's file in the home is backed up; a file in a checkout is
+ * not, since a backup beside it would show in `git status`, and Git keeps the file's committed text.
+ */
+interface JsonFilePlace {
+  container: string;
+  label: string;
+  backup: boolean;
+}
+
 /** `detail` may be a function, read after `transform`, for what the transform found. */
 async function planJsonFile(
   harness: Harness,
@@ -829,8 +842,9 @@ async function planJsonFile(
   context: Context,
   detail: string | (() => string),
   transform: (value: JsonObject) => JsonObject | Promise<JsonObject>,
+  place: JsonFilePlace = { container: context.home, label: "home", backup: true },
 ): Promise<Plan> {
-  assertInside(path, context.home, "home");
+  assertInside(path, place.container, place.label);
   const existing = await readJsonFile(path);
   const next = await transform(structuredClone(existing.value));
   const text = typeof detail === "string" ? detail : detail();
@@ -839,7 +853,7 @@ async function planJsonFile(
     return { change: { harness, path, action: "unchanged", detail: `${text}: ${reason}` } };
   }
   return planMutation(context, harness, path, writeAction(existing), text,
-    () => writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, existing));
+    () => writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, existing, place.backup));
 }
 
 function hooksObject(value: JsonObject, path: string): JsonObject {
@@ -1238,7 +1252,7 @@ async function claudeIsolationEntries(context: Context): Promise<Record<string, 
   const deny = rerailDataDenyRules(directories, "Edit", path => claudeRulePath(path, context.platform));
   // Native Windows runs commands unsandboxed: only the file tools' rules apply there.
   if (context.platform === "win32") return { "permissions.deny": deny };
-  const packageCode = [join(rerailHome, CURRENT_LINK), join(rerailHome, VERSIONS_DIR), context.root, await realpath(context.root).catch(() => context.root)];
+  const packageCode = [join(rerailHome, CURRENT_LINK), join(rerailHome, VERSIONS_DIR), context.root, await realRoot(context.root)];
   return {
     "permissions.deny": deny,
     "sandbox.filesystem.denyRead": protectedDirectories,
@@ -1246,6 +1260,35 @@ async function claudeIsolationEntries(context: Context): Promise<Record<string, 
     ...isolateHome ? { "sandbox.filesystem.allowRead": [...new Set(packageCode.filter(path => path !== rerailHome && contains(rerailHome, path)))] } : {},
     "sandbox.excludedCommands": [`${directCommand(context, ENTRY_POINTS.cli)} *`, `${setupLauncher(context)} *`, "rerail *"],
   };
+}
+
+/**
+ * The real path of `root`; for a link whose target is gone, as `<home>/current` once its version folders were deleted,
+ * the real path that target had (`realGoneTarget`), so a check of whether Rerail is connected to it reads the entry the
+ * registration wrote while the target was there; else `root`.
+ */
+async function realRoot(root: string): Promise<string> {
+  try {
+    return await realpath(root);
+  } catch {
+    return await realGoneTarget(root) ?? root;
+  }
+}
+
+/**
+ * The real path the target of the link at `link` had: the real path of its nearest folder still there, with the rest of
+ * the target's names after it. Undefined when `link` is no link.
+ */
+async function realGoneTarget(link: string): Promise<string | undefined> {
+  const target = await readlink(link).then(text => resolve(dirname(link), text), () => undefined);
+  if (target === undefined) return undefined;
+  const gone: string[] = [];
+  for (let at = target; dirname(at) !== at; at = dirname(at)) {
+    const real = await realpath(at).catch(() => undefined);
+    if (real !== undefined) return join(real, ...gone);
+    gone.unshift(basename(at));
+  }
+  return undefined;
 }
 
 /** The `statusLine` of the settings `value` read from `path`; one that is not a command specification throws. */
@@ -1415,6 +1458,25 @@ function generatedClaudeStatus(command: string, platform: NodeJS.Platform): Gene
   return sourced === null ? nodeClaudeStatus(command, platform) : sourcedClaudeStatus(sourced);
 }
 
+/**
+ * The script a Claude Code status line `command` registration writes or wrote for an install of this package runs
+ * (`packageClaudeStatus`), its words unquoted as the shell Claude Code hands it to reads them; undefined for any other
+ * command.
+ */
+export function claudeStatusScript(command: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  return packageClaudeStatus(command, platform)?.script;
+}
+
+/**
+ * `command` when it has a generated shape and its script is absolute and is this package's own (`registeredRoot`), as
+ * registration's rule for a package script asks: a person's own `claude-status.sh`, or one by a relative path, is not.
+ */
+function packageClaudeStatus(command: string, platform: NodeJS.Platform): GeneratedClaudeStatus | undefined {
+  const generated = generatedClaudeStatus(command, platform);
+  if (generated === undefined || !pathsOf(platform).isAbsolute(generated.script)) return undefined;
+  return registeredRoot(generated.script, generated.executable, platform) === undefined ? undefined : generated;
+}
+
 /** `. <claude-status.sh>`, after `set -- <node> <claude-status.js> [<settings>]; ` or not (`STATUS_SCRIPT_COMMAND`). */
 function sourcedClaudeStatus([, node, word]: RegExpExecArray): GeneratedClaudeStatus | undefined {
   const script = unquoteShellWord(word!);
@@ -1433,9 +1495,8 @@ function nodeClaudeStatus(command: string, platform: NodeJS.Platform): Generated
 
 /** A status line generated by any install of this package, or by one that is gone, identified as hooks are (`isReplaceableScript`). */
 async function isPackageClaudeStatus(context: Context, statusLine: ClaudeStatusLine | undefined): Promise<boolean> {
-  const generated = statusLine === undefined ? undefined : generatedClaudeStatus(statusLine.command, context.platform);
-  return generated !== undefined && pathsOf(context.platform).isAbsolute(generated.script)
-    && await isReplaceableScript(context, generated.script, generated.executable);
+  const generated = statusLine === undefined ? undefined : packageClaudeStatus(statusLine.command, context.platform);
+  return generated !== undefined && await isReplaceableScript(context, generated.script, generated.executable);
 }
 
 /** Claude uses the safe main-checkout root for local settings, but shared settings stay at cwd. */
@@ -1496,8 +1557,13 @@ async function planClaudeProjectSettings(workspace: string, context: Context): P
   return shared === undefined ? [] : [await planClaudeSettings(context, localPaths[0]!, shared)];
 }
 
-function planCursor(context: Context): Promise<Plan> {
-  const path = join(context.home, ".cursor", "hooks.json");
+/**
+ * Rerail's hook for every Cursor event ({@link CURSOR_HOOK_EVENTS}) in the Cursor hooks file at `path`, once Rerail's
+ * own older entries are taken out; every other entry, and `version`, stays. Local Cursor reads `~/.cursor/hooks.json`,
+ * the default; a Cursor cloud agent reads only its checkout's `.cursor/hooks.json` ({@link registerCursorProjectHooks}),
+ * which `place` says how to write.
+ */
+function planCursor(context: Context, path = join(context.home, ".cursor", "hooks.json"), place?: JsonFilePlace): Promise<Plan> {
   const command = context.platform === "win32"
     ? cursorPowershellHookCommand(context, ENTRY_POINTS.cursorHook)
     : hookCommand(context, ENTRY_POINTS.cursorHook);
@@ -1516,7 +1582,31 @@ function planCursor(context: Context): Promise<Plan> {
       hooks[event] = [...entries, { command }];
     }
     return { ...value, version: typeof value.version === "number" ? value.version : 1, hooks };
-  });
+  }, place);
+}
+
+/** What {@link registerCursorProjectHooks} writes from: this install's package root and recorded node, and the checkout. */
+export interface CursorProjectHooksOptions {
+  /** Installed package root containing package.json, dist/ and hooks/. */
+  root: string;
+  /** The checkout's top folder: Cursor runs project hooks from there, and reads `.cursor/hooks.json` there. */
+  checkout: string;
+  nodePath?: string;
+}
+
+/**
+ * Writes Rerail's Cursor hooks into the checkout's own `.cursor/hooks.json`, for a Cursor cloud agent: it loads project
+ * hooks only, never `~/.cursor/hooks.json` (docs/cursor-cloud-agents-prd.md, R1). The entries and how they merge are
+ * local Cursor's ({@link planCursor}): this install's absolute node and hook script, Rerail's older entries replaced,
+ * every other entry kept. The file is meant for the VM alone and kept out of Git there, so the absolute paths are this
+ * machine's. A file that already holds them is not written, so a second run leaves it byte for byte as it was.
+ */
+export async function registerCursorProjectHooks(options: CursorProjectHooksOptions): Promise<RegistrationChange> {
+  const checkout = resolve(options.checkout);
+  const context = newContext({ root: options.root, ...(options.nodePath === undefined ? {} : { nodePath: options.nodePath }) }, "register");
+  const plan = await planCursor(context, join(checkout, ".cursor", "hooks.json"), { container: checkout, label: "checkout", backup: false });
+  await plan.apply?.();
+  return plan.change;
 }
 
 /**

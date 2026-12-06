@@ -27,7 +27,7 @@ fn json_rules_pack_is_current() {
             Ok(got) if got == want => {}
             // RERAIL_BLESS=1 writes the translator's output as the pack (what `site/regen_main_pack.sh` writes, without
             // an engine build); the diff is then read, not taken on trust.
-            Ok(got) if std::env::var_os("RERAIL_BLESS").is_some() => std::fs::write(&golden, got).unwrap_or_else(|e| panic!("{}: {e}", golden.display())),
+            Ok(got) if std::env::var_os("RERAIL_BLESS").is_some() || std::env::var_os("RERAIL_WRITE_PACK").is_some() => std::fs::write(&golden, got).unwrap_or_else(|e| panic!("{}: {e}", golden.display())),
             Ok(got) => {
                 let (g, w): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
                 let at = g.iter().zip(&w).position(|(a, b)| a != b).unwrap_or(g.len().min(w.len()));
@@ -38,6 +38,25 @@ fn json_rules_pack_is_current() {
     }
     assert!(differ.is_empty(), "{} of {} rules differ:\n{}", differ.len(), jsons.len(), differ.join("\n"));
 }
+
+/// A guest capture the rules read by text (FAST003's route `{K}`) is passed to its helpers by its text (decisions
+/// 0652, 0677). A helper that reads K only by text takes the text (`text(K, t)` is `t = K`, its "any node" binder
+/// goes); a helper and the clause that bind K join `text(K, …)` where they pass it, inside an aggregate too.
+#[test]
+fn json_rules_a_capture_read_by_text_is_passed_by_its_text() {
+    let mut rules: Vec<(String, Vec<String>)> = vec![
+        ("eq(n, K)".into(), vec!["node(_, K, _, _, _)".into(), "kind(n, \"identifier\")".into(), "text(K, t1), text(n, t1)".into()]),
+        ("has(n, K)".into(), vec!["child(n, c, _)".into(), "eq(c, K)".into()]),
+        ("FAST(n, K)".into(), vec!["guest_name(n, c)".into(), "K = c".into(), "count : { child(n, p, _), !has(p, K) } = 0".into()]),
+    ];
+    let mut refs: Vec<(&mut String, &mut Vec<String>)> = rules.iter_mut().map(|(h, l)| (h, l)).collect();
+    let keyed = super::key_captures_by_text(&BTreeSet::from(["K".to_owned()]), &mut refs);
+    assert_eq!(keyed, [("eq".to_owned(), 1), ("has".to_owned(), 1)]);
+    assert_eq!(rules[0], ("eq(n, K)".to_owned(), vec!["kind(n, \"identifier\")".to_owned(), "t1 = K, text(n, t1)".to_owned()]));
+    assert_eq!(rules[1].1, ["child(n, c, _)", "eq(c, K)"], "has passes K, now its text, on");
+    assert_eq!(rules[2].1[2], "count : { child(n, p, _), text(K, K_text1), !has(p, K_text1) } = 0");
+}
+
 #[test]
 fn json_rules_policy_json_is_recognised() {
     assert!(super::is_policy_json(r#"{"format": "rerail.policy/v1", "id": "x"}"#));
@@ -125,8 +144,9 @@ fn json_rules_any_catch_all_holds_only_where_earlier_fails() {
 /// A JSON tool-call rule (a conversation rule on a coding agent's tool calls) translates to a `.scope tool_calls`
 /// policy (`docs/rule-syntax/tool-calls.md`) that finds what the JSON rule finds on its pack's examples, sampled as pack
 /// validation samples a `tool:*` rule's (`conformance/pack-validation.ts`: a Bash call, its `command` the text): the
-/// caught command of `rerail-pack-data-through-publish` is a finding at its call, its passes command none. The
-/// translation had no `.violation` before tool calls were an input of the language, and `run-policies` refused it.
+/// caught command of `rerail-pack-data-through-publish` (its JSON document as the pack shipped it, a fixture) is a
+/// finding at its call, its passes command none. The translation had no `.violation` before tool calls were an input
+/// of the language, and `run-policies` refused it.
 #[test]
 fn json_tool_call_rule_finds_its_examples() {
     let id = "rerail-pack-data-through-publish";
@@ -134,7 +154,8 @@ fn json_tool_call_rule_finds_its_examples() {
     let examples = &pack["rules"].as_array().unwrap().iter().find(|r| r["id"] == id).expect("the rule in its pack")["examples"];
     let dir = tempfile::tempdir().unwrap();
     let policy = dir.path().join(format!("{id}.rerail"));
-    let text = super::Translator::new().translate_file(&repo().join(format!("packs/rerail/rules/{id}.json"))).unwrap();
+    let rule = std::path::Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!()).join(format!("rerail/{id}.json"));
+    let text = super::Translator::new().translate_file(&rule).unwrap();
     std::fs::write(&policy, &text).unwrap();
     let root = dir.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
@@ -194,4 +215,25 @@ fn json_rules_value_type_is_the_nodes_own() {
     let refused = report(&by_text);
     let error = refused["runs"][0]["error"].as_str().unwrap_or_default();
     assert!(refused["diagnostics"].as_array().is_some_and(Vec::is_empty) && error.contains("RR323") && error.contains("reads `value_type`"), "{refused}");
+}
+
+/// Review B2: in a family W reads no values of (JSON's: its strings are core_rr's literals), a value's type is
+/// core_rr's, and `value_type_of(n, t)`, which a translated `type` reads, has its rows: the key and the value
+/// strings, not the number.
+#[test]
+fn json_rules_value_type_holds_in_a_family_w_reads_no_values_of() {
+    let rule = r#"{"format":"rerail.policy/v1","id":"a-string","revision":1,"mode":"steer","description":"x","scope":{"include":["**/*"],"exclude":[]},
+"clauses":[{"id":"c","forbid":{"ast":{"language":"json","rule":{"any":[{"kind":"string"},{"kind":"number"}],"value":{"type":"string"}}}},"message":"a string"}]}"#;
+    let text = super::Translator::new().translate_text(rule, "a-string").expect("translates");
+    assert!(text.contains("value_type_of("), "{text}");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.json"), "{\n  \"a\":\n    2,\n  \"b\":\n    \"12\"\n}\n").unwrap();
+    let policy = dir.path().join("a-string.rerail");
+    std::fs::write(&policy, &text).unwrap();
+    let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &dir.path().join("out"), &serde_json::Value::Null).unwrap();
+    let mut lines: Vec<i64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_i64().unwrap()).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [2, 4, 5], "the keys and the string value, not the number:\n{text}");
 }

@@ -1,0 +1,105 @@
+.policy "eslint-plugin-vue-no-side-effects-in-computed-properties" revision 2
+.description "Keep Vue computed properties free of side effects such as assigning to or mutating component state; a computed should only derive a value."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+#include "vue/component.rerail"
+#include "vue/mutation.rerail"
+//   vcomputed(o, x, f), vcomputed_fn(c, f), vsetup(o, f), vscript(p, setup), vmutation(s, at, how)
+
+// eslint-plugin-vue's no-side-effects-in-computed-properties. No options.
+// Options API, in a computed getter's own code (not a nested function's), in a file without <script setup>: a
+// mutation of `this` state (or of a `const vm = this` alias), or this.$set / Vue.set.
+//   computed: { a() { this.n++; return this.list.sort() } }             both reported
+//   computed: { a: { get() { delete this.x } } }                        reported
+// computed() getters (computed imported from Vue): a mutation of a variable the getter does not declare, declared in
+// <script setup> (in a file with one) or in setup() of the component's definition (in a file without), read as `x.…`
+// (a bare `x = 1` is not looked at). Imports are not state.
+//   const n = ref(0); const c = computed(() => n.value++)                reported
+//   const c = computed(() => { const a = []; a.push(1); return a })     not reported: a is the getter's own
+// A mutation is an assignment, an update, a `delete`, a call of an array mutator (push, sort, …) on it, or
+// Object.assign with it as the target.
+.violation side_effect(at: node, x: symbol, what: symbol) code "vue/no-side-effects-in-computed-properties"
+    "Remove this {what} from the \"{x}\" computed and make the change in a method or watcher instead."
+    suppress eslint "vue/no-side-effects-in-computed-properties"
+.violation side_effect_setup(at: node) code "vue/no-side-effects-in-computed-properties"
+    "Remove this mutation from the computed getter and make the change in a function or watcher instead."
+    suppress eslint "vue/no-side-effects-in-computed-properties"
+side_effect_in(p, x, "assignment") :- options_getter(x, f), member_of(n, m), own(n, f), vue_set(n, m),
+    field(m, "property", p).
+side_effect_in(at, x, "mutation") :- options_getter(x, f), member_of(n, m), this_ish(n), own(n, f), !vue_set(n, m),
+    vmutation(m, at, _).
+side_effect_setup_in(at) :- composition_getter(g), member_of(n, _), kind(n, "identifier"), own(n, g), ref_site(n, d),
+    state(d, g), vmutation(n, at, _).
+
+.decl options_getter(x: symbol, f: node)
+options_getter(x, f) :- vcomputed(_, x, f), docof(f, d), !vsetup_doc(d).
+.decl composition_getter(g: node)
+composition_getter(g) :- vcomputed_fn(_, g), vin_setup(g).
+composition_getter(g) :- vcomputed_fn(_, g), docof(g, d), !vsetup_doc(d), vcomp(o), within(g, o).
+// member_of(n, m): `this` or a name n is the object of member access m: the selector `MemberExpression > Identifier`.
+.decl member_of(n: node, m: node)
+member_of(n, m) :- vmut_object(m, n), (kind(n, "this") ; kind(n, "identifier")).
+vmut_ask(m) :- member_of(n, m), this_ish(n).
+vmut_ask(n) :- member_of(n, _), kind(n, "identifier").
+.decl this_ish(n: node)  // `this`, or a name only `const vm = this` declares
+this_ish(n) :- kind(n, "this").
+this_ish(n) :- kind(n, "identifier"), ref_site(n, d), site_only(d), kind(d, "variable_declarator"),
+    field(d, "name", i), kind(i, "identifier"), field(d, "value", v), deparen(v, t), kind(t, "this"),
+    child(l, d, _), kind(l, "lexical_declaration"), node_to_first_token(l, k), token_text(k, "const").
+.decl own(n: node, f: node)
+own(n, f) :- nearest(n, f, vfn_kind).
+// this.$set(…) and Vue.set(…): a call of the member.
+.decl vue_set(n: node, m: node)
+vue_set(n, m) :- member_of(n, m), estree_parent(m, c), kind(c, "call_expression"), field(c, "function", w),
+    deparen(w, m), (this_ish(n), static_prop(m, n, "$set") ; text(n, "Vue"), static_prop(m, n, "set")).
+// state(d, g): declaration site d is in <script setup> or a setup() body, not inside getter g, and no import.
+.decl state(d: node, g: node)
+state(d, g) :- composition_getter(g), site_form(d, f), f != "import", in_setup(d), !within(d, g).
+.decl in_setup(d: node)
+in_setup(d) :- vin_setup(d).
+in_setup(d) :- vsetup(_, f), field(f, "body", b), within(d, b).
+
+// The rules above are the context `script`'s (decision 0597): they read the scripts' nodes. The host reports what
+// they find, at each node's own bytes.
+.decl side_effect_in(at: node, x: symbol, what: symbol)
+.decl side_effect_setup_in(at: node)
+.context script of vue roots vscript_root exports side_effect_in, side_effect_setup_in
+.from script side_effect_in, side_effect_setup_in
+side_effect(at, x, what) :- side_effect_in(at, x, what).
+side_effect_setup(at) :- side_effect_setup_in(at).
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise. The review's counterexamples
+// (review/vue-02.review.md) and the cases its fixes raised, each expecting exactly the lines ESLint 9.39.5 with
+// eslint-plugin-vue 10.11.1 reports.
+// getStaticPropertyName reads ``[`push`]`` as push.
+.test a_mutator_named_by_a_template_literal exactly
+    .fixture "e07-template-literal-mutator.vue" ```
+        <script setup>
+        import { computed, ref } from 'vue'
+        const list = ref([])
+        const c = computed(() => list.value[`push`](1))
+        const d = computed(() => list.value['reverse']())
+        </script>
+        ```
+    .expect "vue/no-side-effects-in-computed-properties" at "e07-template-literal-mutator.vue":4
+    .expect "vue/no-side-effects-in-computed-properties" at "e07-template-literal-mutator.vue":5
+.end
+
+// ``[`d`]() {}`` is the computed d in the message.
+.test a_template_literal_computed_key_names_the_computed exactly
+    .fixture "e11-template-key.vue" ```
+        <script>
+        export default {
+          computed: {
+            [`d`]() {
+              this.x = 1
+              return 1
+            }
+          }
+        }
+        </script>
+        ```
+    .expect "vue/no-side-effects-in-computed-properties" at "e11-template-key.vue":5
+    .expect side_effect(_, "d", "mutation")
+.end

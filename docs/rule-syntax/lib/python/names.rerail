@@ -2,13 +2,14 @@
 // by file), and what crosses files, read through the phase py_names (decision 0677): no node crosses into the
 // cross-file part.
 //
-// The phase (native/src/code_rule_dsl/typing/programs/py_names.rerail) runs first, over the
+// The phase (docs/rule-syntax/lib/phases/py_names.rerail) runs first, over the
 // same files, and hands on symbols alone, read from the modules' definitions and import statements (never a name's
 // use), as python/py-names-handed states them. A file reads them keyed by its own asks:
 //   py_names__asked_at(p, k)    the file at path p may read a fact of symbol k: a node of it may denote k
 //   py_names__own_at(p, q)      q is a class of the file at path p
 //   py_names__denotes(k, q)     k denotes q: itself, an import's definition, an attribute's of a class of the run
 //   py_names__resolved(k, q)    k, `m.x` through an import, is module m's export x, which denotes q
+//   py_names__exported_name(k)  k, `m.x` through an import, is exported by module m (even if unresolved)
 // and the facts about a symbol q so denoted or defined, by q, with the module m that defines it:
 //   py_names__class(q, m), py_names__class_named(q, m)   q is a class (of an attribute's object; of any node)
 //   py_names__defined(q, m)     q is a def or class (nested ones too)
@@ -20,10 +21,6 @@
 //   py_names__member_call(q, m, x, f), py_names__member_kw(q, m, x, k, v), py_names__member_method(q, m, x)
 //                               the same of class q's own body
 //   py_names__plain_def(q, m)   q is a function with no decorator
-//   py_names__dj_number_fields(q, m, x)  class q, or an ancestor of the run, declares x a number field
-// and, by the module, what a rule asks of every class of a module it reads:
-//   py_names__dj_model_class(m, q)  class q of module m is a model by python/django's tests (dj_model_at)
-// and, of the whole run: py_names__dj_app_defers(b), the run's Celery app makes b every task's class.
 // A file's memo entry is keyed by its own asks' rows (decisions 0665, 0705: `asked_at` and `own_at by_path 1`,
 // `denotes by_key 1`, the facts `by_key`): an edit misses the files whose answers changed.
 #include "python/scopes.rerail"
@@ -32,6 +29,7 @@
 .decl py_names__asked_at(p: symbol, k: symbol)
 .decl py_names__denotes(k: symbol, q: symbol)
 .decl py_names__resolved(k: symbol, q: symbol)
+.decl py_names__exported_name(k: symbol)
 .decl py_names__class(q: symbol, m: symbol)
 .decl py_names__class_named(q: symbol, m: symbol)
 .decl py_names__defined(q: symbol, m: symbol)
@@ -44,8 +42,6 @@
 .decl py_names__anc_ref(q: symbol, m: symbol, x: symbol, s: symbol)
 .decl py_names__anc_method(q: symbol, m: symbol, x: symbol)
 .decl py_names__plain_def(q: symbol, m: symbol)
-.decl py_names__dj_model_class(m: symbol, q: symbol)
-.decl py_names__dj_number_fields(q: symbol, m: symbol, x: symbol)
 .decl py_names__member_call(q: symbol, m: symbol, x: symbol, f: symbol)
 .decl py_names__member_kw(q: symbol, m: symbol, x: symbol, k: symbol, v: symbol)
 .decl py_names__member_method(q: symbol, m: symbol, x: symbol)
@@ -58,7 +54,11 @@ export_at(n, q0, q) :- qn(n, q0), split_dot(q0, m, _), docof(n, d), doc(d, p, _)
     py_names__asked_at(p, q0), py_names__resolved(q0, q).
 // sym_of (python/scopes) rule 1: through an import (qn), then re-exports; q0 itself where nothing re-exports it.
 sym_of(n, q) :- export_at(n, _, q).
-sym_of(n, q0) :- qn(n, q0), !export_at(n, q0, _).
+sym_of(n, q0) :- qn(n, q0), !qn_exported(n).
+// qn_exported(n): n's qualified name is a name its module exports, resolved through `export_at` instead.
+.decl qn_exported(n: node)
+qn_exported(n) :- qn(n, q0), split_dot(q0, m, _), docof(n, d), doc(d, p, _), py_names__reads_at(p, m),
+    py_names__asked_at(p, q0), py_names__exported_name(q0).
 // Rule 3: a def or class of the run read as an attribute of its class, by its qualname. A class's members are
 // defined in its own module, which its file reads. The class and the attribute are each a symbol one of the file's
 // asks denotes.

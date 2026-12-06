@@ -30,8 +30,71 @@ pub use rerail_rr::code_rule_dsl::logic::rr::clause;
 pub use from_tape::{code_body, string_value, syntax_error};
 mod git_policy;
 pub use git_policy::GitPolicyInputs;
-/// The planner's (`program_text` keeps its images); the store they are kept in is `images_store`, here.
-pub use rerail_planner::code_rule_dsl::logic::rr::images;
+/// The planner's (`program_text` keeps its images), plus rule file descriptions (`Descriptions`, decision 0724); the
+/// store they are kept in is `images_store`, here.
+pub mod images {
+    pub use rerail_planner::code_rule_dsl::logic::rr::images::*;
+    use crate::content_store::{ContentStore, HashKey};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    /// Rule files' descriptions (`describeRr`) as images (decision 0724), in the engine build's image store
+    /// (`rr::image_store`), which a describe child keeps without a project's store: the catalog's reads of a pack after a
+    /// restart read them, not the files' programs. A description is a function of the engine's build, its switches
+    /// (`reuse::switches`), the path it was asked by, and the files its program reads: its include graph
+    /// (`phase0::Graph::digest`: each module's path and digest, the file's own among them, and the includes between them)
+    /// and the phase programs its graph reaches. Its key (`key`) holds all of these, so an edit to the file or to anything
+    /// it includes is another key. Never exported to a bundle: it names the file's absolute path.
+    pub struct Descriptions {
+        store: Option<Arc<ContentStore>>,
+        switches: Vec<u8>,
+    }
+
+    /// What the store's writer calls a description it keeps.
+    const DESCRIPTION: &str = "a rule file's description";
+
+    impl Descriptions {
+        /// The engine build's descriptions, under the switches this process runs with.
+        pub fn open() -> Descriptions {
+            Descriptions { store: super::image_store(), switches: crate::code_rule_dsl::logic::plan::corpus::reuse::switches() }
+        }
+
+        /// The key of the description of the file asked for by `path`, whose include graph is `graph`.
+        pub fn key(&self, path: &Path, graph: &crate::code_rule_dsl::logic::plan::corpus::phase0::Graph) -> HashKey {
+            let mut bytes = b"rerail describe image 1\0".to_vec();
+            bytes.extend_from_slice(crate::code_rule_dsl::build_ids::engine().as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&self.switches);
+            bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&graph.digest());
+            for (rule, digest) in &graph.rules {
+                bytes.extend_from_slice(rule.as_os_str().as_encoded_bytes());
+                bytes.push(0);
+                bytes.extend_from_slice(digest);
+            }
+            HashKey::sha256(&bytes)
+        }
+
+        /// The description kept under `key`, its lease renewed.
+        pub fn read(&self, key: HashKey) -> Option<Vec<u8>> {
+            super::read_image(self.store.as_deref(), key)
+        }
+
+        /// `bytes`, the description of `key`, kept: written behind the caller by the store's writer.
+        pub fn keep(&self, key: HashKey, bytes: Vec<u8>) {
+            super::keep_image_here(self.store.as_deref(), DESCRIPTION, key, Arc::new(bytes));
+        }
+
+        /// Waits for the write of `key`'s description, while it is queued: for a test that reads it back.
+        #[cfg(any(test, feature = "test-hooks"))]
+        pub fn settle(&self, key: HashKey) {
+            if let Some(store) = &self.store {
+                store.settle(&super::image_write(DESCRIPTION, key));
+            }
+        }
+    }
+}
 pub mod module_image;
 pub use rerail_rr::code_rule_dsl::logic::rr::lower;
 /// The text tests `.rerail` names, and the engine's test each lowers to (the coverage gate probes each).
@@ -173,7 +236,7 @@ pub use super::front::Error;
 pub use lower::drop_unread_core;
 pub use lower::is_core;
 pub use lower::findings::{is_diagnostic, PLACED_VALUE, UNPLACED_DOC, UNPLACED_NODE, UNPLACED_THROUGH, UNPLACED_VALUE, HEAD as DIAGNOSTIC_HEAD, PLACED_LINE, UNPLACED};
-pub use lower::{FILE_SYSTEM, WORLD, is_request};
+pub use lower::{FILE_SYSTEM, SUPPRESS_TOOLS, WORLD, is_request, suppress_spec};
 pub use print::print_version;
 pub use syntax::quote;
 pub use translate::translate;
@@ -391,8 +454,13 @@ impl Text {
         check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
         closed_program(&files, &own)?;
         let own: Statements = own.into_iter().filter(|s| !is_include(s)).collect();
+        let extra_edits = if own.iter().any(|s| s.has_edits()) {
+            lower::edits::rules_of_statements(files.iter().flat_map(|(_, _, f)| f.iter()))
+        } else {
+            Default::default()
+        };
         // Its rules written as a version in the walk (decision 0377 step 3).
-        let linked = lower::link_seeded_parts(lower::lower_module_seeded_written(own, &scoped.seeds)?, &scoped.seeds)?;
+        let linked = lower::link_seeded_parts(lower::lower_module_seeded_written_with_edits(own, &scoped.seeds, &extra_edits)?, &scoped.seeds)?;
         let version = link_seeded_version(linked, scoped, core_names(), library)?;
         // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
         // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
@@ -484,7 +552,7 @@ impl Text {
         // Its library linked from its modules' images, and its own text lowered as one more module against them
         // (decision 0639): the walk over the library's clauses is each module's, made once.
         if clauses && !plan.is_empty() {
-            return linked_from_plan(&plan, own);
+            return linked_from_plan(&plan, &files, own);
         }
         // Lowering reads one kind of clause statically: a kind set's (`fscope("module")`, `lfscope(k) :- fscope(k)`),
         // whose relation has one column. Those are kept; the rest are the run's. Only what is kept is copied.
@@ -1270,8 +1338,14 @@ pub fn tail_planned_module(tail: &str, key: &str, files: &str, scope: &str, reac
 /// the run (decisions 0104, 0240 §1), and dropped where its queue is full, as a tape is (the next run lowers it
 /// again). Whether it was queued.
 fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: crate::content_store::record::Bytes) -> bool {
-    use crate::content_store::write_back::{Key, Syms};
     images::export(key, (*bytes).as_ref());
+    keep_image_here(store, what, key, bytes)
+}
+
+/// `keep_image`, not exported to a bundle (`images::export`): an image that names this machine's files, such as a
+/// rule file's description (`images::Descriptions`), which names its absolute path.
+fn keep_image_here(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: crate::content_store::record::Bytes) -> bool {
+    use crate::content_store::write_back::Syms;
     let Some(store) = store else { return false };
     // A record of its own (decision 0306), dropped where the queue is full: the image its piece, as its maker holds
     // it, placed in a segment by the writer and read there (decision 0464).
@@ -1281,8 +1355,22 @@ fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static
         let id = cx.store.put_sources_placed(&[(cx.bytes, hash, &[key])])?[0];
         cx.store.pin_source(id, IMAGE_OWNER, image_lease())
     }
-    let queued = Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()]);
-    store.queue_record_held(Syms::None, what, vec![queued], &key, vec![bytes], apply, true)
+    store.queue_record_held(Syms::None, what, vec![image_write(what, key)], &key, vec![bytes], apply, true)
+}
+
+/// The writer's key of the image `keep_image_here` keeps as `what` under `key`.
+fn image_write(what: &str, key: crate::content_store::HashKey) -> crate::content_store::write_back::Key {
+    crate::content_store::write_back::Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()])
+}
+
+/// An image kept under `key` (a rule file's description, decision 0724): read from the shipped bundle, else `store`
+/// (the engine build's, `image_store`), its lease renewed.
+pub(in crate::code_rule_dsl) fn read_image(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Vec<u8>> {
+    let (bytes, id) = images::read(store, key)?;
+    if let (Some(store), Some(id)) = (store, id) {
+        renew_image(store, id);
+    }
+    Some(bytes.into_owned())
 }
 
 /// The text tests' compiled groups of automata as images (decisions 0075, 0264): each under its key, read from the
@@ -2362,16 +2450,21 @@ fn plan_of(g: &super::plan::corpus::phase0::Graph) -> Result<Vec<PlannedModule>,
 /// A text's own statements lowered as one module against its library's modules `plan`, read from their images, and
 /// linked after them (decision 0639): the program `lower_statements_version` makes of them all, its library's walk
 /// made once.
-fn linked_from_plan(plan: &[PlannedModule], own: Statements) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
+fn linked_from_plan(plan: &[PlannedModule], files: &SharedFiles, own: Statements) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
     let modules: Vec<lower::Module> = {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's modules, from their images".into());
         plan.iter().map(PlannedModule::module).collect::<Result<_, _>>()?
     };
     let own: Statements = own.into_iter().filter(|s| !is_include(s)).collect();
+    let extra_edits = if own.iter().any(|s| s.has_edits()) {
+        lower::edits::rules_of_statements(files.iter().flat_map(|(_, _, f)| f.iter()))
+    } else {
+        Default::default()
+    };
     let own = {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's own module lowered".into());
         let scope: Vec<&lower::Module> = modules.iter().collect();
-        lower::lower_module_in_written(own, &scope)?
+        lower::lower_module_seeded_written_with_edits(own, &lower::seeds(&scope), &extra_edits)?
     };
     // The library's modules tailed (decision 0639 §6a), as phase 0 kept them, and the text's own module tailed over
     // them: its scope is the whole library.
@@ -2585,7 +2678,7 @@ pub struct LibraryFile {
 
 impl LibraryFile {
     /// The file as it is now, by phase 0's observer: one `stat`, and a read only when it changed.
-    fn now(path: &Path) -> Self {
+    pub fn now(path: &Path) -> Self {
         Self { path: path.to_owned(), sha256: super::plan::corpus::observe(|o| o.digest(path)) }
     }
 
@@ -2605,8 +2698,9 @@ impl LibraryFile {
 /// The lowered program is a derivation of those files (0044 §4): it is kept for the process and
 /// reused while every file it read hashes the same, so only an edit to a file it read (or a
 /// file appearing where an include looked) reads and lowers it again.
-/// The relations `core.rerail` declares for libraries to derive for the engine to read: the documents they load (t21 E2).
-pub const LIBRARY_DERIVED: [&str; 1] = ["load"];
+/// The relations `core.rerail` declares for libraries to derive for the engine to read: the documents they load (t21 E2),
+/// and the values a rule states its options take (`option_takes`, which `describeRr` reads; decision 0720 §1).
+pub const LIBRARY_DERIVED: [&str; 2] = ["load", "option_takes"];
 /// The relations `core.rerail` declares that one library file derives, and that file (decision 0483: the reference graph).
 /// A definition's symbol (`reference_def`) is `python/references-defs.rerail`'s, which both graphs include; the graph
 /// itself is `python/references.rerail`'s rules, or `python/references_w.rerail`'s from W's Rust graph, which the engine
@@ -2989,6 +3083,64 @@ pub struct GuestAsks {
     pub files: Option<Vec<PathBuf>>,
     /// Its own clauses ask too: what it asks for is its own.
     pub own: bool,
+}
+
+/// Whether `src`'s own clauses add rules or facts to a relation a library file it includes declares, not `extensible`
+/// (decision 0263, `closed_program`). Read alone (`read_file`), its program is its own, libraries and all, and the
+/// clauses extend its copy; in a pack the libraries are held once for every program, and such a program is refused
+/// (`tools::policy_groups` runs it alone, decision 0728).
+pub fn adds_to_closed(src: &str) -> Result<bool, Error> {
+    Ok(match read_text(src)?.0 {
+        Read::Plain(_) => false,
+        Read::Modular { files, own, .. } => closed_program(&files, &own).is_err(),
+    })
+}
+
+/// What a batch reads of a policy's text before its run (`tools::policy_groups`): its header (`text_header`), its
+/// guest requests (`guest_asks`), and whether its own clauses add to a library's closed relation (`adds_to_closed`).
+#[derive(Clone)]
+pub struct Grouping {
+    pub header: std::sync::Arc<super::program_image::Version>,
+    pub asks: GuestAsks,
+    pub alone: bool,
+}
+
+/// Per-session cache of policy `Grouping`s, bound by `session::Handle::bind` (decision 0728).
+#[derive(Clone, Default)]
+pub struct GroupingCache(Option<std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<[u8; 32], (Vec<LibraryFile>, Grouping)>>>>);
+
+impl GroupingCache {
+    pub fn new() -> Self {
+        Self(Some(std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()))))
+    }
+
+    pub fn bind(&self) -> crate::code_rule_dsl::logic::profile::Bound {
+        crate::code_rule_dsl::logic::profile::bind(self.clone())
+    }
+}
+
+/// `src`'s `Grouping`, kept by the thread's session (`GroupingCache`) by the text while every library file it includes
+/// reads as it did (one `stat` each, `LibraryFile::now`): a resident session's every check reads the same policies, and
+/// read each again, three times, at every check (decision 0728). Outside a session, read each time.
+pub fn grouping(src: &str) -> Result<Grouping, Error> {
+    use sha2::Digest as _;
+    let key: [u8; 32] = sha2::Sha256::digest(src.as_bytes()).into();
+    let cache = crate::code_rule_dsl::logic::profile::bound::<GroupingCache>().0;
+    if let Some(cache) = &cache
+        && let Some((files, kept)) = cache.lock().get(&key).cloned()
+        && files.iter().all(|file| LibraryFile::now(&file.path) == *file)
+    {
+        return Ok(kept);
+    }
+    let files: Vec<LibraryFile> = match read_text(src)?.0 {
+        Read::Plain(_) => Vec::new(),
+        Read::Modular { files, .. } => files.iter().map(|(path, digest, _)| LibraryFile { path: path.clone(), sha256: Some(*digest) }).collect(),
+    };
+    let grouping = Grouping { header: text_header(src)?, asks: guest_asks(src)?, alone: adds_to_closed(src)? };
+    if let Some(cache) = &cache {
+        cache.lock().insert(key, (files, grouping.clone()));
+    }
+    Ok(grouping)
 }
 
 /// `src`'s guest requests (`GuestAsks`), read from its statements and its includes'.

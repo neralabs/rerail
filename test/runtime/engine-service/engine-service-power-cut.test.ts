@@ -151,7 +151,10 @@ function events(cwd: string) {
     /** The agent of `sessionId` writes `text` to `path` with its Write tool, as tool call `toolCallId`. */
     writes: async (send: (event: AdapterEvent) => Promise<unknown>, sessionId: string, toolCallId: string, path: string, text: string) => {
       const tool = { sessionId, session: session(sessionId), toolCallId, toolName: "Write" } as const;
-      await send({ kind: "call", eventId: `${sessionId}:${toolCallId}:call`, ...tool, input: { file_path: path, content: text } });
+      await send({
+        kind: "call", eventId: `${sessionId}:${toolCallId}:call`, ...tool, input: { file_path: path, content: text },
+        effect: { kind: "edit", files: [path] },
+      });
       await writeFile(path, text);
       await send({ kind: "result", eventId: `${sessionId}:${toolCallId}:result`, ...tool, output: "ok" });
     },

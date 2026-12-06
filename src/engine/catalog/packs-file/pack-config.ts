@@ -1,5 +1,5 @@
 /**
- * Internal testing: a declared pack's `config` in `.rerail/packs.json` as option values for its rules. Each option
+ * A declared pack's `config` in `.rerail/packs.json` as option values for its rules. Each option
  * applies to every rule of the pack that declares it, as a rule setting's `config` for that rule over the whole
  * repository (docs/rule-scoping.md), and is checked here against each of them: the file is refused, naming itself, the
  * pack and the option, when no rule of the pack declares an option or a rule does not allow its value. Any reader of
@@ -26,10 +26,7 @@ export interface DeclaredRuleConfig {
 export function declaredPackRuleConfigs(catalog: RuleCatalog, pack: DeclaredPack, packId: string, label: string): DeclaredRuleConfig[] {
   if (pack.config === undefined) return [];
   const name = declaredPackLabel(pack);
-  const rules = (catalog.packs.get(packId)?.rules ?? []).map(rule => {
-    const source = catalog.sources.get(rule.id);
-    return { id: rule.id, declared: source === undefined ? new Set<string>() : codeRuleDeclaredOptions(source) };
-  });
+  const rules = (catalog.packs.get(packId)?.rules ?? []).map(rule => ({ id: rule.id, declared: declaredOptions(catalog, rule.id) }));
   const configs = new Map<string, Record<string, CodeRuleDslValue>>();
   for (const [option, value] of Object.entries(pack.config)) {
     const declaring = rules.filter(rule => rule.declared.has(option));
@@ -56,4 +53,12 @@ function undeclaredOption(rules: ReadonlyArray<{ declared: ReadonlySet<string> }
   const known = [...new Set(rules.flatMap(rule => [...rule.declared]))].sort();
   const declared = known.length === 0 ? "its rules declare no option" : `its rules declare ${known.join(", ")}`;
   return new PacksFileError(`${label} sets config.${option} for ${name}, which no rule of that pack declares (${declared})`);
+}
+
+/** The names of the options rule `id` takes: those a `.rerail` rule reads, those a JSON document's defines declare. */
+function declaredOptions(catalog: RuleCatalog, id: string): ReadonlySet<string> {
+  const document = catalog.documents.get(id);
+  if (document?.kind === "rerail") return new Set(document.rule.options);
+  const source = catalog.sources.get(id);
+  return source === undefined ? new Set<string>() : codeRuleDeclaredOptions(source);
 }

@@ -9,11 +9,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, recordCheckout, setUpRepository, STATUS_LINES_FOLDER, upsertLibraryRule,
+  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, STATUS_LINES_FOLDER, upsertLibraryRule,
 } from "../../src/engine/index.js";
-import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES, runRuleApproveCommand } from "../../src/cli/index.js";
+import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
+import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
-import { POSIX_MODES } from "../support/platform/file-mode.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
@@ -51,8 +52,28 @@ describe("rerail rules export", () => {
   });
 });
 
+describe("a Rerail home a person made with mkdir", () => {
+  it.for(["export", "import"])("is kept private by rules %s, as a daemon start keeps it", async (action, { skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-home-"));
+    directories.push(root);
+    const io = { stdout: { write: () => true } };
+    const dump = join(root, "rules.json");
+    vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
+    expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
+    const home = join(root, "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+
+    expect(runRulesCommand(action === "export" ? ["export", "--output", join(root, "out.json")] : ["import", dump], () => "usage", io)).toBe(0);
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+  });
+});
+
 describe("rerail rules import", () => {
-  it("says what runs in Log after an import, and with --approve approves each imported rule as it is imported", async () => {
+  it("imports a dump, and refuses --approve, which it no longer takes", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
     directories.push(root);
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
@@ -67,12 +88,51 @@ describe("rerail rules import", () => {
 
     output = "";
     expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
-    expect(output).toContain("1 imported rule runs in Log until a person approves it: rerail rules approve\n");
+    expect(output).toMatch(/^Imported 1 rules created by you and 0 repositories from /u);
+    expect(output).not.toContain("Log");
 
-    output = "";
-    expect(runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toBe(0);
-    expect(output).toContain(`● Approved ${rule.id}: it runs in the mode it is set to from the next edit.\n`);
-    expect(output).not.toContain("runs in Log");
+    expect(() => runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toThrow("Unknown rules import option: --approve");
+  });
+
+  // Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds.
+  it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is shown as its file", { timeout: 120_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const repo = await repository();
+    const lib = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const source = [
+      '.policy "local-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '#include "lib/calls.rerail"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- named_call(c, "print").', "",
+    ].join("\n");
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "calls.rerail"), lib);
+    writeFileSync(join(repo, "no-print.rerail"), source);
+    let stdout = "";
+    const io = { stdout: { write: (text: string) => (stdout += text) }, stderr: { write: () => true } };
+    expect(await runRuleDraftCommand("add", [join(repo, "no-print.rerail"), "--repo", repo], () => "usage", io)).toBe(0);
+    const dump = join(root, "rules.json");
+    expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
+
+    vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
+    stdout = "";
+    expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
+
+    stdout = "";
+    expect(await runRuleDraftCommand("show", ["local-no-print", "--repo", repo], () => "usage", io)).toBe(0);
+    expect(stdout).toBe(source);
+    // The new home writes the rule and its lib/ out under its own created-rules/, where the runner reads them.
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const stored = getLibraryRule(database, "local-no-print")!.document;
+      if (stored.kind !== "rerail") throw new Error(`stored as ${stored.kind}`);
+      const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
+      expect(dirname(dirname(stored.rule.path))).toBe(createdRules);
+      expect(readFileSync(stored.rule.path, "utf8")).toBe(source);
+      expect(readFileSync(join(dirname(stored.rule.path), "lib", "calls.rerail"), "utf8")).toBe(lib);
+    } finally {
+      database.$client.close();
+    }
   });
 });
 
@@ -104,42 +164,9 @@ describe("a coding agent's session", () => {
     expect(agentSession({ CURSOR_TRACE_ID: "abc" })).toBeUndefined();
   });
 
-  it("is refused rules approve of a named rule or pack, and told where a person approves it, but lists what waits", async () => {
-    const repo = await repository();
-    // A rule created by you, added here and not approved, so it waits.
-    const database = openRerailDatabase(defaultRerailDatabasePath());
-    try {
-      upsertLibraryRule(database, loadRuleCatalog(), {
-        format: "rerail.policy/v1", id: "acme:no-console-log", revision: 1, mode: "steer", title: "No console.log",
-        scope: { include: ["src/**/*.ts"], exclude: [] },
-        clauses: [{ id: "c", forbid: { regex: { pattern: String.raw`console\.log`, source: "file.content" } }, violation: { anchor: "witness.span", code: "X", message: "Use the logger." } }],
-      }, "code");
-      setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: "acme:no-console-log", folder: "" }] });
-    } finally {
-      database.$client.close();
-    }
-    let listed = "";
-    const write = { stdout: { write: (text: string) => (listed += text) } };
-
-    expect(() => runRuleApproveCommand(["acme:no-console-log", "--repo", repo], () => "usage", write, undefined, { CLAUDECODE: "1" })).toThrow(
-      "rules approve is a person's, and Claude Code runs this command (CLAUDECODE is set). A person reads and approves acme:no-console-log on its "
-        + "page in the dashboard, which rerail manage opens, or with rerail rules approve in a terminal of their own.",
-    );
-    expect(() => runRuleApproveCommand(["a", "b", "--repo", repo], () => "usage", write, undefined, { AI_AGENT: "some-agent" })).toThrow(
-      "rules approve is a person's, and a coding agent runs this command (AI_AGENT is set). A person reads and approves a, b on their page",
-    );
-    expect(runRuleApproveCommand(["--repo", repo], () => "usage", write, undefined, { CLAUDECODE: "1" })).toBe(0);
-    expect(listed).toBe([
-      "Waiting for approval; each runs in Log, and steers no one, until a person approves it:",
-      "  rule acme:no-console-log  (created by you)",
-      "A person reads each and approves it on its page in the dashboard, which rerail manage opens.",
-      "",
-    ].join("\n"));
-  });
-
-  it("is refused rules import, which replaces your rules, approved ones included", () => {
-    expect(() => runRulesCommand(["import", "rules.json", "--approve"], () => "usage", {}, { CURSOR_AGENT: "1" })).toThrow(
-      "rules import is a person's, and Cursor runs this command (CURSOR_AGENT is set): it replaces your rules, approved ones included. Run it in a terminal of your own.",
+  it("is refused rules import, which replaces your rules", () => {
+    expect(() => runRulesCommand(["import", "rules.json"], () => "usage", {}, { CURSOR_AGENT: "1" })).toThrow(
+      "rules import is a person's, and Cursor runs this command (CURSOR_AGENT is set): it replaces your rules. Run it in a terminal of your own.",
     );
   });
 });
@@ -282,7 +309,7 @@ describe("rerail reset", () => {
     const secret = `distinctive-${randomUUID()}`;
     const live = openRerailDatabase(path);
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       const session = live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES (?, 'omp', ?, ?, 1, 2)");
       session.run("s1", checkout, repositoryKey);
       const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES (?, ?, 'user-prompt', 1, ?)");
@@ -314,7 +341,7 @@ describe("rerail reset", () => {
     const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const live = openRerailDatabase(join(root, "home", "rerail.sqlite"));
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES ('s1', 'omp', ?, ?, 1, 2)")
         .run(checkout, repositoryKey);
       live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s1', 'e1', 'user-prompt', 1, '{}')").run();
@@ -342,7 +369,7 @@ describe("rerail reset", () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const live = openRerailDatabase(join(root, "home", "rerail.sqlite"));
     try {
-      const { repositoryKey } = recordCheckout(live, checkout);
+      const { repositoryKey } = recordCheckout(live, checkout, "person");
       const session = live.$client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES (?, 'claude-code', ?, ?, 1, ?)");
       session.run("ended-here", checkout, repositoryKey, 2);
       session.run("running-here", checkout, repositoryKey, null);

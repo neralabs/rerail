@@ -69,6 +69,8 @@ pub enum Refusal {
     Parse(u32),
     /// A text too large for the tape's widths.
     TooLarge,
+    /// The parse stopped at its guard's limit: its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 /// The supertype sets a node is in: SQL's grammar has none.

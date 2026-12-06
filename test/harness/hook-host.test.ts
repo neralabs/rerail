@@ -30,28 +30,32 @@ import type { HookOptions } from "../../src/harness/hook-host.js";
 import { HOOK_FAILURES_FILE } from "../../src/harness/hook-failures.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
-import { runCursorHook } from "../../src/hosts/cursor/index.js";
+import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
 
 // The lookup of a named engine socket, a session start's lookup of the daemon, and a later hook's lookup of the running
-// daemon work as they do; a test stands in for one call of any of them at a time.
+// daemon work as they do; a test stands in for one call of any of them at a time. So does the background start a hook
+// that finds no daemon hands off, which would otherwise launch one.
 const lookups = vi.hoisted(() => ({
   engineEndpointAt: vi.fn<(socketPath: string, deadline?: number) => Promise<EngineEndpoint>>(),
   daemonEngineEndpoint: vi.fn<(replaceOtherPackage: boolean, deadline?: number) => Promise<EngineEndpoint>>(),
   runningDaemonEngineEndpoint: vi.fn<(deadline?: number) => Promise<unknown>>(),
+  autostartDaemon: vi.fn<() => void>(),
 }));
 vi.mock("../../src/runtime/daemon-control.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
   lookups.engineEndpointAt.mockImplementation((socketPath, deadline) => actual.engineEndpointAt(socketPath, deadline));
   lookups.daemonEngineEndpoint.mockImplementation((replace, deadline) => actual.daemonEngineEndpoint(replace, deadline));
   lookups.runningDaemonEngineEndpoint.mockImplementation(deadline => actual.runningDaemonEngineEndpoint(deadline));
+  lookups.autostartDaemon.mockImplementation(() => actual.autostartDaemon());
   return {
     ...actual,
     engineEndpointAt: lookups.engineEndpointAt,
     daemonEngineEndpoint: lookups.daemonEngineEndpoint,
     runningDaemonEngineEndpoint: lookups.runningDaemonEngineEndpoint,
+    autostartDaemon: lookups.autostartDaemon,
   };
 });
 
@@ -115,6 +119,41 @@ async function heldEngine(root: string): Promise<HeldEngine> {
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
+}
+
+/** Words no other place in a case writes, which open a held steer's text, where a parser's message quotes them. */
+const HELD_MARK = ["Qm7Lx2Vb9", "Rk4Tz8Wp3Hs"].join("");
+
+/** A held-steers file left by a hand edit, a write the system lost the end of, a crash after its rename, or a writer of another shape. */
+const damagedHeld: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
+  { damage: "a hand edit", why: "is no JSON", damaged: text => text.replace(`"content":"`, `"content":#`) },
+  { damage: "a write cut short", why: "is no JSON", damaged: text => text.slice(0, text.indexOf(HELD_MARK) + 6) },
+  { damage: "no bytes", why: "is no JSON", damaged: () => "" },
+  { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ steers: 1 }) },
+];
+
+/** Holds `held` at `path` as Rerail writes it, one steer of the session's own agent unless named, then leaves the file as `damaged` makes it. */
+async function damageHeld(
+  path: string,
+  damaged: (text: string) => string,
+  held: readonly AdapterDelivery[] = [delivery(`${HELD_MARK} is the build tag; log through the project logger.`)],
+): Promise<void> {
+  await persistPending(path, held);
+  await writeFile(path, damaged(await readFile(path, "utf8")));
+}
+
+/** The reason the hook failure log gives for the held-steers file at `path`, which `why` does not parse. */
+const droppedReason = (path: string, why: string): string =>
+  `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
+
+/** The host, event and reason of each line of this test's hook failure log whose reason names `path`. */
+async function failuresNaming(path: string): Promise<Array<{ host: string; event: string; reason: string }>> {
+  const log = join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE);
+  const lines = existsSync(log) ? (await readFile(log, "utf8")).split("\n").filter(line => line !== "") : [];
+  return lines
+    .map(line => JSON.parse(line) as { host: string; event: string; reason: string })
+    .filter(failure => failure.reason.includes(path))
+    .map(({ host, event, reason }) => ({ host, event, reason }));
 }
 
 function receiptCount(root: string): number {
@@ -306,6 +345,53 @@ describe("hook host durable state", () => {
     expect(await readPending(path)).toEqual([]);
   });
 
+  it.each(damagedHeld)("goes on past held steers left as $damage: holds the hook's own there and names the file once, never its text", async ({ why, damaged }) => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    await damageHeld(path, damaged);
+    expect(await routeDeliveries(path, "UserPromptSubmit", [delivery("found at the prompt")], { PreToolUse: true })).toEqual([]);
+    expect(await readPending(path)).toEqual([delivery("found at the prompt")]);
+    expect(await routeDeliveries(path, "PreToolUse", [delivery("found at the call")], { PreToolUse: true }))
+      .toEqual([delivery("found at the prompt"), delivery("found at the call")]);
+    expect(existsSync(path)).toBe(false);
+    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "UserPromptSubmit", reason: droppedReason(path, why) }]);
+    expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain(HELD_MARK.slice(0, 6));
+  });
+
+  it("holds a Stop's steers in place of held steers that do not parse, naming the file for that Stop", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "codex", "session-1");
+    await damageHeld(path, damagedHeld[0]!.damaged);
+    await holdStopSteers(path, [delivery("found at the turn's end")]);
+    expect(await readPending(path)).toEqual([{ ...delivery("found at the turn's end"), late: true }]);
+    expect(await failuresNaming(path)).toEqual([{ host: "codex", event: "Stop", reason: droppedReason(path, "is no JSON") }]);
+  });
+
+  it("drops every agent's held steers from a file that does not parse, and gives each agent the steers found for it from then on", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    const subagent = (content: string) => ({ ...delivery(content), agentId: "agent-1" });
+    await damageHeld(path, damagedHeld[0]!.damaged, [delivery(`${HELD_MARK} is the build tag.`), subagent("held for the subagent")]);
+    const contextEvents = { PreToolUse: true, SubagentStop: true } as const;
+    expect(await routeDeliveries(path, "SubagentStop", [subagent("found at its end"), delivery("found for the session")], contextEvents, "agent-1"))
+      .toEqual([subagent("found at its end")]);
+    expect(await readPending(path)).toEqual([delivery("found for the session")]);
+    expect(await routeDeliveries(path, "PreToolUse", [], contextEvents)).toEqual([delivery("found for the session")]);
+    expect(existsSync(path)).toBe(false);
+    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "SubagentStop", reason: droppedReason(path, "is no JSON") }]);
+  });
+
+  it.each(hookCases)("answers a $host hook past held steers that do not parse with its own answer, naming the file once", async ({ host, run, input }) => {
+    const root = await temporaryDirectory();
+    const options = hookOptions(root);
+    const path = pendingPath(options.storageRoot!, host, "session-1");
+    await damageHeld(path, damagedHeld[0]!.damaged);
+    const note = sessionStartNote(undefined, host, "session-1", { setUp: true, ruleCount: null });
+    const event = String(input(root).hook_event_name);
+    expect(await run(input(root), options)).toEqual(host === "cursor" ? { additional_context: note } : { hookSpecificOutput: { hookEventName: event, additionalContext: note } });
+    expect(await failuresNaming(path)).toEqual([{ host, event, reason: droppedReason(path, "is no JSON") }]);
+  });
+
   it("keeps only steer entries from a pending file", async () => {
     const root = await temporaryDirectory();
     const path = pendingPath(root, "codex", "session-1");
@@ -315,6 +401,24 @@ describe("hook host durable state", () => {
     }))));
 
     expect(await readPending(path)).toEqual([delivery("steer"), { ...delivery("block"), requested: "block" }]);
+  });
+
+  it("hands each agent only its own held steers, keeps every other agent's held, and reads a steer naming no agent as the session's own", async () => {
+    const path = pendingPath(await temporaryDirectory(), "claude-code", "session-1");
+    const subagent = { ...delivery("for the subagent"), agentId: "agent-1" };
+    await mkdir(join(path, ".."), { recursive: true });
+    // A file the hook wrote before deliveries named their agent holds the session's own steers.
+    await writeFile(path, JSON.stringify([delivery("held before agents"), subagent, { ...delivery("unnamed"), agentId: 7 }]));
+    expect(await readPending(path)).toEqual([delivery("held before agents"), subagent]);
+
+    const contextEvents = { PreToolUse: true, SubagentStop: true } as const;
+    expect(await routeDeliveries(path, "PreToolUse", [delivery("found now")], contextEvents)).toEqual([delivery("held before agents"), delivery("found now")]);
+    expect(await readPending(path)).toEqual([subagent]);
+    // Another subagent's event, or one that carries no context, takes nothing.
+    expect(await routeDeliveries(path, "PreToolUse", [], contextEvents, "agent-2")).toEqual([]);
+    expect(await routeDeliveries(path, "SubagentStart", [], contextEvents, "agent-1")).toEqual([]);
+    expect(await routeDeliveries(path, "SubagentStop", [], contextEvents, "agent-1")).toEqual([subagent]);
+    expect(await readPending(path)).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32")("refuses held steers through a symlink under .rerail, says so, and writes nothing where it leads", async () => {
@@ -707,6 +811,75 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
     lookups.runningDaemonEngineEndpoint.mockClear().mockRejectedValueOnce(new OtherDaemonKeptError(reason));
     const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
     expect(await serveText(parsed => run(parsed, daemonPath), JSON.stringify(input(root)))).toEqual({ stdout: "{}\n", stderr: `rerail hook: ${reason}\n` });
+    expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(true);
+  });
+});
+
+describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where Cursor fires no sessionStart", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const toolResult = (cwd: string): HookInput => ({
+    workspace_roots: [cwd], conversation_id: "s", hook_event_name: "postToolUse", tool_use_id: "t1", tool_name: "Read", tool_output: "x = 1",
+  });
+
+  // Every hook there may be the session's first, and the daemon `rerail start --cursor-cloud` started may be booting or
+  // restarting: a hook that answered at once would lose the event, as no session start comes to wait for the daemon.
+  it("waits for the daemon it starts, as a session's start does, and sends it the session's start and its own event", { timeout: 20_000 }, async () => {
+    const root = await temporaryDirectory();
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
+    await markCursorCloud(daemonPath.databasePath);
+    const engine = await heldEngine(root);
+    engine.answerFirst();
+    try {
+      lookups.runningDaemonEngineEndpoint.mockClear().mockResolvedValueOnce({ status: "absent" });
+      lookups.daemonEngineEndpoint.mockClear().mockResolvedValueOnce({ socketPath: engine.socketPath });
+      lookups.autostartDaemon.mockClear().mockImplementationOnce(() => {});
+      const output = await runCursorHook(toolResult(root), daemonPath);
+      expect(lookups.daemonEngineEndpoint).toHaveBeenCalledTimes(1);
+      expect(lookups.daemonEngineEndpoint.mock.calls[0]![0]).toBe(true);
+      // The session's start, the placeholder for the opening prompt no hook carried (CC-6), then the hook's own event.
+      expect(engine.received).toEqual(["s:session-start", "s:prompt:not-captured", "s:tool-result:t1:Read:success"]);
+      // The first postToolUse carries the note the session's start owes.
+      expect(String(output.additional_context)).toContain("Rerail is on");
+      expect(lookups.autostartDaemon).not.toHaveBeenCalled();
+      expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(false);
+    } finally {
+      await engine.close();
+    }
+  });
+
+  // A start is not cut at the hook's deadline: where the daemon fails to start, every tool call would wait through one.
+  it("answers at once for a minute after its start of the daemon failed, starting one in the background instead", async () => {
+    const root = await temporaryDirectory();
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
+    await markCursorCloud(daemonPath.databasePath);
+    await mkdir(process.env.RERAIL_HOME!, { recursive: true });
+    lookups.runningDaemonEngineEndpoint.mockClear().mockResolvedValueOnce({ status: "absent" }).mockResolvedValueOnce({ status: "absent" });
+    lookups.daemonEngineEndpoint.mockClear().mockRejectedValueOnce(new Error("the daemon exited at its start"));
+    lookups.autostartDaemon.mockClear().mockImplementationOnce(() => {});
+    await expect(runCursorHook(toolResult(root), daemonPath)).rejects.toThrow(/exited at its start/u);
+    expect(await runCursorHook(toolResult(root), daemonPath)).toEqual({});
+    expect(lookups.daemonEngineEndpoint).toHaveBeenCalledTimes(1);
+    expect(lookups.autostartDaemon).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers at once without the marker, logging the event lost and starting a daemon in the background", async () => {
+    const root = await temporaryDirectory();
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
+    lookups.runningDaemonEngineEndpoint.mockClear().mockResolvedValueOnce({ status: "absent" });
+    lookups.daemonEngineEndpoint.mockClear();
+    lookups.autostartDaemon.mockClear().mockImplementationOnce(() => {});
+    expect(await runCursorHook(toolResult(root), daemonPath)).toEqual({});
+    expect(lookups.daemonEngineEndpoint).not.toHaveBeenCalled();
+    expect(lookups.autostartDaemon).toHaveBeenCalledTimes(1);
     expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(true);
   });
 });

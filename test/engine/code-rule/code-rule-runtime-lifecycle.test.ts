@@ -5,11 +5,12 @@ import { basename, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterDelivery, RerailHost } from "../../../src/engine/adapter-contract.js";
-import type { CodeRuleAuditor, RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
+import type { CodeRuleAuditor, CodeRuleEditBatch, RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import { languageFor, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { CodeRuleBridge, MAX_TOLD_AT_ONCE, MAX_TOLD_GAPS } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
+import { codexHookEvents } from "../../../src/hosts/codex/index.js";
 import { RerailRuntime, SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/index.js";
 
 /** The store of suspended sessions an engine service gives its runtimes, and what it keeps for one session. */
@@ -19,6 +20,7 @@ import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js
 import { type ReleasedInOrder, releasedInOrder } from "../../support/platform/released-in-order.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 import { gateStorageAttachments } from "../support/storage-attach-gate.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -37,9 +39,12 @@ interface FixtureOptions {
   /** Start the workspace's repository and gate the runtime on it, as resident runtimes are. */
   startGate?: boolean;
   timingLog?(line: string): void;
+  /** The folder of an earlier fixture, closed, whose session this one opens again, as a restarted daemon does. */
+  root?: string;
+  startEventId?: string;
 }
-async function fixture({ deliverBackground, host = "claude-code", prepare, auditGeneratedEdits, startGate, timingLog }: FixtureOptions = {}) {
-  const root = await temporaryDirectory();
+async function fixture({ deliverBackground, host = "claude-code", prepare, auditGeneratedEdits, startGate, timingLog, root: reopened, startEventId = "start" }: FixtureOptions = {}) {
+  const root = reopened ?? await temporaryDirectory();
   await prepare?.(root);
   const databasePath = join(root, "rerail.sqlite");
   if (startGate === true) startTestRepository(root, databasePath);
@@ -63,7 +68,7 @@ async function fixture({ deliverBackground, host = "claude-code", prepare, audit
     },
   });
   const session = { host, sessionId: "session-1", cwd: root };
-  await runtime.ingest({ kind: "session-start", eventId: "start", session });
+  await runtime.ingest({ kind: "session-start", eventId: startEventId, session });
   // The evaluator opens behind the session start; what is left of that after its openWorkspace is microtasks.
   await opened.promise;
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -142,7 +147,7 @@ describe("source-scoped steers", () => {
       });
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       const editDeliveries = await runtime.ingest({
@@ -153,7 +158,7 @@ describe("source-scoped steers", () => {
         expect.objectContaining({ scope: "ai-output", status: "completed" }),
         expect.objectContaining({ scope: "repository", status: "running" }),
       ])));
-      expect(editDeliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      expect(editDeliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(await runtime.ingest({
         kind: "user-prompt", eventId: "poll", sessionId: session.sessionId, text: "continue",
       })).toEqual([]);
@@ -161,6 +166,7 @@ describe("source-scoped steers", () => {
       await runtime.ingest({
         kind: "call", eventId: "shell-call", sessionId: session.sessionId,
         toolCallId: "shell", toolName: "bash", input: { command: "./write.sh &" },
+        effect: { kind: "command", command: "./write.sh &", shell: "posix", background: false },
       });
       await writeFile(join(root, "shell.py"), "safe()\n");
       gate.resolve();
@@ -231,7 +237,7 @@ describe("source-scoped steers", () => {
       codeRules = [needleIn(2, "**/*.py")];
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "web/new.py" },
+        toolCallId: "write", toolName: "write", input: { path: "web/new.py" }, effect: { kind: "edit", files: ["web/new.py"] },
       });
       await writeFile(join(root, "web", "new.py"), "NEEDLE\n");
       result = true;
@@ -264,7 +270,7 @@ describe("source-scoped steers", () => {
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual([]);
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       const deliveries = [
@@ -274,7 +280,7 @@ describe("source-scoped steers", () => {
         }),
         ...await runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" }),
       ];
-      expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["edited.py"] }),
       ]);
@@ -314,6 +320,7 @@ describe("source-scoped steers", () => {
     const command = async (eventId: string, run: () => unknown) => {
       await runtime.ingest({
         kind: "call", eventId: `${eventId}-call`, sessionId: ran.sessionId, toolCallId: eventId, toolName: "bash", input: { command: "./run.sh" },
+        effect: { kind: "command", command: "./run.sh", shell: "posix", background: false },
       });
       await run();
       return await runtime.ingest({
@@ -335,7 +342,7 @@ describe("source-scoped steers", () => {
 
       const deliveries = await command("edit", () => writeFile(join(root, "existing.py"), "NEEDLE\nsafe\nNEEDLE\n"));
       const steered = deliveries.map(delivery => delivery.content).join("\n");
-      expect(steered).toContain("- existing.py:3:1 — No needle [");
+      expect(steered).toContain("- `existing.py:3:1` — No needle [");
       expect(steered).not.toContain("existing.py:1:1");
       expect(audits.list({ sessionId: ran.sessionId }).audits).toEqual([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["existing.py"] }),
@@ -366,13 +373,13 @@ describe("source-scoped steers", () => {
       await vi.waitFor(() => expect(attachments.workspaces).toHaveLength(2));
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       expect(await runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       let ended = false;
       const turnEnd = runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" })
         .finally(() => { ended = true; });
@@ -1018,7 +1025,7 @@ describe("source-scoped steers", () => {
       // The call does not wait for the evaluator, so its edit is not checked when its result arrives either.
       expect(await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       })).toEqual([]);
       attachments.workspaces[0]!.release();
       await runtime.codeRulesOpened(session.sessionId);
@@ -1113,13 +1120,13 @@ describe("source-scoped steers", () => {
       ]));
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       expect(await runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual(expect.arrayContaining([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["edited.py"] }),
       ]));
@@ -1199,6 +1206,7 @@ describe("source-scoped steers", () => {
       await vi.waitFor(() => expect(attachments.workspaces).toHaveLength(1));
       const call = (toolCallId: string) => runtime.ingest({
         kind: "call", eventId: `call-${toolCallId}`, sessionId: session.sessionId, toolCallId, toolName: "write", input: { path: "edited.py" },
+        effect: { kind: "edit", files: ["edited.py"] },
       });
       const result = (toolCallId: string) => runtime.ingest({
         kind: "result", eventId: `result-${toolCallId}`, sessionId: session.sessionId, toolCallId, toolName: "write", output: "written",
@@ -1236,7 +1244,7 @@ describe("source-scoped steers", () => {
         test.attachments.workspaces[0]!.release();
         // Opened: the call it answered is not begun or finished late. The evaluator's first walk still sees the file
         // changed while it ran, and the call's window, opened as it was answered, makes the change the session's own.
-        expect(await test.steers()).toEqual([expect.objectContaining({ content: expect.stringContaining("- edited.py:1:1 — No needle [") })]);
+        expect(await test.steers()).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
 
       } finally { await test.close(); }
     });
@@ -1248,7 +1256,7 @@ describe("source-scoped steers", () => {
       const windows = vi.spyOn(CodeRuleBridge.prototype, "unwatchedCall");
       try {
         await test.call("write");
-        expect(windows).toHaveBeenCalledWith("write", expect.objectContaining({ toolName: "write", input: { path: "edited.py" } }));
+        expect(windows).toHaveBeenCalledWith("write", expect.objectContaining({ effect: { kind: "edit", files: ["edited.py"] }, input: { path: "edited.py" } }));
       } finally {
         windows.mockRestore();
         await test.close();
@@ -1291,7 +1299,7 @@ describe("source-scoped steers", () => {
     });
 
     /** The steer the needle rule gives for `file`. */
-    const needle = (file: string) => expect.objectContaining({ content: expect.stringContaining(`- ${file}:1:1 — No needle [`) });
+    const needle = (file: string) => expect.objectContaining({ content: expect.stringContaining(`- \`${file}:1:1\` — No needle [`) });
 
     /**
      * A Claude Code session whose rules opened, then a runtime of its own: `restart` gives the session to a second one,
@@ -1332,7 +1340,7 @@ describe("source-scoped steers", () => {
         root, attachments,
         get runtime() { return runtime; },
         call: (toolCallId: string, toolName: string, input: unknown) =>
-          runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, ...ids, toolCallId, toolName, input }),
+          runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, ...ids, toolCallId, toolName, input, effect: effectOf(toolName, input) }),
         result: (toolCallId: string, toolName: string) =>
           runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" }),
         write: (toolCallId: string, file: string) => test.call(toolCallId, "Write", { file_path: join(root, file), content: "NEEDLE\n" }),
@@ -1515,7 +1523,7 @@ describe("source-scoped steers", () => {
       await runtime.ingest({ kind: "session-start", eventId: "start", session });
       await runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       expect(await runtime.ingest({
@@ -1635,7 +1643,7 @@ describe("source-scoped steers", () => {
     try {
       await test.runtime.ingest({
         kind: "call", eventId: "call", sessionId: test.session.sessionId,
-        toolCallId: "write-b", toolName: "write", input: { path: "b.py" },
+        toolCallId: "write-b", toolName: "write", input: { path: "b.py" }, effect: { kind: "edit", files: ["b.py"] },
       });
       await test.steerDelivery.requestSteer(test.session.sessionId, "steer", "Finding in A", { revision: 0, scope: ["a.py"] });
       await test.steerDelivery.requestSteer(test.session.sessionId, "steer", "Old finding in B", { revision: 0, scope: ["b.py"] });
@@ -1694,7 +1702,7 @@ describe("source-scoped steers", () => {
     try {
       await test.runtime.ingest({
         kind: "call", eventId: "write", sessionId: test.session.sessionId,
-        toolCallId: "write", toolName: "write", input: { path: "route.py" },
+        toolCallId: "write", toolName: "write", input: { path: "route.py" }, effect: { kind: "edit", files: ["route.py"] },
       });
       await writeFile(join(test.root, "route.py"), "generated()\n");
       let resultCompleted = false;
@@ -1754,6 +1762,7 @@ describe("source-scoped steers", () => {
       await test.runtime.ingest({
         kind: "call", eventId: "shell-write", sessionId, toolCallId: "shell-1", toolName: "shell",
         input: { command: ["bash", "-lc", "python3 -c \"...p.write_text(...)\""] },
+        effect: { kind: "command", command: "python3 -c \"...p.write_text(...)\"", shell: "posix", background: false },
       });
       await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
       const writeBoundary = await test.runtime.ingest({
@@ -1766,6 +1775,7 @@ describe("source-scoped steers", () => {
           path: "route.py", language: "python",
           previousReadError: expect.any(String), generatedText: "cursor.execute('SELECT 1')\n",
         }],
+        attributed: { attribution: "writer", claimants: [{ sessionId }] },
       }]);
       expect(writeBoundary).toEqual([expect.objectContaining({ content: "CURSOR_EXECUTE revision 1" })]);
 
@@ -1773,6 +1783,7 @@ describe("source-scoped steers", () => {
       await test.runtime.ingest({
         kind: "call", eventId: "shell-read", sessionId, toolCallId: "shell-2", toolName: "shell",
         input: { command: ["bash", "-lc", "sed -n '1,200p' route.py"] },
+        effect: { kind: "command", command: "sed -n '1,200p' route.py", shell: "posix", background: false },
       });
       const readBoundary = await test.runtime.ingest({
         kind: "result", eventId: "shell-read-result", sessionId, toolCallId: "shell-2", toolName: "shell", output: "",
@@ -1782,6 +1793,94 @@ describe("source-scoped steers", () => {
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId, text: "done" })).toEqual([]);
       expect(batches).toHaveLength(1);
     } finally { await test.close(); }
+  });
+
+  describe("a Codex apply_patch whose hooks Codex fires (0.124 and later)", () => {
+    const patch = "*** Begin Patch\n*** Update File: route.py\n@@\n-transaction.fetch_value('SELECT 1')\n+cursor.execute('SELECT 1')\n*** End Patch\n";
+    /** Codex's hook payloads as its hook schemas give them, for `apply_patch` too: `tool_input.command` is the patch. */
+    function codexHooks(runtime: RerailRuntime, root: string) {
+      const common = { session_id: "session-1", cwd: root, transcript_path: null, model: "gpt-5.5", permission_mode: "default" };
+      const send = async (input: Record<string, unknown>) => {
+        const deliveries: AdapterDelivery[] = [];
+        for (const event of codexHookEvents({ ...common, ...input })) deliveries.push(...await runtime.ingest(event));
+        return deliveries;
+      };
+      const tool = { turn_id: "t1", tool_name: "apply_patch", tool_use_id: "call_patch", tool_input: { command: patch } };
+      return {
+        prompt: () => send({ hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "use a cursor" }),
+        patchCall: () => send({ hook_event_name: "PreToolUse", ...tool }),
+        patchResult: () => send({ hook_event_name: "PostToolUse", ...tool, tool_response: "Success. Updated the following files:\nM route.py\n" }),
+        stop: () => send({ hook_event_name: "Stop", turn_id: "t1", stop_hook_active: false, last_assistant_message: "done" }),
+      };
+    }
+    /** An auditor that records each batch and, as the enforcer outside Log, steers on any edit that writes `cursor.execute` or `NEEDLE`. */
+    const steeringAuditor = (batches: CodeRuleEditBatch[]) => (steerDelivery: RuleSteerDelivery): CodeRuleAuditor["auditGeneratedEdits"] =>
+      async (sessionId, batch) => {
+        batches.push(batch);
+        if (batch.mode !== "log" && batch.edits.some(edit => /cursor\.execute|NEEDLE/u.test(edit.generatedText ?? ""))) {
+          // As the enforcer's steer of a generated edit, which the result whose check it is carries.
+          await steerDelivery.requestSteer(sessionId, "steer", `STEER revision ${batch.revision}`, {
+            revision: batch.revision, scope: batch.edits.map(edit => edit.path), generatedEdit: { violations: [], sourceOf: () => undefined },
+          });
+        }
+        return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
+      };
+    const prepare = async (root: string) => {
+      await writeFile(join(root, "route.py"), "transaction.fetch_value('SELECT 1')\n");
+      await writeFile(join(root, "other.py"), "ok = 1\n");
+    };
+
+    it("is checked and steered at its own result, and then the turn takes a change no call made for no agent's", async () => {
+      const batches: CodeRuleEditBatch[] = [];
+      const test = await fixture({ host: "codex", prepare, auditGeneratedEdits: steeringAuditor(batches) });
+      try {
+        const codex = codexHooks(test.runtime, test.root);
+        expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId: test.session.sessionId, text: "" })).toEqual([]);
+        await codex.prompt();
+        await codex.patchCall();
+        await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
+        // The patch names its file, so its text before the patch is captured and the edit is read against it.
+        expect(await codex.patchResult()).toEqual([expect.objectContaining({ content: "STEER revision 1", toolCallId: "call_patch" })]);
+        expect(batches).toEqual([{
+          revision: 1, checkpoints: ["edit", "function"],
+          edits: [{ path: "route.py", language: "python", previousText: "transaction.fetch_value('SELECT 1')\n", generatedText: "cursor.execute('SELECT 1')\n" }],
+          attributed: { attribution: "writer", claimants: [{ sessionId: test.session.sessionId }] },
+        }]);
+        // Another writer, while no call of the session runs: with the patch's hooks seen, the turn is no call of its own,
+        // so the change is no agent's: audited once in Log as unattributed, and steering no one.
+        await writeFile(join(test.root, "other.py"), "NEEDLE = 1\n");
+        expect(await codex.stop()).toEqual([]);
+        expect(batches.slice(1)).toEqual([expect.objectContaining({
+          mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" },
+          edits: [expect.objectContaining({ path: "other.py", generatedText: "NEEDLE = 1\n" })],
+        })]);
+      } finally { await test.close(); }
+    });
+
+    it("still takes for no agent's a change made during a later turn, after a restart reads the patch's call back from the ledger", async () => {
+      const batches: CodeRuleEditBatch[] = [];
+      const first = await fixture({ host: "codex", prepare, auditGeneratedEdits: steeringAuditor(batches) });
+      const root = first.root;
+      try {
+        const codex = codexHooks(first.runtime, root);
+        expect(await first.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId: first.session.sessionId, text: "" })).toEqual([]);
+        await codex.prompt();
+        await codex.patchCall();
+        await writeFile(join(root, "route.py"), "cursor.execute('SELECT 1')\n");
+        await codex.patchResult();
+        await codex.stop();
+      } finally { await first.close(); }
+      const second = await fixture({ host: "codex", root, startEventId: "start-after-restart", auditGeneratedEdits: steeringAuditor(batches) });
+      try {
+        const sessionId = second.session.sessionId;
+        expect(await second.runtime.ingest({ kind: "turn-end", eventId: "baseline-after-restart", sessionId, text: "" })).toEqual([]);
+        batches.length = 0;
+        await second.runtime.ingest({ kind: "user-prompt", eventId: "prompt-after-restart", sessionId, text: "go on" });
+        await writeFile(join(root, "other.py"), "NEEDLE = 1\n");
+        expect(await second.runtime.ingest({ kind: "turn-end", eventId: "turn-after-restart", sessionId, text: "done" })).toEqual([]);
+        expect(batches).toEqual([expect.objectContaining({ mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" } })]);
+      } finally { await second.close(); }
+    });
   });
 
   it("steers a Codex write no hook showed, made between the prompt and the turn's end, as the session's own", async () => {
@@ -1801,7 +1900,7 @@ describe("source-scoped steers", () => {
       const sessionId = test.session.sessionId;
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
       await test.runtime.ingest({ kind: "user-prompt", eventId: "prompt", sessionId, text: "use a cursor" });
-      // `apply_patch`: Codex fires no hook for it, so no call opens around the write.
+      // `apply_patch` in a Codex before 0.124 fires no hook, so no call opens around the write.
       await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
       const turnEnd = await test.runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId, text: "done" });
       // Steered, not recorded in Log as another writer's change.
@@ -1827,9 +1926,11 @@ describe("source-scoped steers", () => {
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
       // No user-prompt: the daemon that saw it is gone. The turn's next shell command reaches this one.
       const command = { sessionId, toolCallId: "shell-1", toolName: "exec_command" };
-      await test.runtime.ingest({ kind: "call", eventId: "call", ...command, input: { cmd: "ls" } });
+      await test.runtime.ingest({
+        kind: "call", eventId: "call", ...command, input: { cmd: "ls" }, effect: { kind: "command", command: "ls", shell: "posix", background: false },
+      });
       await test.runtime.ingest({ kind: "result", eventId: "result", ...command, output: "" });
-      // `apply_patch` after the command, which no hook shows.
+      // `apply_patch` after the command, which a Codex before 0.124 shows no hook of.
       await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
       await test.runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId, text: "done" });
       expect(batches.map(batch => [batch.mode, batch.edits.map(edit => [edit.path, edit.generatedText])])).toEqual([

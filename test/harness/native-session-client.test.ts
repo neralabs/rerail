@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import superjson from "superjson";
 import { z } from "zod";
 import type { AdapterDelivery } from "../../src/engine/index.js";
-import type { DaemonLaunchOptions } from "../../src/runtime/index.js";
+import { AutostartOffError, type DaemonLaunchOptions } from "../../src/runtime/index.js";
 import { createNativeSession, NativeSessionClient } from "../../src/harness/native-session-client.js";
 import { CodeRuleBridge, codeRuleSchema, defaultRerailDatabasePath } from "../../src/engine/index.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, MUTATION_ENTRY_TYPE, SqliteSessionReader } from "../../src/runtime/index.js";
@@ -25,9 +25,12 @@ import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native
 import { startTestRepository } from "../support/started-repository.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { withAutostartOn } from "../support/environment/autostart.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("CONVERSATION_RULES", "SEMANTIC_TOOLS");
+// The attach starts or replaces a daemon only with autostart on, as a person's shell has it.
+withAutostartOn();
 
 const delivery = (content: string, ruleIds: readonly string[] = []): AdapterDelivery => ({
   sessionId: "session", requested: "steer", mechanism: "native-queue", content, ruleIds, rules: ruleIds.map(id => ({ id, state: "steered" })),
@@ -167,6 +170,21 @@ describe("pi session routing", () => {
     await active[0]?.close();
   });
 
+  // A person who runs the daemon themselves: the attach looks it up as a hook's session start does, and starts none.
+  it.each(["omp", "pi"] as const)("under RERAIL_AUTOSTART=0, starts no daemon for a %s session where none runs, and fails with the error a session's start answers", async host => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-attach-autostart-off-"));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    vi.stubEnv("RERAIL_AUTOSTART", "0");
+    nativeBoundary.isMainRerailBuild.mockReturnValue(true);
+    const active: NativeSessionClient[] = [];
+
+    await expect(createNativeSession(piHost(active), {}, { ...piSession, host }, false, {})).rejects.toBeInstanceOf(AutostartOffError);
+
+    expect(nativeBoundary.startDaemonForPackage).not.toHaveBeenCalled();
+    expect(active).toEqual([]);
+  });
+
   it("keeps a checkout's pi session in-process and starts no daemon", async () => {
     const active: NativeSessionClient[] = [];
     nativeBoundary.isMainRerailBuild.mockReturnValue(false);
@@ -175,6 +193,103 @@ describe("pi session routing", () => {
 
     expect(nativeBoundary.startDaemonForPackage).not.toHaveBeenCalled();
     expect(active).toEqual([]);
+  });
+
+  it("closes the daemon's runtime the host held when a checkout's pi session keeps its in-process one", async () => {
+    nativeBoundary.isMainRerailBuild.mockReturnValue(false);
+    const held = new NativeSessionClient({
+      instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
+      token: "private-token",
+      host: "pi", sessionId: "pi-session", entries: () => [],
+      appendEntry() {},
+      deliver() {},
+    });
+    const close = vi.fn(async () => undefined);
+
+    await expect(createNativeSession({ ...piHost([]), current: () => held, close }, {}, piSession, false, {})).resolves.toBe("host");
+
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the daemon a session's runtime reaches", () => {
+  const daemonAnswers = (state: Record<string, string>): void => {
+    nativeBoundary.startDaemonForPackage.mockResolvedValue({
+      started: false,
+      daemon: { state: { url: "http://127.0.0.1:4737", ...state }, health: { workspaceRoot: "/workspace" } },
+    });
+  };
+  const hostHolding = (active: NativeSessionClient[], current?: NativeSessionClient) => ({
+    current: () => current,
+    matchesCurrent: () => current !== undefined,
+    close: async () => undefined,
+    activate(client: NativeSessionClient) { active.push(client); },
+    entries: () => [],
+    appendEntry() {},
+    deliver() {},
+    reattach: async () => undefined,
+  });
+  const session = { host: "omp" as const, sessionId: "session", cwd: "/workspace" };
+
+  it("starts the host's runtime of the session again in place where the daemon, its certificate pin and its token are the same", async () => {
+    daemonAnswers({ nativeToken: "private-token", tlsFingerprint256: "pin" });
+    vi.stubGlobal("fetch", async () => Response.json({ deliveries: [], entries: [] }));
+    const held = new NativeSessionClient({
+      instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737"), tlsFingerprint256: "pin" },
+      token: "private-token",
+      host: "omp", sessionId: "session", entries: () => [],
+      appendEntry() {},
+      deliver() {},
+    });
+    const active: NativeSessionClient[] = [];
+
+    await expect(createNativeSession(hostHolding(active, held), {}, session, false, {})).resolves.toBe("attached");
+
+    expect(active).toHaveLength(1);
+    expect(active[0]).toBe(held);
+    await held.close();
+  });
+
+  it("sends the daemon's access capability with each request", async () => {
+    daemonAnswers({ nativeToken: "private-token", accessToken: "access-capability" });
+    const access: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+      access.push(new Headers(init.headers).get("x-rerail-access"));
+      return Response.json({ deliveries: [], entries: [] });
+    });
+    const active: NativeSessionClient[] = [];
+
+    await expect(createNativeSession(hostHolding(active), {}, session, false, {})).resolves.toBe("attached");
+    await active[0]?.close();
+
+    expect(access).not.toHaveLength(0);
+    expect(new Set(access)).toEqual(new Set(["access-capability"]));
+  });
+
+  it("builds no runtime for a daemon without native sessions, and says how to replace it", async () => {
+    daemonAnswers({});
+    vi.stubGlobal("fetch", async () => Response.json({ deliveries: [], entries: [] }));
+    const active: NativeSessionClient[] = [];
+
+    await expect(createNativeSession(hostHolding(active), {}, session, false, {}))
+      .rejects.toThrow("Rerail daemon lacks native session support; run rerail daemon stop and retry.");
+
+    expect(active).toEqual([]);
+  });
+
+  it("closes a runtime whose start the host refused, and throws the host's failure", async () => {
+    daemonAnswers({ nativeToken: "private-token" });
+    const operations: string[] = [];
+    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+      const { operation } = readBody(init);
+      operations.push(operation);
+      return Response.json({ deliveries: operation === "initialize" ? [delivery("steer")] : [], entries: [] });
+    });
+    const refusing = { ...hostHolding([]), deliver() { throw new Error("host refused the delivery"); } };
+
+    await expect(createNativeSession(refusing, {}, session, false, {})).rejects.toThrow("host refused the delivery");
+
+    expect(operations).toEqual(["initialize", "close"]);
   });
 });
 
@@ -928,6 +1043,50 @@ describe("daemon native client polling resilience", () => {
     await active[0]!.close();
   });
 
+  it("leaves the gap of another session's runtime it replaces to that session's marker", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const recorded: Array<string | null> = [];
+    let restarted = false;
+    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+      const token = new Headers(init.headers).get("authorization");
+      if (restarted && token === "Bearer old-token") return Response.json({ error: "native-authorization-invalid" }, { status: 401 });
+      if (readBody(init).operation === "record-gap") recorded.push(token);
+      return Response.json({ deliveries: [], entries: [], result: { ok: true } });
+    });
+    nativeBoundary.startDaemonForPackage.mockResolvedValue({
+      started: false,
+      daemon: { state: { url: "http://127.0.0.1:4737", nativeToken: "new-token" }, health: { workspaceRoot: "/workspace" } },
+    });
+    const left = new NativeSessionClient({
+      instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
+      token: "old-token",
+      host: "omp", sessionId: "left", entries: () => [],
+      appendEntry() {},
+      deliver() {},
+    });
+    await left.initialize({});
+    await left.activate();
+    restarted = true;
+    await left.ingest({ kind: "user-prompt", sessionId: "left", eventId: "lost", text: "lost" });
+    const active: NativeSessionClient[] = [];
+
+    await expect(createNativeSession({
+      current: () => left,
+      matchesCurrent: () => false,
+      close: () => left.close().then(() => undefined),
+      activate(client) { active.push(client); },
+      entries: () => [],
+      appendEntry() {},
+      deliver() {},
+      reattach: async () => undefined,
+    }, {}, { host: "omp", sessionId: "next", cwd: "/workspace" }, false, {})).resolves.toBe("attached");
+    // A runtime offers the daemon every gap it holds as it closes, so one handed over would be recorded by now.
+    await active[0]!.close();
+
+    expect(active).toHaveLength(1);
+    expect(recorded).toEqual([]);
+  });
+
   it("hands over an event the retired runtime drops while it drains its last requests, leaving the footer to its replacement", async () => {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const recorded: Array<{ token: string | null; input: unknown }> = [];
@@ -1126,6 +1285,155 @@ describe("daemon native client polling resilience", () => {
   });
 });
 
+describe("an idle native session", () => {
+  it("brings a steer whose check finishes after its tool result was answered to a session that sends nothing more", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-native-idle-steer-")));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    setUpTestRepository(root, { library: [{
+      kind: "code",
+      rule: codeRuleSchema.parse({
+        format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
+        scope: { include: ["**/*.py"], exclude: [] },
+        clauses: [{ id: "needle", violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" }, forbid: { regex: { pattern: "NEEDLE", source: "file.content" } } }],
+      }),
+    }] });
+    const daemon = await startNativeTestDaemon(root);
+    // The edit is checked only once the test releases it, after its tool result has been answered.
+    const release = Promise.withResolvers<void>();
+    const finish = CodeRuleBridge.prototype.finish;
+    vi.spyOn(CodeRuleBridge.prototype, "finish").mockImplementationOnce(function (this: CodeRuleBridge, toolCallId: string, failed?: boolean) {
+      void release.promise.then(async () => {
+        await finish.call(this, toolCallId, failed);
+        await this.settleGeneratedEdits();
+      });
+      return Promise.resolve([]);
+    });
+    const asked: string[] = [];
+    // The first poll after activation takes what the new session owes, so the ask after it waits on the daemon.
+    const heldAsk = Promise.withResolvers<void>();
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      const { operation } = readBody(init);
+      asked.push(operation);
+      if (operation === "await-deliveries") heldAsk.resolve();
+      return network(url, init);
+    });
+    const steered = Promise.withResolvers<AdapterDelivery>();
+    const client = new NativeSessionClient({
+      instance: { workspaceRoot: root, url: new URL(daemon.url), accessToken: daemon.state().accessToken! },
+      token: daemon.state().nativeToken!,
+      host: "pi", sessionId: "idle-steer", entries: () => [],
+      appendEntry() {},
+      deliver: (_client, deliveries) => { if (deliveries[0] !== undefined) steered.resolve(deliveries[0]); },
+    });
+    const event = <Event extends object>(value: Event) => ({ ...value, sessionId: "idle-steer" });
+    try {
+      await client.initialize({ cwd: root, modelPath: resolve("model") });
+      await client.activate();
+      await client.awaitCodeRules();
+      // The adapter says what the call does: the core reads no tool names, and an edit's own result checks it.
+      await client.ingest(event({
+        kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        effect: { kind: "edit" as const, files: ["edited.py"] },
+      }));
+      await writeFile(join(root, "edited.py"), "NEEDLE\n");
+      await client.ingest(event({ kind: "result" as const, eventId: "result", toolCallId: "write", toolName: "write", output: "written" }));
+      // The session sends nothing more, and its ask waits on the daemon before the check finishes.
+      await heldAsk.promise;
+      const sent = asked.length;
+      release.resolve();
+
+      await expect(steered.promise).resolves.toEqual(expect.objectContaining({ requested: "steer", ruleIds: ["test:needle"] }));
+      // No event carried it: the session's held ask came back, and one poll took it.
+      expect(asked.slice(sent).filter(operation => operation !== "await-deliveries")).toEqual(["poll"]);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  it("stops the ask the daemon holds for it when it closes, and asks nothing after", async () => {
+    vi.useFakeTimers();
+    const asked: string[] = [];
+    const held = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+      const { operation } = readBody(init);
+      asked.push(operation);
+      if (operation !== "await-deliveries") {
+        return Response.json({ deliveries: [], entries: [], ...(operation === "poll" ? { waitForDeliveries: true } : {}) });
+      }
+      const ask = Promise.withResolvers<Response>();
+      init.signal?.addEventListener("abort", () => ask.reject(new DOMException("aborted", "AbortError")), { once: true });
+      if (init.signal) held.resolve(init.signal);
+      return await ask.promise;
+    });
+    const client = new NativeSessionClient({
+      instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
+      token: "native-token",
+      host: "pi", sessionId: "closing-idle", entries: () => [],
+      appendEntry() {},
+      deliver() {},
+    });
+    await client.initialize({});
+    await client.activate();
+    await vi.advanceTimersByTimeAsync(100);
+    const signal = await held.promise;
+    expect(signal.aborted).toBe(false);
+
+    await client.close();
+
+    expect(signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked).toEqual(["initialize", "poll", "await-deliveries", "close"]);
+  });
+
+  it("asks once when the daemon goes away while it holds the session's ask, and waits again once the outage's probe finds it back", async () => {
+    vi.useFakeTimers();
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const asked: string[] = [];
+    let held: PromiseWithResolvers<Response> | undefined;
+    let down = false;
+    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+      const { operation } = readBody(init);
+      asked.push(operation);
+      if (down) throw new TypeError("fetch failed");
+      if (operation !== "await-deliveries") {
+        return Response.json({ deliveries: [], entries: [], ...(operation === "poll" ? { waitForDeliveries: true } : {}) });
+      }
+      const ask = Promise.withResolvers<Response>();
+      init.signal?.addEventListener("abort", () => ask.reject(new DOMException("aborted", "AbortError")), { once: true });
+      held = ask;
+      return await ask.promise;
+    });
+    const client = new NativeSessionClient({
+      instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
+      token: "native-token",
+      host: "pi", sessionId: "restarted", entries: () => [],
+      appendEntry() {},
+      deliver() {},
+    });
+    await client.initialize({});
+    await client.activate();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked).toEqual(["initialize", "poll", "await-deliveries"]);
+
+    // The daemon stops: the connection of the ask it held ends, and the session asks once.
+    down = true;
+    held!.reject(new TypeError("fetch failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked.slice(3)).toEqual(["poll"]);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Rerail native runtime unavailable"));
+
+    down = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked.slice(3)).toEqual(["poll", "poll", "await-deliveries"]);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Rerail native runtime recovered"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked.slice(3)).toEqual(["poll", "poll", "await-deliveries"]);
+    await client.close();
+  });
+});
+
 describe("the end of a native host's run", () => {
   it("with the experimental digest on, delivers, only when the run ends, the digest of a steer whose edit was checked after the step that made it", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-native-yield-")));
@@ -1166,7 +1474,10 @@ describe("the end of a native host's run", () => {
       await client.initialize({ cwd: root, modelPath: resolve("model") });
       await client.activate();
       await client.awaitCodeRules();
-      await client.ingest(event({ kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" } }));
+      await client.ingest(event({
+        kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        effect: { kind: "edit" as const, files: ["edited.py"] },
+      }));
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       await client.ingest(event({ kind: "result" as const, eventId: "result", toolCallId: "write", toolName: "write", output: "written" }));
       release.resolve();
@@ -1180,7 +1491,7 @@ describe("the end of a native host's run", () => {
       await client.yieldDeliveries();
       expect(received).toEqual([expect.objectContaining({ requested: "steer", ruleIds: ["test:needle"], rules: [expect.objectContaining({ id: "test:needle", state: "steered" })] })]);
       expect(received[0]!.content).toMatch(/^Rerail finished checking your earlier edits after you moved on:\n/u);
-      expect(received[0]!.content).toContain("- edited.py:1:1 — No needle [test:needle]");
+      expect(received[0]!.content).toContain("- `edited.py:1:1` — No needle [test:needle]");
       await client.yieldDeliveries();
       expect(received).toHaveLength(1);
     } finally {

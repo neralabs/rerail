@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
+import { recordHookFailure } from "../../harness/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { replaceFile } from "../../engine/file-replace.js";
 
@@ -53,13 +54,48 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
   return `${pendingPath(storageRoot, "cursor", sessionId)}.transcript`;
 }
 
-async function readState(path: string): Promise<CursorTranscriptState> {
+/**
+ * The session's sidecar at `path`, or the transcript's start where there is none. A sidecar that does not parse, as a
+ * hand edit or a system crash right after its write can leave it, holds no offset the reader can trust, so the reader
+ * starts again from the transcript's first line, as for a session with no sidecar: each line keeps its event id
+ * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. Nothing is read
+ * from the damaged text: a session that sends its own text (`sendsOwnText`) reads its transcript until its next prompt
+ * marks it again, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
+ * sidecar is named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason
+ * and never its text (the parser's message quotes the characters around the damage, the agent's last reply among them),
+ * and replaced by the start, so no later hook meets it. The caller holds the session's lock.
+ */
+async function readState(path: string, event: string): Promise<CursorTranscriptState> {
+  let text: string;
   try {
-    return CursorTranscriptStateSchema.parse(JSON.parse(await readFile(path, "utf8")) as unknown);
+    text = await readFile(path, "utf8");
   } catch (error) {
     if (isErrno(error, "ENOENT")) return { ...INITIAL_STATE };
     throw error;
   }
+  const state = parsedState(text);
+  if (typeof state !== "string") return state;
+  recordHookFailure({ host: "cursor", event, reason: `${path}, where Rerail keeps how far it read this Cursor session's transcript, ${state}: Rerail starts it again from the transcript's first line` });
+  const start = { ...INITIAL_STATE };
+  await writeState(path, start);
+  return start;
+}
+
+/** The sidecar `text` holds, or why it holds none, in fixed words. */
+function parsedState(text: string): CursorTranscriptState | string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return "is no JSON";
+  }
+  const state = CursorTranscriptStateSchema.safeParse(parsed);
+  return state.success ? state.data : "is not what Rerail writes there";
+}
+
+/** The hook's name for the failure log. */
+function hookName(input: HookInput): string {
+  return typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
 }
 
 async function writeState(path: string, state: CursorTranscriptState): Promise<void> {
@@ -159,24 +195,27 @@ async function ingestCompleteLines(
   descriptor: AdapterSession,
   runtime: RerailEventLoop,
   pending: string,
-): Promise<void> {
+  hook: string,
+): Promise<SkippedLine[]> {
+  // A whole line that holds no record costs only itself: it is passed over, the lines after it are read, and it is
+  // returned with a fixed reason (`lineRecord`). The line Cursor may still be writing is never here: it has no newline
+  // yet, and `complete` ends at the last newline.
+  const skipped: SkippedLine[] = [];
   let lineStart = 0;
   while (lineStart < complete.length) {
     const lineOffset = offset + lineStart;
     const lineEnd = complete.indexOf(0x0a, lineStart);
     const line = complete.subarray(lineStart, lineEnd);
     lineStart = lineEnd + 1;
-    if (line.length === 0 || (line.length === 1 && line[0] === 0x0d)) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line.toString("utf8")) as unknown;
-    } catch (error) {
-      throw new Error(
-        `Cursor transcript contains invalid JSON at byte ${lineOffset}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    const record = lineRecord(line, lineOffset, skipped);
+    if (record === undefined) {
+      // The line passed over may have held the turn's prompt or last reply, so the reply read before it is not known to
+      // be the turn's: the turn's end is checked with no reply, as Cursor's own `stop` hook sends it, never another's.
+      state.latestAssistantText = "";
+      continue;
     }
     const event = eventForRecord(
-      TranscriptRecordSchema.parse(parsed),
+      record,
       descriptor,
       lineOffset,
       line,
@@ -187,8 +226,86 @@ async function ingestCompleteLines(
     await persistPending(
       pending,
       (await runtime.ingest(event)).filter((delivery) => steers(delivery.requested)),
+      hook,
     );
     if (event.kind === "assistant-message") state.latestAssistantText = event.text;
+  }
+  return skipped;
+}
+
+/** A whole line of the transcript that holds no record: the byte it starts at, and why in fixed words. */
+interface SkippedLine {
+  offset: number;
+  reason: string;
+}
+
+/**
+ * The record a whole line of the transcript, starting at byte `offset`, holds: an empty one for a line of whitespace
+ * alone. Undefined for a line that holds no record, which goes onto `skipped` with why in fixed words: the parser's
+ * message quotes the characters around the damage, a prompt's or a reply's among them, and the reason goes to the hook
+ * failure log, which `rerail status` prints.
+ */
+function lineRecord(line: Buffer, offset: number, skipped: SkippedLine[]): TranscriptRecord | undefined {
+  const text = line.toString("utf8");
+  if (text.trim() === "") return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    skipped.push({ offset, reason: "is no JSON" });
+    return undefined;
+  }
+  const record = TranscriptRecordSchema.safeParse(parsed);
+  if (record.success) return record.data;
+  skipped.push({ offset, reason: "is not a transcript record" });
+  return undefined;
+}
+
+/**
+ * The first `length` bytes of the transcript at `path`, or none when they cannot be read: the transcript was removed,
+ * cut shorter or locked since the hook read it.
+ */
+async function transcriptStart(path: string, length: number): Promise<Buffer | undefined> {
+  try {
+    const handle = await open(path, "r");
+    try {
+      const bytes = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(bytes, 0, length, 0);
+      return bytesRead === length ? bytes : undefined;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where each line of `skipped` (in the order they start) is, with its reason: its number, from 1, counted in one pass
+ * over `bytes`, the transcript up to the last of them; its byte offset when there are no bytes.
+ */
+function placedLines(bytes: Buffer | undefined, skipped: readonly SkippedLine[]): Array<[string, string]> {
+  if (bytes === undefined) return skipped.map(({ offset, reason }) => [`the line at byte ${offset}`, reason]);
+  let line = 1;
+  let at = bytes.indexOf(0x0a);
+  return skipped.map(({ offset, reason }) => {
+    for (; at !== -1 && at < offset; at = bytes.indexOf(0x0a, at + 1)) line += 1;
+    return [`line ${line}`, reason];
+  });
+}
+
+/**
+ * Names each line of `skipped` in the hook failure log, which `rerail status` prints, by its number and fixed reason,
+ * never its text, once the sidecar has moved past it, so each is named once. The transcript at `path` is read again,
+ * up to the last of them, for the numbers: the sidecar keeps a byte offset only, and a line is skipped rarely. A read
+ * that fails names each line by its byte offset and costs the hook nothing else.
+ */
+async function nameSkippedLines(input: HookInput, path: string, skipped: readonly SkippedLine[]): Promise<void> {
+  if (skipped.length === 0) return;
+  const bytes = await transcriptStart(path, skipped.reduce((end, { offset }) => Math.max(end, offset), 0));
+  const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
+  for (const [where, reason] of placedLines(bytes, skipped)) {
+    recordHookFailure({ host: "cursor", event, reason: `${where} of the Cursor transcript ${path} ${reason}: Rerail recorded the lines after it, not this one` });
   }
 }
 
@@ -207,6 +324,17 @@ async function sendsOwnText(input: HookInput, statePath: string, state: CursorTr
   return true;
 }
 
+/**
+ * Records that the session sends its own text, as its `beforeSubmitPrompt` would: a Cursor cloud session's start, whose
+ * opening prompt fired no such hook. `hook` is the hook that records it, which the failure log names should the
+ * sidecar not parse (`readState`). The caller holds the session's lock.
+ */
+export async function recordSendsOwnText(storageRoot: string, sessionId: string, hook: string): Promise<void> {
+  const statePath = transcriptStatePath(storageRoot, sessionId);
+  const state = await readState(statePath, hook);
+  if (!state.nativeTextMode) await writeState(statePath, { ...state, nativeTextMode: true });
+}
+
 /** Whether the file at `path` is there: a transcript Cursor has not written yet carries nothing. */
 async function transcriptThere(path: string): Promise<boolean> {
   try {
@@ -220,12 +348,13 @@ async function transcriptThere(path: string): Promise<boolean> {
 
 /**
  * Whether the session's text comes from its transcript at this hook, what `ingestCursorTranscript` would answer with
- * no line read and the sidecar's mark left where it is: the session sends no text of its own (a `beforeSubmitPrompt`
- * here records that it does, as there), and the hook names a transcript that is there.
+ * no line read and the sidecar's mark left where it is (one that does not parse put back to the start, as there): the
+ * session sends no text of its own (a `beforeSubmitPrompt` here records that it does, as there), and the hook names a
+ * transcript that is there.
  */
 export async function transcriptCarriesText(input: HookInput, descriptor: AdapterSession, storageRoot: string): Promise<boolean> {
   const statePath = transcriptStatePath(storageRoot, descriptor.sessionId);
-  if (await sendsOwnText(input, statePath, await readState(statePath))) return false;
+  if (await sendsOwnText(input, statePath, await readState(statePath, hookName(input)))) return false;
   const path = namedTranscript(input);
   return path !== undefined && await transcriptThere(path);
 }
@@ -250,7 +379,7 @@ export async function ingestCursorTranscript(
   storageRoot: string,
 ): Promise<boolean> {
   const statePath = transcriptStatePath(storageRoot, descriptor.sessionId);
-  const state = await readState(statePath);
+  const state = await readState(statePath, hookName(input));
 
   if (await sendsOwnText(input, statePath, state)) return false;
 
@@ -274,16 +403,18 @@ export async function ingestCursorTranscript(
   }
 
   const complete = snapshot.bytes.subarray(0, lastNewline + 1);
-  await ingestCompleteLines(
+  const skipped = await ingestCompleteLines(
     complete,
     state.offset,
     state,
     descriptor,
     runtime,
     pendingPath(storageRoot, "cursor", descriptor.sessionId),
+    hookName(input),
   );
 
   state.offset += complete.length;
   await writeState(statePath, state);
+  await nameSkippedLines(input, path, skipped);
   return true;
 }

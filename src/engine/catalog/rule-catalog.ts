@@ -11,11 +11,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
-import { describeRerailRules } from "./rerail-rules/rerail-rule.js";
-import { sha256Of } from "./rerail-rules/kept-rerail-descriptions.js";
+import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
+import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
@@ -28,6 +28,7 @@ import {
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
+import { readRuleFileText } from "./rule-documents.js";
 import { engineRegexIssues } from "./rule-regexes.js";
 import type { ConversationRule } from "./rule-schema.js";
 import type { RuleDocument } from "./rule-store.js";
@@ -63,18 +64,33 @@ const recordFile = (home: string): string => join(installedPacksPrefix(home), "p
  * The pack packages the person installed, each with the spec npm recorded: what the prefix's `package.json` lists.
  * `problem` says why that list could not be read, when it could not (lost or broken), and the list is then empty.
  */
-function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string } {
-  const file = recordFile(home);
-  let manifest: unknown;
+function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string | undefined } {
+  const { value: manifest, problem } = readList(recordFile(home));
+  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
+  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map(), problem };
+  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+}
+
+/**
+ * The JSON value of the list of installed packs at `file`, or, with no value (`JSON.parse` never gives undefined), the
+ * problem that kept it from being read. A list that is no JSON gets a fixed reason: the parser's message quotes the
+ * list's characters around where it stopped (a package's name, the folder or tarball a pack came from), and the reason
+ * goes to `daemon.log`, `rerail packs list`, `GET /api/rule-packs` and `rerail support-bundle`'s file. A file that
+ * cannot be read keeps its own error's message, which quotes none of its text.
+ */
+function readList(file: string): { readonly value: unknown; readonly problem?: string } {
+  let text: string;
   try {
-    manifest = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    text = readFileSync(file, "utf8");
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-    return { dependencies: new Map(), problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
+    return { value: undefined, problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
-  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map() };
-  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return { value: undefined, problem: `${file} cannot be read: it is no JSON` };
+  }
 }
 
 function recordedDependencies(home: string): ReadonlyMap<string, string> {
@@ -178,7 +194,10 @@ export interface RuleCatalogOptions {
    * nothing is compiled here; the checkout catalog quarantines such rules.
    */
   readonly compile?: boolean;
-  /** With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its own. */
+  /**
+   * With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its
+   * own. With or without it, the engine's kept readings of the packs' `.rerail` rules answer for those unchanged.
+   */
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
@@ -340,7 +359,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
-    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { peerDependencies?: Record<string, unknown> } | null;
+    const manifest = JSON.parse(readRuleFileText(join(directory, "package.json"))) as { peerDependencies?: Record<string, unknown> } | null;
     range = manifest?.peerDependencies?.[RERAIL_PACKAGE_NAME];
   } catch {
     return undefined;
@@ -357,7 +376,7 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   let packageName: string | null = null;
   let version: string | null = null;
   try {
-    const manifest = JSON.parse(readFileSync(join(path, "package.json"), "utf8")) as unknown;
+    const manifest = JSON.parse(readRuleFileText(join(path, "package.json"))) as unknown;
     if (typeof manifest === "object" && manifest !== null) {
       if ("name" in manifest && typeof manifest.name === "string") packageName = manifest.name;
       if ("version" in manifest && typeof manifest.version === "string") version = manifest.version;
@@ -484,18 +503,17 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
 
 /**
  * A stamp of every file the catalog's `.rerail` rules were read from: each rule file and each file it includes. The
- * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule, and its
- * pack's approval, a new digest: an edit someone has not approved runs in Log, as a JSON rule's would.
+ * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule a new
+ * digest, as an edit of a JSON rule does.
  */
 function rerailFilesStamp(catalog: RuleCatalog): string {
-  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [document.rule.path, ...document.rule.includes.map(file => file.path)] : [])));
+  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? rerailRuleFiles(document.rule).map(file => file.path) : [])));
   return [...paths].map(path => `${path}\0${fileStamp(path)}`).join("\0");
 }
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail"
-    || [{ path: document.rule.path, sha256: document.rule.sha256 }, ...document.rule.includes].every(file => sha256Of(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => ruleFileSha256(file.path) === file.sha256));
 }
 
 /**
@@ -508,7 +526,7 @@ function readRerailFilesStamp(catalog: RuleCatalog): string {
   return rerailFilesAsRead(catalog) ? stamp : "";
 }
 
-let installed: { readonly stamp: string; readonly rerailFiles: string; readonly catalog: RuleCatalog } | undefined;
+let installed: { readonly stamp: string; readonly rerailFiles: string; readonly readings: number; readonly catalog: RuleCatalog } | undefined;
 
 /**
  * The catalog of the packs installed in the Rerail home `home`, checked against its active core and the engine. It is
@@ -523,11 +541,14 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
   const directories = installedPackDirectories(home);
   const coreVersion = activeCoreVersion(home);
   const stamp = installedStamp(home, packDirectoriesOnDisk(home), coreVersion);
-  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog)) {
+  // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
+  // now, and every catalog built on this one is read again with it.
+  if (installed?.stamp !== stamp || installed.rerailFiles !== rerailFilesStamp(installed.catalog) || installed.readings !== ruleFilesGeneration()) {
+    const readings = ruleFilesGeneration();
     const compileChecks = packCompileChecks(home);
     const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
     compileChecks.save();
-    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
+    installed = { stamp, rerailFiles: readRerailFilesStamp(catalog), readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
   }
   return installed.catalog;
 }

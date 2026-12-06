@@ -1444,6 +1444,29 @@ at(p, s, \"finding\") :- LEG_083_TYPED(f), node(d, f, _, s, _), doc(d, p, _).
     let _ = std::fs::remove_dir_all(&rule_dir);
 }
 
+/// The spans a run's outputs are scored against Jedi's by, over typing program `name`: `calls_p3`'s rules are
+/// python/points-to's, whose own relations are named `pt_…`.
+fn jedi_spans(name: &str) -> String {
+    if name == "calls_p3" { P3_SPANS.to_owned() } else { JEDI_SPANS.to_owned() }
+}
+
+/// `calls_p3`'s: its rows are keyed by terms (`pt_tm`, decision 0677), a call's or a value position's, and a
+/// definition's symbol, so each span is keyed by its node's term.
+const P3_SPANS: &str = "
+.decl oracle_jedi_cls(c: symbol, k: symbol)
+oracle_jedi_cls(c, k) :- pt_callee_t(c, e), pt_pv(e, \"cls\", k).
+.decl oracle_jedi_at(n: symbol, s: number, e: number)
+oracle_jedi_at(t, s, e) :- kind(n, \"call\"), pt_tm(n, t), node(_, n, _, s, e).
+oracle_jedi_at(t, s, e) :- kind(f, \"function_definition\"), pt_tm(f, t), node(_, f, _, s, e).
+oracle_jedi_at(t, s, e) :- kind(f, \"class_definition\"), pt_tm(f, t), node(_, f, _, s, e).
+oracle_jedi_at(t, s, e) :- kind(f, \"lambda\"), pt_tm(f, t), node(_, f, _, s, e).
+.decl oracle_jedi_path(n: symbol, p: symbol)
+oracle_jedi_path(t, p) :- oracle_jedi_kind(k), kind(n, k), pt_tm(n, t), docof(n, d), doc(d, p, _).
+.decl oracle_jedi_kind(k: symbol)
+oracle_jedi_kind(\"call\"). oracle_jedi_kind(\"function_definition\"). oracle_jedi_kind(\"class_definition\"). oracle_jedi_kind(\"lambda\").
+.output oracle_jedi_cls, oracle_jedi_at, oracle_jedi_path
+";
+
 /// Each call's callee class, where calling a class: Jedi's `goto` names the class, the program its `__init__`. The
 /// spans are every definition's, not the targets' only: a row about a definition is then not a function of its
 /// callers, which a run memoising per import component (decision 0076) needs.
@@ -1504,7 +1527,11 @@ fn benchmark_python_calls_program_corpus() {
         Ok(f) => crate::code_rule_dsl::logic::settings::program_text(Path::new(&f)).unwrap(),
         Err(_) => program(&calls_name()),
     };
-    let text = format!("{source}\n{}", jedi_spans(&calls_name()));
+    let mut text = format!("{source}\n{}", jedi_spans(&calls_name()));
+    // `RERAIL_PYTHON_CROSS_MEMO`: relations memoised per import component (decision 0076), as `.pragma "cross-memo"`.
+    if let Ok(rels) = std::env::var("RERAIL_PYTHON_CROSS_MEMO") {
+        text.push_str(&format!("\n.pragma \"cross-memo\" \"{rels}\"\n"));
+    }
     let report = corpus::run_with_options(&[&text], &root, None, &out, "program", Binding::Cpu, 1 << 18, &corpus::Typing::default(), &serde_json::json!({ "env": settings, "reuse": std::env::var("RERAIL_PYTHON_REUSE").is_ok_and(|v| v == "on") })).unwrap();
     let cpu: f64 = report.phases.iter().map(|p| p.1 + p.2).sum();
     println!("phase 0: {}; {}", report.files_observed, report.phases.first().map_or("", |p| p.0));

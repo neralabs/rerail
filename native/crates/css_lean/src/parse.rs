@@ -21,6 +21,7 @@
 use crate::block::Blocks;
 use crate::kinds::K;
 use crate::{Refusal, Tape, key};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
@@ -46,17 +47,23 @@ struct P<'a> {
     b: Blocks<'a>,
     last_end: u32,
     depth: u32,
+    /// The parse's budget, read as tokens are read (`skip`).
+    guard: Guard<'a>,
 }
 
 const MAX_DEPTH: u32 = 200;
 
-/// `src` parsed.
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
     parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
 /// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
 pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.contains(&0) {
         return Err(Refusal::Lex(src.iter().position(|&c| c == 0).unwrap_or(0) as u32));
     }
@@ -64,9 +71,14 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     loop {
         // A leading byte order mark is skipped (tree-sitter's lexer skips it): the text starts after.
         let start = if src.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 };
-        let mut p = P { src, at: start, pending: Vec::new(), seen: 0, w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()), b: Blocks::of(src), last_end: 0, depth: 0 };
-        p.stylesheet()?;
-        match finish.finish(p.w) {
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P { src, at: start, pending: Vec::new(), seen: 0, w: Writer::new(widths, src.len() / 3 + 16).to(finish.target(), src).omitting(finish.omissions()), b: Blocks::of(src), last_end: 0, depth: 0, guard };
+            guard::run(|| p.stylesheet()).map_err(Refusal::Stopped)??;
+            p.w
+        };
+        match finish.finish(w) {
             Ok(done) => return Ok(done),
             Err(Redo(w)) => {
                 if w == widths && !finish.again() {
@@ -113,8 +125,10 @@ impl<'a> P<'a> {
 
     /// The next token's start: past white space and comments from `at` (the comments kept to be
     /// written). A byte past ASCII there is refused (`\s` and the scanner's `iswspace` may differ
-    /// on it, and a name's characters past ASCII are not read).
+    /// on it, and a name's characters past ASCII are not read). Every token read starts here, so
+    /// it is the guard's step.
     fn skip(&mut self) -> R<usize> {
+        self.guard.step();
         let mut at = self.at;
         loop {
             at = self.b.blank_end(at);
@@ -1395,5 +1409,33 @@ impl<'a> P<'a> {
         }
         self.close(n);
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"a { color: red; }\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
     }
 }

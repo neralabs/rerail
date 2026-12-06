@@ -6,8 +6,16 @@ publish = false
 description = "The class and cone executor behind rerail-exec: computes signatures over CompPlan, dispatches monomorphic BUILT join classes, Cranelift SIMD JIT, GPU UKL kernels, or simultaneous hybrid CPU+GPU execution over RunAt and shared rerail_blocks memory, with zero dependency on rerail-setfix."
 
 [features]
-default = ["device"]
+default = ["device", "rerail-logic-core/default"]
 device = ["rerail-join-classes/device", "dep:rerail-accel-gpu"]
+test-hooks = [
+    "rerail-blocks/test-hooks",
+    "rerail-clif/test-hooks",
+    "rerail-exec/test-hooks",
+    "rerail-join-classes/test-hooks",
+    "rerail-join-site/test-hooks",
+    "rerail-logic-core/test-hooks",
+]
 
 [dependencies]
 anyhow = "1"
@@ -31,4 +39,5 @@ cranelift-module = "=0.125.4"
 cranelift-jit = "=0.125.4"
 
 [dev-dependencies]
+rerail-class-exec = { path = ".", features = ["test-hooks"] }
 rerail-tape-format = { path = "../tape_format" }

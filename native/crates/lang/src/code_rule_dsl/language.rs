@@ -571,7 +571,7 @@ pub fn kinds_label(grammar: &str) -> &str {
 
 /// The one dialect an embedding of id `via` gives, built on demand or at its host's load; `None` for another name,
 /// or an embedding of several.
-fn embedding_dialect(via: &str) -> Option<GrammarDialect> {
+pub fn embedding_dialect(via: &str) -> Option<GrammarDialect> {
     let mut of = GrammarDialect::ALL.iter().flat_map(|d| d.embeds().iter().chain(d.demand_embeds())).filter(|(v, _)| v.id() == via).map(|&(_, d)| d);
     let first = of.next()?;
     of.all(|d| d == first).then_some(first)

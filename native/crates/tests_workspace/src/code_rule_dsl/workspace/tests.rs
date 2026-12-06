@@ -5,7 +5,7 @@ use super::ingest::{
 };
 use super::persisted::{decode_local_result, encode_local_result, grammar_version};
 use super::results::{
-    RESULT_PAGE_EVICTED_RESTORES, RESULT_PAGE_SORTS, RESULT_PAGE_WITNESSES_VISITED,
+    RESULT_PAGE_EVICTED_RESTORES, RESULT_PAGE_SORTS, RESULT_PAGE_WITNESSES_VISITED, ResultText,
 };
 use super::storage::{ContentStores, StorageContext, index_stored_tapes, shared_content_store};
 use super::*;
@@ -319,14 +319,25 @@ fn poisoned_state_rejections_and_close_release_resident_sources() {
     }
 }
 
-#[test]
-fn a_panic_holding_the_cpu_slot_leaves_the_next_apply_free_to_run() {
-    let _slot = WORKSPACE_TEST_SLOT.lock();
-    let panicked = crate::panic_boundary::contain_panic::<()>("apply", || {
-        let _held = super::api::cpu_slot().lock_arc();
-        panic!("apply panicked holding the CPU slot");
-    });
-    assert!(panicked.is_err());
+/// The CPU slot for a workspace whose closed flag is `closed`, taken as the host takes it: again
+/// while another test's apply holds it for a moment.
+fn slot_for(closed: &StdArc<std::sync::atomic::AtomicBool>) -> super::api::CpuSlotLease {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(lease) = super::api::cpu_slot().take(closed) {
+            return lease;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the CPU slot stayed held"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// An empty apply of a new workspace, retried as the host retries a busy slot: another test's
+/// apply may hold it for a moment, but a slot left held would answer busy until the deadline.
+fn empty_apply() -> napi::Result<ResultText> {
     let workspace = CodeRuleDslWorkspace::new();
     let mut task = WorkspaceApplyTask {
         state: Arc::clone(&workspace.state),
@@ -336,10 +347,8 @@ fn a_panic_holding_the_cpu_slot_leaves_the_next_apply_free_to_run() {
         request_buffer: None,
         request_direct: None,
     };
-    // Retried as the host retries a busy slot: another test's apply may hold it for a moment, but
-    // a slot the panic left held would answer busy until the deadline.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let outcome = loop {
+    loop {
         match task.compute() {
             Err(error)
                 if error.reason == super::api::WORKSPACE_BUSY
@@ -349,11 +358,55 @@ fn a_panic_holding_the_cpu_slot_leaves_the_next_apply_free_to_run() {
             }
             outcome => break outcome,
         }
-    };
+    }
+}
+
+#[test]
+fn a_panic_holding_the_cpu_slot_leaves_the_next_apply_free_to_run() {
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    let open = StdArc::new(std::sync::atomic::AtomicBool::new(false));
+    let panicked = crate::panic_boundary::contain_panic::<()>("apply", || {
+        let _held = slot_for(&open);
+        panic!("apply panicked holding the CPU slot");
+    });
+    assert!(panicked.is_err());
+    let outcome = empty_apply();
     assert!(
         outcome.is_ok(),
         "the apply after a panic failed: {outcome:?}"
     );
+}
+
+#[test]
+fn an_apply_whose_workspace_was_closed_holds_the_cpu_slot_no_more() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    // A check that never comes back: its apply holds the slot until its host gives up on it and
+    // closes its workspace, and its thread runs on.
+    let stuck = StdArc::new(AtomicBool::new(false));
+    let held = slot_for(&stuck);
+    let other = StdArc::new(AtomicBool::new(false));
+    assert!(
+        super::api::cpu_slot().take(&other).is_none(),
+        "an apply took the slot an open workspace's apply holds"
+    );
+    stuck.store(true, Ordering::Release);
+    let outcome = empty_apply();
+    assert!(
+        outcome.is_ok(),
+        "the apply after a closed workspace's apply failed: {outcome:?}"
+    );
+    let next = slot_for(&other);
+    // The stuck apply ending at last frees nothing: the slot is the next apply's by then.
+    drop(held);
+    assert!(
+        super::api::cpu_slot()
+            .take(&StdArc::new(AtomicBool::new(false)))
+            .is_none(),
+        "the stuck apply's end freed the slot another apply holds"
+    );
+    drop(next);
+    drop(slot_for(&StdArc::new(AtomicBool::new(false))));
 }
 
 #[test]

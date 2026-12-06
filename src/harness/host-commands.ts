@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { spawn } from "../engine/child-process.js";
+import { withoutAgentMarkers } from "../engine/agent-session.js";
 import { commandLine } from "../engine/command-line.js";
 import { ENTRY_POINTS } from "../engine/package-root.js";
 import { readRerailSummary, readRulesDashboard } from "../presentation/session-presentation.js";
@@ -64,7 +65,8 @@ function databaseArgs(options: HostCommandOptions): string[] {
 async function runLauncher(options: HostCommandOptions, args: readonly string[], hostArgs: readonly string[] = []): Promise<LauncherResult> {
   const child = spawn(nodeExecutable(), [join(options.packageRoot, ENTRY_POINTS.cli), ...args, ...hostArgs], {
     cwd: options.cwd(),
-    env: process.env,
+    // A slash command the person typed is theirs, though the host's process, which marks its agent's shell, runs it.
+    env: withoutAgentMarkers(process.env),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const { promise, resolve, reject } = Promise.withResolvers<LauncherResult>();
@@ -104,6 +106,7 @@ function notifyResult(ctx: HostCommandContext, name: string, result: LauncherRes
  */
 function openingNotice(url: string, opening: PageOpening): string {
   if (opening === "not-opened") return `${BROWSER_OFF_NOTE} Open ${url}`;
+  if (opening === "none") return `Rerail could not open a browser. The dashboard is at ${url}; to sign in, run \`rerail manage\` in a terminal of your own.`;
   return opening === "orca-tab" ? "Opening the dashboard in the Orca window" : "Opening the dashboard in your browser";
 }
 
@@ -184,7 +187,8 @@ export function registerHostCommands(pi: HostCommandHost, options: HostCommandOp
     const read = await readRerailSummary({
       host: options.host ?? "omp", sessionId: options.sessionId?.(), cwd, startState: () => launcherStartState(options),
     });
-    ctx.ui.notify(renderRerailSummary({ ...read, ruleCount: null, awaitingApproval: null, repositoryName: repositoryName(cwd), sigil: "/" }), "info");
+    // `/rerail-start` here runs the launcher as the person (`runLauncher`), so it accepts a checkout no person accepted.
+    ctx.ui.notify(renderRerailSummary({ ...read, ruleCount: null, repositoryName: repositoryName(cwd), sigil: "/", startAccepts: true }), "info");
   };
   register("rerail", summary);
   register("rerail-help", summary);
@@ -205,7 +209,7 @@ export function registerHostCommands(pi: HostCommandHost, options: HostCommandOp
   }, true);
 
   register("rerail-show-me", async () => {
-    pi.sendUserMessage(showMeInstructions({ cli, sigil: "/", write: "edit-tool" }));
+    pi.sendUserMessage(showMeInstructions({ cli, sigil: "/" }));
   });
 
   register("rerail-bug-report", async (_ctx, request) => {

@@ -47,7 +47,7 @@ dunce = "=1.0.5"
 libc = "0.2.189"
 arc-swap = "=1.9.5"
 base64 = "=0.22.1"
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"
 ast-grep-language = { version = "=0.51.0", default-features = false }
 cranelift-codegen = "=0.125.4"
@@ -55,8 +55,8 @@ cranelift-frontend = "=0.125.4"
 cranelift-module = "=0.125.4"
 foldhash = "=0.2.0"
 hashbrown = { version = "=0.16.1", default-features = false }
-gix = { version = "=0.90.0", default-features = false, features = ["status", "parallel", "sha1", "sha256", "revision"] }
-globset = "=0.4.21"
+gix = { version = "=0.91.0", default-features = false, features = ["status", "parallel", "sha1", "sha256", "revision"] }
+globset = "=0.4.22"
 aho-corasick = "=1.1.5"
 model2vec-rs = { version = "0.4.0", default-features = false, features = ["fancy-regex", "local-only"] }
 napi = { version = "3.0", default-features = false, features = ["napi8", "dyn-symbols"] }
@@ -72,10 +72,10 @@ parking_lot = { version = "0.12", features = ["arc_lock"] }
 rayon = "=1.12.0"
 serde = { version = "1.0", features = ["derive"] }
 fancy-regex = "=0.17.0"
-regex = "=1.13.1"
+regex = "=1.13.2"
 # The reach index (decision 0119): each start's closure as a compressed bitmap.
 roaring = "=0.12.0"
-regex-automata = "=0.4.18"
+regex-automata = "=0.4.19"
 regex-syntax = "=0.8.12"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
@@ -94,7 +94,7 @@ tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-
 tree-sitter = "=0.27.1"
 bitlex = { path = "../../../tools/bitlex", default-features = false }
 unicode-normalization = "=0.1.26"
-zstd = "=0.14.4"
+zstd = "=0.14.5"
 tempfile = { version = "=3.27.0", optional = true }
 rerail-facts = { path = "../facts", default-features = false }
 # The logic language's core, under the planner (the crate split, step 5).

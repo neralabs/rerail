@@ -373,13 +373,14 @@
         );
     }
 
-    /// The review's repro, through the SQL pack's CV05 port: the file parses clean, so the
-    /// `= NULL` on line 2 is reported rather than the file skipped as incomplete.
+    /// The review's repro, through the SQL pack's CV05 port (its JSON document as the pack shipped
+    /// it): the file parses clean, so the `= NULL` on line 2 is reported rather than the file
+    /// skipped as incomplete.
     #[test]
     fn cv05_reports_beside_positional_parameters() {
         use crate::code_rule_dsl::test_support::{CAPABILITIES, evaluate_file};
-        let rule = crate::source_tree::native()
-            .join("../packs/sql/rules/sqlfluff-cv05-convention-is-null.json");
+        let rule = std::path::Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!())
+            .join("sql/value/json-rules/sqlfluff-cv05-convention-is-null.json");
         let document = std::fs::read_to_string(rule).expect("CV05 rule");
         let compiled =
             crate::code_rule_dsl::rule_api::compile(&document, "json", CAPABILITIES)

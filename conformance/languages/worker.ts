@@ -3,7 +3,7 @@
  * each. It plans each pack (`planPack`) and keeps the plan, so the jobs it is asked to run are the ones every other
  * process making the same plan has. A plan made to run jobs is given the rules that compile, compiles each only when a
  * job needs it, and keeps one language's copies (the jobs come grouped by language); one made to plan or report
- * compiles them all. A worker keeps one plan per pack, of the kind its last request needed.
+ * compiles them all. A worker keeps one plan per pack, of the kind and the options its last request needed.
  */
 import { judgeDocuments, judgeOwnRules, judgeToolPack } from "./gates.js";
 import { loadEngine } from "./checks/engine.js";
@@ -11,15 +11,16 @@ import { loadPack, RERAIL_ROOT } from "./pack.js";
 import { planPack, type PackPlan } from "./runner.js";
 import { readResults, type PlanOptions, type WorkerRequest, type WorkerResponse } from "./shards.js";
 
-const plans = new Map<string, { plan: PackPlan; runsJobs: boolean }>();
+const plans = new Map<string, { plan: PackPlan; runsJobs: boolean; options: string }>();
 
-/** The pack's plan: one compiling every rule, or, given `compiles`, one to run jobs. */
+/** The pack's plan with `options`: one compiling every rule, or, given `compiles`, one to run jobs. */
 function planOf(directory: string, options: PlanOptions, compiles?: string[]): PackPlan {
   const runsJobs = compiles !== undefined;
   const known = plans.get(directory);
-  if (known?.runsJobs === runsJobs) return known.plan;
+  const key = JSON.stringify(options);
+  if (known?.runsJobs === runsJobs && known.options === key) return known.plan;
   const plan = planPack(loadPack(directory), options, compiles);
-  plans.set(directory, { plan, runsJobs });
+  plans.set(directory, { plan, runsJobs, options: key });
   return plan;
 }
 

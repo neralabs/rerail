@@ -33,7 +33,7 @@ use rusqlite::{Connection, OptionalExtension, ffi};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -392,9 +392,50 @@ struct Identities(Mutex<HashMap<String, (FileIdentity, Option<i64>)>>);
 /// A database file's (device, inode, creation time).
 type FileIdentity = (u64, u64, u128);
 
-/// The database at `path` was made a store (`schema::initialize`): the identity read of it before (none) is gone.
+/// How many times a database file's identity changed from what this process may have read of it (`forget_identity`,
+/// `opened_identity`): a store made at its path, by this process or another, or a store about to be deleted. Changed
+/// under `Identities`'s lock.
+static IDENTITY_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// The database at `path` was made a store (`schema::initialize`) or is about to be deleted (`ContentStore::forget`):
+/// the identity read of it before is gone.
 pub fn forget_identity(path: &str) {
     rerail_prof::code_rule_dsl::logic::profile::shared::<Identities>().0.lock().remove(path);
+    IDENTITY_CHANGES.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The database at `path` was opened as the store whose identity is `id` (`schema::initialize`, before the store's
+/// atoms are found, `for_database`): unless that is the identity read of it, the read (none, from before the store was
+/// made here or by another process, or a deleted store's) is gone, and a read under way is made again.
+pub fn opened_identity(path: &str, id: i64) {
+    let held = rerail_prof::code_rule_dsl::logic::profile::shared::<Identities>();
+    let mut identities = held.0.lock();
+    if identities.get(path).is_some_and(|(_, cur)| *cur == Some(id)) {
+        return;
+    }
+    identities.remove(path);
+    IDENTITY_CHANGES.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step between a connection's read of its identity and the read's keeping (`Atoms::identity`): a store
+    /// made at the path then, as another thread or process makes it.
+    #[allow(clippy::type_complexity)]
+    pub static AFTER_IDENTITY_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The most bytes of atoms one segment holds (`write_pending`): a commit's new atoms are written as several, so
+/// neither the copy bound to the statement nor SQLite's record of the row holds a whole run's atoms at once.
+const SEGMENT_BYTES: usize = 8 << 20;
+
+thread_local! {
+    /// A test's smaller `SEGMENT_BYTES`.
+    pub static SEGMENT_BYTES_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn segment_bytes() -> usize {
+    SEGMENT_BYTES_TEST.with(std::cell::Cell::get).unwrap_or(SEGMENT_BYTES)
 }
 
 thread_local! {
@@ -750,24 +791,34 @@ impl Atoms {
     }
 
     pub fn for_database(path: &Path, identity: Option<i64>) -> Arc<Atoms> {
+        Self::for_database_read(path, identity, None).expect("an identity not read on a connection is current")
+    }
+
+    /// `for_database` for an identity read on a connection when `IDENTITY_CHANGES` was `read_at`: `None` if it has
+    /// changed since, under the registry's lock.
+    fn for_database_read(path: &Path, identity: Option<i64>, read_at: Option<u64>) -> Option<Arc<Atoms>> {
         let key = key(path);
         let held_ = rerail_prof::code_rule_dsl::logic::profile::shared::<AtomsByFile>();
         let mut registry = held_.0.lock();
+        if read_at.is_some_and(|at| IDENTITY_CHANGES.load(Ordering::Acquire) != at) {
+            return None;
+        }
         if let Some(atoms) = registry.get(&key).and_then(Weak::upgrade) {
             let held = if atoms.path.as_ref() == Some(&key) { atoms.identity == identity } else { identity.is_none() };
             if held {
-                return atoms;
+                return Some(atoms);
             }
         }
         let atoms = Arc::new(Atoms::new(Some(key.clone()), identity));
         registry.insert(key, Arc::downgrade(&atoms));
-        atoms
+        Some(atoms)
     }
 
     /// The identity of `connection`'s main database if it is a store (`store_identity`): read once a file (decision
     /// 0104: a connection a run opens in its waves reads nothing), and again only for another file at the path (a
-    /// store deleted and made again, which has another identity).
-    fn identity(connection: &Connection) -> rusqlite::Result<Option<i64>> {
+    /// store deleted and made again, which has another identity). Kept only while `IDENTITY_CHANGES` is still
+    /// `read_at`: a read that began before a store was made at the path may be of the file before it.
+    fn identity(connection: &Connection, read_at: u64) -> rusqlite::Result<Option<i64>> {
         #[cfg(unix)]
         let file = connection.path().filter(|p| !p.is_empty()).and_then(|p| {
             use std::os::unix::fs::MetadataExt as _;
@@ -802,8 +853,16 @@ impl Atoms {
             return Ok(*id);
         }
         let id = Self::identity_read(connection)?;
+        #[cfg(test)]
+        if let Some(step) = AFTER_IDENTITY_READ.with(|s| s.borrow_mut().take()) {
+            step();
+        }
         if let Some((path, at)) = file {
-            rerail_prof::code_rule_dsl::logic::profile::shared::<Identities>().0.lock().insert(path, (at, id));
+            let held = rerail_prof::code_rule_dsl::logic::profile::shared::<Identities>();
+            let mut identities = held.0.lock();
+            if IDENTITY_CHANGES.load(Ordering::Acquire) == read_at {
+                identities.insert(path, (at, id));
+            }
         }
         Ok(id)
     }
@@ -902,10 +961,19 @@ impl Atoms {
     }
 
     /// Registers the `atoms` virtual table on `connection`, whose opener registered the commit hook
-    /// (`install`).
+    /// (`install`). The connection's atoms are those of the identity read on it, unless the identity of a database
+    /// changed meanwhile (`IDENTITY_CHANGES`): the read may be of the file before a store was made at its path, and
+    /// is made again. Taken, a read of none could displace the new store's atoms, and the store's writes and the
+    /// commit hook of this connection would keep atoms of their own.
     pub fn attach(connection: &Connection) -> rusqlite::Result<Arc<Atoms>> {
         let atoms = match connection.path().filter(|path| !path.is_empty()) {
-            Some(path) => Atoms::for_database(Path::new(path), Atoms::identity(connection)?),
+            Some(path) => loop {
+                let read_at = IDENTITY_CHANGES.load(Ordering::Acquire);
+                let identity = Atoms::identity(connection, read_at)?;
+                if let Some(atoms) = Atoms::for_database_read(Path::new(path), identity, Some(read_at)) {
+                    break atoms;
+                }
+            },
             None => Atoms::for_connection(connection),
         };
         vtab::install(connection, &atoms)?;

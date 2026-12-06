@@ -37,8 +37,6 @@ export const sessionHudSchema = z.object({
   // Optional: a footer reader may meet a daemon from before overlays, which sends none.
   overlays: z.array(z.string()).optional()
     .describe("Labels of the rule overlays in force in the session's checkout, e.g. worktree while its .rerail/rules holds rules."),
-  awaitingApproval: z.number().int().nonnegative().nullable().optional()
-    .describe("How many rules and packs that are on run in Log in the session's checkout, waiting for a person's approval; null when the rule count is not current."),
   mergeAssist: z.object({
     conflicts: z.number().int().nonnegative(),
     summary: z.object({ id: z.string(), text: z.string() }).describe("The newest open conflict's status line text: the hook's status, else its summary."),
@@ -67,6 +65,8 @@ export const presentationReadSchema = z.object({
   presence: z.enum(PRESENTATION_PRESENCES),
   repositoryState: repositoryStateSchema,
   scope: presentationScopeSchema,
+  // False where the daemon reads the checkout as one a coding agent's session recorded by its remote alone (`presentation_get`).
+  accepted: z.literal(false).optional(),
   context: z.object({ daemon: presentationDaemonSchema, session: presentedSessionSchema.nullable() }).optional(),
 });
 export type PresentationRead = z.infer<typeof presentationReadSchema>;

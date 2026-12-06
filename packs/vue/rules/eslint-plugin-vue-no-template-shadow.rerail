@@ -1,0 +1,306 @@
+.policy "eslint-plugin-vue-no-template-shadow" revision 2
+.description "Avoid naming a v-for alias or slot parameter after an outer template variable, prop, data, computed, method or setup binding; it shadows that name."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+#include "vue/expression.rerail"
+//   vtemplate_var(e, x, a, k, l, c), vsetup_doc(d), vscript_name(d, x), vscript_option_name(d, g, x),
+//   vscript_prop_name(d, x)
+
+// eslint-plugin-vue's no-template-shadow: a template variable (v-for alias, slot parameter) whose name is already
+// taken by
+//   an outer element's template variable, or an earlier one of the same element;
+//   a name the component declares: props, computed, data, asyncData, methods, setup (vue/component's vname), or a
+//   <script setup> prop (defineProps, also `defineProps(def)` of a `const def = { … }`);
+//   in a file with <script setup>, a top-level declaration of its scripts (imports, classes, enums, namespaces and
+//   types included).
+// Option allow: names that may shadow.
+//   <li v-for="item in items"><p v-for="item in item.parts" /></li>    the inner item is reported
+//   data() { return { item: 1 } } … <li v-for="item in items" />       reported
+//   <Comp v-slot="row" v-for="row in rows">                            the v-for's row is reported
+.violation shadow(at: node, x: symbol) code "vue/no-template-shadow" "Variable '{x}' is already declared in the upper scope."
+    suppress eslint "vue/no-template-shadow"
+// The template variables are the context `expression`'s (vue/expression): a finding stands at the attribute that
+// declares the variable.
+shadow(a, x) :- vtemplate_var(e, x, a, _, l, c), !option_item("allow", _, x), taken(e, x, l, c).
+.decl taken(e: node, x: symbol, l: number, c: number)
+taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), within(e, p), vtemplate_var(p, x, _, _, _, _).
+taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), vtemplate_var(e, x, _, _, l2, c2), (l2 < l ; l2 = l, c2 < c).
+taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), docof(e, d), script_name(d, x).
+// script_name(d, x): what document d's scripts declare for the template, the context `script`'s exports.
+.decl script_name(d: number, x: symbol)
+script_name(d, x) :- vscript_option_name(d, g, x), group(g).
+script_name(d, x) :- vscript_prop_name(d, x).
+script_name(d, x) :- vsetup_doc(d), vscript_name(d, x).
+script_name(d, x) :- vsetup_doc(d), vscript_extra_decl(d, x).
+script_name(d, x) :- vscript_const_prop(d, x).
+.decl group(g: symbol)
+group("props"). group("computed"). group("data"). group("asyncData"). group("methods"). group("setup").
+
+// Enums and namespaces (more_site) and `const def = { … }; defineProps(def)` in the context `script` (0597).
+.decl extra_decl(d: doc, x: symbol)
+extra_decl(d, x) :- vscript_root(p, d), more_site(p, x, _, _).
+.decl const_prop(d: doc, x: symbol)
+const_prop(d, x) :- vprops_call(c), docof(c, d), call_arg(c, a, 0), vunwrap(a, i), kind(i, "identifier"),
+    ref_site(i, dec), site_only(dec), kind(dec, "variable_declarator"), field(dec, "value", w), vunwrap(w, v),
+    child(l, dec, _), kind(l, "lexical_declaration"), node_to_first_token(l, tk), token_text(tk, "const"),
+    (kind(v, "object"), vprop_key(v, _, x, _) ;
+     kind(v, "array"), child(v, s, _), (kind(s, "string") ; kind(s, "template_string")), value(s, x)).
+.context script of vue roots vscript_root exports extra_decl, const_prop
+.from script extra_decl as vscript_extra_decl, const_prop as vscript_const_prop
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise. The review's counterexamples
+// (review/vue-02.review.md) and the cases its fixes raised, each expecting exactly the lines ESLint 9.39.5 with
+// eslint-plugin-vue 10.11.1 reports.
+// vue-eslint-parser reads both scripts as one program: the plain <script>'s import and const shadow too.
+.test plain_script_bindings_in_a_file_with_script_setup exactly
+    .fixture "s01-plain-script.vue" ```
+        <script>
+        import { item } from './items'
+        const row = 1
+        export default {}
+        </script>
+        <script setup>
+        const other = 1
+        </script>
+        <template>
+          <div v-for="item in items">{{ item }}</div>
+          <div v-for="row in items">{{ row }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s01-plain-script.vue":10
+    .expect "vue/no-template-shadow" at "s01-plain-script.vue":11
+.end
+
+// typescript-eslint gives each a module-scope variable.
+.test typescript_type_interface_and_class_names exactly
+    .fixture "s16-types.vue" ```
+        <script setup lang="ts">
+        type item = string
+        interface row { a: 1 }
+        class col {}
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+          <div v-for="col in list">{{ col }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s16-types.vue":7
+    .expect "vue/no-template-shadow" at "s16-types.vue":8
+    .expect "vue/no-template-shadow" at "s16-types.vue":9
+.end
+
+// An enum and a TypeScript class too; a `for (const …)` binding is no module binding.
+.test typescript_declarations_at_the_top_level exactly
+    .fixture "s09-ts-decls.vue" ```
+        <script setup lang="ts">
+        import type { item } from './t'
+        enum row { A }
+        function cell() {}
+        class col {}
+        namespace ns { export const x = 1 }
+        for (const loopv of [1]) {}
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+          <div v-for="cell in list">{{ cell }}</div>
+          <div v-for="col in list">{{ col }}</div>
+          <div v-for="ns in list">{{ ns }}</div>
+          <div v-for="loopv in list">{{ loopv }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s09-ts-decls.vue":10
+    .expect "vue/no-template-shadow" at "s09-ts-decls.vue":11
+    .expect "vue/no-template-shadow" at "s09-ts-decls.vue":12
+    .expect "vue/no-template-shadow" at "s09-ts-decls.vue":13
+    .expect "vue/no-template-shadow" at "s09-ts-decls.vue":14
+.end
+
+// flattenTypeNodes splits `A & B`.
+.test define_props_through_an_intersection exactly
+    .fixture "s02-intersection.vue" ```
+        <script setup lang="ts">
+        defineProps<{ a: string } & { item: string }>()
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s02-intersection.vue":5
+.end
+
+// flattenTypeNodes follows a type alias to its type, recursively.
+.test define_props_through_an_alias_of_an_alias exactly
+    .fixture "s03-alias-chain.vue" ```
+        <script setup lang="ts">
+        type Base = { item: string }
+        type Props = Base
+        defineProps<Props>()
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s03-alias-chain.vue":7
+.end
+
+// `(B) & C` with B an alias of `A | {…}`; and on one element a v-slot after a v-for is reported.
+.test define_props_through_union_parentheses_and_interface_and_same_element_order exactly
+    .fixture "x03-shadow-order.vue" ```
+        <script setup lang="ts">
+        type A = { a: string }
+        type B = A | { b: string }
+        interface C { c: string }
+        defineProps<(B) & C>()
+        </script>
+        <template>
+          <div>
+            <Comp v-for="item in items"
+              v-slot="item">{{ item }}</Comp>
+            <div v-for="a in list">{{ a }}</div>
+            <div v-for="b in list">{{ b }}</div>
+            <div v-for="c in list">{{ c }}</div>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "x03-shadow-order.vue":10
+    .expect "vue/no-template-shadow" at "x03-shadow-order.vue":11
+    .expect "vue/no-template-shadow" at "x03-shadow-order.vue":12
+    .expect "vue/no-template-shadow" at "x03-shadow-order.vue":13
+.end
+
+// getObjectOrArray follows the argument to its const's object.
+.test define_props_of_a_const_object exactly
+    .fixture "s04-props-const.vue" ```
+        <script setup>
+        const propsDef = { item: String }
+        defineProps(propsDef)
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s04-props-const.vue":6
+.end
+
+// `['data']() {}` is the data group.
+.test a_computed_group_key exactly
+    .fixture "s06-computed-group-key.vue" ```
+        <script>
+        export default {
+          ['data']() { return { item: 1 } },
+          'methods': { row() {} }
+        }
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s06-computed-group-key.vue":8
+    .expect "vue/no-template-shadow" at "s06-computed-group-key.vue":9
+.end
+
+// A props array's `` `item` `` and a data key ``[`row`]``.
+.test template_literal_names exactly
+    .fixture "s13-template-literal.vue" ```
+        <script>
+        export default {
+          props: [`item`],
+          data() { return { [`row`]: 1 } }
+        }
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s13-template-literal.vue":8
+    .expect "vue/no-template-shadow" at "s13-template-literal.vue":9
+.end
+
+// `["props"]`, `"computed"`, ``[`cell`]()``.
+.test computed_and_quoted_group_and_member_keys exactly
+    .fixture "x05-shadow-options.vue" ```
+        <script>
+        import { defineComponent } from 'vue'
+        export default defineComponent({
+          ["props"]: { [`item`]: String },
+          "computed": { row() { return 1 } },
+          methods: { [`cell`]() {} }
+        })
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+          <div v-for="cell in list">{{ cell }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "x05-shadow-options.vue":10
+    .expect "vue/no-template-shadow" at "x05-shadow-options.vue":11
+    .expect "vue/no-template-shadow" at "x05-shadow-options.vue":12
+.end
+
+// getVueObjectType's "mark".
+.test an_object_under_vue_component_is_a_component exactly
+    .fixture "s07-vue-component-comment.vue" ```
+        <script>
+        // @vue/component
+        const Comp = {
+          data() { return { item: 1 } }
+        }
+        export default Comp
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s07-vue-component-comment.vue":9
+.end
+
+// Vue.mixin({ … }, 1) defines nothing.
+.test only_a_definers_last_argument_is_a_component exactly
+    .fixture "s12-last-arg.vue" ```
+        <script>
+        import Vue from 'vue'
+        Vue.component('x', { data() { return { item: 1 } } })
+        Vue.mixin({ methods: { row() {} } }, 1)
+        </script>
+        <template>
+          <div v-for="item in list">{{ item }}</div>
+          <div v-for="row in list">{{ row }}</div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s12-last-arg.vue":7
+.end
+
+// node.variables keep attribute order: the v-for's row, second, is reported.
+.test a_v_slot_before_a_v_for_on_one_element exactly
+    .fixture "s14-same-element-lines.vue" ```
+        <template>
+          <div>
+            <Comp
+              v-slot="row"
+              v-for="row in rows">{{ row }}</Comp>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "s14-same-element-lines.vue":5
+.end
+
+// The slot's item, second, is reported.
+.test a_v_for_before_a_v_slot_on_one_element exactly
+    .fixture "x01-for-src.vue" ```
+        <template>
+          <ul>
+            <li v-for="x in x.items">y</li>
+            <Comp v-for="item in items"
+              v-slot="item">y</Comp>
+            <Comp v-for="row in rows" v-slot="{ a }" :p="row">{{ a }}</Comp>
+          </ul>
+        </template>
+        ```
+    .expect "vue/no-template-shadow" at "x01-for-src.vue":5
+.end

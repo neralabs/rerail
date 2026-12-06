@@ -317,6 +317,7 @@ fn choose<'v>(v: &'v Version, f: Fields<'v>, scope: Scope<'_>, keys: &Keys, cons
                 constants.contains(r)
                     || (f.has_facts(r) && !rules_of.contains_key(r))
                     || super::super::placeless_input(r)
+                    || super::super::setting_of_fields(&f, r).is_some()
                     || crate::code_rule_dsl::logic::plan::phased::is_probed(r)
             };
             let lookup = parts.iter().any(|p| part_lits(p).iter().all(|l| l.atom().is_none_or(|a| constant(v.rel_name(a.rel())))));

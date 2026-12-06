@@ -8,6 +8,8 @@ Install Rerail, write rules, and see what it does in a session.
 - [how-setup-works.md](how-setup-works.md): each set-up step and what it writes, the managed-installation layout, the
   database, updates and removal
 - [troubleshooting.md](troubleshooting.md): what you see when set-up or Rerail goes wrong, and what to do
+- [how-rerail-checks.md](how-rerail-checks.md): how Rerail checks an agent's edits, what a rule is under the hood, what
+  happens when a fix breaks another rule, how packs relate to your linters, and architecture rules
 - [reference.md](reference.md): rules and their configuration, the database, updates, the daemon and its API, audits
 - [distribution-model.md](distribution-model.md): how the package is distributed and updated
 - [writing-rules.md](writing-rules.md): which rules are worth having; suggesting, writing, testing and tuning one with
@@ -35,7 +37,7 @@ Install Rerail, write rules, and see what it does in a session.
 How rule packs are built, ported, checked and extended.
 
 - [rule-syntax/git.md](rule-syntax/git.md): query commit history and Git objects in native `.rerail` rules
-- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a worktree's own rules
+- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a repository's own rules
 - [pack-format.md](pack-format.md): pack layout, pack data, provenance records and the validation contract
 - [rule-dimensions.md](rule-dimensions.md): slicing rules across packs by risk, layer, severity and hazard, the values,
   and the side packs they lead to
@@ -63,6 +65,8 @@ How the project is run and laid out.
 
 - [GOVERNANCE.md](GOVERNANCE.md): participation, maintainers and decision-making
 - [repository-structure.md](repository-structure.md): layout rules and the structure gate (`npm run check:structure`)
+- [pull-request-rubric/README.md](pull-request-rubric/README.md): what a pull request built by a coding agent is checked
+  against before review, line by line (a draft under the maintainers' review)
 
 ## Design notes
 Internal designs for contributors.

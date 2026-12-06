@@ -184,7 +184,7 @@ impl Sink for TokenSink {
                 }
                 Ok(k) => self.refuse(s + k),
                 Err(Refusal::Lex(at) | Refusal::Parse(at)) => self.refuse(s + at as usize),
-                Err(Refusal::TooLarge) => self.refuse(s),
+                Err(Refusal::TooLarge | Refusal::Stopped(_)) => self.refuse(s),
             }
             return;
         }

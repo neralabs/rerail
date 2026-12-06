@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
 import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";
@@ -187,7 +187,7 @@ describe("the writes the whole-pack switch sends", () => {
   });
 
   it("owns a change to the worktree's own rules by this worktree, and any other pack's by the repository", async () => {
-    data.packs = [{ ...pack("worktree", "This worktree", "repository", ["wt:a"]), publisher: "worktree" }, { ...pack("typescript", "TypeScript", "language"), publisher: "rerail" }];
+    data.packs = [{ ...pack("worktree", "This repository's own rules", "repository", ["wt:a"]), publisher: "worktree" }, { ...pack("typescript", "TypeScript", "language"), publisher: "rerail" }];
     data.checkout = { checkoutPath: "/work/a", folder: "", state: "started" };
     data.rules = toStoredRules([entry("wt:a", "", { source: { kind: "pack", id: "worktree" } }), entry("ts:a", "")]);
     data.attachedPacks = new Map([["worktree", [""]], ["typescript", [""]]]);
@@ -240,7 +240,7 @@ describe("a pack page's rules", () => {
     data.activity = { "ts:a": { measured: true, distinctViolations: 2, lastSeenAt: 10 }, "ts:c": { measured: true, distinctViolations: 5, lastSeenAt: 5 } };
   });
 
-  it("lists the pack's rules only, Created by you's own, and nothing for a pack not added", () => {
+  it("lists the pack's rules only, Custom rules' own, and nothing for a pack not added", () => {
     expect(pageRules("pack:typescript")!.map(r => r.rule.id).sort()).toEqual(["ts:a", "ts:b", "ts:c"]);
     expect(pageRules("mine")!.map(r => r.rule.id)).toEqual(["mine:x"]);
     expect(pageRules("pack:python")).toBeNull();
@@ -320,6 +320,23 @@ describe("the catalog", () => {
     expect(split?.others.map(p => p.id)).toEqual(["blade", "next"]);
     // A kind with no suggested pack still splits: its packs are all others.
     expect(suggestedSplit(catalogPacks(packs, "language").filter(p => p.id === "blade"), recommendations)?.suggested).toEqual([]);
+  });
+
+  it("adds the suggested packs not added yet in one click: Add all, then Add the other N, and none with one left", () => {
+    const attached = data.attachedPacks;
+    const pack = (id: string, published = false) => ({ id, published });
+    const suggested = [pack("javascript"), pack("typescript"), pack("react"), pack("next", true)];
+    try {
+      data.attachedPacks = new Map();
+      // A pack only published on npm is installed first: not counted, and no reason to say "the other".
+      expect(suggestedAddition(suggested)).toEqual({ packs: suggested.slice(0, 3), label: "Add all 3" });
+      data.attachedPacks = new Map([["javascript", [""]]]);
+      expect(suggestedAddition(suggested)).toEqual({ packs: suggested.slice(1, 3), label: "Add the other 2" });
+      data.attachedPacks = new Map([["javascript", [""]], ["typescript", [""]]]);
+      expect(suggestedAddition(suggested)).toBeNull();
+    } finally {
+      data.attachedPacks = attached;
+    }
   });
 
   it("says why a pack is suggested, empty when the recommendation gives no reason", () => {

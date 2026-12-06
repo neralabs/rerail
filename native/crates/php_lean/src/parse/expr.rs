@@ -504,28 +504,26 @@ impl<'a> P<'a> {
     }
 
     /// `{`'s expression, its `{` stored where `stored` holds for the expression's kind (where that
-    /// kind could stand without the braces, the gap's shortest word is empty): read again without
-    /// it elsewhere.
+    /// kind could stand without the braces, the gap's shortest word is empty), left out elsewhere.
     /// `before`: the `}` of an interpolation right before (`}{`), stored with the `{` (its gap's
     /// shortest word is that `}` alone where the expression could stand bare).
+    /// The expression is read once, and the tokens put before it once its kind is known: read
+    /// again for each, an interpolation nested in it took time exponential in the nesting.
     pub(super) fn braced(&mut self, s: Slot, before: Option<u32>, stored: impl Fn(K) -> bool) -> R<N> {
-        let brace = self.tok();
-        if brace.kind != T::LBrace {
-            return self.refuse();
-        }
-        self.bump()?;
-        let mark = self.w.len();
+        self.check(K::TLBrace)?;
+        let brace = self.bump()?;
+        let at = self.w.len();
         let x = self.expr(s)?;
-        if stored(x.kind) {
-            let mut at = mark;
-            if let Some(b) = before {
-                self.w.insert_leaf(at, key(K::TRBrace, f::NONE, C_NONE, false), b, b + 1);
-                at += 1;
-            }
-            self.w.insert_leaf(at, key(K::TLBrace, f::NONE, C_NONE, false), brace.start, brace.end);
-            return Ok(N { at: x.at + (at - mark) + 1, kind: x.kind });
+        if !stored(x.kind) {
+            return Ok(x);
         }
-        Ok(x)
+        self.w.insert_leaf(at, key(K::TLBrace, f::NONE, C_NONE, false), brace.start, brace.end);
+        let mut moved = 1;
+        if let Some(b) = before {
+            self.w.insert_leaf(at, key(K::TRBrace, f::NONE, C_NONE, false), b, b + 1);
+            moved += 1;
+        }
+        Ok(N { at: x.at + moved, kind: x.kind })
     }
 
     /// `_simple_variable`: `variable_name` or `dynamic_variable_name`.
@@ -761,25 +759,24 @@ impl<'a> P<'a> {
                     break;
                 }
                 // A `,` between two items: stored where `=>` is as short a word for the gap (after
-                // a variable, which may be a key, before an item that may be a value), read
-                // again without it where not.
+                // a variable, which may be a key, before an item that may be a value), else as
+                // `tk`. The item is read once and the `,` put before it once its first node is
+                // known (an extra before the `,` makes that node no item's).
                 if !is_variable(prev) {
                     self.tk(K::ListLiteral, K::TComma)?;
                     prev = self.list_item(close)?;
                     continue;
                 }
-                let comma = self.tok();
-                self.bump()?;
-                let mark = self.w.len();
-                let item = self.list_item(close)?;
-                let (first, _, _, _) = unkey(self.w.key(mark));
-                if is_variable(kind_of(first))
-                    || matches!(kind_of(first), K::ListLiteral | K::ByRef)
-                    || self.stores(K::ListLiteral, K::TComma, f::NONE)
-                {
-                    self.w.insert_leaf(mark, key(K::TComma, f::NONE, C_NONE, false), comma.start, comma.end);
+                self.check(K::TComma)?;
+                let before = self.w.len();
+                let comma = self.bump()?;
+                let at = self.w.len();
+                prev = self.list_item(close)?;
+                let first = kind_of(unkey(self.w.key(at)).0);
+                let value = at == before && (is_variable(first) || matches!(first, K::ListLiteral | K::ByRef));
+                if value || self.stores(K::ListLiteral, K::TComma, f::NONE) {
+                    self.w.insert_leaf(at, key(K::TComma, f::NONE, C_NONE, false), comma.start, comma.end);
                 }
-                prev = item;
             }
             match self.peek() {
                 T::Comma => {

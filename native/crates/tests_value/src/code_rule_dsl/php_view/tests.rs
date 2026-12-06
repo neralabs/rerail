@@ -1,4 +1,5 @@
 use super::*;
+use crate::code_rule_dsl::fixtures::oracle;
 use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::language::adapter::{ast_grep, parse_input};
 use crate::code_rule_dsl::test_support::{CAPABILITIES, evaluate_file};
@@ -411,9 +412,9 @@ fn templates_parse_clean_and_read_the_source() {
     }
 }
 
-/// The shipped `phpcs-squiz-php-eval`: every `eval` construct.
+/// `phpcs-squiz-php-eval`'s JSON document, as the PHP pack shipped it: every `eval` construct.
 fn squiz_php_eval() -> crate::code_rule_dsl::CompiledCodeRuleDsl {
-    crate::code_rule_dsl::rule_api::compile(include_str!("../../../../../../packs/php/rules/phpcs-squiz-php-eval.json"), "json", CAPABILITIES)
+    crate::code_rule_dsl::rule_api::compile(oracle!("php/php_view/json-rules/phpcs-squiz-php-eval.json"), "json", CAPABILITIES)
     .unwrap_or_else(|error| panic!("{}", error.reason))
 }
 

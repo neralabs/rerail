@@ -64,6 +64,9 @@ pub enum Refusal {
     Parse(u32),
     /// A file too large for the tape's widths.
     TooLarge,
+    /// The parse stopped at its guard's limit: more items than bytes (one that does not advance),
+    /// or its budget spent.
+    Stopped(rerail_tape_format::guard::Stop),
 }
 
 /// The supertype-set value that marks an extra (a comment). The writer's keys are 19 bits: kind 9,

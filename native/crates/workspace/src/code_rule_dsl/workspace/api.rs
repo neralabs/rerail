@@ -18,8 +18,8 @@ use super::results::{
     ResultText, evicted_file_states, profile_result, replace_global_changes, serialize_result,
     serialize_result_page,
 };
-use super::secret_names::{SecretNamePatterns, SecretNames};
-use super::storage::{Attached, StorageContext, attach_storage};
+use super::secret_names::SecretNamePatterns;
+use super::storage::{Attached, StorageContext, attach_storage, unix_seconds};
 use super::{
     CLAUSE_WORK_BUDGET, CandidateSets, STORED_RESULT_UNAVAILABLE, WorkspaceState, check_closed,
 };
@@ -36,6 +36,7 @@ use crate::code_rule_dsl::prof::release_allocator_memory;
 use crate::code_rule_dsl::rule_api::CompiledCodeRuleDsl;
 #[cfg(feature = "code-rule-profile")]
 use crate::code_rule_dsl::{matcher::GrammarMatcher, profile};
+use crate::content_store::secret_names::SecretNames;
 use crate::content_store::{OperationDeadline, StoreError};
 use crate::content_store::analysis_scope::{self, AnalysisOwner, AnalysisRun};
 use napi::bindgen_prelude::{AsyncTask, Buffer};
@@ -44,7 +45,7 @@ use napi_derive::napi;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -453,7 +454,7 @@ impl CodeRuleDslWorkspace {
             expected_store: None,
             analysis_home: None,
             store_path: PathBuf::from(store_path),
-            secret_names: Arc::new(SecretNames::compile(secret_names)?),
+            secret_names: Arc::new(secret_names.compiled()?),
         })
     }
 
@@ -676,7 +677,7 @@ impl CodeRuleDslWorkspace {
         if self.closed.load(Ordering::Acquire) || request_json.len() > 8192 {
             return Ok(None);
         }
-        let Some(_slot) = cpu_slot().try_lock_arc() else {
+        let Some(_slot) = cpu_slot().take(&self.closed) else {
             return Ok(None);
         };
         // Upkeep yields to the apply (decision 0190 §8).
@@ -1366,13 +1367,67 @@ pub(super) fn store_unavailable(error: StoreError) -> napi::Error {
     invalid(format!("{WORKSPACE_STORE_UNAVAILABLE}\n{error}"))
 }
 
-/// One apply at a time across the machine's workspaces (decision 0442: the machine's, so a Node environment's
-/// workspaces share it). It guards no data, so it is a mutex a panic does not poison: an apply that panics while
-/// holding it frees it for the next one.
-pub fn cpu_slot() -> Arc<parking_lot::Mutex<()>> {
-    #[derive(Default)]
-    struct CpuSlot(Arc<parking_lot::Mutex<()>>);
-    Arc::clone(&crate::code_rule_dsl::logic::profile::machine::<CpuSlot>().0)
+/// One apply at a time across the process's workspaces (`CpuSlot::take`). It guards no data, so
+/// nothing waits on it for longer than its holder is worth waiting for: an apply that panics
+/// frees it as its lease drops, and an apply whose workspace was closed holds it no more. The
+/// host closes a workspace whose check ran past its deadline, so a check that never comes back
+/// (a parse that does not end) keeps the next check of every other workspace waiting no longer
+/// than that, however long its own thread goes on running.
+pub struct CpuSlot {
+    holder: parking_lot::Mutex<Option<SlotHolder>>,
+    tickets: AtomicU64,
+}
+
+/// The apply holding the slot: its lease's ticket, and its workspace's closed flag.
+struct SlotHolder {
+    ticket: u64,
+    closed: Arc<AtomicBool>,
+}
+
+/// The slot, held until dropped. Dropping a lease the slot was taken back from frees nothing:
+/// the slot is another apply's by then.
+pub struct CpuSlotLease {
+    ticket: u64,
+}
+
+impl CpuSlot {
+    /// The slot, for an apply of the workspace whose closed flag is `closed`; none while an apply
+    /// of a workspace still open holds it.
+    pub fn take(&self, closed: &Arc<AtomicBool>) -> Option<CpuSlotLease> {
+        let mut holder = self.holder.lock();
+        if holder
+            .as_ref()
+            .is_some_and(|held| !held.closed.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
+        *holder = Some(SlotHolder {
+            ticket,
+            closed: Arc::clone(closed),
+        });
+        Some(CpuSlotLease { ticket })
+    }
+}
+
+impl Drop for CpuSlotLease {
+    fn drop(&mut self) {
+        let mut holder = cpu_slot().holder.lock();
+        if holder
+            .as_ref()
+            .is_some_and(|held| held.ticket == self.ticket)
+        {
+            *holder = None;
+        }
+    }
+}
+
+pub fn cpu_slot() -> &'static CpuSlot {
+    static SLOT: CpuSlot = CpuSlot {
+        holder: parking_lot::Mutex::new(None),
+        tickets: AtomicU64::new(0),
+    };
+    &SLOT
 }
 impl Task for WorkspaceApplyTask {
     type Output = ResultText;
@@ -1381,7 +1436,7 @@ impl Task for WorkspaceApplyTask {
         crate::panic_boundary::contain_panic(std::any::type_name::<Self>(), || {
             // The task's run, on the workspace's shared object (decision 0442).
             let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&self.shared));
-            let Some(_slot) = cpu_slot().try_lock_arc() else {
+            let Some(_slot) = cpu_slot().take(&self.closed) else {
                 return Err(invalid(WORKSPACE_BUSY));
             };
             // Upkeep yields to the apply (decision 0190 §8): its steps stop, their work left due.

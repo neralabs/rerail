@@ -14,9 +14,9 @@
  * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
-import { data, ui, sinceFor, setScope, pagedList, panelRuleId } from "./state.js";
+import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { historyRuleId } from "./history-model.js";
+import { findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -232,9 +232,11 @@ export function attachedPacksOf(entries, unavailable) {
 }
 
 async function loadRules() {
+  const sentAt = Date.now();
   const body = await fetchFresh(`/api/repository/rules?${scopeQuery()}`, "rules");
   if (body === undefined) return false;
-  data.rules = toStoredRules(body.rules);
+  // A rule the toast's Undo put back keeps the date it was first added.
+  data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   return true;
 }
@@ -249,11 +251,21 @@ async function loadPacks() {
   return true;
 }
 
-/** The daemon's health. A daemon that restarted may run Merge Assist now, so one that said it did not is asked again. */
+/** The daemon's health. Its experiment list gates reads and resets that gate when the daemon restarts. */
 async function loadHealth() {
   const { body } = await get("/healthz");
   const changed = data.health?.version !== body.version || data.health?.pid !== body.pid;
-  if (changed && data.health !== null && data.mergeAssistExperiment === false) data.mergeAssistExperiment = null;
+  if (changed && data.health !== null) {
+    Object.assign(data, { mergeAssist: null, mergeAssistError: null, mergeAssistExperiment: null });
+  }
+  if (Array.isArray(body.experiments) && (changed || data.mergeAssistExperiment === null)) {
+    const enabled = body.experiments.includes("MERGE_ASSIST");
+    Object.assign(data, {
+      mergeAssist: enabled ? data.mergeAssist : null,
+      mergeAssistError: enabled ? data.mergeAssistError : null,
+      mergeAssistExperiment: enabled,
+    });
+  }
   data.health = body;
   return changed;
 }
@@ -403,8 +415,8 @@ function holdMergeAssist(status) {
 }
 
 /**
- * A Merge Assist read failed with `error`, kept for the page. It says nothing of whether the daemon runs Merge Assist:
- * only a read that answers shows its sidebar item. Whether anything shown changed.
+ * A Merge Assist read failed with `error`, kept for the page. The sidebar still follows whether `/healthz` lists the
+ * experiment; this failure only explains why its page has no status yet. Whether anything shown changed.
  */
 function takeMergeAssistFailure(error) {
   mergeAssistRead.at = Date.now();
@@ -703,8 +715,13 @@ const TITLE_WORKERS = 4;
 /** sessionId → `eventCount` the current or last lookup covered; a retry waits for new events. */
 const titleTried = new Map();
 
-function titleFromEvents(events) {
-  return titleFromPrompts(events.filter(e => e.kind === "user-prompt").map(e => String(e.payload?.text ?? "")).filter(Boolean));
+/**
+ * The title of a session from its first events (`titleFromPrompts`). A prompt Rerail never received (`captured: false`,
+ * a stand-in it recorded in its place) is never the title.
+ */
+export function titleFromEvents(events) {
+  const prompts = events.filter(e => e.kind === "user-prompt" && e.payload?.captured !== false);
+  return titleFromPrompts(prompts.map(e => String(e.payload?.text ?? "")).filter(Boolean));
 }
 
 /**
@@ -749,7 +766,8 @@ function pumpTitles() {
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
  * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
- * - `findings`: History's shown rule's violations in the range (`data.findings`, owner = rule id); nothing without one.
+ * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
+ *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
  * - `sessions`: the first page of the sessions list (`data.sessions`).
  * - `selectedSession`: the selected session's head, new transcript events and violations; nothing without one.
@@ -765,8 +783,9 @@ const NEEDS = {
   recentSessions: since => loadRecentSessions(since),
   findings: since => {
     const ruleId = historyRuleId();
+    const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
   },
   ruleFindings: since => {
     const ruleId = panelRuleId();
@@ -787,20 +806,21 @@ export function setNeeds(needs) {
   pageNeeds = needs;
 }
 
-function neededJobs(since) {
+function neededJobs(since, health) {
   const jobs = [];
   for (const name of new Set(pageNeeds())) {
     const load = NEEDS[name];
     if (load === undefined) throw new Error(`No poll need is called "${name}"`);
-    jobs.push(...[load(since)].flat());
+    if (name === "mergeAssist" || name === "mergeAssistCount") jobs.push(health.then(() => load(since)));
+    else jobs.push(...[load(since)].flat());
   }
   return jobs;
 }
 
 /** The scoped repository's context (first, when its key is not known yet), then what the page needs. */
-async function scopedJobs(since) {
+async function scopedJobs(since, health) {
   const context = data.repository === null ? [await loadContext()] : [loadContext()];
-  return [...context, ...neededJobs(since)];
+  return [...context, ...neededJobs(since, health)];
 }
 
 async function poll() {
@@ -809,9 +829,11 @@ async function poll() {
   try {
     // Every read is under the one `Promise.all` from the start: a context read that fails while the shared reads are
     // still out must not leave their failures unhandled.
-    const scoped = ui.scope === null ? [] : scopedJobs(since).then(jobs => Promise.all(jobs));
-    const results = (await Promise.all([loadRepositories(), loadHealth(), scoped])).flat();
-    if (started === generation) pollAnswered(results, since);
+    const health = loadHealth();
+    const scoped = ui.scope === null ? [] : scopedJobs(since, health).then(jobs => Promise.all(jobs));
+    const results = (await Promise.all([loadRepositories(), health, scoped])).flat();
+    if (started !== generation) return;
+    pollAnswered(results, since);
   } catch (error) {
     if (started === generation) pollFailed(error);
   }

@@ -22,6 +22,12 @@ Two clones of one remote are one repository and share its configuration. A fork 
 The remote address is normalised: lower-case, without scheme, user, port, trailing `/` or `.git`. The https, ssh and scp forms of one address give one key.
 
 The clone id lives in `rerail-repository-id` in Git's common directory, or `.rerail/repository-id` for a folder outside Git.
+Rerail refuses that file when it is empty, holds anything but one id, holds an id Rerail made cut short, is no regular
+file (a folder, a link) or cannot be read. `rerail status` and the dashboard then name the file and why; the checkout
+recorded at its path stays the clone's, so its rules go on being checked in the sessions open there, while a session
+started there and `rerail start` fail with the same words and record nothing, until the file holds the clone's
+id again. Status and the dashboard also give the id the checkout was recorded with; that id, put back in the file, heals
+it. A clone with no id file yet gets one when it is first recorded.
 
 A person links an alias with `repository_link`. An address that already belongs to another set-up repository is refused.
 
@@ -31,10 +37,35 @@ A checkout is recorded once, under its physical (symlink-resolved) Git top level
 2. the repository its remote names, by key or alias;
 3. a new repository.
 
-When a checkout of a clone-keyed repository later has a remote, the remote's repository adopts it:
+When a checkout of a clone-keyed repository later has a remote, the remote's repository adopts it once you record it
+(below):
 
 - **Not set up:** the two merge, and the old key becomes an alias.
 - **Set up:** only the checkouts move.
+
+Who records a checkout matters, because a folder's remote and clone id file are anyone's in it to change:
+
+- **You** (`rerail start`, set-up, in a terminal of your own) record it as above, and accept it. Only your recording
+  makes a repository keyed by a remote, or joins one by its remote. A path recorded for another clone (a re-clone at
+  the same path, or a clone id file removed or replaced) is recorded again as the new clone, and a clone-keyed
+  checkout moves to the repository its new remote names. When your recording joins a repository by its remote, the
+  checkouts of other clones there that only a coding agent's session recorded lose their acceptance, until you accept
+  them too.
+- **A coding agent's session start**, and any Rerail command run inside a coding agent's session (`/rerail-start`
+  included; the CLI tells by the variable the agent's host sets, below), records it as above too, but makes a new
+  repository keyed by the clone id (`clone:<id>`), never by the remote; never records a path again for another clone
+  (it fails, naming `rerail start`); and adopts no remote for a clone-keyed checkout. A checkout it files under a
+  repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, is
+  not accepted. A new repository, or a worktree an accepted checkout lists, is accepted at once.
+
+A database a Rerail older than this one shares gets the checkouts that older Rerail records not accepted; run
+`rerail start` there with this one, or update every Rerail that uses the database.
+
+A checkout not accepted counts as unrecorded: none of that repository's rules run there (a checkout around it judges
+its files with its own), its sessions are filed under no repository, a coding agent's MCP tools there reach no
+repository, and a Rerail command from a coding agent's session that would start, stop, set up or add rules there is
+refused. The session-start note and `rerail status` say so, naming no repository. You accept it by running
+`rerail start` there in a terminal of your own, or with `checkouts_accept`.
 
 A checkout Git no longer lists as a checkout of its clone is forgotten with its own settings, as after
 `git worktree remove`, `git worktree prune` or `git worktree move`: the daemon looks when it starts and every hour
@@ -89,11 +120,11 @@ A repository is **Not set up** until its first configuration. Starting Rerail th
 - An earlier version of set-up may have offered the dashboard's review. If nothing was changed there, set-up goes straight to the confirm question.
 - A repository set up any way (the dashboard, `rerail rules add`, `/rerail-create`, a coding agent adding rules or packs, `rerail rules import`) is set up. Starting it starts what is attached, asking nothing.
 - Set-up run again in a set-up repository never asks again: it shows the summary, or says Rerail is stopped there.
-- Set-up never adds rules created by you; you add them yourself.
+- Set-up never adds the custom rules kept on this computer; you add them yourself.
 
 </details>
 
-A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
+A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
 
 ### The repository's own lint config
 
@@ -161,20 +192,20 @@ The exact reading rules (what counts as data in a flat config, the order each li
 Rules come from three sources; attachments make them present in a folder, and settings decide how they run.
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
-- **Created by you**: the library, rules people wrote, stored once per machine.
-- **In this worktree**: rule documents in one checkout's `.rerail/rules/`, present in that checkout only ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. `/rerail-create` keeps a rule here when you ask for that, and the rules it suggests on its own.
 
 <details>
 <summary>Source details</summary>
 
 - **By Rerail** rules are read from the installed packs and never copied into the database. A third party's pack is installed and read the same way, and everything below applies to it.
-- **Created by you:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
-- **In this worktree:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment, and in no other. Settings apply to them as to any pack's rules.
+- **Custom rules, on this computer:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
+- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment, and in no other. Settings apply to them as to any pack's rules.
 
 </details>
 
 - A **rule attachment** adds a rule pack, a By Rerail rule or a library rule to a repository, in a folder (`""` is the whole repository).
-- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (this worktree only).
+- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (that checkout only).
 
 <details>
 <summary>Attachment and setting fields</summary>
@@ -233,46 +264,9 @@ So `config` merges per option: a checkout that sets `{ "option": "type" }` keeps
 
 `repository_rules_get` reports what decided each field of every effective rule as `onSource`, `modeSource`, `suppressionsSource` and `configSource`. `configSource` names, per option, this checkout's or a containing checkout's setting, the repository's setting, the pack's starting value, or the rule's default.
 
-If a stored `config` no longer applies to the rule's document (a later release removed the option), `configError` says why. The rule runs nowhere: it is quarantined with that reason.
+If a stored `config` no longer applies to the rule's document (a later release removed the option), `configError` says why. The rule runs nowhere: it is quarantined with that reason. So is a rule by Rerail whose setting's stored options are no JSON object (a damaged file or a hand edit), until a change names its options again (`config`, `null` included): a change of only its other fields keeps the damaged ones. Its other fields still apply, and `daemon.log` names the setting once.
 
 Conversation rules, in [internal testing](../README.md#internal-testing), resolve the same way for the folder the session started in.
-
-</details>
-
-## Approval
-
-A rule Rerail did not publish runs in Log, whatever its settings say, until a person approves its content.
-
-This covers library rules, rules in a worktree's `.rerail/rules/`, and every rule of a pack that is not Rerail's own from npm. A person approves with:
-
-- `rerail rules approve <id | package>` (no name lists what waits);
-- the Approve button on the rule's page or the pack's sheet in the dashboard;
-- `rule_approvals_set`.
-
-<details>
-<summary>What is approved, and when it waits again</summary>
-
-A pack that is not Rerail's own from npm is a third party's pack, or any pack installed from a folder or tarball. Rerail's own published packs need none.
-
-While a rule waits, no setting decides its mode: `modeSource` is `{ "by": "awaiting-approval" }`. Its `approval` gives the `subject` to approve (`kind` `rule` or `pack`, `id`, `digest`) and `approved: false`.
-
-An approval is of content, on this machine:
-
-- **A rule**: its id and the digest of its document.
-- **A pack**: its package name and the digest of its version, what it says of itself (`name`, `category`, `covers`, `reason`), `honourSuppressionComments` and every rule document it lists.
-
-An edit, or a new pack version, is new content and waits again. Going back to approved content needs no second approval. A library rule a person writes through the dashboard or HTTP API is approved with the write; one a coding agent writes, or `rerail rules add` adds, waits. Library rules stored before approvals existed count as approved.
-
-</details>
-
-<details>
-<summary>How approving works, and its limits</summary>
-
-`rerail rules approve` first prints what it approves: a rule's JSON in full, invisible characters written as escapes, or a pack's rule ids. Rerail's command files never pre-approve it, so a coding agent's host asks the person before it runs.
-
-The session footer counts what waits (`2 to approve`), as does `/rerail`, and Overview lists it. An approval changes the configuration signature, so a running session picks it up at its next event.
-
-`rule_approvals_set` refuses a coding agent, and so do `rerail rules approve <id>` and `rerail rules import` in a coding agent's session ([coding agents](#coding-agents)). Approval keeps a rule no person read from steering by default; it does not stop an agent set on approving one.
 
 </details>
 
@@ -284,9 +278,9 @@ The owner is the nearest folder above the file holding a `.git` entry that Git c
 worktree whose main checkout was deleted or moved away, which Git no longer reads, keeps the repository, start state and
 settings recorded at its path; its branch and commits are unknown there.
 
-A worktree of a repository where Rerail runs is recorded the first time a session looks at it, wherever it sits and whichever folder the session started in, and judges its files itself. A session looks at it when a path it names falls in it, or when it first walks the repository's other worktrees (below), so any session of the repository records every such worktree, edited or not. Its record stays until Git no longer lists it, as every recorded checkout's does. Git decides what counts: `git worktree list`, run in a recorded checkout of the same clone, must name it. Another clone of the same remote doesn't count.
+A worktree of a repository where Rerail runs is recorded the first time a session looks at it, wherever it sits and whichever folder the session started in, and judges its files itself. A session looks at it when one of its calls runs there or names a path in it (below), so a worktree no session works in is not recorded. Its record stays until Git no longer lists it, as every recorded checkout's does. Git decides what counts: `git worktree list`, run in a recorded checkout of the same clone, must name it. Another clone of the same remote doesn't count.
 
-Shell writes are found by walking files, so each session also watches the repository's other worktrees that may run rules. One walk of them, shared by the repository's open sessions (hook sessions and the OMP and Pi sessions the daemon runs alike), runs behind their own folders' walks. A command doesn't wait for this. The walk reads a worktree again only when Rerail's engine watch reports a change in it or says it lost changes, when something no change report covers moved (the worktree folder itself, its `HEAD`, the conflicts or force-added files its index or a nested checkout's records, not a `git status` that only refreshes the index, the repository's `info/exclude`, the `core.excludesFile` file or the configuration that names it, and on Linux a filesystem mounted in it), or when its last read is 10 minutes old; that reread runs even while every session watching it is idle. A change report starts a walk of its own, so a write in another worktree reaches the Log within about a second of its report, even while every session watching that worktree is idle; a session walks at most once every 5 seconds, or after as long as its last walk took, counted on the clock the system's timers run on: on Linux a suspend inside a walk adds nothing to that time, and on every system neither does a change of the system's clock; on Windows and macOS a sleep inside a walk counts as part of it. The folder where Git registers the worktrees (`worktrees` in the repository's Git folder) is watched too, while it exists: Git adding a worktree, or one removed and added again at its path, starts a walk, so such a worktree is read and watched as soon as Git lists it, whether or not a walk ran while its folder was gone. Git makes that folder with a repository's first linked worktree and deletes it with the last, so the first one added, or the only one removed and added again, waits for the walk behind a session's next walk of its own folder. While that folder is watched and no worktree is, the walks still take the engine's change reports 4 times a second, as they do while any worktree is watched. A worktree folder made again at its path is watched as the next walk reads it. The same folder moved away and back by something other than Git (`mv`, a restore, a sync tool) is not watched again before a walk 5 seconds or more after its watch ended (on a file system that records no birth time, such as ext3, before the next walk), and nothing asks for that walk, since Git's list did not change: a write there reaches the Log at the 10-minute reread or with the next change that starts a walk. macOS and Windows watch each worktree whole (on Windows without blocking a rename or `git worktree remove`); Linux takes one inotify watch per folder the last read walked, at most a quarter of `fs.inotify.max_user_watches`; the watch of where Git registers the worktrees takes only room that budget has left, and gives it up to a worktree that needs it, so every worktree fits as it would with no such watch. A worktree the engine cannot watch (past that budget, on a network drive, a WSL path, or with an engine older than Rerail) is read on every walk. A write no change report tells of reaches the Log at the 10-minute reread, or at the next change in that worktree: a write through a hard link whose other name is outside the worktree, an in-place write through a memory map, and on Windows writes to a file another program holds open until it closes it. A session's close lets go of the watch of each worktree no open session watches. The walk finds that a file changed, not who changed it, so it asks each session watching that worktree whether one of its tool calls ran as the file was written, either in that worktree, by the folder the coding agent's hook names (Claude Code's, Codex's and Cursor's `cwd`, which follows the agent's `cd`), or naming the file, as an edit tool does. That session is steered on the change, as on a shell write in its own folder, and no other session records it. A command doesn't wait for the walk, so the steer comes with the session's next answer after it; a write just before a turn ends is told at the next turn's first tool call. A change in the folder a session is open in, whichever worktree it is in, is that session's own walk's to judge, so the shared walk records none there; nor, once the session closes, any it finds that was made there before. Elsewhere in that worktree it records as above. A change no session made (your editor, another program, or an agent's write aimed there from a call running in another folder) steers no one and is recorded once, in Log, as the repository's own: History by rule and the rule panel list it under "Repository", and no session's history or count includes it. A session whose long command runs in another folder takes no write made there meanwhile; two sessions whose calls ran in that worktree at once both take it. The walk's first read of a worktree is its baseline, so a change made before it is no one's and no rule checks it. When a session's first read of a worktree finds a file changed since the session opened that Git did not write and none of the session's calls ran there to write, as when one command adds a worktree and writes into it, the session's record lists the worktree among the places its walks could not check, under the code `UNCHECKED_FIRST_READ`, with the command that checks it; the read cannot tell whose the change was, so an editor's or another session's marks it too ([Edits made by shell commands](in-session-surfaces.md#edits-made-by-shell-commands-and-before-rules-are-ready)). What Git wrote is left out, as in the session's own folder. Every file of a worktree Git adds while a session runs is new to that session. The walk lists such a worktree once, off every hook's path, with up to four Git processes, and a file Git names there as holding `HEAD`'s text costs the session no Git read. The session reads Git for every other file, and its next hooks wait on that reading: a file Git ignores (read with Follow `.gitignore` off), a file under a name other than the index's (another case, another Unicode normal form), a file changed between the walk's read of it and Git's listing, and every file of a worktree whose newest `HEAD` move is a commit or cannot be read, or whose listing fails, runs past its time limit or passes 64 MiB. In its own folder, a change made while none of the session's tool calls ran is another writer's and doesn't steer it ([the session's own write](reference.md#how-ai-output-scope-finds-changed-lines)).
+Shell writes are found by walking files, so each session also watches the other checkouts it works in that may run rules: each one a call of the session ran in, by the folder the coding agent's hook names or a leading `cd`, `pushd` or `git -C`, each one an edit tool named a file in, and the one a subagent works in. A checkout stays watched while the session lives; the session's end or suspension lets go of it, and a session opened again watches its start folder's checkout until its calls reach others. A checkout no open session works in is neither watched nor read, and a linked worktree inside a session's folder is left out of that folder's walk. One walk of them, shared by the repository's open sessions (hook sessions and the OMP and Pi sessions the daemon runs alike), runs behind their own folders' walks. A command doesn't wait for this. The walk reads a worktree again only when Rerail's engine watch reports a change in it or says it lost changes, when something no change report covers moved (the worktree folder itself, its `HEAD`, the conflicts or force-added files its index or a nested checkout's records, not a `git status` that only refreshes the index, the repository's `info/exclude`, the `core.excludesFile` file or the configuration that names it, and on Linux a filesystem mounted in it), or when its last read is 10 minutes old; that reread runs even while every session watching it is idle. A change report starts a walk of its own, so a write in another worktree reaches the Log within about a second of its report, even while every session watching that worktree is idle; a session walks at most once every 5 seconds, or after as long as its last walk took, counted on the clock the system's timers run on: on Linux a suspend inside a walk adds nothing to that time, and on every system neither does a change of the system's clock; on Windows and macOS a sleep inside a walk counts as part of it. While any worktree is watched, the walks take the engine's change reports 4 times a second. A worktree folder made again at its path is watched as the next walk reads it. The same folder moved away and back by something other than Git (`mv`, a restore, a sync tool) is not watched again before a walk 5 seconds or more after its watch ended (on a file system that records no birth time, such as ext3, before the next walk), and nothing asks for that walk: a write there reaches the Log at the 10-minute reread or with the next change that starts a walk. macOS and Windows watch each worktree whole (on Windows without blocking a rename or `git worktree remove`); Linux takes one inotify watch per folder the last read walked, at most a quarter of `fs.inotify.max_user_watches`. A worktree the engine cannot watch (past that budget, on a network drive, a WSL path, or with an engine older than Rerail) is read on every walk. A write no change report tells of reaches the Log at the 10-minute reread, or at the next change in that worktree: a write through a hard link whose other name is outside the worktree, an in-place write through a memory map, and on Windows writes to a file another program holds open until it closes it. A session's close lets go of the watch of each worktree no open session watches. The walk finds that a file changed, not who changed it, so it asks each session watching that worktree whether one of its tool calls ran as the file was written, either in that worktree, by the folder the coding agent's hook names (Claude Code's, Codex's and Cursor's `cwd`, which follows the agent's `cd`), or naming the file, as an edit tool does. That session is steered on the change, as on a shell write in its own folder, and no other session records it. A command doesn't wait for the walk, so the steer comes with the session's next answer after it; a write just before a turn ends is told at the next turn's first tool call. A change in the folder a session is open in, whichever worktree it is in, is that session's own walk's to judge, so the shared walk records none there; nor, once the session closes, any it finds that was made there before. Elsewhere in that worktree it records as above. A change no session made (your editor, another program, or an agent's write aimed there from a call running in another folder) steers no one and is recorded once, in Log, as unattributed: History by rule and the rule panel list it as "No session · unattributed", with no session to open, and show how many such violations the rule has as "N unattributed" beside its figures, which leave them out, as every session's history and count does. A session whose long command runs in another folder takes no write made there meanwhile; two sessions whose calls ran in that worktree at once both take it. The walk's first read of a worktree is its baseline, so a change made before it is no one's and no rule checks it. When a session's first read of a worktree finds a file changed since the session opened that Git did not write and none of the session's calls ran there to write, as when one command adds a worktree and writes into it, the session's record lists the worktree among the places its walks could not check, under the code `UNCHECKED_FIRST_READ`, with the command that checks it; the read cannot tell whose the change was, so an editor's or another session's marks it too ([Edits made by shell commands](in-session-surfaces.md#edits-made-by-shell-commands-and-before-rules-are-ready)). What Git wrote is left out, as in the session's own folder. Every file of a worktree Git adds while a session runs is new to that session. The walk lists such a worktree once, off every hook's path, with up to four Git processes, and a file Git names there as holding `HEAD`'s text costs the session no Git read. The session reads Git for every other file, and its next hooks wait on that reading: a file Git ignores (read with Follow `.gitignore` off), a file under a name other than the index's (another case, another Unicode normal form), a file changed between the walk's read of it and Git's listing, and every file of a worktree whose newest `HEAD` move is a commit or cannot be read, or whose listing fails, runs past its time limit or passes 64 MiB. In its own folder, a change made while none of the session's tool calls ran is another writer's and doesn't steer it ([the session's own write](reference.md#how-ai-output-scope-finds-changed-lines)).
 
 <details>
 <summary>Nested checkouts and symlinks</summary>
@@ -312,29 +306,35 @@ What a coding agent may change, and what only a person may do.
 The HTTP API (`/api`) is for people; MCP callers (`/mcp`) are coding agents. The distinction is advisory, not a security boundary. A coding agent may:
 
 - start, stop and change settings in its own checkout and the checkouts inside it, at any time;
-- change the repository's attachments and settings only while it is not set up;
-- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository.
+- add rule packs to the repository, set up or not, in a call that changes nothing else;
+- change the repository's attachments and settings otherwise only while it is not set up;
+- add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository;
+- change nothing in another repository.
 
-Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, starts and stops a whole repository, or approves a rule's content ([approval](#approval)). A rule a coding agent writes runs in Log until then.
+Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, accepts a checkout, or starts and stops a whole repository. A rule a coding agent adds runs as it is set at once: its message reaches every coding agent at work where it runs, with no person reading it first ([threat model, T1](threat-model.md#t1-agent-escalates-from-agent-to-person)). A JSON code rule a coding agent last wrote in your library runs on no file named like one holding secrets (`.env`, `secrets.yaml`, anything under `.ssh/`) until a person edits it, and a checkout's own rules (`.rerail/rules/` and the packs `.rerail/packs.json` lists) run on none either.
+
+A coding agent's repository is the one Rerail recorded its checkout in, as an accepted checkout, never the one its Git remote or clone id file alone names ([Repositories and checkouts](#repositories-and-checkouts)). In a checkout not accepted, its tools reach no repository and read no history, and none of that repository's rules run, until you run `rerail start` there in a terminal of your own.
 
 **The CLI in a coding agent's session.** The CLI reads a coding agent's session from the variable the agent sets for the commands its shell runs: `CLAUDECODE` (Claude Code), `CODEX_THREAD_ID` (Codex), `CURSOR_AGENT` (Cursor), `PI_CODING_AGENT` (Pi), or `AI_AGENT`, which several set. OMP sets none of them, so its sessions are not seen. There, as for an MCP caller:
 
-- `rerail rules approve <id | package>` is refused, and names the dashboard page where a person approves it; with no name it lists what waits.
-- `rerail rules import` is refused: it replaces your rules, approved ones included.
-- `rerail rules add` of a draft that changes one of your approved rules saves the draft as a copy, as below, rather than changing the rule. The rule keeps running as it is, in every repository it is added to, until a person approves the copy. A rule still waiting for approval, and a draft that says what the approved rule says, are changed in place. Where the approved rule is not added, the copy would have nowhere to run, so the edit is refused until the rule is added there unchanged.
+- `rerail start`, `rerail stop`, set-up and `rerail rules add` record the checkout as a session's start does: they accept nothing, and are refused in a checkout not accepted into the repository its remote names. `/rerail-start` runs in the agent's session, so it accepts nothing either, except in OMP, whose sessions are not seen.
+- A rule `rerail rules add` (and so `/rerail-create`) stores is marked as the coding agent's, as one written through MCP is: a JSON code rule then runs on no file named like one holding secrets until you edit it. `rerail rules export` and `import` keep the mark.
+- `rerail rules import` is refused: it replaces your rule library.
+- `rerail packs add` adds to the repository the command runs in, set up or not, as `rerail rules add` does and as through the API. Run outside every checkout, it adds to no repository holding a pack's folder: that is not the repository the agent works in.
+- `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
+- `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 
 Like the API's, this holds a coding agent to the path it is given. It is not a security boundary: the agent runs as you, and can unset the variable before it runs a command.
 
-**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …), as `rerail rules add` does for a coding agent's edit of your approved rule. The CLI does the same for every coding agent, MCP or not: `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
+**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …). The CLI does the same, for a person and a coding agent alike: `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
 
 <details>
 <summary>How the copy replaces the original</summary>
 
 - The copy is attached wherever the original is present in the target repository, at the same folders.
-- Its first approval switches the original off there with a repository setting: at once for a person's write, which is approved as saved, and for a coding agent's copy when a person approves it.
-- Until then the original keeps running beside the copy, which runs in Log, so writing a copy never weakens a rule.
-- A By Rerail original stays a reference to its installed pack; your own rule stays in your library, unchanged.
-- `repository_rules_get` names the original in the copy's `copiedFromRuleId` (`null` for every other rule), so the dashboard can say that approving the copy turns the original off.
+- Adding the copy switches the original off there with a repository setting, at once, whether a person or a coding agent writes it. A copy that checks less than the original, or nothing, therefore weakens the rule where it is added.
+- A By Rerail original stays a reference to its installed pack.
+- `repository_rules_get` names the original in the copy's `copiedFromRuleId` (`null` for every other rule), so the dashboard can say the copy turned the original off.
 
 </details>
 
@@ -365,12 +365,12 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 | `repository_attachments_set` | `PUT /api/repository/attachments` | Add or remove packs and rules per folder, with optional repository settings. The first addition, or `configure: true`, sets the repository up. |
 | `repository_start`, `repository_stop` | `POST /api/repository/start`, `/stop` | Scope `checkout` (with the checkouts inside it) or `repository`. |
 | `repository_link` | `POST /api/repository/aliases` | Make another remote address resolve to this repository. People only. |
+| `checkouts_accept` | `POST /api/checkouts/accept` | Accept a recorded checkout into its repository for coding agents, as `rerail start` there does. People only. |
 | `rule_packs_recommend` | `GET /api/rule-packs/recommendations` | The packs that fit a checkout, each with the folder to add it in. |
 | `rule_packs_published` | `GET /api/rule-packs/published` | The packs `rerail packs recommend` offers, installed or not, each with the folder to add it in where it fits. |
 | `coding_agents_list` | `GET /api/coding-agents` | Each coding agent Rerail works with: found on this computer, connected, and any problem. Changes nothing. |
 | `rerail_rules_list` | `GET /api/rerail-rules` | By Rerail rules, each with its pack. |
-| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | Rules created by you. Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
-| `rule_approvals_set` | `POST /api/rule-approvals` | Approve a rule's or pack's content: `kind`, `id` and the `digest` read from `approval.subject`, with `checkout` for a worktree's own rule. `409 approval-stale` when the content changed since; `404 rule-not-found` when no rule or pack that needs approval has that name. People only. |
+| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | The custom rules kept on this computer (the library). Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
 
 </details>
 
@@ -382,6 +382,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 - The daemon resolves it to the caller's checkout and folder. A malformed header is a JSON-RPC `-32602` error.
 - A direct MCP client without the header must name a target, and reads no history.
 - A coding agent reads the history (sessions, transcript events, work links, audits, violations, rule activity) of its own checkout's repository only. Naming another repository is `403 agent-not-permitted`; another repository's session or audit answers `404`, as if it did not exist.
+- `library_rules_list` and `library_rules_get` show a coding agent only the rules its own repository adds and those no repository adds; `presentation_preferences_list` only the defaults and its own repository's folders.
 - A coding agent may turn Follow `.gitignore` on, before set-up, but never off.
 
 </details>
@@ -392,7 +393,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 
 How rule configuration moves between machines, and what each audit records about it.
 
-`rerail rules export` writes a version 1 dump: the library, and each repository's key, name, aliases, set-up time, attachments and repository settings. `rerail rules import <file>` reads it back. Checkout settings, start state and approvals belong to this machine and are not exported.
+`rerail rules export` writes a version 1 dump: the library, and each repository's key, name, aliases, set-up time, attachments and repository settings. `rerail rules import <file>` reads it back. Checkout settings and start state belong to this machine and are not exported. It refuses a library rule that is quarantined and a repository setting whose stored options are no JSON (a damaged file or a hand edit), naming the setting on its error output, since a dump without them would import without them.
 
 Each audit records, per rule, its revision, payload hash, source (pack, By Rerail rule or library rule), repository key, checkout, and a `placement` array. Later edits don't rewrite past audits.
 
@@ -401,9 +402,9 @@ Each audit records, per rule, its revision, payload hash, source (pack, By Rerai
 
 A setting's `suppressions` and `config` are written only when set, so a dump without them still imports into a Rerail that predates them.
 
-An imported library rule whose content was not approved here runs in Log until a person approves it; the command says how many do.
+An imported library rule runs as it is set at once.
 
-- `rerail rules import <file> --approve` approves each imported rule as it is imported, for a dump of your own rules, and prints each id. Like all of `rules import`, it is refused in a coding agent's session.
+- `rerail rules import` is refused in a coding agent's session.
 - `rerail rules import` accepts only that format, and is all-or-nothing after every code rule compiles.
 - `rerail reset`, and Clear history in the dashboard's Settings (`repository_reset`), delete only that repository's execution history.
 

@@ -1,20 +1,21 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), the banners that ask for approval, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
+ * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
  * or the empty block that says what to do next.
  */
-import { h, setText, setAttr, setClass, setContent, syncChildren, icon, pendingIcon } from "../dom.js";
+import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
-import { awaitingApproval, awaitingYourApproval, isFromPack, isLog, isRunning, worktreeLeftOut } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, allFires, fires, isSetUp, packById, packOfRule, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
-import { newerRelease } from "../settings-model.js";
+import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
+import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
+import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
 import { AGENT_UPDATE_COMMAND, updateCopyButton, updateDetailsLink } from "../render/command.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
+import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -23,11 +24,11 @@ const RECENT_SESSIONS = 5;
 
 /* ---------- what the page knows ---------- */
 
-/** Rule packs added here with a rule, and rules created by you: the Rules on tile's line and its link. */
+/** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
   const sections = ruleSections();
   const packs = sections.filter(s => s.kind === "pack");
-  const mine = rulesArray().filter(r => !isFromPack(r)).length;
+  const mine = sections.find(s => s.kind === "mine").groups[0].all.length;
   return { packs, mine };
 }
 
@@ -59,7 +60,7 @@ function dismissWelcome() {
 
 /*
  * The banners for moments where nothing is at stake (day one, a new version, a stop someone may have chosen) carry a
- * little personality in their icon and a word or two. The ones that ask a person to approve, judge or fix something
+ * little personality in their icon and a word or two. The ones that ask a person to judge or fix something
  * keep plain icons and words.
  */
 function stoppedBanner(repo) {
@@ -69,19 +70,33 @@ function stoppedBanner(repo) {
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
+/** The packs added here, by name, as Rule packs in the menu lists them, and whether the repo's own rules are here. */
+const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean));
+
+/**
+ * The welcome's lines under its title: that the added packs are in the menu, that the repo's own rules are in Custom
+ * rules, and a button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that).
+ */
+function welcomeBody(sources) {
+  const { packs, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
+  const added = packs.length === 0 ? [] : [h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
+    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`)];
+  const custom = repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
+  return [...added, ...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": button.to }, button.label))];
+}
+
 /**
  * Day one, before the first session: which rule packs are added, how many rules steer (a pack's rules steer from the
- * start; only the ones it starts off are off), and what Rerail adds to a linter, in set-up's own words. The welcome
- * shows only where Rerail is started: a repository set up but never started reads as stopped.
+ * start; only the ones it starts off are off), and where the packs are. The welcome shows only where Rerail is
+ * started: a repository set up but never started reads as stopped.
  */
 function welcomeBanner(repo) {
   const running = rulesArray().filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
-  const names = [...data.attachedPacks.keys()].map(id => packById(id)?.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const welcome = welcomeOf(), n = welcome.packs.length;
+  const packs = n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${fmt(names.length)} ${plural(names.length, "rule pack")}, ${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
-    names.length ? h("p", null, `${andList(names)}. Each pack starts some of its rules on and the rest off; turn more on from its page.`) : null,
-    h("p", null, "Your linter checks code after it’s written; Rerail tells your coding agent as it writes, so problems are fixed in the same turn."),
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
+    welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
 
@@ -93,7 +108,7 @@ function renderBanner(root, state) {
     kind === "stopped" ? stoppedBanner(repo) : kind === "welcome" ? welcomeBanner(repo) : null);
 }
 
-/* A newer Rerail: once per version, until dismissed, on a repository that is set up. */
+/* A release to update to (`availableRelease`): once per version, until dismissed, on a repository that is set up. */
 
 const updateKey = latest => `rerail-update-dismissed:${latest}`;
 /** The versions dismissed in this visit, which holds when storage is blocked. */
@@ -105,101 +120,47 @@ function updateDismissed(latest) {
 }
 
 function dismissUpdate() {
-  const latest = newerRelease(data.health);
+  const latest = availableRelease(data.health);
   if (latest === null) return;
   updateDismissedHere.add(latest);
   try { localStorage.setItem(updateKey(latest), "1"); } catch { /* private mode: dismissed for this visit */ }
 }
 
 /**
- * "Rerail 0.3.0 just launched.", from the newest version the daemon reports (`/healthz.update`), with how to update:
- * the command to paste into a coding agent's session and its Copy, and Details in Settings, which goes to About Rerail
- * and its release notes. It sits below the banners that ask for something, since it doesn't.
+ * "Rerail 0.3.0 just launched.", from the release the daemon reports (`/healthz.update`, `availableRelease`), with how to
+ * update: the command to paste into a coding agent's session and its Copy, and Details in Settings, which goes to About
+ * Rerail and its release notes. The version running, promoted, says updating moves this computer to releases. It sits
+ * below the banners that ask for something, since it doesn't.
  */
 function renderUpdate(root) {
-  const latest = data.loaded && isSetUp() ? newerRelease(data.health) : null;
+  const latest = data.loaded && isSetUp() ? availableRelease(data.health) : null;
   const show = latest !== null && !updateDismissed(latest);
-  setContent(root, show ? latest : "", () => (!show ? null : h("div.welcome", { role: "status" }, icon("rocket", 22), h("div", null,
+  const promoted = show ? promotedNote(data.health, latest) : null;
+  setContent(root, show ? `${latest}\0${promoted}` : "", () => (!show ? null : h("div.welcome", { role: "status" }, icon("rocket", 22), h("div", null,
     h("b", null, `Rerail ${latest} just launched.`),
-    h("p", null, "To update, paste ", h("code", null, AGENT_UPDATE_COMMAND), " into a session with your coding agent. It updates your rule packs too, and backs up your rules and history first."),
+    h("p", null, `${promoted === null ? "" : `${promoted} `}To update, paste `, h("code", null, AGENT_UPDATE_COMMAND), " into a session with your coding agent. It updates your rule packs too, and backs up your rules and history first."),
     h("p.acts", null, updateCopyButton("button.btn.sm", "Copy update command"), updateDetailsLink())),
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The worktree's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
+/** The repo's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
   const n = leftOut.length;
   setContent(root, JSON.stringify(leftOut), () => (n === 0 ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `${fmt(n)} ${plural(n, "file")} in this worktree's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
+    h("b", null, `${fmt(n)} ${plural(n, "file")} in the repo's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the worktree says the same.")))));
+    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
-/** The rules created by you that wait for your approval, by title: the ones `/rerail-create` added in Log. */
-export const yourRulesToApprove = () => (data.loaded ? rulesArray().filter(awaitingYourApproval) : [])
-  .sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" }) || a.rule.id.localeCompare(b.rule.id));
 
 /**
- * The rules your coding agent added that wait for your approval (`/rerail-create` adds the rules it suggests this way):
- * how many, what they caught in Log that the agent was not told, and one button to Created by you, where each is opened
- * and read in full before it is approved from its sheet. Not dismissible: a rule left here keeps running in Log.
+ * What changed in the rules created by you since this notice was last dismissed. A rule added or edited from a coding
+ * agent's session or a terminal runs as it is set at once, with nothing asked, and this says so. It has the ✕ of a
+ * notice that asks for nothing.
  */
-function renderYours(root) {
-  const rules = yourRulesToApprove(), n = rules.length, one = n === 1;
-  const caught = rules.reduce((sum, stored) => sum + allFires(stored.rule.id), 0);
-  setContent(root, JSON.stringify([rules.map(stored => stored.rule.id), caught]), () => (n === 0 ? null : h("div.welcome.warn.yours", { role: "status" }, pendingIcon(), h("div", null,
-    h("b", null, one ? "Your coding agent added a rule. It’s on Log only until you approve it."
-      : `Your coding agent added ${fmt(n)} rules. They’re on Log only until you approve them.`),
-    h("p", null, caught === 0 ? "Nothing caught in Log yet. "
-      : `${one ? "It" : "Together they"} caught ${fmt(caught)} ${plural(caught, "violation")} in Log, which your coding agent wasn’t told about. `,
-      `Open ${one ? "it" : "each one"} in Created by you to see what it checks and what it tells the coding agent, then approve it on its page.`),
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "created" }, "Review in Created by you"))))));
-}
-
-/** A waiting rule's item in the approval banner: its pack's page for a pack that waits, else the rule's sheet. */
-function approvalItem(stored) {
-  const { kind, id } = stored.approval.subject;
-  const packId = stored.source.kind === "pack" ? stored.source.id : packOfRule(stored)?.id;
-  return kind === "pack" && packId !== undefined
-    ? { kind, label: `pack ${id}`, act: "viewpack", target: packId }
-    : { kind: "rule", label: titleOf(stored), act: "detail", target: stored.rule.id };
-}
-
-/** The rules and packs here that someone else wrote and that wait for approval, one item each. */
-function othersToApprove() {
-  const items = new Map();
-  for (const stored of data.loaded ? rulesArray() : []) {
-    if (!awaitingApproval(stored) || awaitingYourApproval(stored)) continue;
-    const { kind, id } = stored.approval.subject;
-    if (!items.has(`${kind}\0${id}`)) items.set(`${kind}\0${id}`, approvalItem(stored));
-  }
-  return [...items.values()];
-}
-
-/** The approval banner's first line: how many rules and packs wait, and that they run in Log until approved. */
-function waitingTitle(list) {
-  const n = list.length, packs = list.filter(item => item.kind === "pack").length, rules = n - packs;
-  const what = [rules && `${fmt(rules)} ${plural(rules, "rule")}`, packs && `${fmt(packs)} ${plural(packs, "pack")}`].filter(Boolean).join(" and ");
-  return n === 1 ? `${what} waits for approval, so it runs in Log and steers no one.` : `${what} wait for approval, so they run in Log and steer no one.`;
-}
-
-const approvalsBanner = (list, copies) => h("div.welcome.warn", { role: "status" }, pendingIcon(), h("div", null,
-  h("b", null, waitingTitle(list)),
-  h("p", null, `Rerail did not write ${list.length === 1 ? "it" : "them"}. Read what each tells the coding agent, then approve it on its page. Your coding agent can audit ${list.length === 1 ? "it" : "them"} first: `,
-    h("span.mono", null, "/rerail-create approve the rules"), "."),
-  copies ? h("p", null, `Approving an edited copy turns off the rule it was copied from in ${repoName() || "this repo"}.`) : null,
-  h("p.acts", null, list.map(item => h("button.btn.sm", { "data-act": item.act, "data-i": item.target }, item.label)))));
-
-/**
- * The rules here whose content, or whose pack's, waits for a person's approval and that someone else wrote (a
- * worktree's own rules, packs Rerail did not publish, your edited copies of rules Rerail ships): each runs in Log until
- * then. Each item opens the sheet where it is approved, after it is read. Not dismissible.
- */
-function renderApprovals(root) {
-  const list = othersToApprove();
-  const copies = data.loaded && rulesArray().some(stored => awaitingApproval(stored) && stored.copiedFromRuleId);
-  setContent(root, JSON.stringify([list, copies]), () => (list.length === 0 ? null : approvalsBanner(list, copies)));
+function renderChanges(root) {
+  setContent(root, ruleChangesKey(), ruleChangesNotice);
 }
 
 /* ---------- tiles ---------- */
@@ -223,7 +184,7 @@ function setTile(el, hash, big, of, line) {
   setText(el.querySelector(".s"), line);
 }
 
-/** Rules on opens the sidebar's first rule source: Created by you, else the first pack, else the catalog. */
+/** Rules on opens the sidebar's first rule source: Custom rules, else the first pack, else the catalog. */
 function rulesOnHash({ packs, mine }) {
   if (mine > 0) return "created";
   const first = [...packs].sort((a, b) => a.pack.name.localeCompare(b.pack.name, undefined, { sensitivity: "base" }))[0];
@@ -359,8 +320,7 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
-  const yours = h("div.banners");
-  const approvals = h("div.banners");
+  const changes = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
   const tiles = TILES.map(tile);
@@ -379,10 +339,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, leftOut, yours, approvals, update,
+  const root = h("div.ov", null, banner, leftOut, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, yours, approvals, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderLists(top, repo) {
@@ -407,8 +367,7 @@ export function render(root) {
   const repo = repoName();
   renderBanner(page.banner, state);
   renderLeftOut(page.leftOut);
-  renderYours(page.yours);
-  renderApprovals(page.approvals);
+  renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
   renderTiles(page.tiles, sources, ruleCount, sessionsEver);
@@ -431,4 +390,5 @@ function renderBody({ ruleCount, sessionsEver }, sources, repo) {
 export const actions = {
   dismisswelcome: () => { dismissWelcome(); invalidate(); },
   dismissupdate: () => { dismissUpdate(); invalidate(); },
+  dismissrulechanges: () => { dismissRuleChanges(); invalidate(); },
 };

@@ -88,16 +88,17 @@ doc_private_module(d) :- unpackaged(d), file_name(d, n), match("_([^_.][^.]*|_[^
 doc_unlisted(m, x) :- doc_def(o, _), doc_parent(o, m), kind(m, "module"), doc_name(o, _, x), doc_exports(m), docof(m, d),
     !doc_listed(d, x).
 // doc_exports(m): an assignment, augmented or annotated assignment binds `__all__` at module level (Ruff's Export
-// binding); doc_listed(d, x): one of them names x. `__all__.extend(…)` / `.append(…)` bind nothing, so they do not count.
+// binding), not a chained `x = __all__ = …`; doc_listed(d, x): one of them names x. `__all__.extend(…)` /
+// `.append(…)` bind nothing, so they do not count.
 .decl doc_exports(m: node)
 doc_exports(m) :- kind(a, k), (k = "assignment" ; k = "augmented_assignment"), field(a, "left", l), text(l, "__all__"),
-    nearest(a, m, scope), kind(m, "module").
+    nearest(a, m, scope), kind(m, "module"), !all_chained(a).
 .decl doc_listed(d: doc, x: symbol)
 doc_listed(d, x) :- all_entry(s, x), docof(s, d), !doc_all_call(s).
 .decl doc_all_call(s: node)  // entry s sits in `__all__.extend(…)` / `__all__.append(…)`
 doc_all_call(s) :- all_entry(s, _), inside(s, c, "call"), field(c, "function", f), attr_of(f, o, meth),
     (meth = "extend" ; meth = "append"), text(o, "__all__").
-.decl doc_accessor(f: node, x: symbol)  // `@x.setter` or `@x.deleter` on def x
+.decl doc_accessor(f: node, x: symbol) extensible  // `@x.setter` or `@x.deleter` on def x (python/python-17 adds)
 doc_accessor(f, x) :- doc_name(f, _, x), decorator(f, e), dotted_expr(e, q), (q = cat(x, ".setter") ; q = cat(x, ".deleter")).
 
 // doc_ignored(f): `pydocstyle.ignore-decorators` lists a decorator of def f (by qualified name; a call's callee).

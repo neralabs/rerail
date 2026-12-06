@@ -440,20 +440,28 @@ pub(super) fn artifact_entry(text: &ReadResult<String>, digest: &ReadResult<Stri
     format!("{}:{}", of_result(text), digest.as_ref().map_or_else(|f| f.kind.to_owned(), Clone::clone))
 }
 
-/// `program` is the program's edit: its inputs read as facts, the inputs read dropped, and the rules an incomplete
-/// input withholds removed. What it reads of the rules is `shape`'s.
-pub fn populate(program: &mut Edit<'_>, shape: &super::shape::Shape, root: &Path) -> Result<()> {
+/// A repository file an `.input` names that the run's host names as holding secrets: read as no file, so no rule's
+/// row, message or fix can carry its text.
+fn withheld_input(path: &str) -> Failure {
+    Failure { kind: "withheld", detail: format!("{path} is named like a file holding secrets; no rule reads it") }
+}
+
+/// `program` is the program's edit: its inputs read as facts (refusing each file `secret` names, and each outside
+/// `root`), the inputs read dropped, and the rules an incomplete input withholds removed. What it reads of the rules
+/// is `shape`'s.
+pub fn populate(program: &mut Edit<'_>, shape: &super::shape::Shape, root: &Path, secret: Option<&crate::content_store::secret_names::SecretNames>) -> Result<()> {
     let declared = artifacts(&program.settings())?;
     let base = options().base;
     let base = base.as_deref();
     let mut consulted = Vec::new();
     let mut base_read = base_reader(root, base);
     let seen = std::cell::RefCell::new(Vec::new());
+    let at = secret.map(|names| names.at(root));
     populate_with(
         program,
         root,
         &mut |name| {
-            let result = read_repository_file(root, name);
+            let result = if at.as_ref().is_some_and(|at| at.withholds(name)) { Err(withheld_input(name)) } else { read_repository_file(root, name) };
             seen.borrow_mut().push(("input".to_owned(), name.to_owned(), of_result(&result)));
             result
         },
@@ -463,7 +471,7 @@ pub fn populate(program: &mut Edit<'_>, shape: &super::shape::Shape, root: &Path
             artifact_data(name, &text?, &digest?)
         },
         &mut |path| {
-            let result = base_read(path);
+            let result = if secret.is_some_and(|names| names.matches("", path)) { Err(withheld_input(path)) } else { base_read(path) };
             seen.borrow_mut().push(("base".to_owned(), format!("{}\t{path}", base.unwrap_or("")), of_result(&result)));
             result
         },

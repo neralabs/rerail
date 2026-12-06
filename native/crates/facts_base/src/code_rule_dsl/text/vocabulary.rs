@@ -107,15 +107,11 @@ pub(in crate::code_rule_dsl) fn group_keys(plans: &[&Plan]) -> Vec<String> {
     automata.chunks(GROUP).map(group_key).collect()
 }
 
-/// `hirs` determinized into one DFA over all of them, if it fits in `DFA_LIMIT`.
+/// `hirs` determinized into one DFA over all of them, if it fits in `DFA_LIMIT` (and its NFA in the scan's
+/// `NFA_SIZE_LIMIT`, so a group too large to compile runs lazily, where `meta` keeps the same limit).
 fn determinize(hirs: &[regex_syntax::hir::Hir]) -> Option<Dfa> {
     use regex_automata::dfa::dense;
-    use regex_automata::nfa::thompson;
-    const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
-    let nfa = thompson::Compiler::new()
-        .configure(thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
-        .build_many_from_hir(hirs)
-        .ok()?;
+    let nfa = regex_automata::nfa::thompson::Compiler::new().configure(super::scan::nfa_config(false)).build_many_from_hir(hirs).ok()?;
     dense::Builder::new()
         .configure(
             dense::Config::new()

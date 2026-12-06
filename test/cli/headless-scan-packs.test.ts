@@ -4,15 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
-import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
 import type { PackStore } from "../../src/setup/index.js";
-import { withExperiments } from "../support/environment/experiments.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 
-withExperiments("HEADLESS_SCAN");
 const roots: string[] = [];
 const fileHome = process.env.RERAIL_HOME;
 afterEach(() => {
@@ -147,7 +144,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect(first.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
   });
 
-  it("names the pack of every rule, and runs a pack kept in the repository in Log until a person approves it", async () => {
+  it("names the pack of every rule, and runs a pack kept in the repository as it is set", async () => {
     const root = checkout();
     const home = freshHome();
     const report = await scanIn(home, root);
@@ -158,17 +155,9 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     ]);
     expect(report.rules.map(rule => [rule.ruleId, rule.source.packId, rule.mode])).toEqual([
       ["needles-alpha", "needles", "steer"],
-      ["own-rule", "own", "log"],
+      ["own-rule", "own", "steer"],
     ]);
-    expect(report.violations.map(violation => [violation.ruleId, violation.mode])).toEqual([["needles-alpha", "steer"], ["own-rule", "log"]]);
-
-    let listed = "";
-    expect(runRuleApproveCommand(["--repo", root], () => "usage", { stdout: { write: (text: string) => { listed += text; } } }, home.databasePath)).toBe(0);
-    expect(listed).toContain(`pack @neralabs/rerail-pack-own@0.1.0  (from the folder ${join(root, "packs", "own")})`);
-    expect(runRuleApproveCommand(["@neralabs/rerail-pack-own", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
-
-    const approved = await scanIn(home, root);
-    expect(approved.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-alpha", "steer"], ["own-rule", "steer"]]);
+    expect(report.violations.map(violation => [violation.ruleId, violation.mode])).toEqual([["needles-alpha", "log"], ["own-rule", "log"]]);
   });
 
   it("runs the packs the file lists at the scan's commit: an edit changes the next scan, and --rules-ref reads the file at that ref", async () => {
@@ -274,7 +263,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect(report.status).toBe("completed");
     expect(report.rulesSource).toEqual({ kind: "worktree" });
     expect(report.packs).toEqual([{ id: "needles", packageName: "@neralabs/rerail-pack-needles", version: "2.0.0", from: "home" }]);
-    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-beta", "steer"], ["tree-rule", "log"]]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-beta", "steer"], ["tree-rule", "steer"]]);
     expect(report.violations.map(violation => violation.ruleId)).toEqual(["needles-beta", "tree-rule"]);
     expect(npm.installs.length).toBe(installs);
 
@@ -283,7 +272,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect((await scanIn(home, root, { packs: ["needles"] })).rules.map(rule => rule.ruleId)).toEqual(["needles-beta", "tree-rule"]);
   });
 
-  it("with --rules-ref, runs --pack from the home and leaves the ref's packs out; a pack installed from a folder runs in Log until approved", async () => {
+  it("with --rules-ref, runs --pack from the home and leaves the ref's packs out; a pack installed from a folder runs as it is set", async () => {
     const root = checkout();
     const home = freshHome();
     installPackDirectory(writePack(folder("rerail-extra-pack-"), "@acme/rerail-pack-extra", "1.0.0", { "extra-own": "OWN" }), "@acme/rerail-pack-extra", home.home);
@@ -294,11 +283,94 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
 
     expect(report.rulesSource).toEqual({ kind: "ref", ref: "HEAD" });
     expect(report.packs).toEqual([{ id: "extra", packageName: "@acme/rerail-pack-extra", version: "1.0.0", from: "home" }]);
-    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "log"]]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "steer"]]);
+  });
+});
 
-    expect(runRuleApproveCommand(["@acme/rerail-pack-extra", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
-    const approved = await scanIn(home, root, { packs: ["extra"], rulesRef: "HEAD" });
-    expect(approved.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "steer"]]);
+/** Writes each rule (id → code) as a JSON rule document into `directory`. */
+function writeRules(directory: string, rules: Record<string, string>): void {
+  mkdirSync(directory, { recursive: true });
+  for (const [rule, code] of Object.entries(rules)) writeFileSync(join(directory, `${rule}.json`), JSON.stringify(needle(rule, code)));
+}
+
+/**
+ * A committed monorepo whose top-level `.rerail/packs.json` lists three folders: `platform/.rerail`, a pack with
+ * `pack.json`; `design/.rerail`, rules in `rules/` and no `pack.json`; and `shared/rules`, rule documents directly in
+ * it. `ignored/.rerail` holds rules and a `packs.json` of its own, and no file lists it. `a.py` breaks every rule.
+ */
+function monorepo(): string {
+  const root = folder("rerail-nested-packs-");
+  git(root, "init", "--quiet", "--initial-branch=main");
+  writePack(join(root, "platform", ".rerail"), "@acme/rerail-pack-platform", "0.1.0", { "platform-rule": "PLATFORM" });
+  writeRules(join(root, "design", ".rerail", "rules"), { "design-rule": "DESIGN" });
+  writeRules(join(root, "shared", "rules"), { "shared-rule": "SHARED" });
+  writeRules(join(root, "ignored", ".rerail", "rules"), { "ignored-rule": "IGNORED" });
+  writePacksFile(join(root, "ignored"), [{ id: "needles", version: "1.0.0" }]);
+  writePacksFile(root, [{ path: "platform/.rerail" }, { path: "design/.rerail" }, { path: "shared/rules" }]);
+  writeFileSync(join(root, "a.py"), "a = PLATFORM\nb = DESIGN\nc = SHARED\nd = IGNORED\ne = ALPHA\n");
+  git(root, "add", ".");
+  git(root, "commit", "--quiet", "-m", "seed");
+  return root;
+}
+
+describe("folders of rules that .rerail/packs.json lists", () => {
+  it("runs a folder with pack.json as its pack, and one without as a pack named for its path; an unlisted .rerail is left alone", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    const report = await scanIn(home, root);
+
+    expect(report.status).toBe("completed");
+    expect(report.packs).toEqual([
+      { id: "platform", packageName: "@acme/rerail-pack-platform", version: "0.1.0", from: "repository", path: "platform/.rerail" },
+      { id: "design-rerail", packageName: null, version: null, from: "repository", path: "design/.rerail" },
+      { id: "shared-rules", packageName: null, version: null, from: "repository", path: "shared/rules" },
+    ]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.source.packId]).sort()).toEqual([
+      ["design-rule", "design-rerail"],
+      ["platform-rule", "platform"],
+      ["shared-rule", "shared-rules"],
+    ]);
+    // Neither ignored/.rerail's rules nor the pack its own packs.json lists run: only the top level's file chooses.
+    expect(report.violations.map(violation => violation.ruleId).sort()).toEqual(["design-rule", "platform-rule", "shared-rule"]);
+  });
+
+  it("reads the folders as they are at --rules-ref, and from the working tree without it", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    writeRules(join(root, "design", ".rerail", "rules"), { "design-rule": "DESIGN", "design-extra": "EXTRA" });
+
+    const edited = await scanIn(home, root);
+    expect(edited.rules.filter(rule => rule.source.packId === "design-rerail").map(rule => rule.ruleId).sort()).toEqual(["design-extra", "design-rule"]);
+
+    const atRef = await scanIn(home, root, { rulesRef: "HEAD" });
+    expect(atRef.packs.map(pack => [pack.id, pack.from, pack.path])).toEqual([
+      ["platform", "repository", "platform/.rerail"],
+      ["design-rerail", "repository", "design/.rerail"],
+      ["shared-rules", "repository", "shared/rules"],
+    ]);
+    expect(atRef.rules.filter(rule => rule.source.packId === "design-rerail").map(rule => rule.ruleId)).toEqual(["design-rule"]);
+  });
+
+  it("fails the scan for a rule document a listed folder cannot load, naming the folder and the file", async () => {
+    const root = monorepo();
+    writeFileSync(join(root, "shared", "rules", "broken.json"), "{ not json");
+    await expect(scanIn(freshHome(), root)).rejects.toThrow(/\.rerail\/packs\.json lists packs that do not run: shared\/rules: broken\.json: /u);
+  });
+
+  it("runs none of the listed folders when --pack sets the file aside", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    installPackDirectory(writePack(folder("rerail-extra-pack-"), "@acme/rerail-pack-extra", "1.0.0", { "extra-own": "OWN" }), "@acme/rerail-pack-extra", home.home);
+    const report = await scanIn(home, root, { packs: ["extra"] });
+    expect(report.packs.map(pack => pack.id)).toEqual(["extra"]);
+    expect(report.rules.map(rule => rule.ruleId)).toEqual(["extra-own"]);
+  });
+
+  it("fails the scan for a listed folder that holds no rule document", async () => {
+    const root = monorepo();
+    mkdirSync(join(root, "empty"));
+    writePacksFile(root, [{ path: "empty" }]);
+    await expect(scanIn(freshHome(), root)).rejects.toThrow(".rerail/packs.json lists packs that do not run: empty: it did not load");
   });
 });
 
@@ -355,6 +427,12 @@ function flagged(report: ScanReport): { ccns: Record<string, number[]>; ceilings
 
 const everyLanguage = (ccns: number[]): Record<string, number[]> => Object.fromEntries(Object.keys(COMPLEXITY_FILES).map(language => [language, ccns]));
 
+/**
+ * A scan that runs the complexity pack: its rules are written in `.rerail`, so each scan runs them in a child process of
+ * its own (src/engine/rr/rr-runner.ts), whose start is most of the time a scan of this small checkout takes.
+ */
+const COMPLEXITY_SCANS_TIMEOUT = 60_000;
+
 describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
   it("flags functions over 6 without config, and over the ceiling the file sets with it, in every language, naming the ceiling", async () => {
     const root = complexityCheckout([complexityPack()]);
@@ -365,9 +443,11 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const configured = await scanIn(home, root);
     expect(flagged(configured)).toEqual({ ccns: everyLanguage([11]), ceilings: ["10"] });
     expect(configured.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "npm", config: { ceiling: 10 } }]);
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 
-  it.each([0, 1.5, "10"])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
+  // 0, 1.5 and "10" are no ceiling (a whole number of at least 1); an object, or a list holding one, is no value an
+  // `option` fact holds at all.
+  it.each([[0], [1.5], ["10"], [{ min: 1 }], [[10, { min: 1 }]]])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
     const root = complexityCheckout([complexityPack({ ceiling })]);
     await expect(scanIn(freshHome(), root)).rejects.toThrow(
       `.rerail/packs.json sets config.ceiling for @neralabs/rerail-pack-complexity@${COMPLEXITY_VERSION} to ${JSON.stringify(ceiling)}, which complexity-cyclomatic-`,
@@ -391,7 +471,7 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const atBase = await scanIn(home, root, { rulesRef: "main~1" });
     expect(flagged(atBase)).toEqual({ ccns: everyLanguage([11]), ceilings: ["10"] });
     expect(atBase.packs.map(pack => pack.config)).toEqual([{ ceiling: 10 }]);
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 
   it("runs a --pack that replaces the file's packs at its defaults, not at the file's ceiling", async () => {
     const root = complexityCheckout([complexityPack({ ceiling: 10 })]);
@@ -401,5 +481,5 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const report = await scanIn(home, root, { packs: ["complexity"] });
     expect(report.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "home" }]);
     expect(flagged(report)).toEqual({ ccns: everyLanguage([7, 10, 11]), ceilings: ["6"] });
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 });

@@ -83,10 +83,9 @@ const RULE = codeRuleSchema.parse({
 
 /**
  * A session in a started repository's main checkout with `count` Git worktrees beside it, as a repository many agents
- * work in has. The session knows every worktree, as its first walk of them leaves it (`worktreeRoots`); that walk's
- * questions are answered by the main checkout's lane, which holds the same rules. With `lanes` (the default) the
- * session has a lane open in each worktree too, as an edit there opens one; without, the walk's answers are all it has
- * of them.
+ * work in has. The session works in every worktree, as a call there registers each (`workingCheckout`), and the walk
+ * of them asks the main checkout's lane, which holds the same rules. With `lanes` (the default) the session has a lane
+ * open in each worktree too, as an edit there opens one; without, the walk's answers are all it has of them.
  */
 async function sessionWithWorktrees(count: number, lanes = true) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "rerail-router-cost-")));
@@ -112,11 +111,12 @@ async function sessionWithWorktrees(count: number, lanes = true) {
     await auditor.close();
     catalogs.close();
   });
-  expect(auditor.worktreeRoots()).toEqual(worktrees);
+  // The first look-up of each worktree records it; the next one finds them recorded.
+  for (let ask = 0; ask < 2; ask += 1) {
+    expect(worktrees.map(worktree => auditor.workingCheckout(join(worktree, ".rerail-call-folder")))).toEqual(worktrees);
+  }
   for (const worktree of worktrees) expect(auditor.acceptsPath(join(worktree, "api", "x.py"))).toBe(true);
   if (lanes) for (const worktree of worktrees) auditor.ignoredEdit(join(worktree, "api", "x.py"));
-  // The first walk records each worktree it finds; the next one finds them recorded.
-  auditor.worktreeRoots();
   return { base, main, databasePath, worktrees, catalogs, owners, auditor };
 }
 
@@ -274,9 +274,9 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     withDatabase(databasePath, database => turnRule(database, worktree!, true));
     auditor.refreshCodeRules();
     auditor.refreshCodeRules();
-    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!), false));
+    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!, "person"), false));
     auditor.refreshCodeRules();
-    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!), true));
+    withDatabase(databasePath, database => setCheckoutStarted(database, recordCheckout(database, worktree!, "person"), true));
     auditor.refreshCodeRules();
     expect(auditor.acceptsPath(path)).toBe(true);
   }, 60_000);
@@ -316,17 +316,21 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     await second.settleGeneratedEdits();
   }, 60_000);
 
-  it("walks a worktree Git creates again at the path it still lists, though the walks worked the list out while it was gone", async () => {
+  it("names a worktree Git creates again at its path, though the session looked it up while it was gone", async () => {
     const { base, main, worktrees: [worktree], auditor } = await sessionWithWorktrees(1);
+    const probe = join(worktree!, ".rerail-call-folder");
     await removeFolder(worktree!);
-    // Another worktree changes Git's registry, so the next walk works the list out again without the removed one.
+    // Another worktree changes Git's registry, so a look-up while the worktree is gone asks it again.
     git(main, "worktree", "add", "--quiet", "--detach", join(base, "worktrees", "other"), "HEAD");
-    expect(auditor.worktreeRoots()).not.toContain(worktree);
-    expect(auditor.worktreeRoots()).not.toContain(worktree);
+    auditor.refreshCodeRules();
+    auditor.refreshOwners([probe]);
+    auditor.workingCheckout(probe);
     // Over the entry Git still lists, `add -f` writes the same name and Git folder: the registry reads as it did.
     git(main, "worktree", "add", "--quiet", "-f", "--detach", worktree!, "HEAD");
     auditor.refreshCodeRules();
-    expect(auditor.worktreeRoots()).toContain(worktree);
+    auditor.refreshOwners([probe]);
+    expect(auditor.workingCheckout(probe)).toBe(worktree);
+    expect(auditor.acceptsPath(join(worktree!, "api", "x.py"))).toBe(true);
   }, 60_000);
 
   it("closes the lane of a worktree another process stops at the next event, and audits with a setting changed elsewhere", async () => {
@@ -338,7 +342,7 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     expect(steered.violations.map(violation => violation.code)).toEqual(["NEEDLE"]);
 
     withDatabase(databasePath, database => {
-      setCheckoutStarted(database, recordCheckout(database, stopped!), false);
+      setCheckoutStarted(database, recordCheckout(database, stopped!, "person"), false);
       setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: turnedOff! }, folder: "", targetKind: "rule", targetId: RULE.id, on: false, mode: null });
     });
     auditor.refreshCodeRules();

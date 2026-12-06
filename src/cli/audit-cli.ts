@@ -4,7 +4,7 @@ import { describeScan, runHeadlessScan, type HeadlessScanOptions, type ScanRepor
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { daemonEndpoint, findRunningDaemon, olderDaemonMessage, type DaemonEndpoint } from "../runtime/daemon-control.js";
-import { remoteSinkEnabled, requireExperiment } from "../engine/experimental-features.js";
+import { remoteSinkEnabled } from "../engine/experimental-features.js";
 
 import {
   auditSettingsPatchSchema, auditSettingsSchema, type AuditControls, type AuditSettings, type AuditSettingsPatch, type AuditRequest,
@@ -203,7 +203,7 @@ async function runAuditRequestCommand(
 export const SCAN_VIOLATIONS_EXIT = 3;
 
 /**
- * Internal testing: `rerail scan` without `--session`, a headless scan of one checkout in this process
+ * `rerail scan` without `--session`: a headless scan of one checkout in this process
  * (`headless-scan.ts`). Exit 0 when it completed, 1 when it failed, 3 when it completed with violations and
  * `--fail-on-violations` was given.
  */
@@ -335,7 +335,6 @@ function scanExitCode(report: ScanReport, flags: ReadonlySet<string>): number {
 
 export async function runAuditCommand(command: "scan" | "settings", args: readonly string[], options: AuditCliOptions): Promise<number> {
   if (command === "scan" && !args.includes("--session")) {
-    requireExperiment("HEADLESS_SCAN");
     return await runHeadlessScanCommand(args, options);
   }
   const parsed = parseCommon(args);

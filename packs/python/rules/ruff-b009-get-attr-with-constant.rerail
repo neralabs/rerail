@@ -1,0 +1,28 @@
+.policy "ruff-b009-get-attr-with-constant" revision 2
+.description "Use plain attribute access instead of getattr() with a constant name only where the object's type declares the attribute; elsewhere getattr() keeps type checkers satisfied."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff B009 (flake8-bugbear): `getattr(o, "name")` with a constant name that is a valid identifier: `o.name` says
+// the same. Exactly two positional arguments and no keyword (a default makes getattr useful); the object is not
+// `*xs`; a name-mangled private (`__x`, not ending in `__`) is left alone, since `o.__x` would be mangled.
+//   getattr(foo, "bar")        ← B009
+//   builtins.getattr(1, "real")← B009
+//   getattr(foo, "bar", None)  not reported: a default
+//   getattr(foo, "123abc")     not reported: not an identifier
+#include "python/bugbear.rerail"
+
+.violation B009(at: node) code "B009"
+    "If the object's type declares this attribute, use `obj.name`; if not (a marker on a function, a patched method, a mixin's host attribute), keep `getattr` rather than a read with `# type: ignore`."
+    suppress ruff "B009"
+B009(c) :- bb_builtin_call(c, "getattr"), call_nargs(c, 2), call_nkwargs(c, 0), bb_pos(c, 0, o), !kind(o, "list_splat"),
+    bb_pos(c, 1, a), identifier_str(a), !bb_mangled(a).
+.test a_marker_on_a_function_is_reported exactly
+    .fixture "src/example.py" ```
+        def patched():
+            pass
+        marker = getattr(patched, "_marker")
+        ```
+    .expect B009 at "src/example.py":3
+.end

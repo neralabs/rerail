@@ -6256,3 +6256,345 @@ quoted_resolved(x) :- res(x).
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(rows, [["Foo"]]);
 }
+
+/// The walk enters a directory link only where it leads within the root: one to a folder outside it (a home's
+/// `.kube`) lists nothing, one to a folder inside it lists what that folder holds.
+#[cfg(unix)]
+#[test]
+fn the_walk_enters_no_directory_link_out_of_the_root() {
+    let base = tempfile::tempdir().unwrap();
+    let (root, outside) = (base.path().join("checkout"), base.path().join("home"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(outside.join(".kube")).unwrap();
+    std::fs::write(root.join("src/a.yml"), "a: 1\n").unwrap();
+    std::fs::write(outside.join(".kube/config.yml"), "token: x\n").unwrap();
+    std::os::unix::fs::symlink(outside.join(".kube"), root.join("k")).unwrap();
+    std::os::unix::fs::symlink("src", root.join("same")).unwrap();
+    let found = super::corpus_files(&root).unwrap();
+    let mut all: Vec<String> = found.by_label.into_values().flatten().chain(found.text).collect();
+    all.sort();
+    assert_eq!(all, ["same/a.yml", "src/a.yml"]);
+}
+
+/// Decision 0710: Python's module privacy (D1xx's `doc_public`, Ruff's `is_private_module`) walks the package's folders
+/// over `file`, a setting, at the file's own path: no engine table. A segment starting with `_` and no dunder makes a
+/// module private; a file outside every regular package (`__init__.py` or `__init__.pyi`) is named by its stem alone.
+#[test]
+fn a_python_modules_privacy_is_read_over_the_files_at_its_own_path() {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("py-privacy");
+    let _ = std::fs::remove_dir_all(&dir);
+    for path in [
+        "top.py",
+        "_top.py",
+        "__main__.py",
+        "pkg/__init__.py",
+        "pkg/_m.py",
+        "pkg/m.py",
+        "pkg/_impl/__init__.py",
+        "pkg/_impl/m.py",
+        "_loose/m.py",
+        "stubs/__init__.pyi",
+        "stubs/_s.pyi",
+    ] {
+        let to = dir.join("ws").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, "x = 1\n").unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(
+        &rule,
+        ".language python\n#include \"python/docstrings.rerail\"\n.decl public_module(p: symbol)\npublic_module(p) :- kind(m, \"module\"), doc_public(m), docof(m, d), doc(d, p, _).\n.output public_module\n",
+    )
+    .unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let outputs = super::super::output::Outputs::open(&dir.join("out")).unwrap();
+    let mut rows: Vec<String> = outputs.get("public_module").map(|r| r.shown()).unwrap_or_default().into_iter().flatten().collect();
+    rows.sort();
+    assert_eq!(rows, ["__main__.py", "_loose/m.py", "pkg/__init__.py", "pkg/m.py", "stubs/__init__.pyi", "top.py"].map(str::to_owned));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0710: an input nothing gives rows is an error naming it, not an empty relation a rule reads nothing from.
+/// An `extensible` relation nothing states is an extension with no members: stated empty, and the run goes on.
+#[test]
+fn an_input_nothing_produces_is_an_error_and_an_unstated_extension_is_empty() {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("unproduced");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::write(dir.join("ws/a.py"), "x = 1\n").unwrap();
+    let run = |text: &str, out: &str| {
+        let rule = dir.join(format!("{out}.rerail"));
+        std::fs::write(&rule, text).unwrap();
+        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        super::run(&program, &dir.join("ws"), None, &dir.join(out), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18)
+    };
+    let missing = run(
+        ".language python\n.decl nobody_makes(path: symbol)\n.input nobody_makes\n.decl hit(p: symbol)\nhit(p) :- doc(_, p, _), nobody_makes(p).\n.output hit\n",
+        "missing",
+    );
+    let err = missing.err().expect("an input nothing produces fails the run").to_string();
+    assert!(err.contains("nobody_makes") && err.contains("nothing gives it rows"), "{err}");
+    let extension = run(
+        ".language python\n.decl members(path: symbol) extensible\n.decl hit(p: symbol)\nhit(p) :- doc(_, p, _), !members(p).\n.output hit\n",
+        "extension",
+    );
+    extension.expect("an unstated extension is empty");
+    let outputs = super::super::output::Outputs::open(&dir.join("extension")).unwrap();
+    let rows: Vec<String> = outputs.get("hit").map(|r| r.shown()).unwrap_or_default().into_iter().flatten().collect();
+    assert_eq!(rows, ["a.py"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `npm_ignored`, the repository input (`facts::repository`), as `package_manifest` reads a package: its `files` list
+/// decides where it has one (package.json always published); else its `.npmignore`; and a file under no package.json
+/// has no row. Read at each file's own path, it is a per-file setting (`by_path`, decision 0710).
+#[test]
+fn a_files_npm_leaves_out_are_npm_ignored() {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("npm-ignored");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("lib/package.json", r#"{"name": "lib", "files": ["dist"]}"#),
+        ("lib/dist/a.js", "export const a = 1;\n"),
+        ("lib/test/a.test.js", "export const t = 1;\n"),
+        ("cli/package.json", r#"{"name": "cli"}"#),
+        ("cli/.npmignore", "scripts/\n"),
+        ("cli/index.js", "export const c = 1;\n"),
+        ("cli/scripts/build.js", "export const b = 1;\n"),
+        ("tools/x.js", "export const x = 1;\n"),
+    ] {
+        let to = dir.join("ws").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, ".language javascript\n.decl npm_ignored(path: symbol)\n.input npm_ignored\n.decl left_out(p: symbol)\nleft_out(p) :- doc(_, p, _), npm_ignored(p).\n.output left_out\n").unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let outputs = super::super::output::Outputs::open(&dir.join("out")).unwrap();
+    let mut rows: Vec<Vec<String>> = outputs.get("left_out").map(|r| r.shown()).unwrap_or_default();
+    rows.sort();
+    assert_eq!(rows, [vec!["cli/scripts/build.js".to_owned()], vec!["lib/test/a.test.js".to_owned()]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0691: `spec_resolved` comes from the phase `node_resolve`, which resolves each file's specifiers natively
+/// (`module_target`, main's `import_target`) and hands the files on by path. A relative file, an installed package (its
+/// `main`, in node_modules, which the repository walk skips), a builtin and a dynamic import resolve; a missing file
+/// does not, and is the one `spec_failed`. Adding the file resolves it on the next run.
+#[test]
+fn node_specifiers_resolve_through_the_phase() {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("node-resolve");
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    for (path, text) in [
+        ("package.json", r#"{"name": "app", "dependencies": {"lodash": "1"}}"#),
+        ("src/a.js", "const b = require(\"./b\");\nconst n = require(\"./nope\");\nconst l = require(\"lodash\");\nconst fs = require(\"fs\");\nimport(\"./c.mjs\");\n"),
+        ("src/b.js", "module.exports = 1;\n"),
+        ("src/c.mjs", "export const c = 1;\n"),
+        ("node_modules/lodash/package.json", r#"{"name": "lodash", "main": "main.js"}"#),
+        ("node_modules/lodash/main.js", "module.exports = {};\n"),
+    ] {
+        let to = ws.join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, r#".language javascript
+#include "tsx/node-resolve.rerail"
+.decl resolved(p: symbol, x: symbol, f: symbol)
+resolved(p, x, f) :- spec_resolved(n, f), node_target(n, x, _), docof(n, d), doc(d, p, _).
+.output resolved
+.decl failed(p: symbol, x: symbol)
+failed(p, x) :- spec_failed(n), node_target(n, x, _), docof(n, d), doc(d, p, _).
+.output failed
+"#).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let run = |out: &str| {
+        super::run(&program, &ws, None, &dir.join(out), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let outputs = super::super::output::Outputs::open(&dir.join(out)).unwrap();
+        let rows = |name: &str| {
+            let mut rows: Vec<Vec<String>> = outputs.get(name).map(|r| r.shown()).unwrap_or_default();
+            rows.sort();
+            rows
+        };
+        (rows("resolved"), rows("failed"))
+    };
+    let row = |cols: &[&str]| cols.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+    let (resolved, failed) = run("out1");
+    assert_eq!(
+        resolved,
+        [
+            row(&["src/a.js", "./b", "src/b.js"]),
+            row(&["src/a.js", "./c.mjs", "src/c.mjs"]),
+            row(&["src/a.js", "fs", "fs"]),
+            row(&["src/a.js", "lodash", "node_modules/lodash/main.js"]),
+        ]
+    );
+    assert_eq!(failed, [row(&["src/a.js", "./nope"])]);
+    std::fs::write(ws.join("src/nope.js"), "module.exports = 2;\n").unwrap();
+    let (resolved, failed) = run("out2");
+    assert!(resolved.contains(&row(&["src/a.js", "./nope", "src/nope.js"])), "{resolved:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tsconfig `paths` alias resolves against the effective `baseUrl`, inherited through `extends` from the folder of
+/// the configuration that sets it (`tsconfig(dir, base)`, from the root): `web/tsconfig.json` extends
+/// `base/tsconfig.base.json`, whose `"baseUrl": "src"` is `base/src`, so `@/model` is `base/src/model.ts`.
+#[test]
+fn a_paths_alias_resolves_against_an_inherited_base_url() {
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("tsconfig-base");
+    let _ = std::fs::remove_dir_all(&dir);
+    let ws = dir.join("ws");
+    for (path, text) in [
+        ("base/tsconfig.base.json", r#"{"compilerOptions": {"baseUrl": "src"}}"#),
+        ("web/tsconfig.json", r#"{"extends": "../base/tsconfig.base.json", "compilerOptions": {"paths": {"@/*": ["*"]}}}"#),
+        ("base/src/model.ts", "export const value = 1;\n"),
+        ("web/main.ts", "import { value as imported } from \"@/model\";\nimported;\n"),
+    ] {
+        let to = ws.join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, ".language typescript\n#include \"tsx/names.rerail\"\n.decl resolved(q: symbol)\nresolved(q) :- kind(n, \"identifier\"), text(n, \"imported\"), sym_of(n, q).\n.output resolved\n").unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    super::run(&program, &ws, None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let outputs = super::super::output::Outputs::open(&dir.join("out")).unwrap();
+    let resolved: Vec<Vec<String>> = outputs.get("resolved").map(|r| r.shown()).unwrap_or_default();
+    assert!(resolved.contains(&vec!["base/src/model#value".to_owned()]), "{resolved:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A per-file relation reading a setting that is one value for the run (`file`, decision 0710) is memoised under that
+/// setting's rows: a file added or removed elsewhere changes what an unedited file finds (review B70). `under(d)`
+/// holds of a file with a `__init__.py` beside it, as Python's module privacy reads it.
+#[test]
+fn a_file_added_beside_an_unedited_file_changes_what_it_finds() {
+    use crate::code_rule_dsl::typing::file_local::Binding;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("file-setting");
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("pkg")).unwrap();
+    std::fs::write(src.join("pkg/m.py"), "def f():\n    return 1\n").unwrap();
+    std::fs::write(src.join("other.py"), "def g():\n    return 2\n").unwrap();
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let text = crate::code_rule_dsl::logic::rr::print_version(
+        &crate::code_rule_dsl::logic::rr::parse_version(
+            "#include \"core.rerail\"\n.decl under(p: symbol)\nunder(p) :- doc(_, p, _), contains(\"/\", p), d = @replace_all(p, \"/[^/]*$\", \"\"), file(cat(d, \"/__init__.py\")).\n.output under\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let run = || crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
+    let under = || crate::code_rule_dsl::logic::plan::output::shown(&out, "under").unwrap();
+    run();
+    assert_eq!(under(), Vec::<Vec<String>>::new(), "no __init__.py: nothing");
+    std::fs::write(src.join("pkg/__init__.py"), "").unwrap();
+    run();
+    assert!(under().contains(&vec!["pkg/m.py".to_owned()]), "pkg/m.py is unedited, and its folder now has a __init__.py: {:?}", under());
+    std::fs::remove_file(src.join("pkg/__init__.py")).unwrap();
+    run();
+    assert_eq!(under(), Vec::<Vec<String>>::new(), "the __init__.py removed again: nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two package roots of one name (a monorepo's `s1/app/` and `s2/app/`, each with an `__init__.py`) make two files
+/// one module, `app.m`: a call at one place in each is still its own file's, and runs its own file's definition
+/// only (review F7). A file outside every package is named by its folders too (`tests/conftest.py` is
+/// `tests.conftest`), so two stems alone do not collide.
+#[test]
+fn two_modules_of_one_name_keep_their_own_call_targets() {
+    use crate::code_rule_dsl::typing::file_local::Binding;
+    crate::install_store_functions();
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("same-stem");
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("tests")).unwrap();
+    std::fs::write(src.join("conftest.py"), "def a():\n    pass\n\ndef go():\n    a()\n").unwrap();
+    std::fs::write(src.join("tests/conftest.py"), "def b():\n    pass\n\ndef go():\n    b()\n").unwrap();
+    for (root, def) in [("s1", "c"), ("s2", "e")] {
+        std::fs::create_dir_all(src.join(root).join("app")).unwrap();
+        std::fs::write(src.join(root).join("app/__init__.py"), "").unwrap();
+        std::fs::write(src.join(root).join("app/m.py"), format!("def {def}():\n    pass\n\ndef go():\n    {def}()\n")).unwrap();
+    }
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let text = crate::code_rule_dsl::logic::rr::print_version(
+        &crate::code_rule_dsl::logic::rr::parse_version(
+            "#include \"core.rerail\"\n#include \"python/points-to.rerail\"\n.decl tgt(p: symbol, f: symbol)\ntgt(p, f) :- call_target(c, f), docof(c, d), doc(d, p, _).\n.output tgt\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
+    let mut tgt = crate::code_rule_dsl::logic::plan::output::shown(&out, "tgt").unwrap();
+    tgt.sort();
+    let row = |p: &str, f: &str| vec![p.to_owned(), f.to_owned()];
+    assert_eq!(tgt, vec![row("conftest.py", "conftest.a"), row("s1/app/m.py", "app.m.c"), row("s2/app/m.py", "app.m.e"), row("tests/conftest.py", "tests.conftest.b")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relation the negation split demands (decision 0048) whose demand would close a cycle through a reach index
+/// (decision 0119) is computed in full: the reach stays native, each start's whole closure.
+#[test]
+fn a_demand_that_would_close_a_cycle_through_a_reach_index_leaves_the_closure_whole() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("demand-reach");
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("a.py"),
+        "x: \"print(1)\" = 1\ny: \"Tuple[print(2), print(3)]\" = 1\ndef f(a: \"print(5)\") -> \"print(7)\":\n    pass\nv: \"List[Literal['print(10)']]\" = []\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("b.py"), (0..3000).map(|i| format!("a{i} = {i}\n")).collect::<String>()).unwrap();
+    let text = crate::code_rule_dsl::logic::rr::print_version(
+        &crate::code_rule_dsl::logic::rr::parse_version(
+            r#"#include "core.rerail"
+.decl ann_tree(r: node)
+ann_tree(r) :- string_annotation(s), parsed(s, "annotation", r).
+.decl in_ann_tree(e: node) magic
+in_ann_tree(e) :- ann_tree(e).
+in_ann_tree(e) :- ann_tree(t), within(e, t).
+.decl ann_host_up(e: node, h: node)
+ann_host_up(e, h) :- in_ann_tree(e), host_node(e, h).
+ann_host_up(e, h) :- ann_host_up(e, m), host_node(m, h).
+.decl guest_file(e: node)
+guest_file(e) :- ann_host_up(e, h), !host_node(h, _), docof(h, _).
+.decl found(l: number)
+found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c), line(c, l).
+.output found
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let run = |store: &str| {
+        let out = dir.join(store).with_extension("out");
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join(store)));
+        super::run(&text, &src, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        crate::code_rule_dsl::logic::plan::output::shown(&out, "found").unwrap()
+    };
+    let native = run("native.sqlite");
+    let rows = {
+        let _switched = super::switches::set(&[("RERAIL_REACH_INDEX", "off")]);
+        run("rows.sqlite")
+    };
+    let lines = |ls: &[&str]| ls.iter().map(|l| vec![(*l).to_owned()]).collect::<Vec<_>>();
+    assert_eq!(native, lines(&["1", "2", "3", "5"]), "every call in a type string, by the reach's whole closure");
+    assert_eq!(native, rows);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -941,7 +941,7 @@ fn a_policy_reads_in_a_pack_only_the_guests_it_asks_for_alone() {
         "from typing import List, Literal, cast\n\na: \"dict()\" = 1\nb: \"dict(\" \")\" = 1\nc: List[\"dict(a=2)\"] = []\nd: Literal[\"dict()\"] = 1\ne = cast(\"(dict)( )\", None)\nf = dict()\n",
     )
     .unwrap();
-    let c408 = crate::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-c408-unnecessary-collection-call.rerail");
+    let c408 = crate::source_tree::native().join("../packs/python/rules/ruff-c408-unnecessary-collection-call.rerail");
     let text = std::fs::read_to_string(&c408).unwrap();
     let twin = dir.join("twin.rerail");
     std::fs::write(&twin, text.replace("\"ruff-c408-unnecessary-collection-call\"", "\"t:c408-twin\"")).unwrap();
@@ -1077,6 +1077,7 @@ fn statements_from_the_tape_are_the_parsers() {
     // The rule library and packs, and the engine's own programs (typing's, and the pinned golden ones).
     let manifest = crate::source_tree::native();
     let mut pending = vec![manifest.join("../docs/rule-syntax"), manifest.join("src/code_rule_dsl/typing/programs"), manifest.join("src/code_rule_dsl/logic/plan/golden/programs")];
+    pending.extend(crate::code_rule_dsl::test_support::translated_packs());
     let mut checked = 0;
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1578,4 +1579,87 @@ fn the_library_reads_a_nearest_members_child_as_one_literal() {
         }
     }
     assert!(found.is_empty(), "rules that list every node under a nearest member's child:\n{}", found.join("\n"));
+}
+
+/// A policy whose own clauses add to a relation a library it includes declares closed (decision 0263) runs alone, and
+/// the rest of its group packs (decision 0728).
+#[test]
+fn a_policy_that_adds_to_a_librarys_closed_relation_runs_alone_and_the_rest_pack() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("closed-pack");
+    let (src, rules) = (root.join("src"), root.join("rules"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(src.join("x.py"), "a = \"%s\" % (1,)\nprint(a)\n").unwrap();
+    let policy = |name: &str, body: &str| {
+        let path = rules.join(format!("{name}.rerail"));
+        std::fs::write(&path, format!(".policy \"t:{name}\" revision 1\n.language python\n#include \"python/pyflakes-format.rerail\"\n{body}\n")).unwrap();
+        path
+    };
+    let wide = policy("wide", ".violation Wide(at: node) code \"wide\" \"a value\"\npct_value(c) :- kind(c, \"call\").\nWide(v) :- pct_value(v).");
+    let pcts = policy("pcts", ".violation Pct(at: node) code \"pct\" \"a percent format\"\nPct(v) :- pct_value(v).");
+    let calls = policy("calls", ".violation Call(at: node) code \"call\" \"a call\"\nCall(c) :- kind(c, \"call\").");
+    let found = |report: &serde_json::Value| -> Vec<(String, u64)> {
+        let mut found: Vec<(String, u64)> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0))).collect();
+        found.sort();
+        found
+    };
+    let paths = [wide, pcts, calls];
+    let run = |paths: &[PathBuf], out: &str| crate::code_rule_dsl::tools::run_policies(paths, &src, &root.join(out), &serde_json::Value::Null).unwrap();
+    let batch = run(&paths, "out");
+    let alone: Vec<serde_json::Value> = paths.iter().enumerate().map(|(k, p)| run(std::slice::from_ref(p), &format!("alone{k}"))).collect();
+    let _ = std::fs::remove_dir_all(&root);
+    let together: Vec<u64> = batch["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(together, [1, 2, 2], "{batch:#}");
+    let mut each: Vec<(String, u64)> = alone.iter().flat_map(found).collect();
+    each.sort();
+    assert_eq!(found(&batch), each, "{batch:#}");
+    let f = |c: &str, l: u64| (c.to_owned(), l);
+    assert_eq!(found(&alone[0]), [f("wide", 1), f("wide", 2)], "{:#}", alone[0]);
+    assert_eq!(found(&alone[1]), [f("pct", 1)], "{:#}", alone[1]);
+    assert_eq!(found(&alone[2]), [f("call", 2)], "{:#}", alone[2]);
+}
+
+/// A policy that reads the file system (`dir_entry`) finds in a pack, in either order, what it finds alone.
+#[test]
+fn a_policy_that_reads_the_file_system_finds_in_a_pack_in_either_order_what_it_finds_alone() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrworldpack");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("sub/x.txt"), "x\n").unwrap();
+    std::fs::write(src.join("a.js"), "let s;\ndebugger;\n").unwrap();
+    let policy = |name: &str, body: &str| {
+        let path = dir.join(format!("{name}.rerail"));
+        std::fs::write(&path, format!(".policy \"t:{name}\" revision 1\n.language javascript\n{body}\n")).unwrap();
+        path
+    };
+    let lists = policy(
+        "lists",
+        ".decl walk(d: symbol)\nwalk(\"\").\nwalk(@join(d, n)) :- walk(d), dir_entry(d, n, 1).\n\
+         .violation Listed(at: node, name: symbol) code \"listed\" \"{name}\"\nListed(c, n) :- kind(c, \"debugger_statement\"), walk(d), dir_entry(d, n, 0).\n\
+         .violation Top(at: node, name: symbol) code \"top\" \"{name}\"\nTop(c, n) :- kind(c, \"debugger_statement\"), dir_entry(\"\", n, 1).",
+    );
+    let stops = policy("stops", ".violation Stop(at: node) code \"stop\" \"stop\"\nStop(n) :- kind(n, \"debugger_statement\").");
+    let found = |report: &serde_json::Value| -> Vec<(String, String, u64)> {
+        let mut found: Vec<(String, String, u64)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["message"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0)))
+            .collect();
+        found.sort();
+        found
+    };
+    let run = |paths: &[std::path::PathBuf], out: &str| crate::code_rule_dsl::tools::run_policies(paths, &src, &dir.join(out), &serde_json::Value::Null).unwrap_or_else(|e| panic!("{out}: {e}"));
+    let mut alone: Vec<_> = [&lists, &stops].into_iter().enumerate().flat_map(|(k, p)| found(&run(std::slice::from_ref(p), &format!("alone{k}")))).collect();
+    alone.sort();
+    let first = run(&[lists.clone(), stops.clone()], "first");
+    let second = run(&[stops.clone(), lists.clone()], "second");
+    let _ = std::fs::remove_dir_all(&dir);
+    let e = |c: &str, m: &str, l: u64| (c.to_owned(), m.to_owned(), l);
+    assert_eq!(alone, [e("listed", "a.js", 2), e("listed", "x.txt", 2), e("stop", "stop", 2), e("top", "sub", 2)]);
+    assert_eq!(found(&first), alone, "{first:#}");
+    assert_eq!(found(&second), alone, "{second:#}");
+    let together = |report: &serde_json::Value| -> Vec<u64> { report["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect() };
+    assert_eq!(together(&first), [2, 2], "one pack: {first:#}");
+    assert_eq!(together(&second), [2, 2], "one pack: {second:#}");
 }

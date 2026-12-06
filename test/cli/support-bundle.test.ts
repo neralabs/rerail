@@ -169,7 +169,7 @@ function busyHistory(world: Fixture, count: number): void {
     database.$client.transaction(() => {
       for (let index = 0; index < count; index += 1) {
         const checkoutPath = join(world.root, "worktrees", `feature-${index}`);
-        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1 }).run();
+        database.insert(checkouts).values({ checkoutPath, repositoryKey: world.repositoryKey, cloneId: `clone-${index}`, started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
       }
       database.insert(sessions).values({ sessionId: SESSION, host: "claude-code", cwd: world.repo, repositoryId: world.repositoryKey, startedAt: 1 }).run();
       for (let index = 0; index < 1_000; index += 1) {
@@ -299,7 +299,7 @@ describe("rerail support-bundle", () => {
     expect(bundle.session?.timeline).toContainEqual(expect.objectContaining({ kind: "steering-delivered", ruleIds: ["eslint-eqeqeq"] }));
     expect(bundle.session?.steers).toEqual([{ mechanism: "message", requested: "steer", ruleIds: ["eslint-eqeqeq"], text: STEER }]);
     const audit = bundle.session?.audits[0];
-    expect(audit).toMatchObject({ scope: "ai-output", mode: "steer", status: "completed", pathCount: 2, ruleCount: 1, failuresOmitted: 0 });
+    expect(audit).toMatchObject({ scope: "ai-output", mode: "steer", status: "completed", pathCount: 2, ruleCount: 1, failuresOmitted: 0, attribution: null, logReason: null, claimantCount: 0 });
     expect(audit?.violations[0]).toEqual({ ruleId: "eslint-eqeqeq", clauseId: "eqeqeq", code: "eqeqeq", mode: "steer", path: "src/app.ts", line: 3, column: 5 });
     expect(audit?.failures[0]).toMatchObject({ code: "adapter-error", stage: "parse", path: "src/app.ts" });
   });
@@ -596,6 +596,22 @@ describe("rerail support-bundle", () => {
     const { bundle, text } = await run(world);
     expect(bundle.rerail.skippedPacks).toEqual([expect.objectContaining({ package: "@neralabs/rerail-pack-broken", version: "1.2.3", reason: expect.any(String) })]);
     expect(text).not.toContain(world.home);
+  });
+
+  it("names a pack left out by a list of installed packs that is no JSON with a fixed reason, never the list's characters", async () => {
+    const world = await fixture();
+    const pack = join(world.home, "packs", "node_modules", "@acme", "rerail-pack-billing-rules");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "package.json"), JSON.stringify({ name: "@acme/rerail-pack-billing-rules", version: "1.4.0" }));
+    // The quote that opens the pack's spec damaged: the parser's message would quote the folder it came from.
+    writeFileSync(join(world.home, "packs", "package.json"), '{"dependencies":{"@acme/rerail-pack-billing-rules":#file:../../work/acme-pack"}}');
+    const { bundle, text } = await run(world);
+    expect(bundle.rerail.skippedPacks).toEqual([{
+      package: "@acme/rerail-pack-billing-rules",
+      version: "1.4.0",
+      reason: expect.stringMatching(/package\.json cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; /u) as string,
+    }]);
+    expect(text).not.toContain("file:../");
   });
 
   it("finds the steers from the checkout's root when the session ran in a folder inside it", async () => {

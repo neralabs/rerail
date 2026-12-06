@@ -247,18 +247,22 @@ pub fn convert_rr_with(rules: &[(std::path::PathBuf, Option<std::path::PathBuf>)
     }).collect())
 }
 
+/// A program the reader passed, typed: each variable one domain (a kind, a name, …), as a run checks when it plans
+/// (`plan::lower::domains_of`), pruned first, as a run is (a library's relation the outputs do not read is not planned).
+/// The error a run would stop with.
+pub fn types_checked(program: &std::sync::Arc<super::logic::program_image::Version>) -> Result<(), String> {
+    let combined = super::logic::plan::corpus::combine_read_program(program).map_err(|e| e.to_string())?;
+    let pruned = super::logic::plan::corpus::preparation::pruned(combined)?;
+    super::logic::plan::lower::domains_of(&pruned).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Check every requested rule and report every refusal. A reader success is not execution parity.
 pub fn check_rr(paths: &[std::path::PathBuf]) -> serde_json::Value {
     serde_json::Value::Array(paths.iter().map(|path| {
         match super::logic::rr::read_file(path) {
-            // A program the reader passes still has to type: each variable one domain (a kind, a name, …), as a run
-            // checks when it plans (`plan::lower::domains`). A run would stop there, so the check does too.
-            Ok((program, _)) if let Err(error) = super::logic::plan::corpus::combine_read_program(&program)
-                .map_err(|e| e.to_string())
-                // Pruned first, as a run is: a library's relation the outputs do not read is not planned.
-                .and_then(super::logic::plan::corpus::preparation::pruned)
-                .and_then(|pruned| super::logic::plan::lower::domains_of(&pruned).map(|_| ()).map_err(|e| e.to_string())) =>
-            {
+            // A program the reader passes still has to type (`types_checked`): a run would stop there, so the check
+            // does too.
+            Ok((program, _)) if let Err(error) = types_checked(&program) => {
                 serde_json::json!({"path": path, "status": "types-failed", "error": error})
             }
             Ok((program, files)) => serde_json::json!({
@@ -432,11 +436,21 @@ impl PolicyInvocation {
 /// The findings of the run whose outputs are in `dir`, as the CLI reports them: every finding relation's rows
 /// (`rr::lower::findings`), each as its JSON object.
 pub fn diagnostics(dir: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
-    let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(dir).map_err(|e| e.to_string())?;
-    diagnostic_rows(&outputs)
+    reported(dir, std::path::Path::new(""), &super::rr_host::suppressions::Suppressions::default()).map(|(kept, _)| kept)
 }
 
-fn diagnostic_rows(outputs: &crate::code_rule_dsl::logic::plan::output::Outputs) -> Result<Vec<serde_json::Value>, String> {
+/// [`diagnostics`], split in those the linters' comments their `suppress` lines name keep and those they drop (the
+/// findings layer's stage, `rr_host::suppressions`), over the files under `root`.
+fn reported(dir: &std::path::Path, root: &std::path::Path, suppressions: &super::rr_host::suppressions::Suppressions) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
+    let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(dir).map_err(|e| e.to_string())?;
+    reported_rows(&outputs, root, suppressions)
+}
+
+fn reported_rows(
+    outputs: &crate::code_rule_dsl::logic::plan::output::Outputs,
+    root: &std::path::Path,
+    suppressions: &super::rr_host::suppressions::Suppressions,
+) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
     let spans: std::collections::HashMap<_, _> = outputs.rows("rr_scan_span").iter().filter_map(|row| {
         Some(((row.get(0).text()?, row.raw(1)), serde_json::json!({
             "start": { "line": row.get(2).int()?, "column": row.get(3).int()? },
@@ -444,19 +458,25 @@ fn diagnostic_rows(outputs: &crate::code_rule_dsl::logic::plan::output::Outputs)
             "text": row.get(6).text()?,
         })))
     }).collect();
-    let mut all = Vec::new();
-    for rel in outputs.names().into_iter().filter(|r| super::logic::rr::is_diagnostic(r)) {
-        for row in outputs.rows(rel) {
-            let mut finding = diagnostic(rel, &row)?;
-            if matches!(row.get(5), crate::code_rule_dsl::logic::plan::output::Value::Node(_))
-                && let Some(span) = row.get(3).text().and_then(|path| spans.get(&(path, row.raw(5))))
-            {
-                finding["span"] = span.clone();
-            }
-            all.push(finding);
+    let named: Vec<(String, crate::code_rule_dsl::logic::plan::output::Row<'_>)> = outputs
+        .names()
+        .into_iter()
+        .filter(|r| super::logic::rr::is_diagnostic(r))
+        .flat_map(|rel| outputs.rows(rel).into_iter().map(move |row| (rel.to_owned(), row)))
+        .collect();
+    let rows: Vec<_> = named.iter().map(|(_, row)| row.clone()).collect();
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for ((rel, row), suppressed) in named.iter().zip(suppressions.suppressed(root, &rows)) {
+        let mut finding = diagnostic(rel, row)?;
+        if matches!(row.get(5), crate::code_rule_dsl::logic::plan::output::Value::Node(_))
+            && let Some(span) = row.get(3).text().and_then(|path| spans.get(&(path, row.raw(5))))
+        {
+            finding["span"] = span.clone();
         }
+        let into = if suppressed { &mut dropped } else { &mut kept };
+        into.push(finding);
     }
-    Ok(all)
+    Ok((kept, dropped))
 }
 
 /// A finding's row as its JSON object: `policy`, `clause`, `code`, `path`, `line`, `at`, `tag` (`null` for none),
@@ -561,6 +581,9 @@ pub fn run_program_checked(
         typing::file_local::Binding,
     };
     let metadata = rr::metadata(&*program).map_err(|e| e.to_string())?;
+    let mut suppressions = super::rr_host::suppressions::Suppressions::default();
+    let program_settings = ProgramFields::settings(&*program);
+    suppressions.add(program_settings.iter().map(|(key, text)| (key.as_str(), text.as_str())))?;
     // `scanSpans`: each finding at a node also gets its node's span and text (`rr_scan_span`), for a scan's report.
     if options["scanSpans"] == true {
         let mut rules = String::from(".decl rr_report_location(n: node, l: number, c: number, el: number, ec: number)\n.input rr_report_location\n.decl rr_scan_span(p: symbol, n: node, l: number, c: number, el: number, ec: number, matched: symbol)\n.output rr_scan_span\n");
@@ -620,11 +643,11 @@ pub fn run_program_checked(
         let report = if out.as_os_str().is_empty() {
             let (report, bytes) = corpus::run_policy_image(&handed, root, binding, &options)?;
             let outputs = super::logic::plan::output::Outputs::of(&bytes)?;
-            rows.extend(diagnostic_rows(&outputs)?);
+            rows.extend(reported_rows(&outputs, root, &suppressions)?.0);
             report
         } else {
             let report = corpus::run_read(&handed, root, dir, "program", binding, 1 << 18, &Default::default(), &options)?;
-            rows.extend(diagnostics(dir)?);
+            rows.extend(reported(dir, root, &suppressions)?.0);
             report
         };
         files_read += report.files;
@@ -698,7 +721,15 @@ pub fn run_policies(
     let mut failed: Vec<Option<String>> = paths.iter().map(|_| None).collect();
     for group in groups.iter().filter(|g| g.members.len() > 1) {
         // A failed pack can still contain policies that succeed on their own.
-        match invocation.evaluate(|root| run_pack(paths, &texts, group, root, out, options)) {
+        match invocation.evaluate(|root| {
+            let Some(each) = run_pack(paths, &texts, group, root, out, options)? else {
+                return Ok(None);
+            };
+            let Some(mut dropped) = pack_suppressed(group, root, out)? else {
+                return Ok(None);
+            };
+            Ok(Some(each.into_iter().map(|(found, run)| (kept(found, &mut dropped), run)).collect::<Vec<_>>()))
+        }) {
             Ok(Some(each)) => {
                 for (&k, found) in group.members.iter().zip(each) {
                     done[k] = Some(found);
@@ -756,16 +787,57 @@ fn single_policy_report(path: &Path, report: &serde_json::Value) -> (Vec<serde_j
     (report["diagnostics"].as_array().cloned().unwrap_or_default(), run)
 }
 
+/// The findings of `group`'s pack that the linters' comments its members' `suppress` lines name drop
+/// (`rr_host::suppressions`), read from the pack's runs where `run_pack` places them: the first dialect's in
+/// `out/pack-<first member>`, each other's in its label's folder below it. `None` where a member's line does not
+/// read: the group's policies then run alone, and that one meets its error there.
+fn pack_suppressed(group: &PolicyGroup, root: &std::path::Path, out: &std::path::Path) -> Result<Option<Vec<serde_json::Value>>, ProgramRunError> {
+    let mut suppressions = super::rr_host::suppressions::Suppressions::default();
+    for metadata in &group.metadata {
+        // A member's settings as its record holds them (`rr::metadata`): `[key, text]` pairs.
+        let settings: Vec<(&str, &str)> = metadata["settings"].as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?))).collect();
+        if suppressions.add(settings.iter().copied()).is_err() {
+            return Ok(None);
+        }
+    }
+    if suppressions.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let dir = out.join(format!("pack-{}", group.members[0]));
+    let mut dropped = Vec::new();
+    for run in group.dialects.iter().skip(1).map(|label| dir.join(label)).chain([dir.clone()]) {
+        dropped.extend(reported(&run, root, &suppressions)?.1);
+    }
+    Ok(Some(dropped))
+}
+
+/// A member's findings (`run_pack`'s, in their order) less those of `dropped`, each taken from `dropped` as it is met.
+/// A finding names its policy, so one member's never drops another's.
+fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    found
+        .into_iter()
+        .filter(|finding| match dropped.iter().position(|d| d == finding) {
+            Some(at) => {
+                dropped.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
 /// Policies of a batch that run as one pack: one language, the same dialects with files in scope, the same guest
 /// requests (`rr::GuestAsks`), each with its own policy id (its findings are told apart by it) and findings declared.
 /// `members` index the batch's paths; `metadata` is each one's; `dialects` the runs a policy alone makes
-/// (`corpus::run_dialects`: none for a language of one dialect).
+/// (`corpus::run_dialects`: none for a language of one dialect); `alone`: a group of one policy that no pack takes
+/// (`Joined::alone`).
 struct PolicyGroup {
     members: Vec<usize>,
     ids: Vec<String>,
     metadata: Vec<serde_json::Value>,
     dialects: Vec<&'static str>,
     asks: super::logic::rr::GuestAsks,
+    alone: bool,
 }
 
 /// The batch's policies (`texts`, as `program_texts` reads them) grouped by the grammar each run reads (decision
@@ -774,55 +846,77 @@ struct PolicyGroup {
 /// for its header only (`rr::Text::header`: its directives and declarations, no clause) and its clauses' guest reads,
 /// which is all a group needs before its run. A pack makes one set of guests for all its programs, and a rule that
 /// reaches a guest reads all of them: programs that ask for different guests would each read the others'. A policy
-/// whose own clauses ask for guests runs in a group of its own. The corpus is listed once for all of them.
+/// whose own clauses ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group of its
+/// own. The corpus is listed once for all of them.
 /// Findings are told apart by their policy's `.policy` id, so a group holds each id once (one policy of none). A
 /// policy whose header does not read, has an id another of its grammar has, or declares no findings runs as `run_rr`
 /// runs it (and fails there with its own error).
 fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json::Value) -> Vec<PolicyGroup> {
-    use super::logic::{plan::corpus, rr};
-    let listing: std::cell::OnceCell<corpus::CorpusFiles> = std::cell::OnceCell::new();
-    let files = || -> super::logic::plan::Result<corpus::CorpusFiles> {
-        if let Some(f) = listing.get() {
-            return Ok(f.clone());
-        }
-        let f = corpus::corpus_files(root)?;
-        let _ = listing.set(f.clone());
-        Ok(f)
-    };
+    let listing: std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles> = std::cell::OnceCell::new();
+    let files = || listed(&listing, root, options);
     let mut groups: Vec<(&'static str, PolicyGroup)> = Vec::new();
     for (k, text) in texts.iter().enumerate() {
-        let own = rr::text_header(text).ok();
-        let joined = own.and_then(|own| {
-            let settings = ProgramFields::settings(&*own);
-            let language = corpus::run_language(root, &*own, &with_reuse(options)).ok()?;
-            // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
-            // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects
-            // make the same runs, each one pack.
-            let dialects = corpus::run_dialects_in(&files, &*own, &with_reuse(options)).ok()?;
-            let id = settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
-            let findings = own.output_names().iter().any(|o| rr::is_diagnostic(o));
-            let metadata = rr::metadata(&*own).ok()?;
-            let asks = rr::guest_asks(text).ok()?;
-            findings.then_some((language, dialects, id, metadata, asks))
-        });
-        match joined {
-            Some((language, dialects, id, metadata, asks)) if !groups.iter().any(|(_, g)| g.ids.contains(&id)) => {
-                let at = match groups.iter().position(|(l, g)| *l == language && g.dialects == dialects && g.asks == asks && !asks.own) {
-                    Some(at) => at,
-                    None => {
-                        groups.push((language, PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects, asks }));
-                        groups.len() - 1
-                    }
-                };
-                let group = &mut groups[at].1;
-                group.members.push(k);
-                group.ids.push(id);
-                group.metadata.push(metadata);
-            }
-            _ => {}
+        let Some(joined) = Joined::of(text, root, options, &files) else { continue };
+        if groups.iter().any(|(_, g)| g.ids.contains(&joined.id)) {
+            continue;
         }
+        let group = joined.group(&mut groups);
+        group.members.push(k);
+        group.ids.push(joined.id);
+        group.metadata.push(joined.metadata);
     }
     groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// The corpus `root`'s listing for the batch's runs (`corpus::run_listing`), listed at the first ask and kept in
+/// `listing`.
+fn listed(listing: &std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles>, root: &std::path::Path, options: &serde_json::Value) -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles> {
+    if let Some(f) = listing.get() {
+        return Ok(f.clone());
+    }
+    let f = super::logic::plan::corpus::run_listing(root, options)?;
+    let _ = listing.set(f.clone());
+    Ok(f)
+}
+
+/// What groups a policy of a batch (`policy_groups`): its grammar, its dialects' runs, its id, its metadata, its guest
+/// requests, and whether it runs alone: its own clauses add rules or facts to a relation a library file it includes
+/// declares closed (decision 0263, `rr::adds_to_closed`).
+struct Joined {
+    language: &'static str,
+    dialects: Vec<&'static str>,
+    id: String,
+    metadata: serde_json::Value,
+    asks: super::logic::rr::GuestAsks,
+    alone: bool,
+}
+
+impl Joined {
+    /// Policy `text`'s, over `root` (listed by `files`) with `options`; `None` where its header does not read or it
+    /// declares no findings.
+    fn of(text: &str, root: &std::path::Path, options: &serde_json::Value, files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>) -> Option<Joined> {
+        use super::logic::{plan::corpus, rr};
+        let rr::Grouping { header: own, asks, alone } = rr::grouping(text).ok()?;
+        let settings = ProgramFields::settings(&*own);
+        let language = corpus::run_language(root, &*own, &with_reuse(options)).ok()?;
+        let dialects = corpus::run_dialects_in(files, &*own, &with_reuse(options)).ok()?;
+        let id = settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
+        let metadata = rr::metadata(&*own).ok()?;
+        own.output_names().iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, alone })
+    }
+
+    /// Its group among `groups`: the one of its grammar, dialects and guest requests, else a new one; a new one of its
+    /// own where its own clauses ask for guests or it runs alone.
+    fn group<'g>(&self, groups: &'g mut Vec<(&'static str, PolicyGroup)>) -> &'g mut PolicyGroup {
+        let own = self.asks.own || self.alone;
+        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects == self.dialects && g.asks == self.asks && !own && !g.alone);
+        let at = at.unwrap_or_else(|| {
+            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects: self.dialects.clone(), asks: self.asks.clone(), alone: own };
+            groups.push((self.language, group));
+            groups.len() - 1
+        });
+        &mut groups[at].1
+    }
 }
 
 /// A pack's member's run (`run_pack`): its findings, and its run's record.
@@ -991,14 +1085,7 @@ fn dialect_runs(programs: &[&str], root: &std::path::Path, options: &serde_json:
     use super::language::CodeRuleLanguage;
     use super::logic::plan::corpus;
     let listing: std::cell::OnceCell<corpus::CorpusFiles> = std::cell::OnceCell::new();
-    let files = || -> super::logic::plan::Result<corpus::CorpusFiles> {
-        if let Some(f) = listing.get() {
-            return Ok(f.clone());
-        }
-        let f = corpus::corpus_files(root)?;
-        let _ = listing.set(f.clone());
-        Ok(f)
-    };
+    let files = || listed(&listing, root, options);
     let language_line = |text: &str| text.lines().position(|l| l.trim_start().starts_with(".language "));
     let mut base: Vec<String> = Vec::new();
     let mut by: Vec<(&'static str, Vec<String>)> = Vec::new();
@@ -2745,6 +2832,173 @@ mod settings_tests {
             let usage = run(&args).unwrap_err();
             assert!(usage.starts_with("usage: rerail-engine run-policies [--tool-calls <calls.json>]"), "{args:?}: {usage}");
         }
+    }
+
+    /// `parsed(r, "compiled-view", p)` reaches a Blade template's compiled program, and `nearest` reads PHP's kinds
+    /// over it: the closure's return is found, the template's own is not.
+    #[test]
+    fn run_policies_finds_nearest_over_a_blade_templates_compiled_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        std::fs::create_dir_all(at("root")).unwrap();
+        std::fs::write(at("root/a.blade.php"), "@php $f = function ($v) { return $v; }; @endphp\n@php return 1; @endphp\n").unwrap();
+        std::fs::write(
+            at("p.rerail"),
+            ".policy \"t:blade-nearest\" revision 1\n.language blade\n.decl fn_kind(k: symbol)\nfn_kind(\"anonymous_function\"). fn_kind(\"program\").\n\
+             .violation Ret(at: node) code \"ret\" \"a return in a closure\"\n\
+             Ret(n) :- kind(r, \"document\"), parsed(r, \"compiled-view\", p), within(n, p), kind(n, \"return_statement\"), nearest(n, f, fn_kind), kind(f, \"anonymous_function\").\n",
+        )
+        .unwrap();
+        let args = ["run-policies", &at("root"), &at("out"), &at("p.rerail")].map(str::to_owned);
+        let out = super::cli_in(&args, &mut Default::default(), &Default::default()).0.unwrap_or_else(|e| panic!("the policy runs: {e}"));
+        let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["runs"][0]["files"], 1, "{report:#}");
+        assert_eq!(report["diagnostics"].as_array().map(Vec::len), Some(1), "{report:#}");
+    }
+
+    fn guest_policy(source: &str, file: &str, policy: &str) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(file), source).unwrap();
+        let rule = dir.path().join("policy.rerail");
+        std::fs::write(&rule, policy).unwrap();
+        let args = ["run-policies".to_owned(), root.display().to_string(), dir.path().join("out").display().to_string(), rule.display().to_string()];
+        serde_json::from_str(&super::cli_in(&args, &mut Default::default(), &Default::default()).0.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn parsed_annotations_keep_their_literal_values() {
+        let report = guest_policy(
+            r#"x: "'foo'.encode('utf-8')""#,
+            "a.py",
+            ".policy \"annotation-values\" revision 1\n.language python\n\
+             .violation Str(at: node, v: symbol) code \"str\" \"{v}\"\n\
+             Str(s, v) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), kind(n, \"string\"), value(n, v).\n",
+        );
+        let mut values: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+        values.sort_unstable();
+        assert_eq!(values, ["foo", "utf-8"], "{report:#}");
+    }
+
+    #[test]
+    fn a_trailing_comment_does_not_hide_the_annotation_wrapper() {
+        let report = guest_policy(
+            "x: \"\"\"\n    list[int] # Comment\"\"\"",
+            "a.pyi",
+            ".policy \"annotation-comment\" revision 1\n.language python\n\
+             .violation Parsed(at: node) code \"parsed\" \"parsed\"\n\
+             Parsed(s) :- kind(s, \"string\"), parsed(s, \"annotation\", r), kind(r, \"subscript\").\n",
+        );
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1, "{report:#}");
+    }
+
+    #[test]
+    fn a_kind_bound_through_a_field_matches_in_parsed_annotations() {
+        let report = guest_policy(
+            "x: 'f(1)'\ny: 'f(1)'\nz = g(2)\n",
+            "a.py",
+            ".policy \"annotation-args\" revision 1\n.language python\n\
+             .violation Arg(at: node) code \"arg\" \"arg\"\n\
+             Arg(c) :- kind(s, \"string\"), parsed(s, \"annotation\", c), kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n\
+             .violation Host(at: node) code \"host\" \"host\"\n\
+             Host(c) :- kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n",
+        );
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap().to_owned(), d["line"].as_u64().unwrap())).collect();
+        found.sort_unstable();
+        let want: Vec<(String, u64)> = vec![("arg".into(), 1), ("arg".into(), 2), ("host".into(), 3)];
+        assert_eq!(found, want, "{report:#}");
+    }
+
+    #[test]
+    fn python_ast_rules_only_report_python_files_in_a_mixed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.py"), "f(1)\n").unwrap();
+        std::fs::write(root.join("b.js"), "f(1);\n").unwrap();
+        let rule = dir.path().join("policy.rerail");
+        std::fs::write(
+            &rule,
+            ".policy \"matcher-grammars\" revision 1\n.language python\n.scope \"**/*.py\", \"**/*.js\"\n\
+             .violation Seen(at: node) code \"seen\" \"seen\"\n\
+             Seen(n) :- (kind(n, \"module\") ; kind(n, \"program\")).\n\
+             .violation Call(at: node) code \"call\" \"call\"\n\
+             Call(c) :- kind(c, \"call\"), field(c, \"arguments\", a), kind(a, \"argument_list\").\n",
+        )
+        .unwrap();
+        let args = ["run-policies".to_owned(), root.display().to_string(), dir.path().join("out").display().to_string(), rule.display().to_string()];
+        let report: serde_json::Value = serde_json::from_str(&super::cli_in(&args, &mut Default::default(), &Default::default()).0.unwrap()).unwrap();
+        assert_eq!(report["runs"][0]["files"], 1, "language routing excludes JavaScript before matching: {report:#}");
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["path"].as_str().unwrap().to_owned(), d["code"].as_str().unwrap().to_owned())).collect();
+        found.sort_unstable();
+        assert_eq!(found, [("a.py".into(), "call".into()), ("a.py".into(), "seen".into())], "{report:#}");
+    }
+
+    #[test]
+    fn python_parse_functor_rejects_prose_and_accepts_statements() {
+        let report = guest_policy(
+            "",
+            "a.py",
+            ".policy \"comment-parser\" revision 1\n.language python\n\
+             .decl sample(s: symbol)\n\
+             sample(\"SIM103 (but not fixable)\"). sample(\"(See: http://example.test/revision)\"). sample(\"x = 1\").\n\
+             .violation Code(at: node, s: symbol) code \"code\" \"{s}\"\n\
+             Code(n, s) :- kind(n, \"module\"), sample(s), @py_parses(s) = 1.\n",
+        );
+        let code: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+        assert_eq!(code, ["x = 1"], "{report:#}");
+    }
+
+    #[test]
+    fn python_ast_matchers_do_not_read_a_sql_value_tape() {
+        let report = guest_policy(
+            "host_name = 1\nsql = \"SELECT guest_only FROM users\"\n",
+            "a.py",
+            r#".policy "foreign-grammar" revision 1
+.language python
+.decl sql_guest(d: number)
+sql_guest(d) :- kind(s, "string"), value(s, q), t = @parse("sql", q), tape_of(d, t).
+.violation Parsed(at: span) code "sql" "parsed"
+Parsed(@place("a.py", 1)) :- sql_guest(d), node(d, n, "identifier", _, _), text(n, "guest_only").
+.violation Host(at: node) code "host" "host"
+Host(n) :- ast(n, {"language":"python","rule":{"kind":"identifier"}}), text(n, "host_name").
+.violation Foreign(at: span) code "foreign" "foreign"
+Foreign(@place("a.py", 1)) :- sql_guest(d), ast(d, n, {"language":"python","rule":{"kind":"identifier"}}).
+"#,
+        );
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap(), d["line"].as_u64().unwrap())).collect();
+        found.sort_unstable();
+        assert_eq!(found, [("host", 1), ("sql", 1)], "the SQL identifier exists but is not a Python AST match: {report:#}");
+    }
+
+    #[test]
+    fn python_consecutive_names_functor_distinguishes_prose_from_tokens() {
+        let report = guest_policy(
+            "",
+            "a.py",
+            ".policy \"tokenizer-functor\" revision 1\n.language python\n.decl sample(s: symbol)\n\
+             sample(\"two names\"). sample(\"exceptions we've seen\"). sample(\"this is code\"). sample(\"b'x'\"). sample(\"call(x)\").\n\
+             .violation Prose(at: node, s: symbol) code \"prose\" \"{s}\"\n\
+             Prose(n, s) :- kind(n, \"module\"), sample(s), @py_consecutive_names(s) = 1.\n",
+        );
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+        found.sort_unstable();
+        assert_eq!(found, ["exceptions we've seen", "two names"], "{report:#}");
+    }
+
+    #[test]
+    fn blade_library_values_do_not_need_a_redundant_reader() {
+        let report = guest_policy(
+            "@if (1 === 1) x @endif",
+            "a.blade.php",
+            ".policy \"blade-values\" revision 1\n.language blade\n\
+             #include \"blade/values.rerail\"\n\
+             .violation I(at: node, v: symbol) code \"I\" \"{v}\"\n\
+             I(n, v) :- php_value(n, \"int\", v), blade_code(n).\n",
+        );
+        let values: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+        assert_eq!(values, ["1", "1"], "{report:#}");
     }
 }
 

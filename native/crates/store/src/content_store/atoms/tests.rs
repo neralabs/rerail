@@ -855,3 +855,27 @@ fn a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql()
     atoms.run_over();
     assert_eq!(stored(&path).get(made[0] as usize).map(String::as_str), Some("in the waves"));
 }
+
+/// A connection that read its database's identity just before a store was made there (by another thread, as runs at
+/// once each open the process's new store, or by another process) found none. Kept, that read was the file's
+/// identity for its life: every connection opened on the store later took atoms of its own (none's), and the store's
+/// writes appended their pending atoms in one arena while each connection's commit hook guarded another, so a wave's
+/// commit was refused (decision 0049). The read is made again, and every connection's atoms are the store's.
+#[test]
+fn an_identity_read_as_the_store_is_made_is_read_again() {
+    let path = path("identity-race");
+    let made: std::rc::Rc<std::cell::RefCell<Option<ContentStore>>> = Default::default();
+    let early = rusqlite::Connection::open(&path).unwrap();
+    let (store_path, slot) = (path.to_path_buf(), std::rc::Rc::clone(&made));
+    super::AFTER_IDENTITY_READ.with(|s| *s.borrow_mut() = Some(Box::new(move || *slot.borrow_mut() = Some(ContentStore::open(&store_path).unwrap()))));
+    let early_atoms = super::Atoms::attach(&early).unwrap();
+    let store = made.borrow_mut().take().expect("the store made between the read and its keeping");
+    assert!(std::sync::Arc::ptr_eq(&early_atoms, &store.atoms), "the read from before the store is made again");
+    let mut later = rusqlite::Connection::open(&path).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&super::Atoms::install(&mut later).unwrap(), &store.atoms), "a later connection's commit hook guards the store's atoms");
+    // A write on it with the store's atoms pending appends them, and its commit is not refused.
+    store.intern_atoms(&["pending as the later connection writes"]).unwrap();
+    later.execute_batch("BEGIN IMMEDIATE; CREATE TABLE written(x INTEGER); INSERT INTO written VALUES (1);").unwrap();
+    super::commit(&later).unwrap();
+    assert!(!store.atoms.pending());
+}

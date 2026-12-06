@@ -294,11 +294,7 @@ fn capture_lab_corpus() {
         .map(|name| (name.clone(), super::tests::put(&store, &std::fs::read_to_string(corpus.join(name)).unwrap(), GrammarDialect::Python).0))
         .collect::<std::collections::BTreeMap<_, _>>();
     let pack = crate::source_tree::native().join("../packs/python");
-    let mut documents = Vec::new();
-    for dir in [pack.join("rules"), pack.join("candidates/rules")] {
-        documents.extend(std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")));
-    }
-    documents.sort();
+    let documents = crate::code_rule_dsl::test_support::json_rule_documents(&pack);
     let compiled = documents
         .iter()
         .filter_map(|path| {

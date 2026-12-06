@@ -41,8 +41,6 @@ export interface PresentationCounts {
   rules: number | null;
   /** Steers delivered in this session; null when the history cannot establish a total. */
   steered: number | null;
-  /** Rules and packs on in the session's checkout that run in Log waiting for the person's approval; null when unknown. */
-  awaitingApproval: number | null;
 }
 
 export interface SessionPresentation {
@@ -58,6 +56,11 @@ export interface SessionPresentation {
   repositoryState: RepositoryStartState | null;
   /** Counts behind an `on` footer; null in every other state. */
   counts: PresentationCounts | null;
+  /**
+   * False where the daemon reads the session's checkout as one a coding agent's session recorded by its remote alone,
+   * shown as not set up; absent anywhere else.
+   */
+  accepted?: false;
 }
 
 export interface PresentationRequest {
@@ -217,9 +220,8 @@ function conflictSegment(dashboard: URL, { conflicts, summary }: NonNullable<z.i
 }
 
 /**
- * `R E R A I L ● 26 rules · worktree · 2 to approve`, with each rule overlay in force in the checkout after the count
- * (linked to its pack page), what runs in Log waiting for a person's approval (linked to Overview, which lists it),
- * `steered N×` only once Rerail has steered in this session (A1f), and Merge Assist's segment while the checkout has an
+ * `R E R A I L ● 26 rules · worktree · steered 3×`, with each rule overlay in force in the checkout after the count
+ * (linked to its pack page), `steered N×` only once Rerail has steered in this session (A1f), and Merge Assist's segment while the checkout has an
  * open conflict that is not quiet (`conflictSegment`).
  */
 function onPresentation(
@@ -240,7 +242,6 @@ function onPresentation(
     packPage.hash = `pack/${encodeURIComponent(label)}`;
     items.push({ text: label, url: packPage.href });
   }
-  if ((hud.awaitingApproval ?? 0) > 0) items.push({ text: `${hud.awaitingApproval} to approve`, url: rulesDashboardUrl(origin, scope) });
   if (hud.steeringCount === null) items.push({ text: "steering unavailable", url: sessionUrl });
   else if (hud.steeringCount > 0) items.push({ text: `steered ${hud.steeringCount}×`, url: sessionUrl });
   if (hud.mergeAssist !== undefined) {
@@ -251,7 +252,7 @@ function onPresentation(
   items.push(...health.map(text => ({ text, url: null })));
   return presentation({
     status: "on", brandUrl: sessionUrl, items, presence, repositoryState: "started",
-    counts: { rules: hud.activeRuleCount, steered: hud.steeringCount, awaitingApproval: hud.awaitingApproval ?? null },
+    counts: { rules: hud.activeRuleCount, steered: hud.steeringCount },
   });
 }
 
@@ -385,31 +386,29 @@ async function dashboardScope(daemon: VerifiedDaemon): Promise<RulesDashboardSco
 }
 
 /**
- * What is wrong with the Engine or the latest audit of this checkout; nothing when both are fine. A failed audit says
- * how many failures it had, those its list leaves out included. Coverage gaps of a completed audit are said apart
- * from a failed one: files every rule failed on (blind files), and rules that ran out of work, which the person can
- * simplify, or keep off generated or vendored files.
+ * What is wrong with the Engine or the session's latest audit; nothing when both are fine. The audit is the session's
+ * wherever it ran: an edit in another worktree of the repository is audited under that worktree's root (#642). A failed
+ * audit says how many failures it had, those its list leaves out included. Coverage gaps of a completed audit are said
+ * apart from a failed one: files every rule failed on (blind files), and rules that ran out of work, which the person
+ * can simplify, or keep off generated or vendored files.
  */
-async function healthItems(
-  { audit: run }: PresentedSession, nativeOk: boolean, workspace: string,
-): Promise<string[]> {
-  const items = nativeOk ? [] : ["engine unavailable"];
+function healthItems({ audit }: PresentedSession, nativeOk: boolean): string[] {
+  return [...nativeOk ? [] : ["engine unavailable"], ...audit === null ? [] : auditItems(audit)];
+}
+
+/** What is wrong with an audit (`healthItems`). */
+function auditItems(run: NonNullable<PresentedSession["audit"]>): string[] {
+  const items: string[] = [];
   const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-  try {
-    if (run !== null && await realpath(run.workspaceRoot) !== workspace) throw new Error("Mismatched audit identity");
-    if (run === null) return items;
-    // A completed audit may still list files it read only in part; only a failed one is trouble.
-    if (run.status === "failed") {
-      items.push(run.failureCount > 0 ? `audit failed (${counted(run.failureCount, "failure", "failures")})` : "audit failed");
-    } else {
-      if (run.blindFileCount > 0) items.push(`${counted(run.blindFileCount, "file", "files")} not checked`);
-      if (run.outOfWorkRuleCount > 0) items.push(`${counted(run.outOfWorkRuleCount, "rule", "rules")} ran out of work`);
-      if (run.fileWorkStoppedRuleCount > 0) {
-        items.push(`${counted(run.fileWorkStoppedRuleCount, "rule", "rules")} stopped by file work`);
-      }
+  // A completed audit may still list files it read only in part; only a failed one is trouble.
+  if (run.status === "failed") {
+    items.push(run.failureCount > 0 ? `audit failed (${counted(run.failureCount, "failure", "failures")})` : "audit failed");
+  } else {
+    if (run.blindFileCount > 0) items.push(`${counted(run.blindFileCount, "file", "files")} not checked`);
+    if (run.outOfWorkRuleCount > 0) items.push(`${counted(run.outOfWorkRuleCount, "rule", "rules")} ran out of work`);
+    if (run.fileWorkStoppedRuleCount > 0) {
+      items.push(`${counted(run.fileWorkStoppedRuleCount, "rule", "rules")} stopped by file work`);
     }
-  } catch {
-    items.push("audit unavailable");
   }
   return items;
 }
@@ -430,12 +429,17 @@ const NOT_ON_HERE = "not on here";
 const NOT_SET_UP = "not set up";
 const SET_UP_HINT = "rerail start";
 
-/** `R E R A I L ○ not set up · rerail start`: the rules link opens this repository's rules page to set it up. */
-function notSetUpPresentation(origin: URL, scope: RulesDashboardScope | null, presence: PresentationPresence): SessionPresentation {
-  return presentation({
+/**
+ * `R E R A I L ○ not set up · rerail start`: the rules link opens this repository's rules page to set it up. `accepted`
+ * false where the checkout is one a coding agent's session recorded by its remote alone, which the daemon reads as not
+ * set up: its session-start note says so ({@link presentedSessionNoteRules}).
+ */
+function notSetUpPresentation(origin: URL, scope: RulesDashboardScope | null, presence: PresentationPresence, accepted: false | undefined): SessionPresentation {
+  const shown = presentation({
     status: "not-set-up", items: [{ text: NOT_SET_UP, url: rulesDashboardUrl(origin, scope) }, { text: SET_UP_HINT, url: null }],
     presence, repositoryState: "not-set-up",
   });
+  return accepted === false ? { ...shown, accepted } : shown;
 }
 
 /** The footer in a session that has started where the daemon has not recorded the session's start yet. */
@@ -658,8 +662,7 @@ async function answeredSessionPresentation(
   if (session.sessionId !== sessionId || session.host !== host || !withinCheckout(root, daemon.workspace)) {
     return unavailable("unavailable", "session unavailable", response.presence, "started");
   }
-  // History failure must not discard already verified session counters.
-  const health = await healthItems(answered, native, root);
+  const health = healthItems(answered, native);
   return onPresentation(daemon.origin, answered, response.scope ?? null, response.presence, health);
 }
 
@@ -671,7 +674,7 @@ async function answeredPresentation(answer: LiveResponse, request: PresentationR
   // A session in a repository where Rerail is not started is never recorded, so this comes first.
   if (response.repositoryState === "stopped") return notOnHere(presence, request.onDemand === true);
   // A started checkout that is not set up records its sessions, but no rules run there until it is set up.
-  if (response.repositoryState === "not-set-up") return notSetUpPresentation(daemon.origin, response.scope ?? null, presence);
+  if (response.repositoryState === "not-set-up") return notSetUpPresentation(daemon.origin, response.scope ?? null, presence, response.accepted);
   const context = response.context!;
   // The session-start hook records the session; until it has, Rerail is still starting, not failing (#302).
   if (context.session === null) return unavailable("starting", STARTING, presence, "started");
@@ -724,6 +727,8 @@ export interface RerailSummaryRead {
   presentation: SessionPresentation | null;
   /** The presentation's repository state; without a session, the repository's (`SummaryState`). */
   repositoryState: SummaryState;
+  /** Without a session, false where the daemon read the checkout as one no person accepted (`notSetUpPresentation`). */
+  accepted?: false;
   /**
    * The rules page of the daemon that answered the read, scoped to the repository and checkout its answer names (the
    * repository picker where it names none); null when no daemon answered.
@@ -749,7 +754,8 @@ export interface RerailSummaryRequest {
 export async function readRerailSummary({ host, sessionId, cwd, startState }: RerailSummaryRequest): Promise<RerailSummaryRead> {
   if (sessionId === undefined) {
     const { state, answer } = await daemonRepositoryState(cwd, host);
-    return { presentation: null, repositoryState: await summaryState(state, startState), rulesUrl: rulesPage(answer) };
+    const read: RerailSummaryRead = { presentation: null, repositoryState: await summaryState(state, startState), rulesUrl: rulesPage(answer) };
+    return read.repositoryState === "not-set-up" && answer?.response.accepted === false ? { ...read, accepted: false } : read;
   }
   const { presentation, answer } = await presentationOutcome({ sessionId, host, cwd, onDemand: true, startState });
   return { presentation, repositoryState: presentation.repositoryState, rulesUrl: rulesPage(answer) };
@@ -768,5 +774,6 @@ function rulesPage(answer: LiveResponse | undefined): string | null {
 export async function presentedSessionNoteRules(session: AdapterSession, answered: EventAnswerFacts = {}): Promise<SessionNoteRules> {
   if (answered.sessionNote !== undefined) return answered.sessionNote;
   const presentation = await readPresentation({ sessionId: session.sessionId, host: session.host, cwd: session.cwd, onDemand: true });
-  return presentation.status === "not-set-up" ? { setUp: false } : { setUp: true, ruleCount: presentation.counts?.rules ?? null };
+  if (presentation.status !== "not-set-up") return { setUp: true, ruleCount: presentation.counts?.rules ?? null };
+  return presentation.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
 }

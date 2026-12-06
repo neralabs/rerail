@@ -24,6 +24,7 @@ use crate::kinds::{self, K};
 use crate::scan::{D, Ext, Sc, scan, x};
 use crate::{Refusal, Tape, key};
 use rerail_simd8::swar::{Class, class_end, class_of, run_end};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<T> = Result<T, Refusal>;
@@ -372,14 +373,21 @@ struct P<'a> {
     /// The last such image's start (its readings merge more than once, and a merge may find an
     /// image counted before).
     merged_at: u32,
+    /// The parse's budget, read as tokens are lexed (`run`).
+    guard: Guard<'a>,
 }
 
+/// `src` parsed, with no budget.
 pub fn parse(src: &[u8]) -> R<Tape> {
     parse_into(src, &mut crate::sink()).map(crate::written)
 }
 
 /// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
 pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.is_empty() {
         return Err(Refusal::Parse(0));
     }
@@ -390,9 +398,14 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     if let Err(e) = std::str::from_utf8(src) {
         return Err(Refusal::Lex(e.valid_up_to() as u32));
     }
-    let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0 };
-    let best = p.run()?;
-    p.write_into(&best, finish)
+    let (best, evs) = {
+        let budget = || finish.exhausted();
+        let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+        let mut p = P { src, b, evs: Vec::new(), groups: 0, done: Vec::new(), merges: 0, merged_at: 0, guard };
+        let best = guard::run(|| p.run()).map_err(Refusal::Stopped)??;
+        (best, p.evs)
+    };
+    P::write_into(src, &evs, &best, finish)
 }
 
 impl<'a> P<'a> {
@@ -430,6 +443,8 @@ impl<'a> P<'a> {
                     lex |= lx;
                     ext |= ex;
                 }
+                // Every token lexed passes here, so it is the guard's step.
+                self.guard.step();
                 let tok = self.lex(pos as usize, lex, ext, now[a].sc)?;
                 if matches!(self.src.get(pos as usize), Some(b'*' | b'_' | b'~')) {
                     delims |= match tok.map(|t| t.t) {
@@ -1278,17 +1293,17 @@ impl<'a> P<'a> {
     }
 
     /// [`write`](Self::write), the writer finished by `finish`.
-    fn write_into<Out>(&self, v: &V, finish: &mut dyn Sink<Out>) -> R<Out> {
+    fn write_into<Out>(src: &[u8], all_evs: &[Ev], v: &V, finish: &mut dyn Sink<Out>) -> R<Out> {
         let mut evs = Vec::new();
         let mut at = v.ev;
         while at != 0 {
-            let ev = self.evs[at as usize - 1];
+            let ev = all_evs[at as usize - 1];
             evs.push(ev);
             at = ev.prev;
         }
         evs.reverse();
         // The nodes in preorder: kind, span, and the number of nodes in each one's subtree.
-        let len = self.src.len() as u32;
+        let len = src.len() as u32;
         let mut nodes: Vec<(K, u32, u32, u32)> = vec![(K::Inline, 0, len, 0)];
         let mut open: Vec<usize> = vec![0];
         for ev in &evs {
@@ -1333,9 +1348,9 @@ impl<'a> P<'a> {
                 dropped[c] = out[j];
             }
         }
-        let mut widths = Widths::guess(self.src.len());
+        let mut widths = Widths::guess(src.len());
         loop {
-            let mut w = Writer::new(widths, nodes.len() + 1).to(finish.target(), self.src).omitting(finish.omissions());
+            let mut w = Writer::new(widths, nodes.len() + 1).to(finish.target(), src).omitting(finish.omissions());
             let mut stack: Vec<(usize, u32, usize)> = Vec::new();
             for (i, &(k, s, e, size)) in nodes.iter().enumerate() {
                 while stack.last().is_some_and(|&(_, _, end)| end <= i) {
@@ -1550,6 +1565,32 @@ fn walk(a: usize, kids: &[(u32, bool)], out: &mut [bool]) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse_into_guarded(src, Some(guard), &mut crate::sink()).err()
+    }
+
+    /// A text the parser reads is refused where its budget is spent: before the parse, or as it
+    /// goes.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"a b c";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        let mut many = b"a b ".repeat(4000);
+        many.push(b'c');
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
+
     /// With `RERAIL_MDI_TEXT`, the versions that finish on it: their scores and tapes.
     #[test]
     #[ignore = "a probe: set RERAIL_MDI_TEXT and RERAIL_MDI_DUMP"]

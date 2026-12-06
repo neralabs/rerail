@@ -1240,7 +1240,7 @@ impl<'v> Program<'v> {
 
     /// An input with one value for the whole run (`file_local::run_constant`).
     fn run_constant(&self, rel: &str) -> bool {
-        super::placeless_input(rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && self.f.is_input(rel))
+        self.placeless_input(rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && self.f.is_input(rel))
     }
 
     /// An input a file-local rule may join and stay file-local: the run's options and its settings (decision 0665:
@@ -1254,7 +1254,7 @@ impl<'v> Program<'v> {
     /// Decision 0709 makes them placeless (`Rels::placeless_input`): a file's entry is keyed by the rows of one its
     /// probes read (`memo::StageDigests`), not by every row.
     fn placeless_input(&self, rel: &str) -> bool {
-        super::placeless_input(rel)
+        super::placeless_input(rel) || super::setting_of_fields(&self.f, rel).is_some()
     }
 
     /// A part's own relations (those its rules derive), and the places its relations another part derives were
@@ -2120,7 +2120,7 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
     // export, through its located form. A run constant (an option, a setting, an earlier phase's export) is no file's.
     let holds_node = |rel: &str| f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| super::node_crossings::NODE_TYPES.contains(t)));
     let inputs: BTreeSet<&str> = f.inputs().collect();
-    let base = |rel: &str| inputs.contains(rel) && !(super::run_stated(rel) || super::setting_input(rel) || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
+    let base = |rel: &str| inputs.contains(rel) && !(super::run_stated(rel) || super::setting_of_fields(&f, rel).is_some() || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
     let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())) || base(v.rel_name(a.rel())))));
     let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel)) && !reads_nodes(rel);
     // An output that is a view (a constant's, `FileLocal::run_values`) is the cross part's own, and it writes it

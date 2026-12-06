@@ -425,7 +425,7 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
     const databasePath = join(root, "rerail.sqlite");
     const database = openRerailDatabase(databasePath);
     try {
-      const recorded = recordCheckout(database, spelled);
+      const recorded = recordCheckout(database, spelled, "person");
       database.insert(auditSettings).values({ workspaceRoot: earlierKey, settings: { scope: "ai-output", mode: "log" }, updatedAt: 1 }).run();
       if (repositoryKey !== undefined) database.$client.prepare("INSERT INTO repositories (repository_key, display_name, started, configured_at, created_at, updated_at) VALUES (?, 'Another', 1, 1, 1, 1)").run(repositoryKey);
       database.$client.prepare("UPDATE checkouts SET checkout_path = ?, repository_key = ?, clone_id = ? WHERE checkout_path = ?")
@@ -439,7 +439,10 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "omp", sessionId: "spelled", cwd: spelled } });
       await runtime.codeRulesOpened("spelled");
       afterOpen?.(databasePath);
-      await runtime.ingest({ kind: "call", eventId: "call", sessionId: "spelled", toolCallId: "w1", toolName: "write", input: { path: "created.py", content: "" } });
+      await runtime.ingest({
+        kind: "call", eventId: "call", sessionId: "spelled", toolCallId: "w1", toolName: "write", input: { path: "created.py", content: "" },
+        effect: { kind: "edit", files: ["created.py"] },
+      });
       await writeFile(join(stored, "created.py"), "NEEDLE = 1\n");
       const deliveries = await runtime.ingest({ kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written" });
       const reader = openRerailDatabase(databasePath);

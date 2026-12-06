@@ -1,11 +1,8 @@
 # Headless scan
 
-> [!WARNING]
-> In [internal testing](internal-testing.md): in the code but not ready for public use, and may change or go without
-> notice. Experimental: `rerail scan` without `--session` refuses unless `RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1` (or
-> `RERAIL_EXPERIMENTAL=1`) is set for it.
-
-`rerail scan` without `--session` scans a checkout in its own process, so it runs in CI.
+`rerail scan` without `--session` scans a checkout in its own process, so it runs in CI. It runs every rule in Log and
+reports every finding as logged, whatever the rule is set to: the scan triggered the check, not a coding agent's tool
+call, so nothing it finds is a steer.
 
 - **Output:** `--json` prints one `rerail.scan/1` document (below); otherwise one line per violation and a summary.
 - **Remotes:** a completed scan is queued for each [remote](remote-sink.md), unless `--no-send` or the remote sink is
@@ -68,7 +65,7 @@ rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revis
 - `--scope git-diff`: the merge base is of `<ref>` and `HEAD`, so `--base` gives a pull request's changes. Deleted
   files are not scanned. No changed files is a completed scan with nothing in it.
 - `--rules-ref`: replaces the working tree's rules, its `.rerail/packs.json` and every pack that file keeps in the
-  repository. Those rules run in Log until approved (see [Which rules run](#which-rules-run)).
+  repository, so a change cannot edit the rules that judge it (see [Which rules run](#which-rules-run)).
 - `--pack`: the pack must be installed in the Rerail home first (`rerail packs add <id>`). It takes an id
   (`complexity`) or package name (`@neralabs/rerail-pack-complexity`). A pack that is not installed is an error. When
   the scan's tree has a `.rerail/packs.json`, `--pack` replaces its packs: the scan runs only the `--pack` packs and the
@@ -92,7 +89,7 @@ A change committed after that read begins applies to a subsequent scan.
 
 - **Listed**: the packs in `.rerail/packs.json` and the checkout's `.rerail/rules/`, both from the working tree or from
   `--rules-ref`. Used whenever that file exists and no `--pack` is given ([below](#packs-the-repository-lists)).
-- **Home**: the repository's packs, rules, settings and approvals. Used when Rerail is set up here, the repository
+- **Home**: the repository's packs, rules and settings. Used when Rerail is set up here, the repository
   lists no packs, and no `--pack` or `--rules-ref` is given.
 - **Throwaway**: the checkout's `.rerail/rules/` or the rules at `--rules-ref`, plus every `--pack`, in place of any
   packs the repository lists.
@@ -102,11 +99,11 @@ A change committed after that read begins applies to a subsequent scan.
 - **Explicit `.rerail`**: `--rr` selects the local policy files to run. The report records these policies in Log mode
   and marks its policy source as `rr`.
 
-Worktree, `--rules-ref`, repository-pack and non-npm pack rules run in **Log** until approved with
-`rerail rules approve`.
+Every rule runs as it is set: worktree rules, rules read from `--rules-ref`, the packs the repository keeps, and packs
+Rerail did not publish from npm included.
 
 <details>
-<summary>Exact conditions and approval policy</summary>
+<summary>Exact conditions, and a change's own rules</summary>
 
 Home applies when Rerail is started and set up in this checkout on this machine and the repository lists no packs. It
 runs the rules as a session there would, in a worktree or a copy of the checkout that no session has recorded too: the
@@ -117,16 +114,9 @@ ran: the scan fails, and a `checkout-not-audited` failure for each checkout it m
 the only paths asked for are in a submodule Rerail has no record of). A scan given an empty `paths` list has nothing to
 scan: it completes with no rules and keeps its `rulesSource`.
 
-Session [rule approvals](writing-rules.md) apply. These run in **Log** until a person approves that exact content in
-the Rerail home with `rerail rules approve`:
-
-- worktree rules;
-- rules read from `--rules-ref`;
-- rules of packs Rerail did not publish from npm (third-party, or installed from a folder or tarball);
-- rules of a pack `.rerail/packs.json` keeps in the repository, whatever its `package.json` names.
-
-Approval binds to the content digest. Approving a rule in a base-branch checkout also covers the same content read with
-`--rules-ref`, and nothing else. Rerail's own npm packs need no approval.
+Without `--rules-ref`, the scan reads the working tree's `.rerail/rules/` and `.rerail/packs.json`, and every pack
+that file keeps in the repository. A change that edits them changes the rules that judge it. To judge a change with
+rules it cannot edit, give `--rules-ref` the base branch ([In CI](#in-ci)).
 
 </details>
 
@@ -157,14 +147,13 @@ runs the same rules ([design](repository-packs.md)):
 
 With the file, the scan runs exactly those packs, each in its folders, starting with its own `on` and `mode` and at the
 options its `config` sets, and the tree's own rules. Your Rerail home's installed packs, attachments and rule settings
-are not used; its approvals are. With `--rules-ref`, the options are the ref's file's, like the packs.
+are not used. With `--rules-ref`, the options are the ref's file's, like the packs.
 
 **`--pack` replaces the listed packs**, for trying packs the repository does not list yet: `rerail scan --pack x` runs
 only the home's installed version of each `--pack` and the tree's own rules (from the working tree, or `--rules-ref`),
 and none of the file's packs, nor the options its `config` sets: the `--pack` packs run at their rules' defaults. The
 report's `packs` then names each with `"from": "home"`, never `npm` or `repository`, so a scan that overrode the file
-shows it. Approval works as without the file: a third party's pack, or one installed from a folder, runs in Log until
-approved. Without `--pack`, the file decides.
+shows it. Without `--pack`, the file decides.
 
 <details>
 <summary>How listed packs are read, fetched and checked</summary>
@@ -183,9 +172,8 @@ approved. Without `--pack`, the file decides.
 - **Every option must apply.** An option in `config` that no rule of the pack declares, or a value a rule declaring it
   does not allow (a ceiling of `0`, `1.5` or `"10"`), fails the scan with a message naming the file, the pack and the
   option, and the value a rule refuses.
-- **Approval.** A `path` pack counts as installed from a folder: it runs in Log until a person approves that content
-  (`rerail rules approve <package> --repo <checkout>`, which lists it), even when its `package.json` names
-  `@neralabs`. A third party's published pack waits for approval as it does installed; Rerail's own need none.
+- **Publisher.** A `path` pack counts as installed from a folder, never as Rerail's, even when its `package.json`
+  names `@neralabs`. Like every listed pack, it runs as it is set.
 
 </details>
 
@@ -273,15 +261,10 @@ A replacement store at the old path keeps its own scopes.
 
 ### In CI
 
-A CI runner starts with an empty Rerail home. With `.rerail/packs.json`, approve **from the base branch's content**
-(never the change under review), then scan the change:
+A CI runner starts with an empty Rerail home. Judge the change with **the base branch's rules** (`--rules-ref`), never
+the rules of the change under review. With `.rerail/packs.json`, scan the change:
 
 ```sh
-# rerail scan without --session refuses unless this is set (internal testing).
-export RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1
-# The packs the repository keeps and its own rules: approve each as the base branch has it
-# (rerail rules approve --repo ./base lists them). Rerail's own packs from npm need no approval.
-rerail rules approve @acme/rerail-pack-acme no-todo api-boundary --repo ./base
 # Scan the change with the packs and rules the base branch lists.
 rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin/main --json > rerail-scan.json
 ```
@@ -289,21 +272,16 @@ rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin
 Without the file, install packs first and name each with `--pack`:
 
 ```sh
-# rerail scan without --session refuses unless this is set (internal testing).
-export RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1
-# Rerail's own packs from npm: no approval needed.
+# Rerail's own packs from npm.
 rerail packs add typescript complexity
-# A pack kept in the repository: install it from the base branch's checkout, then approve that version.
+# A pack kept in the repository: install it from the base branch's checkout.
 rerail packs add ./base/packs/acme
-rerail rules approve @acme/rerail-pack-acme
-# The repository's own rules: approve each as the base branch has it (rerail rules approve --repo ./base lists them).
-rerail rules approve no-todo api-boundary --repo ./base
 # Scan the change, judged by the base branch's rules.
 rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin/main \
   --pack typescript --pack complexity --pack acme --json > rerail-scan.json
 ```
 
-`./base` is a base-branch checkout; `./head` is the change. Unapproved rules still run, reported with `"mode": "log"`.
+`./head` is the change; `./base` is a checkout of the base branch.
 
 ## The report: `rerail.scan/1`
 
@@ -348,7 +326,8 @@ A detached HEAD has a null ref and no `refHex`.
 ```
 
 - **Positions**: 1-based lines and columns; `end` is exclusive.
-- **`mode`**: the rule's effective mode where the violation is. A scan never steers.
+- **`mode`**: a rule's mode as it is set where it runs (in `rules`), and always `log` for a violation, whatever the rule
+  is set to. A scan never steers.
 - **`payloadHash`**: digest of the exact rule text that produced the finding.
 - **`fingerprint`**: stable across scans, so you can tell new findings from existing ones.
 - **`packs`**: `npm` and `repository` for packs `.rerail/packs.json` lists, `home` for the home's installed packs that
@@ -378,7 +357,7 @@ These values also identify the location for fingerprinting. A file named `git` k
 
 - **Positions**: `start` is the match's first character; `end` is **just past** its last. Both are null for a
   violation without a source span. An explicit `.rerail` `@place` gives a line, column 1, and a null `end`.
-- **`payloadHash`**: `sha256:` of the rule's canonical JSON, the same digest approvals and audits use.
+- **`payloadHash`**: `sha256:` of the rule's canonical JSON, the same digest audits use.
   For a `.rerail` policy, it hashes the list of file digests for the policy and its includes.
 - **`analysisScope`** identifies the owner requested by this scan. A named scope has a `name`.
   A directory scope has a checkout-relative `path`. The checkout root uses `.`.

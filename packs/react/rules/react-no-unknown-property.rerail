@@ -1,0 +1,68 @@
+.policy "react-no-unknown-property" revision 2
+.description "Use only attribute names React knows on DOM elements, in its spelling and on elements that support them; React ignores or warns about others."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+
+// react/no-unknown-property: a prop on a DOM element that React does not know. Three cases, at the prop:
+//   <div class="x" />          an HTML or SVG attribute name: use className (fix: rename)
+//   <div onclick={f} />        a property in the wrong case: use onClick (fix: rename)
+//   <div checked />            a property React supports only on some tags: checked is for <input>
+//   <div foo="x" />            unknown
+// Not checked: components, member tags (<a.b>), custom elements (a tag with `-`, or any tag with an `is` prop),
+// fbt/fbs, data-* props and aria-* attributes. A few names match in any case (allowFullScreen, charset, …).
+// The name tables are react-no-unknown-property.props.rerail, generated from the JSON (gen-…py, check-…py); they are
+// eslint-plugin-react's for React 19. The options (ignore, requireDataLowercase) are not in the JSON.
+#include "tsx/react.rerail"
+#include "lib/react-no-unknown-property.props.rerail"   // dom_property, dom_attribute, only_on, …
+
+.violation unknown_prop(at: node, msg: symbol)
+    code "react/no-unknown-property"
+    "{msg}"
+    suppress eslint "react/no-unknown-property"
+    suppress oxlint "no-unknown-property"
+    suppress biome "lint/suspicious/noUnknownAttribute"
+    fix rename_prop "Rename the prop to React's name"
+unknown_prop(a, cat("Remove ", x, " from this <", tg, ">; React supports it only on ", t, ".")) :-
+    checked_prop(a, x, n, tg), only_on_says(n, t), !only_on(n, tg).
+unknown_prop(a, cat("Rename ", x, " to ", std, ", the name React uses for this attribute.")) :-
+    checked_prop(a, x, n, _), !only_on(n, _), dom_attribute(n, std), std != n.
+unknown_prop(a, cat("Rename ", x, " to the exact letter case React uses for this DOM property, such as tabIndex for tabindex or onClick for onclick.")) :-
+    checked_prop(a, x, n, _), !only_on(n, _), !dom_attribute(n, _), standard(a, std), std != n.
+// An unknown name longer than 80 characters is cut to its first 79 and "…", as the JSON's message renders it.
+unknown_prop(a, cat("Rename ", @replace_all(x, "(?s)^(.{79}).{2,}$", "${1}…"), " to an attribute React supports on DOM elements, move custom values to a data-* attribute, or remove it.")) :-
+    checked_prop(a, x, n, _), !only_on(n, _), !standard(a, _).
+// The fix writes the standard name over the prop's name.
+rename_prop(a, _) :- checked_prop(a, _, n, _), !only_on(n, _), standard(a, std), std != n, child(a, k, 0)
+    => replace(k, `$std`).
+
+// checked_prop(a, x, n, tg): prop a is written x on DOM tag tg; n is x with the any-case names normalised.
+.decl checked_prop(a: node, x: symbol, n: symbol, tg: symbol)
+checked_prop(a, x, n, tg) :- react_open(_, o), html_tag(o, tg), jsx_prop(o, x, a), normal(a, n),
+    !data_prop(a), !aria_property(n).
+// <div>, <svg>: a plain lower-case tag without `-` and without an `is` prop (both mark a custom element). The
+// JavaScript grammar gives <this> the kind `this`; ESTree's JSXIdentifier is "this", lower-case.
+.decl html_tag(o: node, tg: symbol)
+html_tag(o, tg) :- field(o, "name", t), (kind(t, "identifier") ; kind(t, "this")), text(t, tg), match("[a-z][^-]*", tg),
+    tg != "fbt", tg != "fbs", count : { jsx_prop(o, "is", i), child(i, k, 0), kind(k, "property_identifier") } = 0.
+// normal(a, n): prop a's name with the any-case names normalised. The tests below are keyed by the prop, not by
+// its name, so each file tests its own props (decision 0677).
+.decl normal(a: node, n: symbol)
+normal(a, n) :- jsx_prop(_, x, a), any_case(n), @lower(n) = @lower(x).
+normal(a, x) :- jsx_prop(_, x, a), l = @lower(x), !any_case_lower(l).
+.decl any_case_lower(l: symbol)
+any_case_lower(@lower(c)) :- any_case(c).
+.decl data_prop(a: node)  // data-foo, but not data-xml…, and no `:`
+data_prop(a) :- normal(a, n), match("data-[^:]*", n), !iprefix("data-xml", n).
+// standard(a, std): the name React uses for prop a: the attribute's property, or the DOM property equal to its
+// name in any case.
+.decl standard(a: node, std: symbol)
+standard(a, std) :- normal(a, n), dom_attribute(n, std).
+standard(a, p) :- normal(a, n), !dom_attribute(n, _), dom_property(p), @lower(p) = @lower(n).
+// Review (react-04): <this …> in a JavaScript file is a lower-case tag (ESLint reports it).
+.test review_this_tag exactly
+    .fixture "src/up-this.jsx" ```
+        export function f() { return <this foo="x" />; }
+        ```
+    .expect "react/no-unknown-property" at "src/up-this.jsx":1
+.end

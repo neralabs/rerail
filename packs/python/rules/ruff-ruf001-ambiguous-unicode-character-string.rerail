@@ -1,0 +1,34 @@
+.policy "ruff-ruf001-ambiguous-unicode-character-string" revision 2
+.description "Avoid look-alike Unicode characters in string literals; they read like ASCII letters or punctuation but are different characters."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff RUF001: a look-alike character (Ruff's confusables with an ASCII representant) in a str, f- or
+// t-string's literal text, not in a docstring (RUF002) or bytes. Which characters and words count: see the
+// table file. An annotation that is itself a string (`y: "…"`) is skipped where annotations are deferred: in
+// a stub, with `from __future__ import annotations`, or when the code targets Python 3.14+ (option
+// pythonVersion); so are the strings parsed out of it. Anywhere else a string annotation is a string, and a
+// string inside an annotation, as in `List["…"]` or `Literal["…"]`, is reported even where annotations are deferred.
+// A one-element tuple statement `"…",` is no docstring, so its string is reported here.
+//   x = "𝐁ad string"      ← RUF001 at 𝐁: a bold B in an ASCII word
+//   x = "Русский"         not reported: a Russian word
+//   x: "Typе" = 1         ← RUF001; not reported under `from __future__ import annotations`
+#include "python/typing.rerail"
+#include "python/ruff.rerail"
+#include "python/python-01.rerail"     // doc_piece
+#include "lib/ruff-ruf001-ambiguous-unicode-character-string.confusables.rerail"
+
+.violation RUF001(at: match, ch: symbol) code "RUF001"
+    "Replace the look-alike character `{ch}` in this string with the ASCII character it imitates, unless the text is meant to hold it (for example a word in another language)."
+    suppress ruff "RUF001"
+RUF001(c, x) :- confusable_text(p), confusable_char(p, c), match_text(c, x).
+
+// A deferred annotation's tree is never reached: the file's string_content nodes are all this enumerates.
+confusable_text(p) :- kind(p, "string_content"), child(s, p, _), kind(s, "string"), !string_form(s, "bytes"),
+    !doc_piece(s), !deferred_annotation(s).
+.decl deferred_annotation(s: node)
+deferred_annotation(s) :- ann_root(a), child(a, e, 0), unparen(e, m), (s = m ; kind(m, "concatenated_string"), child(m, s, _)),
+    kind(s, "string"), (in_stub(s) ; targets(14) ; docof(s, d), future_annotations_in(d)).
+.decl future_annotations_in(d: doc)
+future_annotations_in(d) :- kind(i, "future_import_statement"), within(n, i), text(n, "annotations"), docof(i, d).

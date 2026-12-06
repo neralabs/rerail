@@ -1,8 +1,7 @@
+import { createHash } from "node:crypto";
 import type { SteerRule } from "../adapter-contract.js";
-import type { AuditFailure, AuditMode, AuditOwner, AuditScope } from "../audit/audit.js";
-import type { WorktreeListLearning, WorktreeRegistry } from "../catalog/repository-identity.js";
+import type { AuditAttributed, AuditFailure, AuditMode, AuditScope } from "../audit/audit.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
-import type { GitReads } from "../git.js";
 import { sensitiveByName } from "../path-boundary.js";
 import type { CodeRuleDialectLabel, CodeRuleLanguageId } from "./code-rule-languages.js";
 import type { CodeRuleDslSemanticAstRuleFields, CodeRuleDslSemanticCompareText, CodeRuleDslSuppress } from "./code-rule-semantic.js";
@@ -1478,10 +1477,11 @@ export interface CodeRuleEditBatch {
    */
   mode?: AuditMode;
   /**
-   * Who these edits' audits belong to; `session` when absent. `repository`: changes the walk of the other worktrees
-   * found that no session made, recorded once for the repository by the one session the walk handed them to.
+   * Who the changes these edits make are attributed to, decided once as their reader handed them: the agent whose
+   * change it is (`writer`), or each agent of a tie, whose first claimant's evaluator audits it for them all. Recorded
+   * with each edit's audit (`AuditInput.attribution`); none for an audit attribution did not decide.
    */
-  owner?: AuditOwner;
+  attributed?: AuditAttributed;
 }
 
 export interface CodeRuleSourceSpan {
@@ -1657,27 +1657,12 @@ export interface CodeRuleAuditor {
    */
   sourceRoot?(path: string): string | undefined;
   /**
-   * The repository's other worktrees (physical) a source walk covers as well as the session folder; none when absent.
-   * `registry`: the list {@link CodeRuleAuditor.learnWorktreeRoots} gave as stored, in the same synchronous run.
+   * The checkout (physical top folder) a session works in when it works at `path` (as for `acceptsPath`): the checkout
+   * holding it, while that checkout may run rules in this session; undefined otherwise. Asking may record a started
+   * clone's worktree (`recordStartedWorktree`). Absent: a session works in no checkout but its own, and its walks read
+   * only its folder.
    */
-  worktreeRoots?(registry?: WorktreeRegistry): readonly string[];
-  /**
-   * `worktreeRoots`, with turns of the event loop while it reads checkouts it has not read before; `worktreeRoots` when
-   * absent. Undefined when the auditor was interrupted between two turns: no list of the worktrees, only part of it.
-   */
-  worktreeRootsInTurns?(registry?: WorktreeRegistry): Promise<readonly string[] | undefined>;
-  /**
-   * Learns what {@link CodeRuleAuditor.worktreeRoots} would ask Git, through `git` as processes no thread waits on, so its
-   * next call finds Git's list kept while the registry's contents stay as they were: what to wait for, or the list
-   * stored for the registry, with nothing started, for a call in the same synchronous run to take. Undefined, with
-   * nothing started, where there is nothing to learn. Never throws, and what it gives to wait on never rejects.
-   */
-  learnWorktreeRoots?(git: GitReads): WorktreeListLearning | undefined;
-  /**
-   * The folder where Git registers the repository's linked worktrees (`worktrees` in its common Git folder), physical, as
-   * `worktreeRoots` last found it: a change there may add one of them. Undefined when unknown; none when absent.
-   */
-  worktreeRegistry?(): string | undefined;
+  workingCheckout?(path: string): string | undefined;
   /**
    * The checkouts (physical) whose Git ignore rules the session's checks follow, beside the session folder's own: a
    * change to their exclude files changes what is checked. None beyond the session folder's when absent.
@@ -1685,10 +1670,30 @@ export interface CodeRuleAuditor {
   ignoreRuleRoots?(): readonly string[];
   auditGeneratedEdits(sessionId: string, batch: CodeRuleEditBatch): Promise<CodeRuleResponse>;
   /**
+   * Takes `batch`'s edits as the session's own at `batch.revision`, auditing nothing: changes of a tie the session
+   * claims, which the evaluator of another claimant audited once for them all. The next edit of each file measures what
+   * it generated from them, and brings again the lines of that audit, as of the session's own edit, where a newer
+   * revision dropped its steer before the agent heard it (`RuleSteerDelivery.undelivered`). Absent: an evaluator that
+   * keeps nothing of a file between its edits.
+   */
+  adoptEdits?(sessionId: string, batch: Pick<CodeRuleEditBatch, "revision" | "edits">): Promise<void>;
+  /**
    * Wait until every accepted generated edit has completed, without waiting for unrelated audits. With `steering`, only
    * the edits that may steer the session (a mode other than `log`).
    */
   settleGeneratedEdits?(only?: "steering"): Promise<void>;
+  /**
+   * Wait until the checks of the session's edits that may steer and that `settleGeneratedEdits` does not wait for (a
+   * `.rerail` check that cannot end within the host's wait, `CheckoutRerailRuns.gather`) have ended; never fails. A
+   * turn's end waits for them within its budget, so their steers ride its answer. Nothing to wait for when absent.
+   */
+  settleUnwaitedChecks?(): Promise<void>;
+  /**
+   * Wait until the run of the `.rerail` rules their last change started (`refreshCodeRules`) has ended; never fails. The
+   * boundary that read the changed rules (a user prompt) waits for it within its own wait, as opening waits for the
+   * first run, so the edit after it finds them warm and is waited for at its own answer. Nothing to wait for when absent.
+   */
+  settleRulesWarming?(): Promise<void>;
   /**
    * Whether `settleGeneratedEdits("steering")` waits for a walk's `log` edits too: in repository scope every batch, a
    * walk's included, is checked by one audit of the whole repository. False when absent.
@@ -1752,25 +1757,55 @@ export type SteerSourceOf = (ruleId: string) => SteerRuleSource | undefined;
 
 /**
  * What a steer says of a finding in a file named like one holding secrets (`secrets.yaml`, `.aws/credentials`):
- * the rule and the place, not the message, which may carry the file's text through the rule's metavariables, and not
- * the fix, which is a replacement of that text. The person reads the finding whole in the dashboard.
+ * the rule and the file, not the message, which may carry the file's text through the rule's metavariables, not the
+ * fix, which is a replacement of that text, and not where in the file it is or which clause found it, which a rule
+ * written to probe the file would turn into its text a guess at a time. The person reads the finding whole in the
+ * dashboard.
  */
-export const SECRET_FILE_FINDING_MESSAGE = "A finding here; its message and fix are withheld from this conversation because the file is named like one holding secrets. Open the rule in the dashboard for its guidance.";
+export const SECRET_FILE_FINDING_MESSAGE = "A finding in this file; its message, fix and line are withheld from this conversation because the file is named like one holding secrets. Open the rule in the dashboard for its guidance.";
 
 /**
- * Each violation as a steer finding, in the order given: its location, message and any fix; by rule and place only
- * in a file that is secret-like (`sensitive`: by name, unless the caller also judges where a link leads).
+ * A finding in a secret-like file as a coding agent is told it and as anything it can read keeps it: its rule, its
+ * mode and its file, nothing else. Its clause, code, span and id each tell which clause fired where (the id is a digest
+ * of them), so a rule with one clause per guess would read the file through them; its message, captures, variables and
+ * fix are the file's text. Every finding of one rule in one file reads alike, under one id.
+ */
+export function withheldViolation(violation: CodeRuleViolation): CodeRuleViolation {
+  const id = createHash("sha256").update(["withheld", violation.ruleId, violation.path ?? ""].join("\0")).digest("hex");
+  return {
+    id: `sha256:${id}`,
+    ruleId: violation.ruleId,
+    clauseId: "",
+    code: "",
+    mode: violation.mode,
+    message: SECRET_FILE_FINDING_MESSAGE,
+    ...(violation.path === undefined ? {} : { path: violation.path }),
+    captures: {},
+    variables: {},
+  };
+}
+
+/**
+ * Each violation as a steer finding, in the order given: its location, message and any fix; by rule and file only in a
+ * file that is secret-like (`sensitive`: by name, unless the caller also judges where a link leads), each rule's once
+ * a file there, so neither a line nor how many findings there are tells what the file holds.
  */
 function steerFindings(violations: readonly CodeRuleViolation[], sensitive: (path: string) => boolean): SteerFinding[] {
-  return violations.map(violation => {
-    const secret = violation.path !== undefined && sensitive(violation.path);
-    return {
+  const withheld = new Set<string>();
+  return violations.flatMap(violation => {
+    if (violation.path !== undefined && sensitive(violation.path)) {
+      const key = JSON.stringify([violation.ruleId, violation.path]);
+      if (withheld.has(key)) return [];
+      withheld.add(key);
+      return [{ ruleId: violation.ruleId, mode: violation.mode, message: SECRET_FILE_FINDING_MESSAGE, location: violation.path, fix: undefined }];
+    }
+    return [{
       ruleId: violation.ruleId,
       mode: violation.mode,
-      message: secret ? SECRET_FILE_FINDING_MESSAGE : violation.message,
+      message: violation.message,
       location: violationLocation(violation),
-      fix: secret || violation.fix === undefined ? undefined : suggestedFix(violation.fix),
-    };
+      fix: violation.fix === undefined ? undefined : suggestedFix(violation.fix),
+    }];
   });
 }
 

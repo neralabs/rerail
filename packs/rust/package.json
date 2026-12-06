@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-rust",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "description": "Rerail rule pack: Clippy rules ported to Rerail code rules.",
   "keywords": [
     "rerail",
@@ -25,12 +25,15 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.1.0-0"
+    "@neralabs/rerail": ">=0.2.3-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {
       "optional": true
     }
+  },
+  "rerail": {
+    "core": "0.2.3"
   },
   "publishConfig": {
     "access": "public"

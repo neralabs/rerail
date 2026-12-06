@@ -12,7 +12,7 @@ use crate::code_rule_dsl::logic::plan::fields::Fields;
 use crate::code_rule_dsl::logic::program_image::{AggRef, CmpOp, Lit, RuleRef, Slot, TermRef, Version};
 
 /// The declared types whose values are node ids: `node`, and `loc` (`node | span`), which may hold one.
-pub(crate) const NODE_TYPES: [&str; 2] = ["node", "place"];
+pub(crate) const NODE_TYPES: [&str; 3] = ["node", "place", "loc"];
 
 /// The functions of a node whose answer is what the node says, not which node it is: its document (a document key
 /// may cross, 0677 §2), its text and value reads (`NODE_READS`), its subtree's digest and its source again. A value
@@ -28,7 +28,6 @@ fn value_of_a_node(f: &str) -> bool {
 /// 0722). A node path may cross (0677 as amended: `@node_path(n)` is one of `NODE_READS`, a value of the node); the node
 /// it decodes to is an id again.
 pub const MAKES_A_NODE: &str = "path_node";
-
 /// Which columns of each relation hold a node id: its declared `node` and `loc` columns, and each column a rule
 /// fills from a node (a variable bound at such a column, by `nearest` or an `ast` pattern, a function of one but
 /// `VALUES_OF_A_NODE`, a `min`, `max` or `sum` of one), to a fixpoint over the program's rules: a column's type
@@ -84,69 +83,80 @@ impl<'v> NodeColumns<'v> {
         let n = r.var_count();
         let mut flows = Flows { slots: vec![false; n], cause: None, inherited: vec![false; n], entered: vec![None; n] };
         for l in r.body() {
-            match l.view() {
-                Lit::Atom(a) | Lit::Agg { atom: a, .. } => {
-                    let rel = v.rel_name(a.rel());
-                    for (i, t) in a.args().enumerate() {
-                        if let TermRef::Var(s) = t
-                            && self.holds(rel, i)
-                        {
-                            if inherited(rel) {
-                                flows.mark(s, || format!("reads {rel}'s column {i}, a node"));
-                                flows.inherited[s.index()] = true;
-                            } else {
-                                flows.enter(s, || format!("reads {rel}'s column {i}, a node"));
-                            }
-                        }
-                    }
-                }
-                Lit::Nearest { n, a, .. } => {
-                    flows.enter(n, || "asks for the nearest of a node".to_owned());
-                    flows.enter(a, || "asks for the nearest of a node".to_owned());
-                }
-                Lit::Ast { node, matcher, captures, .. } => {
-                    flows.enter(node, || "matches an AST pattern".to_owned());
-                    // A metavariable's capture (`$NAME`) is a node; a regex's named group (`(?P<NAME>…)`) its text.
-                    for (name, s) in captures {
-                        if !regex_group_only(v.text(matcher), v.text(name)) {
-                            flows.enter(s, || "matches an AST pattern".to_owned());
-                        }
-                    }
-                }
-                Lit::Cmp { .. } => {}
-            }
+            self.enter(v, l.view(), inherited, &mut flows);
         }
         // Equalities and aggregates carry a node to the variables they bind, to a fixpoint within the rule.
         let mut changed = true;
         while changed {
             changed = false;
             for l in r.body() {
-                match l.view() {
-                    Lit::Cmp { l, op: CmpOp::Eq, r } => {
-                        for (from, to) in [(l, r), (r, l)] {
-                            if let TermRef::Var(s) = to
-                                && !flows.slots[s.index()]
-                                && term_flows(v, from, &flows.slots)
-                            {
-                                if decodes(v, from) {
-                                    // The node enters here: a path's node is an id of its file's again.
-                                    flows.enter(s, || "decodes a node path to its node (`@path_node`)".to_owned());
-                                } else {
-                                    flows.mark(s, || "computes a value from a node".to_owned());
-                                }
-                                changed = true;
-                            }
-                        }
-                    }
-                    Lit::Agg { var, op, over, .. } if !matches!(op, AggRef::Count) && !flows.slots[var.index()] && over.is_some_and(|o| flows.slots[o.index()]) => {
-                        flows.mark(var, || "aggregates a node".to_owned());
-                        changed = true;
-                    }
-                    _ => {}
-                }
+                changed |= carry(v, l.view(), &mut flows);
             }
         }
         flows
+    }
+    /// The nodes literal `l` binds: a node column's variables (another cross-file relation's carried, `inherited`),
+    /// a nearest's, a pattern's.
+    fn enter(&self, v: &Version, l: Lit<'_>, inherited: &dyn Fn(&str) -> bool, flows: &mut Flows) {
+        match l {
+            Lit::Atom(a) | Lit::Agg { atom: a, .. } => {
+                let rel = v.rel_name(a.rel());
+                let vars = a.args().enumerate().filter_map(|(i, t)| if let TermRef::Var(s) = t { Some((i, s)) } else { None });
+                for (i, s) in vars.filter(|&(i, _)| self.holds(rel, i)) {
+                    let why = || format!("reads {rel}'s column {i}, a node");
+                    if inherited(rel) {
+                        flows.mark(s, why);
+                        flows.inherited[s.index()] = true;
+                    } else {
+                        flows.enter(s, why);
+                    }
+                }
+            }
+            Lit::Nearest { n, a, .. } => {
+                flows.enter(n, || "asks for the nearest of a node".to_owned());
+                flows.enter(a, || "asks for the nearest of a node".to_owned());
+            }
+            Lit::Ast { node, matcher, captures, .. } => {
+                flows.enter(node, || "matches an AST pattern".to_owned());
+                // A metavariable's capture (`$NAME`) is a node; a regex's named group (`(?P<NAME>…)`) its text.
+                for (name, s) in captures {
+                    if !regex_group_only(v.text(matcher), v.text(name)) {
+                        flows.enter(s, || "matches an AST pattern".to_owned());
+                    }
+                }
+            }
+            Lit::Cmp { .. } => {}
+        }
+    }
+}
+
+/// One round's carrying of literal `l`: an equality's node to the variable it defines, an aggregate's (but a count's)
+/// to its result. Whether it marked one.
+fn carry(v: &Version, l: Lit<'_>, flows: &mut Flows) -> bool {
+    match l {
+        Lit::Cmp { l, op: CmpOp::Eq, r } => {
+            let mut changed = false;
+            for (from, to) in [(l, r), (r, l)] {
+                if let TermRef::Var(s) = to
+                    && !flows.slots[s.index()]
+                    && term_flows(v, from, &flows.slots)
+                {
+                    if decodes(v, from) {
+                        // The node enters here: a path's node is an id of its file's again.
+                        flows.enter(s, || "decodes a node path to its node (`@path_node`)".to_owned());
+                    } else {
+                        flows.mark(s, || "computes a value from a node".to_owned());
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        }
+        Lit::Agg { var, op, over, .. } if !matches!(op, AggRef::Count) && !flows.slots[var.index()] && over.is_some_and(|o| flows.slots[o.index()]) => {
+            flows.mark(var, || "aggregates a node".to_owned());
+            true
+        }
+        _ => false,
     }
 }
 
@@ -192,7 +202,6 @@ pub fn regex_group_only(matcher: &str, name: &str) -> bool {
     group && !meta
 }
 
-/// Whether term `t` holds a node id: a variable that does, or a function of one but `VALUES_OF_A_NODE`.
 /// Whether term `t` decodes a node path to a node (`MAKES_A_NODE`), at any depth.
 fn decodes(v: &Version, t: TermRef<'_>) -> bool {
     match t {
@@ -201,6 +210,7 @@ fn decodes(v: &Version, t: TermRef<'_>) -> bool {
     }
 }
 
+/// Whether term `t` holds a node id: a variable that does, or a function of one but `VALUES_OF_A_NODE`.
 fn term_flows(v: &Version, t: TermRef<'_>, slots: &[bool]) -> bool {
     match t {
         TermRef::Var(s) => slots.get(s.index()).copied().unwrap_or(false),
@@ -235,7 +245,7 @@ impl NodeCrossing {
 }
 
 /// `rel` without a batch's program prefix (`p3_`, `q1_`).
-fn unprefixed(rel: &str) -> String {
+pub(crate) fn unprefixed(rel: &str) -> String {
     match rel.split_once('_') {
         Some((p, rest)) if p.len() > 1 && p.starts_with(['p', 'q']) && p[1..].bytes().all(|b| b.is_ascii_digit()) => rest.to_owned(),
         _ => rel.to_owned(),
@@ -327,18 +337,35 @@ pub(super) fn readers_of(program: &Version) -> HashMap<&str, BTreeSet<&str>> {
 pub fn node_crossings(program: &Version, f: &Fields<'_>, cross: &Version, local: &BTreeSet<String>) -> Vec<NodeCrossing> {
     let nodes = NodeColumns::of(program, f);
     let mut found: BTreeMap<String, String> = BTreeMap::new();
-    let shown = |v: &Version, r: RuleRef<'_>| v.show_rule(r).chars().take(300).collect::<String>();
     // A relation of the cross-file part: derived there, or made natively there (a function of values `locate` moved
     // for its cross-file readers, `value_type`).
     let crossing = |rel: &str| (f.derives(rel) || f.native(rel).is_some()) && !local.contains(rel);
+    entered(&nodes, f, cross, local, &crossing, &mut found);
+    setting_reads(&nodes, f, program, &mut found);
+    made_natively(&nodes, f, cross, &crossing, &mut found);
+    exported_nodes(f, cross, local, &mut found);
+    let readers = readers_of(program);
+    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
+    // `under` is the split's to say (`crossings_under`, from its causes).
+    found.into_iter().map(|(rel, why)| NodeCrossing { source: super::lowering_source_in(program, &rel, &readers), rel, why, under: None, chain: Vec::new() }).collect()
+}
+
+fn shown(v: &Version, r: RuleRef<'_>) -> String {
+    v.show_rule(r).chars().take(300).collect()
+}
+
+/// A relation's node, line, match and token columns, by their declared types (decision 0724 §3): a number named
+/// like a node (an `_at` relay's document `d`) is no id.
+fn typed_nodes(f: &Fields<'_>, rel: &str) -> Vec<String> {
+    f.columns(rel)
+        .map(|cols| cols.iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place" | "loc")).map(|(c, _)| column_name(f, rel, c)).collect())
+        .unwrap_or_default()
+}
+
+/// The derived relations of the cross-file part `cross` whose rule binds a node per file, by no node column of another
+/// cross-file relation, and outputs made in the cross-file part holding a node column.
+fn entered(nodes: &NodeColumns, f: &Fields<'_>, cross: &Version, local: &BTreeSet<String>, crossing: &dyn Fn(&str) -> bool, found: &mut BTreeMap<String, String>) {
     let inherited = |rel: &str| crossing(rel) && !f.is_output(rel);
-    // A relation's node, line, match and token columns, by their declared types (decision 0724 §3): a number named
-    // like a node (an `_at` relay's document `d`) is no id.
-    let typed_nodes = |rel: &str| -> Vec<String> {
-        f.columns(rel)
-            .map(|cols| cols.iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place")).map(|(c, _)| column_name(f, rel, c)).collect())
-            .unwrap_or_default()
-    };
     for r in cross.rules() {
         let head = cross.rel_name(r.head().rel());
         // A file-local relation the cross part derives again for its readers (`kind`, a projected export) holds each
@@ -347,7 +374,7 @@ pub fn node_crossings(program: &Version, f: &Fields<'_>, cross: &Version, local:
         let output_at = head.strip_suffix("_at").is_some_and(|o| f.is_output(o));
         if (f.is_output(head) || output_at) && !local.contains(head) {
             let out = if output_at { &head[..head.len() - 3] } else { head };
-            let held = typed_nodes(head);
+            let held = typed_nodes(f, head);
             if !held.is_empty() && !found.contains_key(out) {
                 found.insert(
                     out.to_owned(),
@@ -371,39 +398,50 @@ pub fn node_crossings(program: &Version, f: &Fields<'_>, cross: &Version, local:
         let what = if held.is_empty() { "reads a node".to_owned() } else { format!("holds a node in {}", held.join(", ")) };
         found.insert(head.to_owned(), format!("{what}: its rule {cause}\n      {}", shown(cross, r)));
     }
+}
+
+/// The rules of `program` reading a node column of a setting or earlier phase's export (`run_constant`),
+/// which every file reads.
+fn setting_reads(nodes: &NodeColumns, f: &Fields<'_>, program: &Version, found: &mut BTreeMap<String, String>) {
     let settings = |rel: &str| super::run_constant(program, rel) && !super::option_input(rel);
+    let node_read = |a: &crate::code_rule_dsl::logic::program_image::AtomRef<'_>| {
+        let rel = program.rel_name(a.rel());
+        (settings(rel) && a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i))).then_some(rel)
+    };
+    let _ = f;
     for r in program.rules() {
         let head = program.rel_name(r.head().rel());
         if found.contains_key(head) {
             continue;
         }
-        let read = r.body().filter_map(|l| l.atom()).find_map(|a| {
-            let rel = program.rel_name(a.rel());
-            (settings(rel) && a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i))).then_some(rel)
-        });
-        if let Some(rel) = read {
+        if let Some(rel) = r.body().filter_map(|l| l.atom()).find_map(|a| node_read(&a)) {
             found.insert(head.to_owned(), format!("reads a node of {rel}, a setting or an earlier phase's export, which every file reads\n      {}", shown(program, r)));
         }
     }
-    // A relation of the cross-file part made natively and read there, with a node column: the node enters where it
-    // is made.
+}
+
+/// A relation of the cross-file part made natively and read there, with a node column: the node enters where it is
+/// made.
+fn made_natively(nodes: &NodeColumns, f: &Fields<'_>, cross: &Version, crossing: &dyn Fn(&str) -> bool, found: &mut BTreeMap<String, String>) {
     let read_there: BTreeSet<&str> = cross.rules().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| cross.rel_name(a.rel())).collect::<Vec<_>>()).collect();
-    for (rel, _) in f.decls_by_name() {
-        if f.native(rel).is_some() && crossing(rel) && read_there.contains(rel) && !nodes.of_relation(rel).is_empty() {
-            let held: Vec<String> = nodes.of_relation(rel).into_iter().map(|c| column_name(f, rel, c)).collect();
-            found.entry(rel.to_owned()).or_insert_with(|| format!("holds a node in {}: made natively in the cross-file part", held.join(", ")));
-        }
+    let native_crossing = |rel: &str| f.native(rel).is_some() && crossing(rel) && read_there.contains(rel);
+    for (rel, _) in f.decls_by_name().into_iter().filter(|(rel, _)| native_crossing(rel) && !nodes.of_relation(rel).is_empty()) {
+        let held: Vec<String> = nodes.of_relation(rel).into_iter().map(|c| column_name(f, rel, c)).collect();
+        found.entry(rel.to_owned()).or_insert_with(|| format!("holds a node in {}: made natively in the cross-file part", held.join(", ")));
     }
-    // A per-file relation the cross-file part reads (an export) with a node column: the column is handed on with
-    // every row, whether or not the cross part's rule names it (`p0_from(f, at, n) :- p0_names(_, f, at, n)` handed
-    // each include's node on). No node id reaches the cross-file part, read or not.
+}
+
+/// A per-file relation the cross-file part reads (an export) with a node column: the column is handed on with
+/// every row, whether or not the cross part's rule names it (`p0_from(f, at, n) :- p0_names(_, f, at, n)` handed
+/// each include's node on). No node id reaches the cross-file part, read or not.
+fn exported_nodes(f: &Fields<'_>, cross: &Version, local: &BTreeSet<String>, found: &mut BTreeMap<String, String>) {
+    let read_there: BTreeSet<&str> = cross.rules().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| cross.rel_name(a.rel())).collect::<Vec<_>>()).collect();
     for (rel, _) in f.decls_by_name() {
         if !local.contains(rel) || found.contains_key(rel) || !read_there.contains(rel) || f.is_output(rel) || f.is_input(rel) {
             continue;
         }
-        let held = typed_nodes(rel);
+        let held = typed_nodes(f, rel);
         if !held.is_empty() {
-            // Each cross-part rule that reads it, with what else it reads: `head <- a b c`.
             let by: BTreeSet<String> = cross
                 .rules()
                 .filter(|r| r.body().filter_map(|l| l.atom()).any(|a| cross.rel_name(a.rel()) == rel))
@@ -413,10 +451,6 @@ pub fn node_crossings(program: &Version, f: &Fields<'_>, cross: &Version, local:
             found.insert(rel.to_owned(), format!("holds a node in {}: a per-file relation the cross-file part reads (in {}), handed on with that column", held.join(", "), by.join(", ")));
         }
     }
-    let readers = readers_of(program);
-    let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
-    // `under` is the split's to say (`crossings_under`, from its causes).
-    found.into_iter().map(|(rel, why)| NodeCrossing { source: super::lowering_source_in(program, &rel, &readers), rel, why, under: None, chain: Vec::new() }).collect()
 }
 
 /// Column `c` of `rel` by its declared name, else its number.
@@ -431,6 +465,13 @@ fn column_name(f: &Fields<'_>, rel: &str, c: usize) -> String {
 pub fn nodes_checked(crossings: &[NodeCrossing]) -> Result<(), String> {
     if crossings.is_empty() {
         return Ok(());
+    }
+    if let Some(path) = std::env::var_os("RERAIL_NODE_CROSSINGS") {
+        use std::io::Write as _;
+        let lines: String = crossings.iter().map(|c| format!("{} {}\n", c.named(), c.under.as_deref().unwrap_or("-"))).collect();
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(lines.as_bytes());
+        }
     }
     let shown: Vec<String> = crossings
         .iter()

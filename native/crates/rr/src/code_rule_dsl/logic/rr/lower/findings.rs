@@ -14,18 +14,26 @@ pub const COMMIT_PREFIX: &str = "rr_diagnostic_commit_";
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Document, File, Commit }
 
-/// The columns before a finding's parameters: its policy, clause, code, path, line, place (`at`), message, and
+/// The columns before a finding's parameters: its policy, clause, code, path, line, place (`at`), message, the `at`'s
+/// 0-based byte column in its line (`col`, as the `violation` index gives it; 0 for a place or a tool call), and
 /// whether it has a tag (`tagged`, then `tag`).
-pub const HEAD: [&str; 8] = ["policy", "clause", "code", "path", "line", "at", "message", "tagged"];
+pub const HEAD: [&str; 9] = ["policy", "clause", "code", "path", "line", "at", "message", "col", "tagged"];
 
 /// The start of a hole column's name (`hole0`, …): a message placeholder's value, last in a finding's relation. The
 /// writer composes `message` from them and the template and writes the row without them (decision 0225 §3).
 pub const HOLE: &str = "hole";
 
+/// The start of the name of a hole that holds a node's text (`hole_text0`, …: `{n}` of a node, span or loc column, and
+/// `{n.name}`), which the writer shows as a capture (`lines::message_capture`); it starts as every hole's does.
+pub const TEXT_HOLE: &str = "hole_text";
+
 /// A hole that carries a node path for the writer to read (decision 0722 §7): `hole{j}` then this, then `_file` or
 /// `_line` for `{p.file}` and `{p.line}`. The path is read in its own document's tape, whichever file the finding is
 /// in, so the rule carries the word and the writer spells it.
 pub const PATH_HOLE: &str = "_path";
+
+/// The index of `path` in a finding's row (`HEAD`).
+pub const PATH_COLUMN: usize = 3;
 
 /// The index of `message` in a finding's row (`HEAD`).
 pub const MESSAGE_COLUMN: usize = 6;
@@ -681,15 +689,16 @@ impl<'p> Findings<'_, 'p> {
             // An input's error is the run's, no file's (decision 0729 rule 3): its finding reads `input_error` alone.
             cross: clause == "input_error",
         };
-        self.diagnostic_rule(policy, &finding, &[Tm::Int(0)], Tm::Int(0), Location::File, body)
+        self.diagnostic_rule(policy, &finding, &[Tm::Int(0)], (Tm::Int(0), Tm::Int(0)), Location::File, body)
     }
 
     fn diagnostics(&mut self, policy: &str, finding: &Violation, at_document: bool, commit_locations: bool, through: bool) -> Result<(), Error> {
         let cols: Vec<Tm> = (0..finding.arity).map(|i| self.v(&format!("rr_v{i}"))).collect();
         let at = cols[0].clone();
         if at_document {
-            self.diagnostic_rule(policy, finding, &cols, at.clone(), Location::Document, &|me, o| {
-                let (d, p, l) = (me.v("rr_d"), me.v("rr_p"), me.v("rr_l"));
+            let col = self.v("rr_c");
+            self.diagnostic_rule(policy, finding, &cols, (at.clone(), col), Location::Document, &|me, o| {
+                let (d, p, l, c) = (me.v("rr_d"), me.v("rr_p"), me.v("rr_l"), me.v("rr_c"));
                 me.put(o, &finding.name, &cols, false);
                 if finding.node {
                     me.put(o, "node", &[d.clone(), cols[0].clone(), Tm::Wild, Tm::Wild, Tm::Wild], false);
@@ -698,28 +707,30 @@ impl<'p> Findings<'_, 'p> {
                 }
                 me.put(o, "doc", &[d, p, Tm::Wild], false);
                 me.put(o, "line", &[cols[0].clone(), l], false);
+                me.put(o, "col", &[cols[0].clone(), c], false);
             })?;
         }
         // At a tape value's node: at each file's string that holds it, at the node's line there (`guest_place`).
         if through {
-            self.diagnostic_rule(policy, finding, &cols, at, Location::Document, &|me, o| {
-                let (p, l) = (me.v("rr_p"), me.v("rr_l"));
+            let col = self.v("rr_c");
+            self.diagnostic_rule(policy, finding, &cols, (at, col), Location::Document, &|me, o| {
+                let (p, l, c) = (me.v("rr_p"), me.v("rr_l"), me.v("rr_c"));
                 me.put(o, &finding.name, &cols, false);
-                me.put(o, PLACED_LINE, &[cols[0].clone(), l, Tm::Wild, p], false);
+                me.put(o, PLACED_LINE, &[cols[0].clone(), l, c, p], false);
             })?;
         }
         if finding.places {
             let mut args = vec![self.v("rr_p"), self.v("rr_l")];
             args.extend(cols.iter().skip(1).cloned());
             let place = place_relation(&finding.name);
-            self.diagnostic_rule(policy, finding, &cols, Tm::Int(0), Location::File, &|me, o| me.put(o, &place, &args, false))?;
+            self.diagnostic_rule(policy, finding, &cols, (Tm::Int(0), Tm::Int(0)), Location::File, &|me, o| me.put(o, &place, &args, false))?;
         }
         // `V(@git_commit_location(repo, commit[, field]), …)` rows: at a commit, no file's line.
         if commit_locations {
             let mut args = vec![self.v("rr_repo"), self.v("rr_commit"), self.v("rr_has_field"), self.v("rr_field")];
             args.extend(cols.iter().skip(1).cloned());
             let commit = commit_location_relation(&finding.name);
-            self.diagnostic_rule(policy, finding, &cols, Tm::Int(0), Location::Commit, &|me, o| me.put(o, &commit, &args, false))?;
+            self.diagnostic_rule(policy, finding, &cols, (Tm::Int(0), Tm::Int(0)), Location::Commit, &|me, o| me.put(o, &commit, &args, false))?;
         }
         Ok(())
     }
@@ -821,7 +832,7 @@ impl<'p> Findings<'_, 'p> {
     /// The rule of `finding`'s relation (`diagnostic_name`): its row of the finding's columns `cols`, at `at` (a place's
     /// at a file or a commit, `location`), its body `body`'s literals, then what its message's placeholders read
     /// (`Reads`).
-    fn diagnostic_rule(&mut self, policy: &str, finding: &Violation, cols: &[Tm], at: Tm, location: Location, body: &dyn Fn(&mut Self, &mut Open)) -> Result<(), Error> {
+    fn diagnostic_rule(&mut self, policy: &str, finding: &Violation, cols: &[Tm], (at, col): (Tm, Tm), location: Location, body: &dyn Fn(&mut Self, &mut Open)) -> Result<(), Error> {
         let place = location != Location::Document;
         let column = |key: &str| finding.columns.iter().position(|(name, _)| name == key)
             .ok_or_else(|| Error::Syntax(format!(".violation {} message: no column {key}", finding.name)));
@@ -909,9 +920,9 @@ impl<'p> Findings<'_, 'p> {
         // message's placeholders' values (`HOLE`), a text each. The rule leaves `message` empty: the writer makes it
         // from the template and the holes, and writes the row without them (`compose_message`, decision 0225 §3).
         let at_type = if place { "int" } else { column_type(&finding.columns[0].1) };
-        let mut decl: Vec<(String, String)> = HEAD.iter().zip(["sym", "sym", "sym", "sym", "int", at_type, "sym", "int"]).map(|(c, t)| ((*c).to_owned(), t.to_owned())).collect();
+        let mut decl: Vec<(String, String)> = HEAD.iter().zip(["sym", "sym", "sym", "sym", "int", at_type, "sym", "int", "int"]).map(|(c, t)| ((*c).to_owned(), t.to_owned())).collect();
         let (path, line) = if location == Location::Commit { (self.s(""), Tm::Int(0)) } else { (self.v("rr_p"), self.v("rr_l")) };
-        let mut args = vec![self.s(policy), self.s(&finding.name), code, path, line, at, self.s(""), Tm::Int(i64::from(finding.tag.is_some()))];
+        let mut args = vec![self.s(policy), self.s(&finding.name), code, path, line, at, self.s(""), col, Tm::Int(i64::from(finding.tag.is_some()))];
         if let Some(i) = finding.tag {
             decl.push(("tag".to_owned(), column_type(&finding.columns[i].1).to_owned()));
             args.push(cols[i].clone());
@@ -928,8 +939,9 @@ impl<'p> Findings<'_, 'p> {
             args.push(self.s(name));
             args.push(cols[i].clone());
         }
-        for (j, (hole, kind)) in holes.into_iter().zip(kinds).enumerate() {
-            decl.push((format!("{HOLE}{j}{kind}"), if kind.is_empty() { "sym" } else { "node_path" }.to_owned()));
+        for (j, ((hole, kind), read)) in holes.into_iter().zip(kinds).zip(&reads).enumerate() {
+            let prefix = if kind.is_empty() && matches!(read, Reads::Text(..) | Reads::Name(..)) { TEXT_HOLE } else { HOLE };
+            decl.push((format!("{prefix}{j}{kind}"), if kind.is_empty() { "sym" } else { "node_path" }.to_owned()));
             args.push(hole);
         }
         let rel = diagnostic_name(policy, &finding.name, location);
@@ -1024,7 +1036,7 @@ impl Findings<'_, '_> {
             me.put(o, &f.name, &cols, false);
             me.put(o, TOOL_CALLS[0], &[cols[0].clone(), Tm::Wild], false);
         };
-        self.diagnostic_rule(policy, f, &cols, at, Location::Document, &|me, o| {
+        self.diagnostic_rule(policy, f, &cols, (at, Tm::Int(0)), Location::Document, &|me, o| {
             at_call(me, o);
             let (p, l, empty) = (me.v("rr_p"), me.v("rr_l"), me.s(""));
             me.put_cmp(o, p, "=", empty);

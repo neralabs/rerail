@@ -47,7 +47,7 @@ beforeEach(async () => {
     databasePath: database, kernelSocketPath, ui: "bundled", startedAt: 1, packageRoot: home };
   await writeFile(join(home, "daemon.json"), JSON.stringify(state));
   requested = [];
-  sessionContext = { session: { sessionId, host: "claude-code", cwd, repositoryId: "repository-under-test", startedAt: 1, endedAt: null, eventCount: 0 },
+  sessionContext = { session: { sessionId, host: "claude-code", cwd, repositoryId: "repository-under-test", startedAt: 1, endedAt: null, eventCount: 0, dispatchedBy: null },
     hud: { activeRuleCount: 3, steeringCount: 2 }, audit: null };
   response = { presence: "compact", repositoryState: "started", context: {
     daemon: { pid: process.pid, database: { path: database, exists: true }, native: { ok: true } },
@@ -140,17 +140,6 @@ describe("installed session presentation", () => {
     expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2×");
   });
 
-  it("counts what waits for a person's approval after the overlays, linked to the repository's rules", async () => {
-    response.context!.session!.hud.awaitingApproval = 2;
-    response.scope = { repositoryKey: "remote:github.com/acme/app", checkoutPath: cwd };
-    const result = await read();
-
-    expect(result.text).toBe("R E R A I L ● 3 rules · 2 to approve · steered 2×");
-    expect(result.parts[2]!.url).toBe(result.parts[1]!.url);
-    response.context!.session!.hud.awaitingApproval = 0;
-    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2×");
-  });
-
   it("counts every failure of a failed audit, those its list leaves out included", async () => {
     response.context!.session!.hud.steeringCount = 0;
     response.context!.session!.audit = {
@@ -185,6 +174,24 @@ describe("installed session presentation", () => {
     // A failure besides the gaps still fails the audit.
     response.context!.session!.audit = { ...audit, ...gaps, status: "failed", failureCount: 3, gapCount: 2, blindFileCount: 2 };
     expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed (3 failures)");
+  });
+
+  // #642: a session's edits are audited in whichever worktree of the repository they land in, each under its own root.
+  it("reads the session's latest audit wherever it ran, another worktree or one since removed", async () => {
+    response.context!.session!.hud.steeringCount = 0;
+    const worktree = join(home, "worktree");
+    await mkdir(worktree);
+    const counts = { violationCount: 0, unlistedFailureCount: 0, blindFileCount: 0, gapCount: 0, outOfWorkRuleCount: 0, fileWorkStoppedRuleCount: 0 };
+    const audit = { ...counts, workspaceRoot: worktree, scope: "ai-output", mode: "log", status: "completed", failureCount: 0 } as const;
+    response.context!.session!.audit = audit;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules");
+    // Its trouble is the session's too.
+    response.context!.session!.audit = { ...audit, status: "failed", failureCount: 1 };
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed (1 failure)");
+    // A worktree is removed once its work is done; the audit it held is still the session's latest.
+    await removeFolder(worktree);
+    response.context!.session!.audit = audit;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules");
   });
 
   it("honors silent without session/history reads but exposes on-demand counts", async () => {
@@ -286,7 +293,10 @@ describe("installed session presentation", () => {
 
   it("summarizes a repository without a session from the daemon first, else the local state", async () => {
     response = { presence: "compact", repositoryState: "not-set-up" };
-    expect(await summaryWithout(() => "stopped")).toMatchObject({ presentation: null, repositoryState: "not-set-up" });
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", rulesUrl: "http://127.0.0.1:4737/#rules" });
+    // A checkout a coding agent's session recorded and no person accepted reads as not set up, and says so.
+    response = { presence: "compact", repositoryState: "not-set-up", accepted: false };
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", accepted: false, rulesUrl: "http://127.0.0.1:4737/#rules" });
     await rm(join(home, "daemon.json"));
     expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "stopped", rulesUrl: null });
     expect(await summaryWithout(() => "started")).toEqual({ presentation: null, repositoryState: null, rulesUrl: null });

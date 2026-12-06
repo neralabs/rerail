@@ -3,16 +3,20 @@ import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uni
 import { ADAPTER_CAPABILITIES, type RerailHost, type SteerStrategy } from "../adapter-contract.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import {
+  AUDIT_ATTRIBUTIONS,
   AUDIT_MODES,
   AUDIT_ORIGINS,
   AUDIT_STATUSES,
   AUDIT_SCOPES,
+  LOG_REASONS,
+  type AuditAttribution,
   type AuditFailure,
   type AuditMode,
   type AuditOrigin,
   type AuditStatus,
   type AuditScope,
   type AuditRuleProvenance,
+  type LogReason,
 } from "../audit/audit.js";
 import { CODE_RULE_FORMAT, type CodeRuleClause, type CodeRuleScope } from "../code-rule/code-rule-schema.js";
 import {
@@ -25,7 +29,7 @@ import {
 } from "../catalog/repository-model.js";
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
-import type { RuleDocument } from "../catalog/rule-store.js";
+import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -183,7 +187,13 @@ export const repositories = sqliteTable(
 /**
  * One working copy of a repository: a clone's main checkout or a linked worktree, keyed by its physical
  * git top-level. `clone_id` is the id in the clone's git common dir, so worktrees of one clone stay together.
- * `started` null follows the nearest containing checkout of the repository, then the repository.
+ * `started` null follows the nearest containing checkout of the repository, then the repository. `accepted` false: a
+ * recording no person asked for filed it under a repository Rerail already knew by what is in the folder alone (its
+ * remote, or a clone id no recorded checkout's Git lists it under), which a coding agent there can set; it places no
+ * coding agent in that repository until a person accepts it (`rerail start` there, or `checkouts_accept`). A row
+ * written without it, as an older build sharing the file writes one, is not accepted. `accepted_by_person`: a person
+ * recorded or accepted it; an accepted row without it was accepted by a recording no person asked for, which a person's
+ * recording of another clone that joins its repository by remote takes back.
  */
 export const checkouts = sqliteTable(
   "checkouts",
@@ -196,6 +206,8 @@ export const checkouts = sqliteTable(
     started: integer("started", { mode: "boolean" }),
     createdAt: integer("created_at").notNull(),
     lastSeenAt: integer("last_seen_at").notNull(),
+    accepted: integer("accepted", { mode: "boolean" }).notNull().default(false),
+    acceptedByPerson: integer("accepted_by_person", { mode: "boolean" }).notNull().default(false),
   },
   table => [index("checkouts_clone").on(table.cloneId), index("checkouts_repository").on(table.repositoryKey)],
 );
@@ -298,12 +310,18 @@ export const libraryRules = sqliteTable(
   {
     ruleId: text("rule_id").primaryKey(),
     kind: text("kind", { enum: RULE_KINDS }).notNull(),
-    document: text("document_json", { mode: "json" }).$type<RuleDocument>().notNull(),
+    document: text("document_json", { mode: "json" }).$type<StoredLibraryDocument>().notNull(),
     revision: integer("revision").notNull(),
     payloadHash: text("payload_hash").notNull(),
     copiedFromRuleId: text("copied_from_rule_id"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    /**
+     * Whether a coding agent wrote the rule as it is now (`library_rules_upsert` called by an agent); a person's write
+     * clears it. Such a JSON code rule runs on no file named like one holding secrets (`rule-configuration.ts`): an
+     * agent that writes the rule chooses what its findings there tell it.
+     */
+    changedByAgent: integer("changed_by_agent", { mode: "boolean" }).notNull().default(false),
   },
   table => [
     check("library_rules_kind", sql`${table.kind} IN (${sql.raw(inList(RULE_KINDS))})`),
@@ -311,14 +329,13 @@ export const libraryRules = sqliteTable(
   ],
 );
 
-/** What a person approves before it steers: one rule's content, or one pack's content at one version. */
+/** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 
 /**
- * Content a person approved (`rule-approval.ts`), once per machine: a rule created by you or in a worktree's
- * `.rerail/rules` by its id, or a pack Rerail does not publish by its package name, each at the digest of the content
- * approved. Content with no row here runs in Log only. Rows are only added, so going back to approved content needs
- * no approval again.
+ * Content a person approved, from the releases that ran rules created by you, in a worktree's `.rerail/rules` or in a
+ * pack Rerail does not publish in Log only until it was approved. This build neither reads nor writes it: it stays for
+ * the older builds that share the file and still read it (`rule-approvals-retired` in `migrations.ts`).
  */
 export const ruleApprovals = sqliteTable(
   "rule_approvals",
@@ -337,6 +354,8 @@ export const ruleApprovals = sqliteTable(
 /**
  * `repository_id` is the stable identity of the checkout the session ran in; per-repository
  * views filter on it. Null when the recorder had no repository identity to attribute it to.
+ * `dispatched_by_*` is the session's lineage (`AdapterSession.dispatchedBy`): the session whose agent started it, and
+ * the subagent of it that did; null where the adapter did not know.
  */
 export const sessions = sqliteTable(
   "sessions",
@@ -347,6 +366,8 @@ export const sessions = sqliteTable(
     repositoryId: text("repository_id"),
     startedAt: integer("started_at").notNull(),
     endedAt: integer("ended_at"),
+    dispatchedBySessionId: text("dispatched_by_session_id"),
+    dispatchedByAgentId: text("dispatched_by_agent_id"),
   },
   table => [index("sessions_repository_started").on(table.repositoryId, table.startedAt)],
 );
@@ -464,10 +485,14 @@ export const audits = sqliteTable(
      */
     repositoryId: text("repository_id"),
     /**
-     * Of an audit no session owns, the session whose evaluator ran it, so that session's next open marks it interrupted
-     * if it was left running. Null for a session's audit.
+     * The session whose evaluator ran the audit, where that is not the session that owns it (always, for one no session
+     * owns), so that session's next open marks it interrupted if it was left running. Null otherwise.
      */
     recordedBy: text("recorded_by"),
+    /** Who the change is attributed to (`AuditAttribution`); null for an audit recorded before attribution. */
+    attribution: text("attribution", { enum: AUDIT_ATTRIBUTIONS }).$type<AuditAttribution>(),
+    /** Why the audit ran in Log mode (`LogReason`); null for a Steer audit or one recorded before it. */
+    logReason: text("log_reason", { enum: LOG_REASONS }).$type<LogReason>(),
   },
   table => [
     index("audits_session_started").on(table.sessionId, table.startedAt, table.auditId),
@@ -480,6 +505,8 @@ export const audits = sqliteTable(
     check("audits_scope", sql`${table.scope} IN (${sql.raw(inList(AUDIT_SCOPES))})`),
     check("audits_mode", sql`${table.mode} IN (${sql.raw(inList(AUDIT_MODES))})`),
     check("audits_origin", sql`${table.origin} IN (${sql.raw(inList(AUDIT_ORIGINS))})`),
+    check("audits_attribution", sql`${table.attribution} IN (${sql.raw(inList(AUDIT_ATTRIBUTIONS))})`),
+    check("audits_log_reason", sql`${table.logReason} IN (${sql.raw(inList(LOG_REASONS))})`),
     check("audits_status", sql`${table.status} IN (${sql.raw(inList(AUDIT_STATUSES))})`),
     check("audits_revision", sql`${table.revision} >= 0`),
     check("audits_rule_provenance_json", sql`json_type(${table.ruleProvenance}) = 'array'`),
@@ -487,6 +514,46 @@ export const audits = sqliteTable(
     check("audits_violations_json", sql`json_type(${table.violations}) = 'array'`),
     check("audits_failures_json", sql`json_type(${table.failures}) = 'array'`),
   ],
+);
+
+/**
+ * The agents an audit steered (`AuditInput.claimants`): a writer audit's one, which its session owns, and each agent of
+ * a tie, which no session owns. `agent_id` is `''` for the session's own agent. A session's views read a tie through
+ * these rows. They go with their audit.
+ */
+export const auditClaimants = sqliteTable(
+  "audit_claimants",
+  {
+    auditId: text("audit_id")
+      .notNull()
+      .references(() => audits.auditId, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    agentId: text("agent_id").notNull().default(""),
+  },
+  table => [
+    primaryKey({ columns: [table.auditId, table.sessionId, table.agentId] }),
+    index("audit_claimants_session").on(table.sessionId, table.auditId),
+  ],
+);
+
+/**
+ * Files an agent wrote, as a program registered them (`rerail provenance claim`, a command left running in the
+ * background): from `from_at` until `until_at` (null while it lasts), `path` is claimed for the agent. `agent_id` is
+ * `''` for the session's own agent. `source` names who registered it.
+ */
+export const provenanceClaims = sqliteTable(
+  "provenance_claims",
+  {
+    id: integer("id").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    agentId: text("agent_id").notNull().default(""),
+    path: text("path").notNull(),
+    fromAt: integer("from_at").notNull(),
+    untilAt: integer("until_at"),
+    source: text("source").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  table => [index("provenance_claims_path").on(table.path)],
 );
 
 /**
@@ -544,7 +611,7 @@ export const auditResultPages = sqliteTable(
  * One row per distinct violation an audit reported: `(rule_id, violation_key)` once per audit, at the `ordinal` of
  * its first copy in `audits.violations_json`, where its payload stays. `logged`: the coding agent was not told, because
  * the audit ran in Log mode or some copy's rule was in Log mode. `session_id` and `repository_id` are the audit's owner
- * (`audits`).
+ * (`audits`), and `attribution` its attribution.
  */
 export const auditViolations = sqliteTable(
   "audit_violations",
@@ -557,6 +624,7 @@ export const auditViolations = sqliteTable(
     violationKey: text("violation_key").notNull(),
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
+    attribution: text("attribution").$type<AuditAttribution>(),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.ordinal] }),
@@ -571,13 +639,17 @@ export const auditViolations = sqliteTable(
     index("audit_violations_key_logged").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.logged} = 1`),
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
+    // The unattributed violations a rule's activity counts apart, which the rollup leaves out.
+    index("audit_violations_unattributed").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt)
+      .where(sql`${table.attribution} = 'unattributed'`),
   ],
 );
 
 /**
  * Per owner (a session, or with no session the repository `repository_id` names), rule and violation key: the latest
- * audit start that reported it, and the latest that reported it `logged` (`audit_violations`). A range `[since, now)`
- * holds the violation exactly when `last_seen_at >= since`.
+ * audit start that reported it, the latest that reported it `logged`, and the latest that reported it steered (not
+ * `logged`) (`audit_violations`). A range `[since, now)` holds the violation exactly when `last_seen_at >= since`.
+ * Unattributed violations (`AuditAttribution`) have no row: they stay out of the rule's figures.
  */
 export const ruleViolationRollup = sqliteTable(
   "rule_violation_rollup",
@@ -588,6 +660,7 @@ export const ruleViolationRollup = sqliteTable(
     lastSeenAt: integer("last_seen_at").notNull(),
     lastLoggedAt: integer("last_logged_at"),
     repositoryId: text("repository_id"),
+    lastSteeredAt: integer("last_steered_at"),
   },
   table => [
     // One row per owner, rule and key: a session's, or with no session the repository's.
@@ -613,7 +686,7 @@ export const auditRuleSetRules = sqliteTable(
   table => [primaryKey({ columns: [table.ruleSetId, table.ruleId] })],
 );
 
-/** The rule set each audit compiled. */
+/** The rule set each ongoing audit compiled, but an unattributed one's, which a rule's activity does not count. */
 export const auditRuleSetUses = sqliteTable(
   "audit_rule_set_uses",
   {
@@ -645,6 +718,7 @@ export const auditViolationsStaging = sqliteTable(
     violationKey: text("violation_key").notNull(),
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
+    attribution: text("attribution").$type<AuditAttribution>(),
   },
   table => [primaryKey({ columns: [table.auditId, table.ordinal] })],
 );
@@ -753,11 +827,11 @@ export function sessionsOfRepository(repositoryIds: string | readonly string[], 
 
 /**
  * Session history `rerail reset` deletes for every session of the repository, running or not.
- * `audit_result_pages` and `audit_unlisted_failures` cascade with `audits`, and a stored rule provenance goes with the
- * last audit that names it (`audit-history.ts`); `sessions` and `policy_session_owners` lose only ended sessions, so
- * running ones keep recording.
+ * `audit_result_pages`, `audit_unlisted_failures` and `audit_claimants` cascade with `audits`, and a stored rule
+ * provenance goes with the last audit that names it (`audit-history.ts`); `sessions` and `policy_session_owners` lose
+ * only ended sessions, so running ones keep recording.
  */
-export const SESSION_HISTORY_TABLES = [events, workLinks, steerFeedback, audits, auditRequests, repositoryAudits] as const;
+export const SESSION_HISTORY_TABLES = [events, workLinks, steerFeedback, audits, auditRequests, repositoryAudits, provenanceClaims] as const;
 
 export type RuleRow = typeof rules.$inferSelect;
 export type NewRuleRow = typeof rules.$inferInsert;

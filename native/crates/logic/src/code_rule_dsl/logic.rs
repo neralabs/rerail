@@ -16,6 +16,8 @@ pub const CARRIERS: &[fn(&mut run_state::Capture)] = &[
     plan::carried,
     plan::keeps::carried,
     native::setfix::carried,
+    plan::corpus::lane::carried,
+    plan::corpus::guests::carried,
     #[cfg(any(test, feature = "test-hooks"))]
     plan::corpus::test_store::carried,
 ];

@@ -1,0 +1,148 @@
+.policy "eslint-plugin-vue-no-unused-vars" revision 2
+.description "Remove v-for aliases and slot parameters that the Vue template never uses."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+#include "vue/code.rerail"
+//   tvar(e, x, id, k), tbind(r, id), tdestructured(id), vel_name(e, x)
+
+// eslint-plugin-vue's no-unused-vars: a variable a template element declares (a v-for alias, a v-slot, slot-scope or
+// scope parameter) that no template code reads. Positional variables are checked from the last: an unused one
+// before a used one of the same kind is needed for its position and passes, unless it is destructured. A name used as
+// a descendant's tag (<Item> from `v-slot="{ Item }"`) is used. Option ignorePattern: a regex of names to skip.
+//   <li v-for="(item, i) in items">{{ i }}</li>                item passes: i after it is used
+//   <li v-for="(item, i) in items">{{ item }}</li>             i is reported
+//   <comp v-slot="{ a, b }">{{ b }}</comp>                    a is reported: it is destructured
+//   <Bar #default="{ Foo }"><Foo /></Bar>                     Foo passes: a descendant's tag
+.violation unused_var(at: node, x: symbol) code "vue/no-unused-vars" "'{x}' is defined but never used."
+    suppress eslint "vue/no-unused-vars"
+unused_var(id, x) :- tvar(e, x, id, k), !used(id), !ignored(id), !used_after(e, id, k), !tag_use(e, x).
+unused_var(id, x) :- tvar(e, x, id, k), !used(id), !ignored(id), used_after(e, id, k), tdestructured(id),
+    !tag_use(e, x).
+.decl used(id: node)
+used(id) :- tbind(_, id), !shadowed_same_el(id).
+// ignored(id): variable id's name matches ignorePattern; keyed by the variable (decision 0677).
+.decl ignored(id: node)
+ignored(id) :- tvar(_, x, id, _), option("ignorePattern", p), match(cat(".*(?:", p, ").*"), x).
+// used_after(e, id, k): a variable of the same kind, declared after id on e, is used. shadowed_same_el(id): an earlier
+// variable of the same name on the same element takes all reads (vue-eslint-parser keeps element variables in
+// attribute order). Both compare source bytes in the context `expression`: the identifiers are its nodes (0597).
+.decl used_after(e: node, id: node, k: symbol)
+used_after(e, id, k) :- tvar(e, _, id, k), tvar(e, _, j, k), node(_, id, _, s, _), node(_, j, _, t, _), s < t,
+    tbind(_, j), !shadowed_same_el(j).
+.decl shadowed_same_el(id: node)
+shadowed_same_el(id) :- tvar(e, x, id, _), tvar(e, x, j, _), node(_, id, _, s, _), node(_, j, _, t, _), t < s.
+.context expression of vue roots vexpr_root exports used_after, shadowed_same_el
+.from expression used_after, shadowed_same_el
+.decl tag_use(e: node, x: symbol)
+tag_use(e, x) :- tvar(e, x, _, _), has(e, c, vel_kind), vel_name(c, x).
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise. The review's counterexamples
+// (review/vue-02.review.md) and the cases its fixes raised, each expecting exactly the lines ESLint 9.39.5 with
+// eslint-plugin-vue 10.11.1 reports.
+// vue-eslint-parser resolves an element's variables over all its attributes.
+.test a_v_if_on_the_slot_element_reads_its_parameters exactly
+    .fixture "u03-slot-vif.vue" ```
+        <template>
+          <div>
+            <Comp v-slot="{ a }" v-if="a">x</Comp>
+            <Comp><template #default="{ b }" v-if="b">x</template></Comp>
+          </div>
+        </template>
+        ```
+.end
+
+// `:prop="a"` on the element with `v-slot` or `slot-scope`.
+.test a_bound_attribute_of_the_slot_element_reads_its_parameters exactly
+    .fixture "u07-slot-attr.vue" ```
+        <template>
+          <div>
+            <Comp v-slot="{ a }" :prop="a"></Comp>
+            <Comp slot-scope="{ b }" :prop="b"></Comp>
+          </div>
+        </template>
+        ```
+.end
+
+// `ys.some(x => x)` reads its own x; `obj.z` reads no z.
+.test a_v_if_arrow_parameter_is_no_read_of_the_alias exactly
+    .fixture "u04-vif-arrow.vue" ```
+        <template>
+          <ul>
+            <li v-for="x in xs" v-if="ys.some(x => x)">y</li>
+            <li v-for="z in xs" v-if="obj.z">y</li>
+          </ul>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "u04-vif-arrow.vue":3
+    .expect "vue/no-unused-vars" at "u04-vif-arrow.vue":4
+.end
+
+// `v-for="x in x.items"` leaves x unused; on one element with the same name, neither variable is read here.
+.test the_v_for_list_is_no_read_of_its_alias exactly
+    .fixture "x01-for-src.vue" ```
+        <template>
+          <ul>
+            <li v-for="x in x.items">y</li>
+            <Comp v-for="item in items"
+              v-slot="item">y</Comp>
+            <Comp v-for="row in rows" v-slot="{ a }" :p="row">{{ a }}</Comp>
+          </ul>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "x01-for-src.vue":3
+    .expect "vue/no-unused-vars" at "x01-for-src.vue":4
+    .expect "vue/no-unused-vars" at "x01-for-src.vue":5
+.end
+
+// `{{ row }}` reads the slot's row (first): the v-for's is unused.
+.test reads_resolve_to_the_earlier_attribute_v_slot_first exactly
+    .fixture "s14-same-element-lines.vue" ```
+        <template>
+          <div>
+            <Comp
+              v-slot="row"
+              v-for="row in rows">{{ row }}</Comp>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "s14-same-element-lines.vue":5
+.end
+
+// `{{ item }}` reads the v-for's item (first): the slot's is unused.
+.test reads_resolve_to_the_earlier_attribute_v_for_first exactly
+    .fixture "x03-shadow-order.vue" ```
+        <script setup lang="ts">
+        type A = { a: string }
+        type B = A | { b: string }
+        interface C { c: string }
+        defineProps<(B) & C>()
+        </script>
+        <template>
+          <div>
+            <Comp v-for="item in items"
+              v-slot="item">{{ item }}</Comp>
+            <div v-for="a in list">{{ a }}</div>
+            <div v-for="b in list">{{ b }}</div>
+            <div v-for="c in list">{{ c }}</div>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "x03-shadow-order.vue":10
+.end
+
+// An empty alias slot declares no variable; a written `_` is one.
+.test an_empty_alias_slot_declares_nothing exactly
+    .fixture "h01-holes.vue" ```
+        <template>
+          <div>
+            <div v-for="(,a) in list"></div>
+            <div v-for="(_, i) in list">{{ i }}</div>
+            <div v-for="(_, j) in list">{{ _ }}</div>
+            <div v-for="(k,,) in list">{{ k }}</div>
+          </div>
+        </template>
+        ```
+    .expect "vue/no-unused-vars" at "h01-holes.vue":3
+    .expect "vue/no-unused-vars" at "h01-holes.vue":5
+.end

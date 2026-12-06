@@ -87,7 +87,7 @@ sfu_reads_param(t, f) :- param(f, x, _), x != "self", x != "cls", look(n, x, f),
     (t = n ; within(n, t)).
 
 // n runs in a transaction: inside an atomic region or the body of a with whose item calls a wrapper named like atomic
-// (label-studio's `conditional_atomic(...)`; python/django's dj_in_transaction), in an atomic def of the run's kinds,
+// (label-studio's `conditional_atomic(...)`; lib/django's dj_in_transaction), in an atomic def of the run's kinds,
 // in a with-item after a `transaction.atomic()` item of the same with statement (`with transaction.atomic(),
 // self.lock_rows(qs):`), or in the body of a with whose item calls a context manager of the run that yields inside a
 // transaction (Weblate's `source_operation(component)`, whose `source_project_gate` yields in `with
@@ -237,7 +237,7 @@ sfu_model_side(d, kq) :- dj_model(k), class_def(k, kq), docof(k, d).
 sfu_model_side(d, kq) :- sfu_model_side_of(d, mq), subclass(_, mq, kq).
 .decl sfu_model_side_of(d: doc, m: symbol) staged
 sfu_model_side_of(d, mq) :- dj_model(m), class_def(m, mq), docof(m, d).
-// sfu_atomic_view(f): the project wraps requests in transactions (python/django's dj_atomic_requests) and f is a
+// sfu_atomic_view(f): the project wraps requests in transactions (lib/django's dj_atomic_requests) and f is a
 // view (sfu_view): it takes `request`, or it is a method of a view class. Each file states its views by symbol, and
 // the flag over every file is applied to symbols alone: a rule joining the flag with a file's nodes joins documents
 // (decision 0727), and no relation above it is staged.
@@ -266,31 +266,31 @@ sfu_later_caller(fq, gq) :- sfu_bare_caller(fq, gq), sfu_bare_caller(fq, hq), hq
 .decl sfu_first_caller(f: symbol, g: symbol) staged
 sfu_first_caller(fq, gq) :- sfu_bare_caller(fq, gq), !sfu_later_caller(fq, gq).
 
-// The cases, `cases/django-practice-select-for-update-outside-atomic/`, read as one repository: each line ending in `#
-// caught` is reported, and no other line.
+// The cases, `upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/`, read as one
+// repository: each line ending in `# caught` is reported, and no other line.
 .test cases exactly
-    .fixture "backend/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/backend/__init__.py"
-    .fixture "backend/plates/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/backend/plates/__init__.py"
-    .fixture "backend/plates/gate.py" from "../cases/django-practice-select-for-update-outside-atomic/backend/plates/gate.py"
-    .fixture "backend/plates/models.py" from "../cases/django-practice-select-for-update-outside-atomic/backend/plates/models.py"
-    .fixture "backend/plates/rebuild.py" from "../cases/django-practice-select-for-update-outside-atomic/backend/plates/rebuild.py"
-    .fixture "shop/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/__init__.py"
-    .fixture "shop/checkout/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/checkout/__init__.py"
-    .fixture "shop/checkout/complete.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/checkout/complete.py"
-    .fixture "shop/core/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/core/__init__.py"
-    .fixture "shop/core/tracing.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/core/tracing.py"
-    .fixture "shop/core/transactions.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/core/transactions.py"
-    .fixture "shop/gates.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/gates.py"
-    .fixture "shop/jobs.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/jobs.py"
-    .fixture "shop/locks.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/locks.py"
-    .fixture "shop/models.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/models.py"
-    .fixture "shop/services.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/services.py"
-    .fixture "shop/settings.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/settings.py"
-    .fixture "shop/tasks.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/tasks.py"
-    .fixture "shop/tests/__init__.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/tests/__init__.py"
-    .fixture "shop/tests/test_holds.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/tests/test_holds.py"
-    .fixture "shop/transactions.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/transactions.py"
-    .fixture "shop/views.py" from "../cases/django-practice-select-for-update-outside-atomic/shop/views.py"
+    .fixture "backend/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/backend/__init__.py"
+    .fixture "backend/plates/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/backend/plates/__init__.py"
+    .fixture "backend/plates/gate.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/backend/plates/gate.py"
+    .fixture "backend/plates/models.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/backend/plates/models.py"
+    .fixture "backend/plates/rebuild.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/backend/plates/rebuild.py"
+    .fixture "shop/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/__init__.py"
+    .fixture "shop/checkout/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/checkout/__init__.py"
+    .fixture "shop/checkout/complete.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/checkout/complete.py"
+    .fixture "shop/core/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/core/__init__.py"
+    .fixture "shop/core/tracing.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/core/tracing.py"
+    .fixture "shop/core/transactions.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/core/transactions.py"
+    .fixture "shop/gates.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/gates.py"
+    .fixture "shop/jobs.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/jobs.py"
+    .fixture "shop/locks.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/locks.py"
+    .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/models.py"
+    .fixture "shop/services.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/services.py"
+    .fixture "shop/settings.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/settings.py"
+    .fixture "shop/tasks.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/tasks.py"
+    .fixture "shop/tests/__init__.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/tests/__init__.py"
+    .fixture "shop/tests/test_holds.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/tests/test_holds.py"
+    .fixture "shop/transactions.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/transactions.py"
+    .fixture "shop/views.py" from "../upstream/django-practice/authored/django-practice-select-for-update-outside-atomic/shop/views.py"
     .expect _ at "shop/gates.py":60
     .expect _ at "shop/jobs.py":58
     .expect _ at "shop/locks.py":13

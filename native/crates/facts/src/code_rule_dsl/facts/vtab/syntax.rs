@@ -1005,6 +1005,10 @@ pub struct Guest {
     /// `at`: the host's node or span (`host << 32 | local`).
     pub at: i64,
     pub grammar: String,
+    /// The embedding a program was built through (Blade's `compiled-view`, Vue's `script-block`), when it was: a rule
+    /// asks for the program by it (`parsed(r, "compiled-view", p)`), so its `parsed` and `sub_tape` rows name it as
+    /// well as `grammar` (once, where the two are the same name).
+    pub embedding: Option<&'static str>,
     /// "program" (a file's) or "fragment" (a string's).
     pub role: String,
     /// The core id of the guest's root: a fragment's expression inside its wrapper, else the tree's root. The
@@ -4285,6 +4289,9 @@ impl Extra {
         let mut force = false;
         // Bytes scanned, reported as profile work.
         let mut scanned = 0u64;
+        // The (pattern, container) pairs scanned so far: a pattern listed under overlapping `SpanIn`s scans each
+        // container once.
+        let mut scanned_once: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
         while !done.iter().all(|d| *d) {
             let mut progressed = false;
             for (i, (within, pattern, re, prefilter)) in rx.iter().enumerate() {
@@ -4302,7 +4309,7 @@ impl Extra {
                 progressed = true;
                 // The source is scanned once per pattern (decision 0042 §3); a line's, node's or capture's text once
                 // per distinct text in the batch (0042 §2, `rx_memo`), its matches placed at each span holding it.
-                let (containers, memo): (Vec<Container>, bool) = match within {
+                let (mut containers, memo): (Vec<Container>, bool) = match within {
                     SpanIn::Source => (source_at.map(|i| made[i].clone()).into_iter().collect(), false),
                     SpanIn::Line => (made[lines_at.clone()].to_vec(), true),
                     SpanIn::Comment => (nodes_of(&core_rr::is_comment), true),
@@ -4311,6 +4318,7 @@ impl Extra {
                     SpanIn::Capture(from, g) => (captured.get(&(from.as_str(), g.as_str())).cloned().unwrap_or_default(), true),
                 };
                 let pat = string(pattern) as i64;
+                containers.retain(|(c, _)| scanned_once.insert((pat, *c)));
                 let names: Vec<Option<&str>> = re.capture_names().enumerate().map(|(g, n)| if g == 0 { Some("") } else { n }).collect();
                 // The bytes a match can end after (decision 0081 §3), from the batch's run of the block programs: a
                 // source or line where none can is not scanned.
@@ -5397,7 +5405,10 @@ impl Batch {
         // The `ast` matchers' relations over the group's tapes (decision 0106).
         let waved = match &self.wave {
             Some((matchers, binding)) if !matchers.is_empty() => {
-                let held: Vector<usize> = group.iter().copied().filter(|&i| self.docs.input(i).guest.is_none() && self.docs.input(i).tape.is_some()).collect();
+                let held: Vector<usize> = group.iter().copied().filter(|&i| {
+                    let d = self.docs.input(i);
+                    d.tape.is_some() && matchers.accepts(crate::code_rule_dsl::facts::core::facts_tag(&d.facts))
+                }).collect();
                 let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
                     held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
                 let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
@@ -7972,6 +7983,8 @@ pub fn with_nearest(
 pub trait AstWave: Send + Sync {
     /// How many matchers the wave runs.
     fn len(&self) -> usize;
+    /// Whether any compiled matcher reads this tape grammar, for files and guests alike.
+    fn accepts(&self, tag: u8) -> bool;
     /// Each matcher's structural identity (`matcher_roots`' key).
     fn identities(&self) -> Vec<[u8; 32]>;
     /// Each matcher's relation over `tapes` (each a batch document's facts, tape and path, its projection `at`): its
@@ -8003,6 +8016,9 @@ impl Matchers {
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    pub fn accepts(&self, tag: u8) -> bool {
+        self.0.as_ref().is_some_and(|wave| wave.accepts(tag))
     }
     /// Its matchers' identities as `matcher_roots` names them.
     pub fn identities(&self) -> Vec<[i64; 2]> {

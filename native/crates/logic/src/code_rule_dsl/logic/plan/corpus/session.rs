@@ -30,6 +30,10 @@ pub(in crate::code_rule_dsl) struct Session {
     /// Each program's last corpus batch, under the key of the cross program that read it (decision 0616): a run's
     /// phases are programs of their own (phase 1's sources, the rule's), each renewing its own batch.
     batches: parking_lot::Mutex<std::collections::HashMap<[u8; 32], Arc<crate::code_rule_dsl::facts::vtab::syntax::Batch>>>,
+    /// Each policy text's grouping (`rr::grouping`, decision 0728), bound by `Handle::bind`.
+    groupings: crate::code_rule_dsl::logic::rr::GroupingCache,
+    /// The exports each phase's readers read across batches of one check (`phases::check`, decision 0728).
+    phase_exports: super::phases::PhaseExportsCache,
 }
 
 /// A session, owned by whoever keeps it from run to run: a long-lived process (the browser's engine, `repeat`) keeps
@@ -44,15 +48,26 @@ impl Handle {
     pub fn open(dir: &Path) -> std::result::Result<Handle, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = dir.join("session.sqlite");
-        let session = Session { path, connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())), batches: Default::default() };
+        let session = Session {
+            path,
+            connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
+            batches: Default::default(),
+            groupings: crate::code_rule_dsl::logic::rr::GroupingCache::new(),
+            phase_exports: super::phases::PhaseExportsCache::new(),
+        };
         Ok(Handle { session: Arc::new(parking_lot::Mutex::new(session)) })
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
     pub fn bind(&self) -> Bound {
-        let path = self.session.lock().path.clone();
+        let (path, groupings, phase_exports) = {
+            let s = self.session.lock();
+            (s.path.clone(), s.groupings.clone(), s.phase_exports.clone())
+        };
+        let _phase_exports = phase_exports.bind();
+        let _groupings = groupings.bind();
         let _session = crate::code_rule_dsl::logic::profile::bind(InSession(Some(self.clone()), super::ThreadStore::current()));
-        Bound { _store: super::ThreadStore::select(&path, None), _session }
+        Bound { _store: super::ThreadStore::select(&path, None), _session, _groupings, _phase_exports }
     }
 }
 
@@ -61,7 +76,11 @@ pub struct Bound {
     // Dropped first: bound last (guards drop in the reverse of their order, decision 0442).
     _store: super::ThreadStore,
     _session: crate::code_rule_dsl::logic::profile::Bound,
+    _groupings: crate::code_rule_dsl::logic::profile::Bound,
+    _phase_exports: crate::code_rule_dsl::logic::profile::Bound,
 }
+
+pub use super::phases::{Check, check};
 
 /// The session this caller's runs are runs of, in the run's context: a job's nested runs are runs of its caller's
 /// session (decision 0192), as they were when the session was the process's.

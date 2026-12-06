@@ -3,7 +3,7 @@
  * first-open state (which banner, which empty block), the tiles' figures and the Most violations logged ranking.
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
-import { violationOutcomes } from "./derive.js";
+import { CUSTOM_RULES, isWorktreePack, violationOutcomes } from "./derive.js";
 
 /**
  * @typedef {"no-repo" | "missing" | "not-set-up" | "stopped" | "no-packs" | "packs-no-session" | "mature"} FirstOpenState
@@ -59,12 +59,12 @@ export function overviewBody({ ruleCount, sessionsEver, topCount }) {
 }
 
 /**
- * Violations steered X of Y (a design decision of #196): Y every distinct violation in range, X those recorded by an audit in
- * Steer mode while their rule was on Steer or Block (distinct less the ones recorded in Log mode, the audit's or the
- * rule's), less those whose steer the coding agent declined: the tile opens History by rule's Steered chip, which
- * counts a declined violation under Declined only. `rerails` counts steer deliveries, which can
+ * Violations steered X of Y (a design decision of #196): Y every distinct violation in range, X those a steer reached the
+ * coding agent for (`deliveredViolations`; from an older daemon, those recorded in Steer mode), less those whose steer the
+ * coding agent declined: the tile opens History by rule's Steered chip (`violationOutcomes`), which counts a declined
+ * violation under Declined only. Unattributed violations are in neither. `rerails` counts steer deliveries, which can
  * exceed Y, so it is not used. Unmeasured rules (conversation rules, inactive code rules) record none.
- * @param {Record<string, { measured?: boolean, distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number }>} activity
+ * @param {Record<string, { measured?: boolean, distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }>} activity
  * @returns {{ steered: number, total: number }}
  */
 export function steeredTally(activity) {
@@ -95,11 +95,37 @@ export function topRules(rules, limit = TOP_RULES) {
 /**
  * The Rules on tile's line: where the rules come from.
  * @param {number} packCount  Rule packs added here with at least one rule.
- * @param {number} mineCount  Rules created by you added here.
+ * @param {number} mineCount  Custom rules here: the checkout's own and the ones kept on this computer.
  */
 export function rulesOnSource(packCount, mineCount) {
-  if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? " and yours" : ""}`;
-  return mineCount > 0 ? "all created by you" : "no rules added yet";
+  if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? ` and ${CUSTOM_RULES}` : ""}`;
+  return mineCount > 0 ? `all in ${CUSTOM_RULES}` : "no rules added yet";
+}
+
+/**
+ * What the welcome names: the packs added here, by name, as Rule packs in the menu lists them, and whether the
+ * checkout's own rules (`.rerail/rules`) are here too. Those are no pack's: the menu lists them in Custom rules.
+ * @template {{ name: string; publisher: string }} P
+ * @param {readonly P[]} packs
+ * @returns {{ packs: P[]; repoRules: boolean }}
+ */
+export function welcomeSources(packs) {
+  return {
+    packs: packs.filter(pack => !isWorktreePack(pack)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
+    repoRules: packs.some(isWorktreePack),
+  };
+}
+
+/**
+ * Where the welcome's button goes, and what it says: an added pack's page (with several, the first by name, as the
+ * Rules on tile opens), else Custom rules when the repo's own rules are all there is, else Add rule packs.
+ * @param {{ packs: readonly { id: string; name: string }[]; repoRules: boolean }} sources  `welcomeSources`' answer.
+ * @returns {{ to: string; label: string }}
+ */
+export function welcomeButton({ packs, repoRules }) {
+  const [first] = packs;
+  if (first !== undefined) return { to: `pack/${first.id}`, label: packs.length === 1 ? `View the ${first.name} pack` : "View one of the packs" };
+  return repoRules ? { to: "created", label: `See ${CUSTOM_RULES}` } : { to: "packs", label: "See your rule packs" };
 }
 
 /** Minutes an open session may stay silent and still read as in progress. */

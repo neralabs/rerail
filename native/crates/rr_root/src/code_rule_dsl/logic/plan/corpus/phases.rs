@@ -313,8 +313,9 @@ pub const MAX_ROUNDS: usize = 16;
 /// column 0, `C` another symbol column of it. Read off the program as lowered; `phased::declared_key` reads the same
 /// line off the engine's phase programs' files, for a check outside a run.
 fn keyed(name: &str, program: &(impl ProgramFields + ?Sized), declared: &Declared) -> Result<Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>> {
+    use crate::code_rule_dsl::logic::front::ast::Setting;
     use crate::code_rule_dsl::logic::plan::phased::{Keyed, key_of};
-    declared
+    let mut out: Vec<(String, Keyed)> = declared
         .keyed
         .iter()
         .map(|(rel, words)| {
@@ -328,7 +329,25 @@ fn keyed(name: &str, program: &(impl ProgramFields + ?Sized), declared: &Declare
             }
             Ok((rel.clone(), keyed))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    // Also accept 0710 `.decl ... setting / keyed / by_path [C]` qualifiers on exported relations.
+    let quals = program.qualifiers();
+    for rel in &declared.exports {
+        if out.iter().any(|(r, _)| r == rel) {
+            continue;
+        }
+        if let Some(qs) = quals.get(declared.relation(rel))
+            && let Some(setting) = Setting::of(qs.iter().map(String::as_str))
+        {
+            let k = match setting {
+                Setting::Whole => Keyed::Whole,
+                Setting::Keyed => Keyed::ByKey(None),
+                Setting::ByPath(c) => Keyed::ByPath(c),
+            };
+            out.push((rel.clone(), k));
+        }
+    }
+    Ok(out)
 }
 
 /// The asks an asked phase's last run over `root` ended with (decision 0705), where its next run starts: an edit that
@@ -459,6 +478,17 @@ pub(super) fn builtin_dir() -> PathBuf {
     crate::code_rule_dsl::logic::plan::phased::builtin_phase_dir()
 }
 
+/// The rule library's phase programs' directory (decision 0710): a language's or framework's phases (`py_names`,
+/// `dj_names`, `tsx_names`, `points_to`, `node_resolve`) are the library's, beside the libraries that read them.
+pub(super) fn library_dir() -> PathBuf {
+    crate::code_rule_dsl::logic::plan::phased::library_phase_dir()
+}
+
+/// The directories a phase program is found in, in order: the library's, then the engine's own.
+pub fn dirs() -> [PathBuf; 2] {
+    crate::code_rule_dsl::logic::plan::phased::phase_dirs()
+}
+
 /// The file of phase program `name` (`source`).
 fn locate(name: &str, dir: Option<&Path>) -> Option<PathBuf> {
     candidates(name, dir).into_iter().find(|p| p.exists())
@@ -488,9 +518,9 @@ pub fn reader_keys(v: &Version, options: &serde_json::Value) -> Vec<(String, cra
     out
 }
 
-/// Where a phase program `name` is looked for, in order: `dir`, then the engine's own programs.
+/// Where a phase program `name` is looked for, in order: `dir`, then `dirs`.
 fn candidates(name: &str, dir: Option<&Path>) -> Vec<PathBuf> {
-    dir.into_iter().map(|d| d.join(format!("{name}.rerail"))).chain(std::iter::once(builtin_dir().join(format!("{name}.rerail")))).collect()
+    dir.map(Path::to_path_buf).into_iter().chain(dirs()).map(|d| d.join(format!("{name}.rerail"))).collect()
 }
 
 /// The files of every phase program `programs` may read, and of the phases those may read: each phase's `.rerail` and
@@ -609,10 +639,92 @@ pub struct Batch {
 
 type BatchRuns = std::collections::HashMap<[u8; 32], (PhaseOne, Vec<(String, usize)>)>;
 
-/// A batch's own: its phase runs by their inputs, and its runs' memo plans by root (`batch_plans`).
+/// A phase's run as its batch keeps it (`run_planned`, decision 0728): its exports and rows, and the plans and
+/// consulted items its report recorded.
+#[derive(Clone)]
+struct SharedPhaseRun {
+    exports: BTreeSet<String>,
+    rows: std::sync::Arc<BTreeMap<String, Vec<Vec<Value>>>>,
+    plans: Vec<[u8; 32]>,
+    consulted: Vec<(String, String, String)>,
+}
+
+/// The exports a session's phases' readers read (`PhaseExportsCache`), across option groups of a check (decision 0728).
+#[derive(Default)]
+struct PhaseExportsInner {
+    checks: u64,
+    checking: usize,
+    by_phase: std::collections::HashMap<[u8; 32], BTreeMap<String, u64>>,
+}
+
+impl PhaseExportsInner {
+    fn begin(&mut self) {
+        if self.checking == 0 {
+            self.checks += 1;
+        }
+    }
+}
+
+/// Per-session tracker of phase exports across batches of one check (`session::Handle::bind`).
+#[derive(Clone, Default)]
+pub struct PhaseExportsCache(Option<std::sync::Arc<parking_lot::Mutex<PhaseExportsInner>>>);
+
+impl PhaseExportsCache {
+    pub fn new() -> Self {
+        Self(Some(std::sync::Arc::new(parking_lot::Mutex::new(PhaseExportsInner::default()))))
+    }
+
+    pub fn bind(&self) -> crate::code_rule_dsl::logic::profile::Bound {
+        crate::code_rule_dsl::logic::profile::bind(self.clone())
+    }
+}
+
+/// A check of this thread's session, until dropped (`check`): its batches count as one.
+pub struct Check(Option<std::sync::Arc<parking_lot::Mutex<PhaseExportsInner>>>);
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.take() {
+            inner.lock().checking -= 1;
+        }
+    }
+}
+
+/// Begins a check of this thread's session (`rr_host::run`, decision 0729 §4).
+pub fn check() -> Check {
+    let inner = crate::code_rule_dsl::logic::profile::bound::<PhaseExportsCache>().0;
+    if let Some(inner) = &inner {
+        let mut g = inner.lock();
+        g.begin();
+        g.checking += 1;
+    }
+    Check(inner)
+}
+
+/// Records that a batch begins in this thread's session (`Batch::enter`).
+pub fn batch_begins() {
+    if let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<PhaseExportsCache>().0 {
+        inner.lock().begin();
+    }
+}
+
+fn session_phase_exports(phase: [u8; 32], wanted: &BTreeSet<String>) -> BTreeSet<String> {
+    let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<PhaseExportsCache>().0 else {
+        return wanted.clone();
+    };
+    let mut g = inner.lock();
+    let check = g.checks;
+    let exports = g.by_phase.entry(phase).or_default();
+    exports.extend(wanted.iter().map(|e| (e.clone(), check)));
+    exports.retain(|_, read| *read + 1 >= check);
+    exports.keys().cloned().collect()
+}
+
+/// A batch's own: its phase runs by their inputs, its shared later phases, and its runs' memo plans by root (`batch_plans`).
 #[derive(Default)]
 pub(in crate::code_rule_dsl) struct BatchState {
     runs: std::sync::Mutex<BatchRuns>,
+    phases: std::sync::Mutex<std::collections::HashMap<[u8; 32], SharedPhaseRun>>,
     plans: std::sync::Mutex<std::collections::HashMap<String, Vector<[u8; 32]>>>,
 }
 
@@ -623,6 +735,7 @@ struct BatchUnderWay(Option<std::sync::Arc<BatchState>>);
 impl Batch {
     pub fn enter() -> Batch {
         let batch = crate::code_rule_dsl::logic::profile::bind(BatchUnderWay(Some(Default::default())));
+        batch_begins();
         let under_way = super::UnderWay::enter();
         Batch { _reading: Reading::enter(), _under_way: under_way, _batch: batch }
     }
@@ -642,6 +755,24 @@ impl Batch {
     fn put(key: [u8; 32], run: (PhaseOne, Vec<(String, usize)>)) {
         if let Some(state) = Self::state() {
             state.runs.lock().expect("the batch's phase runs").insert(key, run);
+        }
+    }
+
+    fn get_phase(key: &[u8; 32], wanted: &BTreeSet<String>) -> Option<SharedPhaseRun> {
+        Self::state()?.phases.lock().expect("the batch's phases").get(key).filter(|s| wanted.is_subset(&s.exports)).cloned()
+    }
+
+    fn phase_exports(phase: [u8; 32], key: &[u8; 32], wanted: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut exports = session_phase_exports(phase, wanted);
+        if let Some(had) = Self::state().and_then(|s| s.phases.lock().expect("the batch's phases").get(key).cloned()) {
+            exports.extend(had.exports.iter().cloned());
+        }
+        exports
+    }
+
+    fn put_phase(key: [u8; 32], run: SharedPhaseRun) {
+        if let Some(state) = Self::state() {
+            state.phases.lock().expect("the batch's phases").insert(key, run);
         }
     }
 }
@@ -2264,7 +2395,52 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     let name = node.name.clone();
     let (handed, declared, keys) = (&node.handed, &node.declared, &node.keys);
     let wanted = node.wanted();
+    let wanted_set: BTreeSet<String> = wanted.iter().cloned().collect();
     let rounds_of = declared.rounds.clone();
+    // Within a batch (decision 0728), share non-staged phase runs across policies over the same documents and settings.
+    let batch_keys: Option<([u8; 32], [u8; 32])> = (Batch::active() && staged(&name).is_none()).then(|| {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        for part in [
+            name.as_str(),
+            node.src.as_str(),
+            &format!("{:?}", node.language),
+            &root.display().to_string(),
+            modes,
+            &format!("{binding:?}"),
+            &chunk_nodes.to_string(),
+            &format!("{typing:?}"),
+            &options.to_string(),
+        ] {
+            h.update(part.as_bytes());
+            h.update(b"\0");
+        }
+        let phase_key: [u8; 32] = h.finalize().into();
+        let mut h = sha2::Sha256::new();
+        h.update(phase_key);
+        for (rel, rows) in &upstream {
+            h.update(rel.as_bytes());
+            h.update(b"\0");
+            h.update(encode_rows(rows));
+            h.update(b"\0");
+        }
+        if let Some(one) = crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0 {
+            h.update(format!("{:?}\0{}\0{:?}\0{:?}", one.root, one.label, one.documents, one.libraries).as_bytes());
+        }
+        (h.finalize().into(), phase_key)
+    });
+    if let Some((run_key, _)) = &batch_keys
+        && let Some(found) = Batch::get_phase(run_key, &wanted_set)
+    {
+        crate::code_rule_dsl::logic::profile::decision("a phase a batch's programs share (decision 0728)", || {
+            format!("{name}: the batch's run with {} exports, taken again", found.exports.len())
+        });
+        let rows: BTreeMap<String, Vec<Vec<Value>>> = wanted.iter().filter_map(|e| found.rows.get(e).map(|r| (e.clone(), r.clone()))).collect();
+        let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, Vec::len))).collect();
+        let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
+        let report = Report { plans: found.plans.into_iter().collect(), consulted: found.consulted, ..Report::default() };
+        return Ok(Ran { rows, run: PhaseRun { name, report, exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
+    }
     // A stage another run of this run made, or is making (`StageMemo`).
     let memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.filter(|_| staged(&name).is_some() && rounds_of.is_empty());
     let mut claimed = None;
@@ -2298,7 +2474,23 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     let _running = Running::enter(&name)?;
     // Each rounds' export and the name a round reads its last rows under (`py_names__ask_in`).
     let own_reads: Vec<(String, String)> = rounds_of.iter().map(|r| (r.clone(), format!("{name}{SEP}{r}"))).collect();
-    let made: Vec<String> = wanted.iter().cloned().chain(rounds_of.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
+    let run_exports: BTreeSet<String> = match &batch_keys {
+        Some((run_key, phase_key)) => Batch::phase_exports(*phase_key, run_key, &wanted_set).into_iter().filter(|e| declared.exports.contains(e)).collect(),
+        None => wanted_set.clone(),
+    };
+    let made: Vec<String> = run_exports.iter().cloned().chain(rounds_of.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
+    let extra_handed;
+    let handed = if run_exports.len() > wanted_set.len() {
+        use crate::code_rule_dsl::logic::program_image::fields::FieldsMut;
+        let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(handed);
+        for e in run_exports.difference(&wanted_set) {
+            b.fields().add_output(declared.relation(e));
+        }
+        extra_handed = b.finish().map_err(Error::Plan)?.0;
+        &extra_handed
+    } else {
+        handed
+    };
     // Its own reads of the rounds' exports, keyed by a file's own path in its own run, as a reader's are.
     let own_keys: Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)> =
         own_reads.iter().filter_map(|(r, own)| keys.iter().find(|(e, _)| e == r).map(|(_, k)| (own.clone(), k.clone()))).collect();
@@ -2363,6 +2555,14 @@ fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path
     // How its readers' relations are keyed in their memo: as the phase declares its exports.
     let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
     let prepared_ahead = Ahead::taken(&name);
+    if let Some((run_key, _)) = batch_keys {
+        Batch::put_phase(run_key, SharedPhaseRun {
+            exports: run_exports,
+            rows: std::sync::Arc::new(rows.clone()),
+            plans: report.plans.to_vec(),
+            consulted: report.consulted.clone(),
+        });
+    }
     if let (Some(memo), Some(mut c)) = (&memo, claimed) {
         memo.lock().insert(name.clone(), StageSlot::Done(wanted.iter().cloned().collect(), std::sync::Arc::new(rows.clone())));
         c.2 = true;

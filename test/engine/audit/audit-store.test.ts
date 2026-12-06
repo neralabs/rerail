@@ -119,7 +119,7 @@ describe("SQLite audit persistence", () => {
     const client = new Database(path);
     try {
       client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
-      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/workspace', 'repo', 'clone', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
       const owned = store.start({ ...input, owner: "repository", mode: "log" });
       const other = store.start({ ...input, sessionId: "session-b", owner: "repository", mode: "log" });
       expect(store.get(owned)).toMatchObject({ sessionId: null, repositoryId: "repo", recordedBy: "session-a" });
@@ -134,6 +134,24 @@ describe("SQLite audit persistence", () => {
       client.close();
       store.close();
     }
+  });
+
+  it("leaves running the writer audit another session runs for a session that opens again, and interrupts it at its runner's open", async () => {
+    const store = new SqliteAuditStore(await temporaryDatabase());
+    // Session b's evaluator audits a change session a's agent wrote: the audit is a's, run by b.
+    const writer = { ...input, sessionId: "session-b", attribution: "writer" as const, claimants: [{ sessionId: "session-a" }] };
+    const ranForA = store.start(writer);
+    expect(store.get(ranForA)).toMatchObject({ sessionId: "session-a", recordedBy: "session-b", status: "running" });
+
+    store.interrupt("session-a");
+    const violation = { id: "violation-1", ruleId: "code-rule-a", clauseId: "clause-a", code: "forbidden-call", mode: "steer" as const, message: "forbidden call", path: "src/a.ts", captures: {}, variables: {} };
+    store.finish(ranForA, { status: "completed", violations: [violation], failures: [] });
+    expect(store.get(ranForA)).toMatchObject({ status: "completed", violations: [expect.objectContaining({ id: "violation-1" })] });
+
+    const again = store.start(writer);
+    store.interrupt("session-b");
+    expect(store.get(again)?.status).toBe("interrupted");
+    store.close();
   });
 
   // Every evaluator's open interrupts its session's earlier runs. Before, it updated with nothing to match and waited up

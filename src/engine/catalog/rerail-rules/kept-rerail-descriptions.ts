@@ -4,10 +4,9 @@
  * one engine build and for the bytes of the rule file and of every file it includes: each is hashed again on every
  * read, so an edit to any of them, core's library after an update among them, asks the engine again.
  */
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
+import { ruleFileSha256 } from "../../rr/rr-rule-reads.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription, type RerailRuleFile } from "./rerail-rule.js";
 import { RULE_MODES } from "../rule-mode.js";
 
@@ -20,29 +19,32 @@ export const keptDescriptionSchema = z.object({
   description: z.string().nullable(),
   mode: z.enum(RULE_MODES),
   language: z.string().nullable(),
-  // A reading kept by an earlier build has no `text`; it is kept beside this build's, never read by it.
-  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean() }),
+  // A reading kept by an earlier build has no `text` or `calls`; it is kept beside this build's, never read by it.
+  scope: z.object({
+    include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean(),
+    calls: z.object({ tools: z.array(z.string()).nullable(), inputs: z.array(z.string()).nullable() }).nullable().default(null),
+  }),
   codes: z.array(z.string()),
   tests: z.number(),
-  suppresses: z.boolean(),
-  fixes: z.boolean(),
+  // None of these is in a reading kept by a build before decision 0720; such a reading is never read by this build either.
+  violations: z.array(z.object({
+    name: z.string(),
+    suppress: z.array(z.object({ tool: z.string(), rules: z.array(z.string()) })),
+    fixes: z.array(z.string()),
+  })).default([]),
+  options: z.array(z.string()).default([]),
+  listOptions: z.array(z.string()).default([]),
+  anyOption: z.boolean().default(false),
+  runSettings: z.array(z.string()).default([]),
+  optionTakes: z.array(z.object({ name: z.string(), pattern: z.string(), what: z.string() })).default([]),
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
 }) satisfies z.ZodType<RerailDescription>;
-
-/** The SHA-256 of the file at `path` in hex, or undefined when it cannot be read. */
-export function sha256Of(path: string): string | undefined {
-  try {
-    return createHash("sha256").update(readFileSync(path)).digest("hex");
-  } catch {
-    return undefined;
-  }
-}
 
 /** Whether a file still has the bytes it was read with, each file hashed once per call however many rules include it. */
 function unchangedFiles(): (file: RerailRuleFile) => boolean {
   const digests = new Map<string, string | undefined>();
   return file => {
-    if (!digests.has(file.path)) digests.set(file.path, sha256Of(file.path));
+    if (!digests.has(file.path)) digests.set(file.path, ruleFileSha256(file.path));
     return digests.get(file.path) === file.sha256;
   };
 }

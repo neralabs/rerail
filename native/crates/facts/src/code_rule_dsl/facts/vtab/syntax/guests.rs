@@ -129,9 +129,12 @@ impl GuestRows {
         self.program.push([key, i64::from(g.file), grammar]);
         // Its host node as the batch's rows name it (`Hosts::cell_of`): the guest names it located.
         let at = docs.cell_of(g.at);
-        self.sub_tape.push([at, grammar, tape]);
+        // A program is asked for by its embedding as well as its grammar (`compiled-view`, `php`); an embedding that
+        // has its grammar's name is one name, and one row.
+        let names: [Option<i64>; 2] = [Some(grammar), g.embedding.map(|e| string(e) as i64).filter(|&e| e != grammar)];
+        self.sub_tape.extend(names.iter().flatten().map(|&n| [at, n, tape]));
         let Some(r) = root else { return };
-        self.parsed.push([at, grammar, r]);
+        self.parsed.extend(names.iter().flatten().map(|&n| [at, n, r]));
         if guest_of {
             self.guest_of.extend(p.node_ids().map(|(_, _, n)| [n, at]));
         }

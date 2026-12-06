@@ -59,9 +59,10 @@ fn insert(bits: &[u64], from: usize, words: &mut [u64]) {
             *slot |= value << shift;
         }
         if shift != 0
-            && let Some(slot) = words.get_mut(word + 1) {
-                *slot |= value >> (64 - shift);
-            }
+            && let Some(slot) = words.get_mut(word + 1)
+        {
+            *slot |= value >> (64 - shift);
+        }
     }
 }
 

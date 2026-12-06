@@ -200,9 +200,9 @@ fn token_census() {
     }
 }
 
-/// Every pack rule's patterns: a token the filter keeps only because the pattern's tree has an
-/// error (`TokenGrammar::stored_children` keeps all under one), which a document's tape may not
-/// store. Lists each such pattern.
+/// Every pack's JSON rules' patterns (the packs' JSON catalogs, `docs/rule-syntax/packs/<pack>/originals`): a token
+/// the filter keeps only because the pattern's tree has an error (`TokenGrammar::stored_children` keeps all under
+/// one), which a document's tape may not store. Lists each such pattern.
 #[test]
 fn pack_patterns_keep_no_token_under_an_error() {
     use ast_grep_core::matcher::PatternNode;
@@ -238,10 +238,10 @@ fn pack_patterns_keep_no_token_under_an_error() {
             _ => {}
         }
     }
-    let root = crate::source_tree::native().join("../packs");
+    let root = crate::source_tree::native().join("../docs/rule-syntax/packs");
     let mut found = Vec::new();
     for pack in std::fs::read_dir(&root).unwrap() {
-        let Ok(rules) = std::fs::read_dir(pack.unwrap().path().join("rules")) else { continue };
+        let Ok(rules) = std::fs::read_dir(pack.unwrap().path().join("originals")) else { continue };
         for rule in rules {
             let path = rule.unwrap().path();
             if path.extension().is_some_and(|e| e == "json") {

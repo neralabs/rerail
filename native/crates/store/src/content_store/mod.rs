@@ -62,6 +62,7 @@ mod relationships;
 mod results;
 mod schema;
 mod search_index;
+pub mod secret_names;
 mod snapshots;
 mod tree_diff;
 pub mod upkeep;

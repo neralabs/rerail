@@ -14,6 +14,7 @@
 
 use crate::lex::{Extra, Lexed, Refusal, T, Tok, soft};
 use crate::{K, f, key, unkey};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Redo, Sink, Widths, Writer};
 
 type R<X> = Result<X, Refusal>;
@@ -142,8 +143,8 @@ struct P<'a> {
     relex: Option<Relex>,
     /// The line ends joined, in order.
     joins: &'a [u32],
-    budget: &'a dyn Fn() -> bool,
-    ticks: u32,
+    /// The parse's budget, read as tokens are taken.
+    guard: Guard<'a>,
 }
 
 /// How the text is to be lexed again, and parsed.
@@ -170,12 +171,22 @@ pub fn parse<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], finish: &mut dyn Sin
     parse_from(src, lexed, joins, Start::Module, finish)
 }
 
+/// [`parse`] within an explicit `guard`.
+pub(crate) fn parse_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], guard: Guard<'_>, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
+    parse_from_guarded(src, lexed, joins, Start::Module, Some(guard), finish)
+}
+
 /// [`parse`] from `start`.
 pub fn parse_from<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
+    parse_from_guarded(src, lexed, joins, start, None, finish)
+}
+
+fn parse_from_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> Result<Out, Result<Relex, Refusal>> {
     let mut widths = Widths::guess(src.len());
     loop {
         let w = {
             let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| crate::lex::token_guard(src.len(), &budget));
             let mut p = P {
                 src,
                 toks: &lexed.toks,
@@ -187,13 +198,13 @@ pub fn parse_from<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Start, f
                 depth: 0,
                 relex: None,
                 joins,
-                budget: &budget,
-                ticks: 0,
+                guard,
             };
-            let read = match start {
+            let read = guard::run(|| match start {
                 Start::Module => p.module(),
                 Start::Type => p.type_fragment(),
-            };
+            })
+            .map_err(|why| Err::<Relex, _>(Refusal::Stopped(why)))?;
             if let Err(r) = read {
                 return Err(p.relex.ok_or(r));
             }
@@ -321,9 +332,11 @@ impl<'a> P<'a> {
         }
     }
 
-    /// The next token read, its extras before it written.
+    /// The next token read, its extras before it written. Every token taken passes here, so it is
+    /// the guard's step.
     #[inline(always)]
     fn bump(&mut self) -> Tok {
+        self.guard.step();
         let t = self.tok();
         self.flush(t.start);
         if t.kind != T::Eof {
@@ -407,10 +420,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
-        self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks & 4095 == 0 && (self.budget)() {
-            return Err(Refusal::TooLarge);
-        }
+        self.guard.step();
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();

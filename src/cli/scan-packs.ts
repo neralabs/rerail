@@ -1,12 +1,12 @@
 /**
- * Internal testing: the packs a headless `rerail scan` runs when the repository declares them in `.rerail/packs.json`
+ * The packs a headless `rerail scan` runs when the repository declares them in `.rerail/packs.json`
  * (docs/repository-packs.md). The file, and every pack it keeps in the repository, come from the tree the scan's rules
  * come from: the working tree, or the `--rules-ref` commit, and so do the option values it sets for a pack's rules.
  * A published pack is installed at its exact version into the scan's own folder, never the Rerail home's, so what the
  * home has installed changes nothing. A listed pack that does not run, or an option its rules refuse, fails the scan.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
 import { activeCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
@@ -21,6 +21,7 @@ import {
   parsePacksFile,
   readPacksFile,
   repositoryPackDirectory,
+  repositoryPackLayout,
   type DeclaredPack,
   type DeclaredPackDirectory,
   type PublishedPack,
@@ -114,6 +115,13 @@ export async function declaredPacksOf(root: string, at: RulesRefTree | undefined
 }
 
 /**
+ * Whether `inside`, a path inside a repository pack's folder, is one a pack is read from: `pack.json`, `package.json`,
+ * `rules/`, and for a folder of rules without either, the rule documents directly in it and the `lib/` they include.
+ */
+const packFileInside = (inside: string): boolean => inside === "pack.json" || inside === "package.json" || inside.startsWith("rules/")
+  || inside.startsWith("lib/") || (!inside.includes("/") && (inside.endsWith(".json") || inside.endsWith(".rerail")));
+
+/**
  * The regular files below `folder` in `source`'s tree, by their paths inside it, each part a plain name: a symbolic
  * link or a submodule is none, and a name that is not UTF-8 or not a plain name (`..`, or a `\` or `:` Windows reads as
  * a path) is left out, so nothing is written outside the folder it is written to.
@@ -138,8 +146,7 @@ function repositoryPackAtCommit(at: RulesRefTree, label: string, pack: Repositor
     throw new PacksFileError(`${label} lists ${pack.path}, which is not a folder at that commit`);
   }
   const directory = join(into, basename(pack.path));
-  const files = regularFilesBelow(at.source, pack.path)
-    .filter(inside => inside === "pack.json" || inside === "package.json" || inside.startsWith("rules/"));
+  const files = regularFilesBelow(at.source, pack.path).filter(packFileInside);
   mkdirSync(directory, { recursive: true });
   for (const inside of files) {
     const read = at.source.readSourceChecked(`${pack.path}/${inside}`, MAX_REF_PACK_FILE_BYTES);
@@ -228,16 +235,29 @@ async function declaredPackDirectories(
 }
 
 /**
+ * Why `catalog` left out the declared pack `entry`, or a rule document of it when it is a folder of rules without
+ * `pack.json` (`repositoryPackLayout`): one line per entry left out, naming the document.
+ */
+function leftOut(catalog: RuleCatalog, entry: DeclaredPackDirectory): string[] {
+  const layout = entry.pack.kind === "repository" ? repositoryPackLayout(entry.directory) : { kind: "pack" as const };
+  if (layout.kind === "pack") return catalog.skipped.filter(left => left.path === entry.directory).map(left => left.reason);
+  return catalog.skipped
+    .filter(left => left.path === layout.rules || dirname(left.path) === layout.rules)
+    .map(left => left.path === layout.rules ? left.reason : `${basename(left.path)}: ${left.reason}`);
+}
+
+/**
  * Each declared pack as `catalog` loaded it, beside its declaration. Throws, naming `label` and each pack, when one did
- * not load or npm installed another version than the one listed.
+ * not load, left a rule document out, or npm installed another version than the one listed.
  */
 function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly DeclaredPackDirectory[], label: string): Array<{ pack: DeclaredPack; loaded: ScanPack }> {
   const problems: string[] = [];
   const loaded: Array<{ pack: DeclaredPack; loaded: ScanPack }> = [];
   for (const entry of directories) {
     const found = loadedPack(catalog, entry);
-    const skipped = catalog.skipped.find(left => left.path === entry.directory);
-    if (found === undefined) problems.push(`${declaredPackLabel(entry.pack)}: ${skipped?.reason ?? "it did not load"}`);
+    const left = leftOut(catalog, entry);
+    if (found === undefined) problems.push(`${declaredPackLabel(entry.pack)}: ${left[0] ?? "it did not load"}`);
+    else if (left.length > 0) problems.push(`${declaredPackLabel(entry.pack)}: ${left.join("; ")}`);
     else if (entry.pack.kind === "published" && found.version !== entry.pack.version) problems.push(`${declaredPackLabel(entry.pack)}: npm installed ${found.version ?? "no version"}`);
     else loaded.push({ pack: entry.pack, loaded: found });
   }

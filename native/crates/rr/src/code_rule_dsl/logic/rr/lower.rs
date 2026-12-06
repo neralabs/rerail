@@ -71,6 +71,8 @@ use crate::code_rule_dsl::logic::strings::SET;
 use crate::code_rule_dsl::logic::program_facts::Field;
 use crate::code_rule_dsl::logic::program_image::fields::{FieldsMut, ProgramFields};
 pub mod findings;
+pub mod edits;
+pub mod fixes;
 use super::clause::{self as reads, At, HeadAt, L, LitAt, Reads, T};
 mod bound_family;
 
@@ -133,6 +135,17 @@ enum Members {
     Derived,
 }
 
+/// `by_path`'s word as a relation keeps it, with the column naming the key its file reads (`by_path 1`), which must be
+/// one of the relation's `width`.
+fn by_path_word(name: &str, width: usize, column: Option<&String>) -> Result<String, Error> {
+    use crate::code_rule_dsl::logic::front::ast::BY_PATH;
+    match column.and_then(|k| k.parse::<usize>().ok()) {
+        Some(c) if c >= width => Err(Error::Syntax(format!(".decl {name}: `by_path {c}` names no column"))),
+        Some(c) => Ok(format!("{BY_PATH} {c}")),
+        None => Ok(BY_PATH.to_owned()),
+    }
+}
+
 /// Whether a column keeps declared type `t` (`Field::ColumnTypes`): a place (decision 0724 §3, `node` too, which the
 /// engine's names share with the other places), or a type the engine's names collapse with another (`ty`). `number`
 /// and `symbol` are the engine's `int` and `sym` by other names.
@@ -149,8 +162,9 @@ pub fn ty(t: &str) -> String {
         // them before lowering.
         "symbol" | "tape" | "digest" | "blob" => "sym".to_owned(),
         // The place types (decision 0724 §3) are ids alike to the engine; the type check (`place_type`) keeps them
-        // apart in the rules. `place` is core.rerail's own: a read of the engine's that takes any of them.
-        "line" | "match" | "token" | "place" => "node".to_owned(),
+        // apart in the rules. `place` is core.rerail's own: a read of the engine's that takes any of them. `span` and
+        // `loc` are kept for existing user programs.
+        "line" | "match" | "token" | "place" | "span" | "loc" => "node".to_owned(),
         // A float column holds floats' keys (`float_key`).
         "float" => "int".to_owned(),
         other => other.to_owned(),
@@ -841,7 +855,7 @@ pub fn reads_tool_calls(settings: &[(String, String)]) -> bool {
 fn at_is_node(name: &str, at: &str) -> Result<bool, Error> {
     match at {
         "node" => Ok(true),
-        "line" | "match" | "token" | "place" | "symbol" => Ok(false),
+        "line" | "match" | "token" | "place" | "span" | "loc" | "symbol" => Ok(false),
         _ => Err(Error::Syntax(format!(".violation {name}: `at` is a node, a line, a match, a token, a place or a tool call (symbol), not a {at}"))),
     }
 }
@@ -1039,6 +1053,11 @@ pub fn seeds(scope: &[&Module]) -> Seeds {
 /// (decision 0377 step 3), which `link_seeded_parts` links without editing its rules and `rr::link_seeded_version`
 /// appends onto its scope.
 pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Result<Module, Error> {
+    lower_module_seeded_written_with_edits(statements, seeds, &edits::EditRules::new())
+}
+
+/// `lower_module_seeded_written`, with library `.edit` rules `extra_edits` in scope for expanding fix clauses (`=> edits`).
+pub fn lower_module_seeded_written_with_edits(statements: Statements, seeds: &Seeds, extra_edits: &edits::EditRules) -> Result<Module, Error> {
     // A group's first by an order, written as a self-join (decision 0515), is a lattice relation: the module is read
     // so (`first::Firsts`).
     let firsts = first::Firsts::of(&first::recognize(&statements));
@@ -1197,15 +1216,26 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
     // stated. A demand an include's lowering made is not one: this module makes its own.
     l.printed_demands = DEMANDS.iter().chain(WORLD.iter().map(|(_, d)| d)).filter(|d| l.prog.declares(d) && !seeded.decls.contains(**d)).map(|d| (*d).to_owned()).collect();
     l.printed_demands.extend(seeds.printed.iter().cloned());
+    let mut fix_clauses: Vec<(Stmt, usize)> = Vec::new();
     for (st, edits, line) in clauses {
-        // A rule ending in `=> edits` defines a fix; fixes are not run, so it is left out.
+        // A rule ending in `=> edits` defines a fix: its edits become rows of the fix's own relations (`fixes`).
         if edits {
+            fix_clauses.push((st, line));
             continue;
         }
         l.clause(&st).map_err(|e| match e {
             Error::Syntax(m) => Error::Syntax(format!("line {line}: {m}")),
             e => e,
         })?;
+    }
+    if !fix_clauses.is_empty() {
+        let mut edit_rules = extra_edits.clone();
+        for (name, rules) in edits::rules_of_statements(statements.iter()) {
+            edit_rules.entry(name).or_default().extend(rules);
+        }
+        let expanded = edits::expand_fix_clauses(&fix_clauses, &edit_rules);
+        let types: fixes::Written = seeds.given.iter().chain(&written).map(|(rel, types)| (rel.as_str(), types.as_slice())).collect();
+        l.fix_outputs(&expanded, &types);
     }
     for (shape, _) in &shapes {
         l.prog.edit(|b| b.shapes(), |s| Field::Shapes(s), |s| s.push(shape.clone()));
@@ -3405,8 +3435,9 @@ impl Lowerer {
     }
 
     fn decl(&mut self, name: String, cols: Vec<(String, String)>, tail: &[String]) -> Result<(), Error> {
+        use crate::code_rule_dsl::logic::front::ast::{BY_PATH, KEYED, SETTING};
         let mut widen = None;
-        let mut words = tail.iter();
+        let mut words = tail.iter().peekable();
         while let Some(w) = words.next() {
             match w.as_str() {
                 // `must, may`: three-valued (`three_valued`).
@@ -3418,8 +3449,14 @@ impl Lowerer {
                 // relation's, as the qualifiers are, through module images and links: where the whole program is known
                 // (`plan::corpus::link`), one that nothing states is stated empty (decision 0677).
                 "extensible" if self::core::is_core(&name) => {}
-                "extensible" => {
-                    self.decl_fields.qualifiers(&self.prog).entry(name.clone()).or_default().insert("extensible".to_owned());
+                // Where the relation's rows are placed (decision 0710): the project's settings, by key or by a file's
+                // path, the latter with the column naming the key its file reads (`by_path 1`).
+                w @ ("extensible" | SETTING | KEYED) => {
+                    self.decl_fields.qualifiers(&self.prog).entry(name.clone()).or_default().insert(w.to_owned());
+                }
+                BY_PATH => {
+                    let word = by_path_word(&name, cols.len(), words.next_if(|k| k.parse::<usize>().ok().is_some()))?;
+                    self.decl_fields.qualifiers(&self.prog).entry(name.clone()).or_default().insert(word);
                 }
                 "widen" => widen = Some(words.next().and_then(|k| k.parse::<u32>().ok()).ok_or_else(|| Error::Syntax(format!("{name}: `widen` needs a count")))?),
                 // What the relation keeps (decision 0099): an override of the planner's choice.
@@ -3436,7 +3473,7 @@ impl Lowerer {
             }
         }
         if name == "docof" {
-            self.docof_of_locs = cols.first().is_some_and(|(_, t)| t == "place");
+            self.docof_of_locs = cols.first().is_some_and(|(_, t)| matches!(t.as_str(), "place" | "loc"));
         }
         let mut out = Vec::new();
         for (i, (c, t)) in cols.iter().enumerate() {
@@ -3496,9 +3533,13 @@ impl Lowerer {
             }
         }
         for l in t.all(s, F::Suppress) {
-            let rules = t.all(l, F::Rule).map(|r| t.string(r).map(|r| quote(&r))).collect::<Result<Vec<_>, _>>()?.join(", ");
-            let over = t.get(l, F::Over).map(|o| format!(" over {{{}}}", t.brace_column(o))).unwrap_or_default();
-            self.prog.push_setting("suppress".to_owned(), format!("{name} {} {rules}{over}", t.name(l, F::Tool)?));
+            let tool = t.name(l, F::Tool)?;
+            let raw_rules = t.all(l, F::Rule).map(|r| t.string(r)).collect::<Result<Vec<_>, _>>()?;
+            let over_col = t.get(l, F::Over).map(|o| t.brace_column(o));
+            self.check_suppress(&name, &cols, &tool, &raw_rules, over_col.as_deref())?;
+            let rules = raw_rules.iter().map(|r| quote(r)).collect::<Vec<_>>().join(", ");
+            let over = over_col.map(|c| format!(" over {{{c}}}")).unwrap_or_default();
+            self.prog.push_setting("suppress".to_owned(), format!("{name} {tool} {rules}{over}"));
         }
         for f in t.all(s, F::Fix) {
             let safe = if t.has_token(f, "safe") { "safe " } else { "" };
@@ -3514,6 +3555,48 @@ impl Lowerer {
         self.decl(name.clone(), cols, &qualifiers)?;
         self.prog.fields().add_output(&name);
         Ok(())
+    }
+
+    /// A `suppress` line names a linter of `SUPPRESS_TOOLS`, names it reads as the JSON rule's `suppress` does
+    /// (`suppress_spec`), a linter the family of the policy's `.language` (stated before it) honours, as compiling a
+    /// JSON rule checks, and its `over` a column of `cols`: lowering refuses another, which the run would refuse or
+    /// drop nothing by.
+    fn check_suppress(&self, name: &str, cols: &[(String, String)], tool: &str, rules: &[String], over: Option<&str>) -> Result<(), Error> {
+        if !SUPPRESS_TOOLS.iter().any(|(t, _, _)| *t == tool) {
+            let tools = SUPPRESS_TOOLS.iter().map(|(t, _, _)| *t).collect::<Vec<_>>().join(", ");
+            return Err(Error::Syntax(format!(".violation {name}: suppress {tool}: no linter of that name (one of {tools})")));
+        }
+        if !crate::code_rule_dsl::suppress::Suppression::all().is_empty() {
+            let names: Vec<&str> = rules.iter().map(String::as_str).collect();
+            let spec = suppress_spec(tool, &names)
+                .expect("checked tool")
+                .map_err(|e| Error::Syntax(format!(".violation {name}: suppress {tool}: {e}")))?;
+            if let Some((language, family)) = self.policy_family()
+                && let Some(linter) = spec.requested().find(|&linter| !family.honours(linter))
+            {
+                return Err(Error::Syntax(format!(".violation {name}: suppress {tool}: {}; a {language} policy has none", linter.detail())));
+            }
+        }
+        if let Some(c) = over
+            && !cols.iter().any(|(n, _)| n == c)
+        {
+            return Err(Error::Syntax(format!(".violation {name}: no column {c}")));
+        }
+        Ok(())
+    }
+
+    /// The policy's `.language`, as the run reads it (the first `language` setting), and the family whose files it
+    /// reads: a code-rule language's, else a dialect label's (`tsx`). `None` for no `.language` or a name that is
+    /// neither.
+    fn policy_family(&self) -> Option<(String, crate::code_rule_dsl::language::Family)> {
+        use crate::code_rule_dsl::language::{CodeRuleLanguage, Family, dialect_by_label};
+        let settings = self.prog.settings();
+        let language = settings.iter().find(|(key, _)| key == "language").map(|(_, text)| text.trim().trim_matches('"').to_owned())?;
+        let family = match CodeRuleLanguage::parse(&language) {
+            Some(code_rule) => code_rule.family(),
+            None => Family::of(dialect_by_label(&language)?),
+        };
+        Some((language, family))
     }
 
     /// A clause of constant heads: its facts.
@@ -5830,11 +5913,35 @@ impl Lowerer {
         Ok(out)
     }
 
-    /// A context's atoms and the comparisons it can evaluate, in order, and the variables they bind.
-    fn bound_context(&self, context: Vec<LitAt>) -> (Vec<LitAt>, BTreeSet<String>) {
+    /// A context's atoms and the comparisons it can evaluate, in order, and the variables they bind. An atom that
+    /// computes an argument (`named(i, a, lo + r1 + r2, _)`, lowered `t = lo + r1 + r2, named(i, a, t, _)`) reads
+    /// its variables: it stays once the rest binds them, else it is left out, widening the context. Kept, it was a
+    /// cover of `i` that could not place `t` (eslint-sort-imports' fix, beside the counts the context leaves out).
+    fn bound_context(&self, mut context: Vec<LitAt>) -> (Vec<LitAt>, BTreeSet<String>) {
+        loop {
+            let (kept, bound) = self.bound_context_once(context.clone());
+            let unready = |l: &LitAt| !self.computed_reads(l).is_subset(&bound);
+            if !kept.iter().any(unready) {
+                return (kept, bound);
+            }
+            context.retain(|l| !unready(l));
+        }
+    }
+
+    /// `bound_context` with every atom kept: an atom binds its plain arguments, not what it computes from.
+    fn bound_context_once(&self, context: Vec<LitAt>) -> (Vec<LitAt>, BTreeSet<String>) {
         // A comparison stays only if the context binds what it reads (`k > 1` needs the count that binds k, which
         // is left out): the context may hold more rows than the rule, and the rule joins it with its own literals.
-        let mut bound = self.body_vars(&context.iter().filter(|l| self.binding_atom(l)).cloned().collect::<Vec<_>>());
+        let mut bound = BTreeSet::new();
+        for l in context.iter().filter(|l| self.binding_atom(l)) {
+            if let L::Atom { args, .. } = self.lit(l) {
+                for a in &args {
+                    if let T::Var(v) = self.tv(a) {
+                        bound.insert(v);
+                    }
+                }
+            }
+        }
         let (atoms, mut cmps): (Vec<LitAt>, Vec<LitAt>) = context.into_iter().partition(|l| matches!(self.lit(l), L::Atom { .. }));
         let mut context = atoms;
         loop {
@@ -5857,6 +5964,19 @@ impl Lowerer {
             }
         }
         (context, bound)
+    }
+
+    /// The variables an atom's computed arguments read (`lo` and `r1` in `named(i, a, lo + r1, _)`); none for another
+    /// literal or a plain argument.
+    fn computed_reads(&self, l: &LitAt) -> BTreeSet<String> {
+        let L::Atom { args, .. } = self.lit(l) else { return BTreeSet::new() };
+        let mut vs = BTreeSet::new();
+        for a in &args {
+            if !matches!(self.tv(a), T::Var(_)) {
+                vs.extend(self.term_var_set(a));
+            }
+        }
+        vs
     }
 
     /// Whether comparison `c` can be evaluated given `bound`: an equality may bind one side from the other, any other
@@ -6660,8 +6780,40 @@ pub fn undo_round(prog: &mut (impl crate::code_rule_dsl::logic::program_image::f
     }
 }
 
+/// The linters a `.violation`'s `suppress TOOL "rule", …` line may name: each tool, the key of the JSON rule's
+/// `suppress` that reads the same comments (`suppress::kinds`), and the key of the names it lists there. Ruff's and
+/// flake8's `# noqa` are one kind, Ruff's.
+pub const SUPPRESS_TOOLS: [(&str, &str, &str); 12] = [
+    ("ruff", "noqa", "codes"),
+    ("flake8", "noqa", "codes"),
+    ("noqa", "noqa", "codes"),
+    ("nosec", "nosec", "codes"),
+    ("eslint", "eslint", "rules"),
+    ("oxlint", "oxlint", "rules"),
+    ("biome", "biome", "rules"),
+    ("sqlfluff", "sqlfluff", "rules"),
+    ("clippy", "clippy", "lints"),
+    ("phpcs", "phpcs", "sniffs"),
+    ("phpstan", "phpstan", "identifiers"),
+    ("psalm", "psalm", "issues"),
+];
+
+/// The JSON rule's `suppress` a `suppress TOOL "rule", …` line stands for: the tool's kind of `SUPPRESS_TOOLS`,
+/// listing `names`, as `suppress::parse` reads it (the reason it refuses them); `None` for a tool not there.
+pub fn suppress_spec(tool: &str, names: &[&str]) -> Option<Result<crate::code_rule_dsl::suppress::Suppress, String>> {
+    let (_, kind, list) = SUPPRESS_TOOLS.iter().find(|(name, _, _)| *name == tool)?;
+    let spec = serde_json::json!({ *kind: { *list: names } });
+    Some(crate::code_rule_dsl::suppress::parse(&spec, "suppress").map_err(|e| e.reason))
+}
+
 /// The file system's answers and their requests (t21 E1).
-pub const FILE_SYSTEM: [(&str, &str); 4] = [("dir_entry", "rr_dir_req"), ("file_line", "rr_file_req"), ("file_digest", "rr_digest_req"), ("file_interface", "rr_interface_req")];
+pub const FILE_SYSTEM: [(&str, &str); 5] = [
+    ("dir_entry", "rr_dir_req"),
+    ("file_line", "rr_file_req"),
+    ("file_digest", "rr_digest_req"),
+    ("file_interface", "rr_interface_req"),
+    ("module_target", "rr_module_req"),
+];
 
 /// The engine's other answers and their requests: a module's lowering, a Git view's revisions, objects, payloads and
 /// inventory, and the analysis history's scans. Each request is of several columns, made by rules (`git.rerail`, `analysis.rerail`).

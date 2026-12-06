@@ -443,8 +443,41 @@ pub struct Parser<'s> {
     failed_at: Cell<usize>,
     /// The first error, and where it is: the lexer's, else the first statement's that did not parse.
     error: Option<(usize, Error)>,
-    /// Token indices where `(` failed to parse as a group (prevents O(2^d) backtracking, NE-3).
-    no_group: std::collections::HashSet<usize>,
+    /// What each backtracking choice decided, by the token it was made at.
+    choices: Choices,
+}
+
+/// What a backtracking choice (a group or a term, an aggregate or a variable, a call or an aggregate) decided, by
+/// the token it was made at. A choice depends on the tokens from there and on `no_named` alone, so it decides the
+/// same each time the parse comes back to that token: the path it rejected is tried there once, not again under
+/// each enclosing choice that parses its text twice (which made nested parentheses cost 2^depth).
+#[derive(Default)]
+pub(crate) struct Choices(Vec<u8>);
+
+impl Choices {
+    /// A `(` read as a group was not one: it is a term (one bit for each `no_named`).
+    pub(crate) const GROUP_IS_TERM: u8 = 1;
+    /// `min (…)` read as a call was an aggregate (one bit for each `no_named`).
+    pub(crate) const CALL_IS_AGGREGATE: u8 = 4;
+    /// An aggregate's word with no `(` after it was looked ahead from: `AGGREGATE` holds what it is.
+    pub(crate) const AGGREGATE_KNOWN: u8 = 16;
+    pub(crate) const AGGREGATE: u8 = 32;
+
+    /// `bit`, the one for `no_named` when the choice depends on it.
+    pub(crate) fn of(bit: u8, no_named: bool) -> u8 {
+        bit << u8::from(no_named)
+    }
+
+    pub(crate) fn get(&self, at: usize, bit: u8) -> bool {
+        self.0.get(at).is_some_and(|c| c & bit != 0)
+    }
+
+    pub(crate) fn set(&mut self, at: usize, bit: u8) {
+        if self.0.len() <= at {
+            self.0.resize(at + 1, 0);
+        }
+        self.0[at] |= bit;
+    }
 }
 
 /// Where a parse can go back to: the token, and the tree's state.
@@ -455,7 +488,7 @@ struct Save {
 
 impl<'s> Parser<'s> {
     pub fn new(src: &'s str) -> Result<Self, Error> {
-        Ok(Self { src, lines: Lines::of(src), toks: tokens(src)?, i: 0, no_named: false, tree: None, comments: Vec::new(), failed_at: Cell::new(0), error: None, no_group: std::collections::HashSet::new() })
+        Ok(Self { src, lines: Lines::of(src), toks: tokens(src)?, i: 0, no_named: false, tree: None, comments: Vec::new(), failed_at: Cell::new(0), error: None, choices: Choices::default() })
     }
 
     /// A parser that builds the file's tree, and reads on past a statement that does not parse (`recover`).
@@ -471,7 +504,7 @@ impl<'s> Parser<'s> {
             comments: lexed.comments,
             failed_at: Cell::new(0),
             error: lexed.error,
-            no_group: std::collections::HashSet::new(),
+            choices: Choices::default(),
         }
     }
 
@@ -1287,9 +1320,10 @@ impl<'s> Parser<'s> {
                 Lit::Cmp { .. } => return self.fail("an atom after !"),
             });
         }
-        if self.is_p("(") && !self.no_group.contains(&self.i) {
-            // A group `( a ; b )`, or a parenthesized term that a comparison follows: `(a - b) * 10 > o`.
-            let pos = self.i;
+        let term = Choices::of(Choices::GROUP_IS_TERM, self.no_named);
+        if self.is_p("(") && !self.choices.get(self.i, term) {
+            // A group `( a ; b )`, or a parenthesized term that a comparison follows: `(a - b) * 10 > o`. A `(` found
+            // to be a term is read as one when the parse comes back to it (`Choices`).
             let save = self.save();
             self.open(Kind::Group);
             self.implied();
@@ -1305,7 +1339,7 @@ impl<'s> Parser<'s> {
                 }
                 _ => {
                     self.restore(save);
-                    self.no_group.insert(pos);
+                    self.choices.set(self.i, term);
                 }
             }
         }
@@ -1516,10 +1550,16 @@ impl<'s> Parser<'s> {
             // `sum x : {…}`, `sum strlen(x) - strlen(a) : {…}`, `join x by k sep "," : {…}`: an aggregate over a term,
             // when a `:`, `by` or `sep` follows it; otherwise a variable named like an aggregate.
             Tok::Id(s) if matches!(s, "min" | "max" | "sum" | "product" | "mean" | "join") && !matches!(self.peek_at(1), Tok::P("," | ")" | "=" | "!=" | "<" | ">" | "<=" | ">=" | "+" | "-" | "*" | "/" | "%" | "." | ";" | "}")) => {
-                let save = self.save();
-                self.i += 1;
-                let aggregate = self.agg_part().is_ok() && (self.is_p(":") || self.is_id("by") || self.is_id("sep"));
-                self.restore(save);
+                let aggregate = if self.choices.get(self.i, Choices::AGGREGATE_KNOWN) {
+                    self.choices.get(self.i, Choices::AGGREGATE)
+                } else {
+                    let save = self.save();
+                    self.i += 1;
+                    let aggregate = self.agg_part().is_ok() && (self.is_p(":") || self.is_id("by") || self.is_id("sep"));
+                    self.restore(save);
+                    self.choices.set(self.i, if aggregate { Choices::AGGREGATE_KNOWN | Choices::AGGREGATE } else { Choices::AGGREGATE_KNOWN });
+                    aggregate
+                };
                 if aggregate {
                     return self.aggregate(s.to_owned());
                 }
@@ -1561,6 +1601,10 @@ impl<'s> Parser<'s> {
 
     /// `min (a, b)`: a call, or an aggregate `min (a + b) : { … }` when a `:` follows the parentheses.
     fn call_or_aggregate(&mut self, op: String) -> Result<Term, Error> {
+        let aggregate = Choices::of(Choices::CALL_IS_AGGREGATE, self.no_named);
+        if self.choices.get(self.i, aggregate) {
+            return self.aggregate(op);
+        }
         let save = self.save();
         self.open(Kind::Call);
         self.bump_as(Kind::Identifier);
@@ -1569,6 +1613,7 @@ impl<'s> Parser<'s> {
         self.close();
         if self.is_p(":") {
             self.restore(save);
+            self.choices.set(self.i, aggregate);
             return self.aggregate(op);
         }
         Ok(Term::Call { name: op, functor: false, args })
@@ -1700,5 +1745,14 @@ mod unescape_tests {
         assert!(super::unescape(r"\uD83DA").is_err());
         assert!(super::unescape(r"\uD83D\uD83D").is_err());
         assert!(super::unescape(r"\uD83D").is_err());
+    }
+
+    #[test]
+    fn a_surrogate_pair_is_joined_and_a_high_surrogate_before_another_escape_is_an_error() {
+        assert_eq!(super::unescape(r"\uD83D\uDE00").as_deref(), Ok("\u{1F600}"));
+        assert_eq!(super::unescape(r"\u00e9").as_deref(), Ok("\u{e9}"));
+        for text in [r"\uD83DA", r"\uD83D\uD83D", r"\uD83D"] {
+            assert!(super::unescape(text).is_err(), "{text}");
+        }
     }
 }

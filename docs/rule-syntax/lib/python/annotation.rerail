@@ -14,6 +14,7 @@
 //   ann_ctx(s)      s is an annotation root or inside one: where a string annotation can stand
 //   str_node(s)     s is a string or an implicit concatenation: what a parse request may name
 //   ann_str(s)      s is a string read as a type: not a piece of `"a" "b"` (the whole is), not in `Literal[...]`
+//                   and not in `Annotated[T, ...]`'s metadata
 //   ann_parse(s, r) r is the root of the tree parsed from string annotation s, its own (s nested or not)
 //   ann_host(h, s)  h is the host node (`host_node`) of a tree of string annotation s, or of a string nested in
 //                   one, s then the outermost: a tree's nodes all stand for its string's content, h
@@ -40,7 +41,7 @@ ann_ctx(s) :- ann_root(a), (s = a ; within(s, a)).
 str_node(s) :- kind(s, "string").
 str_node(s) :- kind(s, "concatenated_string").
 .decl ann_str(s: node)
-ann_str(s) :- (kind(s, "string") ; kind(s, "concatenated_string")), !concat_part(s), !literal_str(s).
+ann_str(s) :- (kind(s, "string") ; kind(s, "concatenated_string")), !concat_part(s), !literal_str(s), !meta_str(s).
 .decl concat_part(s: node)  // s is one of the strings of `"a" "b"`
 concat_part(s) :- kind(c, "concatenated_string"), child(c, s, _).
 .decl literal_str(s: node)  // s is inside the brackets of `Literal[...]` or `x.Literal[...]`
@@ -51,6 +52,25 @@ literal_str(s) :- kind(l, "subscript"), field(l, "value", v), (kind(v, "identifi
     text(v, t), (t = "Literal" ; suffix(".Literal", t)),
     within(s, l), !within(s, v).
 literal_str(s) :- kind(l, "generic_type"), child(l, v, 0), text(v, "Literal"), within(s, l).
+// meta_str(s): s is in the metadata of `Annotated[T, meta…]` (or `x.Annotated`): any argument after the first. In
+// Ruff `Annotated[(T, m)]` is the same tuple slice as `Annotated[T, m]`.
+//   x: Annotated[int, "doc"]          meta_str(<"doc">)
+.decl meta_str(s: node)
+meta_str(s) :- annotated_arg(_, a, i), i > 0, (s = a ; within(s, a)).
+.decl annotated_arg(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l
+annotated_arg(l, a, i) :- annotated_written(l, a, i).
+annotated_arg(l, e, i) :- annotated_written(l, a, 0), !annotated_written(l, _, 1),
+    (t = a ; kind(a, "type"), child(a, t, 0)), kind(t, "tuple"), child(t, e, j), !kind(e, "comment"),
+    i = count : { child(t, b, k), k < j, !kind(b, "comment") }.
+.decl annotated_written(l: node, a: node, i: number)  // a is the i-th argument of `Annotated[…]` l, as written
+annotated_written(l, a, i) :- kind(l, "subscript"), field(l, "value", v), annotated_head(v), field(l, "subscript", a),
+    child(l, a, j), i = count : { field(l, "subscript", b), child(l, b, k), k < j }.
+annotated_written(l, a, i) :- kind(l, "generic_type"), child(l, v, 0), annotated_head(v), child(l, tp, 1),
+    kind(tp, "type_parameter"), child(tp, a, j), !kind(a, "comment"),
+    i = count : { child(tp, b, k), k < j, !kind(b, "comment") }.
+.decl annotated_head(v: node)
+annotated_head(v) :- (kind(v, "identifier") ; kind(v, "attribute")), text(v, t),
+    (t = "Annotated" ; suffix(".Annotated", t)).
 // A nested string (`'int'` in `"List['int']"`) is one Ruff reads as an annotation (`string_annotation`, whose
 // strings are its own, the nested ones in their outer tree), in a tree of one of these: its host is the outer string.
 // Equal texts share a tree (decision 0431): a tree is each of its strings', and its host nodes are each one's.
@@ -68,3 +88,7 @@ ann_in(n, s) :- ann_tree(r, s), (n = r ; within(n, r)).
 // The context reads the host's parses, a nested string's among them (its own instance would hold none: no annotation
 // root is in a tree).
 .from python ann_parse for annotation
+// Compatibility view for library files (python-03, python-10, python-12, python-21..23, airflow-bindings,
+// type-string-places) that read or extend `parsed_in(e, s)`.
+.decl parsed_in(e: node, s: node) extensible
+parsed_in(e, s) :- ann_in(e, s).

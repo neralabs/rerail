@@ -4,7 +4,14 @@ import superjson from "superjson";
 import type { AdapterDelivery, AdapterEvent, AdapterSession } from "../engine/adapter-contract.js";
 import type { NativeSemanticToolRuntime } from "./native-semantic-tools.js";
 import type { ProjectionSpec, RelationSpec, SelectionSpec, WatermarkChange } from "../engine/native/semantic-types.js";
-import { daemonAccessHeaders, daemonFetch, startDaemonForPackage } from "../runtime/daemon-control.js";
+import {
+  autostartOff,
+  daemonAccessHeaders,
+  daemonFetch,
+  sessionDaemonAutostartOff,
+  startDaemonForPackage,
+  type RunningDaemon,
+} from "../runtime/daemon-control.js";
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
@@ -21,6 +28,7 @@ interface NativeSessionEndpoint {
   tlsFingerprint256?: string;
 }
 
+/** How soon a poll follows activation or an outage's end, and the last one on a daemon that holds no `await-deliveries`. */
 const POLL_INTERVAL_MS = 100;
 const POLL_BACKOFF_CEILING_MS = 5_000;
 /** Cheap polls cover a blip; from here on the host rebuilds the session, which re-resolves the daemon. */
@@ -73,6 +81,8 @@ export interface NativeSessionReply {
   entries: Array<{ customType: string; data: unknown }>;
   /** The daemon is still working on the operation; its reply is asked for again with this ticket. */
   pendingReply?: string;
+  /** On a poll's answer: the daemon holds an `await-deliveries` until the session has deliveries; an older one says nothing. */
+  waitForDeliveries?: boolean;
 }
 
 export interface NativeSessionClientOptions {
@@ -131,30 +141,10 @@ export async function createNativeSession<Context>(
   initialization: NativeSessionInitializationOptions,
 ): Promise<NativeSessionRoute> {
   const current = host.current();
-  // A pi session from a checkout keeps its in-process runtime over that checkout's own store. The main build's
-  // pi goes through the daemon like omp: the daemon is the machine's one main instance, and an in-process main
-  // runtime would be a second one opening the machine-wide content store.
-  if (session.host === "pi" && !isMainRerailBuild()) {
-    if (current !== undefined) await host.close();
-    return "host";
-  }
-  const { daemon } = await startDaemonForPackage({
-    home: defaultRerailHome(),
-    packageRoot: PACKAGE_ROOT,
-  }, {
-    dev: false,
-    port: 0,
-    cwd: session.cwd,
-  });
-  const instance = {
-    workspaceRoot: daemon.health.workspaceRoot,
-    url: new URL(daemon.state.url),
-    ...(daemon.state.accessToken === undefined ? {} : { accessToken: daemon.state.accessToken }),
-    ...(daemon.state.tlsFingerprint256 === undefined ? {} : { tlsFingerprint256: daemon.state.tlsFingerprint256 }),
-  };
-  const token = daemon.state.nativeToken;
-  if (token === undefined) throw new Error("Rerail daemon lacks native session support; run rerail daemon stop and retry.");
-  const input = { ...initialization, cwd: session.cwd, rebuild };
+  if (await keptInProcess(host, current, session)) return "host";
+  const { instance, token } = sessionEndpoint(await attachedDaemon(session.cwd));
+  // The session's lineage travels with it, so the daemon's session start records who started it.
+  const input = { ...initialization, cwd: session.cwd, rebuild, ...(session.dispatchedBy === undefined ? {} : { dispatchedBy: session.dispatchedBy }) };
   if (current !== undefined && host.matchesCurrent(session) && current.matches(instance, token)) {
     await current.initialize(input, host.entries(context));
     current.setEntries(() => host.entries(context));
@@ -176,6 +166,44 @@ export async function createNativeSession<Context>(
     deliver: host.deliver,
     reattach: () => host.reattach(context),
   });
+  await activateReplacement(host, context, session, { client, current, input });
+  return "attached";
+}
+
+/** Whether `session` keeps its in-process runtime; the host's runtime of the daemon (`current`) is then closed. */
+async function keptInProcess<Context>(
+  host: NativeSessionHost<Context>,
+  current: NativeSessionClient | undefined,
+  session: Pick<NativeSessionClientOptions, "host">,
+): Promise<boolean> {
+  // A pi session from a checkout keeps its in-process runtime over that checkout's own store. The main build's
+  // pi goes through the daemon like omp: the daemon is the machine's one main instance, and an in-process main
+  // runtime would be a second one opening the machine-wide content store.
+  if (session.host !== "pi" || isMainRerailBuild()) return false;
+  if (current !== undefined) await host.close();
+  return true;
+}
+
+/** Where a session's runtime reaches `daemon`, and the token its native sessions take; a daemon without them throws. */
+function sessionEndpoint(daemon: RunningDaemon): { instance: NativeSessionEndpoint; token: string } {
+  const instance = {
+    workspaceRoot: daemon.health.workspaceRoot,
+    url: new URL(daemon.state.url),
+    ...(daemon.state.accessToken === undefined ? {} : { accessToken: daemon.state.accessToken }),
+    ...(daemon.state.tlsFingerprint256 === undefined ? {} : { tlsFingerprint256: daemon.state.tlsFingerprint256 }),
+  };
+  const token = daemon.state.nativeToken;
+  if (token === undefined) throw new Error("Rerail daemon lacks native session support; run rerail daemon stop and retry.");
+  return { instance, token };
+}
+
+/** Starts `client` in the host in place of `current`, the runtime the host held; one that fails is closed, and it throws. */
+async function activateReplacement<Context>(
+  host: NativeSessionHost<Context>,
+  context: Context,
+  session: AdapterSession,
+  { client, current, input }: { client: NativeSessionClient; current: NativeSessionClient | undefined; input: unknown },
+): Promise<void> {
   try {
     await client.initialize(input);
     // The runtime this one replaces in the same session hands over its gaps once it has drained its requests, so a
@@ -192,7 +220,17 @@ export async function createNativeSession<Context>(
     await client.close().catch(() => undefined);
     throw error;
   }
-  return "attached";
+}
+
+/**
+ * The daemon a session attaches to: this package's, started where none runs on any free port, and in place of another
+ * package's, on the port that one had when it can be had ({@link startDaemonForPackage}). Under `RERAIL_AUTOSTART=0` it
+ * is only looked up, as a hook's session start looks it up, and none started or replaced: the attach then fails with
+ * the error the extension answers with the hooks' line (`autostartOffLine`).
+ */
+async function attachedDaemon(cwd: string): Promise<RunningDaemon> {
+  if (autostartOff()) return await sessionDaemonAutostartOff();
+  return (await startDaemonForPackage({ home: defaultRerailHome(), packageRoot: PACKAGE_ROOT }, { dev: false, port: 0, cwd })).daemon;
 }
 
 type StreamedOrExplicitOperation = "initialize" | "ingest" | "cosine" | "semantic" | "poll" | "yield" | "close";
@@ -208,6 +246,13 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
   #active = false;
   #closing = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The `await-deliveries` the daemon holds for this session, aborted when this runtime closes. An outage leaves it: if it
+   * ends meanwhile, its poll meets the shut stream, and the poll that ends the outage asks again when none is held.
+   */
+  #waiting: AbortController | undefined;
+  /** The last poll's answer said the daemon holds an `await-deliveries`, so the next ask waits there instead of on a timer. */
+  #daemonHolds = false;
   #outage: Outage | undefined;
   /** Events dropped during the current outage, for its recovery line. */
   #dropped = 0;
@@ -270,6 +315,7 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
   close(): Promise<unknown> {
     this.#closing = true;
     clearTimeout(this.#timer);
+    this.#stopWaiting();
     // The footer stops showing an open gap with this runtime, and a retiring runtime reports nothing more to it:
     // the footer belongs to whichever runtime replaces this one.
     if (this.#gap !== undefined) this.#options.reportDropped?.(0);
@@ -346,7 +392,38 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
 
   /** Background delivery; a failure hands over to the outage breaker, which resumes the loop. */
   #poll(): void {
-    void this.#request("poll").then(() => this.#schedulePoll(), () => undefined);
+    void this.#request("poll").then(() => this.#afterPoll(), () => undefined);
+  }
+
+  /** The next ask: held by a daemon that says it holds one, else a poll after the interval, as an older daemon needs. */
+  #afterPoll(): void {
+    if (this.#daemonHolds) this.#awaitDeliveries();
+    else this.#schedulePoll();
+  }
+
+  /**
+   * Asks the daemon to answer once the session has deliveries, so an idle session asks nothing while nothing happens.
+   * The daemon holds the ask until then, until the session or the daemon closes, or until this runtime stops waiting;
+   * whatever ends it, one poll follows, and that poll's own outcome decides what comes next (the outage breaker takes a
+   * failed one). It has no time limit of its own: only the transport's (`fetch` gives up on an answer whose headers have
+   * not come after 300 s; nothing else can tell a daemon that stopped answering on an open connection).
+   */
+  #awaitDeliveries(): void {
+    clearTimeout(this.#timer);
+    if (this.#closing || this.#waiting !== undefined) return;
+    const waiting = new AbortController();
+    this.#waiting = waiting;
+    const ended = (): void => {
+      if (this.#waiting !== waiting) return;
+      this.#waiting = undefined;
+      this.#poll();
+    };
+    void this.#post({ operation: "await-deliveries" }, waiting.signal).then(ended, ended);
+  }
+
+  #stopWaiting(): void {
+    this.#waiting?.abort();
+    this.#waiting = undefined;
   }
 
   /**
@@ -502,7 +579,7 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
     } catch (error) {
       return this.#failedSend(operation, streamed, event, error);
     }
-    this.#noteSent(operation, streamed);
+    this.#noteSent(operation, streamed, reply);
     return await this.#settledReply(reply);
   }
 
@@ -539,7 +616,9 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
     return this.#refuseStreamed(operation, event, error);
   }
 
-  #noteSent(operation: StreamedOrExplicitOperation, streamed: boolean): void {
+  #noteSent(operation: StreamedOrExplicitOperation, streamed: boolean, reply: NativeSessionReply): void {
+    // Each poll's answer says it again: a daemon replaced by an older one is polled on the timer again.
+    if (operation === "poll") this.#daemonHolds = reply.waitForDeliveries === true;
     if (operation !== "close") this.#recover();
     if (streamed && this.#unrecorded.length > 0) void this.#recordGaps();
   }
@@ -582,13 +661,13 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
     return reply;
   }
 
-  async #post(request: Record<string, unknown>): Promise<NativeSessionReply> {
+  async #post(request: Record<string, unknown>, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)): Promise<NativeSessionReply> {
     const { instance, sessionId, host } = this.#options;
     const response = await daemonFetch({ ...instance, url: instance.url.href })(new URL("/native/session", instance.url), {
       method: "POST",
       headers: { ...daemonAccessHeaders(instance), "content-type": "application/json", authorization: `Bearer ${this.#options.token}` },
       body: JSON.stringify({ workspaceRoot: instance.workspaceRoot, sessionId, host, ...request }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
     });
     const text = await response.text();
     if (!response.ok) throw new NativeRequestError(response.status, text);

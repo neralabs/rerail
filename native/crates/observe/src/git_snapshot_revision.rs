@@ -173,7 +173,7 @@ fn configured_push_mode(repo: &Repository) -> Result<gix::push::Default> {
 fn fetch_destination(repo: &Repository, remote: &gix::Remote<'_>, source: &BStr) -> Result<Option<gix::refs::FullName>> {
     let specs = gix::refspec::MatchGroup::from_fetch_specs(remote.refspecs(gix::remote::Direction::Fetch).iter().map(|spec| spec.to_ref()));
     let null_id = repo.object_hash().null();
-    let item = gix::refspec::match_group::Item { full_ref_name: source, target: &null_id, object: None };
+    let item = gix::refspec::match_group::Item { full_ref_name: source, target: Some(&null_id), object: None };
     specs.match_lhs(std::iter::once(item)).mappings.into_iter().find_map(|m| m.rhs)
         .map(|name| gix::refs::FullName::try_from(name.into_owned()).map_err(ErrorExt::raise)).transpose()
 }

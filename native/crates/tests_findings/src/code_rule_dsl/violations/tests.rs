@@ -1,5 +1,6 @@
     use super::super::{CompiledCodeRuleDsl};
     use super::*;
+    use crate::code_rule_dsl::lines::{MESSAGE_CAPTURE_CHARS, message_capture};
 
     const CAPABILITIES: &str = include_str!("../../../../../src/code_rule_dsl/capabilities.json");
 

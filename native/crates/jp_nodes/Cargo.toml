@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 description = "A join class's view parts (join class crates, step b): a view's rows found through its site's reader, witnesses, node texts."
 
+[features]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks", "rerail-jp-text/test-hooks"]
+
 [dependencies]
 rerail-blocks = { path = "../blocks" }
 rerail-join-chunk = { path = "../join_chunk" }
@@ -14,3 +17,6 @@ rerail-join-site = { path = "../join_site" }
 rerail-jp-text = { path = "../jp_text" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 foldhash = "=0.2.0"
+
+[dev-dependencies]
+rerail-jp-nodes = { path = ".", features = ["test-hooks"] }

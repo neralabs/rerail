@@ -268,6 +268,19 @@ impl Strata {
     /// from the run's tests, so its relation's name says nothing of them: `strtest_0` is `contains("o")` in one program
     /// and `contains("a")` in its edit, whose rules are otherwise the same.
     pub fn identities(&self, options: &serde_json::Value, phased: &BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>>, base: &[u8; 32], patterns: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, [u8; 32]> {
+        self.identities_with(options, phased, base, patterns, &|r| crate::code_rule_dsl::typing::file_local::setting_input(r))
+    }
+
+    /// `identities`, with `is_setting` deciding which phased exports are keyed by `SettingsDigests` (covering both
+    /// decision 0705 `.export` keys and decision 0710 `.decl ... setting/keyed/by_path` qualifiers).
+    pub fn identities_with(
+        &self,
+        options: &serde_json::Value,
+        phased: &BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>>,
+        base: &[u8; 32],
+        patterns: &dyn Fn(&str) -> Option<String>,
+        is_setting: &dyn Fn(&str) -> bool,
+    ) -> BTreeMap<String, [u8; 32]> {
         let options_str = self.by_rel.values().any(|(_, reached)| reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r))).then(|| options.to_string());
         // Precompute each phased relation's row-set digest at most once instead of re-formatting and re-hashing
         // every phased table for every local relation that reaches it.
@@ -290,13 +303,13 @@ impl Strata {
                 hash.update(pattern.as_bytes());
                 hash.update([0]);
             }
-            // A setting (`file_local::setting_input`) keys a file's entry by the rows that file can read of it
-            // (`SettingsDigests::identities`), not by all of them.
+            // A setting (`file_local::setting_input` or 0710 `Setting::of`) keys a file's entry by the rows that file
+            // can read of it (`SettingsDigests::identities`), not by all of them.
             // A stage's export (decision 0709) keys it by the rows of it the file reads, at its probes (`StageDigests`).
             let by_rows: Vec<&str> = reached
                 .iter()
                 .map(String::as_str)
-                .filter(|r| phased.contains_key(*r) && !crate::code_rule_dsl::typing::file_local::setting_input(r) && !crate::code_rule_dsl::logic::plan::phased::is_probed(r))
+                .filter(|r| phased.contains_key(*r) && !is_setting(r) && !crate::code_rule_dsl::logic::plan::phased::is_probed(r))
                 .collect();
             let digest: [u8; 32] = hash.finalize().into();
             let final_digest = if by_rows.is_empty() {
@@ -341,11 +354,23 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
         path: BTreeSet<usize>,
     }
     let v = &local.v;
-    // Each relation's declared key (`phased::declared_key`, what `file_local::setting_input` and its kin read), looked
-    // up once: the fixpoints below read it for every atom of every rule, each round.
+    let fields = crate::code_rule_dsl::logic::plan::fields::Fields::of(local);
+    // Each relation's declared key (`phased::declared_key`, or decision 0710 `.decl ... setting / keyed / by_path`),
+    // looked up once: the fixpoints below read it for every atom of every rule, each round.
     let keys: std::cell::RefCell<Vec<Option<Option<Keyed>>>> = std::cell::RefCell::new(vec![None; v.rel_end() as usize]);
     let key = |a: &crate::code_rule_dsl::logic::program_image::AtomRef<'_>| -> Option<Keyed> {
-        keys.borrow_mut()[a.rel().0 as usize].get_or_insert_with(|| declared_key(v.rel_name(a.rel()))).clone()
+        keys.borrow_mut()[a.rel().0 as usize]
+            .get_or_insert_with(|| {
+                let rel = v.rel_name(a.rel());
+                declared_key(rel).or_else(|| {
+                    fields.as_ref().and_then(|f| crate::code_rule_dsl::logic::front::ast::Setting::of(f.qualifiers_of(rel))).map(|s| match s {
+                        crate::code_rule_dsl::logic::front::ast::Setting::Keyed => Keyed::ByKey(None),
+                        crate::code_rule_dsl::logic::front::ast::Setting::ByPath(c) => Keyed::ByPath(c),
+                        crate::code_rule_dsl::logic::front::ast::Setting::Whole => Keyed::Whole,
+                    })
+                })
+            })
+            .clone()
     };
     let base = |k: Option<Keyed>| -> Option<Reach> {
         match k? {
@@ -394,22 +419,26 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
         }
         (own, folders)
     };
-    // `named` first, to its fixed point: a read is decided by its key's anchor, which must be known when it is.
+    // `named` first, greatest fixed point (review F3): a column is a derived relation's anchor when EVERY rule of it
+    // fills the column from one, so a rule filling it from anything else makes it any file's key.
     let mut named: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    for rule in v.rules() {
+        named.entry(v.rel_name(rule.head().rel()).to_owned()).or_insert_with(|| (0..rule.head().args().count()).collect());
+    }
     loop {
-        let mut changed = false;
+        let mut kept: HashMap<String, BTreeSet<usize>> = HashMap::new();
         for rule in v.rules() {
             let (_, folders) = anchors(&rule, &named);
             let cols: BTreeSet<usize> = rule.head().args().enumerate().filter(|(_, t)| t.var().is_some_and(|x| folders.contains(&x))).map(|(j, _)| j).collect();
-            let head = v.rel_name(rule.head().rel());
-            if !cols.is_empty() && !named.get(head).is_some_and(|had| had.is_superset(&cols)) {
-                named.entry(head.to_owned()).or_default().extend(cols);
-                changed = true;
-            }
+            let head = v.rel_name(rule.head().rel()).to_owned();
+            let both = kept.get(&head).map_or(cols.clone(), |had| had.intersection(&cols).copied().collect());
+            kept.insert(head, both);
         }
-        if !changed {
+        if kept == named {
+            named.retain(|_, cols| !cols.is_empty());
             break;
         }
+        named = kept;
     }
     let mut reach: HashMap<String, Reach> = HashMap::new();
     loop {
@@ -475,15 +504,25 @@ pub struct SettingsDigests {
 }
 
 impl SettingsDigests {
-    /// Of `rels`: each setting the run binds, by name.
+    /// Of `rels`: each setting the run binds, by name (resolved via `phased::declared_key`).
     pub fn of(rels: &[(&str, &dyn crate::code_rule_dsl::facts::vtab::Source)]) -> Self {
-        use crate::code_rule_dsl::typing::file_local::{setting_by_folder, setting_by_path, setting_key_hop};
+        let keyed: Vec<(&str, Option<crate::code_rule_dsl::logic::plan::phased::Keyed>, &dyn crate::code_rule_dsl::facts::vtab::Source)> = rels
+            .iter()
+            .map(|&(name, source)| (name, crate::code_rule_dsl::logic::plan::phased::declared_key(name), source))
+            .collect();
+        Self::of_keyed(&keyed)
+    }
+
+    /// Of `rels`: each setting the run binds, with its resolved key (covering both decision 0705 `.export`/`.keyed` and
+    /// decision 0710 `.decl ... setting/keyed/by_path`).
+    pub fn of_keyed(rels: &[(&str, Option<crate::code_rule_dsl::logic::plan::phased::Keyed>, &dyn crate::code_rule_dsl::facts::vtab::Source)]) -> Self {
+        use crate::code_rule_dsl::logic::plan::phased::Keyed;
         let mut out = SettingsDigests::default();
         let mut hash = Sha256::new();
         hash.update(b"rerail.settings/v1\0");
-        let mut sorted: Vec<&(&str, &dyn crate::code_rule_dsl::facts::vtab::Source)> = rels.iter().collect();
-        sorted.sort_by_key(|(name, _)| *name);
-        for (k, (name, source)) in sorted.into_iter().enumerate() {
+        let mut sorted: Vec<&(&str, Option<Keyed>, &dyn crate::code_rule_dsl::facts::vtab::Source)> = rels.iter().collect();
+        sorted.sort_by_key(|(name, ..)| *name);
+        for (k, (name, key, source)) in sorted.into_iter().enumerate() {
             let width = source.columns().len();
             let mut rows: Vec<Vec<i64>> = (0..source.len()).map(|i| (0..width).map(|c| source.value(i, c)).collect()).collect();
             rows.sort_unstable();
@@ -492,18 +531,20 @@ impl SettingsDigests {
             for row in &rows {
                 row.iter().for_each(|x| hash.update(x.to_le_bytes()));
             }
-            let keyed = if let Some(hop) = setting_by_path(name) {
-                if let Some(c) = hop {
-                    out.hop.insert(k, c);
+            let keyed = match key {
+                Some(Keyed::ByPath(hop)) => {
+                    if let Some(c) = hop {
+                        out.hop.insert(k, *c);
+                    }
+                    Some(&mut out.by_path)
                 }
-                Some(&mut out.by_path)
-            } else if setting_by_folder(name) {
-                if let Some(c) = setting_key_hop(name) {
-                    out.key_hop.insert(k, c);
+                Some(Keyed::ByKey(hop)) => {
+                    if let Some(c) = hop {
+                        out.key_hop.insert(k, *c);
+                    }
+                    Some(&mut out.by_folder)
                 }
-                Some(&mut out.by_folder)
-            } else {
-                None
+                Some(Keyed::Whole) | None => None,
             };
             if let Some(keyed) = keyed {
                 for row in rows.into_iter().filter(|r| !r.is_empty()) {
@@ -1092,6 +1133,10 @@ pub fn space_digest(ids: &BTreeMap<String, [u8; 32]>, local: &crate::code_rule_d
     let mut hash = Sha256::new();
     hash.update(b"rerail.corpus-local-space/v2\0");
     hash.update(phase.unwrap_or("").as_bytes());
+    if let Some(dialect) = super::lane::RunDialect::current() {
+        hash.update(b"\0dialect\0");
+        hash.update(dialect.as_bytes());
+    }
     // Read from the program's version (t36 item 7).
     let v = &local.v;
     let derived: BTreeSet<&str> = (0..local.len()).map(|k| v.rel_name(local.rule(k).head().rel())).collect();

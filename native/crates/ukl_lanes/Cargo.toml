@@ -10,4 +10,4 @@ description = "UglyKL's vector values for the CPU: V<T, S, N>, a value of elemen
 rerail-simd = { path = "../simd" }
 
 [build-dependencies]
-cc = "=1.11.2"
+cc = "=1.11.3"

@@ -61,6 +61,11 @@ export interface DashboardLink {
   readonly noBrowserReason?: string;
   /** Set-up did not try to open a browser (an earlier run did, or a coding agent runs it): the link alone, with no E6 line. */
   readonly linkOnly?: boolean;
+  /**
+   * No daemon serves `url`: `RERAIL_AUTOSTART` kept Rerail from starting one, or from replacing the one that runs. The
+   * line a session's start says then, which `rerail start` shows in place of the link and its reason.
+   */
+  readonly notRunning?: string;
 }
 
 /**
@@ -79,11 +84,17 @@ const SETUP_COMMAND: SetupCommand = { words: ["rerail", "setup"], shell: "posix"
  * The flags the agent lane's answer commands use; set-up's argument parser reads the same ones. `relay` picks the
  * agent lane even when a coding agent runs commands in a terminal: `/rerail-start` and every answer pass it.
  * `powershell` says the coding agent runs them in PowerShell (Codex and Cursor on Windows), so they are written for it.
+ * `allowSessions` is set-up in a script: it agrees to session reading as `--answer allow` does without using up the
+ * run's `--answer`, and no answer command carries it, since the run that has it records the agreement for good.
  */
-export const SETUP_FLAGS = { answer: "--answer", repo: "--repo", agents: "--agents", packs: "--packs", relay: "--relay", powershell: "--powershell" } as const;
+export const SETUP_FLAGS = {
+  answer: "--answer", repo: "--repo", agents: "--agents", packs: "--packs", relay: "--relay", powershell: "--powershell", allowSessions: "--allow-sessions",
+} as const;
 
 /** Answer keys in the order each question numbers its answers (answer 1 is index 0). */
 export const READ_REPO_ANSWERS = ["yes", "other-folder", "pick-myself"] as const;
+/** The repository's own `.rerail` configuration: use it as it is, or scan the repository to suggest packs. */
+export const REPO_CONFIG_ANSWERS = ["use-config", "scan"] as const;
 export const CONFIRM_PACKS_ANSWERS = ["start", "choose", "not-now"] as const;
 export const NO_REPO_ANSWERS = ["folder", "skip"] as const;
 /** "Skip, I’ll pick packs": pick some of every pack set-up fetched, or start with none. */
@@ -92,6 +103,7 @@ export const PICK_PACKS_ANSWERS = ["choose", "none"] as const;
 export const NO_PACKS = "none";
 export const SESSIONS_ANSWERS = ["allow", "decline"] as const;
 export type ReadRepoAnswer = (typeof READ_REPO_ANSWERS)[number];
+export type RepoConfigAnswer = (typeof REPO_CONFIG_ANSWERS)[number];
 export type ConfirmPacksAnswer = (typeof CONFIRM_PACKS_ANSWERS)[number];
 export type NoRepoAnswer = (typeof NO_REPO_ANSWERS)[number];
 export type SessionsAnswer = (typeof SESSIONS_ANSWERS)[number];
@@ -476,6 +488,78 @@ export function renderReadRepoQuestion(input: ReadRepoInput, lane: SetupLane): s
   return renderQuestion(readRepoQuestion(input), lane);
 }
 
+// ── T3a · The repository's own configuration ───────────────────────────────
+
+/** One pack the repository's `.rerail/packs.json` lists, as the question shows it. */
+export interface ConfiguredPackLine {
+  /** `complexity@0.1.9`, or the folder for a pack kept in the repository. */
+  readonly label: string;
+  /** Where it comes from and what it holds: `from npm`, `8 rules`. */
+  readonly detail: string;
+  /** The folders it judges; absent for the whole repository. */
+  readonly folders?: readonly string[];
+}
+
+export interface RepoConfigInput {
+  readonly repoName: string;
+  readonly repoPath: string;
+  /** The rule documents in `.rerail/rules/`. */
+  readonly ownRules: number;
+  readonly packs: readonly ConfiguredPackLine[];
+  /** Why the configuration cannot be used as it is; "use it" is then not offered. */
+  readonly problems: readonly string[];
+  /** Overrides `rerail setup` in the agent lane's answer commands. */
+  readonly setupCommand?: SetupCommand;
+}
+
+const ruleCountText = (count: number): string => count === 1 ? "1 rule" : `${count} rules`;
+
+/** The configuration's rows: its own rules, then each listed pack, with where it applies. */
+function configurationRows(input: RepoConfigInput): string[] {
+  const rows = [
+    ...(input.ownRules === 0 ? [] : [{ label: ".rerail/rules", detail: `${ruleCountText(input.ownRules)} of the repo’s own` }]),
+    ...input.packs.map(pack => ({ label: clean(pack.label), detail: `${clean(pack.detail)}${pack.folders === undefined ? "" : ` · in ${pack.folders.map(clean).join(", ")}`}` })),
+  ];
+  const width = Math.max(0, ...rows.map(row => row.label.length)) + 2;
+  return rows.map(row => `    ${row.label.padEnd(width)}${row.detail}`);
+}
+
+/**
+ * T3a, before set-up asks to scan the repository: the repository keeps its own Rerail configuration in `.rerail`, so
+ * set-up offers to use it, and only it, or to scan for packs to suggest as it does elsewhere.
+ */
+export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
+  const repo = clean(input.repoName);
+  const repoFlag = [SETUP_FLAGS.repo, clean(input.repoPath)];
+  const usable = input.problems.length === 0;
+  return {
+    id: "repo-config",
+    lead: [],
+    prompt: `${repo} has its own Rerail configuration. Use it?`,
+    trail: [
+      "  Found in .rerail:",
+      ...configurationRows(input),
+      "",
+      ...(usable
+        ? [
+          "  Using it runs these rules and packs only. Rerail suggests no others and",
+          "  doesn’t read your code to choose them. The packs from npm are installed",
+          "  at the versions listed.",
+        ]
+        : [
+          "  It can’t be used as it is:",
+          ...input.problems.map(problem => `    ${clean(problem)}`),
+          "  Fix .rerail/packs.json and run set-up again, or scan to suggest packs.",
+        ]),
+    ],
+    choices: [
+      ...(usable ? [{ answer: "use-config", label: "Yes, use this configuration", args: [SETUP_FLAGS.answer, "use-config", ...repoFlag] }] : []),
+      { answer: "scan", label: "Scan instead to suggest packs", hint: "Rerail asks before it reads", args: [SETUP_FLAGS.answer, "scan", ...repoFlag] },
+    ],
+    ...(input.setupCommand === undefined ? {} : { setupCommand: input.setupCommand }),
+  };
+}
+
 // ── T4 / C4 · Recommended rule packs and the confirm question ──────────────
 
 /** What set-up takes from the repository's own lint config: `repository-lint-config.ts`'s result. */
@@ -594,8 +678,8 @@ function packTable(packs: readonly RecommendedPack[], style: Style): string[] {
 
 /**
  * The packs "Yes" would add that Rerail has not reviewed, a third party's or one installed from a folder or tarball:
- * they run in Log until a person approves them, and then their steer text reaches the coding agent, so the person sees
- * that before saying yes.
+ * their rules run as they are set, so their steer text reaches the coding agent, and the person sees that before saying
+ * yes.
  */
 function unreviewedLines(packs: readonly RecommendedPack[], style: Style): string[] {
   return packs.flatMap(pack => {
@@ -603,7 +687,7 @@ function unreviewedLines(packs: readonly RecommendedPack[], style: Style): strin
       : pack.thirdParty !== undefined ? `is by ${clean(pack.thirdParty)}, not Rerail`
       : undefined;
     if (what === undefined) return [];
-    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run in Log until you approve them (rerail rules approve ${clean(pack.packageName)}), then their steer text reaches the coding agent.`];
+    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run as they are set, and their steer text reaches the coding agent.`];
   });
 }
 

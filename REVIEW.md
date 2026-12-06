@@ -48,6 +48,18 @@ Reject the deployment when anything does not follow from the PR: the run then co
 - Packaging: the root `package.json` and `Cargo.toml`, `native/Cargo.toml`, `native/build.rs`, `scripts/build/`, `tsconfig.build.json`, `packs/*/package.json`, and the agent plugin manifests (`.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`). Check what the packages contain, their versions and their entry points. Adding or removing `"private": true` in a pack's `package.json` decides whether it ever reaches npm: making one public needs its changeset, `publishConfig` and the [first-publish runbook](docs/publishing-a-new-pack.md); making a published one private strands its npm versions.
 - `src/setup/`: installs rerail into users' agents.
 - `LICENSES/` and `scripts/check/licence-allowlist.json`: licensing.
+- User-facing surfaces: the dashboard (`ui/`), the tray (`tray/`), the session footer and terminal status (`src/presentation/`), the `rerail` command line (`src/cli/`), the skills a coding agent follows for a Rerail command (`skills/`) and the agent-directory plugins (`plugins/`). A person approves every change to them; see [User-facing changes](#user-facing-changes).
+
+## User-facing changes
+
+A change to what Rerail's users see or do is approved by a person, never by the bot alone. The surfaces that hold nothing else are high-risk paths (above), so a PR touching one is never auto-approved. A user-facing change elsewhere is caught by the review: set `escalate.needed`, name the changed paths, and give the reason as `user-facing:` and what changes for the user, when the diff changes any of these outside those paths:
+
+- a command, subcommand, flag or `/rerail` command: added, removed, renamed, or what it prints, asks or exits with;
+- a setting or its default, or what Rerail writes into a coding agent's configuration or a user's repository;
+- text Rerail itself shows a person or their coding agent: steering and violation messages, hook output, errors and warnings, MCP tool names, descriptions and answers, and the `/api` answers the dashboard shows;
+- what a session, an audit or the daemon does that a user would notice: when Rerail steers, blocks, waits or stays quiet.
+
+Not user-facing: a bug fix that makes a surface do what its documentation already says without changing its wording, layout or options; refactors, performance and tests with no visible change; docs; CI. A published pack's rules are judged by the pack bar in [What blocks a merge here](#what-blocks-a-merge-here), not by this section. An escalation is not a blocker: when the change is otherwise sound, the review comments and the code owners decide.
 
 ## Reviewer settings
 
@@ -84,7 +96,13 @@ Machine-readable. Paths use CODEOWNERS syntax. A PR touching a high-risk path is
     ".cursor-plugin/",
     "src/setup/",
     "LICENSES/",
-    "scripts/check/licence-allowlist.json"
+    "scripts/check/licence-allowlist.json",
+    "/ui/",
+    "/tray/",
+    "src/presentation/",
+    "src/cli/",
+    "/skills/",
+    "/plugins/"
   ],
   "generatedPaths": [
     "*.generated.*",
@@ -96,14 +114,21 @@ Machine-readable. Paths use CODEOWNERS syntax. A PR touching a high-risk path is
     "packs/*/upstream/*/*.json",
     "packs/*/upstream/*/*.tsv",
     "packs/*/upstream/*/*.lock",
-    "packs/node/rules/",
+    "docs/rule-syntax/packs/node/originals/",
     "packs/node/candidates/",
-    "packs/typescript/rules/vitest-*.json",
-    "packs/next/rules/",
+    "docs/rule-syntax/packs/typescript/originals/vitest-*.json",
+    "docs/rule-syntax/packs/next/originals/",
     "packs/next/candidates/probes/",
-    "packs/react/rules/",
+    "docs/rule-syntax/packs/react/originals/",
     "packs/react/conformance.json",
-    "packs/react/candidates/probes/rules/"
+    "packs/react/candidates/probes/rules/",
+    "packs/javascript/rules/lib/",
+    "packs/next/rules/lib/",
+    "packs/node/rules/lib/",
+    "packs/php/rules/lib/",
+    "packs/python/rules/lib/",
+    "packs/react/rules/lib/",
+    "packs/sql/rules/lib/"
   ]
 }
 ```

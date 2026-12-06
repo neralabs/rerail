@@ -3402,9 +3402,11 @@ pub mod code_rule_dsl {
     }
 
     pub use rerail_facts::code_rule_dsl::text;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     #[path = "../../../../src/code_rule_dsl/test_support.rs"]
     pub mod test_support;
+    /// The `.rerail` host layer (non-napi): describing, running, spans, fixes, findings, suppressions.
+    pub mod rr_host;
     /// The engine's text tools without Node (the CLI's commands); the engine adds their napi wrappers.
     pub mod tools;
     pub mod transducer {

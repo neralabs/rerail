@@ -22,6 +22,7 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
 import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
 const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
@@ -34,15 +35,21 @@ const evaluationSchema = z.object({
   failures: z.array(z.unknown()).default([]),
 });
 
-/** Compiles the rule document at `folder` (the pack's `rules` or `candidates/rules`). */
-async function compile(folder: readonly string[], ruleId: string): Promise<NativeCompiledCodeRuleDsl> {
+/** Compiles the candidate rule document `candidates/rules/<ruleId>.json`. */
+async function compileCandidate(ruleId: string): Promise<NativeCompiledCodeRuleDsl> {
   if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = await readFile(repositoryPath("packs", "python", ...folder, `${ruleId}.json`), "utf8");
+  const document = await readFile(repositoryPath("packs", "python", "candidates", "rules", `${ruleId}.json`), "utf8");
   return runtime.compile(document, "json", capabilities);
 }
 
-/** The sorted 0-based columns the rule reports on the first line of `source`. */
-function reportedColumns(rule: NativeCompiledCodeRuleDsl, source: string): number[] {
+/** The sorted 0-based columns of `starts`, which must all be on the first line. */
+function firstLineColumns(starts: readonly { startLine: number; startColumn: number }[]): number[] {
+  expect(starts.every(start => start.startLine === 0)).toBe(true);
+  return starts.map(start => start.startColumn).sort((a, b) => a - b);
+}
+
+/** The sorted 0-based columns candidate `rule` reports on the first line of `source`. */
+function candidateColumns(rule: NativeCompiledCodeRuleDsl, source: string): number[] {
   const input = JSON.stringify({
     format: "rerail.repository-snapshot/v1",
     revision: 0,
@@ -51,8 +58,13 @@ function reportedColumns(rule: NativeCompiledCodeRuleDsl, source: string): numbe
   });
   const result = evaluationSchema.parse(JSON.parse(rule.evaluate(input, "report")));
   expect(result.failures).toEqual([]);
-  expect(result.violations.every(violation => violation.span.startLine === 0)).toBe(true);
-  return result.violations.map(violation => violation.span.startColumn).sort((a, b) => a - b);
+  return firstLineColumns(result.violations.map(violation => violation.span));
+}
+
+/** The sorted 0-based columns shipped rule `ruleId` reports on the first line of `source`. */
+async function shippedColumns(ruleId: string, source: string): Promise<number[]> {
+  const findings = await packRuleFindings("python", ruleId, [{ path: "src/app.py", source: `${source}\n` }]);
+  return firstLineColumns(findings.map(startOf).map(([line, column]) => ({ startLine: line - 1, startColumn: column - 1 })));
 }
 
 /** Whether Bandit reports the line. Bandit anchors B107 at the `def`, the port at the parameter. */
@@ -103,15 +115,14 @@ const B105: readonly (readonly [string, number[]])[] = [
 ];
 
 describe("bandit-b107-hardcoded-password-default", async () => {
-  const rule = await compile(["candidates", "rules"], "bandit-b107-hardcoded-password-default");
+  const rule = await compileCandidate("bandit-b107-hardcoded-password-default");
   it.each(B107)("%s is reported: %s", (source, reported) => {
-    expect(reportedColumns(rule, source).length > 0).toBe(reported);
+    expect(candidateColumns(rule, source).length > 0).toBe(reported);
   });
 });
 
-describe("bandit-b105-hardcoded-password-string", async () => {
-  const rule = await compile(["rules"], "bandit-b105-hardcoded-password-string");
-  it.each(B105)("%s reports columns %j", (source, columns) => {
-    expect(reportedColumns(rule, source)).toEqual(columns);
+describe("bandit-b105-hardcoded-password-string", { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(B105)("%s reports columns %j", async (source, columns) => {
+    expect(await shippedColumns("bandit-b105-hardcoded-password-string", source)).toEqual(columns);
   });
 });

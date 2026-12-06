@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { CallEffect } from "../../../src/engine/index.js";
 import { sessionStartNote, steerBlock, type AdapterDelivery, type AdapterEvent, type RerailEventLoop } from "../../../src/engine/index.js";
 import { CURSOR_FOLLOWUP_LOOP_LIMIT, cursorHookEvent, cursorHookOutput, handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
-import { cursorWorkspace } from "../../../src/hosts/cursor/cursor-hook-adapter.js";
+import { cursorCallEffect, cursorWorkspace } from "../../../src/hosts/cursor/cursor-hook-adapter.js";
 import { steeredRules } from "../../support/steers.js";
 import { answering, countingDaemon } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-import { withPendingFileLock } from "../../../src/harness/index.js";
+import { hostShell, withPendingFileLock } from "../../../src/harness/index.js";
 
 /** Tells a case when a hook next asks for its session's lock (`withSessionLock`), before it waits for it. */
 const lockAsks = vi.hoisted(() => {
@@ -95,11 +96,14 @@ describe("Cursor plugin contract", () => {
     }
   });
 
-  // A shell write in another worktree is the session's own only when its call ran there (#535).
+  // A shell write in another worktree is the session's own only when its call ran there (#535); the session stays in its
+  // workspace, so a call in another worktree opens no second runtime for it (#1325).
   it("keeps the folder a tool call ran in where the hook names one, and none where only the workspace root says", () => {
     const call = { conversation_id: "c", generation_id: "g", hook_event_name: "preToolUse", tool_use_id: "t", tool_name: "Shell", tool_input: {} };
-    expect(cursorHookEvent({ ...call, cwd: "/repo/w", workspace_roots: ["/repo"] })).toMatchObject({ kind: "call", cwd: "/repo/w" });
-    expect(cursorHookEvent({ ...call, workspace_roots: ["/repo"] })).not.toHaveProperty("cwd");
+    const root = resolve("/", "repo");
+    const other = resolve("/", "other");
+    expect(cursorHookEvent({ ...call, cwd: other, workspace_roots: [root] })).toMatchObject({ kind: "call", cwd: other, session: { cwd: root } });
+    expect(cursorHookEvent({ ...call, workspace_roots: [root] })).not.toHaveProperty("cwd");
   });
 
   it("normalizes documented Cursor hook payloads and supported delivery outputs", () => {
@@ -176,7 +180,10 @@ describe("Cursor plugin contract", () => {
     for (const form of ["file:///c:/Users/me/repo", "file:///c%3A/Users/me/repo", "/c:/Users/me/repo", "/c/Users/me/repo", "c:\\Users\\me\\repo", "C:/Users/me/repo"]) {
       expect(root(form)).toBe("C:\\Users\\me\\repo");
     }
-    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work", workspace_roots: ["C:\\repo"] }, "win32")).toBe("D:\\work");
+    // A hook's `cwd` alone names the folder; with workspace roots, the root holding it, or the first where none does.
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work" }, "win32")).toBe("D:\\work");
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/c/Repo/src", workspace_roots: ["C:\\repo"] }, "win32")).toBe("C:\\repo");
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work", workspace_roots: ["C:\\repo"] }, "win32")).toBe("C:\\repo");
     // A workspace at a drive's root keeps the separator: `C:` alone would name the drive's current folder.
     for (const form of ["file:///c:/", "/c:", "/c"]) expect(root(form)).toBe("C:\\");
     expect(root("\\\\server\\share\\repo")).toBe("\\\\server\\share\\repo");
@@ -185,6 +192,48 @@ describe("Cursor plugin contract", () => {
     expect(cursorWorkspace({ workspace_roots: ["/c/repo"] }, "linux")).toBe("/c/repo");
     // A URI that names another host has no path on this machine, so it stays as sent.
     expect(cursorWorkspace({ workspace_roots: ["file://server/share/repo"] }, "linux")).toBe("file://server/share/repo");
+  });
+
+  describe("reads what each tool call does", () => {
+    // A hook's folder is absolute in the platform's form: on Windows it has a drive. Paths resolve in that form too.
+    const folder = resolve("/", "repo", "w1");
+    const edit = (...files: string[]): CallEffect => ({ kind: "edit", files });
+
+    it.each<[string, unknown, CallEffect]>([
+      ["Write", { path: "src/a.ts", contents: "x" }, edit(join(folder, "src", "a.ts"))],
+      ["Edit", { file_path: "/abs/a.ts", old_string: "a", new_string: "b" }, edit(resolve("/abs/a.ts"))],
+      ["MultiEdit", { file_path: "src/a.ts", edits: [] }, edit(join(folder, "src", "a.ts"))],
+      ["StrReplace", { path: "src/a.ts", old_string: "a", new_string: "b" }, edit(join(folder, "src", "a.ts"))],
+      ["Delete", { path: "src/a.ts" }, edit(join(folder, "src", "a.ts"))],
+      ["ApplyPatch", { patch: "*** Begin Patch\n*** Add File: src/b.ts\n+x\n*** End Patch\n" }, edit(join(folder, "src", "b.ts"))],
+      ["Write", { path: "file:///repo/w1/src/my%20file.ts" }, edit(resolve("/repo/w1/src/my file.ts"))],
+      ["Write", {}, { kind: "other" }],
+      ["Shell", { command: "npm test" }, { kind: "command", command: "npm test", shell: hostShell("cursor", "linux"), background: false }],
+      ["Terminal", { command: "ls" }, { kind: "command", command: "ls", shell: hostShell("cursor", "linux"), background: false }],
+      ["Shell", {}, { kind: "other" }],
+      ["Read", { path: "src/a.ts" }, { kind: "read" }],
+      ["Grep", { pattern: "x" }, { kind: "read" }],
+      ["Glob", { glob: "*.ts" }, { kind: "read" }],
+      ["LS", { path: "." }, { kind: "read" }],
+      ["Search", { query: "x" }, { kind: "read" }],
+      ["codebase_search", { query: "x" }, { kind: "read" }],
+      ["Task", { prompt: "Fix it." }, { kind: "other" }],
+      ["MCP:deploy", { path: "src" }, { kind: "other" }],
+      ["constructor", {}, { kind: "other" }],
+    ])("reads %s with %j", (toolName, input, effect) => {
+      expect(cursorCallEffect(toolName, input, folder, "linux")).toEqual(effect);
+    });
+
+    it("reads a Windows call's shell as Cursor's Windows shell", () => {
+      expect(cursorCallEffect("Shell", { command: "dir" }, folder, "win32")).toEqual({ kind: "command", command: "dir", shell: hostShell("cursor", "win32"), background: false });
+    });
+
+    it("resolves a call's relative path from its folder, or without one from the workspace root", () => {
+      const call = { conversation_id: "c", generation_id: "g", hook_event_name: "preToolUse", tool_use_id: "t", tool_name: "Write", tool_input: { path: "a.ts" } };
+      const root = resolve("/", "repo");
+      expect(cursorHookEvent({ ...call, cwd: folder, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(folder, "a.ts")) });
+      expect(cursorHookEvent({ ...call, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(root, "a.ts")) });
+    });
   });
 
   it("maps Cursor session and assistant lifecycle hooks to the shared session event vocabulary", () => {
@@ -357,7 +406,7 @@ describe("Cursor plugin contract", () => {
     const followUp = await handleCursorEvent({ ...common, loop_count: 0 }, stopLoop, storage);
     expect(stopLoop.events.map(event => event.kind)).toEqual(["turn-end"]);
     expect(followUp).toEqual({ followup_message: expect.stringMatching(/^Rerail finished checking your earlier edits/u) });
-    expect(followUp.followup_message).toContain("- a.ts:2:7 — Do not write bad. [test:no-bad]");
+    expect(followUp.followup_message).toContain("- `a.ts:2:7` — Do not write bad. [test:no-bad]");
     // The person sees none of a hook's text in Cursor, so the agent is asked to relay the rule's line (with no dashboard
     // running here, the rule stays unlinked and the line carries no link).
     expect(followUp.followup_message).toContain("Begin your next reply with these lines, exactly as written:\n`◆ Rerail · test:no-bad  steered`");
@@ -368,7 +417,7 @@ describe("Cursor plugin contract", () => {
     expect(await handleCursorEvent({ ...common, loop_count: CURSOR_FOLLOWUP_LOOP_LIMIT }, stopLoop, storage)).toEqual({});
     const toolResult = { ...common, hook_event_name: "postToolUse", tool_use_id: "read-1", tool_name: "Read", tool_output: "ok" };
     expect(await handleCursorEvent(toolResult, scriptedLoop({}), storage)).toEqual({
-      additional_context: expect.stringContaining("- a.ts:2:7 — Do not write bad. [test:no-bad]"),
+      additional_context: expect.stringContaining("- `a.ts:2:7` — Do not write bad. [test:no-bad]"),
     });
   });
 
@@ -498,5 +547,122 @@ describe("a Cursor hook while the daemon is not reading", () => {
     await prompt;
 
     expect(await noted()).toBe(true);
+  });
+});
+
+describe("a Cursor transcript line that holds no record", () => {
+  const line = (role: string, text: string) => JSON.stringify({ role, message: { content: [{ type: "text", text }] } });
+  const prompt = (text: string) => line("user", `<timestamp>t</timestamp>\n<user_query>\n${text}\n</user_query>`);
+  const tool = (id: string) => ({ tool_use_id: id, tool_name: "Shell", tool_input: { command: "ls" } });
+  /** What Rerail writes after the line's number and reason. */
+  const passedOver = ": Rerail recorded the lines after it, not this one";
+
+  /** A transcript-mode session (no beforeSubmitPrompt) in a Rerail home of its own, its transcript holding `text`. */
+  async function session(text: string): Promise<{ home: string; storage: string; transcript: string; common: Record<string, unknown> }> {
+    const root = await temporaryDirectory();
+    const home = join(root, "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const transcript = join(root, "transcript.jsonl");
+    await writeFile(transcript, text);
+    return { home, storage: join(root, "sessions"), transcript, common: { conversation_id: "cursor-session", generation_id: "g1", cwd: root, transcript_path: transcript } };
+  }
+
+  /** The lines of the hook failure log in `home`, which `rerail status` reads. */
+  async function failures(home: string): Promise<unknown[]> {
+    return (await readFile(join(home, "hook-failures.jsonl"), "utf8")).trim().split("\n").map(entry => JSON.parse(entry) as unknown);
+  }
+
+  it("costs only itself: the hook's event and every later line are recorded, and the line is named by its number, never its text", async () => {
+    const { home, storage, transcript, common } = await session(`${prompt("prompt one")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+    // The quote that opens the reply's text damaged, as a write cut short or a damaged byte leaves it, then the next
+    // prompt's line half written: it has no newline yet, so it is read once Cursor ends it, never passed over.
+    const reply = line("assistant", "Qm7Lx2Vb9Rk4 is the build tag.").replace('"text":"Qm7', '"text":#Qm7');
+    const next = prompt("prompt two");
+    await writeFile(transcript, `${reply}\n${next.slice(0, 20)}`, { flag: "a" });
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "postToolUse", tool_output: "a" }, loop, storage);
+    await writeFile(transcript, `${next.slice(20)}\n${line("assistant", "answer two")}\n`, { flag: "a" });
+    await handleCursorEvent({ ...common, ...tool("t2"), hook_event_name: "preToolUse" }, loop, storage);
+
+    // Before, every hook from the result on failed on the line, and none of these events after the first call was recorded.
+    expect(loop.events.map(event => event.kind)).toEqual(["user-prompt", "call", "result", "user-prompt", "assistant-message", "call"]);
+    expect(loop.events.flatMap(event => (event.kind === "user-prompt" ? [event.text] : []))).toEqual(["prompt one", "prompt two"]);
+    const logged = await failures(home);
+    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `line 2 of the Cursor transcript ${transcript} is no JSON${passedOver}` })]);
+    expect(JSON.stringify(logged)).not.toContain("Qm7Lx2");
+  });
+
+  it("passes over a line that is JSON but no transcript record the same way", async () => {
+    const other = JSON.stringify({ role: "assistant", message: { content: "answer one" } });
+    const { home, storage, transcript, common } = await session(`${other}\n${line("assistant", "answer two")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+
+    expect(loop.events.map(event => event.kind)).toEqual(["assistant-message", "call"]);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `line 1 of the Cursor transcript ${transcript} is not a transcript record${passedOver}` })]);
+  });
+
+  it("checks a turn's end with no reply after a passed-over prompt or last reply, never with an earlier reply", async () => {
+    const ended = JSON.stringify({ type: "turn_ended", status: "success" });
+    const damaged = (record: string) => record.replace('"text":"', '"text":#');
+    // A blank line holds nothing and is no damage: the reply before it stays the turn's.
+    const turns = [prompt("prompt one"), line("assistant", "answer one"), "", ended, damaged(prompt("prompt two")), ended];
+    turns.push(prompt("prompt three"), line("assistant", "first part"), damaged(line("assistant", "last part")), ended);
+    const { home, storage, transcript, common } = await session(`${turns.join("\n")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+
+    expect(loop.events.flatMap(event => (event.kind === "turn-end" ? [event.text] : []))).toEqual(["answer one", "", ""]);
+    expect((await failures(home)).map(entry => (entry as { reason: string }).reason)).toEqual([5, 9].map(number => `line ${number} of the Cursor transcript ${transcript} is no JSON${passedOver}`));
+  });
+
+  it.each([
+    ["removed", (path: string) => rm(path)],
+    ["cut short", (path: string) => writeFile(path, "")],
+  ])("names the line by its byte offset, and records the hook's event, when the transcript is %s before its lines are counted", async (_, change) => {
+    const { home, storage, transcript, common } = await session(`${prompt("prompt one")}\n#\n${line("assistant", "answer one")}\n`);
+    const loop = scriptedLoop({});
+    // The reply's event comes after the first read and before the count.
+    const changing: typeof loop = { ...loop, async ingest(event) {
+      if (event.kind === "assistant-message") await change(transcript);
+      return await loop.ingest(event);
+    } };
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, changing, storage);
+
+    expect(loop.events.map(event => event.kind)).toEqual(["user-prompt", "assistant-message", "call"]);
+    const offset = Buffer.byteLength(`${prompt("prompt one")}\n`);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `the line at byte ${offset} of the Cursor transcript ${transcript} is no JSON${passedOver}` })]);
+  });
+});
+
+describe("held steers of a Cursor session that do not parse", () => {
+  const prompt = JSON.stringify({ role: "user", message: { content: [{ type: "text", text: "<timestamp>t</timestamp>\n<user_query>\nprompt one\n</user_query>" }] } });
+  const tool = { tool_use_id: "t1", tool_name: "Shell", tool_input: { command: "ls" } };
+  const found = [delivery("steer", "Remove print.", ["acme:no-print"])];
+
+  // Each Cursor hook that holds steers before its own answer, over a held-steers file a hand edit left: a prompt's
+  // answer, a prompt the transcript holds, and the start a Cursor cloud session's first hook records.
+  it.each([
+    { holds: "a prompt's answer", hook: "beforeSubmitPrompt", script: { "user-prompt": found }, input: { prompt: "next" }, cloud: false },
+    { holds: "a prompt read from the transcript", hook: "preToolUse", script: { "user-prompt": found }, input: tool, cloud: false },
+    { holds: "a cloud session's start", hook: "preToolUse", script: { "session-start": found }, input: tool, cloud: true },
+  ])("names the file for the hook that holds $holds there", async ({ hook, script, input, cloud }) => {
+    const root = await temporaryDirectory();
+    const home = join(root, "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const transcript = join(root, "transcript.jsonl");
+    await writeFile(transcript, `${prompt}\n`);
+    const storage = join(root, "sessions");
+    const path = join(storage, "cursor-pending", `${createHash("sha256").update("cursor-session").digest("hex")}.json`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, `[{"sessionId":"cursor-session","requested":"steer","content":#Remove print."}]`);
+    const common = { conversation_id: "cursor-session", generation_id: "g1", cwd: root, transcript_path: transcript };
+    const loop = answering(scriptedLoop(script), { dashboard: null, sessionNote: { setUp: true, ruleCount: 3 } });
+    await handleCursorEvent({ ...common, ...input, hook_event_name: hook }, loop, storage, undefined, cloud);
+
+    const log = (await readFile(join(home, "hook-failures.jsonl"), "utf8")).trim().split("\n").map(entry => JSON.parse(entry) as unknown);
+    const reason = `${path}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    expect(log).toEqual([expect.objectContaining({ host: "cursor", event: hook, reason })]);
   });
 });

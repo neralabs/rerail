@@ -122,13 +122,12 @@ fn lower_uncached(source: &Source, domain: Domain) -> Result<Lowered, Error> {
         source::Parsed::Regular(hir) => {
             let (pattern, rewrites) = canon::normalize(Pattern::of(hir), domain);
             let (plan, production) = productions::lower(&pattern, domain);
-            if let Plan::Automaton { anchor, core } = &plan {
-                const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
-                let hir = Plan::automaton_hir(*anchor, core);
-                regex_automata::nfa::thompson::Compiler::new()
-                    .configure(regex_automata::nfa::thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
-                    .build_from_hir(&hir)
-                    .map_err(|e| Error(format!("regex automaton exceeds size limit: {e}")))?;
+            // An automaton no engine can compile within its size limit is refused here, as the rule's error, not
+            // left to match nothing.
+            if let Plan::Automaton { anchor, core } = &plan
+                && let Some(why) = scan::too_large(&Plan::automaton_hir(*anchor, core))
+            {
+                return Err(Error(format!("{:?}: {why}", source.spelling)));
             }
             Ok(lowered(plan, production, rewrites))
         }

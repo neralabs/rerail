@@ -1,0 +1,3 @@
+{
+  "install": "sh scripts/dev/cursor-cloud/ci-build.sh"
+}

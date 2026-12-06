@@ -1,0 +1,109 @@
+.policy "eslint-sort-imports" revision 3
+.description "Sort import declarations by import style and then alphabetically, and list the names inside each import alphabetically."
+.language typescript
+.mode steer
+.scope include "**/*"
+
+#include "tsx/modules.rerail"
+//   import_decl(i)             i is an ESTree ImportDeclaration (not `import x = require(…)`)
+//   import_member(i, m, k, x)  m is the k-th name import i binds; x is its local name (`a as b` binds b)
+
+// member(i, m, x): the names import i binds, as ESTree's `specifiers` lists them, x the local name. tsx/modules'
+// import_member misses `{ default as foo }` (names.rerail's import_binding wants a `name` field, and tree-sitter
+// keeps `default` as no node), so the specifiers are read here; the default and namespace names come from it.
+//   import D, { default as foo, b as c } from "m"      D, foo, c
+.decl member(i: node, m: node, x: symbol)
+member(i, m, x) :- import_member(i, m, _, x), !kind(m, "import_specifier").
+member(i, m, x) :- import_decl(i), kind(m, "import_specifier"), nearest(m, i, "import_statement"),
+    (field(m, "alias", a), text(a, x) ; !field(m, "alias", _), field(m, "name", n), text(n, x)).
+.decl member_at(i: node, m: node, k: number)  // m is i's k-th name
+member_at(i, m, k) :- member(i, m, _), k = count : { member(i, o, _), o < m }.
+// first_member(i, m, x): sort-imports sorts declarations by their first local name, x of member m. member_syntax(i,
+// s): ESLint's usedMemberSyntax: "none" (import "m"), "all" (`* as ns` first; `import D, * as NS` is "multiple"),
+// "multiple" or "single", over this rule's members (`{ default as foo }` is one); tsx/modules' import_syntax reads
+// import_member.
+.decl first_member(i: node, m: node, x: symbol)
+first_member(i, m, x) :- member_at(i, m, 0), member(i, m, x).
+.decl member_syntax(i: node, s: symbol)
+member_syntax(i, "none") :- import_decl(i), !member(i, _, _).
+member_syntax(i, "all") :- member_at(i, m, 0), kind(m, "namespace_import").
+member_syntax(i, s) :- member_at(i, m, 0), !kind(m, "namespace_import"), n = count : { member(i, _, _) },
+    (n = 1, s = "single" ; n > 1, s = "multiple").
+
+// Options, all off by default: ignoreCase, ignoreDeclarationSort, ignoreMemberSort and allowSeparatedGroups
+// are "true" or unset. memberSyntaxSortOrder lists the four syntaxes; option_item keeps its order, one row
+// per element: ("memberSyntaxSortOrder", 0, "none"), …. syntax_pos(s, k) is s's place in it.
+.decl syntax_pos(s: symbol, k: number) staged
+syntax_pos(s, k) :- option_item("memberSyntaxSortOrder", k, s).
+syntax_pos(s, k) :- default_order(s, k), !option_item("memberSyntaxSortOrder", _, _).
+.decl default_order(s: symbol, k: number)
+default_order("none", 0). default_order("all", 1). default_order("multiple", 2). default_order("single", 3).
+// key(m, k): what member m's local name is compared by: itself, or lower-cased under ignoreCase. Keyed by the
+// member, not the name (decision 0677). `<` on symbols is Soufflé's, code point order, as JavaScript's `<` on
+// strings (it uses UTF-16 units: same order below U+E000).
+.decl key(m: node, k: symbol)
+key(m, x) :- member(_, m, x), !option("ignoreCase", "true").
+key(m, @lower(x)) :- member(_, m, x), option("ignoreCase", "true").
+
+// ---- declarations ----
+// prev(i, p): ESLint compares each import with the one just before it (in traversal order, which for imports is
+// source order: `declare module "m" { import … }` too). Under allowSeparatedGroups any line between two imports
+// (blank, comment, code) starts a new group. By start offset, not tsx/modules' import_prev: the engine gives no
+// visit_index for TypeScript, so import_prev has no rows (NOTES-javascript-03).
+.decl prev(i: node, p: node)
+prev(i, p) :- !option("ignoreDeclarationSort", "true"), before(i, p), node_line_number(i, a), node_end_line_number(p, b),
+    (a - b - 1 <= 0 ; !option("allowSeparatedGroups", "true")).
+.decl before(i: node, p: node)  // p is the import declaration just before i in its file
+before(i, p) :- import_decl(i), node(d, i, _, si, _), j = max s : { import_decl(o), node(d, o, _, s, _), s < si },
+    import_decl(p), node(d, p, _, j, _).
+
+// Different syntaxes: i's must not come earlier in memberSyntaxSortOrder than p's.
+//   import { a, b } from "m";
+//   import * as ns from "n";      reported by default: "all" goes before "multiple"
+.violation sort_syntax(at: node, a: symbol, b: symbol) code "sort-imports"
+    "Move this {a} above the {b}s."
+    suppress eslint "sort-imports"
+    suppress oxlint "sort-imports"
+sort_syntax(i, an, bn) :- prev(i, p), member_syntax(i, a), member_syntax(p, b),
+    syntax_pos(a, x), syntax_pos(b, y), x < y, syntax_name(a, an), syntax_name(b, bn).
+.decl syntax_name(s: symbol, n: symbol)  // how the message names each syntax
+syntax_name("none", "side-effect import (import 'x')"). syntax_name("all", "namespace import (import * as x)").
+syntax_name("multiple", "multi-name import"). syntax_name("single", "single-name import").
+
+// The same syntax: by first local name.
+//   import b from "b";
+//   import a from "a";            reported
+.violation sort_alpha(at: node) code "sort-imports"
+    "Move this import so the imports are in alphabetical order by their first imported name."
+    suppress eslint "sort-imports"
+    suppress oxlint "sort-imports"
+sort_alpha(i) :- prev(i, p), member_syntax(i, s), member_syntax(p, s),
+    first_member(i, a, _), first_member(p, b, _), key(a, kx), key(b, ky), kx < ky.
+
+// ---- members ----
+// named(i, m, k, x): the names in braces only. ESLint sorts the ImportSpecifiers; a default or namespace
+// name stays where it is. The finding is at the first name that sorts before its left neighbour:
+//   import { b, a, c } from "m";  reported at a
+.decl named(i: node, m: node, k: number, x: symbol)
+named(i, m, k, x) :- !option("ignoreMemberSort", "true"), member_at(i, m, k), member(i, m, x),
+    kind(m, "import_specifier").
+.decl unsorted(i: node, k: number)
+unsorted(i, k) :- named(i, a, k, _), named(i, b, k - 1, _), key(a, kx), key(b, ky), kx < ky.
+.violation sort_member(at: node, x: symbol) code "sort-imports"
+    "Member '{x}' of the import declaration should be sorted alphabetically."
+    suppress eslint "sort-imports"
+    suppress oxlint "sort-imports"
+    fix sort_members "Sort the names in the braces"
+sort_member(m, x) :- unsorted(i, _), k = min j : { unsorted(i, j) }, named(i, m, k, x).
+
+// The fix: each name in the braces is replaced by the one that belongs there, so the commas and line breaks
+// between them stay, as in ESLint's fix. o belongs at position lo + r, where r names sort before it. The sort
+// is stable: equal keys keep source order (ESLint's comparator never returns 0, so its order for equal keys
+// under ignoreCase is whatever its sort gives). Conservative: not offered when any comment is in the braces
+// (ESLint declines only for comments touching a specifier).
+//   import { b, a, c } from "m";  ->  import { a, b, c } from "m";
+sort_members(m, _) :- named(i, m, _, _), nearest(m, b, "named_imports"), !has(b, _, "comment"),
+    lo = min j : { named(i, _, j, _) }, named(i, o, ko, _), key(o, ky),
+    r1 = count : { named(i, z, _, _), key(z, kz), kz < ky },
+    r2 = count : { named(i, z, pz, _), key(z, ky), pz < ko },
+    named(i, a, lo + r1 + r2, _) => replace(a, `$o`).

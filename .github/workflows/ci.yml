@@ -41,10 +41,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Real-session jobs call hosted models with repository secrets, and the installed-packs job reads the restricted
-# rule packs from npm with one. GitHub withholds secrets from fork and Dependabot pull requests, so those jobs run on
-# pushes and same-repository pull requests only; there a missing secret or variable is a configuration error and
-# fails the job. The jobs that read the packs' test data (the Rust tests, unit tests and the conformance check) are
+# Real-session jobs call hosted models with repository secrets. GitHub withholds secrets from fork and Dependabot pull
+# requests, so those jobs run on pushes and same-repository pull requests only; there a missing secret or variable is
+# a configuration error and fails the job. The jobs that read the packs' test data (the Rust tests, unit tests and the conformance check) are
 # guarded the same way: the archives the tool-packs' test-data.lock files name come from S3 under an OIDC token, which
 # GitHub does not give those pull requests either. A test-data job holds that token and only fetches them, uploading
 # them as the run's artifacts (.github/actions/pack-test-data, `fetch: "true"`); the jobs that read the data hold none,
@@ -95,7 +94,7 @@ jobs:
 
       # Its cache is saved by a push to main alone; any other run restores main's.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -148,6 +147,20 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
         run: node scripts/release/core-changelog-check.mjs "$BASE"
 
+      # The Release pull request also needs the release-prep agent's commit on top (docs/release.md, "Release pull
+      # request"); this fails `CI result` until it is, so the pull request cannot merge without the agent's notes.
+      # Only while the repository variable RELEASE_PREP_GUARD is `on`: it is turned on after the first green
+      # release-prep run, and off again when the agent cannot run (Bedrock down), since the ruleset has no bypass.
+      - name: Check the Release pull request carries the release-prep commit
+        if: vars.RELEASE_PREP_GUARD == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Depth 3: the commit under the Release commit must be in the history, or git prints no parents for the Release
+          # commit (the boundary of a shallow fetch has none) and the guard cannot tell it from a foreign one.
+          git fetch --depth=3 origin "$HEAD_SHA"
+          node scripts/release/prep/guard.mjs "$HEAD_SHA"
+
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI
       # token reference check and the policy DSL reference grammar check.
       - name: Type-check, structure gate, and generated references
@@ -182,7 +195,7 @@ jobs:
         run: npm audit --omit=dev --audit-level=moderate
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-audit
 
@@ -216,6 +229,7 @@ jobs:
     outputs:
       release-pr: ${{ github.head_ref == 'changeset-release/main' }}
       rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || 'true' }}
+      fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
       conformance: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.conformance || 'true' }}
       e2e: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.e2e || 'true' }}
       integration: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.integration || 'true' }}
@@ -304,6 +318,16 @@ jobs:
               - 'scripts/samples/**'
               - '.github/actions/rust-compile-cache/**'
               - 'scripts/check/ci/rust-selection.mjs'
+            # The lean parsers' fuzzing (rust-fuzz): the parsers, the crates they build on (native/fuzz/Cargo.lock's
+            # path dependencies), the targets and their seeds, and the action that installs cargo-fuzz.
+            fuzz:
+              - 'native/crates/*_lean/**'
+              - 'native/crates/tape_format/**'
+              - 'native/crates/simd8/**'
+              - 'native/crates/clif/**'
+              - 'native/fuzz/**'
+              - '.github/actions/cargo-fuzz/**'
+              - '.github/workflows/ci.yml'
             # What every job installs, builds or runs with: this workflow and its actions, the dependencies, the Rust
             # toolchain and the engine's crates, the LFS attributes.
             common: &common
@@ -359,8 +383,9 @@ jobs:
               - 'scripts/release/release-notes.mjs'
               - 'scripts/check/check-internal-refs.mjs'
               - 'tsconfig.json'
-            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, and the packs
-            # the scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts).
+            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, the packs the
+            # scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts), and the JSON originals
+            # of the pack rules some scenarios install in that form (PACK_COPIES there).
             e2e:
               - *common
               - *package
@@ -368,9 +393,11 @@ jobs:
               - 'playwright.config.ts'
               - 'packs/complexity/**'
               - 'packs/javascript/**'
-              - 'packs/next/**'
               - 'packs/python/**'
               - 'packs/typescript/**'
+              - 'packs/vue/**'
+              - 'docs/rule-syntax/packs/complexity/originals/**'
+              - 'docs/rule-syntax/packs/typescript/originals/**'
             # The integration tests and the rule packs from npm: the suites, the test support they import, the vitest
             # config, the OMP host they provision, the built package, the scripts updater-cli.test.ts packs this checkout
             # and its engine package with. The packs come from the registry, not packs/, except the complexity pack
@@ -391,8 +418,9 @@ jobs:
               - *common
               - *package
               - 'scripts/host/**'
-            # The translation suite: the pack's translations and the libraries they include, the pack's rules, the
-            # engine both sides run, the product's runner, the suite and the corpora it pins. tsx reads tsconfig.json.
+            # The translation suite: the pack's `.rerail` rules and the libraries they include, the JSON originals they
+            # replaced (docs/rule-syntax/packs/<pack>/originals/) and the pack's declaration, the engine both sides run,
+            # the product's runner, the suite and the corpora it pins. tsx reads tsconfig.json.
             translations:
               - *common
               - *engine
@@ -403,6 +431,7 @@ jobs:
               - 'scripts/s3/**'
               - 'scripts/samples/**'
               - 'scripts/ship/translations*'
+              - 'scripts/ship/translation-corpora.ts'
               - 'scripts/ship/product-run.ts'
               - 'scripts/ship/engine-json.ts'
               - 'scripts/ship/corpus-tree.ts'
@@ -491,7 +520,7 @@ jobs:
 
   # Uploads, as this run's artifacts, every set of archives the jobs below download (.github/actions/pack-test-data,
   # `fetch: "true"`): every tool-pack's archives for the unit jobs (Linux and Windows) and the conformance jobs, and the
-  # four tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
+  # five tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
   # (scripts/s3/pack-fixtures.mjs, this commit's code), and never downloads an artifact; the jobs that read the data
   # download it holding no token. Artifacts rather than the Actions cache: the cache's 10 GB evicted the entry between
   # this job and its readers. The Release pull request reads none.
@@ -545,6 +574,12 @@ jobs:
       # The data-layer packs are disabled (packs/data-layer/DISABLED.md): their tests do not run, so their test data
       # is not fetched.
 
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: next
+          tool: next-practice
+          fetch: "true"
+
   # S3 holds every archive each test-data.lock names and every samples archive each samples.lock names
   # (scripts/s3/pack-fixtures.mjs `check`, head-object only, downloading nothing). A pull request that changes a lock
   # fails here until the publish workflow (pack-data-publish.yml) has put what it names, so it cannot merge with data
@@ -584,7 +619,7 @@ jobs:
       # As in .github/actions/pack-test-data: the credentials are this step's outputs, not exported.
       - id: credentials
         name: Assume the test data read role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-read
           aws-region: us-east-2
@@ -808,14 +843,15 @@ jobs:
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The engine's tests, in the legs scripts/check/ci/native-test-legs.mjs names, each running the binaries the
-  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Three read pack
+  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Five read pack
   # test data (native/src/code_rule_dsl/test_support.rs's callers): Ruff's fixtures, SQLFluff's expected findings and
-  # fixtures and eslint-plugin-vue's fixtures (the data-layer port's are not: its packs are disabled,
-  # packs/data-layer/DISABLED.md), restored from what the test-data job saved, so the job runs where that job does (the note
-  # at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4 minutes in 44383070532, so
-  # the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB). The slowest leg, the
-  # waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes (native/src/test_watchdog.rs):
-  # the timeout leaves room for that.
+  # fixtures, eslint-plugin-vue's fixtures, the data-layer port's recordings and rule corpus (the converter, census,
+  # replay and text tests), and the Next.js pack's practice rule cases, which the rule files' own tests read (a
+  # translated pack's rules, so `rr_files` takes them), restored from what the test-data job saved, so the job runs where
+  # that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
+  # minutes in 44383070532, so the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB).
+  # The slowest leg, the waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes
+  # (native/src/test_watchdog.rs): the timeout leaves room for that.
   rust:
     name: Rust engine (${{ matrix.name }})
     needs: [changes, test-data, rust-tests-build]
@@ -866,9 +902,15 @@ jobs:
       # The data-layer packs are disabled (packs/data-layer/DISABLED.md): their tests do not run, so their test data
       # is not fetched.
 
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: next
+          tool: next-practice
+          fetch: "false"
+
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -989,7 +1031,7 @@ jobs:
 
       - name: Preserve SQL execution budget evidence
         if: always() && env.RERAIL_RELATIONAL_TESTS == '1'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sql-execution-budget
           if-no-files-found: ignore
@@ -1012,6 +1054,55 @@ jobs:
           cargo fmt --manifest-path scripts/profiling/preparation/Cargo.toml -- --check
           cargo clippy --manifest-path scripts/profiling/preparation/Cargo.toml --locked --all-targets --target-dir target/sql-preparation-lab -- -D warnings
           cargo test --manifest-path scripts/profiling/preparation/Cargo.toml --locked --target-dir target/sql-preparation-lab
+
+  # The lean parsers' fuzz targets (native/fuzz/run.sh): each for a minute, under AddressSanitizer with debug
+  # assertions and overflow checks on, every input capped at 2 GB of memory and 10 s, starting from the seed corpora.
+  # Only on a pull request that changes what the targets build (the `fuzz` filter), and on a manual run; never on a
+  # push to main, where fuzz.yml runs them for longer every night. A fork's pull request runs it too: the job reads no
+  # secret and holds a read-only token. Dependabot's does not, as for the other Rust jobs. cargo-fuzz needs a nightly
+  # toolchain (native/fuzz/rust-toolchain.toml), installed in this job alone; the fuzz crate is a workspace of its own,
+  # so the engine's builds never see it. No cache, as the profiling labs keep none: the build takes a few minutes, the
+  # runs about 20. The inputs that failed are kept as the run's artifact.
+  rust-fuzz:
+    name: Rust engine (lean parser fuzzing)
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.fuzz != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        (
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
+        )
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/cargo-fuzz
+
+      # The targets' shared check (native/fuzz/src/lib.rs): a runaway refusal fails, every seed passes it, every target
+      # has its file. Run from native/fuzz/, so rustup takes the nightly its rust-toolchain.toml names.
+      - name: Test the fuzz targets' check and seeds
+        working-directory: native/fuzz
+        run: cargo test --lib
+
+      - name: Fuzz each lean parser for a minute
+        run: native/fuzz/run.sh 60
+
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          if-no-files-found: ignore
+          path: native/fuzz/artifacts/
 
   # The tree watch's FSEvents adapter (native/crates/tree_watch/src/tree_watch/fsevents.rs) is compiled out everywhere but macOS, so its
   # tests and the tree watch's shared tests run here, when the change reaches its crate (rerail-tree-watch, which builds
@@ -1260,7 +1351,7 @@ jobs:
 
       # The pack validation's check 4 leaves scoring the fixtures to the conformance check (the conformance and tools jobs
       # below), which scores the same fixtures through the same runner and fails on the same failures, so they are scored
-      # once (test/engine/catalog/packs.test.ts). The pack publish gate (release-packs.yml) still scores them itself.
+      # once (test/engine/support/pack-suite.ts). The pack publish gate (release-packs.yml) still scores them itself.
       # TESTS: the selected files' paths, read into words (none holds a space); empty runs every file. A shard may find
       # none of a few selected files (--passWithNoTests); a run of every file that finds none fails.
       - name: Unit tests
@@ -1490,8 +1581,9 @@ jobs:
         )
       }}
     runs-on: windows-2025
-    # A shard took 4 to 9 minutes with the engine downloaded (44363497802).
-    timeout-minutes: 15
+    # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
+    # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -1641,8 +1733,8 @@ jobs:
 
   # Rule packs installed from npm, against the registry: set-up on a project outside this repository, and
   # `rerail packs` upgrading, downgrading and removing a published pack (integration/installed-packs.test.ts).
-  # NPM_PACKS_READ_TOKEN is a read-only granular token for the restricted @neralabs packs. Only the steps that check it
-  # and read the packs get it; `npm ci` and the build run without it. Runs when the integration filter matches.
+  # The packs set-up offers are public, so the test reads them with no npm login, as a person installing Rerail does.
+  # Runs when the integration filter matches.
   installed-packs:
     name: Rule packs installed from npm
     needs: [build, changes]
@@ -1661,15 +1753,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Require the npm read token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PACKS_READ_TOKEN }}
-        run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::Reading the restricted rule packs needs the repository secret NPM_PACKS_READ_TOKEN"
-            exit 1
-          fi
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1682,15 +1765,8 @@ jobs:
         with:
           built: "true"
 
-      # The file names the variable, not the token: npm reads NODE_AUTH_TOKEN from the step that runs it.
-      - name: Authenticate npm to read the packs
-        run: |
-          # shellcheck disable=SC2016 # npm expands ${NODE_AUTH_TOKEN} itself; the file must not hold the token.
-          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$HOME/.npmrc"
-
       - name: Rule packs from npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PACKS_READ_TOKEN }}
           RERAIL_INSTALLED_PACKS_NPM: "1"
         run: npx vitest run integration/installed-packs.test.ts
 
@@ -1885,11 +1961,12 @@ jobs:
             gh api "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null
           fi
 
-  # The rerail pack's `.rerail` translations against its JSON rules (scripts/ship/translations.ts): each rule's findings
-  # through both, on the pack's examples and on an export of this repository at the commit scripts/ship/corpora.json
-  # pins (`rerail-translations`, checked against its pin), must be what docs/rule-syntax/packs/rerail/equivalence.json
-  # declares. The originals run through the product's path on the build job's engine; the translations through the
-  # release `rerail-engine` binary built here, from its own compile cache.
+  # The rerail pack's `.rerail` rules against the JSON rules they replaced (scripts/ship/translations.ts), kept as
+  # docs/rule-syntax/packs/rerail/originals/: each rule's findings through both, on the pack's examples and on an export
+  # of this repository at the commit scripts/ship/corpora.json pins (`rerail-translations`, checked against its pin),
+  # must be what docs/rule-syntax/packs/rerail/equivalence.json declares. The originals run through the product's path
+  # on the build job's engine; the translations through the release `rerail-engine` binary built here, from its own
+  # compile cache.
   translations:
     name: Rule translations against their originals
     needs: [changes, build]
@@ -2149,8 +2226,9 @@ jobs:
         )
       }}
     runs-on: macos-15
-    # Three provider attempts of up to 3 minutes each, side by side, after about 2 minutes of set-up; the host assets
-    # are the build job's package (dist/ is the same on every OS), the engine build-macos'.
+    # Three provider attempts of up to 3 minutes each, the four sessions side by side (Codex once writing with a shell
+    # command, once with apply_patch), after about 2 minutes of set-up; the host assets are the build job's package
+    # (dist/ is the same on every OS), the engine build-macos'.
     timeout-minutes: 20
     env:
       # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint.
@@ -2219,14 +2297,18 @@ jobs:
           claude_pid=$!
           RERAIL_SMOKE_ACCEPTANCE=transport node --import tsx scripts/host/host-smoke.ts --host codex > "$results/codex.log" 2>&1 &
           codex_pid=$!
+          RERAIL_SMOKE_ACCEPTANCE=transport node --import tsx scripts/host/host-smoke.ts --host codex --apply-patch > "$results/codex-apply-patch.log" 2>&1 &
+          codex_patch_pid=$!
           RERAIL_SMOKE_ACCEPTANCE=transport node --import tsx scripts/host/host-smoke.ts --host cursor > "$results/cursor.log" 2>&1 &
           cursor_pid=$!
           status=0
           if ! wait "$claude_pid"; then status=1; fi
           if ! wait "$codex_pid"; then status=1; fi
+          if ! wait "$codex_patch_pid"; then status=1; fi
           if ! wait "$cursor_pid"; then status=1; fi
           cat "$results/claude-code.log"
           cat "$results/codex.log"
+          cat "$results/codex-apply-patch.log"
           cat "$results/cursor.log"
           exit "$status"
 
@@ -2249,6 +2331,7 @@ jobs:
       - rust-tests-build
       - rust
       - rust-profiling
+      - rust-fuzz
       - rust-macos
       - rust-tray
       - build

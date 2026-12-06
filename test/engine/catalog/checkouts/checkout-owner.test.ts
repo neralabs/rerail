@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,14 +65,14 @@ describe("CheckoutOwners", () => {
     await writeFile(join(outer, "src", "a.py"), "x = 1\n");
     const catalogs = new CheckoutCatalogs(join(root, "rerail.sqlite"));
     cleanups.push(async () => catalogs.close());
-    recordCheckout(catalogs.database, outer);
-    const owners = new CheckoutOwners(catalogs.database);
+    recordCheckout(catalogs.database, outer, "person");
+    const owners = new CheckoutOwners(catalogs.database, () => catalogs.recordedCheckoutsVersion());
 
     expect(owners.ownerOf(join(outer, "src", "a.py"))).toEqual({ checkoutRoot: outer, path: "src/a.py" });
 
     // `src/` becomes its own checkout and Rerail records it (stopped or not, it now owns its files).
     const nested = await repository(join(outer, "src"));
-    recordCheckout(catalogs.database, nested);
+    recordCheckout(catalogs.database, nested, "person");
 
     expect(owners.ownerOf(join(outer, "src", "a.py"))).toEqual({ checkoutRoot: nested, path: "a.py" });
   });
@@ -88,7 +88,7 @@ describe("CheckoutOwners", () => {
 
     for (let lookup = 0; lookup < 50; lookup += 1) expect(catalogs.recordedCheckoutsVersion()).toBe(before);
     expect(prepare).not.toHaveBeenCalled();
-    recordCheckout(catalogs.database, outer);
+    recordCheckout(catalogs.database, outer, "person");
     const prepared = prepare.mock.calls.length;
     expect(catalogs.recordedCheckoutsVersion()).not.toBe(before);
     expect(prepare.mock.calls.length).toBe(prepared);
@@ -106,6 +106,34 @@ describe("CheckoutOwners", () => {
     expect(owners.ownerOf(lower(join(outer, "src", "a.py")))).toEqual({ checkoutRoot: outer, path: "src/a.py" });
     expect(owners.ownerOf(lower(outer))?.checkoutRoot).toBe(outer);
     expect(physicalPath(lower(outer).toUpperCase())).toBe(outer);
+  });
+
+  it("owns a file spelt in another letter case where the volume ignores letter case, and only there", async () => {
+    const root = realpathSync.native(await mkdtemp(join(tmpdir(), "rerail-checkout-owner-")));
+    cleanups.push(() => removeFolder(root));
+    const outer = await repository(join(root, "outer"));
+    await mkdir(join(outer, "src"), { recursive: true });
+    await writeFile(join(outer, "src", "a.py"), "x = 1\n");
+    const spelt = join(root, "OUTER");
+    const owners = new CheckoutOwners();
+
+    if (existsSync(spelt)) {
+      // Windows and macOS: one folder. Its physical path keeps the spelling it was asked by on macOS, where Git prints
+      // the stored one, and is Git's on Windows.
+      const owner = owners.ownerOf(join(spelt, "src", "a.py"));
+      expect(owner).toEqual({ checkoutRoot: physicalPath(spelt), path: "src/a.py" });
+      expect(owner?.checkoutRoot.toLowerCase()).toBe(outer.toLowerCase());
+      return;
+    }
+    // A volume that tells letter cases apart: `OUTER` is a folder of its own, whose `.git` file names the Git folder of
+    // `outer`, which places its work tree at `outer`. Git takes the entry, and names a top level that is not `OUTER`.
+    git(outer, "config", "core.worktree", outer);
+    await mkdir(join(spelt, "src"), { recursive: true });
+    await writeFile(join(spelt, ".git"), `gitdir: ${join(outer, ".git")}\n`);
+    await writeFile(join(spelt, "src", "a.py"), "x = 1\n");
+
+    expect(owners.ownerOf(join(spelt, "src", "a.py"))).toBeUndefined();
+    expect(owners.ownerOf(join(outer, "src", "a.py"))).toEqual({ checkoutRoot: outer, path: "src/a.py" });
   });
 
   it("looks again above a file at a folder that became a checkout after a lookup passed it", async () => {

@@ -14,7 +14,7 @@ pub const INVENTORY_CHILD: &str = "git_inventory_child_request";
 
 // The inputs' names are the planner's (`plan::phased`), which typing reads.
 use crate::code_rule_dsl::logic::plan::phased::git::{COMMIT, LOCATION, REPOSITORY, ROOT, SELECTION, SOURCE_BLOB, TREE, VIEW};
-pub(super) use crate::code_rule_dsl::logic::plan::phased::git::{INPUTS, SELECTED_DIRECTORY};
+pub use crate::code_rule_dsl::logic::plan::phased::git::{INPUTS, SELECTED_DIRECTORY};
 
 #[derive(Default)]
 pub struct Git {

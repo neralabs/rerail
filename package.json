@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "description": "Checks the code your coding agent writes against your rules while it works, and steers it back in the same session",
   "license": "Apache-2.0",
   "publishConfig": {
@@ -126,6 +126,7 @@
     "bench:ship": "node --import tsx scripts/ship/shipbar.ts",
     "profile:code-rule-dsl": "python3 scripts/profiling/run.py",
     "profile:sql:summary": "node benchmark/sql-profile/summarize.mjs",
+    "report:hotspots": "node scripts/hotspots/hotspots.mjs",
     "test:producer-shape": "node scripts/profiling/producer-shape.mjs",
     "test:sql-execution-budget": "node scripts/profiling/sql-budget.mjs",
     "test:profiling": "node --test test/scripts/sql-profile.test.mjs test/scripts/sql-profile/session-parity.test.mjs test/scripts/sql-execution-budget.test.mjs && python3 test/scripts/test_profile.py && python3 test/scripts/test_shared_sql.py && python3 test/scripts/test_post_c_spikes.py && python3 test/scripts/test_sql_variants.py && python3 test/scripts/test_data_layer_sql_columns.py && python3 test/scripts/test_sql_preparation.py && python3 test/scripts/test_sql_composition.py && python3 test/scripts/test_shared_work.py && python3 test/scripts/test_deferred_joins_lab.py && python3 test/scripts/test_rdl_sql_select.py",
@@ -144,6 +145,7 @@
     "conformance:languages": "node --import tsx conformance/languages/cli.ts",
     "conformance:languages:check": "node --import tsx conformance/languages/cli.ts --check",
     "translations:check": "node --import tsx scripts/ship/translations.ts check",
+    "parity:check": "node --import tsx scripts/ship/parity/parity.ts",
     "fixtures:pull": "node scripts/s3/pack-fixtures.mjs pull",
     "fixtures:stage": "node scripts/s3/pack-fixtures.mjs stage",
     "fixtures:push": "node scripts/s3/pack-fixtures.mjs push",
@@ -237,5 +239,8 @@
     "better-sqlite3@13.0.3": false,
     "esbuild": true
   },
-  "author": "Nera Software Inc."
+  "author": "Nera Software Inc.",
+  "overrides": {
+    "cross-spawn": "^7.1.2"
+  }
 }

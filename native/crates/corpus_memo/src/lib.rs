@@ -105,6 +105,7 @@ pub mod code_rule_dsl {
                 pub mod guests;
                 pub mod hiding;
                 pub mod keptstats;
+                pub mod lane;
                 pub mod maintain;
                 pub mod matchers;
                 pub mod memo;

@@ -166,7 +166,13 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/costs/join_steps.rs", "INSTALL"),
     ("code_rule_dsl/logic/strings.rs", "FUNCTORS"),
     ("code_rule_dsl/logic/strings/functions.rs", "PY_REPR"),
+    ("code_rule_dsl/logic/strings/functions.rs", "PY_PARSES"),
+    ("code_rule_dsl/logic/strings/functions.rs", "PY_CONSECUTIVE_NAMES"),
     ("code_rule_dsl/logic/strings/functions.rs", "TO_PRECISION"),
+    ("code_rule_dsl/logic/plan/corpus/world.rs", "MODULE_RESOLVER"),
+    // The guests this thread's runs make while a `Recording` lives (decision 0725), read back to place their
+    // findings in the file: state of the run in progress, gone when the recording ends.
+    ("code_rule_dsl/logic/plan/corpus/guests.rs", "RECORDED"),
     // The rule being compiled: the step that first bound each slot, for a refusal's message.
     ("code_rule_dsl/logic/native/setfix/device.rs", "BINDER"),
     // What registers at load: the world's files with the answerers installed, and the record's kinds' applies.
@@ -269,6 +275,15 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/plan/corpus/test_store.rs", "OWN"),
     ("code_rule_dsl/logic/plan/corpus/test_store.rs", "PATH"),
     ("code_rule_dsl/logic/plan/corpus/test_store.rs", "SAID"),
+    ("code_rule_dsl/logic/plan/corpus/test_store.rs", "SINKS"),
+    // The dialect of each run under way and how many of the other dialects' files it read as text (`corpus::lane`,
+    // decision 0767): the run's context, gone when it ends.
+    ("code_rule_dsl/logic/plan/corpus/lane.rs", "RUNS"),
+    // And the batch's phase runs, by the shared run (decision 0775): each phase once for the batch's programs, dropped
+    // with the batch.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "BATCH_PHASES"),
+    // A test's step between a connection's read of its identity and the read's keeping (`#[cfg(test)]`): a hook.
+    ("content_store/atoms.rs", "AFTER_IDENTITY_READ"),
     // The stores this process owns or was refused, with their held locks, and the slot it took of each base store
     // (`corpus::owner`): which files are this process's, not results.
     ("code_rule_dsl/logic/plan/corpus/owner.rs", "CLAIMS"),

@@ -3,7 +3,7 @@
  * `sheet.js`, the frame and each view's own actions) write `ui` and optimistic `data`, and `poll.js` writes fetches.
  * Rules are keyed by id so a poll can patch the row that changed and nothing else.
  */
-import { isFromPack, isLog, isRunning, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
 import { startOfDay } from "./format.js";
 
 /**
@@ -49,7 +49,7 @@ export const data = {
   /** `{ started, withViolations }`: sessions in the range, and since install, from the activity answers. */
   activitySessions: null,
   activityAllSessions: null,
-  /** History: the shown rule's violations in range, newest first, the pages loaded so far (`owner`: the rule id). */
+  /** History: the shown rule's violations in range, newest first, the pages loaded so far (`owner`: `findingsOwner`). */
   findings: pagedList(),
   /** The open rule panel's violations in range (`owner`: the rule id). */
   ruleFindings: pagedList(),
@@ -91,10 +91,9 @@ export const data = {
   /** Why the last Merge Assist read failed; `null` once one succeeds. */
   mergeAssistError: null,
   /**
-   * Whether the daemon runs Merge Assist's experiment: `null` until a Merge Assist read answers (a failed read leaves
-   * it as it was), `false` once one answered `404 experimental-off` (the sidebar then shows no Merge Assist and nothing
-   * reads it again), `true` once one succeeded.
-   * The daemon's, so a scope change keeps it.
+   * Whether `/healthz` lists the daemon's Merge Assist experiment: `null` until health reports it, then `false` when
+   * absent or `true` when present. The sidebar follows this even if a Merge Assist read fails. It belongs to the daemon,
+   * so it persists across scope changes.
    */
   mergeAssistExperiment: null,
   /** Why the coding agents could not be checked, when `GET /api/coding-agents` failed. */
@@ -125,7 +124,6 @@ export const RANGES = [[0, "Today"], [7, "7 days"], [30, "30 days"], [ALL_TIME, 
 export const ui = {
   /** Set by `setScope` before the first poll; `null` lists repositories. */
   scope: null,
-  settingUp: false,
   /** The open view (`routes.js`), and the pack the `pack` view shows. */
   view: "overview",
   pack: null,
@@ -143,8 +141,10 @@ export const ui = {
   actRule: null,
   /** History by rule's chip ("all", "logged" read Log only, "steered", "declined"): what it counts (`?outcome=`). */
   histOutcome: "all",
-  /** Rule packs page: list or cards, and the pack whose Remove waits for its second click. */
-  catView: "list",
+  /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
+  histAttribution: null,
+  /** Rule packs page: cards (as it opens) or list, and the pack whose Remove waits for its second click. */
+  catView: "cards",
   removeAsk: null,
   /** Packs removed from the catalog during this visit: their row reads Removed with Undo until the page is left. */
   removedPacks: new Set(),
@@ -193,7 +193,7 @@ export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
 const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
 export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, rerails: 0 };
+const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 export const activityOf = id => data.activity[id] ?? NONE;
 export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;
@@ -247,6 +247,18 @@ export const packRuleOf = id => packs().rules.get(id);
 export const packOfRule = stored => packRuleOf(stored.rule.id)?.pack;
 /** The added pack a rule is present through; `undefined` for a rule added on its own. */
 export const attachedPackOf = stored => (stored.source?.kind === "pack" ? packById(stored.source.id) : undefined);
+/** Whether a rule is one of the checkout's own (`.rerail/rules`): in the repo, where everyone who has the file gets it. */
+export const isRepoRule = stored => {
+  const pack = attachedPackOf(stored);
+  return pack !== undefined && isWorktreePack(pack);
+};
+/** Whether Custom rules lists a rule: it comes from no installed pack, so it is the checkout's own or kept on this computer. */
+export const isCustomRule = stored => !isFromPack(stored) || isRepoRule(stored);
+/** Whether the coding agent saves an edit of a rule as the person's edited copy, turning this one off: a pack's rule.
+ * A custom rule is changed in place, the repo's own by writing over its file. */
+export const editIsCopy = stored => !isCustomRule(stored);
+/** Whether the page shown is Custom rules: `#created`, and the address the checkout's own rules had as a pack's page. */
+export const onCustomRules = () => ui.view === "created" || (ui.view === "pack" && isWorktreePack(packById(ui.pack) ?? {}));
 /** A pack is added here when the repository has an attachment for it, at any folder. */
 export const isAttached = pack => data.attachedPacks.has(pack.id);
 export const packGroups = pack => [...new Set(pack.rules.map(r => r.group))];
@@ -286,24 +298,29 @@ const FILTER_KEEPS = {
 };
 /** A Filter choice for one risk (`pageRiskFilters`): `risk:<risk>` keeps the rules its pack gives that risk. */
 export const RISK_FILTER = "risk:";
+/** The Filter's choices for where a custom rule lives (`pageWhereFilters`): the checkout's own rules, or the ones on this computer. */
+export const WHERE_FILTER = "where:";
+export const WHERE_REPO = `${WHERE_FILTER}repo`;
+export const WHERE_COMPUTER = `${WHERE_FILTER}computer`;
 
 export function matches(stored) {
   const kept = ui.filter.startsWith(RISK_FILTER)
     ? dimensionsOf(stored)?.risk === ui.filter.slice(RISK_FILTER.length)
+    : ui.filter.startsWith(WHERE_FILTER) ? (ui.filter === WHERE_REPO) === isRepoRule(stored)
     : FILTER_KEEPS[ui.filter]?.(stored) ?? true;
   return kept && (!ui.query || searchText(stored).includes(ui.query));
 }
 export const filtering = () => ui.filter !== "all" || ui.query !== "";
 
 /**
- * The rule list's sections, in order: Created rules, one per rule pack added here, then every other
- * rule from a pack (added on its own, not through it). Each section holds its groups; a group holds
- * every rule (`all`).
+ * The rule list's sections, in order: Custom rules (the checkout's own and the ones kept on this computer), one per
+ * rule pack added here, then every other rule from a pack (added on its own, not through it). Each section holds its
+ * groups; a group holds every rule (`all`).
  */
 export function ruleSections() {
   const mine = [], byPack = new Map(), other = new Map();
   for (const r of data.rules.values()) {
-    if (!isFromPack(r)) { mine.push(r); continue; }
+    if (isCustomRule(r)) { mine.push(r); continue; }
     const pack = attachedPackOf(r);
     if (pack === undefined) {
       const known = packOfRule(r);
@@ -319,7 +336,7 @@ export function ruleSections() {
     groups.get(group).push(r);
   }
   const group = (name, all) => ({ name, all });
-  const sections = [{ key: "mine", kind: "mine", groups: [group("Created by you", mine)] }];
+  const sections = [{ key: "mine", kind: "mine", groups: [group(CUSTOM_RULES, mine)] }];
   for (const pack of data.packs) {
     const groups = byPack.get(pack.id);
     if (groups === undefined) continue;
@@ -344,3 +361,63 @@ export const ruleFindingsTotal = id => (data.ruleFindings.owner === id ? data.ru
 
 /** The rule a panel shows, when the panel shows one. */
 export const panelRuleId = () => (ui.panel?.kind === "rule" ? ui.panel.id : null);
+
+/* ---------- rules Undo put back ---------- */
+
+/**
+ * Rules created by you that the rule sheet deleted and its toast's Undo put back (`rule-remove.js`). Undo adds the
+ * rule's attachments again, and the daemon dates them as new, so the rule would read as just added: Overview would
+ * say it was added, its details would give the Undo as when it was added and drop Last edited, and Newest first would
+ * put it at the top. Undo keeps, per repository in this browser's storage, when it put the rule back and when the rule
+ * was first added; the page dates the rule as first added for as long as its date is no later than the Undo's.
+ */
+const restoresKey = repositoryKey => `rerail-rule-restores:${repositoryKey}`;
+/** What Undo put back in this visit, by repository, which holds when storage is blocked. */
+const restoresHere = new Map();
+
+/** A record as stored: both times are numbers. */
+const isRestore = value => Number.isFinite(value?.at) && Number.isFinite(value?.addedAt);
+
+/** Rule id → `{ at, addedAt }`: when Undo put it back in repository `repositoryKey`, and when it was first added. */
+function restoresIn(repositoryKey) {
+  const key = restoresKey(repositoryKey);
+  if (restoresHere.has(key)) return restoresHere.get(key);
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return new Map(Object.entries(stored ?? {}).filter(([, value]) => isRestore(value)));
+  } catch { return new Map(); /* storage blocked, or not JSON */ }
+}
+
+function keepRestores(repositoryKey, restores) {
+  const key = restoresKey(repositoryKey);
+  restoresHere.set(key, restores);
+  try {
+    if (restores.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(Object.fromEntries(restores)));
+  } catch { /* private mode: kept for this visit */ }
+}
+
+/**
+ * Undo put rule `ruleId` back in repository `repositoryKey`, which need not be the one shown now; `addedAt` is when
+ * it was first added there, as the page knew it before the delete.
+ */
+export function noteRestored(repositoryKey, ruleId, addedAt) {
+  keepRestores(repositoryKey, new Map(restoresIn(repositoryKey)).set(ruleId, { at: Date.now(), addedAt }));
+}
+
+/**
+ * `rules` (as `toStoredRules` maps them, from a read sent at `readAt`) with each rule Undo put back in repository
+ * `repositoryKey` dated as when it was first added. A record goes once it no longer applies: its rule is dated after
+ * its Undo (added again since, from outside the dashboard, and that date stands), or a read sent after the Undo does
+ * not hold it (deleted again). A read sent before the Undo may not hold the rule yet, and keeps the record.
+ */
+export function keepRestoredDates(rules, repositoryKey, readAt) {
+  const restores = restoresIn(repositoryKey), applying = new Map();
+  for (const [id, restore] of restores) {
+    const stored = rules.get(id), dated = stored !== undefined && stored.addedAt !== null;
+    if (dated && stored.addedAt <= restore.at) stored.addedAt = restore.addedAt;
+    if (dated ? stored.addedAt <= restore.at : readAt <= restore.at) applying.set(id, restore);
+  }
+  if (applying.size !== restores.size) keepRestores(repositoryKey, applying);
+  return rules;
+}

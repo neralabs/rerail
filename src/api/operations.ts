@@ -1,15 +1,18 @@
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { createInsertSchema, createSelectSchema } from "drizzle-zod";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { SECRET_FILE_FINDING_MESSAGE, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
-import { AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, type AuditFailure } from "../engine/audit/audit.js";
+import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
+import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery } from "../engine/audit/audit-store.js";
-import { checkoutRealpath, withinCheckout } from "../engine/catalog/checkout-control.js";
+import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
+import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { RERAIL_HOSTS } from "../engine/adapter-contract.js";
 import { internalTesting } from "../engine/internal-testing.js";
 import { agentTranscriptPayload } from "../engine/transcript-boundary.js";
 import { CHECKOUT_PATH_RESOLUTIONS, checkoutPathBoundary, sensitiveByName, type CheckoutPathBoundary } from "../engine/path-boundary.js";
-import { audits, presentationPreferences, PRESENTATION_HOSTS, events, workLinks } from "../engine/storage/schema.js";
+import { audits, presentationPreferences, PRESENTATION_HOSTS, events, provenanceClaims, sessions, workLinks } from "../engine/storage/schema.js";
 import {
   auditControlsSchema,
   auditSettingsPatchSchema,
@@ -18,15 +21,14 @@ import {
   auditRequestSchema,
 } from "../engine/audit/audit-control-schema.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
-import { approvalKey, packSubject, readApprovals } from "../engine/catalog/rule-approval.js";
 import { rulePackListSchema } from "./rule-pack-contracts.js";
-import { SESSION_EVENT_PAGE_LIMIT, type DeclinedViolations, type DeclineNote, type StoredSessionSummary } from "../runtime/session-store.js";
+import { SESSION_EVENT_PAGE_LIMIT, type DeclinedViolations, type DeclineNote, type DeliveredViolations, type StoredSessionSummary } from "../runtime/session-store.js";
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
-import { ApiError, defineOperation, experimentalSummary, type Operation, type RerailApiStores } from "./operation.js";
+import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import { mergeAssistOperations } from "./merge-assist-operations.js";
-import { activityRules, callerRepositoryKey, checkoutAt, checkoutRuleCatalog, historyScope, repositoryOperations, within } from "./repository-operations.js";
+import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
-import { presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
+import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
 const DISCOVERY_GAP_PLACES = 20;
@@ -111,26 +113,63 @@ function recordedPathJudge(checkout: string): (root: string | undefined, path: s
 }
 
 /**
+ * Whether a violation's path is secret-like for `caller`, a coding agent, given the folder its audit ran in
+ * ({@link recordedPathJudge}). Make one judge per answer.
+ */
+function agentPathJudge(caller: ApiCaller): (root: string | undefined, path: string) => boolean {
+  if (caller.kind === "person") return () => false;
+  // Defensive: every list calls historyScope first, which refuses an agent with no checkout.
+  return caller.checkout === undefined ? (_root, path) => sensitiveByName(path) : recordedPathJudge(caller.checkout);
+}
+
+/**
  * Violations as `caller` may see them, each with the folder its audit ran in. A coding agent sees one in a secret-like
- * file ({@link recordedPathJudge}) by rule and place only, as the in-session steer says it: the message may carry the
- * file's text through the rule's metavariables, `variables` are that text, and the fix is its replacement; a person
- * reads them in the dashboard. Make one view per answer.
+ * file ({@link agentPathJudge}) by rule and file only, as the in-session steer says it ({@link withheldViolation}):
+ * the message may carry the file's text through the rule's metavariables, `variables` are that text, the fix is its
+ * replacement, and its clause, code, span and id tell which clause fired where; a person reads them in the dashboard.
+ * Make one view per answer.
  */
 function violationView(caller: ApiCaller): (violation: CodeRuleViolation, root: string | undefined) => CodeRuleViolation {
   if (caller.kind === "person") return violation => violation;
-  // Defensive: every list calls historyScope first, which refuses an agent with no checkout.
-  const sensitive = caller.checkout === undefined ? (_root: string | undefined, path: string) => sensitiveByName(path) : recordedPathJudge(caller.checkout);
-  return (violation, root) => {
-    if (violation.path === undefined || !sensitive(root, violation.path)) return violation;
-    const { fix: _fix, ...rest } = violation;
-    return { ...rest, message: SECRET_FILE_FINDING_MESSAGE, variables: {} };
-  };
+  const sensitive = agentPathJudge(caller);
+  return (violation, root) => violation.path === undefined || !sensitive(root, violation.path) ? violation : withheldViolation(violation);
+}
+
+/**
+ * `violations` as `view` shows them (one of {@link violationView}'s), each withheld finding once per rule and file: as
+ * the steer names them, so how many a rule has in a secret-like file tells nothing of what the file holds. A withheld
+ * view is one `view` made anew ({@link withheldViolation}), under the one id of its rule and file.
+ */
+function viewedOnce<T>(items: readonly T[], view: (item: T) => { viewed: T; withheldId: string | undefined }): T[] {
+  const seen = new Set<string>();
+  return items.flatMap(item => {
+    const { viewed, withheldId } = view(item);
+    if (withheldId === undefined) return [viewed];
+    if (seen.has(withheldId)) return [];
+    seen.add(withheldId);
+    return [viewed];
+  });
+}
+
+/** `violation` in `view` for {@link viewedOnce}: the id it is withheld under, where `view` withholds it. */
+function viewedViolation(view: (violation: CodeRuleViolation) => CodeRuleViolation, violation: CodeRuleViolation): { viewed: CodeRuleViolation; withheldId: string | undefined } {
+  const viewed = view(violation);
+  return { viewed, withheldId: viewed === violation ? undefined : viewed.id };
 }
 
 /** Rule `id`'s declined violations as `rules_activity` reports them; zeros for a rule with none. */
 function declinedOf(declined: ReadonlyMap<string, DeclinedViolations>, id: string) {
   const counts = declined.get(id);
   return { declinedViolations: counts?.declined ?? 0, declinedLoggedViolations: counts?.alsoLogged ?? 0 };
+}
+
+/**
+ * Rule `id`'s delivered violations as `rules_activity` reports them, and the declined ones among them; zeros for a rule
+ * with none, as for a conversation rule, which writes no audit for a receipt to deliver.
+ */
+function deliveredOf(delivered: ReadonlyMap<string, DeliveredViolations>, id: string) {
+  const counts = delivered.get(id);
+  return { deliveredViolations: counts?.delivered ?? 0, declinedDeliveredViolations: counts?.alsoDeclined ?? 0 };
 }
 
 /** A steer as `violations_list` names it: the audit that steered and the rule it steered on. */
@@ -156,11 +195,20 @@ const auditFailureSchema: z.ZodType<AuditFailure> = z.object({
   blind: z.enum(AUDIT_BLIND_REASONS).optional(),
 }).strict();
 
+const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
+  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures). Null for an audit recorded before Rerail attributed changes.");
+const logReasonField = z.enum(LOG_REASONS).nullable()
+  .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
+const claimantsField = z.array(agentRefSchema).describe("The agents the audit's change is attributed to: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
+
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
 export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({
-  sessionId: z.string().nullable().describe("The session the audit belongs to; null for an audit the repository owns, of a change in another worktree that no session made."),
-  repositoryId: z.string().nullable().describe("Of an audit the repository owns, the repository's key; null for a session's."),
-  recordedBy: z.string().nullable().describe("Of an audit the repository owns, the session whose evaluator ran it; null for a session's."),
+  sessionId: z.string().nullable().describe("The session the audit belongs to; null for an audit no session owns: an unattributed change, a tie (its sessions are in claimants), or a change in another worktree recorded before Rerail attributed changes."),
+  repositoryId: z.string().nullable().describe("Of an audit no session owns, the repository's key; null for a session's."),
+  recordedBy: z.string().nullable().describe("Of an audit no session owns, the session whose evaluator ran it; null for a session's."),
+  attribution: attributionField,
+  logReason: logReasonField,
+  claimants: claimantsField,
   paths: z.array(z.string()),
   violations: z.array(codeRuleViolationSchema),
   failures: z.array(auditFailureSchema),
@@ -253,12 +301,41 @@ function repositoryAuditEntryQuery(
     ...(input.offset === undefined ? {} : { offset: input.offset }),
   };
 }
-function auditControlsResponse(stores: RerailApiStores, sessionId: string): z.infer<typeof auditControlsResponseSchema> {
+function auditControlsResponse(stores: RerailApiStores, sessionId: string, caller: ApiCaller): z.infer<typeof auditControlsResponseSchema> {
   const controls = stores.auditControls().getSettings(sessionId);
   const auditId = controls.repositoryAudit?.auditId;
+  const record = auditId === null || auditId === undefined ? undefined : stores.audits.get(auditId);
+  if (record === undefined) return { ...controls, repositoryAuditRecord: null };
+  const view = violationView(caller);
+  const violations = viewedOnce(record.violations, violation => viewedViolation(found => view(found, record.workspaceRoot), violation));
+  return { ...controls, repositoryAuditRecord: { ...record, violations } };
+}
+
+/**
+ * A page of a repository audit's entries as a coding agent may query them, one store page: its violations in a
+ * secret-like file ({@link agentPathJudge}, over the audit's distinct paths) are read by the store as the agent reads
+ * them, rule and file only and once per rule and file, before `code` and `q` match them and the page is ordered and
+ * counted (`RepositoryAuditEntryQuery.withheld`), so neither a filter nor the count nor the order tells what a
+ * withheld message or code holds; only the page's own entries are parsed.
+ */
+function agentAuditEntries(
+  stores: RerailApiStores,
+  input: z.infer<typeof repositoryAuditEntryQuerySchema> & { auditId: string },
+  caller: ApiCaller,
+): { entries: z.infer<typeof repositoryAuditEntrySchema>[]; total: number } | undefined {
+  const sensitive = agentPathJudge(caller);
+  const root = stores.audits.workspaceRoots([input.auditId]).get(input.auditId);
+  const paths = stores.audits.repositoryAuditViolationPaths(input.auditId).filter(path => sensitive(root, path));
+  const withheld = new Set(paths);
+  const page = stores.audits.listRepositoryAuditEntries({ ...repositoryAuditEntryQuery(input), withheld: { paths, message: SECRET_FILE_FINDING_MESSAGE } });
+  if (page === undefined) return undefined;
   return {
-    ...controls,
-    repositoryAuditRecord: auditId === null || auditId === undefined ? null : stores.audits.get(auditId) ?? null,
+    entries: page.entries.map(entry => {
+      if (entry.kind === "failure") return { kind: "failure" as const, failure: auditFailureSchema.parse(entry.payload) };
+      const violation = codeRuleViolationSchema.parse(entry.payload);
+      return { kind: "violation" as const, violation: violation.path !== undefined && withheld.has(violation.path) ? withheldViolation(violation) : violation };
+    }),
+    total: page.total,
   };
 }
 
@@ -284,6 +361,24 @@ function requireSession(stores: RerailApiStores, caller: ApiCaller, sessionId: s
 /** A coding agent's call on a session it may not read answers as {@link requireSession}; a person's goes through as ever. */
 function guardSession(stores: RerailApiStores, caller: ApiCaller, sessionId: string): void {
   if (caller.kind === "agent") requireSession(stores, caller, sessionId);
+}
+
+/**
+ * Refuses a coding agent's claim on a file outside the repository it works in: a claim counts the claimed session's
+ * agent among the writers of the file's changes, which an agent must not be for another repository's. Each path is
+ * taken through its links to where it is; a file not written yet is looked up from its deepest folder that exists.
+ */
+function guardClaimedPaths(stores: RerailApiStores, caller: ApiCaller, paths: readonly string[]): void {
+  if (caller.kind === "person") return;
+  const own = callerRepositoryKey(stores, caller);
+  const checkoutOf = stores.checkouts();
+  for (const path of paths) {
+    let folder = dirname(physicalPath(path));
+    while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+    if (own === undefined || checkoutOf(folder)?.repositoryKey !== own) {
+      throw new ApiError(403, "agent-not-permitted", `a coding agent claims only files of the repository it works in${own === undefined ? "" : `, ${own}`}; ${path} is not in it`);
+    }
+  }
 }
 
 function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: string): z.infer<typeof sessionResponseSchema> | null {
@@ -333,13 +428,16 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
-  distinctViolations: z.number().int().nonnegative().describe("Distinct (rule, clause, path, span, code) violations; one unfixed problem seen by six audits counts once."),
+  distinctViolations: z.number().int().nonnegative().describe("Distinct (rule, clause, path, span, code) violations; one unfixed problem seen by six audits counts once. Unattributed audits' are left out (unattributedViolations)."),
   sessions: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nullable(),
-  audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence."),
-  loggedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those recorded in Log mode at the time, whatever the rule's mode is now."),
-  declinedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why."),
-  declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations (recorded in Log mode by another audit in range). Counting each violation once, as Log only, steered or declined, a declined one is declined: Log only is loggedViolations less these, steered the rest."),
+  audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits are left out."),
+  loggedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those recorded in Log mode at the time (whatever the rule's mode is now) that no audit in range steered: a violation steered anywhere counts as steered, though another audit logged it."),
+  declinedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why. A declined violation was steered, so it is never in loggedViolations: counting each violation once, Log only is loggedViolations, Declined these, Steered the rest."),
+  declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations: none, as a declined violation was steered and a violation steered anywhere is never Log only."),
+  deliveredViolations: z.number().int().nonnegative().describe("Of distinctViolations, those a steer reached the coding agent for (a receipt in its session's ledger names the rule and came at or after their audit finished); such a violation was steered, so it is never in loggedViolations. Steered is these less declinedDeliveredViolations; the rest of those not in loggedViolations or declinedViolations were not sent."),
+  declinedDeliveredViolations: z.number().int().nonnegative().describe("Of deliveredViolations, those also in declinedViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
+  unattributedViolations: z.number().int().nonnegative().describe("Distinct violations in range from unattributed audits: changes no agent claimed, which steered no one. Not part of distinctViolations or any figure above."),
   rerails: z.number().int().nonnegative(),
   ...inactiveField,
   removed: z.literal(true).optional().describe("Set on a rule no longer among the rules reported (taken out of the repository, or no longer installed or in the library) that has violations in range: listed for its history, with nothing to turn off."),
@@ -351,6 +449,7 @@ type RuleActivity = z.infer<typeof ruleActivitySchema>;
 interface RuleActivityCounts {
   activity: ReturnType<RerailApiStores["audits"]["ruleActivity"]>;
   rerails: ReadonlyMap<string, number>;
+  delivered: ReadonlyMap<string, DeliveredViolations>;
   declined: ReadonlyMap<string, DeclinedViolations>;
 }
 
@@ -372,7 +471,9 @@ function catalogRuleActivity(
     lastSeenAt: totals?.lastSeenAt ?? null,
     audits: totals?.audits ?? 0,
     loggedViolations: totals?.loggedViolations ?? 0,
+    unattributedViolations: totals?.unattributedViolations ?? 0,
     ...declinedOf(counts.declined, id),
+    ...deliveredOf(counts.delivered, id),
     rerails: kind === "conversation" ? 0 : counts.rerails.get(id) ?? 0,
     ...(inactive === undefined ? {} : { inactive }),
   };
@@ -381,8 +482,8 @@ function catalogRuleActivity(
 /** A rule taken out since keeps its violations: History still lists it, marked removed, while it has some in range. */
 function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: RuleActivityCounts): void {
   for (const [id, totals] of counts.activity) {
-    if (rules[id] !== undefined || totals.distinctViolations === 0) continue;
-    rules[id] = { measured: true, ...totals, ...declinedOf(counts.declined, id), rerails: counts.rerails.get(id) ?? 0, removed: true };
+    if (rules[id] !== undefined || (totals.distinctViolations === 0 && totals.unattributedViolations === 0)) continue;
+    rules[id] = { measured: true, ...totals, ...declinedOf(counts.declined, id), ...deliveredOf(counts.delivered, id), rerails: counts.rerails.get(id) ?? 0, removed: true };
   }
 }
 
@@ -396,12 +497,16 @@ const violationRecordSchema = z.object({
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),
-  sessionId: z.string().nullable().describe("The session whose work the violation is in; null for one the repository's own audit recorded: a change in another worktree that no session made."),
+  sessionId: z.string().nullable().describe("The session whose work the violation is in; null for one of an audit no session owns: an unattributed change, a tie (its sessions are in claimants), or a change in another worktree recorded before Rerail attributed changes."),
   auditId: z.string(),
   at: z.number().int().describe("Start time of the audit that reported the violation."),
   host: z.string().nullable().describe("The coding agent of the violation's session; null when the session is not recorded, or there is none."),
   logged: z.boolean().describe("Rerail recorded the violation without telling the coding agent: the audit ran in Log mode, or the rule was in Log mode then. `mode` is the rule's mode alone."),
+  delivered: z.boolean().describe("A steer of this violation's rule reached the coding agent after its audit finished: the session's ledger holds a receipt naming the rule, recorded at or after the audit's finish. A receipt keeps no audit, so it counts for every audit of the rule that had finished, one whose steer a newer edit of its file dropped included. False for a logged violation; for one with no such receipt: Rerail dropped its steer (a newer edit of its file, or the session's end) or has yet to send it; and for one of an audit the repository owns (`sessionId` null), which had no coding agent to steer."),
   declinedReasons: z.array(z.string()).describe("The reasons the coding agent recorded with `rerail feedback` for declining the steer of this violation's audit and rule, oldest first; empty when no note declined it, and always for a logged violation."),
+  attribution: attributionField,
+  logReason: logReasonField,
+  claimants: claimantsField,
 }).strict();
 
 const repositoryPathSchema = z.string().refine(value => value === "" || isAbsolute(value), "Repository must be an absolute path or empty for the database default.");
@@ -428,9 +533,20 @@ export const operations: readonly Operation[] = [
     id: "presentation_preferences_list",
     method: "GET",
     path: "/api/presentation-preferences",
-    summary: "List this database's presentation preferences, including database, repository, and harness defaults.",
+    summary: "List this database's presentation preferences, including database, repository, and harness defaults. A coding agent sees the database's defaults and the preferences of folders in the repository it works in.",
     output: z.object({ preferences: z.array(presentationPreferenceSchema) }),
-    handler: stores => ({ preferences: stores.preferences().list() }),
+    handler: (stores, _input, caller) => {
+      const preferences = stores.preferences().list();
+      if (caller.kind === "person") return { preferences };
+      // A preference names a folder of the person's: an agent sees only those in its own repository, never another's
+      // paths. A folder that is gone is no checkout of any.
+      const own = callerRepositoryKey(stores, caller);
+      const checkoutOf = stores.checkouts();
+      return {
+        preferences: preferences.filter(({ repository }) =>
+          repository === "" || (own !== undefined && existsSync(repository) && checkoutOf(repository)?.repositoryKey === own)),
+      };
+    },
   }),
   defineOperation({
     id: "presentation_preferences_upsert",
@@ -472,11 +588,13 @@ export const operations: readonly Operation[] = [
     handler: (stores, input, caller) => {
       let session = input.sessionId === undefined ? null : sessionResponse(stores, caller, input.sessionId);
       let repository = input.repository;
-      // A coding agent asks about presence where it works: its repository, or a checkout inside its own.
+      // A coding agent asks about presence where it works: its repository, or a checkout inside its own that what Rerail
+      // recorded places, never one only its remote or a copied clone id places.
       if (caller.kind === "agent") {
         const own = callerRepositoryKey(stores, caller);
-        const checkout = stores.checkouts()(repository);
-        const inside = caller.checkout !== undefined && checkout !== undefined && within(caller.checkout, checkout.checkoutPath) !== undefined;
+        const placed = placedCheckout(stores.checkouts(), repository);
+        const checkout = placed?.checkout;
+        const inside = caller.checkout !== undefined && placed?.recorded === true && within(caller.checkout, placed.checkout.checkoutPath) !== undefined;
         if (own === undefined || (!inside && checkout?.repositoryKey !== own)) {
           throw new ApiError(403, "agent-not-permitted", `a coding agent reads only in the repository it works in${own === undefined ? "" : `, ${own}`}`);
         }
@@ -493,17 +611,19 @@ export const operations: readonly Operation[] = [
       const repositoryState = stores.repositoryState(repository);
       const checkout = stores.checkouts()(repository);
       const scope = checkout === undefined ? null : { repositoryKey: checkout.repositoryKey, checkoutPath: checkout.checkoutPath };
-      if (input.sessionId === undefined) return { presence, repositoryState, scope };
+      // A checkout a coding agent's session recorded by its remote alone reads as not set up; its note says why.
+      const unaccepted = checkout !== undefined && repositoryState === "not-set-up" && checkoutAcceptance(stores.database(), checkout) === "unaccepted" ? { accepted: false as const } : {};
+      if (input.sessionId === undefined) return { presence, repositoryState, scope, ...unaccepted };
       const daemon = presentationDaemonSchema.parse(stores.health());
       if (presence === "silent" && !input.onDemand) session = null;
-      return { presence, repositoryState, scope, context: { daemon, session } };
+      return { presence, repositoryState, scope, ...unaccepted, context: { daemon, session } };
     },
   })),
   defineOperation({
     id: "rules_activity",
     method: "GET",
     path: "/api/rules/activity",
-    summary: "Report what each rule actually caught since a given time: distinct violations, sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
+    summary: "Report what each rule actually caught since a given time: distinct violations, sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
     query: z.object({ since: sinceParameter, ...repositoryFilter }).strict(),
     output: z.object({
       since: z.number().int().nonnegative(),
@@ -518,6 +638,7 @@ export const operations: readonly Operation[] = [
       const counts: RuleActivityCounts = {
         activity: stores.audits.ruleActivity(input.since, ids),
         rerails: stores.reader.steersByRule(input.since, ids),
+        delivered: stores.reader.deliveredByRule(input.since, ids),
         declined: stores.reader.declinedByRule(input.since, ids),
       };
       const rules: Record<string, RuleActivity> = {};
@@ -541,20 +662,18 @@ export const operations: readonly Operation[] = [
     query: z.object({ checkout: targetShape.checkout }).strict(),
     output: rulePackListSchema,
     handler: (stores, input, caller) => {
-      // A checkout named is one Rerail has seen; the calling agent's adds its own rules only when it is one.
-      const checkout = input.checkout !== undefined ? checkoutAt(stores, input.checkout, false).checkout
+      // A checkout named is one Rerail has seen, and a coding agent's only one it may read (`resolveTarget`); the calling
+      // agent's adds its own rules only when it is one.
+      const checkout = input.checkout !== undefined ? resolveTarget(stores, input, caller, false).checkout
         : caller.kind === "agent" && caller.checkout !== undefined ? stores.checkouts()(caller.checkout) : undefined;
       const catalog = checkoutRuleCatalog(stores, checkout);
-      const approvals = readApprovals(stores.database());
       return {
         // Where a pack installed from disk came from is named by its kind; the path stays on this computer's CLI.
         packs: [...catalog.packs.values()].map(pack => {
           const { match: _match, localSource, rules, ...rest } = pack;
-          const subject = packSubject(catalog, pack);
           return {
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
-            ...(subject === undefined ? {} : { approval: { subject: { ...subject }, approved: approvals.has(approvalKey(subject)) } }),
             rules: rules.map(rule => ({ ...rule, ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)) })),
           };
         }),
@@ -585,7 +704,7 @@ export const operations: readonly Operation[] = [
     output: auditControlsResponseSchema,
     handler: (stores, input, caller) => {
       requireSession(stores, caller, input.sessionId);
-      return auditControlsResponse(stores, input.sessionId);
+      return auditControlsResponse(stores, input.sessionId, caller);
     },
   }),
   defineOperation({
@@ -596,14 +715,16 @@ export const operations: readonly Operation[] = [
     params: sessionId,
     body: auditSettingsPatchSchema,
     output: auditControlsResponseSchema,
-    handler: (stores, input, caller) => {
+    handler: async (stores, input, caller) => {
       if (caller.kind === "agent") {
         throw new ApiError(403, "agent-not-permitted", "only a person changes a checkout's ongoing audit settings, with rerail settings --session <id>");
       }
       requireSession(stores, caller, input.sessionId);
       const { sessionId, ...patch } = input;
-      stores.auditControls().updateSettings(sessionId, patch);
-      return auditControlsResponse(stores, sessionId);
+      const controls = stores.auditControls();
+      // Merged over the settings as the database holds them once the write lock is free, and saved in that transaction.
+      await writtenWhenFree(stores, database => controls.updateSettings(sessionId, patch, database));
+      return auditControlsResponse(stores, sessionId, caller);
     },
   }),
   defineOperation({
@@ -667,13 +788,18 @@ export const operations: readonly Operation[] = [
       const ids = historyScope(stores, caller, undefined);
       // Another repository's audit reads as one that does not exist, as its sessions do.
       const readable = ids === undefined || stores.audits.list({ auditId: input.auditId, limit: 1 }, ids).total > 0;
-      const page = readable ? stores.audits.listRepositoryAuditEntries(repositoryAuditEntryQuery(input)) : undefined;
-      if (page === undefined) throw new ApiError(404, "repository-audit-not-found", `repository audit ${input.auditId} does not exist`);
-      const view = violationView(caller);
-      const root = stores.audits.workspaceRoots([input.auditId]).get(input.auditId);
+      const missing = new ApiError(404, "repository-audit-not-found", `repository audit ${input.auditId} does not exist`);
+      if (!readable) throw missing;
+      if (caller.kind === "agent") {
+        const viewed = agentAuditEntries(stores, input, caller);
+        if (viewed === undefined) throw missing;
+        return viewed;
+      }
+      const page = stores.audits.listRepositoryAuditEntries(repositoryAuditEntryQuery(input));
+      if (page === undefined) throw missing;
       return {
         entries: page.entries.map(entry => entry.kind === "violation"
-          ? { kind: "violation" as const, violation: view(codeRuleViolationSchema.parse(entry.payload), root) }
+          ? { kind: "violation" as const, violation: codeRuleViolationSchema.parse(entry.payload) }
           : { kind: "failure" as const, failure: auditFailureSchema.parse(entry.payload) }),
         total: page.total,
       };
@@ -690,20 +816,27 @@ export const operations: readonly Operation[] = [
       const page = stores.audits.list(auditQuery(input), historyScope(stores, caller, input.repository));
       if (caller.kind === "person") return page;
       const view = violationView(caller);
-      return { ...page, audits: page.audits.map(audit => ({ ...audit, violations: audit.violations.map(violation => view(violation, audit.workspaceRoot)) })) };
+      return {
+        ...page,
+        audits: page.audits.map(audit => ({
+          ...audit,
+          violations: viewedOnce(audit.violations, violation => viewedViolation(found => view(found, audit.workspaceRoot), violation)),
+        })),
+      };
     },
   }),
   defineOperation({
     id: "violations_list",
     method: "GET",
     path: "/api/violations",
-    summary: "List individual violations newest first, optionally for one rule or one session, with the session and audit that reported each. Use it to read what a rule actually flagged rather than how often.",
+    summary: "List individual violations newest first, optionally for one rule, one session or one attribution, with the session and audit that reported each and whose change the audit read. Use it to read what a rule actually flagged rather than how often.",
     query: z.object({
       since: sinceParameter,
       limit: pageLimitParameter,
       cursor: cursorParameter,
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
-      sessionId: z.string().min(1).optional().describe("Restrict to one session."),
+      sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
+      attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
       ...repositoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
@@ -714,16 +847,25 @@ export const operations: readonly Operation[] = [
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
         ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+        ...(input.attribution === undefined ? {} : { attribution: input.attribution }),
       }, historyScope(stores, caller, input.repository));
       const view = violationView(caller);
-      const roots = stores.audits.workspaceRoots([...new Set(page.violations.map(v => v.auditId))]);
-      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes([...new Set(page.violations.flatMap(v => v.sessionId ?? []))]));
+      const auditIds = [...new Set(page.violations.map(v => v.auditId))];
+      const roots = stores.audits.workspaceRoots(auditIds);
+      const claimants = stores.audits.claimants(auditIds);
+      const sessionIds = [...new Set(page.violations.flatMap(v => v.sessionId ?? []))];
+      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
+      const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
       return {
         total: page.total,
-        violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged }) => {
+        violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged, attribution, logReason }) => {
           const { id, ruleId, clauseId, code, mode, message, path, span, fix } = view(found, roots.get(auditId));
           const declinedReasons = logged ? [] : reasons.get(steerKey(auditId, ruleId)) ?? [];
-          return { id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged, declinedReasons };
+          const sent = !logged && delivered.has(steerKey(auditId, ruleId));
+          return {
+            id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged,
+            delivered: sent, declinedReasons, attribution, logReason, claimants: claimants.get(auditId) ?? [],
+          };
         }),
         nextCursor: page.nextCursor,
       };
@@ -744,7 +886,9 @@ export const operations: readonly Operation[] = [
       sessions: z.array(sessionSummarySchema.extend({
         violationCount: z.number().int().nonnegative().describe("Violations in the session's history, as `violations_list` with its `sessionId` counts them."),
         steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those no audit recorded in Log mode (steered, or blocked)."),
+        deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks them `delivered`: the rest were dropped or are yet to be sent."),
         declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
+        declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
         lastEventAt: z.number().int().nullable().describe("Epoch milliseconds the session's newest event was observed; null when it has none."),
       })),
       total: z.number().int().nonnegative(),
@@ -785,7 +929,7 @@ export const operations: readonly Operation[] = [
           ruleId: z.string(),
           reason: z.string().describe("The one line the coding agent gave the person for not following the steer."),
           recordedAt: z.number().int(),
-          auditId: z.string().nullable().describe("The audit whose steer it declined: the latest in the session to steer the rule's violations and start at or before the note; null when none did."),
+          auditId: z.string().nullable().describe("The audit whose steer it declined: the latest in the session to steer the rule's violations and finish by the last steer of the rule that reached the agent at or before the note, or by the note's own time when no receipt names the rule; null when none did."),
         })).describe("Oldest first."),
       }).describe("Steers the coding agent declined, from the notes it recorded with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why."),
     }),
@@ -859,6 +1003,53 @@ export const operations: readonly Operation[] = [
         ...(input.url === undefined || input.url === null ? {} : { url: input.url }),
       });
       return { workLinks: [...store.workLinks(input.sessionId)] };
+    },
+  }),
+  defineOperation({
+    id: "provenance_claims_add",
+    method: "PUT",
+    path: "/api/provenance/claims",
+    summary: "Record that an agent wrote the given files, for a program that writes for it (a code generator, a formatter daemon, a dev server): a change to one of them from a minute before the claim on, until `until` when given, counts that agent among the agents that may have made it, where the file is in the claimed session's repository. It adds a claimant and never takes a change away from the agent whose edit tool or command named the file. A coding agent may claim only files of its own repository.",
+    body: z.object({
+      sessionId: z.string().min(1).describe("The session the files are claimed for; a coding agent may name only a session of its own repository."),
+      agentId: z.string().min(1).optional().describe("The subagent that wrote them; absent for the session's own agent."),
+      paths: z.array(z.string().min(1).refine(isAbsolute, "Each path must be absolute.")).min(1),
+      until: countParameter.optional().describe("Epoch milliseconds the claim ends; without it, it has no end of its own."),
+    }).strict(),
+    output: z.object({ claims: z.number().int().nonnegative().describe("Claims recorded: one per distinct path.") }),
+    handler: async (stores, input, caller) => {
+      guardSession(stores, caller, input.sessionId);
+      const paths = [...new Set(input.paths)];
+      guardClaimedPaths(stores, caller, paths);
+      const now = Date.now();
+      const rows = paths.map(path => ({
+        sessionId: input.sessionId, agentId: input.agentId ?? "", path, fromAt: now, untilAt: input.until ?? null, source: "api", createdAt: now,
+      }));
+      await writtenWhenFree(stores, database => database.insert(provenanceClaims).values(rows).run());
+      return { claims: rows.length };
+    },
+  }),
+  defineOperation({
+    id: "provenance_dispatch",
+    method: "PUT",
+    path: "/api/provenance/dispatch",
+    summary: "Record the agent that started a session (its lineage), for a launcher that does not pass RERAIL_SESSION_ID on. Lineage adds no claims: it labels the session in history and, from the session's next start or reopen (after idle suspension or a daemon restart), tells an orchestrator that reached into its worker's checkout from the worker that works there. A session open now goes on without it until it reopens.",
+    body: z.object({
+      sessionId: z.string().min(1).describe("The session that was started."),
+      by: agentRefSchema.describe("The agent that started it."),
+    }).strict(),
+    output: z.object({ sessionId: z.string(), dispatchedBy: agentRefSchema }),
+    handler: async (stores, input, caller) => {
+      requireSession(stores, caller, input.sessionId);
+      guardSession(stores, caller, input.by.sessionId);
+      if (input.by.sessionId === input.sessionId && input.by.agentId === undefined) {
+        throw new ApiError(400, "dispatch-self", "a session's own agent did not start that session");
+      }
+      const by = { sessionId: input.by.sessionId, ...(input.by.agentId === undefined ? {} : { agentId: input.by.agentId }) };
+      await writtenWhenFree(stores, database => database.update(sessions)
+        .set({ dispatchedBySessionId: by.sessionId, dispatchedByAgentId: by.agentId ?? null })
+        .where(eq(sessions.sessionId, input.sessionId)).run());
+      return { sessionId: input.sessionId, dispatchedBy: by };
     },
   }),
   ...repositoryOperations,

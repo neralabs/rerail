@@ -223,13 +223,14 @@ impl<'a> P<'a> {
                 _ => {}
             }
         }
-        if matches!(t.kind, T::LParen | T::Lt) && !self.no_fn_type.contains(&t.start) {
+        // A `(` that is not a function type's is not tried again (`no_function_type`).
+        if t.kind == T::Lt || t.kind == T::LParen && !self.no_function_type.contains(&t.start) {
             let m = self.mark();
             match self.function_type(s) {
                 Ok(n) => return Ok(n),
                 Err(_) if t.kind == T::Lt => return self.refuse(),
                 Err(_) => {
-                    self.no_fn_type.insert(t.start);
+                    self.no_function_type.insert(t.start);
                     self.restore(m);
                 }
             }

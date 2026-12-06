@@ -1,0 +1,171 @@
+.policy "eslint-plugin-vue-no-unused-refs" revision 2
+.description "Remove template ref attributes that the Vue component never reads through $refs, useTemplateRef or a setup binding."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+#include "vue/component.rerail"
+//   vplain(e, a, x), vval(a, v), tfree(r, x, a), vin_script(n), vname(o, g, x, n), vsetup_doc(d), vscript(p, s)
+
+// eslint-plugin-vue's no-unused-refs: a template `ref="name"` that nothing reads. A ref is read by
+//   $refs.name, this.$refs.name, $refs["name"], const { name } = this.$refs     (template or script)
+//   useTemplateRef("name"); a name setup() returns; in a file with <script setup>, any top-level binding name
+// When $refs escapes whole (`const r = this.$refs`, `f($refs)`, `return $refs`, `$refs[key]`) the file is not
+// checked. No options.
+//   <div ref="box" />  with nothing reading it          reported at "box"
+.violation unused_ref(at: node, x: symbol) code "vue/no-unused-refs"
+    "Remove the unused ref '{x}', or read it through the component's refs, useTemplateRef or a matching setup binding."
+    suppress eslint "vue/no-unused-refs"
+unused_ref(q, x) :- vplain(_, a, n), vlower(n, "ref"), vval(a, v), text(v, x), child(a, q, _),
+    kind(q, "quoted_attribute_value"), docof(a, d), !read_ref(d, x), !unknown_ref(d).
+unused_ref(v, x) :- vplain(_, a, n), vlower(n, "ref"), vval(a, v), text(v, x), !child_quoted(a), docof(a, d),
+    !read_ref(d, x), !unknown_ref(d).
+// What reads the refs is code: the scripts' (the context `script`) and the template's (`expression`), each its own
+// instance of `used` and `unknown` below, over its nodes alone (decision 0597); `script_used` is the script's alone.
+.decl read_ref(d: number, x: symbol)
+read_ref(d, x) :- script_reads(d, x).
+read_ref(d, x) :- template_reads(d, x).
+read_ref(d, x) :- script_bindings(d, x).
+.decl unknown_ref(d: number)
+unknown_ref(d) :- script_unknown(d).
+unknown_ref(d) :- template_unknown(d).
+.context script of vue roots vscript_root exports used, unknown, script_used
+.context expression of vue roots vexpr_root exports used, unknown
+.from script used as script_reads, unknown as script_unknown, script_used as script_bindings
+.from expression used as template_reads, unknown as template_unknown
+.decl child_quoted(a: node)
+child_quoted(a) :- child(a, q, _), kind(q, "quoted_attribute_value").
+
+// refs(n): a read of $refs: the identifier in template code, `this.$refs` (the member) or `$refs` in a script.
+.decl refs(n: node)
+refs(r) :- tfree(r, "$refs", _).
+refs(m) :- vin_script(i), kind(i, "property_identifier"), text(i, "$refs"), field(m, "property", i).
+refs(i) :- vin_script(i), kind(i, "identifier"), text(i, "$refs").
+// used(d, x): document d reads ref x.
+.decl used(d: doc, x: symbol)
+used(d, x) :- refs(n), estree_parent(n, m), static_prop(m, o, x), deparen(o, n), docof(n, d).
+used(d, x) :- refs(n), destructured(n, l), child(l, p, _), vprop_key_pattern(p, x), docof(n, d).
+// The script's own: useTemplateRef("name"), setup()'s returns, <script setup>'s bindings (enums & namespaces too).
+.decl script_used(d: doc, x: symbol)
+script_used(d, x) :- kind(c, "call_expression"), vin_script(c), field(c, "function", f), kind(f, "identifier"),
+    text(f, "useTemplateRef"), call_arg(c, w, 0), deparen(w, s), (kind(s, "string") ; kind(s, "template_string")),
+    value(s, x), docof(c, d).
+script_used(d, x) :- vname(o, "setup", x, _), docof(o, d).
+script_used(d, x) :- vsetup_doc(d), vscript(p, _), docof(p, d), decl_site(p, x, _, _, _).
+script_used(d, x) :- vsetup_doc(d), vscript(p, _), docof(p, d), more_site(p, x, _, _).
+// destructured(n, l): `const { a } = $refs` or `({ a } = $refs)`: l is the object pattern.
+.decl destructured(n: node, l: node)
+destructured(n, l) :- refs(n), estree_parent(n, p), kind(p, "variable_declarator"), field(p, "value", w), deparen(w, n),
+    field(p, "name", l), kind(l, "object_pattern").
+destructured(n, l) :- refs(n), estree_parent(n, p), kind(p, "assignment_expression"), field(p, "right", w),
+    deparen(w, n), field(p, "left", l), kind(l, "object_pattern").
+.decl vprop_key_pattern(p: node, x: symbol)  // a property of an object pattern with a static key
+vprop_key_pattern(p, x) :- kind(p, "shorthand_property_identifier_pattern"), text(p, x).
+vprop_key_pattern(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), key_static(k, x).
+vprop_key_pattern(p, x) :- kind(p, "object_assignment_pattern"), field(p, "left", k), text(k, x).
+// unknown(d): $refs escapes, and the plugin stops checking the file.
+.decl unknown(d: doc)
+unknown(d) :- refs(n), docof(n, d), escapes(n).
+.decl escapes(n: node)
+escapes(n) :- refs(n), estree_parent(n, m), (kind(m, "member_expression") ; kind(m, "subscript_expression")),
+    field(m, "object", w), deparen(w, n), !static_prop(m, _, _).
+escapes(n) :- refs(n), estree_parent(n, p), kind(p, "variable_declarator"), field(p, "value", w), deparen(w, n),
+    field(p, "name", l), kind(l, "identifier").
+escapes(n) :- refs(n), estree_parent(n, p), kind(p, "assignment_expression"), field(p, "right", w), deparen(w, n),
+    field(p, "left", l), kind(l, "identifier").
+escapes(n) :- refs(n), estree_parent(n, p), kind(p, "arguments").
+escapes(n) :- refs(n), estree_parent(n, p), (kind(p, "return_statement") ; kind(p, "for_in_statement")).
+// A pattern with a computed key or a rest element: `const { [k]: a, ...rest } = $refs`.
+escapes(n) :- destructured(n, l), child(l, p, _), !vprop_key_pattern(p, _).
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise. The review's counterexamples
+// (review/vue-02.review.md) and the cases its fixes raised, each expecting exactly the lines ESLint 9.39.5 with
+// eslint-plugin-vue 10.11.1 reports.
+// Every module-scope variable reads a ref of its name, an enum's and a TypeScript class's too.
+.test enum_and_class_names_in_script_setup exactly
+    .fixture "r01-class-enum.vue" ```
+        <script setup lang="ts">
+        class box {}
+        enum panel { A }
+        </script>
+        <template>
+          <div ref="box"></div>
+          <div ref="panel"></div>
+        </template>
+        ```
+.end
+
+// `['box']` and ``[`panel`]`` are keys getStaticPropertyName names.
+.test computed_keys_of_setups_returned_object exactly
+    .fixture "r03-setup-keys.vue" ```
+        <script>
+        export default {
+          setup() {
+            return { ['box']: 1, [`panel`]: 2 }
+          }
+        }
+        </script>
+        <template>
+          <div ref="box"></div>
+          <div ref="panel"></div>
+        </template>
+        ```
+.end
+
+// getVueObjectType's "mark".
+.test setup_of_an_object_under_vue_component exactly
+    .fixture "r04-vue-component-comment.vue" ```
+        <script>
+        // @vue/component
+        const Comp = {
+          setup() { return { box: 1 } }
+        }
+        export default Comp
+        </script>
+        <template>
+          <div ref="box"></div>
+        </template>
+        ```
+.end
+
+// The plugin's CallExpression visitor is a script visitor; `this.$refs.box` in the template is no read either.
+.test use_template_ref_in_the_template_reads_nothing exactly
+    .fixture "r05-template-this.vue" ```
+        <template>
+          <div ref="box" @click="this.$refs.box.focus()"></div>
+          <div ref="panel" @click="useTemplateRef('panel')"></div>
+        </template>
+        ```
+    .expect "vue/no-unused-refs" at "r05-template-this.vue":2
+    .expect "vue/no-unused-refs" at "r05-template-this.vue":3
+.end
+
+// arguments[0] is the string either way.
+.test use_template_ref_argument_after_a_comment_or_in_parentheses exactly
+    .fixture "r13-paren-arg.vue" ```
+        <script setup>
+        import { useTemplateRef } from 'vue'
+        useTemplateRef(/* el */ 'box')
+        useTemplateRef(('panel'))
+        </script>
+        <template>
+          <div ref="box"></div>
+          <div ref="panel"></div>
+        </template>
+        ```
+.end
+
+// A template literal is a string; `useTemplateRef(other, 'panel')` reads nothing.
+.test use_template_ref_takes_only_its_first_argument exactly
+    .fixture "x04-refs.vue" ```
+        <script setup>
+        import { useTemplateRef } from 'vue'
+        useTemplateRef(`box`)
+        useTemplateRef(other, 'panel')
+        </script>
+        <template>
+          <div ref="box"></div>
+          <div ref="panel"></div>
+        </template>
+        ```
+    .expect "vue/no-unused-refs" at "x04-refs.vue":8
+.end

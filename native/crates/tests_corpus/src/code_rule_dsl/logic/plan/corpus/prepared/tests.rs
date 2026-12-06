@@ -33,7 +33,7 @@ use rerail_blocks::vector::Vector;
         assert_eq!(from, "store", "the program is read from the store");
         assert_eq!(second, first);
         let (from, third) = run();
-        // From memory, unless a test running beside this one filled the process's cache past `PREPARED_KEPT` and it
+        // From memory, unless a test running beside this one filled the process's cache past `PROGRAMS_KEPT` and it
         // was cleared: then from the store again.
         assert!(from == "memory" || from == "store", "{from}");
         assert_eq!(third, first);
@@ -45,7 +45,7 @@ use rerail_blocks::vector::Vector;
     /// atom rows name this store's atoms, and read so, the program is this store's (nothing to move).
     #[test]
     fn a_prepared_program_of_another_store_moves_to_this_stores_atoms() {
-        let path = crate::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-up006-non-pep585-annotation.rerail");
+        let path = crate::source_tree::native().join("../packs/python/rules/ruff-up006-non-pep585-annotation.rerail");
         let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&path).unwrap()).unwrap();
         let dir = crate::code_rule_dsl::fixtures::temp().with_extension("prepared-moved");
         std::fs::create_dir_all(&dir).unwrap();
@@ -76,7 +76,7 @@ use rerail_blocks::vector::Vector;
     /// facts (decision 0155). A pack rule, prepared.
     #[test]
     fn a_prepared_program_reads_back_from_its_text_and_facts() {
-        let path = crate::source_tree::native().join("../docs/rule-syntax/packs/python/ruff-up006-non-pep585-annotation.rerail");
+        let path = crate::source_tree::native().join("../packs/python/rules/ruff-up006-non-pep585-annotation.rerail");
         let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&path).unwrap()).unwrap();
         let dir = crate::code_rule_dsl::fixtures::temp().with_extension("prepared-facts");
         std::fs::create_dir_all(&dir).unwrap();

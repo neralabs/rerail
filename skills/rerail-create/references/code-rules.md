@@ -1,137 +1,156 @@
 # Writing a code rule
 
-A code rule is a `rerail.policy/v1` document. Its clauses check the files under its scope each time the agent edits one. Every
-example on this page is a complete draft for `rerail rules test`, and Rerail's test suite runs each one through the engine.
+A code rule is a `.rerail` file: a few settings, then rules in Datalog over the repository's files and their syntax trees.
+After the agent writes files, once the checkout has had no write for 10 seconds or the agent's turn ends, Rerail runs the
+rule over every file in its scope, so a rule can compare one file with another. The file carries its own tests:
+`rerail rules test <rule>.rerail --json` runs them and then the rule over the repository, and `rerail rules add` runs them
+again before it stores the rule.
+
+Every `rerail draft` block on this page is a complete rule, and Rerail's test suite runs each one's tests. Write JSON only
+for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-json).
 
 ## Anatomy
 
-```json
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:<short-kebab-name>",
-    "revision": 1,
-    "mode": "steer",
-    "title": "<The rule in the person's own words>",
-    "description": "One imperative sentence: what the rule wants; a short reason if it isn't obvious.",
-    "scope": { "include": ["src/**/*.ts"], "exclude": ["**/*.test.ts"] },
-    "clauses": [
-      {
-        "id": "<clause-name>",
-        "forbid": { "regex": { "pattern": "…", "source": "file.content" } },
-        "violation": { "code": "UPPER_SNAKE", "anchor": "witness.span", "message": "What to change in this code, and when to leave it." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [{ "path": "src/a.ts", "content": "…" }],
-    "passed": [{ "path": "src/a.ts", "content": "…" }]
-  }
-}
+```rerail
+.policy "local:<short-kebab-name>" revision 1
+.description "One imperative sentence: what the rule wants; a short reason if it isn't obvious."
+.language typescript
+.mode steer
+.scope include "src/**/*.ts", "src/**/*.tsx"
+.scope exclude "**/*.test.*"
+
+.violation ConsoleLog(at: node) "What to change in this code, and when to leave it."
+ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
+
+.test caught exactly
+    .fixture "src/a.ts" ```
+        console.log('x');
+        ```
+    .expect ConsoleLog at "src/a.ts":1
+.end
 ```
 
-- **`scope`** holds repository-relative globs. Excludes win. Name the folders the rule is about, and exclude tests, generated
-  code, fixtures and vendored code unless the rule is about them. A case outside the scope is reported as "outside the files this
-  rule covers" and passes: use one to show the scope works, but never as a caught case.
-- **`folder`** (optional, at the top level of the draft beside `kind`) adds the rule at one folder of the repository instead of
-  at the whole of it.
-- **`title`** is the rule as the person would say it. The dashboard leads the rule's row and panel with it; the agent never
-  reads it. `rules add` refuses a rule without one. See [Writing the title](#writing-the-title).
-- **`description`** is for people reading the rule later in the dashboard. See [Writing the description](#writing-the-description).
-- **`violation.message`** is the steer the agent reads. See [Writing the message](#writing-the-message).
-- **Raise `revision`** every time you change a rule that has been added.
+- **`.policy`** names the rule's id, `local:<short-kebab-name>`, and its revision. **Raise the revision** every time you
+  change a rule that has been added.
+- **`.description`** is how the dashboard lists the rule: a `.rerail` rule has no separate title, and `rules add` refuses
+  one without a description. See [Writing the description](#writing-the-description).
+- **`.language`** is the grammar its files are parsed with: one of the values under [Languages](#languages).
+- **`.mode`** is `steer` or `log`. Never `block`: `rules add` refuses it.
+- **`.scope include`** and **`.scope exclude`** hold repository-relative globs. Excludes win. Name the folders the rule is
+  about, and exclude tests, generated code, fixtures and vendored code unless the rule is about them. A file outside the
+  scope is not read at all, so a fixture outside it shows the scope works.
+- **`.violation`** declares what the rule reports, and its message: see [Writing the message](#writing-the-message). The
+  rules below it say when: `ConsoleLog(c) :- …` reports node `c` wherever the body after `:-` holds. Its line is the
+  finding's line.
+- **`.test`** blocks are the rule's cases; `rules test --json` reports them in `tests`. See [Tests](#tests).
+- **`#include "<language>/<file>.rerail"`** brings in a library of core's, such as `python/ast.rerail`. Core's library ships
+  with Rerail: see [More](#more).
 
-## Regex or syntax
+A `.rerail` rule is added to the whole repository, or where it is added already; it has no `folder` of its own.
 
-| Use | When | Cost |
+## Tests
+
+A `.test` block is one run of the rule over the files it names, read together as one small repository:
+
+- **`.fixture "<path>"`** followed by the file's text in a fenced block, indented. Write every fixture inline: a fixture
+  read from another file (`from "<file>"`) is found when you test and add the rule, and not when it is shown and added
+  again later.
+- **`.expect <Violation> at "<path>":<line>`**: the rule reports there. Lines count from the fixture's first line, as
+  the file reads once its indent is removed.
+- **`.expect no <Violation>`**: the rule reports nothing in this test.
+- **`exactly`** after the test's name: anything reported that no `.expect` names fails the test. Use it on every test, so a
+  test of what the rule catches also shows what it lets through.
+
+You need at least two places the rule must report and at least two it must let through, one of them a near miss: code that
+looks like a violation but is not. A file that does not parse has no syntax tree for the rule (its path is still there),
+so a pattern finds nothing in a broken fixture and it reads as let through: check that a passing test's fixtures parse.
+
+Because a test's fixtures are read together, a test proves a rule over more than one file: put the files that pair up and
+the file that lacks its pair in one test, as [the module without its test](#a-module-without-its-test-across-files) does.
+
+## Matching
+
+| To match | Write | Notes |
 |---|---|---|
-| `regex` over `file.content` | the thing is a token, an import line, a path, or a comment marker, in any text file, named by suffix or not (`Justfile`, `LICENSE`, `*.lock`) | cheapest; it can match inside strings and comments |
-| `regex` over `file.path`, or `{ "file": {} }` | the file itself is wrong: its name or place (`*.orig` left behind), or, with `file`, every file the scope holds should not exist | never reads the file; a match is the file's path, with no line, so no `fix` and no `capture.*` anchor |
-| `ast` with `pattern` | a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file | needs the file to parse; ignores strings and comments |
-| `ast` with `inside` / `has` / `not` | the thing is wrong only in some context: inside an `async def`, a loop, or a component | as above; the clearest way to state an exception |
+| A call, an expression or a statement | `` c ~ `console.log($$$ARGS)` `` | A code pattern in the rule's language. `$X` matches one node and binds the variable `X`; `$$$X` matches any number. Ignores strings and comments |
+| A node by its grammar kind and parts | `kind(n, "import_statement"), field(n, "source", s)` | Kinds and field names are the grammar's own (tree-sitter's) |
+| A name, a literal or a path | `name(a, n), glob("router.{get,post}", n)` | `text` is a name's or a literal's text, `name` an identifier or a dotted name. `glob`, `prefix`, `contains` and `match` (a regex) test them |
+| A larger node's source | `node_text(d, t), prefix("@router.", t)` | Test it with `prefix` or `contains`: `match`, and `glob` with a wildcard, find nothing in it |
+| Code only in some context | `nearest(c, f, fdef), op(f, "async")` | `nearest(n, a, set)`: `a` is the closest ancestor of `n` whose kind is in `set`. `inside` and `has` look anywhere above or below |
+| A file by its path | `doc(d, path, _)`, `docof(n, d)` | `doc` is one row per file in scope; `docof` gives the file a node is in |
+| A line of any text file | `.scope text "Justfile"`, `src_line(d, l, sp), text(sp, t)` | For files with no grammar; test the line with `glob` or `prefix`: `match` finds nothing in it |
+| Across files | joins on `doc`, `!` and `count` | See [Rules across files](#rules-across-files) |
+
+A set of kinds, which `nearest`, `inside` and `has` take, is a relation you declare: `.decl fdef(k: symbol)` and the fact
+`fdef("function_definition").`
+
+- **A message that names what matched** declares it as a column: `.violation NoTest(at: node, name: symbol) "Add
+  test/cli/{name}-cli.test.ts."`, reported as `NoTest(r, name) :- …`.
+- **Regexes** in `match` have no look-around and no backreferences, and `\b` is ASCII. In a `.rerail` string, write every
+  backslash twice: `"\\.ts$"`. A named group binds a variable: `match("^src/(?<N>[^/]+)\\.ts$", p)` binds `N`.
+- **Test what holds the text you mean.** A rule that never reports, with tests that expect it to, often tests text the
+  relation does not hold: the decorator `@router.post("/runs")` has no `text`, its `node_text` does, and its dotted name
+  `router.post` is the `name` of the attribute inside it. Find the smallest node whose `text` or `name` is what you test.
+- **A call in C or C++:** a pattern parses as a whole file, where a bare `gets($A)` reads as a declaration. Match the kind
+  instead: `kind(c, "call_expression"), field(c, "function", f), text(f, "gets")`.
+
+When `rules test` answers that a relation is "not lowered yet" or has no rows for the rule's language, write the rule with
+another relation, or as JSON.
+
+## Languages
+
+A code pattern matches a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file.
 
 Rerail parses Python, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`), PHP, Blade, Rust, SQL, Vue,
 Java, C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like), C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`,
-`.markdown`) and JSON. For Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only, so leave
-`resolves`, `binds`, `value`, `compare`, `arguments`, `calls` and `formatArgs` out of a rule for them:
-`rerail rules test` refuses such a draft (`language-not-supported`, or an invalid rule for JSON). It reads every other
-text file, whatever its name, for `regex` and `file` clauses only, and never reads a binary file (one holding a NUL
-byte).
+`.markdown`) and JSON. For Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them
+leaves `resolves`, `binds`, `value`, `compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test`
+refuses such a draft (`language-not-supported`, or an invalid rule for JSON).
 
-### Regex
-
-Patterns use the Rust `regex` dialect. In JSON, write every backslash twice.
-
-- **No look-around and no backreferences.** Express an exception as an `ast` `not`, or as a narrower pattern.
-- **`(?m)`** makes `^` and `$` match at each line. Without it they match the start and end of the file.
-- **`(?s)`** lets `.` match a newline. Without it, `.*` stays on one line.
-- **Bound both ends of a word.** `\bfoo\b`. `(?:QuerySet|Manager)\b` also matches `AbstractContextManager`.
-- A flag ends in `(?:\s|=|$)`, not `\b`: `-` is not a word character, so `--force\b` also matches `--force-with-lease`.
-
-### Syntax (ast)
-
-The `ast` query is an [ast-grep](https://ast-grep.github.io) rule with `language` set to `python`, `javascript`, `typescript`,
+A `.rerail` rule's `.language` (and a JSON `ast` query's `language`) is set to `python`, `javascript`, `typescript`,
 `php`, `blade`, `rust`, `sql`, `vue`, `java`, `c`, `cpp`, `csharp`, `go`, `html`, `css`, `markdown` or `json`.
 
-- **`pattern`** is code with metavariables. `$X` matches one node and `$$$ARGS` matches any number of them:
-  `console.log($$$A)`, `requests.get($URL, $$$REST)`.
-- **A call in C or C++:** a pattern parses as a whole file, where a bare `gets($A)` or `std::atoi($A)` reads as a
-  declaration, so `rules test` refuses it. Write the call inside a function body and select it:
-  `{ "context": "void f() { gets($A); }", "selector": "call_expression" }`. A macro's type is written the same way:
-  `{ "context": "STACK_OF($T) *x;", "selector": "macro_type_specifier" }`.
-- **`kind`** is a tree-sitter node kind: `function_definition`, `call_expression`, `import_statement`.
-- **`regex`** inside a rule tests the node's source text: `{ "kind": "function_definition", "regex": "^async\\s" }`.
-- **`inside`, `has`, `not`, `all`, `any`** combine rules. `inside` and `has` look only at the parent or direct children unless
-  you add `"stopBy": "end"`.
-- **`utils`** with `matches`: name a sub-rule once and reuse it (see `packs/complexity/rules/*.json` in the Rerail package).
-- **A metavariable in the message:** `"message": "Use the logger, not console.$M."` fills in what `$M` matched.
+## Rules across files
 
-When a case does not parse, `rules test` reports it as `not checked`, never as passed. Fix the case's code or switch to `regex`.
+A rule reads every file in its scope at once, so it can require something of one file that another file supplies:
 
-## Writing the title
+- **A pairing** ("every module has its test"): derive what each side holds, keyed by a shared name, and report the side
+  whose pair is missing with `!`.
+- **A count** ("one module creates the client"): count with `n = count : { r(_) }`, and report past the limit.
+- **A dependency** ("shared imports nothing above it") is a rule over one file's imports; it needs no other file.
 
-The title names the rule in the dashboard's list of rules and at the top of its panel. Without one the dashboard would show
-the first clause's message, which is advice written for the agent ("Take this shadow off; use a 1 px border…"), not the rule
-the person asked for.
+Put the finding on the file whose edit breaks the rule, on a line that edit writes: the agent is steered by findings in
+what it wrote. A new module without its test is reported on its first line, which the agent wrote.
 
-1. **The person's own words** when they gave the rule: what they wrote or said, cut down to the rule itself. Keep their
-   wording; never turn it into advice to the agent.
-2. **Without their words** (a rule from evidence, a standards file or the code), one plain sentence a developer here would
-   write in a list of house rules.
-3. **A statement of the rule,** not a step for one edit: "No shadows except the sheet's", not "Take this shadow off".
-4. **No code syntax:** no backticks, regexes, globs, metavariables or JSON; the dashboard shows it as plain text. Naming the
-   API, file or folder the rule is about is fine ("console.log", "tokens.ts", "src/db").
-5. **Short enough for a list:** under about 80 characters, at most 200. The panel header shows two lines.
-6. **No trailing period** and no rule id.
-
-| Field | Reader | Example |
-|---|---|---|
-| `title` | the person, in the rule list | `No shadows except the sheet's` |
-| `description` | the person, in the rule's panel | `Leave shadows off everything but the bottom sheet; cards use a 1 px border instead.` |
-| `violation.message` | the agent, at the line it broke | ``Take this shadow off; use a 1 px `border border-border` if it needs an edge.`` |
+The scope must hold both sides: a pairing rule's scope names the modules and their tests. Its test must too: one test with
+both a module that has its pair and one that lacks it. That test proves the pairing works; the repo pass then shows where
+the repository lacks it.
 
 ## Writing the description
 
-The description is for people browsing the rules in the dashboard. The agent never reads it.
+The description is how people find the rule in the dashboard: it lists the rule by it, and leads the rule's panel with it.
+The agent never reads it.
 
-1. Readable at a glance by a developer, in plain English.
-2. States the intent: what the rule wants the developer to do or avoid.
-3. No code or source material: no snippets, regexes, AST node kinds, globs, JSON, config keys or backticks. Naming the API
-   or construct the rule is about is fine when the intent needs it ("console.log", "time.sleep", "useEffect").
-4. No origin: no linter or rule names it was taken from, no versions.
-5. Clear and concise.
-6. Accurate: it matches what the clauses and scope catch, no more and no less.
-7. One imperative sentence that starts with a verb (Avoid, Use, Prefer, Keep, Remove, Add, Don't…) and ends with a
-   period, optionally followed by `; <short reason>`.
-8. At most 200 characters.
-9. A reason only when it isn't obvious.
-10. Name the language or file type when a sibling rule covers another one.
-11. Keep thresholds that matter ("more than 5 parameters"); drop implementation trivia.
-12. Don't just repeat the message or the title.
+1. **The person's own words** when they gave the rule: what they wrote or said, cut down to the rule itself, kept as a
+   statement if they wrote one ("Every module in src/cli has its own test"). Never turn it into advice for one edit.
+2. **Without their words** (a rule from evidence, a standards file or the code), the sentence a developer here would write
+   in a list of house rules.
+3. Readable at a glance, in plain English. No code or source material: no snippets, regexes, node kinds, globs or backticks.
+   Naming the API, file or folder the rule is about is fine ("console.log", "src/db").
+4. Without their words, one sentence that starts with a verb (Avoid, Use, Prefer, Keep, Add, Don't…). Either way it ends
+   with a period, optionally followed by `; <short reason>`. A reason only when it isn't obvious.
+5. At most 200 characters; under about 80 reads best in a list.
+6. Accurate: it matches what the rule and its scope catch, no more and no less. No origin: no linter or rule names, no
+   versions, no rule id.
+7. Name the language or file type when a sibling rule covers another one, and keep thresholds that matter ("more than 5
+   parameters").
 
 What it deliberately lets through can go after the semicolon when it fits and matters to a reader: `Log through logger in
 application code, not console.log; scripts and tests may print.`
+
+**A JSON rule's `title`** (a command rule's, or a code rule kept in JSON) is how the dashboard lists it, and `rules add`
+refuses a rule without one. Write it by rules 1 to 3 and 6 above, under about 80 characters (at most 200), with no
+trailing period: `Don't skip the git hooks`.
 
 ## Writing the message
 
@@ -151,158 +170,311 @@ So the message tells the agent what to change and, when the change could be wron
 2. **Say when to leave it alone** if following it would be wrong for some code it matches, or what the change trades
    off.
 3. **State a risk only as far as the rule can confirm it,** without softening ("consider") or shouting (NEVER, MUST).
-4. **Be right for every match you don't exempt,** agree with the clause's `fix`, and name captures (`$NAME`) where that
-   shows which code you mean.
+4. **Be right for every match you don't exempt,** and name what matched (a `{column}`) where that shows which code you
+   mean.
 5. **Leave out the rule id, location, "Rerail" and "fix it or explain",** and name no linter, rule code, tool version
    or matcher term outside quoted code.
-6. **At most 200 characters for each text it can show** (metavariables as written), in any number of sentences.
-7. **Give matches that need different advice different messages** (`x == None` and `x != None`).
+6. **At most 200 characters for each text it can show**, in any number of sentences.
+7. **Give matches that need different advice different violations** (`x == None` and `x != None`).
 
 | Instead of | Write |
 |---|---|
 | `Bandit B113 (request-without-timeout)` | `Pass a finite timeout to this HTTP call; without one a slow server can hang the program.` |
 | `zip() without an explicit strict= parameter` | ``Pass `strict=` explicitly: `strict=True` when lengths must match, `strict=False` when truncation is intended.`` |
-| `` Comparison to `None` should be `cond is None` ``, one clause for `==` and `!=` | One clause each: ``Use `is None` instead of `== None` for this comparison.`` and ``Use `is not None` instead of `!= None` for this comparison.`` |
+| `` Comparison to `None` should be `cond is None` ``, one violation for `==` and `!=` | One each: ``Use `is None` instead of `== None` for this comparison.`` and ``Use `is not None` instead of `!= None` for this comparison.`` |
 
 Also:
 
 - **Do not word it around one literal variant.** Write "with or without `override`", not "`override get`".
-- **Do not claim what the rule did not check.** Write "this rule found no write to `$V` in the loop", not "`$V` never changes".
+- **Do not claim what the rule did not check.** Write "this rule found no write to `{name}` in the loop", not "`{name}`
+  never changes".
 
 ## Examples
 
-### An import boundary (regex)
+### An import boundary
 
 UI components must not reach into the database layer.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:no-db-imports-in-components",
-    "revision": 1,
-    "mode": "steer",
-    "title": "UI components don't reach into the database",
-    "description": "Read data in components under src/components through the hooks in src/data, not by importing src/db; type-only imports are fine.",
-    "scope": { "include": ["src/components/**/*.ts", "src/components/**/*.tsx"], "exclude": ["**/*.test.*"] },
-    "clauses": [
-      {
-        "id": "db-import",
-        "forbid": { "regex": { "pattern": "(?m)^import\\s+(?:\\{[^}]*\\}|\\*\\s+as\\s+[\\w$]+|[A-Za-z_$][\\w$]*(?:\\s*,\\s*\\{[^}]*\\})?)\\s+from\\s+['\"](?:@/db|(?:\\.\\./)+db)(?:/[^'\"]*)?['\"]", "source": "file.content" } },
-        "violation": { "code": "DB_IMPORT_IN_COMPONENT", "anchor": "witness.span", "message": "Read this data through a hook in src/data instead of importing src/db, adding a hook if none fits." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [
-      { "path": "src/components/UserCard.tsx", "content": "import { getUser } from '@/db/users';\nexport function UserCard() { return null; }\n" },
-      { "path": "src/components/admin/Table.tsx", "content": "import db, { tx } from '../../db';\n" },
-      { "path": "src/components/Orders.tsx", "content": "import * as orders from '@/db/orders';\n" }
-    ],
-    "passed": [
-      { "path": "src/components/UserCard.tsx", "content": "import { useUser } from '@/data/users';\n" },
-      { "path": "src/components/UserCard.tsx", "content": "import type { User } from '@/db/users';\n" },
-      { "path": "src/data/users.ts", "content": "import { getUser } from '@/db/users';\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:no-db-imports-in-components" revision 1
+.description "Read data in components under src/components through the hooks in src/data, not by importing src/db; type-only imports are fine."
+.language typescript
+.mode steer
+.scope include "src/components/**/*.ts", "src/components/**/*.tsx"
+.scope exclude "**/*.test.*"
+
+.violation DbImport(at: node) "Read this data through a hook in src/data instead of importing src/db, adding a hook if none fits."
+DbImport(n) :- kind(n, "import_statement"), field(n, "source", s), text(s, t),
+    match("^['\"](@/db|(\\.\\./)+db)(/[^'\"]*)?['\"]$", t), !op(n, "type").
+
+.test caught exactly
+    .fixture "src/components/UserCard.tsx" ```
+        import { getUser } from '@/db/users';
+        export function UserCard() { return null; }
+        ```
+    .fixture "src/components/admin/Table.tsx" ```
+        import db, { tx } from '../../db';
+        ```
+    .fixture "src/components/Orders.tsx" ```
+        import * as orders from '@/db/orders';
+        ```
+    .expect DbImport at "src/components/UserCard.tsx":1
+    .expect DbImport at "src/components/admin/Table.tsx":1
+    .expect DbImport at "src/components/Orders.tsx":1
+.end
+
+.test passes exactly
+    .fixture "src/components/UserCard.tsx" ```
+        import { useUser } from '@/data/users';
+        import type { User } from '@/db/users';
+        import { dbg } from '@/dbg';
+        ```
+    .fixture "src/data/users.ts" ```
+        import { getUser } from '@/db/users';
+        ```
+.end
 ```
 
-Adapt the paths to the repo: this one has a `@/db` alias and relative imports. It does not cover the inline form
-`import { type User }`, `export … from` or `import()`; extend it if the repo writes those. The pattern spells out the three forms
-of a value import: `{ … }`, `* as name`, and a default name with optional `, { … }`. A
-type-only import passes because `import type {` fits none of them. A first draft that allowed any word after `import` caught it,
-and the passed case is what showed that. The file in `src/data` passes because it is outside the scope.
+Adapt the paths to the repo: this one has a `@/db` alias and relative imports. `!op(n, "type")` lets `import type` through,
+and `@/dbg` is the near miss the regex's end has to stop. It does not cover the inline form `import { type User }`,
+`export … from` or `import()`; extend it if the repo writes those. The file in `src/data` passes because it is outside the
+scope.
 
-### A repo convention (ast pattern)
+### A repo convention
 
 The repo logs through its logger; agents reach for `console.log`.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:use-the-logger",
-    "revision": 1,
-    "mode": "steer",
-    "title": "Log through the logger, not console.log",
-    "description": "Log through logger in application code, not console.log; scripts and tests may print.",
-    "scope": { "include": ["src/**/*.ts", "src/**/*.tsx"], "exclude": ["**/*.test.*", "src/scripts/**"] },
-    "clauses": [
-      {
-        "id": "console-log",
-        "forbid": { "ast": { "language": "typescript", "rule": { "pattern": "console.log($$$ARGS)" } } },
-        "violation": { "code": "CONSOLE_LOG", "anchor": "witness.span", "message": "Log through `logger` from src/log.ts (`logger.info`, `logger.debug`) instead of console.log." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [
-      { "path": "src/api/orders.ts", "content": "export function place() {\n  console.log('placing');\n}\n" }
-    ],
-    "passed": [
-      { "path": "src/api/orders.ts", "content": "import { logger } from '../log';\nexport function place() {\n  logger.info('placing');\n}\n" },
-      { "path": "src/api/orders.ts", "content": "const help = 'call console.log(x) to debug';\n" },
-      { "path": "src/scripts/seed.ts", "content": "console.log('seeded');\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:use-the-logger" revision 1
+.description "Log through logger in application code, not console.log; scripts and tests may print."
+.language typescript
+.mode steer
+.scope include "src/**/*.ts", "src/**/*.tsx"
+.scope exclude "**/*.test.*", "src/scripts/**"
+
+.violation ConsoleLog(at: node) "Log through `logger` from src/log.ts (`logger.info`, `logger.debug`) instead of console.log."
+ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
+
+.test caught exactly
+    .fixture "src/api/orders.ts" ```
+        export function place() {
+          console.log('placing');
+        }
+        ```
+    .fixture "src/ui/Cart.tsx" ```
+        export const Cart = () => { console.log({ items: 1 }); return null; };
+        ```
+    .expect ConsoleLog at "src/api/orders.ts":2
+    .expect ConsoleLog at "src/ui/Cart.tsx":1
+.end
+
+.test passes exactly
+    .fixture "src/api/orders.ts" ```
+        import { logger } from '../log';
+        export function place() {
+          logger.info('placing');
+        }
+        ```
+    .fixture "src/api/help.ts" ```
+        const help = 'call console.log(x) to debug';
+        ```
+    .fixture "src/scripts/seed.ts" ```
+        console.log('seeded');
+        ```
+.end
 ```
 
-The string mentioning `console.log(x)` passes. A regex would have caught it.
+The string mentioning `console.log(x)` passes. A regex over the file's text would have caught it.
 
-### A defect only in context (ast inside / not)
+### A defect only in context
 
 `time.sleep` is fine in sync code and a bug in `async def`.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:no-blocking-sleep-in-async",
-    "revision": 1,
-    "mode": "steer",
-    "title": "No time.sleep in async code",
-    "description": "Use await asyncio.sleep instead of time.sleep inside async functions; time.sleep blocks the event loop.",
-    "scope": { "include": ["**/*.py"], "exclude": ["**/.venv/**"] },
-    "clauses": [
-      {
-        "id": "blocking-sleep",
-        "forbid": {
-          "ast": {
-            "language": "python",
-            "rule": {
-              "pattern": "time.sleep($$$ARGS)",
-              "inside": { "kind": "function_definition", "regex": "^async\\s", "stopBy": "end" },
-              "not": { "inside": { "kind": "function_definition", "not": { "regex": "^async\\s" }, "stopBy": "end" } }
-            }
-          }
-        },
-        "violation": { "code": "BLOCKING_SLEEP_IN_ASYNC", "anchor": "witness.span", "message": "Replace time.sleep with `await asyncio.sleep(...)`; it blocks the event loop inside async code." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [
-      { "path": "app/jobs.py", "content": "import time\n\nasync def poll():\n    time.sleep(1)\n" },
-      { "path": "app/jobs.py", "content": "import time\n\nclass W:\n    async def run(self):\n        if True:\n            time.sleep(0.5)\n" }
-    ],
-    "passed": [
-      { "path": "app/jobs.py", "content": "import asyncio\n\nasync def poll():\n    await asyncio.sleep(1)\n" },
-      { "path": "app/jobs.py", "content": "import time\n\ndef poll():\n    time.sleep(1)\n" },
-      { "path": "app/jobs.py", "content": "import time\n\nasync def outer():\n    def worker():\n        time.sleep(1)\n    return worker\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:no-blocking-sleep-in-async" revision 1
+.description "Use await asyncio.sleep instead of time.sleep inside async functions; time.sleep blocks the event loop."
+.language python
+.mode steer
+.scope include "**/*.py"
+.scope exclude "**/.venv/**"
+
+// The function a call runs in: a def, or a lambda, whose body is never async.
+.decl fdef(k: symbol)
+fdef("function_definition").
+fdef("lambda").
+
+.violation BlockingSleep(at: node) "Replace time.sleep with `await asyncio.sleep(...)`; it blocks the event loop inside async code."
+BlockingSleep(c) :- c ~ `time.sleep($$$ARGS)`, nearest(c, f, fdef), op(f, "async").
+
+.test caught exactly
+    .fixture "app/jobs.py" ```
+        import time
+
+        async def poll():
+            time.sleep(1)
+
+        class W:
+            async def run(self):
+                if True:
+                    time.sleep(0.5)
+        ```
+    .expect BlockingSleep at "app/jobs.py":4
+    .expect BlockingSleep at "app/jobs.py":9
+.end
+
+.test passes exactly
+    .fixture "app/jobs.py" ```
+        import asyncio
+        import time
+
+        async def poll():
+            await asyncio.sleep(1)
+
+        def sync_poll():
+            time.sleep(1)
+
+        async def outer():
+            def worker():
+                time.sleep(1)
+            return worker
+
+        async def offload(loop):
+            await loop.run_in_executor(None, lambda: time.sleep(1))
+        ```
+.end
 ```
 
-The last passed case is the near miss: a sync worker defined inside an async function may sleep.
+`nearest` finds the call's own function, so the last two functions are the near misses: a sync worker defined inside an
+async function may sleep, and so may a lambda handed to a thread, where `await` cannot go. It does not see `sleep`
+imported another way (`from time import sleep`): where the repo writes that, extend the rule to it, with a test.
+
+### A module without its test, across files
+
+Every command module in `src/cli` has a test named after it in `test/cli`.
+
+```rerail draft
+.policy "local:cli-module-has-test" revision 1
+.description "Give every command module in src/cli its own test file in test/cli, named after it."
+.language typescript
+.mode steer
+.scope include "src/cli/*-cli.ts", "test/cli/*-cli.test.ts"
+
+.decl module(d: number, name: symbol)
+module(d, N) :- doc(d, p, _), match("^src/cli/(?<N>[^/]+)-cli\\.ts$", p).
+.decl tested(name: symbol)
+tested(N) :- doc(_, p, _), match("^test/cli/(?<N>[^/]+)-cli\\.test\\.ts$", p).
+
+.violation NoTest(at: node, name: symbol) "Add test/cli/{name}-cli.test.ts for this module, covering the commands it adds."
+NoTest(r, name) :- module(d, name), !tested(name), kind(r, "program"), docof(r, d).
+
+.test one_module_lacks_its_test exactly
+    .fixture "src/cli/alpha-cli.ts" ```
+        export const alpha = 1;
+        ```
+    .fixture "src/cli/beta-cli.ts" ```
+        export const beta = 1;
+        ```
+    .fixture "test/cli/beta-cli.test.ts" ```
+        import { beta } from '../../src/cli/beta-cli';
+        ```
+    .fixture "test/cli/gamma-cli.test.ts" ```
+        export {};
+        ```
+    .expect NoTest at "src/cli/alpha-cli.ts":1
+.end
+
+.test every_module_has_its_test exactly
+    .fixture "src/cli/alpha-cli.ts" ```
+        export const alpha = 1;
+        ```
+    .fixture "test/cli/alpha-cli.test.ts" ```
+        import { alpha } from '../../src/cli/alpha-cli';
+        ```
+.end
+```
+
+The finding is on the module's first line (`kind(r, "program")` is the whole file). `beta` passes in the same test as
+`alpha` fails, which is what proves the pairing. `gamma-cli.test.ts` is the near miss: a test with no module, which the
+rule must not report.
+
+### One per repository, across files
+
+The repo creates its database client in one module and imports it everywhere else.
+
+```rerail draft
+.policy "local:one-database-client" revision 1
+.description "Create the Prisma client in one module only, and import it from there everywhere else."
+.language typescript
+.mode steer
+.scope include "src/**/*.ts"
+.scope exclude "**/*.test.ts"
+
+.decl creates(d: number, c: node)
+creates(d, c) :- c ~ `new PrismaClient($$$ARGS)`, docof(c, d).
+.decl creator(d: number)
+creator(d) :- creates(d, _).
+.decl creators(n: number)
+creators(n) :- n = count : { creator(_) }.
+
+.violation SecondClient(at: node) "Create the Prisma client in one module and import it here; each new PrismaClient opens its own connection pool."
+SecondClient(c) :- creates(_, c), creators(n), n > 1.
+
+.test two_modules_create_one exactly
+    .fixture "src/db/client.ts" ```
+        import { PrismaClient } from '@prisma/client';
+        export const db = new PrismaClient();
+        ```
+    .fixture "src/jobs/sync.ts" ```
+        import { PrismaClient } from '@prisma/client';
+        const db = new PrismaClient({ log: ['query'] });
+        ```
+    .expect SecondClient at "src/db/client.ts":2
+    .expect SecondClient at "src/jobs/sync.ts":2
+.end
+
+.test one_module_creates_it exactly
+    .fixture "src/db/client.ts" ```
+        import { PrismaClient } from '@prisma/client';
+        export const db = new PrismaClient();
+        ```
+    .fixture "src/jobs/sync.ts" ```
+        import { db } from '../db/client';
+        ```
+    .fixture "src/db/client.test.ts" ```
+        import { PrismaClient } from '@prisma/client';
+        const test = new PrismaClient();
+        ```
+.end
+```
+
+With no module named as the one home, the rule reports every one that creates a client once two do. Where the repo has a
+home, name it instead and report creation anywhere else: that needs no count.
+
+## When to write JSON
+
+A `.rerail` rule cannot yet carry a `fix`, run in Block, read the agent's tool calls (a command rule:
+[conversation-rules.md](conversation-rules.md)) or take options; `rules add` refuses each. It also cannot use a relation
+`rules test` says is not lowered yet for its language, or check files of two languages in one rule: its one `.language`
+parses only that language's files (`vue` no `.ts` file, `php` no `.blade.php` template). For those, write a
+`rerail.policy/v1` JSON draft, and say in the read-back why the rule is JSON. `rerail rules test --help` prints the
+draft format, with an example. In a JSON draft:
+
+- **`scope.exclude` is required**, even when empty: `"exclude": []`.
+- **Clause kinds.** `forbid` reports a match in one file. `require_each` reports each subject row that has no matching
+  evidence row, and `budget` reports each group whose rows count past its limit: both read other files. `relational`,
+  `llm` and `define` are for Rerail's own packs.
+- **`inside` and `has`** look only at the parent or direct children unless they set `stopBy`: `"end"` (anywhere), or a
+  rule the search stops at (`"stopBy": { "kind": "function_definition" }`). As in ast-grep, `field` limits them to one
+  field of the node (`"field": "body"`).
+- **Cases are single files**, each run alone. A `require_each` or `budget` clause cannot be proved by its cases: the repo
+  pass is its proof, so read every match in `repository.matches`, and put both sides' counts in the Tested row.
+- **The repo pass** reports in `--json`: every match in `repository.matches`, and in `repository.unchecked.files` the files
+  the rule could not finish checking within its work budget. Those files have no matches whatever they hold.
 
 ## More
 
-The Rerail package holds the full grammar in `native/src/code_rule_dsl/capabilities.json`, and shipped rules in `packs/*/rules/`.
-The complexity rules use `utils` and `count`. For every construct, see `docs/code-rule-dsl-reference.html` in the Rerail
-repository.
+Core's library is in the Rerail package, under `docs/rule-syntax/lib/`: `core.rerail` declares every relation a rule can
+read, each with an example, and the folders beside it hold each language's library (`python/ast.rerail`,
+`tsx/jsx.rerail`). The package is the folder above `dist/cli/cli.js` in the command your launcher runs: for Rerail's
+managed install, `~/.rerail/current`. `rerail rules show <id>` prints any rule Rerail ships; every pack's rules are
+written in `.rerail`, with the files they include beside them (the Django pack's `#include "lib/django.rerail"`).

@@ -34,7 +34,8 @@
 // A phase program is a rule file of every run that reads its exports, as an include is: the whole-run cutoff names
 // them all (O-cutoff-phases, decision 0246). So phase 0 resolves them too, and nothing parses a module again to list
 // them. Two more builtin facts:
-//   env("rerail.phase_lib", dir)  the engine's phase programs' directory (a root the loader may read)
+//   env("rerail.phase_lib", dir)  a phase programs' directory (a root the loader may read): the library's `phases/`,
+//                                 then the engine's own; no phase is in both, so at most one candidate is there
 //   p0_text_phase(t, phase)       text t declares a relation of phase `phase` (its own phase's are not asked)
 #include "core.rerail"
 .language rr
@@ -103,8 +104,8 @@ p0_resolved(f, at, n, c) :- p0_cand(f, at, n, r, c), p0_exists(c), !p0_before(f,
 p0_found(f, at, n) :- p0_resolved(f, at, n, _).
 load(c, c, "rr") :- p0_resolved(_, _, _, c).
 
-// The phase programs a module's declarations name: `<phase>__<export>`, where `<phase>` has no `__` and is no
-// typing program's or the engine's own (`typing_`, `rr_`), found in the phase programs' directory, loaded as an
+// The phase programs a module's declarations name: `<phase>__<export>`, where `<phase>` has no `__` and is not the
+// engine's own (`rr_`), found in a phase programs' directory, loaded as an
 // include is, so its includes and the phases it names follow.
 .decl p0_decl(d: doc, f: symbol, name: symbol)  // located as p0_names
 p0_decl(d, f, s) :- kind(i, "declaration"), field(i, "name", n), text(n, s), match(".+__.+", s), docof(i, d), p0_doc(d, f).

@@ -14,7 +14,7 @@ test-hooks = ["rerail-rr/test-hooks", "rerail-blocks/test-hooks"]
 rerail-blocks = { path = "../blocks" }
 fancy-regex = "=0.17.0"
 indexmap = "=2.14.2"
-regex = "=1.13.1"
+regex = "=1.13.2"
 serde_json = "1.0"
 rerail-rr = { path = "../rr", default-features = false }
 

@@ -60,6 +60,17 @@ export interface CheckoutContext {
    * start or stop they saved for it stays. Absent where the two keys agree.
    */
   readonly earlierCheckoutPath?: string;
+  /**
+   * Set only by a lookup, where the clone id file there is one Rerail refuses (empty, damaged, cut off, no regular file,
+   * not readable): its words. The checkout is then the one recorded at its path, and `recordCheckout` throws them for it
+   * until the file holds an id again.
+   */
+  readonly idRefused?: string;
+  /**
+   * Set with {@link idRefused} where the row recorded at the checkout's path decided: the clone id it was recorded with,
+   * the one the file has to hold again.
+   */
+  readonly recordedCloneId?: string;
 }
 
 /** `not-set-up`: started, but the repository has no configuration, so nothing runs. */
@@ -137,16 +148,7 @@ export type Decider =
   | { readonly by: "checkout"; readonly checkoutPath: string; readonly folder: string; readonly target: RuleSettingTargetKind }
   | { readonly by: "repository"; readonly folder: string; readonly target: RuleSettingTargetKind }
   | { readonly by: "pack-start"; readonly packId: string }
-  | { readonly by: "rule-default" }
-  /** The rule's content waits for a person's approval, so it runs in Log whatever else would decide its mode. */
-  | { readonly by: "awaiting-approval" };
-
-/** Whether a rule's content needs a person's approval to steer, and whether it has it (`rule-approval.ts`). */
-export interface RuleApproval {
-  /** What is approved: the rule by its id, or its pack by package name, at the digest of the content. */
-  readonly subject: { readonly kind: "rule" | "pack"; readonly id: string; readonly digest: string };
-  readonly approved: boolean;
-}
+  | { readonly by: "rule-default" };
 
 export interface EffectiveRule {
   readonly document: RuleDocument;
@@ -179,11 +181,6 @@ export interface EffectiveRule {
   };
   readonly revision: number;
   readonly payloadHash: string;
-  /**
-   * Present for a rule whose content needs a person's approval to steer (one created by you, in a worktree's
-   * `.rerail/rules`, or in a pack Rerail does not publish): until it is approved, `mode` is `log`.
-   */
-  readonly approval?: RuleApproval;
 }
 
 /** An attachment whose target can't be resolved; reported, never thrown. */
@@ -208,13 +205,16 @@ export interface CheckoutRuleSet {
 }
 
 export interface LibraryRule {
-  readonly document: JsonRuleDocument;
+  /** The rule; one written in `.rerail` as the engine read it from its files beside the database. */
+  readonly document: RuleDocument;
   readonly revision: number;
   readonly payloadHash: string;
   /** Set when the rule is an edited copy of a By Rerail rule. */
   readonly copiedFromRuleId: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Whether a coding agent wrote the rule as it is now; a person's write clears it (`library_rules.changed_by_agent`). */
+  readonly changedByAgent: boolean;
 }
 
 /** An installed pack the catalog left out, and why. */

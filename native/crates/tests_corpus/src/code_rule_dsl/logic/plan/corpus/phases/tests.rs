@@ -1012,3 +1012,104 @@ resolved(k, q) :- answer(k, q, _).
         t.run(reader).unwrap();
         assert_eq!(t.rows("s"), after, "the same rows as a fresh run's");
     }
+
+    /// Within a batch (`Batch`, decision 0728), the batch's programs that read a phase over the same documents take one
+    /// run of it: a reader of exports no run of the batch made runs it again with those and every one read before, and a
+    /// reader of exports a run made takes that run (its report no run's of its own). Each reader reads the rows its own
+    /// run made outside a batch.
+    #[test]
+    fn a_batchs_programs_take_one_run_of_a_phase() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("phases-batch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "def f():\n    return 1\n\ndef g():\n    return 2\n").unwrap();
+        std::fs::write(phases.join("p1.rerail"), r#"
+#include "core.rerail"
+.phase p1
+.export def, tagged
+.decl def(s: symbol, k: symbol)
+def(@cat("m", x), k) :- kind(n, k), k = "function_definition", field(n, "name", i), text(i, x).
+.decl tagged(s: symbol)
+tagged(@cat("t", s)) :- def(s, _).
+"#).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy() });
+        let print = |text: &str| crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(text).unwrap()).unwrap();
+        let run = |text: &str| crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&print(text)], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+        let rows = || {
+            let mut v: Vec<Vec<String>> = crate::code_rule_dsl::logic::plan::output::shown(&out, "r").unwrap();
+            v.sort();
+            v
+        };
+        let ran = |r: &crate::code_rule_dsl::logic::plan::corpus::Report| r.phase_runs.iter().filter(|p| p.name == "p1").map(|p| (p.exports.clone(), !p.report.phases.is_empty())).collect::<Vec<_>>();
+        let def = ".decl p1__def(s: symbol, k: symbol)\n.decl r(s: symbol)\nr(s) :- p1__def(s, _).\n.output r\n";
+        let tagged = ".decl p1__tagged(s: symbol)\n.decl r(s: symbol)\nr(s) :- p1__tagged(s).\n.output r\n";
+        let (d, t) = (|n: usize| ("def".to_owned(), n), |n: usize| ("tagged".to_owned(), n));
+        let alone = [(run(def), rows()), (run(tagged), rows())];
+        let batch = crate::code_rule_dsl::logic::plan::corpus::phases::Batch::enter();
+        let first = run(def);
+        assert_eq!(rows(), alone[0].1);
+        let second = run(tagged);
+        assert_eq!(rows(), alone[1].1);
+        let third = run(def);
+        assert_eq!(rows(), alone[0].1);
+        drop(batch);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ran(&alone[0].0), [(vec![d(2)], true)]);
+        assert_eq!(ran(&alone[1].0), [(vec![t(2)], true)]);
+        assert_eq!(ran(&first), [(vec![d(2)], true)], "the batch's first reader runs p1");
+        assert_eq!(ran(&second), [(vec![t(2)], true)], "a reader of `tagged` runs it again, with `def` too");
+        assert_eq!(ran(&third), [(vec![d(2)], false)], "a reader of `def` takes that run");
+    }
+
+    /// Decision 0710: a language's phases are the library's (`phases::library_dir`), the engine's own stay in
+    /// `typing/programs`, and no phase program is in both (phase 0 asks both directories and loads what is there).
+    #[test]
+    fn phase_programs_are_in_one_directory() {
+        let names = |dir: &std::path::Path| -> std::collections::BTreeSet<String> {
+            std::fs::read_dir(dir).unwrap().filter_map(Result::ok).filter_map(|e| e.file_name().to_str()?.strip_suffix(".rerail").map(str::to_owned)).collect()
+        };
+        let [library, builtin] = crate::code_rule_dsl::logic::plan::corpus::phases::dirs();
+        let (library, builtin) = (names(&library), names(&builtin));
+        assert!(library.is_disjoint(&builtin), "in both: {:?}", library.intersection(&builtin).collect::<Vec<_>>());
+        for language in ["py_names", "dj_names", "tsx_names", "points_to", "node_resolve"] {
+            assert!(library.contains(language), "{language} is the library's: {library:?}");
+        }
+    }
+
+    /// A session keeps a phase program read and lowered while its file reads as it did (decision 0729): its runs after
+    /// an edit of the phase program read the edited program, a session's run reads what a run of no session reads.
+    #[test]
+    fn a_sessions_phase_program_is_read_again_once_its_file_changed() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("phases-kept");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "def f():\n    return 1\n").unwrap();
+        let phase = |prefix: &str| format!("#include \"core.rerail\"\n.phase p1\n.export def\n.decl def(s: symbol)\ndef(@cat(\"{prefix}\", x)) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n");
+        std::fs::write(phases.join("p1.rerail"), phase("alpha")).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy() });
+        let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(".decl p1__def(s: symbol)\n.decl r(s: symbol)\nr(s) :- p1__def(s).\n.output r\n").unwrap()).unwrap();
+        let run = || {
+            crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+            crate::code_rule_dsl::logic::plan::output::shown(&out, "r").unwrap()
+        };
+        let session = crate::code_rule_dsl::logic::plan::corpus::session::start(&dir.join("session")).unwrap();
+        let first = run();
+        assert_eq!(run(), first, "the kept phase program, the same rows");
+        std::fs::write(phases.join("p1.rerail"), phase("omega_edited")).unwrap();
+        let edited = run();
+        drop(session);
+        let fresh = run();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(first.len() == 1 && first[0].concat().contains("alpha"), "the first phase program's rows: {first:?}");
+        let edited_text = edited.iter().map(|r| r.concat()).collect::<String>();
+        assert!(edited.len() == 1 && edited_text.contains("omega") && !edited_text.contains("alpha"), "the edited phase program's rows: {edited:?}");
+        assert_eq!(fresh, edited, "a run of no session reads the same");
+    }

@@ -234,7 +234,7 @@ mod tests {
                 if let Err(r) = rerail_c_lean::tape_of_tokens(&x.text, &x.toks, rerail_c_lean::Dialect::C) {
                     let at = match r {
                         rerail_c_lean::Refusal::Parse(p) | rerail_c_lean::Refusal::Lex(p) => p as usize,
-                        rerail_c_lean::Refusal::TooLarge => 0,
+                        rerail_c_lean::Refusal::TooLarge | rerail_c_lean::Refusal::Stopped(_) => 0,
                     };
                     let text = String::from_utf8_lossy(&x.text[at.saturating_sub(160)..(at + 80).min(x.text.len())]).into_owned();
                     refused.push(format!("{} {d:?}: {r:?}\n  ...{}", k.display(), text.replace('\n', "\n  ")));

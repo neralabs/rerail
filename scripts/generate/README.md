@@ -15,6 +15,9 @@ The convention:
 - Fixture oracles are the exception: their generators sit beside the expected output they write under
   `fixtures/<family>/<feature>/` and `packs/<id>/upstream/<tool>/` (see [fixtures/README.md](../../fixtures/README.md)),
   and are not listed here.
+- Pack rule tables are the other exception: a table of facts a shipped rule includes,
+  `packs/<id>/rules/lib/<table>.rerail`, is written by a `gen-*.py` of the `.rerail` workbench, beside the JSON originals
+  it reads in `docs/rule-syntax/packs/<id>/`, and is listed under "Pack rule tables" below.
 
 `<tools>` below is a directory with the pinned npm packages installed (`npm install --prefix <tools> <package>@<version>`),
 and `<design-source>` a checkout of Nera's design-system source, whose design tokens (`web/src/index.css`, `fonts.css`)
@@ -91,6 +94,8 @@ exemption `engine-layout`).
 | Generated file | Generator | Command |
 |---|---|---|
 | `docs/code-rule-dsl-reference.html` | `scripts/generate/docs/code-rule-dsl-reference.mjs` | Partly generated, so it keeps its name and carries no header: the prose is written by hand; `fill` rewrites the example figures, `figures` and `coverage --write` the relations figure and the coverage heatmap between their `begin`/`end` markers. `npm run check:reference` and `npm run test:reference` check it |
+| `docs/pull-request-rubric/README.md` | `scripts/generate/docs/pull-request-rubric.mjs` | `node scripts/generate/docs/pull-request-rubric.mjs`, from `pull-request.scoring-spec.yaml` and `review-notes.yaml` beside it; keeps its name, since GitHub and the docs site show it as the folder's page. Each reading is stamped with the two files' SHA-256, and `--check` exits 1 when a stamp is not that of the files as they stand |
+| `docs/pull-request-rubric/rubric.html` | `scripts/generate/docs/pull-request-rubric.mjs` | as `docs/pull-request-rubric/README.md`; the illustrated page, self-contained, published as it is |
 
 ## Embedding model (`model/`, Git LFS for the weights)
 
@@ -103,35 +108,68 @@ exemption `engine-layout`).
 
 ## Pack rules
 
+A shipped rule, `packs/<id>/rules/<rule>.rerail`, is written by hand. The generators below write JSON documents: the
+originals the shipped rules were translated from, `docs/rule-syntax/packs/<id>/originals/<rule>.json`, which the
+translation proof compares them with and no pack ships, and the candidates and probes, which stay JSON. A change to an
+original is carried into its translation by hand.
+
 | Generated file | Generator | Command |
 |---|---|---|
-| `packs/node/rules/` | `scripts/generate/packs/node_policies.py` | `python3 scripts/generate/packs/node_policies.py [--tools <dir>] [--root <dir>]` (eslint-plugin-n 18.4.1, globals 17.13.0): the ports in its `SHIPPED`, every one but `n-no-process-exit.json`, which is written by hand; the other ports go to `packs/node/candidates/rules/`. Writes `suppress.eslint`, and `suppress.oxlint` for the rules oxlint 1.88.0's `node` plugin implements; copies each violation's `suppress.biome` from the committed document. A document keeps its committed revision when nothing else changes; a shipped one that changes gets the next revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
-| `packs/node/candidates/rules/` | `scripts/generate/packs/node_policies.py` | as `packs/node/rules/`, for the ports not in `SHIPPED` |
-| `packs/node/candidates/probes/rules/` | `scripts/generate/packs/node_policies.py` | as `packs/node/rules/` |
-| `packs/typescript/rules/vitest-expect-expect.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | `node scripts/generate/packs/typescript-vitest-policies.mjs` (reads no tools; writes the three @vitest/eslint-plugin 1.6.27 ports). Writes `suppress.eslint` and `suppress.oxlint` (oxlint 1.88.0's `vitest` plugin implements all three); copies each violation's `suppress.biome` from the committed document; a document whose content changes gets the next revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
-| `packs/typescript/rules/vitest-no-disabled-tests.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | as `vitest-expect-expect.json` |
-| `packs/typescript/rules/vitest-no-focused-tests.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | as `vitest-expect-expect.json` |
-| `packs/python/rules/bandit-b401-import-telnetlib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | `node scripts/generate/packs/python-bandit-import-blacklist.mjs` (reads no tools; writes the 13 ports of Bandit 1.9.4's import blacklist, B401 to B415, from its qualnames). A port marked `candidate` goes to `packs/python/candidates/rules/`, and one that moves leaves no copy behind; only the document moves, so the rest of a promotion (`conformance.json`, `pack.json`, README, changeset, anchors pin) is by hand, as `docs/adding-rules-to-a-pack.md` lists; a document whose content changes gets the next revision. `test/scripts/generate/python-bandit-import-blacklist.test.mjs` fails when one is stale |
-| `packs/python/rules/bandit-b402-import-ftplib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b405-import-xml-etree.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b406-import-xml-sax.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b407-import-xml-expat.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b408-import-xml-minidom.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b409-import-xml-pulldom.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b411-import-xmlrpclib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b413-import-pycrypto.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/python/rules/bandit-b415-import-pyghmi.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/node/originals/` | `scripts/generate/packs/node_policies.py` | `python3 scripts/generate/packs/node_policies.py [--tools <dir>] [--root <dir>]` (eslint-plugin-n 18.4.1, globals 17.13.0): the originals of the ports in its `SHIPPED`, every one but `n-no-process-exit.json`, which is written by hand; the other ports go to `packs/node/candidates/rules/`. Writes `suppress.eslint`, and `suppress.oxlint` for the rules oxlint 1.88.0's `node` plugin implements; copies each violation's `suppress.biome` from the committed document. A document keeps its committed revision when nothing else changes; an original that changes gets the next revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
+| `packs/node/candidates/rules/` | `scripts/generate/packs/node_policies.py` | as `docs/rule-syntax/packs/node/originals/`, for the ports not in `SHIPPED` |
+| `packs/node/candidates/probes/rules/` | `scripts/generate/packs/node_policies.py` | as `docs/rule-syntax/packs/node/originals/` |
+| `docs/rule-syntax/packs/typescript/originals/vitest-expect-expect.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | `node scripts/generate/packs/typescript-vitest-policies.mjs` (reads no tools; writes the originals of the three @vitest/eslint-plugin 1.6.27 ports). Writes `suppress.eslint` and `suppress.oxlint` (oxlint 1.88.0's `vitest` plugin implements all three); copies each violation's `suppress.biome` from the committed document; a document whose content changes gets the next revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
+| `docs/rule-syntax/packs/typescript/originals/vitest-no-disabled-tests.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | as `vitest-expect-expect.json` |
+| `docs/rule-syntax/packs/typescript/originals/vitest-no-focused-tests.json` | `scripts/generate/packs/typescript-vitest-policies.mjs` | as `vitest-expect-expect.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b401-import-telnetlib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | `node scripts/generate/packs/python-bandit-import-blacklist.mjs` (reads no tools; writes the 13 ports of Bandit 1.9.4's import blacklist, B401 to B415, from its qualnames: the originals of the shipped ones). A port marked `candidate` goes to `packs/python/candidates/rules/`, and one that moves leaves no copy behind; only the JSON document moves, so the rest of a promotion (the translation, `conformance.json`, `pack.json`, README, changeset, anchors pin) is by hand, as `docs/adding-rules-to-a-pack.md` lists; a document whose content changes gets the next revision. `test/scripts/generate/python-bandit-import-blacklist.test.mjs` fails when one is stale |
+| `docs/rule-syntax/packs/python/originals/bandit-b402-import-ftplib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b405-import-xml-etree.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b406-import-xml-sax.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b407-import-xml-expat.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b408-import-xml-minidom.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b409-import-xml-pulldom.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b411-import-xmlrpclib.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b413-import-pycrypto.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
+| `docs/rule-syntax/packs/python/originals/bandit-b415-import-pyghmi.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
 | `packs/python/candidates/rules/bandit-b403-import-pickle.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
 | `packs/python/candidates/rules/bandit-b404-import-subprocess.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
 | `packs/python/candidates/rules/bandit-b412-import-httpoxy.json` | `scripts/generate/packs/python-bandit-import-blacklist.mjs` | as `bandit-b401-import-telnetlib.json` |
-| `packs/next/rules/` | `scripts/generate/packs/next-policies.mjs` | `node scripts/generate/packs/next-policies.mjs` (reads no tools): every document; a port that fails its fixtures or the port readiness gates goes to `packs/next/candidates/rules/` instead (none today). Writes `suppress.eslint`, and `suppress.oxlint` for the rules oxlint 1.88.0's `nextjs` plugin implements; copies each violation's `suppress.biome` from the committed document and keeps its revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
-| `packs/next/conformance.json` | `scripts/generate/packs/next-policies.mjs` | as `packs/next/rules/`: its `capabilities` and `rules` lists; the rest is written by hand |
-| `packs/next/pack.json` | `scripts/generate/packs/next-policies.mjs` | as `packs/next/rules/`: its `rules` list, keeping each entry's hand-written fields (examples, mode, on); the rest is written by hand |
+| `docs/rule-syntax/packs/next/originals/` | `scripts/generate/packs/next-policies.mjs` | `node scripts/generate/packs/next-policies.mjs` (reads no tools): every original; a port that fails its fixtures or the port readiness gates goes to `packs/next/candidates/rules/` instead (none today). Writes `suppress.eslint`, and `suppress.oxlint` for the rules oxlint 1.88.0's `nextjs` plugin implements; copies each violation's `suppress.biome` from the committed document and keeps its revision. Run `biome-suppression.mjs` after it, which updates `suppress.biome` |
+| `packs/next/conformance.json` | `scripts/generate/packs/next-policies.mjs` | as `docs/rule-syntax/packs/next/originals/`: its `capabilities` and `rules` lists, a ported rule's `policy` its `.rerail` document; the rest is written by hand |
+| `packs/next/pack.json` | `scripts/generate/packs/next-policies.mjs` | as `docs/rule-syntax/packs/next/originals/`: its `rules` list, each `document` the rule's `.rerail` file, keeping each entry's hand-written fields (examples, mode, on); the rest is written by hand |
 | `packs/next/candidates/probes/` | `scripts/generate/packs/next-probes.mjs` | `node scripts/generate/packs/next-probes.mjs`: the whole probe pack, `conformance.json`, `rules/`, `labels/fixtures/` and `labels/fixtures.expected.json` |
-| `packs/react/rules/` | `scripts/generate/packs/react-policies.mjs` | `node scripts/generate/packs/react-policies.mjs` (reads no tools): the documents of `SPECS` in `scripts/generate/packs/react-specs.mjs`, its input; the ports `react-specs.mjs` lists in `HAND_WRITTEN`, and the pack's own architecture rules it lists in `OWN`, are written by hand. A spec with `candidate: true` goes to `packs/react/candidates/rules/` (none today). Writes `suppress.eslint`, `suppress.oxlint` for the rules oxlint 1.88.0's `react` plugin implements, and `suppress.biome` for the rules `conformance/biome-same-sources.generated.ts` lists. A document keeps its committed revision when nothing else changes; a shipped one that changes gets the next revision |
-| `packs/react/conformance.json` | `scripts/generate/packs/react-policies.mjs` | as `packs/react/rules/`; lists the specs and the `HAND_WRITTEN` ports, and `OWN` as `own` |
+| `docs/rule-syntax/packs/react/originals/` | `scripts/generate/packs/react-policies.mjs` | `node scripts/generate/packs/react-policies.mjs` (reads no tools): the originals of `SPECS` in `scripts/generate/packs/react-specs.mjs`, its input; the originals of the ports `react-specs.mjs` lists in `HAND_WRITTEN`, and of the pack's own architecture rules it lists in `OWN`, are written by hand. A spec with `candidate: true` goes to `packs/react/candidates/rules/` (none today). Writes `suppress.eslint`, `suppress.oxlint` for the rules oxlint 1.88.0's `react` plugin implements, and `suppress.biome` for the rules `conformance/biome-same-sources.generated.ts` lists. A document keeps its committed revision when nothing else changes; an original that changes gets the next revision |
+| `packs/react/conformance.json` | `scripts/generate/packs/react-policies.mjs` | as `docs/rule-syntax/packs/react/originals/`; lists the specs and the `HAND_WRITTEN` ports, a ported rule's `policy` its `.rerail` document, and `OWN` as `own` |
 | `packs/react/candidates/probes/rules/` | `scripts/generate/packs/react-probes.mjs` | `node scripts/generate/packs/react-probes.mjs`; the probe pack's `conformance.json` and `labels/` are written by hand, and the run fails when `conformance.json` does not list exactly its probes |
-| `conformance/biome-same-sources.generated.ts` | `scripts/generate/packs/biome-suppression.mjs` | as `native/crates/lang_ecma/src/code_rule_dsl/suppress/biome_registry.generated.rs`; the run also sets `suppress.biome` on every violation of `packs/<id>/rules/` and `packs/<id>/candidates/` that carries `suppress.eslint`, bumping a shipped document's revision when it changes |
+| `conformance/biome-same-sources.generated.ts` | `scripts/generate/packs/biome-suppression.mjs` | as `native/crates/lang_ecma/src/code_rule_dsl/suppress/biome_registry.generated.rs`; the run also sets `suppress.biome` on every violation of `docs/rule-syntax/packs/<id>/originals/` and of the `rules/` directories of `packs/<id>/candidates/` that carries `suppress.eslint`, bumping an original's revision when it changes |
+
+## Pack rule tables
+
+Each generator is a script of the `.rerail` workbench in `docs/rule-syntax/packs/<id>/`: it reads the JSON original
+beside it (and, where the row says so, the upstream tool's own data), and the `check-*.py` beside it round-trips the
+table against the original. They need Python 3 and nothing else unless the row names a tool.
+
+| Generated file | Generator | Command |
+|---|---|---|
+| `docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail` | `docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` | `python3 docs/rule-syntax/packs/javascript/gen-eslint-no-irregular-whitespace.py` (a reference table no rule includes, kept beside its scripts: the rule writes its regex out, and the check script compares the two) |
+| `packs/javascript/rules/lib/unicorn-prefer-node-protocol.modules.rerail` | `docs/rule-syntax/packs/javascript/gen-unicorn-prefer-node-protocol.py` | `python3 docs/rule-syntax/packs/javascript/gen-unicorn-prefer-node-protocol.py` |
+| `packs/next/rules/lib/next-no-unwanted-polyfillio.facts.rerail` | `docs/rule-syntax/packs/next/gen-polyfillio.py` | `python3 docs/rule-syntax/packs/next/gen-polyfillio.py` |
+| `packs/node/rules/lib/n-no-deprecated-api.facts.rerail` | `docs/rule-syntax/packs/node/gen-node-tables.py` | `python3 docs/rule-syntax/packs/node/gen-node-tables.py --plugin <dir> --globals <file>`, `<dir>` eslint-plugin-n 18.4.1 unpacked (`npm pack eslint-plugin-n@18.4.1`), `<file>` the globals package's `globals.json`; the same run writes `n-no-unsupported-features-es-builtins.facts.rerail` |
+| `packs/node/rules/lib/n-no-unsupported-features-es-builtins.facts.rerail` | `docs/rule-syntax/packs/node/gen-node-tables.py` | as `n-no-deprecated-api.facts.rerail` |
+| `packs/node/rules/lib/n-no-unsupported-features-node-builtins.facts.rerail` | `docs/rule-syntax/packs/node/gen-node-builtins.py` | `python3 docs/rule-syntax/packs/node/gen-node-builtins.py --plugin <dir>`, `<dir>` eslint-plugin-n 18.4.1 unpacked |
+| `packs/php/rules/lib/phpcs-generic-php-deprecated-functions.facts.rerail` | `docs/rule-syntax/packs/php/gen-deprecated-functions.py` | `python3 docs/rule-syntax/packs/php/gen-deprecated-functions.py` |
+| `packs/python/rules/lib/ruff-air301-airflow3-removal.names.rerail` | `docs/rule-syntax/packs/python/gen-ruff-air301-airflow3-removal.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-air301-airflow3-removal.py` |
+| `packs/python/rules/lib/ruff-air302-airflow3-moved-to-provider.moved.rerail` | `docs/rule-syntax/packs/python/gen-ruff-air302-airflow3-moved-to-provider.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-air302-airflow3-moved-to-provider.py` |
+| `packs/python/rules/lib/ruff-air312-airflow3-suggested-to-move-to-provider.moved.rerail` | `docs/rule-syntax/packs/python/gen-ruff-air312-airflow3-suggested-to-move-to-provider.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-air312-airflow3-suggested-to-move-to-provider.py` |
+| `packs/python/rules/lib/ruff-icn001-unconventional-import-alias.aliases.rerail` | `docs/rule-syntax/packs/python/gen-ruff-icn001-unconventional-import-alias.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-icn001-unconventional-import-alias.py` |
+| `packs/python/rules/lib/ruff-npy002-numpy-legacy-random.methods.rerail` | `docs/rule-syntax/packs/python/gen-ruff-npy002-numpy-legacy-random.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-npy002-numpy-legacy-random.py` |
+| `packs/python/rules/lib/ruff-npy201-numpy2-deprecation.members.rerail` | `docs/rule-syntax/packs/python/gen-ruff-npy201-numpy2-deprecation.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-npy201-numpy2-deprecation.py` |
+| `packs/python/rules/lib/ruff-ruf001-ambiguous-unicode-character-string.confusables.rerail` | `docs/rule-syntax/packs/python/gen-ruff-ruf001-ambiguous-unicode-character-string.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-ruf001-ambiguous-unicode-character-string.py` |
+| `packs/python/rules/lib/ruff-ruf013-implicit-optional.stdlib.rerail` | `docs/rule-syntax/packs/python/gen-ruff-ruf013-implicit-optional.py` | `RUFF_SRC=<ruff checkout> python3 docs/rule-syntax/packs/python/gen-ruff-ruf013-implicit-optional.py`, `<ruff checkout>` astral-sh/ruff at 0be08a206f9c3180afd3e93bcc792ed5cb1f4db1 (Ruff 0.16.9), whose `known_stdlib.rs` it reads |
+| `packs/python/rules/lib/ruff-up035-deprecated-import.moves.rerail` | `docs/rule-syntax/packs/python/gen-ruff-up035-deprecated-import.py` | `python3 docs/rule-syntax/packs/python/gen-ruff-up035-deprecated-import.py` |
+| `packs/react/rules/lib/react-no-unknown-property.props.rerail` | `docs/rule-syntax/packs/react/gen-react-no-unknown-property.py` | `python3 docs/rule-syntax/packs/react/gen-react-no-unknown-property.py` |
+| `packs/sql/rules/lib/sqlfluff-rf04-references-keywords.facts.rerail` | `docs/rule-syntax/packs/sql/gen-keywords.py` | `python3 docs/rule-syntax/packs/sql/gen-keywords.py`; the same run writes `sqlfluff-rf06-references-quoting.facts.rerail` |
+| `packs/sql/rules/lib/sqlfluff-rf06-references-quoting.facts.rerail` | `docs/rule-syntax/packs/sql/gen-keywords.py` | as `sqlfluff-rf04-references-keywords.facts.rerail` |
 
 ## Tests
 

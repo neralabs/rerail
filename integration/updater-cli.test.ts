@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { execFile, spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
@@ -43,6 +43,19 @@ async function packageManifest(root = "."): Promise<PackageManifest> {
   const value = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as Record<string, unknown>;
   if (typeof value.name !== "string" || typeof value.version !== "string") throw new Error("Invalid package manifest");
   return { name: value.name, version: value.version };
+}
+
+/**
+ * A copy, in `folder`, of what `npm pack` packs from this checkout, with the lockfile and scripts its prepack and
+ * postpack run on. npm runs those in the folder it packs, and they rewrite package.json and the plugin manifests in
+ * place (scripts/release/shrinkwrap-pack.mjs, scripts/build/stamp-plugin-versions.mjs): packed in the checkout, the
+ * CLI and daemon another integration file runs from it meanwhile read a package.json half written, and fail.
+ */
+async function packageSource(folder: string): Promise<string> {
+  const { stdout } = await runNpm(["pack", "--dry-run", "--json", "--ignore-scripts"]);
+  const [{ files }] = JSON.parse(stdout) as [{ files: Array<{ path: string }> }];
+  for (const path of [...files.map(file => file.path), "package-lock.json", "scripts"]) await cp(path, join(folder, path), { recursive: true });
+  return folder;
 }
 
 function laterPatch(version: string, steps: number): string {
@@ -266,8 +279,9 @@ describe("Rerail managed launcher", () => {
     const packed = JSON.parse(await readFile(join(engines, "engine-packages.json"), "utf8")) as { packages: Array<{ suffix: string; name: string; file: string }> };
     const engine = packed.packages.find(({ suffix }) => suffix === nativePlatformSuffix());
     if (engine === undefined) throw new Error(`native/ has no engine for ${nativePlatformSuffix()}: npm run build:native builds it`);
+    const source = await packageSource(join(packageRoot, "source"));
     // npm as Rerail starts it: on Windows npm is a npm.cmd script, which only a shell runs.
-    await runNpm(["pack", "--pack-destination", packageRoot], { env: { ...process.env, RERAIL_ENGINE_PACKAGES: engines } });
+    await runNpm(["pack", "--pack-destination", packageRoot], { cwd: source, env: { ...process.env, RERAIL_ENGINE_PACKAGES: engines } });
     const archive = join(packageRoot, `${manifest.name.slice(1).replace("/", "-")}-${manifest.version}.tgz`);
     const consumer = join(packageRoot, "consumer");
     // A clean install from the tarball's declared dependencies, so one missing from package.json fails here; packages
@@ -362,11 +376,11 @@ describe("Rerail managed launcher", () => {
       "Installing @acme/rerail-pack-sql@0.9.0…",
       "Installing @neralabs/rerail-pack-typescript@0.9.0…",
     ]);
-    // A third party's pack goes by its package name, and its new version waits for approval again. Typescript's 1.0.0
+    // A third party's pack goes by its package name, and says Rerail has not reviewed it. Typescript's 1.0.0
     // is for a later core, so it moves to 0.9.0.
     expect(current.stdout.endsWith([
       "Updated 2 rule packs; every repository that adds one runs its new rules:",
-      "  @acme/rerail-pack-sql 0.2.0 → 0.9.0 (Rerail has not reviewed it: its rules run in Log until you approve this version, rerail rules approve @acme/rerail-pack-sql)",
+      "  @acme/rerail-pack-sql 0.2.0 → 0.9.0 (Rerail has not reviewed it)",
       "  typescript 0.1.0 → 0.9.0",
       "",
     ].join("\n"))).toBe(true);

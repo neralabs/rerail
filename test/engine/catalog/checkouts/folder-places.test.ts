@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { physicalPath, storedPath } from "../../../../src/engine/catalog/checkout-control.js";
+import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { FolderPlaces, type PlaceWatch } from "../../../../src/engine/catalog/checkouts/folder-places.js";
 import { nativeTreeWatch, type TreeWatch } from "../../../../src/engine/code-rule/tree-watch.js";
 import { linkFolder } from "../../../support/platform/links.js";
@@ -45,42 +45,76 @@ class FakeWatch implements PlaceWatch {
 }
 
 /** The answers the disk gives for `path`, as main asks them at every look-up. */
-function disk(path: string): [string, string, boolean] {
-  return [storedPath(path), physicalPath(path), existsSync(path)];
+function disk(path: string): [string, boolean] {
+  return [physicalPath(path), existsSync(path)];
 }
 
-function answers(places: FolderPlaces, path: string): [string, string, boolean] {
-  return [places.worktreeRoot(path), places.physical(path), places.exists(path)];
+function answers(places: FolderPlaces, path: string): [string, boolean] {
+  return [places.physical(path), places.exists(path)];
+}
+
+/** The places' answers for a checkout a session registers: held first, as `CheckoutRegistrations` holds it. */
+function held(places: FolderPlaces, path: string): [string, boolean] {
+  places.hold(path);
+  return answers(places, path);
 }
 
 /** The next stretch of work, as the next event's: the places take the watch's notices once per stretch. */
 const nextUse = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 describe("FolderPlaces with the watch's notices handed over", () => {
-  it("keeps a watched worktree folder's place until a notice that its watch ended or lost its notices", async () => {
+  it("watches nothing it is asked about, only a held checkout's folder, until its release", () => {
+    const root = scratch();
+    const worktree = folder(join(root, "w1"));
+    for (const platform of ["linux", "win32", "darwin"] as const) {
+      const watch = new FakeWatch();
+      const places = new FolderPlaces({ watch, platform });
+      expect(answers(places, worktree)).toEqual(disk(worktree));
+      expect([...watch.watched]).toEqual([]);
+      places.hold(worktree);
+      places.hold(worktree);
+      expect([...watch.watched]).toEqual([worktree]);
+      places.release(worktree);
+      expect([...watch.watched]).toEqual([]);
+      // A release forgets the answer: the folder moved after it is the disk's.
+      places.hold(worktree);
+      places.release(worktree);
+      renameSync(worktree, join(root, "moved"));
+      expect(answers(places, worktree)).toEqual(disk(worktree));
+      renameSync(join(root, "moved"), worktree);
+    }
+  });
+
+  it("keeps a held worktree folder's place until a notice that its watch ended or lost its notices", async () => {
     const root = scratch();
     const worktree = folder(join(root, "w1"));
     const watch = new FakeWatch();
     // A platform whose watch reports a move before the next look-up (macOS keeps nothing: the next case).
     const places = new FolderPlaces({ watch, platform: process.platform === "win32" ? "win32" : "linux" });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     expect([...watch.watched]).toEqual([worktree]);
 
     // Moved with no notice yet: the kept answer stands, which is what the notice exists for.
     renameSync(worktree, join(root, "moved"));
     await nextUse();
-    expect(places.worktreeRoot(worktree)).toBe(worktree);
+    expect(places.physical(worktree)).toBe(worktree);
     expect(places.exists(worktree)).toBe(true);
 
-    for (const notice of [{ ended: true, lost: false }, { ended: false, lost: true }]) {
-      watch.queued.push({ root: worktree, ...notice });
-      await nextUse();
-      expect(answers(places, worktree)).toEqual(disk(worktree));
-      expect(watch.watched.has(worktree)).toBe(false);
-      folder(worktree);
-      expect(answers(places, worktree)).toEqual(disk(worktree));
-      removeFolderSync(worktree);
-    }
+    // Ended: forgotten and let go, until the next hold. Lost: forgotten, and looked up again under the standing watch.
+    watch.queued.push({ root: worktree, ended: true, lost: false });
+    await nextUse();
+    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(watch.watched.has(worktree)).toBe(false);
+    folder(worktree);
+    expect(held(places, worktree)).toEqual(disk(worktree));
+    expect(watch.watched.has(worktree)).toBe(true);
+    removeFolderSync(worktree);
+    watch.queued.push({ root: worktree, ended: false, lost: true });
+    await nextUse();
+    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(watch.watched.has(worktree)).toBe(true);
+    folder(worktree);
+    expect(answers(places, worktree)).toEqual(disk(worktree));
   });
 
   it("keeps nothing on the way through a link, for a missing folder, where the watch refuses, or on macOS", async () => {
@@ -89,10 +123,10 @@ describe("FolderPlaces with the watch's notices handed over", () => {
     const linked = join(root, "linked");
     linkFolder(target, linked);
     const watch = new FakeWatch();
-    const places = new FolderPlaces({ watch });
-    expect(answers(places, linked)).toEqual(disk(linked));
-    expect(answers(places, join(root, "missing"))).toEqual(disk(join(root, "missing")));
-    expect(watch.watched.size).toBe(0);
+    const places = new FolderPlaces({ watch, platform: "linux" });
+    expect(held(places, linked)).toEqual(disk(linked));
+    expect(held(places, join(root, "missing"))).toEqual(disk(join(root, "missing")));
+    expect([...watch.watched]).toEqual([target]);
 
     const other = folder(join(root, "other"));
     removeFolderSync(linked);
@@ -102,13 +136,16 @@ describe("FolderPlaces with the watch's notices handed over", () => {
 
     watch.refuse = true;
     const plain = folder(join(root, "plain"));
-    places.worktreeRoot(plain);
+    places.hold(plain);
     renameSync(plain, join(root, "plain-moved"));
     expect(answers(places, plain)).toEqual(disk(plain));
 
-    const mac = new FolderPlaces({ watch: new FakeWatch(), platform: "darwin" });
+    // macOS watches a held folder too, for the walks, but keeps no answer: a move there may come after the look-up.
+    const macWatch = new FakeWatch();
+    const mac = new FolderPlaces({ watch: macWatch, platform: "darwin" });
     const kept = folder(join(root, "mac"));
-    mac.worktreeRoot(kept);
+    mac.hold(kept);
+    expect([...macWatch.watched]).toEqual([kept]);
     renameSync(kept, join(root, "mac-moved"));
     expect(answers(mac, kept)).toEqual(disk(kept));
   });
@@ -117,9 +154,10 @@ describe("FolderPlaces with the watch's notices handed over", () => {
     const root = scratch();
     const worktree = folder(join(root, "w1"));
     const places = new FolderPlaces();
-    places.worktreeRoot(worktree);
+    places.hold(worktree);
     renameSync(worktree, join(root, "moved"));
     expect(answers(places, worktree)).toEqual(disk(worktree));
+    places.release(worktree);
   });
 });
 
@@ -138,7 +176,7 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
     const root = scratch();
     const worktree = folder(join(root, "wt", "w1"));
     const places = new FolderPlaces({ watch: engineWatch() });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
 
     const elsewhere = folder(join(root, "elsewhere"));
     renameSync(worktree, join(root, "w1-old"));
@@ -149,7 +187,7 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
     removeFolderSync(worktree);
     renameSync(join(root, "w1-old"), worktree);
     await nextUse();
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     expect(answers(places, worktree)).toEqual(disk(worktree));
 
     // The folder above renamed, and a link to where it went put in its place: the same folder, another path.
@@ -163,13 +201,13 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
     const root = scratch();
     const worktree = folder(join(root, "w1"));
     const places = new FolderPlaces({ watch: engineWatch() });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     removeFolderSync(worktree);
     await nextUse();
     expect(answers(places, worktree)).toEqual(disk(worktree));
     folder(worktree);
     await nextUse();
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     expect(answers(places, worktree)).toEqual(disk(worktree));
     renameSync(worktree, join(root, "w1-away"));
     await nextUse();
@@ -183,7 +221,7 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
     const worktree = join(root, "w1");
     linkFolder(first, worktree);
     const places = new FolderPlaces({ watch: engineWatch() });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     removeFolderSync(worktree);
     linkFolder(second, worktree);
     await nextUse();
@@ -199,7 +237,7 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
       for (const name of ["locked", "locked-moved"]) if (existsSync(join(root, name))) chmodSync(join(root, name), 0o755);
     });
     const places = new FolderPlaces({ watch: engineWatch() });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     renameSync(join(root, "locked"), join(root, "locked-moved"));
     await nextUse();
     expect(answers(places, worktree)).toEqual(disk(worktree));
@@ -209,10 +247,10 @@ describe.skipIf(!exact || nativeTreeWatch() === undefined)("FolderPlaces with th
     const root = scratch();
     const worktree = folder(join(root, "w1"));
     const places = new FolderPlaces({ watch: engineWatch() });
-    expect(answers(places, worktree)).toEqual(disk(worktree));
+    expect(held(places, worktree)).toEqual(disk(worktree));
     renameSync(worktree, join(root, "W1"));
     await nextUse();
     expect(answers(places, worktree)).toEqual(disk(worktree));
-    expect(places.worktreeRoot(worktree)).toBe(join(root, "W1"));
+    expect(places.physical(worktree)).toBe(join(root, "W1"));
   });
 });

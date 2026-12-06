@@ -132,7 +132,7 @@ describe("a folder outside Git", () => {
     mkdirSync(folder);
     const db = database(root);
 
-    for (let session = 0; session < 3; session += 1) expect(recordCheckout(db, folder).git).toBe(false);
+    for (let session = 0; session < 3; session += 1) expect(recordCheckout(db, folder, "person").git).toBe(false);
 
     expect(locateCalls(folder) + vi.mocked(gitText).mock.calls.filter(([cwd]) => cwd === folder).length).toBe(0);
   });
@@ -166,7 +166,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     const db = database(root);
-    const recorded = recordCheckout(db, worktree);
+    const recorded = recordCheckout(db, worktree, "person");
     await removeFolder(main);
     expect(gitTop(worktree), "Git refuses the worktree: its .git file names a Git folder that went with the main checkout").toBeUndefined();
     vi.mocked(runGit).mockClear();
@@ -188,7 +188,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     const db = database(root);
-    const recorded = recordCheckout(db, worktree);
+    const recorded = recordCheckout(db, worktree, "person");
     renameSync(main, join(root, "away"));
     const { mkdirSync: actualMkdir } = await vi.importActual<typeof import("node:fs")>("node:fs");
     // A folder outside Git gets its id file's folder made once its location is read: the main checkout comes back then.
@@ -198,7 +198,7 @@ describe("a linked worktree whose main checkout was deleted", () => {
     };
     vi.mocked(mkdirSync).mockImplementationOnce(comeBack as typeof mkdirSync);
 
-    expect(recordCheckout(db, worktree).cloneId).toBe(recorded.cloneId);
+    expect(recordCheckout(db, worktree, "person").cloneId).toBe(recorded.cloneId);
   });
 
   it.for([
@@ -239,7 +239,7 @@ describe("a linked worktree whose .git file names its Git folder by a relative p
     expect(gitTop(link), "Git joins the path to the folder the link leads to").toBe(gitTop(worktree));
 
     expect(repositoryIdentityLocation(link)).toMatchObject({ git: true, workspaceRoot: gitTop(link) });
-    expect(recordCheckout(database(root), link).git).toBe(true);
+    expect(recordCheckout(database(root), link, "person").git).toBe(true);
     expect(existsSync(join(worktree, ".rerail")), "the id file of a folder outside Git").toBe(false);
   });
 
@@ -262,7 +262,7 @@ describe("a folder Git places in a repository with no work tree", () => {
     const folder = make(root);
     git(folder, "remote", "add", "origin", "https://github.com/example/demo.git");
 
-    const recorded = recordCheckout(database(root), folder);
+    const recorded = recordCheckout(database(root), folder, "person");
 
     expect(recorded).toMatchObject({ git: false, repositoryKey: "remote:github.com/example/demo" });
   });

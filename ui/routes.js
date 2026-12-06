@@ -3,9 +3,10 @@
  *
  * The query names the repository the page shows (`?repository=<key>&checkout=<path>`) and the selected session
  * (`sessionId=<id>`, with the `host` it ran in); every route keeps that scope. The hash names the view: `#overview`
- * (the default), `#pack/<packId>`, `#created` (rules created by you), `#packs` (the catalog), `#packs?review=1` (the
+ * (the default), `#pack/<packId>`, `#created` (Custom rules), `#packs` (the catalog), `#packs?review=1` (the
  * review before starting), `#create`, `#history` (`?rule=<id>` narrows it to one rule, `?outcome=logged|steered|declined` sets
- * its chip), `#sessions` (`?filter=violations|declined` sets its chip; an old `in-progress` opens All), `#settings`
+ * its chip, `?attribution=unattributed` lists only the rule's violations no agent claimed), `#sessions`
+ * (`?filter=violations|declined` sets its chip; an old `in-progress` opens All), `#settings`
  * (`?section=about` scrolls to About Rerail),
  * `#merge` (Merge Assist; `?conflict=<id>` brings that conflict into view, as the session's line links it), and
  * `#rule/<id>`: a rule's sheet over the current view (the coding agent's steer links here). Links from steers, the CLI
@@ -22,6 +23,7 @@
  * @property {string} [pack]         The pack a `pack` route shows.
  * @property {string} [filterRule]   The rule History is narrowed to.
  * @property {Outcome} [outcome]     History by rule's chip (`history` routes only).
+ * @property {"unattributed"} [attribution] History lists only the rule's unattributed violations (`history` routes only).
  * @property {SessionFilter} [sessionFilter] History by session's chip (`sessions` routes only).
  * @property {string} [rule]         The rule whose sheet is open.
  * @property {string} [session]      The session Sessions selects.
@@ -63,7 +65,10 @@ const QUERY_READERS = {
   packs: params => (params.get("review") === "1" ? { view: "review" } : {}),
   history: params => {
     const filterRule = params.get("rule"), outcome = params.get("outcome");
-    return { ...(filterRule ? { filterRule } : {}), ...(own(OUTCOMES, outcome) ? { outcome } : {}) };
+    return {
+      ...(filterRule ? { filterRule } : {}), ...(own(OUTCOMES, outcome) ? { outcome } : {}),
+      ...(params.get("attribution") === "unattributed" ? { attribution: "unattributed" } : {}),
+    };
   },
   sessions: params => {
     const sessionFilter = own(SESSION_FILTER, params.get("filter"));
@@ -105,7 +110,10 @@ export function hashOf(route) {
   switch (route.view) {
     case "pack": return `pack/${encode(route.pack ?? "")}`;
     case "review": return "packs?review=1";
-    case "history": return `history${query([["outcome", own(OUTCOMES, route.outcome) ? route.outcome : undefined], ["rule", route.filterRule || undefined]])}`;
+    case "history": return `history${query([
+      ["outcome", own(OUTCOMES, route.outcome) ? route.outcome : undefined], ["rule", route.filterRule || undefined],
+      ["attribution", route.attribution === "unattributed" ? "unattributed" : undefined],
+    ])}`;
     case "sessions": return `sessions${query([["filter", own(SESSION_FILTER_PARAM, route.sessionFilter)]])}`;
     case "merge": return `merge${query([["conflict", route.conflict || undefined]])}`;
     default: return route.view ?? "overview";

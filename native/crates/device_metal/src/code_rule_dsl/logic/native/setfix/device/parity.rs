@@ -410,7 +410,7 @@ fn text_tests(r: &Rels) -> Vec<Case> {
     for op in crate::code_rule_dsl::logic::strings::TESTS {
         for p in pats {
             let rx = op.ends_with("rx");
-            if rx != (p.contains('^') || p.contains('$') || p.contains('{') || p.contains("(?")) && !(rx && !p.is_empty()) {
+            if rx != (p.contains('^') || p.contains('$') || p.contains('{') || p.contains("(?")) && (!rx || p.is_empty()) {
                 continue;
             }
             for want in [1, 0] {

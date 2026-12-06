@@ -19,6 +19,7 @@
 use crate::kinds::{K, f};
 use crate::lex::{Extra, Lexer, NO_NL, R, Refusal, T, Tok, w};
 use crate::{Dialect, Tape, key, unkey};
+use rerail_tape_format::guard::{self, Guard};
 use rerail_tape_format::{Checkpoint, Redo, Sink, Widths, Writer};
 
 mod cpp;
@@ -193,8 +194,8 @@ struct P<'a> {
     splits: Vec<(usize, Tok)>,
     /// How many times the tokens ahead were lexed again (a directive's argument).
     relexes: u32,
-    budget: &'a dyn Fn() -> bool,
-    ticks: u32,
+    /// The parse's token cap and budget, checked as the parse moves and as tokens are buffered.
+    guard: Guard<'a>,
 }
 
 /// Where a parse that may not hold started (`P::mark`, `P::reset`).
@@ -218,29 +219,29 @@ struct Mark {
     targ_later: u8,
 }
 
-/// `src` parsed.
-pub fn parse(src: &[u8], dialect: Dialect) -> R<Tape> {
-    parse_from(src, None, dialect, &mut crate::sink(dialect)).map(crate::written)
+/// `src` parsed within `guard`.
+pub fn parse(src: &[u8], dialect: Dialect, guard: Guard<'_>) -> R<Tape> {
+    parse_from(src, None, dialect, Some(guard), &mut crate::sink(dialect)).map(crate::written)
 }
 
 /// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
 pub fn parse_into<Out>(src: &[u8], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
-    parse_from(src, None, dialect, finish)
+    parse_from(src, None, dialect, None, finish)
 }
 
 /// `src` parsed from the tokens `given` (ending in `Eof`), which are `src`'s: the lexer is not run.
 pub fn parse_tokens(src: &[u8], given: &[Tok], dialect: Dialect) -> R<Tape> {
     debug_assert!(given.last().is_some_and(|t| t.kind == T::Eof));
-    parse_from(src, Some(given), dialect, &mut crate::sink(dialect)).map(crate::written)
+    parse_from(src, Some(given), dialect, None, &mut crate::sink(dialect)).map(crate::written)
 }
 
 /// [`parse_tokens`], the writer finished by `finish`.
 pub fn parse_tokens_into<Out>(src: &[u8], given: &[Tok], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
     debug_assert!(given.last().is_some_and(|t| t.kind == T::Eof));
-    parse_from(src, Some(given), dialect, finish)
+    parse_from(src, Some(given), dialect, None, finish)
 }
 
-fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
+fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let cpp = dialect == Dialect::Cpp;
     let lx = Lexer::new(src, cpp);
     if let Some(at) = lx.blocks.first_nul() {
@@ -250,6 +251,7 @@ fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, finish: 
     loop {
         let w = {
             let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(given.map_or(src.len(), |g| g.len()), &budget));
             let mut p = P {
                 src,
                 lx: &lx,
@@ -279,11 +281,13 @@ fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, finish: 
                 poisoned: None,
                 splits: Vec::new(),
                 relexes: 0,
-                budget: &budget,
-                ticks: 0,
+                guard,
             };
-            p.ahead();
-            if let Err(r) = p.program() {
+            let parsed = guard::run(|| {
+                p.ahead();
+                p.program()
+            });
+            if let Err(r) = parsed.map_err(Refusal::Stopped)? {
                 return Err(match r {
                     Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
                     r => r,
@@ -506,8 +510,10 @@ fn kind_of(k: u16) -> K {
 impl<'a> P<'a> {
     // ---- Tokens.
 
+    /// The buffer filled to token `k` ahead: a step of the guard (as `ahead` is).
     #[inline(always)]
     fn fill(&mut self, k: usize) {
+        self.guard.step();
         while self.toks.len() <= self.i + k {
             if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
                 return;
@@ -535,32 +541,33 @@ impl<'a> P<'a> {
         const BATCH: usize = 16;
         if let Some(t) = self.toks.last().filter(|t| t.kind == T::Eof) {
             let t = *t;
+            self.guard.tokens(self.toks.len());
             self.toks.push(t);
             return;
         }
         if let Some(g) = self.given {
             // The given tokens a batch at a time (`next` is the next one's index there).
             let n = BATCH.min(g.len() - self.next);
+            self.guard.tokens(self.toks.len() + n.saturating_sub(1));
             self.toks.extend_from_slice(&g[self.next..self.next + n]);
             self.next += n;
             return;
         }
-        let cap = self.given.map_or(self.src.len(), |g| g.len()) + AHEAD + 16;
-        if self.toks.len() > cap {
-            self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: 0, end: 0, nl: 0 });
-            return;
-        }
+        self.guard.tokens(self.toks.len());
         let prev = self.next;
         self.next = self.lx.run(self.next, &mut self.extras, &mut self.toks, BATCH);
+        self.guard.tokens(self.toks.len().saturating_sub(1));
         if self.next <= prev && !self.toks.last().is_some_and(|t| t.kind == T::Eof) {
             self.toks.push(Tok { kind: T::Eof, word: u8::MAX, start: prev as u32, end: prev as u32, nl: 0 });
         }
     }
 
     /// The buffer holds the next token and `AHEAD` more, from the moment the parse moves
-    /// (`bump`, `reset`, a relex): a look that near needs no check.
+    /// (`bump`, `reset`, a relex): a look that near needs no check. Every move passes here, so it
+    /// is the guard's step.
     #[inline(always)]
     fn ahead(&mut self) {
+        self.guard.step();
         if self.toks.len() <= self.i + AHEAD {
             self.refill();
         }
@@ -664,10 +671,7 @@ impl<'a> P<'a> {
     /// The next token read, its extras before it written.
     #[inline(always)]
     fn tick(&mut self) -> R<()> {
-        self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks & 4095 == 0 && (self.budget)() {
-            return Err(Refusal::TooLarge);
-        }
+        self.guard.step();
         Ok(())
     }
 
@@ -962,6 +966,30 @@ impl<'a> P<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rerail_tape_format::guard::Stop;
+
+    fn guarded(src: &[u8], guard: Guard<'_>) -> Option<Refusal> {
+        parse(src, Dialect::C, guard).err()
+    }
+
+    /// A file the parser reads is refused where its budget is spent (before the parse, or as it
+    /// goes) or its buffer holds the guard's cap.
+    #[test]
+    fn the_guard_stops_the_parse() {
+        let never = || false;
+        let one = b"int a;\n";
+        assert_eq!(guarded(one, Guard::new(one.len(), &never)), None);
+        assert_eq!(guarded(one, Guard::new(one.len(), &|| true)), Some(Refusal::Stopped(Stop::Deadline)));
+        assert_eq!(guarded(one, Guard::with_cap(3, &never)), Some(Refusal::Stopped(Stop::Runaway)));
+        let many = one.repeat(4000);
+        let reads = std::cell::Cell::new(0);
+        let spent_later = || {
+            reads.set(reads.get() + 1);
+            reads.get() > 1
+        };
+        assert_eq!(guarded(&many, Guard::new(many.len(), &never)), None);
+        assert_eq!(guarded(&many, Guard::new(many.len(), &spent_later)), Some(Refusal::Stopped(Stop::Deadline)));
+    }
 
     /// The hash tables hold `kinds::DROPPED_C`'s and `DROPPED_CPP`'s keys, and no other key.
     #[test]

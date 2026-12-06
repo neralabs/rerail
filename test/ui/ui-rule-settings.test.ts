@@ -129,6 +129,47 @@ describe("the page's rule setting writes", () => {
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 503/u));
   });
 
+  it("sets a rule's mode at every folder it is added at, and puts it back when the write fails", async () => {
+    const saving = page().setMode(["eslint:no-var"], "log", "Log only.");
+
+    expect(stored("eslint:no-var").rule.mode).toBe("log");
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toEqual({
+      repository: "A", checkout: "/work/a", folder: "", owner: "repository", targets: [{ kind: "rule", id: "eslint:no-var" }], mode: "log",
+    });
+    writes()[0]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ folder: "web", targets: [{ kind: "rule", id: "eslint:no-var" }], mode: "log" });
+    writes()[1]!.answer(200, {});
+    await saving;
+    expect(toast).toHaveBeenCalledWith("Log only.");
+
+    const failing = page().setMode(["eslint:no-var"], "steer", "Steer.");
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    writes()[2]!.answer(503, { error: "daemon restarting" });
+    await failing;
+    expect(stored("eslint:no-var").rule.mode).toBe("log");
+  });
+
+  it("keeps a later mode when an earlier mode write fails after it was chosen", async () => {
+    const first = page().setMode(["eslint:no-var"], "log", "Log only.");
+    const second = page().setMode(["eslint:no-var"], "steer", "Steer.");
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "daemon restarting" });
+    await first;
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ folder: "", mode: "steer" });
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    writes()[2]!.answer(200, {});
+    await second;
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+  });
+
   // Review finding F6: a write the daemon never answers fails after a while, so later clicks for the repository go out.
   it("gives up on a write the daemon never answers and sends the next one", async () => {
     vi.useFakeTimers();
@@ -254,5 +295,109 @@ describe("the page's rule setting writes", () => {
       expect(folders()).toEqual(["", "web"]);
       expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Couldn’t save\. PUT \/api\/repository\/settings answered 500/u));
     });
+  });
+});
+
+// Review findings on pull request 1346: Custom rules' All switch is one change, for both kinds it holds, and its toast
+// counts the rows that switched.
+describe("Custom rules' All switch", () => {
+  const NOT_ON_DISK = "the change was made, but Rerail could not confirm it is on the disk (EIO)";
+  let requests: Request[] = [];
+  const writes = () => requests.filter(r => r.method === "PUT");
+  const toast = vi.fn();
+  // As the page decides it: a change to the checkout's own rules belongs to this worktree, any other to the repository.
+  const page = () => settingWrites({ toast, invalidate: () => {}, owner: packId => (packId === "worktree" ? "checkout" : "repository") });
+  const stored = (id: string) => (data.rules as Map<string, StoredRule>).get(id)!;
+  const ownRule = (id: string) => entry(id, "", {
+    source: { kind: "pack", id: "worktree", packId: "worktree" }, onSource: { by: "pack-start", packId: "worktree" },
+  });
+  const keptRule = (id: string) => entry(id, "", { source: { kind: "rerail_rule", id }, onSource: inRepository("", "rule") });
+  const switchAllOff = () => page().setCustomEnabled("worktree", ["local:a", "local:b"], false, n => `All ${n} custom rules are off.`, "Couldn’t turn the custom rules off");
+
+  beforeEach(() => {
+    requests = [];
+    toast.mockReset();
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", (_input: URL, init: { method?: string; body?: string } = {}) => {
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      requests.push({
+        method: init.method ?? "GET",
+        body: init.body === undefined ? undefined : JSON.parse(init.body),
+        answer: (status, body) => resolve(new Response(body === undefined ? null : JSON.stringify(body), { status })),
+      });
+      return promise;
+    });
+    data.repository = null;
+    changeScope({ repository: "A", checkout: "/work/a" });
+    data.rules = toStoredRules([ownRule("money-in-cents"), keptRule("local:a"), keptRule("local:b")]);
+    data.attachedPacks = new Map([["worktree", [""]]]);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    data.rules = new Map();
+    data.attachedPacks = new Map();
+  });
+
+  it("shows every row switched at once, writes the repo's rules for the worktree and then the others for the repository, and says so once", async () => {
+    const saving = switchAllOff();
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([false, false, false]);
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toMatchObject({ owner: "checkout", targets: [{ kind: "pack", id: "worktree" }], on: false });
+    writes()[0]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ owner: "checkout", targets: [{ kind: "rule", id: "money-in-cents" }], on: null });
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes()[2]!.body).toMatchObject({
+      owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }], on: false,
+    });
+    writes()[2]!.answer(200, {});
+    await saving;
+
+    expect(toast.mock.calls).toEqual([["All 3 custom rules are off."]]);
+  });
+
+  it("sends nothing more after a write that fails, puts every row back, and never says all are off", async () => {
+    const saving = switchAllOff();
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "daemon restarting" });
+    await saving;
+
+    expect(writes()).toHaveLength(1);
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([true, true, true]);
+    expect(toast.mock.calls).toEqual([[expect.stringMatching(/^Couldn’t turn the custom rules off\. PUT \/api\/repository\/settings answered 503/u)]]);
+  });
+
+  it("still writes the rules on this computer after a change the daemon made but could not confirm on the disk", async () => {
+    const saving = switchAllOff();
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "not-on-disk", message: NOT_ON_DISK });
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    expect(writes()[2]!.body).toMatchObject({ owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }] });
+    writes()[2]!.answer(200, {});
+    await saving;
+
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([false, false, false]);
+    // The daemon's words are the toast: the change was made.
+    expect(toast.mock.calls).toEqual([["The change was made, but Rerail could not confirm it is on the disk (EIO)."]]);
+  });
+
+  // A row switches only when a write is sent for it, and the toast counts only those rows.
+  it("leaves the repo's rules as they are while their pack's folder is still loading, writes the others, and counts only those", async () => {
+    // A folder still loading is its promise (attachments.js), not yet a string.
+    data.attachedPacks = new Map([["worktree", [new Promise<string>(() => {}) as unknown as string]]]);
+    const saving = switchAllOff();
+    expect(["money-in-cents", "local:a", "local:b"].map(id => stored(id).enabled)).toEqual([true, false, false]);
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]!.body).toMatchObject({ owner: "repository", targets: [{ kind: "rule", id: "local:a" }, { kind: "rule", id: "local:b" }] });
+    writes()[0]!.answer(200, {});
+    await saving;
+    expect(writes()).toHaveLength(1);
+    expect(toast.mock.calls).toEqual([["All 2 custom rules are off."]]);
   });
 });

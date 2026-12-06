@@ -4,7 +4,7 @@ import { open, readFile, stat, rm, type FileHandle } from "node:fs/promises";
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createSecureContext } from "node:tls";
-import type { AddressInfo, Server as NetServer } from "node:net";
+import type { AddressInfo, Server as NetServer, Socket } from "node:net";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 import { Readable } from "node:stream";
@@ -13,11 +13,16 @@ import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
+import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
-import { DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, dashboardLink, lookupDaemon, relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type NativeStatus } from "../runtime/daemon-control.js";
+import {
+  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
+  relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
+} from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
 import { watchHeap } from "./heap-ceiling.js";
+import { watchResidentMemory } from "./memory-ceiling.js";
 import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.js";
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
@@ -29,9 +34,9 @@ import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.j
 import { startHistorySync, type HistorySync, type HistorySyncOptions } from "./history-sync.js";
 import type { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { getRequestListener } from "@hono/node-server";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { accessCapability, createRerailApi, hostAllowlist, publicHostSet, requestBodyLimit } from "../api/http.js";
+import { accessCapability, createRerailApi, DashboardAccessCodes, hostAllowlist, publicHostSet, requestBodyLimit } from "../api/http.js";
 import { createRerailMcpHandler } from "../api/mcp.js";
 import type { RerailApiStores } from "../api/operation.js";
 import type { PublishedRulePackReader } from "../engine/catalog/rule-packs.js";
@@ -43,6 +48,9 @@ import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
+import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
+import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
@@ -85,10 +93,23 @@ interface RepositoriesRead {
  * How long a client has to send its headers, then its whole request. Both bound receiving the request only, never how
  * long a handler takes to answer, so no response is cut short: `/mcp` answers each POST with one JSON body (no SSE
  * stream: `mcp.ts`), and the dashboard's change stream (`GET /api/changes`) is a GET received at once and answered for
- * as long as the page shows. Between requests a kept-alive connection is closed by Node's `keepAliveTimeout`, not
- * these. Loopback carries the largest native body in well under 60 seconds.
+ * as long as the page shows. Loopback carries the largest native body in well under 60 seconds.
+ *
+ * Between requests a kept-alive connection is its client's to close (`keepAliveTimeout: 0`): only the client knows
+ * whether a next request comes. A client whose event loop is held while the daemon closes the connection sends that
+ * request before it reads the close, and the request fails unread: an MCP SDK client holds its loop for seconds in
+ * `listTools()` while it compiles every tool's output check, then sends its first call at once. Clients close the
+ * connections they leave idle, and the peer probes below end one whose client is gone.
  */
-const HTTP_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 60_000 } as const;
+const HTTP_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 60_000, keepAliveTimeout: 0 } as const;
+/**
+ * How long a connection may carry nothing before the system starts asking its peer whether it is still there (TCP
+ * keepalive): a peer that answers none of the probes is gone, and the system closes the connection. Only a request
+ * that waits this long meets it, such as a session's held `await-deliveries`: a client whose network drops, or whose
+ * machine sleeps, sends no close, and the probes are then what ends its request, so its session's lease runs again. A
+ * peer that answers costs one probe and its answer each period, which the system sends with no wake of the daemon.
+ */
+const PEER_PROBE_AFTER_MS = 30_000;
 const INTERNAL_ERROR_MESSAGE = "The Rerail daemon could not answer this request; daemon.log in the Rerail home has the cause.";
 
 export interface RerailDaemonOptions {
@@ -110,15 +131,27 @@ export interface RerailDaemonOptions {
   publicHosts?: readonly string[];
   /** `0` asks the OS for a free port; omitted, the remembered port, else the default one, unless another process holds it. */
   port?: number;
+  /**
+   * The port a daemon started in place of another tries first: the one that daemon held, so a dashboard link shown for
+   * it still answers. When it cannot be had, the start goes on as `port` says; an explicit `port` other than 0 wins.
+   * Taken, it is not written to `portFile`: it stays the port of the daemon this one replaced.
+   */
+  preferredPort?: number;
   /** Where the port the daemon listens on is remembered, so dashboard links outlive a restart. */
   portFile?: string;
   /**
-   * Where a loopback daemon keeps its access capability across restarts. Omitted, or for a daemon reachable from other
-   * machines (bound off loopback, or answering a `--public-host`), every start mints a new one.
+   * Where a loopback daemon records the access capability it minted for this start, replacing the last start's. Omitted,
+   * or for a daemon reachable from other machines (bound off loopback, or answering a `--public-host`), nothing is
+   * written. Every start mints a new capability either way.
    */
   accessTokenFile?: string;
   /** The access capability to require, in place of a recorded or minted one; embedding and tests pass their own. */
   accessToken?: string;
+  /**
+   * Opens a dashboard link a command asked the daemon to open (`DAEMON_OPEN_PATH`), in the Orca tab it names, if any;
+   * `openLinkForCommand` by default. Tests pass their own, which opens nothing.
+   */
+  openPage?: (link: string, orcaTabId: string | undefined) => Promise<LinkOpening>;
   /** Directory holding the page. Omit to serve `/api` and `/healthz` alone. */
   uiRoot?: string;
   /** `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. */
@@ -166,6 +199,12 @@ export interface RerailDaemonOptions {
    * asks npm and `update` is null.
    */
   updateChecks?: () => { newest(): DaemonHealth["update"]; stop(): void };
+  /**
+   * The channel `update-state.json` records, the one this computer's Rerail and rule packs update from, read on every
+   * `/healthz` (`updateChannel`). A managed install's
+   * entry point passes set-up's, whether or not it checks for updates; omitted, as for a checkout's daemon, it is null.
+   */
+  updateChannel?: () => string | undefined;
   /**
    * Keeps what a coding agent's status line shows drawn ahead of time, from the daemon's `stores`, until the daemon
    * closes and stops it. The daemon's entry point passes presentation's (`keepClaudeStatusFiles`), a layer above the
@@ -265,24 +304,67 @@ async function listen(server: DaemonServer, port: number, host: string): Promise
   await listening.promise;
 }
 
+/** The ports a start may listen on: the one asked for (`port`), the one to try first, and the one the home remembers. */
+interface ListenPorts {
+  port: number | undefined;
+  preferred: number | undefined;
+  remembered: number | undefined;
+}
+
 /**
- * An explicit port is bound or fails. Without one the daemon prefers the port it last listened on, then the default
- * port, and when those cannot be had, takes a free port instead; clients find it through the state file, never by the
- * port number. Held (EADDRINUSE) or refused (EACCES: Windows reserves port ranges for Hyper-V and moves them across
- * restarts) both move on; the remembered port moves on whatever its error, since only a deleted file would undo it.
+ * An explicit port other than 0 is bound or fails. Otherwise the daemon first tries the port of the daemon it was
+ * started in place of (`preferred`), then, without `port`, the port it last listened on and the default port, and when
+ * those cannot be had, takes a free port instead; clients find it through the state file, never by the port number. Held
+ * (EADDRINUSE) or refused (EACCES: Windows reserves port ranges for Hyper-V and moves them across restarts) both move
+ * on; the preferred and remembered ports move on whatever their error, since each is only a wish. Answers the port
+ * tried first when another process held it, unless the start asked for any free port (`port` 0): dashboard links and
+ * open tabs point there, so that process receives what they send, and the move must be shown, not made silently.
  */
-async function listenPreferred(server: DaemonServer, port: number | undefined, remembered: number | undefined, host: string): Promise<void> {
-  if (port !== undefined) return await listen(server, port, host);
-  for (const preferred of new Set([remembered ?? DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_PORT])) {
-    try {
-      return await listen(server, preferred, host);
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (preferred !== remembered && code !== "EADDRINUSE" && code !== "EACCES") throw error;
-    }
+async function listenPreferred(server: DaemonServer, ports: ListenPorts, host: string): Promise<number | undefined> {
+  if (ports.port !== undefined && ports.port !== 0) {
+    await listen(server, ports.port, host);
+    return undefined;
+  }
+  let taken: number | undefined;
+  let first = true;
+  for (const candidate of candidatePorts(ports)) {
+    const failure = await listenFailure(server, candidate, ports, host);
+    if (failure === undefined) return taken;
+    if (first && ports.port !== 0 && errorCode(failure) === "EADDRINUSE") taken = candidate;
+    first = false;
   }
   await listen(server, 0, host);
+  return taken;
 }
+
+/**
+ * Why the server does not listen on `candidate`, when the start moves on to the next port; undefined once it listens. A
+ * wish (the preferred or the remembered port) moves on whatever its error; the default port only when it is held or
+ * refused, and any other error is thrown.
+ */
+async function listenFailure(server: DaemonServer, candidate: number, ports: ListenPorts, host: string): Promise<unknown> {
+  try {
+    await listen(server, candidate, host);
+    return undefined;
+  } catch (error) {
+    if (candidate !== ports.preferred && candidate !== ports.remembered && !portTaken(error)) throw error;
+    return error;
+  }
+}
+
+/** The ports `listenPreferred` tries in order before a free one: the preferred port, then, without `port` 0, the remembered and the default. */
+function candidatePorts({ port, preferred, remembered }: ListenPorts): Set<number> {
+  const fallback = port === 0 ? [] : [remembered ?? DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_PORT];
+  return new Set(preferred === undefined ? fallback : [preferred, ...fallback]);
+}
+
+/** Whether a listen failed because the port is held (EADDRINUSE) or refused (EACCES), which moves a start on. */
+function portTaken(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === "EADDRINUSE" || code === "EACCES";
+}
+
+const errorCode = (error: unknown): unknown => (error instanceof Error && "code" in error ? error.code : undefined);
 
 async function readRememberedPort(portFile: string): Promise<number | undefined> {
   try {
@@ -317,6 +399,17 @@ function foundInstead(text: string | undefined): string {
  */
 const errorStack = (error: unknown): string => (error instanceof Error ? error.stack ?? error.message : String(error));
 
+/**
+ * Whether a started daemon writes the port it listens on (`port`) as the one links point at, in place of `remembered`.
+ * Not after a start that asked for any free port (`0`), which takes a throwaway one, nor for the port it tried first
+ * (`preferredPort`), which was the replaced daemon's: a later start keeps the port the person or the default made the
+ * home's. A port given as `port`, and one a start went on to past the port it tried first, are written as before.
+ */
+function remembersPort(options: Pick<RerailDaemonOptions, "port" | "preferredPort">, port: number, remembered: number | undefined): boolean {
+  if (options.port === 0 || port === remembered) return false;
+  return options.port !== undefined || port !== options.preferredPort;
+}
+
 /** Remembering the port is a convenience: a failed write leaves the daemon running and is only reported. */
 async function rememberPort(portFile: string, port: number): Promise<void> {
   try {
@@ -326,32 +419,22 @@ async function rememberPort(portFile: string, port: number): Promise<void> {
   }
 }
 
-const ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
-
 /** A fresh 256-bit capability, URL-safe. */
 function newAccessToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
 /**
- * The capability recorded in `file`, minted and written (mode 0600, the file's whole content) when there is none or it
- * is unreadable or malformed; a replaced one is reported, since every browser that held it must open a new link. A
- * write that fails leaves a per-launch capability: the daemon still runs, every request still needs it, and the
- * browser asks for a new link after the next restart.
+ * A fresh capability, written to `file` (mode 0600, the file's whole content) in place of the last start's, so the file
+ * names the loopback daemon that now runs (`accessTokenKept`). A write that fails is reported and changes nothing else:
+ * every client reads the capability from the state file.
  */
-async function persistentAccessToken(file: string): Promise<string> {
-  try {
-    const recorded = (await readFile(file, "utf8")).trim();
-    if (ACCESS_TOKEN_PATTERN.test(recorded)) return recorded;
-    process.stderr.write(`rerail daemon: ${file} does not hold an access capability; replacing it, so open the dashboard link again\n`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") process.stderr.write(`rerail daemon: could not read ${file}: ${errorText(error)}\n`);
-  }
+async function recordedAccessToken(file: string): Promise<string> {
   const token = newAccessToken();
   try {
     await replaceFile(file, `${token}\n`, { mode: 0o600 });
   } catch (error) {
-    process.stderr.write(`rerail daemon: could not keep the access capability in ${file}: ${errorText(error)}\n`);
+    process.stderr.write(`rerail daemon: could not record the access capability in ${file}: ${errorText(error)}\n`);
   }
   return token;
 }
@@ -381,13 +464,27 @@ function daemonHosts(options: RerailDaemonOptions): { bindHost: string; publicHo
 /**
  * Every request carries the daemon's access capability: `Host`/`Origin` are only what a client claims, and on
  * loopback another user of the machine, or a sandboxed process allowed localhost, reaches the socket as the person
- * would. A loopback daemon keeps its capability in the home across restarts, so a browser that holds it keeps
- * working; one reachable off loopback (`--allow-remote`, or a `--public-host` a reverse proxy forwards) mints a new
- * one on every start.
+ * would. Every start mints a new one, so a capability another process captured (an open dashboard tab sends it to
+ * whatever listens on the daemon's old port once the daemon stops) stops working with the daemon that minted it; open
+ * tabs then need a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
+ * off loopback (`--allow-remote`, or a `--public-host` a reverse proxy forwards) leaves that file alone.
+ *
+ * `earlier`: the capabilities the home's earlier starts recorded, read before this start replaces them: the access-token
+ * file's and daemon.json's. A daemon of this home still running (an older build's, which takes no lock) proves itself
+ * on the engine pipe with its own (`earlierAccessTokens`), so this start never runs beside it.
  */
-async function daemonAccessToken(options: RerailDaemonOptions, remote: boolean): Promise<string> {
-  return options.accessToken
-    ?? (remote || options.accessTokenFile === undefined ? newAccessToken() : await persistentAccessToken(options.accessTokenFile));
+async function daemonAccessToken(options: RerailDaemonOptions, remote: boolean): Promise<{ accessToken: string; earlier: string[] }> {
+  const earlier = await earlierAccessTokens(options);
+  const accessToken = options.accessToken
+    ?? (remote || options.accessTokenFile === undefined ? newAccessToken() : await recordedAccessToken(options.accessTokenFile));
+  return { accessToken, earlier: earlier.filter(token => token !== accessToken) };
+}
+
+/** The capabilities the home's earlier daemon starts recorded: in its access-token file and its daemon.json, each once. */
+async function earlierAccessTokens(options: Pick<RerailDaemonOptions, "accessTokenFile" | "stateFile">): Promise<string[]> {
+  const recorded = options.accessTokenFile === undefined ? undefined : (await readFile(options.accessTokenFile, "utf8").catch(() => "")).trim();
+  const stated = options.stateFile === undefined ? undefined : (await readDaemonState(options.stateFile).catch(() => undefined))?.accessToken;
+  return [...new Set([recorded, stated].filter((token): token is string => token !== undefined && token !== ""))];
 }
 
 function daemonUi(options: RerailDaemonOptions): { uiRoot: string | undefined; ui: DaemonState["ui"] } {
@@ -395,19 +492,65 @@ function daemonUi(options: RerailDaemonOptions): { uiRoot: string | undefined; u
   return { uiRoot, ui: uiRoot === undefined || options.dev === true ? "dev" : "bundled" };
 }
 
+/**
+ * The answer that refuses a `/native/session` request before its body is read: browsers always send Origin, and Rerail
+ * processes always send JSON with the private capability.
+ */
+function nativeRefusal(context: Context, nativeToken: string): Response | undefined {
+  if (context.req.header("origin") !== undefined) return context.json({ error: "native-origin-forbidden" }, 403);
+  if (context.req.header("content-type") !== "application/json") return context.json({ error: "native-content-type-required" }, 415);
+  if (!sameSecret(context.req.header("authorization"), `Bearer ${nativeToken}`)) return context.json({ error: "native-authorization-invalid" }, 403);
+  return undefined;
+}
+
+/** A `/native/session` request's body when it is a JSON object addressed to `workspaceRoot`, else the answer that refuses it. */
+async function nativeBody(context: Context, workspaceRoot: string): Promise<{ body: { workspaceRoot: string } } | { refused: Response }> {
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return { refused: context.json({ error: "native-request-invalid" }, 400) };
+  }
+  if (!addressedBody(body)) return { refused: context.json({ error: "native-request-invalid" }, 400) };
+  if (resolve(body.workspaceRoot) !== workspaceRoot) return { refused: context.json({ error: "native-workspace-mismatch" }, 403) };
+  return { body };
+}
+
+function addressedBody(body: unknown): body is { workspaceRoot: string } {
+  return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
+}
+
 /** What the HTTP app serves. `health` asks the daemon the app ends up behind. */
-function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
-  stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string; nativeToken: string;
-  sessions: NativeSessionServer; workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>;
+function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
+  stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string;
+  accessCodes: DashboardAccessCodes; nativeToken: string; sessions: NativeSessionServer; workspaceRoot: string; uiRoot: string | undefined;
+  health: () => ReturnType<RerailDaemon["health"]>;
 }): Hono {
   const mcp = createRerailMcpHandler(stores, operations, { version: options.version, publicHosts });
   const app = new Hono();
   app.use("*", hostAllowlist(publicHosts));
-  app.use("*", accessCapability(accessToken));
+  app.use("*", accessCapability(accessToken, accessCodes));
   app.use("/api/*", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/mcp", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/native/*", requestBodyLimit(NATIVE_BODY_LIMIT_BYTES));
   app.get("/healthz", context => context.json(health()));
+  // A Rerail process holding the capability asks for a dashboard link's one-time code here; the link never carries the
+  // capability itself.
+  app.post(DAEMON_ACCESS_CODE_PATH, (context) => {
+    context.header("cache-control", "no-store");
+    return context.json({ code: accessCodes.issue() });
+  });
+  // A command whose output a coding agent reads has the daemon open its dashboard: the link's code is minted and used
+  // here, so it never reaches that output, and the daemon's own opener and environment open it.
+  app.use(DAEMON_OPEN_PATH, requestBodyLimit(API_BODY_LIMIT_BYTES));
+  app.post(DAEMON_OPEN_PATH, async (context) => {
+    const state = { url: stores.dashboardOrigin() };
+    const request = dashboardOpenRequest(state, await context.req.json().catch(() => undefined));
+    if (request === undefined) return context.json({ error: "invalid-request", message: "Give the page of this daemon's dashboard to open." }, 400);
+    const link = dashboardLink(state, accessCodes.issue(), request.page);
+    const { opening, reason } = await (options.openPage ?? openLinkForCommand)(link, request.orcaTabId);
+    return context.json(reason === undefined ? { opening } : { opening, reason });
+  });
   const requestShutdown = options.onShutdownRequest;
   if (requestShutdown !== undefined) {
     // The stop Windows has no signal for. The native token is in daemon.json alone, which only this user reads, so a
@@ -424,25 +567,14 @@ function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, ses
   }
 
   app.post("/native/session", async (context) => {
-    // Browsers always send Origin, and Rerail processes always send JSON with the private capability.
-    if (context.req.header("origin") !== undefined) return context.json({ error: "native-origin-forbidden" }, 403);
-    if (context.req.header("content-type") !== "application/json") return context.json({ error: "native-content-type-required" }, 415);
-    if (!sameSecret(context.req.header("authorization"), `Bearer ${nativeToken}`)) {
-      return context.json({ error: "native-authorization-invalid" }, 403);
-    }
-    let body: unknown;
+    const refused = nativeRefusal(context, nativeToken);
+    if (refused !== undefined) return refused;
+    const read = await nativeBody(context, workspaceRoot);
+    if ("refused" in read) return read.refused;
     try {
-      body = await context.req.json();
-    } catch {
-      return context.json({ error: "native-request-invalid" }, 400);
-    }
-    if (body === null || typeof body !== "object" || Array.isArray(body)
-      || !("workspaceRoot" in body) || typeof body.workspaceRoot !== "string") {
-      return context.json({ error: "native-request-invalid" }, 400);
-    }
-    if (resolve(body.workspaceRoot) !== workspaceRoot) return context.json({ error: "native-workspace-mismatch" }, 403);
-    try {
-      return context.json(await sessions.handle(body));
+      // The request's signal ends with its connection, which is how a held `await-deliveries` learns its client went away:
+      // by its close, or by the system's probes when it left with none (`PEER_PROBE_AFTER_MS`).
+      return context.json(await sessions.handle(read.body, context.req.raw.signal));
     } catch (error) {
       return context.json({
         error: "native-request-invalid",
@@ -474,9 +606,12 @@ function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, ses
 function createDaemonServer(options: RerailDaemonOptions, app: Hono): DaemonServer {
   const listener = getRequestListener(app.fetch);
   const handle: RequestListener = (request, response) => void listener(request, response);
-  return options.tls === undefined
+  const server = options.tls === undefined
     ? createServer(HTTP_TIMEOUTS, handle)
     : createHttpsServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
+  // The TCP connection itself, before any TLS: the system's probes go below it.
+  server.on("connection", (socket: Socket) => socket.setKeepAlive(true, PEER_PROBE_AFTER_MS));
+  return server;
 }
 
 /** What a start has running so far, for a failed one to close. */
@@ -571,6 +706,10 @@ export class RerailDaemon {
   readonly #worktreeWalks: RepositoryWorktreeWalks;
   readonly #nativeToken: string;
   readonly #accessToken: string;
+  /** The one-time codes this daemon's dashboard links carry; exchanged for the capability at most once each. */
+  readonly #accessCodes: DashboardAccessCodes;
+  /** The port this start tried first when another process held it ({@link DaemonState.portTaken}). */
+  readonly #portTaken: number | undefined;
   readonly #tlsFingerprint256: string | undefined;
   #closed = false;
   /** The Merge Assist the API and every session share, while the experiment is on: stopped before the database closes. */
@@ -596,8 +735,8 @@ export class RerailDaemon {
   #repositoriesVersion: (() => string) | undefined;
 
   private constructor({
-    server, engineService, kernelSocketPath, stores, options, databasePath, native, ui, workspaceRoot, nativeServer, nativeToken, accessToken, mergeAssist,
-    worktreeWalks, tlsFingerprint256,
+    server, engineService, kernelSocketPath, stores, options, databasePath, native, ui, workspaceRoot, nativeServer, nativeToken, accessToken, accessCodes,
+    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256,
   }: {
     server: DaemonServer;
     engineService: EngineService;
@@ -612,6 +751,8 @@ export class RerailDaemon {
     worktreeWalks: RepositoryWorktreeWalks;
     nativeToken: string;
     accessToken: string;
+    accessCodes: DashboardAccessCodes;
+    portTaken: number | undefined;
     mergeAssist?: MergeAssistRuntime;
     tlsFingerprint256: string | undefined;
   }) {
@@ -633,6 +774,8 @@ export class RerailDaemon {
     this.#worktreeWalks = worktreeWalks;
     this.#nativeToken = nativeToken;
     this.#accessToken = accessToken;
+    this.#accessCodes = accessCodes;
+    this.#portTaken = portTaken;
     this.#mergeAssist = mergeAssist;
     this.#tlsFingerprint256 = tlsFingerprint256;
   }
@@ -641,7 +784,7 @@ export class RerailDaemon {
     // Before anything is opened or bound: a file that holds no certificate is the start's whole failure.
     const tlsFingerprint256 = options.tls === undefined ? undefined : certificateFingerprint(options.tls.cert);
     const { bindHost, publicHosts, remote } = daemonHosts(options);
-    const accessToken = await daemonAccessToken(options, remote);
+    const { accessToken, earlier: earlierTokens } = await daemonAccessToken(options, remote);
     const { uiRoot, ui } = daemonUi(options);
     // A main build's entry point (`runRerailDaemon`) takes the main-instance lease before this start; a checkout or npx
     // build takes none and never names the machine-wide store unless RERAIL_CONTENT_STORE_PATH does. Only the main
@@ -687,6 +830,7 @@ export class RerailDaemon {
         databasePath,
         workspaceRoot,
         accessToken,
+        earlierAccessTokens: earlierTokens,
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
@@ -701,14 +845,16 @@ export class RerailDaemon {
       const nativeToken = randomBytes(32).toString("hex");
       const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
-      const app = daemonApp({ stores, options, publicHosts, accessToken, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
+      const accessCodes = new DashboardAccessCodes();
+      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
       const server = createDaemonServer(options, app);
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
-      await listenPreferred(server, options.port, remembered, bindHost);
+      const portTaken = await listenPreferred(server, { port: options.port, preferred: options.preferredPort, remembered }, bindHost);
+      if (portTaken !== undefined) process.stderr.write(`rerail daemon: port ${portTaken} is held by another process; listening on another port\n`);
       daemon = new RerailDaemon({
         server, engineService, kernelSocketPath: engineService.socketPath, stores, options, databasePath, native, ui, workspaceRoot,
-        nativeServer: sessions, nativeToken, accessToken, tlsFingerprint256, worktreeWalks, ...sharedMergeAssist,
+        nativeServer: sessions, nativeToken, accessToken, accessCodes, portTaken, tlsFingerprint256, worktreeWalks, ...sharedMergeAssist,
       });
       await daemon.#announce(remembered);
       daemon.#statusLines = options.statusLines?.(stores);
@@ -743,8 +889,7 @@ export class RerailDaemon {
     const options = this.#options;
     if (options.stateFile !== undefined) await this.#record(options.stateFile);
     this.#startRemoteSink();
-    // A start that asked for any free port (`0`) takes a throwaway one; it does not replace the port links point at.
-    if (options.portFile !== undefined && options.port !== 0 && this.port !== remembered) await rememberPort(options.portFile, this.port);
+    if (options.portFile !== undefined && remembersPort(options, this.port, remembered)) await rememberPort(options.portFile, this.port);
   }
 
   /** Once nothing can fail the start: checkouts whose folder is gone stop costing every read of their repository. */
@@ -891,10 +1036,16 @@ export class RerailDaemon {
       nativeToken: this.#nativeToken,
       accessToken: this.#accessToken,
       readsSpelling: true,
+      ...(this.#portTaken === undefined ? {} : { portTaken: this.#portTaken }),
       ...(this.#tlsFingerprint256 === undefined ? {} : { tlsFingerprint256: this.#tlsFingerprint256 }),
       ...(this.#options.remoteRefused === undefined ? {} : { remoteRefused: this.#options.remoteRefused }),
       ...(this.#untakenFolder === undefined ? {} : { untakenFolder: this.#untakenFolder }),
     };
+  }
+
+  /** A one-time code for a dashboard link to this daemon (`dashboardLink`), for a browser of the person's own. */
+  dashboardCode(): string {
+    return this.#accessCodes.issue();
   }
 
   health(): DaemonHealth {
@@ -916,6 +1067,7 @@ export class RerailDaemon {
       installedAt: this.#stores.installedAt(),
       experiments: enabledExperiments(),
       update: this.#updateChecks?.newest() ?? null,
+      updateChannel: this.#options.updateChannel?.() ?? null,
     };
   }
 
@@ -981,6 +1133,9 @@ export class RerailDaemon {
       } finally {
         this.#worktreeWalks.close();
         await this.#mergeAssist?.stop();
+        // Once the sessions have closed, which list nested checkouts no more: a checkout's submodules asked again off
+        // the thread end here, with their Git.
+        await stopAskingSubmodules();
         this.#stores.close();
         if (this.#options.stateFile !== undefined) await this.#removeOwnRecord(this.#options.stateFile);
         // Last, once nothing of this daemon is open and its record is gone. Where a step above threw, the process's exit
@@ -1077,6 +1232,8 @@ interface DaemonArguments {
   host: string;
   publicHosts: readonly string[];
   port?: number;
+  /** `--prefer-port`: the port of the daemon this one starts in place of ({@link RerailDaemonOptions.preferredPort}). */
+  preferredPort?: number;
   dev: boolean;
   stateFile?: string;
   /** The checkout native sessions address (`--workspace-root`); the folder it runs in when absent. */
@@ -1488,24 +1645,33 @@ function certificateFingerprint(pem: string): string {
 function parseDaemonArguments(argv: readonly string[]): DaemonArguments {
   const { flags, options } = parseArguments(
     argv,
-    { flags: ["--dev", "--allow-remote", ...DAEMON_TRANSPORT_FLAGS], options: ["--host", "--port", "--state-file", "--workspace-root", "--public-host", ...DAEMON_TRANSPORT_OPTIONS] },
+    { flags: ["--dev", "--allow-remote", ...DAEMON_TRANSPORT_FLAGS], options: ["--host", "--port", "--prefer-port", "--state-file", "--workspace-root", "--public-host", ...DAEMON_TRANSPORT_OPTIONS] },
     (argument) => `Unknown daemon argument: ${argument}`,
   );
   const host = options.get("--host") ?? DEFAULT_DAEMON_HOST;
   assertHostBindable(host, flags.has("--allow-remote"));
   const publicHosts = parsePublicHosts(options.get("--public-host"));
   const { tls } = parseDaemonTransport({ flags, options }, host, publicHosts);
-  const port = options.get("--port");
   const stateFile = options.get("--state-file");
   const workspaceRoot = options.get("--workspace-root");
   return {
     host,
     publicHosts,
-    ...(port === undefined ? {} : { port: parsePort(port) }),
+    ...portArguments(options),
     dev: flags.has("--dev"),
     ...(stateFile === undefined ? {} : { stateFile: resolve(stateFile) }),
     ...(workspaceRoot === undefined ? {} : { workspaceRoot: resolve(workspaceRoot) }),
     ...(tls === undefined ? {} : { tls }),
+  };
+}
+
+/** `--port` and `--prefer-port`, each where it was given. */
+function portArguments(options: ReadonlyMap<string, string>): Pick<DaemonArguments, "port" | "preferredPort"> {
+  const port = options.get("--port");
+  const preferred = options.get("--prefer-port");
+  return {
+    ...(port === undefined ? {} : { port: parsePort(port) }),
+    ...(preferred === undefined ? {} : { preferredPort: parsePort(preferred) }),
   };
 }
 
@@ -1656,17 +1822,30 @@ function daemonPage(arguments_: DaemonArguments): { dev: boolean; uiRoot: string
   return { dev, uiRoot };
 }
 
-/** The daemon options its arguments set only when given: its port, its state file and its TLS material. */
-function optionalDaemonOptions(arguments_: DaemonArguments, tls: DaemonTlsMaterial | undefined): Pick<RerailDaemonOptions, "port" | "stateFile" | "tls"> {
+/** The daemon options its arguments set only when given: its port, the port it tries first, its state file and its TLS material. */
+function optionalDaemonOptions(arguments_: DaemonArguments, tls: DaemonTlsMaterial | undefined): Pick<RerailDaemonOptions, "port" | "preferredPort" | "stateFile" | "tls"> {
   return {
     ...(arguments_.port === undefined ? {} : { port: arguments_.port }),
+    ...(arguments_.preferredPort === undefined ? {} : { preferredPort: arguments_.preferredPort }),
     ...(arguments_.stateFile === undefined ? {} : { stateFile: arguments_.stateFile }),
     ...(tls === undefined ? {} : { tls }),
   };
 }
 
+/**
+ * The arguments a daemon restarting itself (its heap ceiling, the tray's Restart) launches the next one with: its own
+ * (`argv`, its entry script first), with the port it listens on to try first (`--prefer-port`) in place of any it was
+ * given. A daemon started on any free port (`--port 0`, as OMP's and Pi's attach starts it) then comes back on the port
+ * a dashboard link shown for it names, and one another program took meanwhile costs no failed restart.
+ */
+export function relaunchArguments(argv: readonly string[], port: number): string[] {
+  const given = argv.indexOf("--prefer-port");
+  const own = given === -1 ? argv : [...argv.slice(0, given), ...argv.slice(given + 2)];
+  return [...own, "--prefer-port", String(port)];
+}
+
 /** What a started daemon says on stdout, which is daemon.log: where it listens, and what it runs with. */
-function reportStart(daemon: RerailDaemon): void {
+function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): void {
   const health = daemon.health();
   process.stdout.write(`rerail daemon ${health.version} listening at ${daemon.url} (pid ${process.pid})\n`);
   const { tlsFingerprint256 } = daemon.state();
@@ -1679,7 +1858,17 @@ function reportStart(daemon: RerailDaemon): void {
       : `native kernel: unavailable: ${health.native.error}\n`,
   );
   process.stdout.write(`model: ${health.model.message}\n`);
-  const catalog = loadRuleCatalog();
+  if (leftovers.removed.length > 0) process.stdout.write(`removed ${leftovers.removed.length} .rerail child folder(s) a stopped Rerail process left\n`);
+  for (const { folder, error } of leftovers.failed) process.stdout.write(`could not remove ${folder}, which a stopped Rerail process left: ${error}\n`);
+}
+
+/**
+ * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
+ * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
+ * answers meanwhile.
+ */
+async function reportRulePacks(): Promise<void> {
+  const catalog = await withRuleFilesRead(() => loadRuleCatalog());
   const packs = [...catalog.packs.values()].map(pack => `${pack.id}@${pack.version ?? "unversioned"}`);
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
@@ -1705,6 +1894,12 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const mainInstance = build?.kind === "main" ? acquireMainInstance(build) : undefined;
   const { dev, uiRoot } = daemonPage(arguments_);
   const databasePath = defaultRerailDatabasePath();
+  // Read from the environment before anything starts, so a value it does not take stops the start, saying why.
+  const memoryCeiling = daemonMemoryBytes();
+  // The daemon answers every repository's hooks on one thread: the engine reads rule files off it (`rr-rule-reads.ts`).
+  readRuleFilesInBackground();
+  // The folders of `.rerail` children a daemon or command killed outright left behind: copies of source and findings.
+  const leftovers = removeLeftoverChildFolders();
   // A signal (macOS, Linux) or a shutdown request (Windows, where `process.kill` ends a process without running any
   // handler) closes the daemon. `rerail daemon stop` kills a daemon that has not stopped within its wait.
   let shutdown = (): void => undefined;
@@ -1722,7 +1917,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...daemonServices,
     ...optionalDaemonOptions(arguments_, tls),
   });
-  reportStart(daemon);
+  reportStart(daemon, leftovers);
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.
@@ -1731,9 +1926,10 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
       await daemon.close();
     },
     release: () => mainInstance?.release(),
-    // The same arguments and the same launch as `rerail daemon start`, once this daemon's port, socket and state are free.
+    // Its own arguments, trying first the port it listens on, and the same launch as `rerail daemon start`, once this
+    // daemon's port, socket and state are free.
     relaunch: () => {
-      relaunchDaemon(process.argv.slice(1), join(defaultRerailHome(), DAEMON_LOG_FILE));
+      relaunchDaemon(relaunchArguments(process.argv.slice(1), daemon.port), join(defaultRerailHome(), DAEMON_LOG_FILE));
     },
     exit: code => process.exit(code),
     log: line => process.stderr.write(line),
@@ -1749,7 +1945,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
         const page = new URL(state.url);
         if (repository !== undefined) page.searchParams.set("repository", repository);
         if (view !== undefined) page.hash = view;
-        return dashboardLink(state, page.href);
+        return dashboardLink(state, daemon.dashboardCode(), page.href);
       },
       loopback: loopbackBindHost(arguments_.host),
       restart: way.restart,
@@ -1767,5 +1963,16 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
       process.stderr.write(`rerail daemon: heap at ${Math.round(used / 1e6)} MB of its ${Math.round(limit / 1e6)} MB limit; restarting before it runs out\n`);
       way.restart();
     },
+  });
+  // The engine's parsers run in this process: memory they take is outside the heap the watch above reads.
+  watchResidentMemory({
+    ceilingBytes: memoryCeiling,
+    onCeiling: rssBytes => {
+      process.stderr.write(`rerail daemon: resident memory at ${Math.round(rssBytes / 2 ** 20)} MiB, past its ${Math.round(memoryCeiling / 2 ** 20)} MiB ceiling (RERAIL_DAEMON_MEMORY_MB raises it); restarting\n`);
+      way.restart();
+    },
+  });
+  void reportRulePacks().catch((error: unknown) => {
+    process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
   });
 }

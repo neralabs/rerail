@@ -401,12 +401,14 @@ class_base_sym(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al
     !kind(b0, "keyword_argument"), unparen(b0, b),
     (pyi_sym(b, q) ; kind(b, "subscript"), field(b, "value", v), pyi_sym(v, q)).
 // unread_comp_var(a, v, x): in a stub, statement a holds a comprehension whose private loop variable v (named
-// x) is not read inside it: Ruff checks that scope too, and reports v with a's declaration.
+// x) is not read inside it: Ruff checks that scope too, and reports v with a's declaration. A name bound twice in
+// one comprehension (`for _v in () for _v in ()`) is its last binding: the scope keeps that one.
 //   _A: TypeAlias = list[[0 for _y in range(3)]]      unread_comp_var: _y
 .decl unread_comp_var(a: node, v: node, x: symbol)
 unread_comp_var(a, v, x) :- in_stub(a), within(c, a), comp_kind(ck, _), kind(c, ck), child(c, fc, _),
     kind(fc, "for_in_clause"), field(fc, "left", t), (v = t ; within(v, t)), kind(v, "identifier"), text(v, x),
-    prefix("_", x), count : { within(r, c), kind(r, "identifier"), text(r, x), r != v, !in_target(r, c) } = 0.
+    prefix("_", x), count : { within(r, c), kind(r, "identifier"), text(r, x), r != v, !in_target(r, c) } = 0,
+    count : { in_target(o, c), kind(o, "identifier"), text(o, x), o > v } = 0.
 .decl in_target(r: node, c: node)  // r is in a loop target of comprehension c
 in_target(r, c) :- child(c, fc, _), kind(fc, "for_in_clause"), field(fc, "left", t), (r = t ; within(r, t)).
 
@@ -483,11 +485,14 @@ typevar_name(e, x) :- kind(e, "identifier"), text(e, x), within(e, o), kind(o, "
 // one member, and True and 1 are two. Other members compare by tree, so `{1, 3}` and `{1,3}` are one.
 .decl lit_key(m: node, k: number)
 lit_key(m, @tree_digest(m)) :- literal_leaf(_, m), !value(m, _).
-// alias_name(n, x): n declares the type alias x: the statement `x: TypeAlias = …` (n is the assignment), or
-// `type x = …` (n is the name).
+// alias_name(n, x): n is the name declaring the type alias x: in `x: TypeAlias = …` (inside parentheses, `(x): …`,
+// as Ruff places it), or in `type x = …`.
 .decl alias_name(n: node, x: symbol)
-alias_name(a, x) :- kind(a, "assignment"), field(a, "type", t0), type_bare(t0, t), typing_sym(t, "TypeAlias"),
-    field(a, "left", l), plain_target(l, x).
+alias_name(n, x) :- kind(a, "assignment"), field(a, "type", t0), type_bare(t0, t), typing_sym(t, "TypeAlias"),
+    field(a, "left", l), plain_target(l, x), target_name(l, n).
+.decl target_name(t: node, n: node)  // n is the name of plain target t, parentheses off
+target_name(t, t) :- kind(t, "identifier").
+target_name(t, n) :- kind(t, "tuple_pattern"), child(t, c, 0), !child(t, _, 1), target_name(c, n).
 alias_name(n, x) :- kind(st, "type_alias_statement"), field(st, "left", n0), type_bare(n0, n0b),
     (kind(n0b, "identifier"), n = n0b ; kind(n0b, "generic_type"), child(n0b, n, 0)), text(n, x).
 // iter_head(t, x): annotation t, or its subscript's head, is typing.x, typing_extensions.x or collections.abc.x:

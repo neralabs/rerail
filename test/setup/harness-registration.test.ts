@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -276,6 +276,8 @@ describe("Claude Code settings.json", () => {
         "SessionStart",
         "Stop",
         "StopFailure",
+        "SubagentStart",
+        "SubagentStop",
         "UserPromptSubmit",
       ].sort(),
     );
@@ -666,24 +668,40 @@ describe("Claude Code settings.json", () => {
     expect((await readJson(path)).hooks).toEqual({ SessionStart: [{ hooks: [theirs] }] });
   });
 
+  /** What an install holds before its hook first starts (`windowsHookEntry`); each field's first value is its default. */
+  interface WindowsInstall {
+    /** The node set-up's PATH finds first. Claude Code's PATH finds another. */
+    setUpWith?: "another node first" | "the recorded node first";
+    /** What is at the recorded node's path: nothing, for a node gone since set-up ran. */
+    recordedNode?: "a copy of this node" | "a file that is no program" | "nothing";
+    /** Whether the launcher this package ships is in the install. */
+    launcher?: "there" | "gone";
+  }
+
   /**
    * Set-up on Windows with the launcher this package ships and `hookSource` as Claude Code's hook: the recorded node in a
    * folder cmd.exe reads whole only inside quotes, another node first on PATH, and a repository that holds a node.exe of
-   * its own, which the fallback must not run. Gives the entry set-up wrote, the recorded node, and a start of the entry
+   * its own, which the fallback must not run. Gives the recorded node and a start of the entry set-up wrote
    * as Claude Code starts an exec-form hook: no shell, no window, the event on stdin, from the repository.
+   * A case that needs the recorded node or the launcher gone sets up an install without it rather than renaming or
+   * removing a file once a hook has started: Windows may keep a program a process ran from open for a while after that
+   * process ends, and then refuses the rename (EBUSY).
    */
-  async function windowsHookEntry(hookSource: string, setUpWith: "another node first" | "the recorded node first" = "another node first") {
+  async function windowsHookEntry(hookSource: string, install: WindowsInstall = {}) {
+    const { setUpWith = "another node first", recordedNode = "a copy of this node", launcher = "there" } = install;
     const { home, root } = await fixture();
     const launcherPath = join(root, "dist", "harness", "hook-launcher.js");
     const hookPath = join(root, "dist", "hosts", "claude", "claude-hook.js");
     await mkdir(dirname(hookPath), { recursive: true });
     await writeFile(join(root, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0", type: "module" }));
     // The launcher this package ships, in one file.
-    await build({ entryPoints: ["src/harness/hook-launcher.ts"], bundle: true, platform: "node", format: "esm", outfile: launcherPath, logLevel: "silent" });
+    if (launcher === "there") await build({ entryPoints: ["src/harness/hook-launcher.ts"], bundle: true, platform: "node", format: "esm", outfile: launcherPath, logLevel: "silent" });
     await writeFile(hookPath, hookSource);
     const nodePath = join(dirname(home), "node (24) & é", "node.exe");
     await mkdir(dirname(nodePath));
-    await copyFile(process.execPath, nodePath);
+    if (recordedNode === "a copy of this node") await copyFile(process.execPath, nodePath);
+    // A file that is no program: an upgrade cut short, a build for another processor.
+    if (recordedNode === "a file that is no program") await writeFile(nodePath, Buffer.alloc(4096, 0x41));
     const repository = join(dirname(home), "repository");
     await mkdir(repository);
     await copyFile(process.execPath, join(repository, "node.exe"));
@@ -693,8 +711,11 @@ describe("Claude Code settings.json", () => {
     vi.stubEnv("PATH", dirname(process.execPath));
     const settings = await readJson(join(home, ".claude", "settings.json"));
     const [{ hooks: [entry] }] = (settings.hooks as { SessionStart: [{ hooks: [{ command: string; args: string[] }] }] }).SessionStart;
+    // Every install these cases start is set up here, so each one checks that set-up wrote the cmd.exe entry whatever
+    // the install holds: a `node` entry gives the same results in several of them.
+    expect(entry).toEqual(cmdEntry(launcherPath, nodePath, hookPath));
     const start = () => spawnSync(entry.command, entry.args, { cwd: repository, input: "{}", encoding: "utf8", windowsHide: true });
-    return { entry, nodePath, launcherPath, start };
+    return { nodePath, start };
   }
 
   /** Stands in for the hook: answers with the node that runs it, the program its parent process runs and the event. */
@@ -710,7 +731,7 @@ describe("Claude Code settings.json", () => {
   }
 
   it.runIf(process.platform === "win32")("starts a Windows hook in one node where set-up's PATH found the recorded node and Claude Code's finds another", async () => {
-    const { nodePath, start } = await windowsHookEntry(parentReportingHook(), "the recorded node first");
+    const { nodePath, start } = await windowsHookEntry(parentReportingHook(), { setUpWith: "the recorded node first" });
     // The hook's parent is the cmd.exe Claude Code started. A `node` entry would start the launcher on the node Claude
     // Code's PATH finds first, and the launcher would start the recorded node: the hook's parent would be node.exe.
     const run = start();
@@ -725,37 +746,35 @@ describe("Claude Code settings.json", () => {
 
     const recorded = start();
     expect(JSON.parse(recorded.stdout), recorded.stderr).toEqual(answer(nodePath));
-    await rename(nodePath, `${nodePath}.gone`);
-    const fallback = start();
+    // The recorded node gone: an install of its own whose recorded node was never there, so no file is renamed after a
+    // start.
+    const gone = await windowsHookEntry(parentReportingHook(), { recordedNode: "nothing" });
+    const fallback = gone.start();
     expect(fallback.error).toBeUndefined();
     expect(JSON.parse(fallback.stdout), fallback.stderr).toEqual(answer(process.execPath));
   }, 60_000);
 
   it.runIf(process.platform === "win32")("fails a Windows hook open where the recorded node cannot start or ends in a native crash, and shows a missing node.exe or launcher", async () => {
     // A hook that ends in a native crash once it has read the event, as an out-of-memory abort does.
-    const { entry, nodePath, launcherPath, start } = await windowsHookEntry('import { readFileSync } from "node:fs";\nreadFileSync(0);\nprocess.abort();\n');
-    expect(entry.command).toMatch(/cmd\.exe$/iu);
+    const crash = 'import { readFileSync } from "node:fs";\nreadFileSync(0);\nprocess.abort();\n';
+    const { start } = await windowsHookEntry(crash);
     // A `node` entry's launcher, on another node, starts the recorded node as a child and answers each failure below
     // with exit 0: no hook error under every tool call. Claude Code goes on after an empty answer as after `{}`.
     const failedOpen = (run: ReturnType<typeof start>) => expect({ status: run.status, stdout: run.stdout }, run.stderr).toEqual({ status: 0, stdout: "" });
+    // Each state below is an install of its own, set up so before its hook first starts.
     // The recorded node's file is there but is no program: an upgrade cut short, a build for another processor.
-    await rename(nodePath, `${nodePath}.aside`);
-    await writeFile(nodePath, Buffer.alloc(4096, 0x41));
-    failedOpen(start());
+    failedOpen((await windowsHookEntry(crash, { recordedNode: "a file that is no program" })).start());
     // Once it is gone, with no node.exe on PATH, the hook fails as a `node` entry's does where PATH has no node.
-    await rm(nodePath);
+    const gone = await windowsHookEntry(crash, { recordedNode: "nothing" });
     vi.stubEnv("PATH", "");
-    const missing = start();
+    const missing = gone.start();
     expect(missing.status, missing.stderr).not.toBe(0);
     vi.stubEnv("PATH", dirname(process.execPath));
-    await rename(`${nodePath}.aside`, nodePath);
     // The launcher gone with the install it came in: an entry left over shows a hook error, as a `node` entry's does.
-    await rename(launcherPath, `${launcherPath}.gone`);
-    const leftOver = start();
+    const leftOver = (await windowsHookEntry(crash, { launcher: "gone" })).start();
     expect(leftOver.status, leftOver.stderr).toBe(1);
     expect(leftOver.stderr).toContain("Cannot find module");
-    await rename(`${launcherPath}.gone`, launcherPath);
-    // Last, since Windows may keep a crashed program's file open for a while to report the crash.
+    // The recorded node and the launcher there: the hook itself ends in a native crash.
     failedOpen(start());
   }, 60_000);
 
@@ -881,7 +900,7 @@ describe("Claude Code settings.json", () => {
   /** `foreign`'s hooks, then one group per Claude Code event that runs `entry`, laid out as 0.1.3 and later write them. */
   function hooksWith(entry: unknown): Record<string, unknown[]> {
     const tools = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
-    const events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "MessageDisplay", ...tools, "Stop", "StopFailure"];
+    const events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "MessageDisplay", ...tools, "Stop", "StopFailure", "SubagentStart", "SubagentStop"];
     const theirs: Record<string, unknown[]> = foreign.hooks;
     const ours = (event: string) => (tools.includes(event) ? { matcher: "", hooks: [entry] } : { hooks: [entry] });
     return Object.fromEntries(events.map(event => [event, [...(theirs[event] ?? []), ours(event)]]));
@@ -1588,9 +1607,9 @@ describe("Claude Code commands", () => {
       const text = await readFile(join(directory, file), "utf8");
       // Enumerated per invocation: no command may run `daemon`, `mcp-bridge` or anything else the launcher offers.
       expect(text).not.toContain(`Bash(${command} *)`);
-      // `rules import --approve` approves every rule of a dump, and approving is the person's: no grant reaches it.
+      // `rules import` replaces the person's rules, and is theirs: no grant reaches it.
       const allowed = [...(text.match(/^allowed-tools: (.*)$/mu)?.[1] ?? "").matchAll(/Bash\((.*?)\)(?:, |$)/gu)].map(match => match[1]!);
-      for (const line of [`${command} rules import rules.json`, `${command} rules import rules.json --approve`]) {
+      for (const line of [`${command} rules import rules.json`]) {
         expect(allowed.filter(pattern => pattern.endsWith(" *") ? line.startsWith(pattern.slice(0, -1)) : line === pattern)).toEqual([]);
       }
     }
@@ -1612,16 +1631,16 @@ describe("Claude Code commands", () => {
     expect(start).not.toContain("recommended rule packs");
     const manage = await read("rerail-manage");
     expect(manage).toContain(`allowed-tools: Bash(${command} manage --print), Bash(${command} manage)\n`);
-    expect(manage).toContain(`Under Orca (\`ORCA_TAB_ID\` set): run \`${command} manage\`.`);
-    // The URL the agent reads carries no access capability: it is never handed on as the link to the dashboard.
-    expect(manage).toContain("Say where it opened, without the URL");
+    // One `manage` for every case: the daemon opens the page, as an Orca tab under Orca, else in the desktop browser.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Under Orca (`ORCA_TAB_ID` set) the page opens as a tab in the Orca window, else in the desktop browser.");
+    // The command's own words, whether the page opened or not; the URL it prints carries no access code.
+    expect(manage).toContain("Relay exactly what that command printed, word for word");
     expect(manage).toContain("For another browser, run `rerail manage` in a terminal.");
     const create = await read("rerail-create");
     expect(create).toContain(
       `allowed-tools: Bash(${command} rules evidence *), Bash(${command} rules show *), Bash(${command} rules test *), Bash(${command} rules add *)\n`,
     );
-    // Approving a rule is the person's: Claude Code asks them before the agent runs it.
-    expect(create).not.toMatch(/allowed-tools:.*rules approve/u);
     expect(create).toContain("\"$ARGUMENTS\"");
     expect(create).toContain(`Read ${root}/skills/rerail-create/SKILL.md and follow it.`);
     // The removal is never pre-approved: Claude Code asks the person before it runs.
@@ -1731,13 +1750,12 @@ describe("Claude Code commands", () => {
     const cursorStart = await readFile(join(home, ".cursor", "commands", "rerail-start.md"), "utf8");
     const claudeStart = await readFile(join(home, ".claude", "commands", "rerail-start.md"), "utf8");
     expect(codexManage).toContain(`${powershell} manage`);
-    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser already connected to Rerail.");
+    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser connected to Rerail since its daemon last started.");
     expect(cursorStart).toContain(`${powershell} start --relay --powershell`);
     expect(claudeStart).toContain(`'${nodePath}' '${cli}' start --relay\n`);
     expect(claudeStart).not.toContain("--powershell");
     const codexShowMe = await readFile(join(home, ".codex", "skills", "rerail-show-me", "SKILL.md"), "utf8");
-    expect(codexShowMe).not.toContain("<<'EOF'");
-    expect(codexShowMe).toContain("Set-Content -NoNewline -LiteralPath '<file>' -Value @'");
+    expect(codexShowMe).toContain(`${powershell} show-me --json`);
   });
 
   it("writes Claude Code's Windows commands with words Git Bash reads as they are: a `$`, a backtick, a UNC path", async () => {
@@ -2141,8 +2159,8 @@ describe("Codex Rerail skills", () => {
       expect(text).toContain(`---\nname: ${name}\ndescription: ${description}.\n---\n`);
       expect(text).toContain("require_escalated");
     }
-    // Codex's hooks see a shell write, not apply_patch, so its demo writes the file with one shell command.
-    expect(await readFile(skillPath(options.home, "rerail-show-me"), "utf8")).toContain("with one shell command");
+    // Codex's hooks show its apply_patch, so its demo writes the file with it.
+    expect(await readFile(skillPath(options.home, "rerail-show-me"), "utf8")).toContain("with your file edit or write tool");
     expect(await readFile(path, "utf8")).toContain(`\n${options.nodePath} ${join(options.root, "dist", "cli", "cli.js")} session\n`);
     await registerHarnesses({ ...options, harnesses: ["codex"] });
     expect(await backups(path)).toEqual([]);
@@ -2322,7 +2340,9 @@ describe("Cursor hooks.json", () => {
     }
     expect(await readFile(join(directory, "rerail.md"), "utf8")).toContain(`\n${command} session cursor\n`);
     const manage = await readFile(join(directory, "rerail-manage.md"), "utf8");
-    expect(manage).toContain("Cursor with a built-in browser tool");
+    // The daemon opens the page with the code a browser needs; a built-in browser given the URL alone gets the access page.
+    expect(manage).toContain(`\n${command} manage\n`);
+    expect(manage).toContain("Do not open the URL in a built-in browser");
     expect(manage).not.toContain("Orca");
 
     await unregisterHarnesses({ root, home, nodePath, harnesses: ["cursor"] });

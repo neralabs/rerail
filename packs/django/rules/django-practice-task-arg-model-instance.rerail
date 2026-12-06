@@ -30,9 +30,9 @@ TaskArgModelInstance(a, t, x) :- tam_task_call(c, t), tam_arg(c, a), tam_instanc
 tam_send("delay"). tam_send("apply_async"). tam_send("s"). tam_send("si").
 .decl tam_task_call(c: node, t: symbol)
 // The task is a def of a module the call's file reads, decorated as a task (`@shared_task`, `@app.task(...)`,
-// `@task`): the phase py_names hands the run's tasks on by module (dj_task_def, decision 0677).
+// `@task`): the phase dj_names hands the run's tasks on by symbol (task_def, decision 0677).
 tam_task_call(c, x) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, o, m), tam_send(m), sym_of(o, q),
-    docof(c, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q), py_names__dj_task_def(q, _),
+    docof(c, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q), dj_names__task_def(q, _),
     split_dot(q, _, x).
 
 // tam_arg(c, a): a is an argument the task receives: delay's and s's arguments, apply_async's args/kwargs items.
@@ -51,7 +51,7 @@ tam_instance(a) :- unparen(a, e), kind(e, "identifier"), text(e, "self"), look(e
 tam_instance(a) :- unparen(a, e), kind(e, "identifier"), text(e, x), look(e, x, f), asg(f, x, v, _), unparen(v, w),
     tam_instance_value(w).
 // A value the type program proves is a model instance: `made = make_order()`, `make_order()` itself. Its proven type
-// t, a class of the run of a module e's file reads, is a model by python/django's tests (dj_model_at: the type
+// t, a class of the run of a module e's file reads, is a model by lib/django's tests (dj_model_at: the type
 // program's facts cross files, 0677's points-to crossing).
 tam_instance(a) :- unparen(a, e), proven_type(e, t), docof(e, d), dj_model_at(d, t).
 // A parameter annotated with a model class: `def notify(order: Order)`.
@@ -60,7 +60,7 @@ tam_instance(a) :- unparen(a, e), kind(e, "identifier"), text(e, x), look(e, x, 
 tam_instance(a) :- unparen(a, e), kind(e, "identifier"), text(e, x), look(e, x, s), kind(l, "for_statement"),
     nearest(l, s, scope), field(l, "left", t), kind(t, "identifier"), text(t, x), field(l, "right", r), unparen(r, q),
     dj_qs(q), !tam_rows(q), field(l, "body", b), within(e, b).
-// tam_instance_value(v): v makes or fetches one model instance (lib/django's dj_row_method).
+// tam_instance_value(v): v makes or fetches one model instance (python/django's dj_row_method).
 .decl tam_instance_value(v: node)
 tam_instance_value(v) :- dj_qs_call(v, m), dj_row_method(m), field(v, "function", f), attr_of(f, o, _), !tam_rows(o).
 // tam_rows(q): queryset q went through values()/values_list(), so its get() returns a dict or a tuple, not a model.
@@ -70,15 +70,15 @@ tam_instance_value(v) :- kind(v, "call"), field(v, "function", f), dj_model_name
 tam_instance_value(v) :- kind(v, "call"), field(v, "function", f), sym_of(f, "django.shortcuts.get_object_or_404").
 tam_instance_value(v) :- attr_of(v, o, "user"), unparen(o, r), (text(r, "request") ; attr_of(r, _, "request")).
 
-// The cases, `cases/django-practice-task-arg-model-instance/`, read as one repository: each line ending in `# caught`
-// is reported, and no other line.
+// The cases, `upstream/django-practice/authored/django-practice-task-arg-model-instance/`, read as one repository: each
+// line ending in `# caught` is reported, and no other line.
 .test cases exactly
-    .fixture "proj/celery.py" from "../cases/django-practice-task-arg-model-instance/proj/celery.py"
-    .fixture "shop/models.py" from "../cases/django-practice-task-arg-model-instance/shop/models.py"
-    .fixture "shop/services.py" from "../cases/django-practice-task-arg-model-instance/shop/services.py"
-    .fixture "shop/tasks.py" from "../cases/django-practice-task-arg-model-instance/shop/tasks.py"
-    .fixture "shop/tests/test_tasks.py" from "../cases/django-practice-task-arg-model-instance/shop/tests/test_tasks.py"
-    .fixture "shop/views.py" from "../cases/django-practice-task-arg-model-instance/shop/views.py"
+    .fixture "proj/celery.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/proj/celery.py"
+    .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/shop/models.py"
+    .fixture "shop/services.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/shop/services.py"
+    .fixture "shop/tasks.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/shop/tasks.py"
+    .fixture "shop/tests/test_tasks.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/shop/tests/test_tasks.py"
+    .fixture "shop/views.py" from "../upstream/django-practice/authored/django-practice-task-arg-model-instance/shop/views.py"
     .expect _ at "shop/models.py":11
     .expect _ at "shop/services.py":19
     .expect _ at "shop/services.py":20

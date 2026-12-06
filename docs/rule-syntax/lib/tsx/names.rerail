@@ -45,7 +45,8 @@ block_scope("class").
 // and classes, the identifier for parameters, the specifier for imports. form says which construct it was.
 // space exists because TypeScript keeps two namespaces: `type T = …` and `const T = …` can coexist, and
 // `let x: T` looks T up among types while `f(T)` looks it up among values.
-.decl decl_site(s: node, x: symbol, site: node, form: symbol, space: symbol)
+// `extensible`: vue/vue-01 adds the declarations of a Vue view's script.
+.decl decl_site(s: node, x: symbol, site: node, form: symbol, space: symbol) extensible
 // `var x = 1` anywhere in function f (even inside an if or a loop) declares x in f: var is function-scoped.
 decl_site(s, x, d, "var", "value")   :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"),
     text(n, x), child(v, d, _), kind(v, "variable_declaration"), nearest(d, s, fn_scope).
@@ -119,14 +120,14 @@ decl_site(s, x, sp, "import", "value") :- import_binding(sp, x, _, _), nearest(s
 decl_site(s, x, sp, "import", "type")  :- import_binding(sp, x, _, _), nearest(sp, s, "program").
 // pattern_name: in `const { a, b: [c] } = obj`, a and c are bound; b is a property key, not a binding.
 // a appears as shorthand_property_identifier_pattern, c as a plain identifier; keys sit in a "key" field.
-.decl pattern_name(p: node, x: symbol, d: node)  // a name bound by destructuring in declarator d
+.decl pattern_name(p: node, x: symbol, d: node) extensible  // a name bound by destructuring in declarator d (vue/vue-01 adds)
 pattern_name(p, x, d) :- kind(d, "variable_declarator"), field(d, "name", pat), kind(pat, k),
     (k = "object_pattern" ; k = "array_pattern"), within(p, pat), bound_name(p, x),
     nearest(p, f, fn_scope), nearest(d, f, fn_scope).   // not a parameter of a function in a default
 // bound_name(p, x): p is a name in a binding position of a pattern: directly in an object or array pattern, a pair's
 // value, a default's left side or a rest. Keys and default values are not: in `{ a: b = c }` only b is bound, and in
 // `{ a = g(c) }` c's parent is no pattern node. (Callers rule out patterns in functions nested inside a default.)
-.decl bound_name(p: node, x: symbol)
+.decl bound_name(p: node, x: symbol) extensible   // vue/vue-01 adds a view's
 bound_name(p, x) :- kind(p, pk), (pk = "shorthand_property_identifier_pattern" ; pk = "identifier"), text(p, x),
     child(par, p, _), kind(par, k), binding_parent(k), !field(par, "key", p), !field(par, "right", p).
 .decl binding_parent(kind: symbol)
@@ -431,28 +432,34 @@ unresolved_ref(r) :- field(p, "name", r), kind(p, "export_specifier"), within(p,
 
 // ---- imports and exports -----------------------------------------------------------------------------------------
 // target(d, spec, t): specifier spec in document d names t, a workspace document's module or a package name;
-// tsx_names__resolved(k, q): the name k = t#x the file at p asks for (`tsx_names__asked_at(p, k)`) is symbol q. Both are
-// resolved across the workspace's files (relative paths against every file, tsconfig `paths`, chains of re-exports)
-// by the phase `tsx_names` (native/src/code_rule_dsl/typing/programs/tsx_names.rerail), which runs first over the
+// package_at(p, spec): spec names a package; module_at(p, m): the file at p is module m;
+// tsx_names__resolved(k, q): the name k = t#x the file at p asks for (`tsx_names__asked_at(p, k)`) is symbol q. Each is
+// resolved across the workspace's files (relative paths against every file, tsconfig `paths`, chains of re-exports,
+// files of one stem) by the phase `tsx_names` (docs/rule-syntax/lib/phases/tsx_names.rerail), which runs first over the
 // same files and hands on symbols alone: here they are read as settings are, so a rule reading them stays per-file
 // (decision 0665), and a file reads each answer under its own ask (decision 0705).
 .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)
+.decl tsx_names__package_at(p: symbol, spec: symbol)
+.decl tsx_names__module_at(p: symbol, m: symbol)
 .decl tsx_names__asked_at(p: symbol, k: symbol)
 .decl tsx_names__resolved(k: symbol, q: symbol)
-.decl tsx_names__module(m: symbol, d: doc)
+ts_module_at(p, m) :- tsx_names__module_at(p, m).
 .decl target(d: doc, spec: symbol, t: symbol)
 target(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
+.decl package_target(d: doc, t: symbol)  // a specifier in document d names package t
+package_target(d, t) :- doc(d, p, _), tsx_names__package_at(p, s), tsx_names__target_at(p, s, t).
 
 // sym_of(n, q): an identifier or member chain denotes q.
 // The main relation rules use: `sym_of(tag, "react-router-dom#BrowserRouter")` matches the tag however the
 // router was imported, renamed or re-exported. Four cases:
 .decl sym_of(n: node, q: symbol)
 // Cases 1, 2 and 4 name x of a resolved target t (`resolved_name`): a workspace module's export, followed through
-// re-exports by the phase (`tsx_names__resolved`), else (a package, no workspace module) opaque, "react-router-dom#Link".
-// Read by the node's own target and its file's own ask, each stays in its file (decisions 0665, 0705).
+// re-exports by the phase (`tsx_names__resolved`), else (a package, told by its specifier) opaque,
+// "react-router-dom#Link". Read by the node's own target and its file's own ask, each stays in its file (decisions
+// 0665, 0705).
 sym_of(n, q) :- resolved_name(n, t, x), docof(n, d), doc(d, p, _), tsx_names__asked_at(p, k), k = @qname(t, x),
     tsx_names__resolved(k, q).
-sym_of(n, @qname(t, x)) :- resolved_name(n, t, x), !tsx_names__module(t, _).
+sym_of(n, @qname(t, x)) :- resolved_name(n, t, x), docof(n, d), package_target(d, t).
 // 3. A name declared at the top level of this file: `function App() {}; App` -> "src/app#App". This is the same
 // symbol other files get when they import App, so cross-file joins meet here.
 sym_of(n, @qname(m, x)) :- kind(n, "identifier"), ref_site(n, site), top_level(site, x), docof(n, d), ts_module(d, m).
@@ -507,11 +514,25 @@ global_directives(n, "eslint") :- ref(n, x, "value"), docof(n, d), directive_glo
 .decl imported_sym(n: node, q: symbol)
 imported_sym(n, q) :- sym_of(n, q), ref_site(n, sp), import_binding(sp, _, _, _).
 
-// es_global(x): names that exist without a declaration: "window", "document", "Promise", "process", ….
-// No rules here; the facts are generated and shipped with the library.
-.decl es_global(x: symbol)  // shipped as facts, generated from ESLint's and TypeScript's lib tables
+// es_global(x): names that exist without a declaration, ESLint's ECMAScript globals for the run's ecmaVersion (the
+// `ecmaVersion` option, as ESLint's languageOptions give it; "latest" without one): Promise from 2015 (6),
+// globalThis from 2020, Temporal from 2026. The rows (es_global_since, es_latest) are generated from the engine's
+// table and shipped with the library.
+.decl es_global(x: symbol)
+.decl es_global_since(x: symbol, v: number)  // x is a global from ecmaVersion v (3, 5, or a year)
+.decl es_latest(y: number)  // the year `ecmaVersion: "latest"` is
 #include "tsx/exports.rerail"
 #include "tsx/es-globals.rerail"
+es_global(x) :- es_global_since(x, v), ecma_year(y), v <= y.
+// ecma_year(y): the run's ecmaVersion as es_global_since numbers them: 3 and 5 as they are, 6 to 17 as their
+// years (6 is 2015), a year as it is, the latest year without the option or for "latest".
+.decl ecma_year(y: number)
+.decl ecma_given(n: number)
+ecma_given(to_number(v)) :- option("ecmaVersion", v), v != "latest".
+ecma_year(n) :- ecma_given(n), n < 6.
+ecma_year(n + 2009) :- ecma_given(n), n >= 6, n < 2015.
+ecma_year(n) :- ecma_given(n), n >= 2015.
+ecma_year(y) :- es_latest(y), !ecma_given(_).
 
 // write_anchor(a, d): where ESLint reports the variable that site d defines (main's `resolves.write: "last"`,
 // scope/usage/ecma.rs `anchor`): its last write made from its own function scope (eslint-scope's variableScope),

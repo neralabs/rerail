@@ -8,8 +8,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
+import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
 import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
+import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
@@ -27,6 +29,7 @@ import {
   type CodeRulePlacement,
   type CodeRulePlacementEntry,
   type RepositoryStatus,
+  type RuleConfig,
 } from "../catalog/repository-model.js";
 import { WorktreeRegistryPass } from "../catalog/repository-identity.js";
 import {
@@ -44,7 +47,8 @@ import {
 import { loadCheckoutRuleSet, ruleConfigurationSignature, ruleConfigurationVersionReader } from "../catalog/rule-configuration.js";
 import { LIBRARY_OWNER, quarantinedLibraryRules } from "../catalog/rule-library.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
-import type { RerailRule, RerailScope } from "../catalog/rerail-rules/rerail-rule.js";
+import { rerailRuleDocuments, rerailRuleFiles, type RerailRule, type RerailScope } from "../catalog/rerail-rules/rerail-rule.js";
+import type { RerailToolCallRule } from "../rr/rr-tool-calls.js";
 import { audits, checkouts, ruleAttachments, ruleSettings } from "../storage/schema.js";
 import { compareDeterministicStrings, ruleSourceText, stableJsonText } from "../stable-json.js";
 
@@ -323,23 +327,31 @@ export interface CompiledCodeRuleDslEntry {
   readonly title?: string | undefined;
 }
 
+/** One file of a `.rerail` rule the checkout runs: a policy of its runs, and the files it reads, as its run selects them. */
+export interface RerailRunDocument {
+  /** The file, installed in its pack. */
+  readonly path: string;
+  /** The files it reads, as its run selects them (`RerailScope`). */
+  readonly scope: RerailScope;
+  /** The language its `.language` names, or null. */
+  readonly language: string | null;
+}
+
 /**
  * A rule written in `.rerail` that the checkout runs, placed per folder as a compiled rule is. The `.rerail` runner
  * runs it over the files on disk (`src/engine/rr/`); the native workspace never holds it.
  */
 export interface RerailRuleEntry {
   readonly id: string;
-  /** The rule's file, installed in its pack. */
-  readonly path: string;
-  /** The files the rule reads, as its run selects them (`RerailScope`). */
-  readonly scope: RerailScope;
-  /** The language its `.language` names, or null. */
-  readonly language: string | null;
+  /** The rule's file, then each of its parts (decision 0721): each a policy of a run, whose findings are the rule's. */
+  readonly documents: readonly RerailRunDocument[];
   /**
-   * The rule file, then every file it includes, each with the SHA-256 of the bytes the catalog read: a run checks
-   * them first, since the runner reads the files from disk.
+   * Each of the rule's files, then every file they include, each with the SHA-256 of the bytes the catalog read: a run
+   * checks them first, since the runner reads the files from disk.
    */
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
+  /** The repository's values for the options it reads (a rule setting's `config`); null: none is set. */
+  readonly config: RuleConfig | null;
   readonly placement: CodeRulePlacement;
   readonly provenance: RepositoryAuditRuleProvenance;
 }
@@ -467,11 +479,15 @@ export interface CatalogPlan {
   readonly entries: readonly PlanEntry[];
 }
 
-/** A plan with the outcome of each rule it compiles, in its order, at the source signature it was loaded at. */
+/**
+ * A plan with the outcome of each rule it compiles, in its order, at the source signature it was loaded at, and the
+ * rule files' readings it was loaded with (`ruleFilesGeneration`).
+ */
 export interface CompiledPlan {
   readonly plan: CatalogPlan;
   readonly outcomes: readonly (CompileOutcome | undefined)[];
   readonly sourceSignature: string;
+  readonly readings: number;
 }
 
 function catalogPlan(loaded: LoadedCheckoutRules): CatalogPlan {
@@ -496,22 +512,27 @@ function planEntry(policyId: string, { rule, decisions }: PlacedRule, { ruleSet,
 
 /**
  * One checkout's code rules, compiled into resident executables and placed per folder. `refresh()` reloads only
- * when the source signature changes; an unchanged rule is never recompiled.
+ * when the source signature changes, or a rule file the daemon reads off its thread was read since the last load (a
+ * rule that load left out as being read may load now); an unchanged rule is never recompiled.
  */
 export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
   readonly #source: CheckoutRuleSource;
   readonly #capabilities: CodeRuleCapabilities;
   #state: CatalogState;
+  /** The rule files' readings the rules were loaded with (`ruleFilesGeneration`), taken before their signature. */
+  #readings: number;
 
   /** With `compiled` (from `built`), its rules as compiled there; without it, each rule no live catalog holds compiles here. */
   constructor(source: CheckoutRuleSource, capabilities: CodeRuleCapabilities = loadCodeRuleCapabilities(), compiled?: CompiledPlan) {
     this.#source = source;
     this.#capabilities = capabilities;
     if (compiled !== undefined) {
+      this.#readings = compiled.readings;
       this.#state = this.#stateOf(compiled);
       return;
     }
     // The signature is taken before the load, so a change made meanwhile shows at the next refresh.
+    this.#readings = ruleFilesGeneration();
     const sourceSignature = source.signature();
     this.#state = this.#build(source.load(), sourceSignature);
   }
@@ -523,11 +544,13 @@ export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
    * (`joinedBuild`), so each rule still waiting is built while one of them is open.
    */
   static async built(source: CheckoutRuleSource, capabilities: CodeRuleCapabilities, aheadFor?: Set<object>): Promise<CheckoutCodeRuleCatalog> {
-    const sourceSignature = source.signature();
-    const plan = catalogPlan(source.load());
+    // The checkout's rule files the daemon has not read yet are read off its thread first: this build waits for them,
+    // and every other session's events run meanwhile.
+    const { readings, sourceSignature, loaded } = await withRuleFilesRead(() => ({ readings: ruleFilesGeneration(), sourceSignature: source.signature(), loaded: source.load() }));
+    const plan = catalogPlan(loaded);
     const outcomes = await Promise.all(plan.entries.map(async entry =>
       "compile" in entry ? await compiledRules.compileOffThread(capabilities, entry.compile, aheadFor) : undefined));
-    return new CheckoutCodeRuleCatalog(source, capabilities, { plan, outcomes, sourceSignature });
+    return new CheckoutCodeRuleCatalog(source, capabilities, { plan, outcomes, sourceSignature, readings });
   }
 
   get status(): CodeRuleDslCatalogStatus {
@@ -555,9 +578,11 @@ export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
   }
 
   refresh(): boolean {
+    const readings = ruleFilesGeneration();
     const sourceSignature = this.#source.signature();
-    if (sourceSignature === this.#state.status.sourceSignature) return false;
+    if (sourceSignature === this.#state.status.sourceSignature && readings === this.#readings) return false;
     const previous = this.#state.status.version;
+    this.#readings = readings;
     this.#state = this.#build(this.#source.load(), sourceSignature);
     return this.#state.status.version !== previous;
   }
@@ -567,7 +592,7 @@ export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
     const outcomes = plan.entries.map(entry => ("compile" in entry
       ? compiledRules.compile(this.#capabilities, entry.compile.policyId, entry.compile.sourceText, entry.compile.sourceDigest, entry.compile.config)
       : undefined));
-    return this.#stateOf({ plan, outcomes, sourceSignature });
+    return this.#stateOf({ plan, outcomes, sourceSignature, readings: this.#readings });
   }
 
   /**
@@ -661,7 +686,7 @@ interface BuiltRerailRule {
   readonly versioned: unknown;
 }
 
-/** A placed rule written in `.rerail`, kept with its placement; its line of the version digests its content. */
+/** A placed rule written in `.rerail`, kept with its placement and options; its line of the version digests its content and options. */
 function rerailBuilt(
   ruleSet: CheckoutRuleSet,
   { id, rule, decisions, placement }: { readonly id: string; readonly rule: EffectiveRule; readonly decisions: RulePlacementDecision[]; readonly placement: CodeRulePlacement },
@@ -670,11 +695,12 @@ function rerailBuilt(
   const { repositoryKey, checkoutPath } = ruleSet.checkout;
   return {
     rerail: {
-      id, path: document.path, scope: document.scope, language: document.language, placement,
-      files: [{ path: document.path, sha256: document.sha256 }, ...document.includes],
+      id, documents: rerailRuleDocuments(document).map(({ path, scope, language }) => ({ path, scope, language })), placement,
+      files: rerailRuleFiles(document),
+      config: rule.config,
       provenance: { ruleId: id, revision: rule.revision, payloadHash: rule.payloadHash, source: { ...rule.source }, repositoryKey, checkoutPath, placement: decisions },
     },
-    versioned: { id, kind: "rerail", sourceDigest: rule.payloadHash, placement, source: rule.source },
+    versioned: { id, kind: "rerail", sourceDigest: rule.payloadHash, placement, source: rule.source, config: stableJsonText(rule.config) ?? "" },
   };
 }
 
@@ -729,10 +755,28 @@ export type CheckoutEligibility = "ok" | "stopped" | "not-set-up" | "unrecorded"
 
 /** A source of conversation rules that can tell cheaply whether they changed. */
 export interface ConversationRuleSource {
+  /** The configuration the rules are read from: equal to the checkout catalog's source signature when they agree. */
   signature(): string;
+  /**
+   * The rule files' readings they would be read with (`ruleFilesGeneration`): it moves on when a rule file the daemon
+   * reads off its thread was read, so a rule left out while it was being read is read again, with no other change.
+   */
+  readings(): number;
   /** The conversation rules that are on, each at its effective mode. */
   rules(): readonly ConversationRule[];
+  /** The rules written in `.rerail` that read the coding agent's tool calls, on, each at its effective mode (decision 0721). */
+  toolCallRules(): readonly RerailToolCallRule[];
   close(): void;
+}
+
+/**
+ * `rule`, a conversation rule on in a session's folder, as the `.rerail` runner takes it at each tool call: none for a
+ * JSON rule, or for one whose config does not apply or whose pack's document this Rerail does not run.
+ */
+function toolCallRuleOf(rule: EffectiveRule): RerailToolCallRule[] {
+  if (rule.document.kind !== "rerail" || rule.configError !== null || rule.notRun !== null) return [];
+  const document = rule.document.rule;
+  return [{ id: document.id, mode: rule.mode, documents: rerailRuleDocuments(document).map(({ path }) => ({ path })), files: rerailRuleFiles(document), config: rule.config, calls: document.calls }];
 }
 
 interface CheckoutEntry {
@@ -755,6 +799,8 @@ interface CheckoutEntry {
   parents: readonly string[];
   status: RepositoryStatus | undefined;
   eligibility: CheckoutEligibility;
+  /** Whether its folder's own row is one no person accepted into its repository, which reads as `unrecorded` here. */
+  unaccepted: boolean;
   catalog: CheckoutCodeRuleCatalog | undefined;
 }
 
@@ -769,6 +815,7 @@ export class CheckoutCatalogs {
   readonly #ownsDatabase: boolean;
   readonly #ruleCatalog: RuleCatalog | undefined;
   readonly #checkoutRules: ((root: string) => RuleCatalog) | undefined;
+  readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
   readonly #recordedCheckoutsVersion: () => string;
@@ -778,19 +825,22 @@ export class CheckoutCatalogs {
 
   /**
    * `options.ruleCatalog` fixes the installed packs; without it each read follows them (`loadRuleCatalog`). Either way a
-   * checkout's own rules are added to its catalog.
+   * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
+   * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
   constructor(databasePath: string = defaultRerailDatabasePath(), options: {
     database?: RerailDatabase;
     capabilities?: CodeRuleCapabilities;
     ruleCatalog?: RuleCatalog;
     checkoutRules?: (root: string) => RuleCatalog;
+    listedPacks?: boolean;
   } = {}) {
     this.databasePath = resolve(databasePath);
     this.#ownsDatabase = options.database === undefined;
     this.database = options.database ?? openRerailDatabase(this.databasePath);
     this.#ruleCatalog = options.ruleCatalog;
     this.#checkoutRules = options.checkoutRules;
+    this.#listedPacks = options.listedPacks ?? true;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
     this.#recorded = recordedCheckoutsReader(this.database);
@@ -803,7 +853,9 @@ export class CheckoutCatalogs {
    * checkout's configuration signature, so the next refresh rebuilds its rules.
    */
   #ruleCatalogOf(root: string): RuleCatalog {
-    return this.#checkoutRules?.(root) ?? worktreeRuleCatalog(this.#ruleCatalog ?? loadRuleCatalog(), root);
+    if (this.#checkoutRules !== undefined) return this.#checkoutRules(root);
+    const installed = this.#ruleCatalog ?? loadRuleCatalog();
+    return this.#listedPacks ? sessionRuleCatalog(installed, root) : worktreeRuleCatalog(installed, root);
   }
 
   /** The checkout at `root` (a physical checkout top level) as last read; refreshed with `refresh`. */
@@ -813,6 +865,14 @@ export class CheckoutCatalogs {
 
   eligibility(root: string): CheckoutEligibility {
     return this.#entry(root).eligibility;
+  }
+
+  /**
+   * Whether the checkout at `root` reads as `unrecorded` only because no person accepted the row recorded at its path into
+   * its repository ({@link CheckoutEntry.unaccepted}): Rerail checks nothing there until a person runs `rerail start` there.
+   */
+  unaccepted(root: string): boolean {
+    return this.#entry(root).unaccepted;
   }
 
   /** Whether audits in `root` leave out files Git ignores: its repository's setting, on for a checkout not recorded. */
@@ -959,14 +1019,17 @@ export class CheckoutCatalogs {
    */
   conversationRules(root: string, folder: string): ConversationRuleSource {
     const entry = this.#entry(root);
+    const on = (): readonly EffectiveRule[] => {
+      if (!conversationRulesEnabled()) return [];
+      const ruleSet = this.#ruleSet(entry);
+      if (ruleSet === undefined || entry.eligibility !== "ok") return [];
+      return ruleSet.conversationRules(folder).filter(rule => rule.on);
+    };
     return {
       signature: () => this.#signature(entry),
-      rules: () => {
-        if (!conversationRulesEnabled()) return [];
-        const ruleSet = this.#ruleSet(entry);
-        if (ruleSet === undefined || entry.eligibility !== "ok") return [];
-        return ruleSet.conversationRules(folder).filter(rule => rule.on).map(rule => rule.document.rule as ConversationRule);
-      },
+      readings: ruleFilesGeneration,
+      rules: () => on().flatMap(rule => (rule.document.kind === "conversation" ? [rule.document.rule] : [])),
+      toolCallRules: () => on().flatMap(toolCallRuleOf),
       close: () => {},
     };
   }
@@ -982,7 +1045,7 @@ export class CheckoutCatalogs {
     if (entry === undefined) {
       entry = {
         root, location: undefined, checkout: undefined,
-        parents: [], status: undefined, eligibility: "unrecorded", catalog: undefined,
+        parents: [], status: undefined, eligibility: "unrecorded", unaccepted: false, catalog: undefined,
       };
       this.#entries.set(root, entry);
       if (read) this.#read([entry], false);
@@ -992,10 +1055,12 @@ export class CheckoutCatalogs {
 
   /**
    * Only a recorded checkout is eligible, and only by its folder's own row (`ownRow`): a row recorded at its path for
-   * another clone, as one removed and replaced there leaves, is taken as no row. The recorded ones are read in one
-   * statement, with their parents and start state (`RecordedCheckouts.read`). A worktree of a started clone that no
-   * session started in is recorded here, the first time a path in it is looked up, and so is one that replaced a
-   * recorded checkout. `placeAgain`: each recorded folder is asked whether it is still the clone it was read as.
+   * another clone, as one removed and replaced there leaves, is taken as no row; so is one no person accepted into its
+   * repository (`RecordedCheckoutStatus.accepted`), which a coding agent's session recorded by its remote alone: none of
+   * that repository's rules run there, nor does it own the sessions there, until a person accepts it. The recorded ones
+   * are read in one statement, with their parents and start state (`RecordedCheckouts.read`). A worktree of a started
+   * clone that no session started in is recorded here, the first time a path in it is looked up, and so is one that
+   * replaced a recorded checkout. `placeAgain`: each recorded folder is asked whether it is still the clone it was read as.
    */
   #read(entries: readonly CheckoutEntry[], placeAgain: boolean): void {
     const roots = entries.map(entry => entry.root);
@@ -1010,7 +1075,8 @@ export class CheckoutCatalogs {
   }
 
   #apply(entry: CheckoutEntry, recorded: RecordedCheckoutStatus | undefined): void {
-    if (recorded === undefined) {
+    entry.unaccepted = recorded?.accepted === false;
+    if (recorded === undefined || !recorded.accepted) {
       entry.checkout = undefined;
       entry.parents = [];
       entry.status = undefined;
@@ -1117,7 +1183,7 @@ export function openCheckoutConversationRules(databasePath: string, cwd: string)
   const catalogs = new CheckoutCatalogs(databasePath);
   const start = startingCheckout(new CheckoutOwners(), cwd);
   const source = catalogs.conversationRules(start.checkoutRoot, start.path);
-  return { signature: source.signature, rules: source.rules, close: () => catalogs.close() };
+  return { signature: source.signature, readings: source.readings, rules: source.rules, toolCallRules: source.toolCallRules, close: () => catalogs.close() };
 }
 
 /**

@@ -514,7 +514,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -559,6 +559,29 @@ describe("the migration path", () => {
     } finally { database.$client.close(); }
   });
 
+  it("takes an existing file's checkouts as a person's, and a checkout an older build records after it as no person's", async () => {
+    const path = await temporaryDatabase();
+    // A file from before the step: checkouts without `accepted` and `accepted_by_person`, the step not recorded.
+    stampedFile(path, `
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
+      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/before', 'repo', 'a', 0, 0);
+      ALTER TABLE checkouts DROP COLUMN accepted;
+      ALTER TABLE checkouts DROP COLUMN accepted_by_person;
+      DELETE FROM schema_migrations WHERE id = 'checkouts-accepted'`);
+    openRerailDatabase(path).$client.close();
+    // An older build sharing the file names neither column.
+    const older = new Database(path);
+    try {
+      older.exec("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES ('/after', 'repo', 'b', 1, 1)");
+      expect(older.prepare("SELECT checkout_path AS path, accepted, accepted_by_person AS byPerson FROM checkouts ORDER BY checkout_path").all()).toEqual([
+        { path: "/after", accepted: 0, byPerson: 0 },
+        { path: "/before", accepted: 1, byPerson: 1 },
+      ]);
+    } finally {
+      older.close();
+    }
+  });
+
   it("approves, at the content it has, every library rule a file held before approvals, and nothing added after", async () => {
     const path = await temporaryDatabase();
     // A file from before the step: library rules, no rule_approvals, the step not recorded.
@@ -583,6 +606,43 @@ describe("the migration path", () => {
     } finally {
       reader.close();
     }
+  });
+
+  it("switches off, where it is added, the original of each copy still waiting for its first approval, and of no other", async () => {
+    const path = await temporaryDatabase();
+    // A file from before the step: in repo, `waiting` is a copy of `a` never approved, `stale` a copy of `b` approved
+    // before it was made again, `approved` a copy of `c` approved since it was made, which turned `c` off at web and
+    // which a person then turned on again; `own` is no copy.
+    stampedFile(path, `
+      DELETE FROM schema_migrations WHERE id = 'rule-approvals-retired';
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 0, 0);
+      INSERT INTO library_rules (rule_id, kind, document_json, revision, payload_hash, copied_from_rule_id, created_at, updated_at) VALUES
+        ('waiting', 'code', '{}', 1, 'sha256:w', 'a', 10, 10), ('stale', 'code', '{}', 1, 'sha256:s', 'b', 10, 10),
+        ('approved', 'code', '{}', 1, 'sha256:p', 'c', 10, 10), ('own', 'code', '{}', 1, 'sha256:o', NULL, 10, 10);
+      INSERT INTO rule_approvals (subject_kind, subject_id, digest, approved_at) VALUES
+        ('rule', 'stale', 'sha256:s', 5), ('rule', 'approved', 'sha256:p', 12), ('rule', 'own', 'sha256:o', 12);
+      INSERT INTO rule_attachments (repository_key, folder, source_kind, source_id, created_at) VALUES
+        ('repo', 'web', 'library_rule', 'waiting', 10), ('repo', 'api', 'library_rule', 'waiting', 10),
+        ('repo', '', 'library_rule', 'stale', 10), ('repo', 'web', 'library_rule', 'approved', 10), ('repo', '', 'library_rule', 'own', 10);
+      INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, "on", mode, origin, updated_at) VALUES
+        ('repository', 'repo', 'web', 'rule', 'c', 1, NULL, NULL, 13), ('repository', 'repo', 'web', 'rule', 'a', NULL, 'log', 'lint-config', 9);
+    `);
+    openRerailDatabase(path).$client.close();
+    const reader = new Database(path, { readonly: true });
+    try {
+      // A person's setting: calibrating the lint config never turns the original back on.
+      expect(reader.prepare(`SELECT folder, target_id AS targetId, "on", origin FROM rule_settings ORDER BY target_id, folder`).all()).toEqual([
+        { folder: "api", targetId: "a", on: 0, origin: null },
+        { folder: "web", targetId: "a", on: 0, origin: null },
+        { folder: "", targetId: "b", on: 0, origin: null },
+        { folder: "web", targetId: "c", on: 1, origin: null },
+      ]);
+      // The approvals stay, for an older build that shares the file.
+      expect(reader.prepare("SELECT count(*) FROM rule_approvals").pluck().get()).toBe(3);
+    } finally {
+      reader.close();
+    }
+    expect(migrationState(path).recorded).toEqual(WITHOUT_NOTE);
   });
 
   it("runs a step an existing file has not run, keeps its rows, records the step, and runs nothing on reopening", async () => {

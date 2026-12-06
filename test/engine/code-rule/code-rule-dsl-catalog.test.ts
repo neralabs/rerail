@@ -30,12 +30,12 @@ import { applyCodeRuleConfig } from "../../../src/engine/code-rule/code-rule-opt
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { addAttachment, loadCheckoutRuleSet, ruleConfigurationSignature, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { upsertLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { approve, packSubject, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import { setUpTestRepository, testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository } from "../../support/started-repository.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
-import { installPack } from "../../support/installed-packs.js";
+import { installPack, installPackDirectory } from "../../support/installed-packs.js";
+import { fixturesPath } from "../../support/oracles.js";
 import { resolveCloneId } from "../../../src/engine/catalog/repository-identity.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 
@@ -139,8 +139,7 @@ describe("checkout code-rule catalog", () => {
     const database = openRerailDatabase(databasePath);
     const catalogs = new CheckoutCatalogs(databasePath, { capabilities });
     try {
-      const apiOnly = upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code");
-      approve(database, ruleSubject("test:api-only", apiOnly.payloadHash));
+      upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code");
       addAttachment(database, { repositoryKey: key, folder: "api", sourceKind: "library_rule", sourceId: "test:api-only" });
       setRuleSetting(database, { owner: { kind: "repository", repositoryKey: key }, folder: "legacy", targetKind: "rule", targetId: "test:everywhere", on: false, mode: null });
       setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: root }, folder: "web", targetKind: "rule", targetId: "test:everywhere", on: null, mode: "log" });
@@ -274,7 +273,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("serializes no pack rule again for another checkout at the same mode, in another runtime's catalogs too", () => {
     installPack("typescript");
@@ -310,7 +309,8 @@ describe("checkout code-rule catalog", () => {
   });
 
   it("runs a rule at each checkout's own mode, the same document wherever the mode is the same", () => {
-    installPack("typescript");
+    // Two JSON code rules: a code rule's document takes the mode of the checkout that runs it.
+    installPackDirectory(fixturesPath("packs", "valid"), "valid");
     const base = temporaryRoot();
     const main = join(base, "main");
     execFileSync("git", ["init", "--quiet", "-b", "main", main]);
@@ -318,13 +318,10 @@ describe("checkout code-rule catalog", () => {
     const [first, second] = ["first", "second"].map(name => join(base, name)) as [string, string];
     for (const worktree of [first, second]) execFileSync("git", ["worktree", "add", "--quiet", "--detach", worktree], { cwd: main });
     const databasePath = join(base, "rerail.sqlite");
-    setUpTestRepository(main, { packs: ["typescript"] }, databasePath);
+    setUpTestRepository(main, { packs: ["valid"] }, databasePath);
     const ruleCatalog = loadRuleCatalog();
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog });
     try {
-      // A pack linked from a folder runs in Log until a person approves it, as `rerail rules approve` does here.
-      const subject = packSubject(ruleCatalog, ruleCatalog.packs.get("typescript")!);
-      if (subject !== undefined) approve(catalogs.database, subject);
       for (const root of [first, second]) catalogs.refresh(root);
       const rules = (root: string) => loadCheckoutRuleSet(
         catalogs.database, ruleCatalog, catalogs.checkout(root)!, { started: true, setUp: true, startedBy: "repository" }, catalogs.ownerCheckoutPaths(root).slice(1),
@@ -340,7 +337,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("reads a checkout at one cost however many checkouts its repository has recorded", () => {
     const rowsRead = (recorded: number): number => {
@@ -432,7 +429,6 @@ describe("checkout code-rule catalog", () => {
         ["a rule in the library that nothing attaches", () => upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code")],
         ["its attachment", () => addAttachment(database, { repositoryKey: key, folder: "api", sourceKind: "library_rule", sourceId: "test:api-only" })],
         ["its next revision", () => upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only", 2), "code")],
-        ["an approval", () => approve(database, ruleSubject("test:api-only", upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only", 2), "code").payloadHash))],
         ["a rule of the checkout's own", () => {
           mkdirSync(join(nested, ".rerail", "rules"), { recursive: true });
           writeFileSync(join(nested, ".rerail", "rules", "own.json"), JSON.stringify(rule("test:own")));
@@ -459,7 +455,7 @@ describe("checkout code-rule catalog", () => {
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog: loadRuleCatalog() });
     const database = openRerailDatabase(databasePath);
     try {
-      const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, 'clone', NULL, ?, 1)");
+      const insert = database.$client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, 'clone', NULL, ?, 1, 1)");
       // A checkout recorded while the clock ran ahead, then one recorded after the clock was set back.
       insert.run(join(root, "ahead"), key, Date.now() + 86_400_000);
       insert.run(join(root, "b"), key, 5);
@@ -622,7 +618,7 @@ describe("checkout code-rule catalog of a checkout replaced at its path while it
     const database = openRerailDatabase(databasePath);
     try {
       gitIn(other, "worktree", "add", "-q", "-b", "side", replaced);
-      recordCheckout(database, replaced);
+      recordCheckout(database, replaced, "person");
 
       expect(catalogs.refreshAll([replaced]).get(replaced)).toBe("ok");
       expect(catalogs.checkout(replaced)?.repositoryKey).toBe(otherKey);
@@ -665,7 +661,7 @@ function recordCheckoutRows(databasePath: string, repositoryKey: string, paths: 
   const database = openRerailDatabase(databasePath);
   try {
     const insert = database.$client.prepare(
-      "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at) VALUES (?, ?, ?, NULL, 1, 1)",
+      "INSERT INTO checkouts (checkout_path, repository_key, clone_id, started, created_at, last_seen_at, accepted) VALUES (?, ?, ?, NULL, 1, 1, 1)",
     );
     const cloneIds = paths.map(path => (existsSync(path) ? resolveCloneId(path).cloneId : "clone"));
     // One transaction: the database syncs every commit to disk, and 300 commits on a busy disk outlast the test's limit.
@@ -1929,7 +1925,7 @@ describe("rules whose finding in one file can depend on another", () => {
       document("test:budget", { budget: { query: evidence, count: { lte: 1 } } }),
       document("test:pairs", { require_each: { subject: evidence, evidence } }),
       document("test:calls", { forbid: { ast: { language: "python", rule: callsSleep } } }),
-      codeRuleSchema.parse(JSON.parse(readFileSync(join("packs", "node", "rules", "n-no-missing-import.json"), "utf8"))),
+      codeRuleSchema.parse(JSON.parse(readFileSync(fixturesPath("host", "code-rule-dsl", "n-no-missing-import.json"), "utf8"))),
     ];
     const catalog = testCodeRuleCatalog(rules, writeCapabilities(temporaryRoot()));
     expect(catalog.quarantined()).toEqual([]);

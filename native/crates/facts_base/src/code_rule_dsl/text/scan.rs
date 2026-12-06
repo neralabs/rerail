@@ -456,6 +456,27 @@ impl Prepared {
     }
 }
 
+/// The most heap a plan's Thompson NFA may take while it compiles, forward or reverse: `meta::Builder`'s default,
+/// so the scan's automata, the vocabulary's DFAs and `Compiled` refuse the same patterns. A counted repetition
+/// repeats its operand's states (`(?:\w{1000}){1000}` is a million copies of `\w`), so a short pattern could
+/// otherwise take gigabytes to compile.
+pub(in crate::code_rule_dsl) const NFA_SIZE_LIMIT: usize = 10 << 20;
+
+/// The Thompson compiler's configuration for a plan, within `NFA_SIZE_LIMIT`; `reverse` for a backward search.
+pub(in crate::code_rule_dsl) fn nfa_config(reverse: bool) -> regex_automata::nfa::thompson::Config {
+    regex_automata::nfa::thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)).reverse(reverse)
+}
+
+/// Why `hir` is too large to run: its NFA, forward or reverse, passes `NFA_SIZE_LIMIT`. `None` when it fits (a build
+/// that fails for another reason is the engines' to meet: such a plan matches nothing, and says so).
+pub(in crate::code_rule_dsl) fn too_large(hir: &Hir) -> Option<String> {
+    use regex_automata::nfa::thompson::Compiler;
+    [false, true].into_iter().find_map(|reverse| {
+        let limit = Compiler::new().configure(nfa_config(reverse)).build_from_hir(hir).err()?.size_limit()?;
+        Some(format!("the pattern is too large: its automaton needs more than {} MiB (a counted repetition repeats what it counts)", limit >> 20))
+    })
+}
+
 /// A "contains" automaton's lazy DFAs: forward (every match end, overlapping) and reverse (the
 /// latest start of a match ending at a given end), with a pool of their caches. Assertions read
 /// the file around a position (a node's text is read by its edge plans, `How::Contains`).
@@ -475,24 +496,9 @@ impl Automata {
         const NFA_SIZE_LIMIT: usize = 10 * 1024 * 1024;
         // A Unicode word boundary runs while the text is ASCII; past it the search gives up.
         let config = || DFA::config().match_kind(MatchKind::All).unicode_word_boundary(true);
-        let forward = DFA::builder()
-            .configure(config())
-            .build_from_nfa(
-                thompson::Compiler::new()
-                    .configure(thompson::Config::new().nfa_size_limit(Some(NFA_SIZE_LIMIT)))
-                    .build_from_hir(core)
-                    .ok()?,
-            )
-            .ok()?;
-        let reverse = DFA::builder()
-            .configure(config())
-            .build_from_nfa(
-                thompson::Compiler::new()
-                    .configure(thompson::Config::new().reverse(true).nfa_size_limit(Some(NFA_SIZE_LIMIT)))
-                    .build_from_hir(core)
-                    .ok()?,
-            )
-            .ok()?;
+        let nfa = |reverse| thompson::Compiler::new().configure(nfa_config(reverse)).build_from_hir(core).ok();
+        let forward = DFA::builder().configure(config()).build_from_nfa(nfa(false)?).ok()?;
+        let reverse = DFA::builder().configure(config()).build_from_nfa(nfa(true)?).ok()?;
         Some(Self { forward, reverse, caches: Default::default() })
     }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, LIVE_MINUTES, TOP_RULES,
+  bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources, LIVE_MINUTES, TOP_RULES,
   type RepositoryFacts,
 } from "../../ui/first-open.js";
 
@@ -25,10 +25,20 @@ describe("Violations steered tile", () => {
   });
 
   it("leaves out a violation whose steer the coding agent declined, as History by rule's Steered chip does", () => {
-    // a: 2 logged, 1 declined, 2 steered; b: 1 logged that was also declined, so 1 declined and 1 steered.
-    const tally = steeredTally({ a: { ...activity(5, 2), declinedViolations: 1 }, b: { ...activity(2, 1), declinedViolations: 1, declinedLoggedViolations: 1 } });
+    // a: 2 log only, 1 declined, 2 steered; b: 1 log only (logged and steered by no audit), 1 declined, none steered.
+    const tally = steeredTally({ a: { ...activity(5, 2), declinedViolations: 1 }, b: { ...activity(2, 1), declinedViolations: 1 } });
 
-    expect(tally).toEqual({ steered: 3, total: 7 });
+    expect(tally).toEqual({ steered: 2, total: 7 });
+  });
+
+  it("counts the steers that reached the agent, less only the declined ones among them", () => {
+    // a: 1 delivered, and a declined one whose steer was not delivered; b: 2 delivered, 1 of them declined.
+    const tally = steeredTally({
+      a: { ...activity(2, 0), declinedViolations: 1, deliveredViolations: 1, declinedDeliveredViolations: 0 },
+      b: { ...activity(3, 0), declinedViolations: 1, deliveredViolations: 2, declinedDeliveredViolations: 1 },
+    });
+
+    expect(tally).toEqual({ steered: 2, total: 5 });
   });
 
   it("leaves unmeasured rules out and reads zero for an empty range", () => {
@@ -75,6 +85,36 @@ describe("Most violations logged", () => {
   });
 });
 
+describe("the packs the welcome names", () => {
+  const pack = (name: string, publisher = "rerail") => ({ name, publisher });
+
+  it("names the added packs by name, and the repo's own rules apart, since the menu lists them in Custom rules", () => {
+    const sources = welcomeSources([pack("TypeScript"), pack("This repository's own rules", "worktree"), pack("complexity")]);
+    expect(sources.packs.map(p => p.name)).toEqual(["complexity", "TypeScript"]);
+    expect(sources.repoRules).toBe(true);
+  });
+
+  it("names no pack when the repo's own rules are all there is", () => {
+    expect(welcomeSources([pack("This repository's own rules", "worktree")])).toEqual({ packs: [], repoRules: true });
+    expect(welcomeSources([pack("TypeScript")]).repoRules).toBe(false);
+  });
+});
+
+describe("the welcome's button", () => {
+  const pack = (id: string, name: string) => ({ id, name });
+
+  it("opens the one pack added, or the first by name of several", () => {
+    expect(welcomeButton({ packs: [pack("typescript", "TypeScript")], repoRules: true })).toEqual({ to: "pack/typescript", label: "View the TypeScript pack" });
+    expect(welcomeButton({ packs: [pack("complexity", "complexity"), pack("typescript", "TypeScript")], repoRules: false }))
+      .toEqual({ to: "pack/complexity", label: "View one of the packs" });
+  });
+
+  it("opens Custom rules when the repo's own rules are all there is, else Add rule packs", () => {
+    expect(welcomeButton({ packs: [], repoRules: true })).toEqual({ to: "created", label: "See Custom rules" });
+    expect(welcomeButton({ packs: [], repoRules: false })).toEqual({ to: "packs", label: "See your rule packs" });
+  });
+});
+
 describe("first-open state", () => {
   const base: RepositoryFacts = { scoped: true, missing: false, setUp: true, stopped: false, ruleCount: 12, sessionsEver: 3 };
 
@@ -116,10 +156,10 @@ describe("first-open state", () => {
 });
 
 describe("Rules on tile line", () => {
-  it("names the packs, adds yours, and says when there is nothing", () => {
+  it("names the packs, adds Custom rules, and says when there is nothing", () => {
     expect(rulesOnSource(1, 0)).toBe("in 1 rule pack");
-    expect(rulesOnSource(3, 2)).toBe("in 3 rule packs and yours");
-    expect(rulesOnSource(0, 2)).toBe("all created by you");
+    expect(rulesOnSource(3, 2)).toBe("in 3 rule packs and Custom rules");
+    expect(rulesOnSource(0, 2)).toBe("all in Custom rules");
     expect(rulesOnSource(0, 0)).toBe("no rules added yet");
   });
 });

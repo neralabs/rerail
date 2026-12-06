@@ -8,7 +8,7 @@
  */
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
 import { CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
@@ -20,6 +20,7 @@ import {
   type EffectiveRule,
   type LibraryRule,
   type RepositoryStatus,
+  type RuleAttachment,
   type RuleCatalog,
   type RuleConfig,
   type RuleSetting,
@@ -27,18 +28,22 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
-import { repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
+  acceptCheckout,
   checkoutStatus,
   linkAlias,
   listedCheckoutStates,
   listRepositories,
   parentCheckouts,
+  placedCheckout,
   repositoryHistoryIds,
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
 import { setCheckoutStarted, setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
-import { addAttachment, listRepositoryRules, recordSetUp, removeAttachment, setRuleSetting } from "../engine/catalog/rule-configuration.js";
+import {
+  addAttachment, listRepositoryRules, readSettings, recordSetUp, removeAttachment, setRuleSetting, setRuleSettingKeepingOptions, type ReadSetting,
+} from "../engine/catalog/rule-configuration.js";
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
@@ -53,13 +58,11 @@ import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
-import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
-import { approve, currentSubject, ruleSubject } from "../engine/catalog/rule-approval.js";
+import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import {
-  approvalSubjectSchema,
   attachmentRecordSchema,
   attachmentsSetBodySchema,
   blockNoteShape,
@@ -70,6 +73,7 @@ import {
   libraryUpsertResultSchema,
   linkBodySchema,
   quarantinedRuleSchema,
+  rerailRuleBody,
   repositoryContextSchema,
   repositoryRulesSchema,
   repositorySummarySchema,
@@ -119,6 +123,8 @@ function blockNote(modes: ReadonlyArray<RuleMode | null | undefined>): { note?: 
 export interface Target {
   readonly repository: RepositoryListing;
   readonly checkout: CheckoutContext | undefined;
+  /** Whether what Rerail recorded places `checkout` ({@link placedCheckout}), not its remote alone; false without one. */
+  readonly recorded: boolean;
   /** The folder the target names: `folder`, else the folder `checkout` points into, else the agent's folder. */
   readonly folder: string;
 }
@@ -155,72 +161,90 @@ function checkoutNotFound(path: string): ApiError {
 
 /**
  * The checkout `path` is in and the folder inside it, never recording one: the API only acts on checkouts the CLI,
- * hooks or a trusted runtime recorded. Writes need the checkout itself recorded, not just its clone.
+ * hooks or a trusted runtime recorded. Writes need the checkout itself recorded, not just its clone. `recorded` says
+ * whether what Rerail recorded places it ({@link placedCheckout}), not its remote alone.
  */
-export function checkoutAt(stores: RerailApiStores, path: string, write: boolean): { checkout: CheckoutContext; folder: string } {
+export function checkoutAt(stores: RerailApiStores, path: string, write: boolean): { checkout: CheckoutContext; folder: string; recorded: boolean; ownRow: boolean } {
   let physical: string;
   try {
     physical = checkoutRealpath(path);
   } catch {
     throw checkoutNotFound(path);
   }
-  const checkout = stores.checkouts()(physical);
-  const recorded = checkout !== undefined && (!write || stores.database().select({ path: checkouts.checkoutPath }).from(checkouts)
-    .where(eq(checkouts.checkoutPath, checkout.checkoutPath)).get() !== undefined);
-  if (checkout === undefined || !recorded) throw checkoutNotFound(path);
-  const inside = within(checkout.checkoutPath, physical);
-  return { checkout, folder: inside === undefined ? "" : folderOf(inside.split(sep).join("/")) };
+  const placed = placedCheckout(stores.checkouts(), physical);
+  const rowAtPath = placed !== undefined && (!write || stores.database().select({ path: checkouts.checkoutPath }).from(checkouts)
+    .where(eq(checkouts.checkoutPath, placed.checkout.checkoutPath)).get() !== undefined);
+  if (placed === undefined || !rowAtPath) throw checkoutNotFound(path);
+  const inside = within(placed.checkout.checkoutPath, physical);
+  return { checkout: placed.checkout, folder: inside === undefined ? "" : folderOf(inside.split(sep).join("/")), recorded: placed.recorded, ownRow: placed.ownRow };
 }
 
-/** The repository a coding agent's own checkout belongs to; undefined for a person, or an agent whose call names no checkout. */
+/**
+ * The checkout a coding agent works in, `path`, as {@link checkoutAt} gives it, where what Rerail recorded places it.
+ * The agent can change its checkout's remote and clone id file, so neither places it alone: a checkout whose recorded
+ * row its clone id file no longer names, one only its remote or a clone id copied in names, and one a recording no
+ * person asked for filed so and no person accepted yet, is refused, never taken for the repository they name.
+ */
+function agentCheckoutAt(stores: RerailApiStores, path: string, write: boolean): { checkout: CheckoutContext; folder: string; recorded: boolean; ownRow: boolean } {
+  const located = checkoutAt(stores, path, write);
+  if (located.recorded) return located;
+  // Names no repository: which one a copied clone id or a remote would give is not the agent's to learn.
+  throw new ApiError(403, "agent-not-permitted",
+    `a coding agent works only in a checkout Rerail recorded and a person accepted, while its clone id file names the clone it was recorded with, or in a linked worktree of one; `
+    + `${located.checkout.checkoutPath} is neither, and its remote alone does not place an agent in a repository. A person accepts it by running rerail start there`);
+}
+
+/** The repository a coding agent's own checkout belongs to ({@link agentCheckoutAt}); undefined for a person, or an agent whose call names no checkout. */
 export function callerRepositoryKey(stores: RerailApiStores, caller: ApiCaller): string | undefined {
-  return caller.kind === "person" || caller.checkout === undefined ? undefined : checkoutAt(stores, caller.checkout, false).checkout.repositoryKey;
+  return caller.kind === "person" || caller.checkout === undefined ? undefined : agentCheckoutAt(stores, caller.checkout, false).checkout.repositoryKey;
 }
 
 /**
  * Refuse a coding agent's call about what it does not work in: another repository, unless the target is a checkout
- * inside the agent's own checkout tree (a nested repository it edits as part of its work). `does` says what it may
- * do where it may.
+ * inside the agent's own checkout tree (a nested repository it edits as part of its work) that what Rerail recorded
+ * places; one only its remote or a copied clone id places is the agent's to name. `does` says what it may do where it
+ * may.
  */
-function guardAgentRepository(
-  stores: RerailApiStores, caller: ApiCaller, repository: RepositoryListing, checkout: CheckoutContext | undefined, does: "reads" | "changes rules and settings",
-): void {
+function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target: Pick<Target, "repository" | "checkout" | "recorded">, does: "reads" | "changes rules and settings"): void {
   if (caller.kind === "person") return;
-  if (caller.checkout !== undefined && checkout !== undefined && within(caller.checkout, checkout.checkoutPath) !== undefined) return;
   const own = callerRepositoryKey(stores, caller);
+  const { repository, checkout } = target;
   if (own === repository.repositoryKey) return;
+  if (own !== undefined && caller.checkout !== undefined && checkout !== undefined && target.recorded && within(caller.checkout, checkout.checkoutPath) !== undefined) return;
   throw new ApiError(403, "agent-not-permitted",
     `a coding agent ${does} only in the repository it works in${own === undefined ? "" : `, ${own}`}; a person can see ${repository.displayName} in the dashboard`);
 }
 
-/** The catalog an operation on `checkout` reads: the installed packs, plus the checkout's own rules when it names one. */
+/** The catalog an operation on `checkout` reads: the installed packs, plus, when it names one, the packs its `.rerail/packs.json` keeps in the repository and its own rules (`sessionRuleCatalog`). */
 export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined): RuleCatalog {
-  return checkout === undefined ? stores.ruleCatalog() : worktreeRuleCatalog(stores.ruleCatalog(), checkout.checkoutPath);
+  return checkout === undefined ? stores.ruleCatalog() : sessionRuleCatalog(stores.ruleCatalog(), checkout.checkoutPath);
 }
 
 /**
  * The checkout and repository an operation acts on: the `checkout` (with `repository`, if given, matching it), else
  * the `repository`, else the calling agent's checkout. `write` targets default to the whole repository. A coding agent
  * reaches only the repository it works in, whatever it names: another's rules, settings and checkouts are not its
- * business, and its paths are the person's.
+ * business, and its paths are the person's. It is refused before a mismatch is told, which would name the repository a
+ * checkout it may not reach belongs to.
  */
 export function resolveTarget(stores: RerailApiStores, input: TargetInput, caller: ApiCaller, write: boolean): Target {
   const db = stores.database();
   const located = input.checkout !== undefined
     ? checkoutAt(stores, input.checkout, write)
     : input.repository === undefined && caller.kind === "agent" && caller.checkout !== undefined
-      ? { ...checkoutAt(stores, caller.checkout, write), folder: caller.folder }
+      ? { ...agentCheckoutAt(stores, caller.checkout, write), folder: caller.folder }
       : undefined;
   if (located === undefined && input.repository === undefined) {
     throw new ApiError(400, "target-required", "name a repository or a checkout");
   }
   const repository = requireRepository(db, located?.checkout.repositoryKey ?? input.repository!);
+  const folder = input.folder !== undefined ? folderOf(input.folder) : write ? "" : located?.folder ?? "";
+  const target = { repository, checkout: located?.checkout, recorded: located?.recorded ?? false, folder };
+  guardAgentRepository(stores, caller, target, write ? "changes rules and settings" : "reads");
   if (located !== undefined && input.repository !== undefined && findRepository(db, input.repository)?.repositoryKey !== repository.repositoryKey) {
     throw new ApiError(400, "target-mismatch", `checkout ${located.checkout.checkoutPath} belongs to ${repository.repositoryKey}, not ${input.repository}`);
   }
-  guardAgentRepository(stores, caller, repository, located?.checkout, write ? "changes rules and settings" : "reads");
-  const folder = input.folder !== undefined ? folderOf(input.folder) : write ? "" : located?.folder ?? "";
-  return { repository, checkout: located?.checkout, folder };
+  return target;
 }
 
 /** A coding agent changes a checkout's own settings or start state only in its own checkout or one nested in it. */
@@ -238,7 +262,7 @@ function guardAgentCheckout(caller: ApiCaller, checkout: CheckoutContext): void 
  */
 function guardAgent(stores: RerailApiStores, caller: ApiCaller, target: Target, allowed = false): void {
   if (caller.kind === "person") return;
-  guardAgentRepository(stores, caller, target.repository, target.checkout, "changes rules and settings");
+  guardAgentRepository(stores, caller, target, "changes rules and settings");
   if (target.repository.configuredAt === null || allowed) return;
   const url = rulesDashboardUrl(stores.dashboardOrigin(), {
     repositoryKey: target.repository.repositoryKey,
@@ -279,8 +303,11 @@ export function historyRepositoryIds(stores: RerailApiStores, key: string): stri
 /**
  * The session `repository_id`s whose history `caller` may read, narrowed to `repository` when it names one; undefined
  * is every repository's. A person reads the whole machine's history. A coding agent reads only the history of the
- * repository its own checkout belongs to: transcripts hold prompts and tool output, and violations hold source, so an
- * agent at work in one repository never reads another's. An agent with no checkout reads none.
+ * repository its own checkout belongs to, as what Rerail recorded places that checkout ({@link agentCheckoutAt}):
+ * transcripts hold prompts and tool output, and violations hold source, so an agent at work in one repository never
+ * reads another's. An agent with no checkout reads none, and is told so. An agent in a checkout what Rerail recorded
+ * does not place (not accepted, or placed by its remote or a clone id file alone) reads none either: sessions are
+ * recorded under the repository's key, not the checkout's clone, so none there is told apart as its own.
  */
 export function historyScope(stores: RerailApiStores, caller: ApiCaller, repository: string | undefined): string[] | undefined {
   if (caller.kind === "person") return repository === undefined ? undefined : historyRepositoryIds(stores, repository);
@@ -288,7 +315,9 @@ export function historyScope(stores: RerailApiStores, caller: ApiCaller, reposit
     throw new ApiError(403, "agent-not-permitted",
       `a coding agent reads only the history of the repository it works in; connect through Rerail's MCP bridge from a session in that repository, which names it in ${CALLER_CWD_HEADER}`);
   }
-  const { repositoryKey } = checkoutAt(stores, caller.checkout, false).checkout;
+  const located = checkoutAt(stores, caller.checkout, false);
+  if (!located.recorded) return [];
+  const { repositoryKey } = located.checkout;
   if (repository !== undefined && repository !== repositoryKey && findRepository(stores.database(), repository)?.repositoryKey !== repositoryKey) {
     throw new ApiError(403, "agent-not-permitted",
       `a coding agent reads only the history of the repository it works in, ${repositoryKey}; a person can read ${repository}'s in the dashboard`);
@@ -340,7 +369,6 @@ function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typ
     configError: rule.configError,
     revision: rule.revision,
     payloadHash: rule.payloadHash,
-    ...(rule.approval === undefined ? {} : { approval: { subject: { ...rule.approval.subject }, approved: rule.approval.approved } }),
   };
   return { ...ruleDocumentRecord(rule.document, rule.notRun), ...shared };
 }
@@ -393,9 +421,11 @@ function libraryRecord(rule: LibraryRule): z.infer<typeof libraryRuleRecordSchem
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };
-  return rule.document.kind === "code"
-    ? { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) }
-    : { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+  switch (rule.document.kind) {
+    case "code": return { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) };
+    case "conversation": return { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+    case "rerail": return { kind: "rerail", rule: rerailRuleBody(rule.document.rule), ...shared };
+  }
 }
 
 interface SettingChange {
@@ -430,6 +460,12 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
+/** Why options for `id` do not apply where it is your library rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
+function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
+  const library = stores.database().select({ ruleId: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  return library === undefined ? undefined : `config applies to rules by Rerail; ${id} is your library rule`;
+}
+
 /**
  * Rejects a `config` that can't apply: it is for one code rule by Rerail over the whole repository, and each option
  * must be one the rule's document declares, with a value its declaration allows.
@@ -439,21 +475,29 @@ function checkConfig(stores: RerailApiStores, catalog: RuleCatalog, change: Sett
   const id = change.targetId;
   if (change.targetKind !== "rule") throw new ApiError(400, "invalid-setting", `config applies to one rule, not to pack ${id}`);
   if (change.folder !== "") throw new ApiError(400, "invalid-setting", "config applies to a rule over the whole repository; set it with folder \"\"");
-  const library = stores.database().select({ id: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
-  if (library !== undefined) throw new ApiError(400, "invalid-setting", `config applies to rules by Rerail; ${id} is your library rule`);
+  const library = libraryOptionsRefusal(stores, id);
+  if (library !== undefined) throw new ApiError(400, "invalid-setting", library);
   const configured = configureBundledCodeRule(catalog, id, change.config);
   if (!configured.ok) throw new ApiError(400, "invalid-setting", configured.reason);
 }
 
-/** The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. */
-function rerailRulesOf(catalog: RuleCatalog, change: SettingChange): string[] {
+/**
+ * The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. A rule of
+ * yours is one when the library stores it as written in `.rerail`, read or not.
+ */
+function rerailRulesOf(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): string[] {
+  if (change.targetKind === "rule") {
+    const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
+      .from(libraryRules).where(eq(libraryRules.ruleId, change.targetId)).get();
+    if (library !== undefined) return library.kind === "rerail" ? [change.targetId] : [];
+  }
   const ids = change.targetKind === "rule" ? [change.targetId] : (catalog.packs.get(change.targetId)?.rules ?? []).map(rule => rule.id);
   return ids.filter(id => catalog.documents.get(id)?.kind === "rerail");
 }
 
 /** Rejects a setting that cannot apply (`checkConfig`), or that puts a rule written in `.rerail` on block, which is not supported yet. */
 function checkSetting(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): void {
-  const rerail = change.mode === "block" ? rerailRulesOf(catalog, change) : [];
+  const rerail = change.mode === "block" ? rerailRulesOf(stores, catalog, change) : [];
   if (rerail.length > 0) throw new ApiError(400, "invalid-setting", `block mode is not supported yet for a rule written in .rerail (${rerail.join(", ")}); use steer`);
   checkConfig(stores, catalog, change);
 }
@@ -464,16 +508,20 @@ function notSetUp(db: Pick<RerailDatabase, "select">, repositoryKey: string): bo
     .where(eq(repositories.repositoryKey, repositoryKey)).get()?.configuredAt === null;
 }
 
-/** The setting `owner` stores for `change`'s folder and target, if any. */
-function storedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange) {
-  return db.select({ on: ruleSettings.on, mode: ruleSettings.mode, suppressions: ruleSettings.suppressions, config: ruleSettings.config })
-    .from(ruleSettings).where(and(
+/**
+ * The setting `owner` stores for `change`'s folder and target, if any. Options whose stored text does not read are none
+ * here (`readSettings`): a change that names no options keeps that text (`keepsOptions`), and one that names them mends the row.
+ */
+function storedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange): ReadSetting | undefined {
+  return readSettings(db, {
+    where: and(
       eq(ruleSettings.ownerKind, owner.kind),
       eq(ruleSettings.ownerId, owner.kind === "repository" ? owner.repositoryKey : owner.checkoutPath),
       eq(ruleSettings.folder, change.folder),
       eq(ruleSettings.targetKind, change.targetKind),
       eq(ruleSettings.targetId, change.targetId),
-    )).get();
+    ),
+  })[0];
 }
 
 /** The mode `change` writes to `owner`'s setting, beside the mode stored there. */
@@ -494,6 +542,36 @@ function mergedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["o
     suppressions: change.suppressions === undefined ? stored?.suppressions ?? null : change.suppressions,
     config: change.config === undefined ? stored?.config ?? null : change.config,
   };
+}
+
+/**
+ * Whether `change` names no options while those `owner`'s setting stores do not read: its write keeps that text, so the
+ * rule keeps its `configError` until a change names options, `null` included, rather than running with its defaults.
+ */
+function keepsOptions(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange): boolean {
+  return change.config === undefined && (storedSetting(db, owner, change)?.unread ?? null) !== null;
+}
+
+/** Writes each of `changes` that keeps its stored options (`keepsOptions`); returns the others' settings for the caller to write. */
+function writeKeptOptions(db: Pick<RerailDatabase, "select" | "insert" | "update" | "delete">, owner: RuleSetting["owner"], changes: readonly SettingChange[]): RuleSetting[] {
+  const others: RuleSetting[] = [];
+  for (const change of changes) {
+    const setting = mergedSetting(db, owner, change);
+    if (keepsOptions(db, owner, change)) setRuleSettingKeepingOptions(db, setting);
+    else others.push(setting);
+  }
+  return others;
+}
+
+/** Adds `add` to repository `repositoryKey`, set up already, and writes `settings` there, in the caller's transaction. */
+function addWithSettings(
+  tx: Pick<RerailDatabase, "select" | "insert" | "update" | "delete">,
+  repositoryKey: string,
+  add: readonly Omit<RuleAttachment, "repositoryKey">[],
+  settings: readonly RuleSetting[],
+): void {
+  for (const entry of add) addAttachment(tx, { repositoryKey, ...entry });
+  for (const setting of settings) setRuleSetting(tx, setting);
 }
 
 function settingRecord(setting: RuleSetting): z.infer<typeof ruleSettingRecordSchema> {
@@ -602,6 +680,7 @@ export const repositoryOperations: readonly Operation[] = [
           folder: target.folder,
           // As the runtime reads it: the row at its path decides, even one another repository recorded there.
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
+          ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
       };
     },
@@ -634,7 +713,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "repository_settings_set",
     method: "PUT",
     path: "/api/repository/settings",
-    summary: "Turn rules or whole packs on or off, change their mode, or choose whether linters' suppression comments (eslint-disable, noqa, ...) silence them (suppressions: honour or ignore), for the repository or for one checkout (this worktree), optionally in one folder. config sets the option values of one code rule by Rerail over the whole repository (folder \"\"); an unknown option or a value the option does not allow is rejected. null clears a value so the next owner decides; an omitted value is kept. A coding agent may change checkout settings at any time, and the repository's only before it is set up.",
+    summary: "Turn rules or whole packs on or off, change their mode, or choose whether linters' suppression comments (eslint-disable, noqa, ...) silence them (suppressions: honour or ignore), for the repository or for one checkout (this worktree), optionally in one folder. config sets the option values of one code rule by Rerail over the whole repository (folder \"\"); an unknown option or a value the option does not allow is rejected. null clears a value so the next owner decides; an omitted value is kept. Stored options that are no JSON object (a damaged file or a hand edit) stay as stored until a change names config, and this answer gives them as config null; the rule's configError in repository_rules_get says why. A coding agent may change checkout settings at any time, and the repository's only before it is set up.",
     body: settingsSetBodySchema,
     output: z.object({ settings: z.array(ruleSettingRecordSchema), ...blockNoteShape }),
     handler: async (stores, input, caller) => {
@@ -659,7 +738,7 @@ export const repositoryOperations: readonly Operation[] = [
       // Merged over the settings as the database holds them once the write lock is free, and saved in that transaction.
       const settings = await writtenWhenFree(stores, database => {
         const merged = changes.map(change => mergedSetting(database, owner, change));
-        for (const setting of merged) setRuleSetting(database, setting);
+        for (const setting of writeKeptOptions(database, owner, changes)) setRuleSetting(database, setting);
         return merged;
       });
       return { settings: settings.map(settingRecord), ...blockNote([input.mode]) };
@@ -669,16 +748,21 @@ export const repositoryOperations: readonly Operation[] = [
     id: "repository_attachments_set",
     method: "PUT",
     path: "/api/repository/attachments",
-    summary: "Add or remove rule packs, By Rerail rules and your library rules in a repository, per folder (whole repository by default), with optional repository settings (on, mode, suppressions, config, as repository_settings_set takes them). The first call that adds anything, or passes configure: true, sets the repository up; it does not start Rerail. A coding agent may do this only before the repository is set up.",
+    summary: "Add or remove rule packs, By Rerail rules and your library rules in a repository, per folder (whole repository by default), with optional repository settings (on, mode, suppressions, config, as repository_settings_set takes them). The first call that adds anything, or passes configure: true, sets the repository up; it does not start Rerail. A coding agent changes only the repository it works in: it may add rule packs there at any time, with no settings and nothing removed in the same call, and do anything else here only before the repository is set up.",
     body: attachmentsSetBodySchema,
     output: z.object({ repository: repositorySummarySchema, attachments: z.array(attachmentRecordSchema), ...blockNoteShape }),
     handler: (stores, input, caller) => {
       const target = resolveTarget(stores, input, caller, true);
-      guardAgent(stores, caller, target);
-      const db = stores.database();
-      const repositoryKey = target.repository.repositoryKey;
       const add = (input.add ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
       const remove = (input.remove ?? []).map(entry => ({ ...entry, folder: folderOf(entry.folder ?? "") }));
+      // A coding agent adds packs to the repository it works in, set up or not, as `rerail packs add` does. Only that
+      // one: resolveTarget also lets it reach a checkout nested in its own, which may be another repository's clone or
+      // submodule, set up there. Removing, settings and rules stay a person's once it is set up.
+      const ownRepository = callerRepositoryKey(stores, caller) === target.repository.repositoryKey;
+      const packsOnly = ownRepository && add.length > 0 && add.every(entry => entry.sourceKind === "pack") && remove.length === 0 && (input.settings ?? []).length === 0;
+      guardAgent(stores, caller, target, packsOnly);
+      const db = stores.database();
+      const repositoryKey = target.repository.repositoryKey;
       const missing = add.find(entry => !ruleSourceExists(stores, entry.sourceKind, entry.sourceId));
       if (missing !== undefined) throw new ApiError(404, "rule-source-not-found", `${missing.sourceKind} ${missing.sourceId} does not exist`);
       const owner = { kind: "repository" as const, repositoryKey };
@@ -688,7 +772,7 @@ export const repositoryOperations: readonly Operation[] = [
       for (const change of changes) checkSetting(stores, catalog, change);
       // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
       db.transaction(tx => {
-        const settings = changes.map(change => mergedSetting(tx, owner, change));
+        const settings = writeKeptOptions(tx, owner, changes);
         if (notSetUp(tx, repositoryKey) && (add.length > 0 || input.configure === true)) {
           recordSetUp(tx, repositoryKey, {
             packs: add.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
@@ -696,8 +780,7 @@ export const repositoryOperations: readonly Operation[] = [
             settings,
           });
         } else {
-          for (const entry of add) addAttachment(tx, { repositoryKey, ...entry });
-          for (const setting of settings) setRuleSetting(tx, setting);
+          addWithSettings(tx, repositoryKey, add, settings);
         }
         for (const entry of remove) removeAttachment(tx, { repositoryKey, ...entry });
       }, { behavior: "immediate" });
@@ -781,6 +864,25 @@ export const repositoryOperations: readonly Operation[] = [
     },
   }),
   defineOperation({
+    id: "checkouts_accept",
+    method: "POST",
+    path: "/api/checkouts/accept",
+    summary: "Accept a recorded checkout into the repository it is recorded under, as rerail start there does. A checkout a coding agent's session recorded by its remote alone (or by a clone id no recorded checkout's Git lists it under) into a repository Rerail already knew places no coding agent in that repository until a person accepts it. People only.",
+    body: z.object({ checkout: z.string().min(1).describe("The checkout's folder, as Rerail recorded it.") }).strict(),
+    output: z.object({ checkoutPath: z.string(), repositoryKey: z.string() }),
+    handler: async (stores, input, caller) => {
+      if (caller.kind === "agent") throw new ApiError(403, "agent-not-permitted", "only a person accepts a checkout into a repository, with rerail start there or in the dashboard");
+      const { checkout, ownRow } = checkoutAt(stores, input.checkout, true);
+      // A row its clone id file no longer names stays unplaced, and is left as it is: recording the clone there again is `rerail start`'s.
+      if (!ownRow) {
+        throw new ApiError(409, "checkout-not-accepted",
+          `${checkout.checkoutPath} holds another clone than the one Rerail recorded there (its clone id file was removed or replaced); run rerail start there to record it again`);
+      }
+      await writtenWhenFree(stores, database => acceptCheckout(database, checkout.checkoutPath));
+      return { checkoutPath: checkout.checkoutPath, repositoryKey: checkout.repositoryKey };
+    },
+  }),
+  defineOperation({
     id: "rule_packs_recommend",
     method: "GET",
     path: "/api/rule-packs/recommendations",
@@ -802,7 +904,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "rule_packs_published",
     method: "GET",
     path: "/api/rule-packs/published",
-    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack, then repository_attachments_set adds it.",
+    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack and adds it to the repository of the checkout it runs in, and repository_attachments_set adds it to a repository.",
     query: z.object({ ...targetShape }).strict(),
     output: publishedRulePacksSchema,
     handler: async (stores, input, caller) => {
@@ -850,27 +952,33 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_list",
     method: "GET",
     path: "/api/library-rules",
-    summary: "List the rules created by you (the library). Library rules run only where they are added to a repository.",
+    summary: "List the rules created by you (the library). Library rules run only where they are added to a repository. A coding agent sees only those its own repository adds and those no repository adds.",
     query: kindFilter,
     output: z.object({
       rules: z.array(libraryRuleRecordSchema),
       quarantined: z.array(quarantinedRuleSchema).describe("Stored rules that fail validation; they never run."),
     }),
-    handler: (stores, input) => ({
-      rules: listLibraryRules(stores.database(), input.kind === undefined ? {} : { kind: input.kind }).map(libraryRecord),
-      quarantined: quarantinedLibraryRules(stores.database()).filter(entry => input.kind === undefined || entry.kind === input.kind),
-    }),
+    handler: (stores, input, caller) => {
+      const readable = libraryRuleReadable(stores, caller);
+      return {
+        rules: listLibraryRules(stores.database(), input.kind === undefined ? {} : { kind: input.kind })
+          .filter(rule => readable(rule.document.rule.id)).map(libraryRecord),
+        quarantined: quarantinedLibraryRules(stores.database())
+          .filter(entry => (input.kind === undefined || entry.kind === input.kind) && readable(entry.ruleId)),
+      };
+    },
   }),
   defineOperation({
     id: "library_rules_get",
     method: "GET",
     path: "/api/library-rules/{id}",
-    summary: "Fetch one rule created by you.",
+    summary: "Fetch one rule created by you. A coding agent fetches only one its own repository adds or one no repository adds.",
     params: libraryRuleId,
     output: z.object({ rule: libraryRuleRecordSchema }),
-    handler: (stores, input) => {
+    handler: (stores, input, caller) => {
       const rule = getLibraryRule(stores.database(), input.id);
-      if (rule === undefined) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
+      // Another repository's rule answers as one that does not exist.
+      if (rule === undefined || !libraryRuleReadable(stores, caller)(input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       return { rule: libraryRecord(rule) };
     },
   }),
@@ -878,7 +986,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
-    summary: "Create or replace a rule created by you; a code rule is compiled in the kernel first. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true it is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository; the original is switched off there once the copy is approved, at once for a person's write and, for a coding agent's, when a person approves it.",
+    summary: "Create or replace a rule created by you; a code rule is compiled in the kernel first. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true it is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository, and switches the original off there.",
     params: libraryRuleId,
     body: libraryUpsertBodySchema,
     output: libraryUpsertResultSchema,
@@ -895,9 +1003,7 @@ export const repositoryOperations: readonly Operation[] = [
         // Copy-on-edit: an agent may add the copy to its own repository, set up or not, as people may.
         const target = resolveTarget(stores, input, caller, true);
         guardAgent(stores, caller, target, true);
-        const copied = libraryWrite(() => copyRerailRuleToLibrary(db, ruleCatalog, target.repository.repositoryKey, input.id, input.rule));
-        // A person's own write is their approval; a coding agent's waits for one (`rule_approvals_set`).
-        if (caller.kind === "person") approve(db, ruleSubject(copied.rule.document.rule.id, copied.rule.payloadHash));
+        const copied = libraryWrite(() => copyRerailRuleToLibrary(db, ruleCatalog, target.repository.repositoryKey, input.id, input.rule, { changedByAgent: caller.kind === "agent" }));
         return {
           rule: libraryRecord(copied.rule),
           copiedFromRuleId: input.id,
@@ -914,7 +1020,7 @@ export const repositoryOperations: readonly Operation[] = [
       const document = libraryWrite(() => validateLibraryDocument(input.rule, input.kind));
       // The rule, its attachment and a first set-up are one change.
       libraryWrite(() => db.transaction(tx => {
-        writeLibraryRule(tx, ruleCatalog, document, input.revision === undefined ? {} : { revision: input.revision });
+        writeLibraryRule(tx, ruleCatalog, document, { ...(input.revision === undefined ? {} : { revision: input.revision }), changedByAgent: caller.kind === "agent" });
         if (target === undefined) return;
         const repositoryKey = target.repository.repositoryKey;
         const attachment = { folder: target.folder, sourceKind: "library_rule" as const, sourceId: input.id };
@@ -923,7 +1029,6 @@ export const repositoryOperations: readonly Operation[] = [
       }, { behavior: "immediate" }));
       const rule = getLibraryRule(db, input.id);
       if (rule === undefined) throw new ApiError(500, "internal", `library rule ${input.id} was not stored`);
-      if (caller.kind === "person") approve(db, ruleSubject(input.id, rule.payloadHash));
       const note = blockNote([input.rule.mode]);
       if (target === undefined) return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: null, ...note };
       return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
@@ -943,28 +1048,6 @@ export const repositoryOperations: readonly Operation[] = [
       return { removed: 1 as const };
     },
   }),
-  defineOperation({
-    id: "rule_approvals_set",
-    method: "POST",
-    path: "/api/rule-approvals",
-    summary: "Approve a rule's content so it steers: a rule created by you, a rule in a checkout's .rerail/rules, or a pack Rerail does not publish (a third party's, or one installed from a folder), at the digest repository_rules_get or rule_packs_list gave. Until then it runs in Log. Content that changed since is refused, so a person approves what they read. People only: a coding agent asks the person, who approves with rerail rules approve or in the dashboard.",
-    body: approvalSubjectSchema.extend({ ...targetShape }).strict(),
-    output: z.object({ approved: approvalSubjectSchema }),
-    handler: (stores, input, caller) => {
-      if (caller.kind === "agent") {
-        throw new ApiError(403, "agent-not-permitted", "only a person approves a rule; ask them, and they approve it with rerail rules approve or in the dashboard");
-      }
-      // A checkout names where a worktree's own rules are read from; library rules and packs are the machine's.
-      const checkout = input.checkout === undefined ? undefined : checkoutAt(stores, input.checkout, false).checkout;
-      const current = currentSubject(stores.database(), checkoutRuleCatalog(stores, checkout), input.id);
-      if (current === undefined) throw new ApiError(404, "rule-not-found", `${input.id} is no rule or pack waiting for approval here`);
-      if (current.kind !== input.kind || current.digest !== input.digest) {
-        throw new ApiError(409, "approval-stale", `${input.id} changed since it was read: read it again and approve what it is now`);
-      }
-      approve(stores.database(), current);
-      return { approved: { ...current } };
-    },
-  }),
 ];
 
 /**
@@ -975,7 +1058,25 @@ function guardRepositoriesUsing(stores: RerailApiStores, caller: ApiCaller, rule
   const db = stores.database();
   const users = db.selectDistinct({ key: ruleAttachments.repositoryKey }).from(ruleAttachments)
     .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, ruleId))).all();
-  for (const { key } of users) guardAgent(stores, caller, { repository: requireRepository(db, key), checkout: undefined, folder: "" }, allowed);
+  for (const { key } of users) guardAgent(stores, caller, { repository: requireRepository(db, key), checkout: undefined, recorded: false, folder: "" }, allowed);
+}
+
+/**
+ * Whether `caller` may read a library rule, by its id: a person reads every one; a coding agent only one its own
+ * repository adds or one no repository adds, as its rules elsewhere are its own repository's ({@link activityRules}):
+ * a rule another repository adds carries that repository's steer text and the patterns it guards.
+ */
+function libraryRuleReadable(stores: RerailApiStores, caller: ApiCaller): (ruleId: string) => boolean {
+  if (caller.kind === "person") return () => true;
+  const own = callerRepositoryKey(stores, caller);
+  const users = new Map<string, Set<string>>();
+  const rows = stores.database().selectDistinct({ id: ruleAttachments.sourceId, key: ruleAttachments.repositoryKey }).from(ruleAttachments)
+    .where(eq(ruleAttachments.sourceKind, "library_rule")).all();
+  for (const { id, key } of rows) users.set(id, (users.get(id) ?? new Set<string>()).add(key));
+  return ruleId => {
+    const keys = users.get(ruleId);
+    return keys === undefined || (own !== undefined && keys.has(own));
+  };
 }
 
 /**

@@ -7,7 +7,7 @@ Rerail in detail: rules, the database, install, updates, the daemon and its API,
 Rules live in the Rerail database, attach to repositories per folder, and run as code rules or conversation rules.
 
 - **Rerail database** (`$RERAIL_HOME/rerail.sqlite`): the source of truth for rule configuration. There are no rule files in the working tree.
-- **Attachments** add rule packs, By Rerail rules and rules created by you to a repository, per folder.
+- **Attachments** add rule packs, By Rerail rules and custom rules kept on this computer to a repository, per folder.
 - **Rule settings** turn rules or packs on or off and set their mode, for the repository or one checkout.
 - **Code rule**: a path scope plus clauses the native engine evaluates against source.
 - **Conversation rule** ([internal testing](../README.md#internal-testing); experimental, checked only while `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1`): a standing semantic query over one event source and boundary. Its reference describes what to detect; its action, the context to deliver.
@@ -29,16 +29,16 @@ The package ships no rules. Each rule is one of:
 
 - **By Rerail**: from a Rerail rule pack, an npm package (`@neralabs/rerail-pack-<id>`) installed into `$RERAIL_HOME/packs`.
 - **By its publisher** (`By @acme`): from a third party's pack (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`), not reviewed by Rerail.
-- **Created by you**: stored once per machine in the library.
+- **Custom rules**: on this computer, stored once per machine in the library; or in the repo, in the repository's own `.rerail/rules` folder ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
-`rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file> [--approve]` loads it back; it is a person's command, refused in a coding agent's session.
+`rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
 
 <details>
 <summary>Pack rules, edited copies and backups</summary>
 
 A third party's pack installs into `$RERAIL_HOME/packs` too. Pack rules are read from the installed packs, never copied into the database. They run only where a repository adds the rule or a pack that holds it.
 
-Editing a By Rerail rule stores a copy in the library, added where the original was. The original switches off there once the copy is approved. From a terminal or any coding agent, `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy ([Testing and adding a rule draft](#testing-and-adding-a-rule-draft)).
+Editing a By Rerail rule stores a copy in the library, added where the original was. The original switches off there when the copy is added. From a terminal or any coding agent, `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy ([Testing and adding a rule draft](#testing-and-adding-a-rule-draft)).
 
 `rerail update` first copies the whole database to `$RERAIL_HOME/rerail.sqlite.pre-update`. `rerail reset` never touches rules.
 
@@ -140,7 +140,7 @@ A change you make to rules or settings, with the `rerail` command or in the dash
 
 The file is `$RERAIL_HOME/rerail.sqlite` (`~/.rerail/rerail.sqlite` when `RERAIL_HOME` is unset). Its main tables:
 
-- **Rule configuration**: `repositories`, `checkouts`, `rule_attachments`, `rule_settings`, `library_rules` and bookkeeping tables ([Rule scoping](rule-scoping.md)).
+- **Rule configuration**: `repositories`, `checkouts`, `rule_attachments`, `rule_settings`, `library_rules` and bookkeeping tables ([Rule scoping](rule-scoping.md)). A library rule written in `.rerail` is stored as its text; Rerail writes it out under `created-rules/` beside the file for the `.rerail` runner.
 - **`sessions`**: one row per harness session.
 - **`events`**: the append-only transcript.
 - **`work_links`**: references from a session to branches, pull requests or issues.
@@ -155,8 +155,8 @@ Harness adapters, runtimes and the daemon open the file from Node via `drizzle-o
 The schema is [Drizzle](https://orm.drizzle.team) tables in `src/engine/storage/schema.ts`. `npm run generate:schema` renders it to the committed `src/engine/storage/schema-sql.generated.ts` (`RERAIL_SCHEMA_STATEMENTS`). `openRerailDatabase` applies it to a fresh file; `test/engine/catalog/rule-store.test.ts` checks it for drift.
 
 - `sessions`: `host`, `cwd`, `repository_id`, `started_at`, `ended_at`. `repository_id`, the checkout's repository key, attributes history to a repository.
-- `events`: `kind`, `observed_at`, `payload_json`, or a `payload_v8` blob when not JSON-representable.
-- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`. No foreign key, so links can precede the session row.
+- `events`: `kind`, `observed_at`, `payload_json` (`{"encoding":"node:v8"}` when not JSON-representable) and `payload_v8`, a `node:v8` copy written with every payload. Reads use `payload_json`; `rerail scrub` reads the copy first.
+- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`, stored with its secrets redacted (a password as `[redacted:url-password:<6 hex>]`). No foreign key, so links can precede the session row.
 - `steer_feedback`: local only; no foreign key.
 - `audits`: scope (`repository`, `touched-files`, `ai-output`), independent run mode (`steer`, `log`), session, paths, source revision, timestamps, violations and execution failures. Terminal records are immutable. Closing or reopening a session interrupts unfinished audits, keeping partial results.
 
@@ -178,7 +178,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 ### Reset, scrub and seed
 
 - **`rerail reset`** deletes the current repository's history across all its worktrees. Rules and settings stay.
-- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber all writes now use (`src/engine/secret-scrub.ts`).
+- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber Rerail now runs on the same writes (`src/engine/secret-scrub.ts`), and removes the rule child folders a stopped Rerail process left.
 - **`rerail seed`** idempotently adds mock data for MCP and UI work.
 
 <details>
@@ -188,10 +188,11 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 
 `rerail scrub` covers:
 
-- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does.
+- **Database**: event payloads, audit findings (message, captured variables, fix text), audit errors, work-link URLs and the reasons of `rerail feedback` notes, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
 - **Ledgers**: each checkout's `.rerail/sessions/*/events.jsonl` (linked folders skipped). Sample text, delivery content and the steers and findings a session still owes after its memory was freed or its daemon stopped are scrubbed; a secret-holding preimage becomes its SHA-256 and size.
 - **Held steers**: `.rerail/sessions/<host>-pending/*.json`, under the hook's session lock.
 - **`daemon.log`**.
+- **Rule child folders**: each folder in `rr/` in the Rerail home whose Rerail process is gone, which holds copies of source and findings from a `.rerail` run (the next daemon start removes them too). One a running process still uses is named and left; it goes when that process's child ends.
 
 Ledgers and `daemon.log` are rewritten in place, never shrunk or written past the end last read, so concurrent appends survive. Shorter text is space-padded. Longer text first reserves room with a `{"rerail-scrub-reserve":…}` line, removed by the next pass. Violation identity (clause, path, span, code) is unchanged.
 
@@ -212,16 +213,18 @@ rerail feedback list [--rule <rule-id>]  # print the notes, oldest first, to att
 
 Rerail sends notes nowhere. To share them with Nera, attach `rerail feedback list --rule <rule-id>` output to a [Rule misfire](https://github.com/neralabs/rerail/issues/new?template=2-rule-misfire.yml) issue. Read the reasons first: each is the agent's own sentence about its work.
 
-The dashboard's History by session shows each note on the steer it answers: the card reads Declined beside Steered, with the agent's reason, and the session's row and header count declined steers. A note keeps no audit, so the steer is the latest audit in the note's session that steered the rule and started before the note. A steer with no note is not shown as followed: an agent can decline without recording why.
+The dashboard's History by session shows each note on the steer it answers: the card reads Declined beside Steered, with the agent's reason, and the session's row and header count declined steers. A note keeps no audit, so it goes on the last steer of its rule that reached the agent before the note: the latest audit in the note's session that steered the rule and had finished when that steer reached the agent. A check still running then, or finished after it, does not take the note. Where no steer receipt names the rule (an older Rerail's name none), the note's own time stands in for that steer's. A steer with no note is not shown as followed: an agent can decline without recording why.
 
-History by rule counts each of a rule's violations once, in one of three outcomes: Log only (recorded on Log, so the agent was not told), Steered (sent to the agent), or Declined (a steer a note answered). Every violation is logged; a declined one counts as declined only, even when another audit recorded it on Log. Its All · Log only · Steered · Declined chips rank the rules by one outcome, each rule's row says in red how many it had declined, and each violation shows its outcome, a declined one with the agent's reasons. The counts are per violation, but each row in the list is one sighting and shows that sighting's outcome: a violation whose steer was declined and that a later audit recorded on Log shows a Declined row and a Log only row, and counts once, as declined.
+A card reads Steered, and the session's row and header count it as steered, only when a steer of its rule reached the agent after its check finished, as the session's own Steered count reads the receipts in its ledger, or when a note declined its steer. A card on Steer with no such steer reads Not sent: Rerail dropped its steer (a newer edit of its file, or the session's end, drops a steer still waiting to be sent) or has yet to send it. A receipt keeps no audit either, and one answer can carry the steers of several checks, so a receipt counts for every audit in its session that steered the rule and finished before it: a steer that a newer edit of its file dropped still reads Steered when a later steer of the same rule reached the agent.
+
+History by rule counts each of a rule's violations once, in one of four outcomes: Log only (recorded on Log, so the agent was not told), Steered (sent to the agent: a steer of its rule reached the agent after its check finished), Not sent (on Steer, but none did, or found by the repository's own check with no session), or Declined (a steer a note answered). Every violation is logged; a declined one counts as declined only, even when another audit recorded it on Log. Its All · Log only · Steered · Declined chips rank the rules by one outcome, each rule's row says in red how many it had declined, and each violation shows its outcome, a declined one with the agent's reasons. The counts are per violation, but each row in the list is one sighting and shows that sighting's outcome: a violation whose steer was declined and that a later audit recorded on Log shows a Declined row and a Log only row, and counts once, as declined.
 
 <details>
 <summary>What is recorded and printed</summary>
 
 A steer asks the coding agent to fix the problem, or tell the user in one line why not and record it: `rerail feedback <rule-id> '<that line>'`. A line containing `'` goes on stdin: `rerail feedback <rule-id> - <<'LINE'`. The id appears in the command only if a shell reads it as one word. On Windows the line always goes on stdin. Git Bash gets `echo '<that line>' | rerail feedback <rule-id> -`: it runs the `rerail` sh launcher, never `rerail.cmd`, and as the launcher starts node it rewrites an argument that starts with `/` into a Windows path. Codex and Cursor, which run PowerShell there, where `rerail` is `rerail.cmd` and cmd.exe would split its arguments at a `&` or `|`, get three lines: `$OutputEncoding = [Text.UTF8Encoding]::new(); @'`, a space and the line, then `'@ | rerail feedback <rule-id> -`. PowerShell reads nothing inside the here-string (`@'` … `'@`), so no quote in the line ends it early, though PowerShell reads `'`, `‘`, `’`, `‚` and `‛` all as single quotes; the space keeps a line that starts with a quote and `@` from closing it, and the first line has Windows PowerShell 5.1 pipe UTF-8, where it pipes ASCII unless told otherwise.
 
-Notes go to `steer_feedback` with the rule's pack and version, repository, coding agent, last-steered session and Rerail version, for tuning rules that get pushback. Ids or reasons with control or invisible characters (bidi override, zero-width space) are refused.
+Notes go to `steer_feedback` with the rule's pack and version, repository, coding agent, last-steered session and Rerail version, for tuning rules that get pushback. Ids or reasons with control or invisible characters (bidi override, zero-width space) are refused. A secret in a reason is redacted before the note is stored, as in the other writes the [threat model](threat-model.md#t6-secrets-at-rest) lists, and `rerail scrub` redacts the reasons earlier versions stored.
 
 Each listed note shows time, rule id, `<pack>@<version>` (`own rule` if none), coding agent, Rerail version and reason; never session or repository.
 
@@ -282,7 +285,8 @@ Prerequisites (set-up checks them before changing anything, and says what to do,
 
 `setup` installs under `~/.rerail/versions/<version>`, points `~/.rerail/current` and the launcher `~/.rerail/bin/rerail` at it, and adds `~/.rerail/bin` to `PATH`.
 
-- `rerail setup [--answer <answer>] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--port <n>] [--json] [--relay] [--powershell]` takes the answers as arguments. With `--powershell` each answer command is written for PowerShell (`& '<node>' '<rerail home>\current\dist\cli\cli.js' setup ...`), every value PowerShell would read in single quotes (`--packs 'typescript@0.1.1,complexity@0.1.1'`, which it would otherwise split at the comma), and carries `--powershell` on; Codex's and Cursor's `/rerail-start` pass it on Windows, where they run PowerShell. Without it the answers are written for a POSIX shell, Git Bash on Windows, where Claude Code runs them, starting with the sh launcher `rerail`. No answer runs `rerail.cmd`, since cmd.exe would read its arguments again: a `&` in a folder name would end the command there.
+- `rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--packs <id@version,…>] [--port <n>] [--json] [--relay] [--powershell]` takes the answers as arguments. With `--powershell` each answer command is written for PowerShell (`& '<node>' '<rerail home>\current\dist\cli\cli.js' setup ...`), every value PowerShell would read in single quotes (`--packs 'typescript@0.1.1,complexity@0.1.1'`, which it would otherwise split at the comma), and carries `--powershell` on; Codex's and Cursor's `/rerail-start` pass it on Windows, where they run PowerShell. Without it the answers are written for a POSIX shell, Git Bash on Windows, where Claude Code runs them, starting with the sh launcher `rerail`. No answer runs `rerail.cmd`, since cmd.exe would read its arguments again: a `&` in a folder name would end the command there.
+- `rerail setup --allow-sessions` agrees to session reading without using up `--answer`, so a script sets a repository up in one run: `npx -y @neralabs/rerail@latest setup --agents cursor --repo "$PWD" --allow-sessions --answer pick-myself --packs react@0.1.12,rerail-pack-team@0.1.0`. A run with it that stops at a question exits 1 and says which flags answer it; it can't go with `--answer allow` or `--answer decline` ([Set-up in one command](how-setup-works.md#set-up-in-one-command)).
 - `rerail install --agents <list> [--dry-run]` only connects coding agents.
 - `rerail install --remove` removes Rerail, keeping `rerail.sqlite` in a dated backup.
 - `rerail install --remove --delete-data` removes Rerail and deletes its data, backups and home.
@@ -370,22 +374,26 @@ The trust-root file must arrive through an authenticated channel independent of 
 ## Update
 
 Updates are explicit: Rerail never installs on its own. Once a day the daemon of an installed Rerail asks npm for the
-newest version on the update channel, the one a bare `rerail update` installs, and keeps the answer in
-`update-check.json` in the Rerail home. `/healthz` reports it as `update` while that channel is still the update channel, and the dashboard shows "Update available"
-while it is newer than the daemon's version. A failed ask keeps the last answer, logs one line to `daemon.log` and is
+version under the `latest` dist-tag and keeps the answer in `update-check.json` in the Rerail home. A release
+candidate under `next` is still in QA and is never recommended. `/healthz` reports the answer as `update`, and the
+dashboard shows "Update available" while a bare `rerail update` would change something: the version is newer than the
+daemon's, or, on a computer that updates from `next` or `beta`, it is the daemon's own version, promoted to `latest`.
+The daemon asks on every channel. On `next` or `beta`, and for any version with a prerelease part (`0.3.0-next.1`), the
+top bar and Settings say "Pre-release" beside the version. A failed ask keeps the last answer, logs one line to `daemon.log` and is
 tried again a day later; a restarted daemon asks only once that day has passed. Unless you add a remote or turn Merge
 Assist on (internal testing), it is the only request Rerail makes on its own, apart from an npm rebuild of the SQLite binding when it fails to load ([privacy](privacy.md)). `RERAIL_UPDATE_CHECK=0` (or `false`) set for the daemon turns it off. A daemon run from a checkout never
-checks, and neither does one while its home holds a signed customer profile (internal testing), whose channel it cannot
-read. The daemon runs npm with the Node it runs under first on `PATH`, so a daemon started with an agent's shorter `PATH` still reaches the npm installed beside that Node.
+checks, and neither does one while its home holds a signed customer profile (internal testing), which limits updates
+to its own dist-tag. The daemon runs npm with the Node it runs under first on `PATH`, so a daemon started with an agent's shorter `PATH` still reaches the npm installed beside that Node.
 
 ```sh
 rerail version            # the installed version
 rerail update status      # active and previous versions, channel, last check
-rerail update check       # resolve the channel without installing
-rerail update             # install and activate a newer version
+rerail update check       # resolve latest (or --channel <tag>) without installing
+rerail update             # install and activate a newer version from latest
+rerail update --channel next   # the same from another dist-tag (next: release candidates)
 ```
 
-`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
+`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without `--channel` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
 
 <details>
 <summary>Update steps and failures</summary>
@@ -393,11 +401,11 @@ rerail update             # install and activate a newer version
 `rerail events`, hooks and the daemon run only the active version. `rerail update`:
 
 1. Copies the database to `$RERAIL_HOME/rerail.sqlite.pre-update` for manual restore ([Database compatibility](how-setup-works.md#database-compatibility)).
-2. Installs the configured npm dist-tag's version under `~/.rerail/versions`.
+2. Installs the version under `latest`, or the `--channel` dist-tag, under `~/.rerail/versions`.
 3. Validates its native runtime and event stream.
 4. Activates it atomically for new harness sessions; `rerail update status` names the replaced version.
 5. Updated or not, re-registers every connected coding agent (`rerail install --refresh`, which also runs on its own), adding new commands, skills and hooks and removing retired ones. A coding agent never connected is left alone. A daemon still running another version restarts on the active one, on the same port ([how updates hand over](how-setup-works.md#one-main-instance)).
-6. Updated or not, once the refresh succeeds, the active version runs `rerail packs update`: each installed rule pack moves to the newest version up to the channel's that the active core accepts by its core range (up to `next`'s for a pack the channel has no version of, which is where set-up installs it from; its line says `(from next)`), so the active core's engine checks it ([updating packs](rule-packs.md#rerail-packs)). A third party's new version runs in Log until you approve it. A pack npm cannot be asked about gets a `warning:` line. A pack that does not install or load, or whose npm install has not finished at 1 min 20 s, is put back alone, the others still move, and the update exits 1 with the new core active. If another Rerail process holds the rule packs past the 5 min Rerail waits for them, the packs after that one are not tried: each gets a line, and the packs already moved are still listed.
+6. Updated or not, once the refresh succeeds, the active version runs `rerail packs update`: each installed rule pack moves to the newest version up to the channel's that the active core accepts by its core range (up to `next`'s for a pack the channel has no version of, which is where set-up installs it from; its line says `(from next)`), so the active core's engine checks it ([updating packs](rule-packs.md#rerail-packs)). A pack npm cannot be asked about gets a `warning:` line. A pack that does not install or load, or whose npm install has not finished at 1 min 20 s, is put back alone, the others still move, and the update exits 1 with the new core active. If another Rerail process holds the rule packs past the 5 min Rerail waits for them, the packs after that one are not tried: each gets a line, and the packs already moved are still listed.
 
 Steps 2 to 4 and 6 each print a line on stderr as they start. On a terminal the line counts the step's time up; elsewhere (a coding agent, CI) a step that runs past 30 s prints `… still running after 30 s`, then again every 30 s. An npm request warns that npm may be stuck after 30 s and is stopped at 3 min; the download warns at 3 min and is stopped at 20. Step 6 asks npm about each pack with requests stopped at 1 min each, then installs each pack as a step of its own. A stopped npm that has not exited 5 s later is killed. A stopped step fails the update, and the version that was active stays active. A version change prints `Updated Rerail <old> → <new> in <time>` on stdout.
 
@@ -411,14 +419,14 @@ An agent that can't be re-registered is named with the reason, the rest are refr
 
 ```sh
 rerail daemon start            # background daemon on the port it last ran on, else http://127.0.0.1:4737/ (a free port when those are held), opens nothing
-rerail daemon start --open     # same, then opens the browser view, unless BROWSER=none
+rerail daemon start --open     # same, then opens the browser view, unless BROWSER=none or output is not a terminal
 rerail daemon start --host 0.0.0.0 --allow-remote --public-host rerail.example --tls-cert cert.pem --tls-key key.pem   # bind off loopback over https (see below)
 rerail daemon start --workspace-root <dir>   # serve, and look for Git, as if started in <dir> rather than the current folder; a coding agent's session that starts the daemon passes its own folder this way
 rerail start                   # start Rerail in this checkout and the checkouts inside it (--repository: every checkout); in a repository that is not set up, first runs set-up's questions there
 rerail stop [<host> [<session-id>]]   # stop Rerail in this checkout and the checkouts inside it (--repository: every checkout); the shared daemon keeps running for other checkouts and coding agents, and the reply names rerail daemon stop. A coding agent's host sets the reply's command sigil, and its session (rerail stop codex: CODEX_THREAD_ID) makes the reply name the rules that steered it
 rerail state                   # prints started, stopped, or not-set-up for this checkout
-rerail status                  # whether Rerail is on here, then the daemon, its engine and its model (Model: ok, or the problem and file, e.g. checksum mismatch (model.safetensors)); exit 3 when the daemon is not running, 4 when it does not answer, 5 when its engine or model is not ok
-rerail manage [--print]        # prints the dashboard's Overview URL and opens it; --print only prints, and so does BROWSER=none
+rerail status                  # whether Rerail is on here (or that a coding agent's session recorded this checkout by its remote alone, so no rule runs until you run rerail start here in a terminal of your own), then the daemon, its engine and its model (Model: ok, or the problem and file, e.g. checksum mismatch (model.safetensors)), and the port it tried first when another process held it; exit 3 when the daemon is not running, 4 when it does not answer, 5 when its engine or model is not ok
+rerail manage [--print]        # prints the dashboard's Overview URL and opens it; --print only prints, and so does BROWSER=none; piped, it prints the plain URL and the daemon opens the page
 rerail session [<host> <session-id>] [--open]   # this session's status line and page URL; --open opens it, unless BROWSER=none
 rerail daemon stop             # shut the daemon down for every checkout and coding agent; a graceful stop (SIGTERM, or on Windows a request over its API), which goes on running the events the daemon took in, answers each one that ends, and cuts off a coding agent's request that stops arriving partway once it has sent nothing for a second or two; forced termination after 10 s, and an error if the process outlives that by 5 s. A coding agent's session in a checkout where Rerail is started starts it again with its next event, unless RERAIL_AUTOSTART=0
 ```
@@ -448,7 +456,7 @@ The daemon owns the resident kernel and exposes the database over HTTP, OpenAPI 
 The daemon writes rules and work links; the shared runtime records harness events.
 
 - `/healthz` reports version, pid, database path and presence, kernel status, `installedAt`, `update` (the daily
-  update check's last answer, `{ latest, checkedAt }`, or null; [Update](#update)), and `model`: bundled model files checked once per process against `model/manifest.json`, `ok` or the problem and file. `healthy` means engine and model are ok; `status` only means the daemon answers.
+  update check's last answer, `{ latest, checkedAt }`, or null; [Update](#update)), `updateChannel` (the channel `update-state.json` records, the one Rerail and its rule packs update from, or null for a checkout's daemon and under a signed customer profile), and `model`: bundled model files checked once per process against `model/manifest.json`, `ok` or the problem and file. `healthy` means engine and model are ok; `status` only means the daemon answers.
 - `/mcp` is stateless and JSON-response. Non-POST gets `405 Allow: POST`; there is no SSE listener or transport session.
 - `/api/changes[?checkout=<path>]` stays open while the dashboard tab shows. Each message's data is a change token: it
   is sent at once, again when a commit to the database becomes readable or a pack is installed or removed, and
@@ -489,37 +497,39 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | `repositories_list` | `GET /api/repositories` | Known repositories: key, name, aliases, set up, started, checkout count. A repository whose stored aliases are not a JSON array (a damaged file or a hand edit) lists with none, and one whose array holds an item that is not a string lists without that item; `daemon.log` names it once. |
 | `repository_context_get` | `GET /api/repository?repository=&checkout=` | A repository's clones and checkouts (own and effective state), and the caller's checkout and folder. |
 | `repository_rules_get` | `GET /api/repository/rules?repository=&checkout=` | Rules per attachment folder with on, mode, suppressions, config, what decided each, `addedAt`, and `updatedAt` and `copiedFromRuleId` for your rules; unresolvable ones marked unavailable. |
-| `repository_settings_set` | `PUT /api/repository/settings` | On/off, mode, `suppressions` per repository or checkout (`owner`) and folder; By Rerail code rule `config` (whole repository). Null clears. |
+| `repository_settings_set` | `PUT /api/repository/settings` | On/off, mode, `suppressions` per repository or checkout (`owner`) and folder; By Rerail code rule `config` (whole repository). Null clears; an omitted value is kept. Stored options that are no JSON object (a damaged file or a hand edit) stay as stored until a change names `config`, and the answer gives them as `config: null`; the rule's `configError` in `repository_rules_get` says why. |
 | `repository_follow_gitignore_set` | `PUT /api/repository/follow-gitignore` | Follow `.gitignore` (default on): ignored files aren't audited (shell writes, direct edits, repository audits); tracked files are. A tool edit it leaves unchecked, and a change that makes Git's ignore rules ignore more, are recorded on the session (`sessions_get` `gaps`; [what is and isn't](in-session-surfaces.md#files-git-ignores)). New sessions only; summary field `followGitignore`. Agents may only turn it on, before set-up. |
 | `repository_attachments_set` | `PUT /api/repository/attachments` | Add or remove packs, By Rerail rules and library rules per folder, with optional settings. The first addition (or `configure: true`) sets the repository up. |
 | `repository_start` | `POST /api/repository/start` | Start; `scope` is `checkout` (and checkouts inside) or `repository`. |
 | `repository_stop` | `POST /api/repository/stop` | Stop, same scopes; rules and history kept. |
 | `repository_link` | `POST /api/repository/aliases` | Resolve another remote address here. People only. Refused, naming the repository, while its stored aliases, or those of the repository the address names, are not a JSON array. |
 | `repository_reset` | `POST /api/repository/reset` | Clear history like `rerail reset`. Ended sessions go; running ones keep recording; rules and settings stay. People only. |
-| `rules_activity` | `GET /api/rules/activity?since=&repository=` | Per rule since a time: violations (log-only count), sessions, last sighting, `audits`, steers; removed rules with violations as `removed: true`. `sessions: { started, withViolations }`. |
+| `checkouts_accept` | `POST /api/checkouts/accept` | `{ checkout }`: accept a recorded checkout into the repository it is recorded under, as `rerail start` there in a terminal outside a coding agent's session does. A checkout a coding agent's session recorded into a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, runs none of that repository's rules and places no coding agent there until it is accepted ([what a coding agent may change](#targets-and-what-a-coding-agent-may-change)). People only; `409 checkout-not-accepted` when the folder now holds another clone than the one recorded there. |
+| `rules_activity` | `GET /api/rules/activity?since=&repository=` | Per rule since a time: violations (log-only count: logged and steered by no audit in range; `deliveredViolations`, those a steer reached the agent for, and `declinedDeliveredViolations`, the declined ones among them), sessions, last sighting, `audits`, steers; `unattributedViolations`, the violations of changes no agent claimed, counted apart from every other figure; removed rules with violations as `removed: true`. `sessions: { started, withViolations }`. A steer whose stored record is no JSON (a damaged file or a hand edit) is not counted, and `daemon.log` names its session and event once; one whose `ruleIds` is no list counts for no rule. |
 | `rule_packs_list` | `GET /api/rule-packs?checkout=` | Packs with npm package, publisher (`rerail`, or a third party's scope or package name) and rules (kind, title, group, mode, on/off, examples, and `dimensions` where the pack gives them: [rule dimensions](rule-dimensions.md)). With a checkout (MCP: the caller's), also its `.rerail/rules` as pack and publisher `worktree`, skipped files in `skipped`. Read-only. |
 | `rule_packs_recommend` | `GET /api/rule-packs/recommendations?repository=&checkout=` | Packs fitting a checkout: rule count, reason, folder. Local; changes nothing. |
 | `rule_packs_published` | `GET /api/rule-packs/published?repository=&checkout=` | The packs `rerail packs recommend` offers, installed or not: version, rule count, installed version, and reason and folder where it fits the checkout. A person's read asks npm when no list is held or it is a day old; an agent's gets what is held. Installs nothing. |
 | `coding_agents_list` | `GET /api/coding-agents` | Per coding agent: `found`, `connected`, `problem`, and whether its tools can read Rerail's data (`rerailData`: `access` is `kept-out`, `file-tools` or `open`, with `why`, and `fix`: what a person can do to keep the rest of its tools out, or null). Dry run; shown in Settings and `rerail status`. |
 | `rerail_rules_list` | `GET /api/rerail-rules?kind=` | By Rerail rules with their pack. |
-| `library_rules_list` | `GET /api/library-rules?kind=` | Rules created by you. |
-| `library_rules_get` | `GET /api/library-rules/{id}` | One rule created by you. |
+| `library_rules_list` | `GET /api/library-rules?kind=` | The custom rules kept on this computer (the library), and `quarantined`: those stored that fail validation, or whose stored document is no JSON (a damaged file or a hand edit), which run nowhere; `daemon.log` names such a document once. A coding agent sees only those its own repository adds and those no repository adds. |
+| `library_rules_get` | `GET /api/library-rules/{id}` | One custom rule kept on this computer. Another repository's rule is `404 rule-not-found` for a coding agent. |
 | `library_rules_upsert` | `PUT /api/library-rules/{id}` | Create or replace your rule (`attach: true` adds it to the target); a By Rerail id stores an edited copy. |
 | `library_rules_remove` | `DELETE /api/library-rules/{id}` | Delete your rule, its attachments and settings. |
-| `sessions_list` | `GET /api/sessions?since=&limit=&cursor=` | Sessions newest first with counts, `steeredViolations`, `declinedViolations`, `lastEventAt`; `total`, `nextCursor`. |
-| `sessions_get` | `GET /api/sessions/{sessionId}` | Summary with `gaps` over the whole transcript: undelivered events, events whose records a power cut or an operating system crash took (`lostEvents`; [Rerail database](#rerail-database)), boundaries answered before checks ran, tool edits left unchecked because Git ignores the file (`ignoredEdits`), changes seen that make Git's ignore rules ignore more (`ignoreRuleChanges`), the places the shell-write check could not fully check, each once in the session (`discoveryGaps`, the places recorded, at most 1,000; `discoveryGapsMore` when it met more), and for a person the first 20 with path and reason (`discoveryGapPlaces`); and `declined`, the steers the coding agent declined with `rerail feedback`: each note's reason and the audit it answers, and how many steered violations that covers. |
+| `sessions_list` | `GET /api/sessions?since=&limit=&cursor=` | Sessions newest first with counts, `steeredViolations` (recorded in Steer mode), `deliveredViolations` (of those, the ones a steer reached the agent for), `declinedViolations`, `declinedDeliveredViolations` (the declined ones among the delivered), `lastEventAt`; `total`, `nextCursor`. |
+| `sessions_get` | `GET /api/sessions/{sessionId}` | Summary with `gaps` over the whole transcript: undelivered events, events whose records a power cut or an operating system crash took (`lostEvents`; [Rerail database](#rerail-database)), boundaries answered before checks ran, tool edits left unchecked because Git ignores the file (`ignoredEdits`), changes seen that make Git's ignore rules ignore more (`ignoreRuleChanges`), the places the shell-write check could not fully check, each once in the session (`discoveryGaps`, the places recorded, at most 1,000; `discoveryGapsMore` when it met more), and for a person the first 20 with path and reason (`discoveryGapPlaces`); and `declined`, the steers the coding agent declined with `rerail feedback`: each note's reason and the audit it answers, and how many steered violations that covers. A stored event that does not read (a damaged file or a hand edit) counts as none, and `daemon.log` names its session and event once: a steer record that is no JSON is not in `hud.steeringCount`, a rule coverage or HUD tracking record that is no JSON object of the fields Rerail writes reads as none, and a dropped or lost events record that is no JSON adds nothing to `gaps`. |
 | `session_events` | `GET /api/sessions/{sessionId}/events?after=&before=&limit=` | Ordered events, at most 500 per page, forward from `after` or the page before `before`; `nextAfter` continues. Agents get some payloads withheld ([details](#what-a-coding-agent-may-read)). |
 | `work_links_list` | `GET /api/sessions/{sessionId}/work-links` | A session's external references. |
 | `work_links_add` | `PUT /api/sessions/{sessionId}/work-links` | `{ kind, reference, url? }`; re-linking updates the url. |
-| `audit_settings_get` | `GET /api/sessions/{sessionId}/audit-settings` | Defaults (`scope`, `mode`, experimental `steerStrategy`) and the first `repositoryAudit` for the session's canonical workspace, with its `repositoryAuditRecord`. |
+| `provenance_claims_add` | `PUT /api/provenance/claims` | `{ sessionId, agentId?, paths, until? }`: an agent wrote these absolute paths (a code generator, a formatter daemon); a change to one from a minute before the claim on, until `until` when given, counts that agent as a claimant. Adds a claimant, never removes one, and only for a change in the repository of the claimed session. A coding agent claims only files of its own repository, each path taken through its links: another is `403 agent-not-permitted`. `{ claims }`. `rerail provenance claim` calls it. |
+| `provenance_dispatch` | `PUT /api/provenance/dispatch` | `{ sessionId, by: { sessionId, agentId? } }`: records the agent that started the session (its lineage), for a launcher that does not pass `RERAIL_SESSION_ID` on. History shows it; attribution uses it from the session's next open (a start, or a reopen after idle suspension or a daemon restart), not while the session is open. |
+| `audit_settings_get` | `GET /api/sessions/{sessionId}/audit-settings` | Defaults (`scope`, `mode`, experimental `steerStrategy`) and the first `repositoryAudit` for the session's canonical workspace, with its `repositoryAuditRecord`. Settings whose stored text is no JSON object (a damaged file or a hand edit) read as the defaults, which the checkout's sessions then run with, and `daemon.log` names the checkout once; `audit_settings_update` saves over them. Settings that hold a key or a value this version does not know (as a newer Rerail can write), or leave a setting out, read in part: each setting it takes as stored, any other, or one left out, as its default; `daemon.log` names the checkout once, and `audit_settings_update` keeps each such key or value it does not set. |
 | `audit_settings_update` | `PATCH /api/sessions/{sessionId}/audit-settings` | People only (`rerail settings`). Set defaults, which outlast the session: `mode` `steer`/`log`; `steerStrategy` `message`/`rewind`/`subagent`. |
 | `audit_requests_create` | `POST /api/sessions/{sessionId}/audit-requests` | Internal testing; experimental: the four audit-request and repository-audit operations answer `404 experimental-off`, and are no MCP tools, unless the daemon runs with `RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1`. Queue an audit for a session. |
-| `audit_requests_list` | `GET /api/sessions/{sessionId}/audit-requests` | Internal testing; experimental. `{ auditRequests }` with their `auditIds`. |
-| `audits_list` | `GET /api/audits?auditId=&sessionId=&status=&scope=&mode=&origin=` | `{ audits, total }` with `violations` and failures; `mode` is run mode, `origin` is `ongoing` or `scan`. An audit whose stored rule provenance, rule revisions, paths, violations or failures are not a JSON array of their items (a damaged file or a hand edit) lists with that list empty and one more failure for each that says so, and `daemon.log` names it. `sessionId` is null for an audit the repository owns (a change in another worktree that no session made), which names the repository in `repositoryId`. |
-| `violations_list` | `GET /api/violations?since=&ruleId=&sessionId=&limit=&cursor=` | Violations newest first with `ruleId`, `clauseId`, session (null for one the repository's own audit recorded), `host`, `auditId`, and `logged` (the agent wasn't told: the audit or the rule was in Log mode); `total`, `nextCursor`. A violation whose audit's stored `violations_json` holds no JSON object for it (a damaged file or a hand edit) is left out of its page, which then holds fewer than `limit`; `total` still counts it, and `daemon.log` names the audit once. |
-| `rule_approvals_set` | `POST /api/rule-approvals` | Approve a rule's or pack's content so it steers; people only ([Approval](rule-scoping.md#approval)). |
+| `audit_requests_list` | `GET /api/sessions/{sessionId}/audit-requests` | Internal testing; experimental. `{ auditRequests }` with their `auditIds`. A request whose stored paths or audit ids are not a JSON array of strings (a damaged file or a hand edit) is left out, and `daemon.log` names it once; queued, it fails rather than run. |
+| `audits_list` | `GET /api/audits?auditId=&sessionId=&status=&scope=&mode=&origin=` | `{ audits, total }` with `violations` and failures; `mode` is run mode, `origin` is `ongoing` or `scan`. An audit whose stored rule provenance, rule revisions, paths, violations or failures are not a JSON array of their items (a damaged file or a hand edit) lists with that list empty and one more failure for each that says so, and `daemon.log` names it. `attribution` is `writer`, `tie`, `unattributed`, or null for an audit from before; `claimants` the agents (`{ sessionId, agentId? }`) its change is attributed to; `logReason` why a Log audit told no one (`rule`, `approval`, `unattributed`, `rewind`). `sessionId` is null for an audit no session owns (an unattributed change, a tie, or before attribution a change in another worktree), which names the repository in `repositoryId`. |
+| `violations_list` | `GET /api/violations?since=&ruleId=&sessionId=&attribution=&limit=&cursor=` | Violations newest first with `ruleId`, `clauseId`, session (null for one of an audit no session owns), `host`, `auditId`, `logged` (the agent wasn't told: the audit or the rule was in Log mode), `delivered` (a steer of its rule reached the agent after its audit finished: a receipt in the session's ledger names the rule; false for one of an audit no session owns), and the audit's `attribution`, `logReason` and `claimants`; `total`, `nextCursor`. `sessionId` lists the session's own audits and the ties it is a claimant of. A violation whose audit's stored `violations_json` holds no JSON object for it (a damaged file or a hand edit) is left out of its page, which then holds fewer than `limit`; `total` still counts it, and `daemon.log` names the audit once. |
 | `presentation_get` | `GET /api/presentation?repository=&host=&sessionId=&onDemand=&spelling=` | The presentation preference that applies, optionally with that session's status ([Hiding the footer](in-session-surfaces.md#hiding-the-footer)). On Windows, `spelling` is the folder as its host spelt it, read only for a start or stop Rerail 0.1.4 saved under it. |
-| `presentation_preferences_list` | `GET /api/presentation-preferences` | The stored presentation preferences. |
+| `presentation_preferences_list` | `GET /api/presentation-preferences` | The stored presentation preferences. A coding agent sees the database's defaults and those of folders in its own repository. |
 | `presentation_preferences_upsert` | `PUT /api/presentation-preferences` | Set `compact` or `silent` for a repository and coding agent; people only. |
 | `presentation_preferences_remove` | `DELETE /api/presentation-preferences?repository=&host=` | Remove an override, so the next default applies; people only. |
 | `repository_audits_list` | `GET /api/repository-audits` | Internal testing; experimental. Each repository's `repositoryAudit` and latest `audit` summary with `violationCount`. |
@@ -532,7 +542,7 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 
 `src/api/http.ts` mounts the operations with Hono and emits OpenAPI; `src/api/mcp.ts` registers them as MCP tools.
 
-Validation failures return `400 { error: "invalid-request", issues }`. Handler errors carry a status and a code: `rule-not-found`, `rule-id-mismatch`, `rule-conflict`, `repository-audit-not-found`, `target-required`, `target-mismatch`, `agent-not-permitted`, `invalid-cursor`. A write whose change was made but could not be confirmed on the disk (its log's sync failed) answers `503 not-on-disk`, whose message says so and that trying it again may make the change twice; the dashboard shows that message, and MCP, `rerail scan` and `rerail settings` show `not-on-disk: <message>`. A change of rule settings (`repository_settings_set`, the dashboard's save) waits for another process's write lock, as `rerail scrub` holds it, without holding the daemon's other answers; once that process has held it for 5 s, the change is not made and answers `503 database-busy`, whose message the dashboard shows.
+Validation failures return `400 { error: "invalid-request", issues }`. Handler errors carry a status and a code: `rule-not-found`, `rule-id-mismatch`, `rule-conflict`, `repository-audit-not-found`, `target-required`, `target-mismatch`, `agent-not-permitted`, `invalid-cursor`. A write whose change was made but could not be confirmed on the disk (its log's sync failed) answers `503 not-on-disk`, whose message says so and that trying it again may make the change twice; the dashboard shows that message, and MCP, `rerail scan` and `rerail settings` show `not-on-disk: <message>`. A change of rule settings (`repository_settings_set`, the dashboard's save) or of a checkout's scan settings (`audit_settings_update`, `rerail settings`) waits for another process's write lock, as `rerail scrub` holds it, without holding the daemon's other answers; once that process has held it for 5 s, the change is not made and answers `503 database-busy`, whose message the dashboard shows and `rerail settings` prints as `database-busy: <message>`.
 
 </details>
 
@@ -559,17 +569,20 @@ After that check a request costs one file read, and the bridge re-checks only on
 
 `/api` callers are people; `/mcp` callers are coding agents. This scopes agent tools; it is not authentication, since any local process can call `/api`. The CLI runs as the person too: a coding agent with shell access can run any `rerail` command, the people-only ones included, so the people-only rules here cover the `/mcp` surface.
 
-An agent reaches only its checkout's repository and checkouts nested in its own, and may change little there. Anything else is `403 agent-not-permitted` with the dashboard URL to do it there: `<origin>/?repository=<key>&checkout=<path>#rules`. See [Rule scoping](rule-scoping.md).
+An agent reaches only its checkout's repository and checkouts nested in its own, and may change little there. Its checkout counts only as Rerail recorded it, never by its Git remote or clone id file alone. Anything else is `403 agent-not-permitted` with the dashboard URL to do it there: `<origin>/?repository=<key>&checkout=<path>#rules`. See [Rule scoping](rule-scoping.md).
 
 <details>
 <summary>Targets and exactly what an agent may change</summary>
 
 Repository and rule operations take a target in the query or body: `repository` (a key such as `remote:github.com/acme/app` or `clone:<id>`, or an alias), `checkout` (an absolute path; wins over `repository`) and `folder`. An MCP call with neither uses the caller's checkout, from the `x-rerail-caller-cwd` header the bridge sends: the URI-encoded real path of the session's starting folder.
 
+The caller's checkout places it in a repository only when Rerail recorded that checkout, its clone id file still names the clone it was recorded with, and the record is accepted; or when it is a linked worktree an accepted checkout of the clone lists in its Git registry. A person's recording is accepted (`rerail start`, set-up, run outside a coding agent's session), and so is a session start's recording of a new repository, which it keys by the clone id (`clone:<id>`), never by the remote: only a person's recording makes a remote-keyed repository or joins one by its remote, and when it joins one, the checkouts of other clones there that no person recorded or accepted lose their acceptance. A session start, or a Rerail command run inside a coding agent's session (`/rerail-start` included, except in OMP and Pi, where it is a slash command the person types and runs without the agent's session variables), that files a checkout under a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, leaves it not accepted, as does a Rerail older than this one sharing the database for every checkout it records. Such a checkout counts as unrecorded: none of that repository's rules run there (a checkout around it judges its files), its sessions are filed under no repository, an agent there gets `403 agent-not-permitted` for repository reads and writes and no history, and a Rerail command from a coding agent's session that would start, stop, set up or add rules there is refused; the session-start note and `rerail status` say a person must accept it, naming no repository. A person accepts it by running `rerail start` there in a terminal of their own, or with `checkouts_accept`. A session start never records a recorded path again for another clone (a re-clone, or a clone id file removed or replaced): it fails, naming `rerail start`, and the session runs as in an unrecorded folder until a person runs it there. A nested checkout counts as inside the agent's own only when it is placed the same way.
+
 `repositories_list` shows an agent only its own repository. Naming another, or calling without a caller folder, is `403 agent-not-permitted`. Within its reach, an agent may:
 
 - start, stop and change settings in its checkout and those inside it;
-- change attachments and settings only before set-up, or to add a rule it creates in the same call, or its copy of a By Rerail rule;
+- add rule packs to its repository, set up or not, with no settings or removals in the same call;
+- change attachments and settings otherwise only before set-up, or to add a rule it creates in the same call, or its copy of a By Rerail rule;
 - edit or delete your rule only where no other repository runs it;
 - turn Follow `.gitignore` on, never off, set up or not: reading ignored files is the person's choice.
 
@@ -585,7 +598,7 @@ An agent reads only its own repository's history, since transcripts hold prompts
 <summary>How other repositories are hidden, and what is withheld</summary>
 
 - `sessions_list`, `violations_list`, `audits_list`, `repository_audits_list` and `rules_activity` cover its repository. Naming another `repository` is `403 agent-not-permitted`, as is an MCP call without `x-rerail-caller-cwd`.
-- Another repository's session or audit looks missing. `sessions_get`, `session_events`, `work_links_list`, `work_links_add` and the audit settings and request operations return `404 session-not-found`. `repository_audit_entries_list` returns `404 repository-audit-not-found`. `presentation_get` returns no `session`.
+- Another repository's session or audit looks missing. `sessions_get`, `session_events`, `work_links_list`, `work_links_add`, `provenance_claims_add`, `provenance_dispatch` and the audit settings and request operations return `404 session-not-found`. `repository_audit_entries_list` returns `404 repository-audit-not-found`. `presentation_get` returns no `session`.
 
 `session_events` withholds:
 
@@ -596,7 +609,9 @@ An agent reads only its own repository's history, since transcripts hold prompts
 
 The check reads names, not a shell, so paths built at run time are missed. `rerail rules evidence` names such calls by tool only, and lists no Git-ignored standards file.
 
-Violations in secret-named files (`secrets.yaml`, `credentials.json`, `token.txt`, `gcp-key.json`, `kubeconfig`, `prod.sops.yaml`, anything under `.aws/`; `SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES`; hidden alone doesn't count) reach an agent by rule and place only. The steer, `violations_list`, `audits_list` and `repository_audit_entries_list` withhold the message (which metavariables may fill with file text), `variables` and fix, and the steer says so. The steer also judges a file by where it links from the folder the session runs in, and those three lists do the same from the folder each finding was recorded in, when that folder is in the agent's checkout. Audits still run, and people see full findings via `/api` and the dashboard.
+Violations in secret-named files (`secrets.yaml`, `credentials.json`, `token.txt`, `gcp-key.json`, `kubeconfig`, `prod.sops.yaml`, anything under `.aws/`; `SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES`; hidden alone doesn't count) reach an agent by rule and file only. The steer, `violations_list`, `audits_list`, `repository_audit_entries_list` and `audit_settings_get` withhold the message (which metavariables may fill with file text), captures, `variables`, fix, line, clause and code, and give every finding of one rule in one file the same id. The steer, `audits_list`, `audit_settings_get` and `repository_audit_entries_list` list it once per rule and file, the last with its `code` and `q` filters, order, pages and `total` matching that view; `violations_list` pages and totals, and `repository_audits_list`'s `violationCount`, still count each finding. The steer says the finding is withheld. The steer also judges a file by where it links from the folder the session runs in, and those lists do the same from the folder each finding was recorded in, when that folder is in the agent's checkout. People see full findings via `/api` and the dashboard.
+
+Rules themselves keep off such files where their author could be an agent or the file's text could leave in a message: a `.rerail` rule reads none of them, judged by the real path with every link followed, and no file whose real path lies outside the checkout (so it reports nothing in one); and a JSON code rule a coding agent last wrote (through MCP, or `rerail rules add` and `/rerail-create` in its session; `rerail rules export` and `import` keep the mark), or a checkout's own rules (`.rerail/rules/` and the packs `.rerail/packs.json` lists), runs on none. Other rules still check them.
 
 </details>
 
@@ -619,23 +634,23 @@ The daemon records an `https://` URL and its SHA-256 fingerprint (`tlsFingerprin
 
 ### Access capability
 
-Every request needs the daemon's access capability in the `x-rerail-access` header, or gets `401 { "error": "access-required" }`. The dashboard link carries it; `rerail manage` prints and opens that link.
+Every request needs the daemon's access capability in the `x-rerail-access` header, or gets `401 { "error": "access-required" }`. The dashboard link carries a one-time code the page exchanges for it; `rerail manage` prints and opens that link.
 
 <details>
 <summary>Scope, storage and lifetime</summary>
 
-The header covers routes, `/mcp`, `/native/*`, `/healthz` and `/openapi.json`. Only the page's static files (`/`, `/index.html`, its `.js`, `.css` and other files outside `/api/`) load without it, since npm ships them to anyone. The page then sends the capability on every request. `Host`, `Origin` and loopback are no boundary: another local user, or a sandboxed process allowed localhost, reaches `127.0.0.1:4737` as you do.
+The header covers routes, `/mcp`, `/native/*`, `/healthz` and `/openapi.json`. Only the page's static files (`/`, `/index.html`, its `.js`, `.css` and other files outside `/api/`) load without it, since npm ships them to anyone, and the exchange of a link's one-time code. The page then sends the capability on every request. `Host`, `Origin` and loopback are no boundary: another local user, or a sandboxed process allowed localhost, reaches `127.0.0.1:4737` as you do.
 
 - **Value**: 256 random bits, stored as `accessToken` in `daemon.json` (mode `0600`) for Rerail's processes (CLI, hooks, MCP bridge, OMP, Pi).
-- **Lifetime**: a loopback daemon keeps it in `access-token` in the Rerail home (mode `0600`) across restarts; delete the file to rotate. With `--allow-remote` or `--public-host`, a new one is minted every start.
-- **Browser**: it arrives in the dashboard link, `<url>?rerail-access=<capability>`. The page stores it per origin (scheme, host and port), strips it from the address, and is served with `Referrer-Policy: no-referrer`. A header, not a cookie: cookies reach every port of a host, while a custom header can't cross origins without a CORS preflight, which the daemon never answers.
+- **Lifetime**: a new one every start, so a capability anything kept stops working once its daemon stops. A loopback daemon also writes it to `access-token` in the Rerail home (mode `0600`); a daemon started with `--allow-remote` or `--public-host` does not.
+- **Browser**: the dashboard link is `<url>?rerail-access=<code>`, with a one-time code, never the capability. A Rerail process asks the daemon for the code with the capability (`POST /access/code`). The page strips the code from its address, then exchanges it once (`POST /access/token`, the code in `x-rerail-access-code`) for the capability, which it stores per origin (scheme, host and port); only the daemon's answer is stored, so a code the daemon refuses leaves what the browser holds as it was. A code works once, within 5 minutes: a link used already, expired, or kept in the browser's history grants nothing, and a browser that holds no capability for the running daemon is asked to run `rerail manage`. The page is served with `Referrer-Policy: no-referrer`. A header, not a cookie: cookies reach every port of a host, while a custom header can't cross origins without a CORS preflight, which the daemon never answers.
 
 </details>
 
 <details>
 <summary>Where the link is printed</summary>
 
-`rerail daemon start` prints the link at a terminal (`--open` opens it), but not when piped, as for a coding agent. For a daemon on every interface it says `127.0.0.1`; adjust the host. `rerail manage` prints the plain URL when piped. `rerail session --open`, set-up and `/rerail-manage` add the capability from `daemon.json` when opening your browser. Links for coding agents (session-start note, a steer's `why?`) never carry it; a browser without it is told to run `rerail manage`.
+`rerail daemon start` prints a link at a terminal, but not when piped, as for a coding agent. For a daemon on every interface it says `127.0.0.1`; adjust the host. Piped, `rerail manage` prints the plain URL, and it and `rerail daemon start --open` have the daemon open the page (`POST /access/open` with the capability): the daemon mints the code and opens the link with its own opener and environment, in the command's Orca tab when it runs under Orca, so the code never reaches the agent's output. This is how `/rerail-manage` opens the dashboard. At a terminal those two, and `rerail session --open` and set-up always, ask the daemon for a code of their own and open the link themselves. Each printed or opened link has its own code. Links for coding agents (session-start note, a steer's `why?`) never carry one; a browser without the capability is told to run `rerail manage`. On macOS the browser opener runs as `/usr/bin/open`. On Linux `xdg-open` is used only from a `PATH` entry outside the repository, `node_modules` and relative folders, as Git is found, and runs with only those entries on `PATH`, and without `BROWSER`, the variables that load code into it or the browser (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `GIO_MODULE_DIR`, `GIO_EXTRA_MODULES`, `GTK_PATH`, `GTK_MODULES`, `GTK3_MODULES`, `QT_PLUGIN_PATH`) and an `XDG_CONFIG_*` or `XDG_DATA_*` variable that names a relative folder, one under `node_modules` or one inside the repository. It keeps the rest of the caller's environment, so the browser it starts keeps the session's display and settings.
 
 </details>
 
@@ -660,14 +675,14 @@ Anything else, including `/native/*`, `/mcp`, `/healthz` and the page, gets `421
 
 ### Daemon state
 
-`~/.rerail/daemon.json` (or `$RERAIL_HOME/daemon.json`) holds pid, port and database path; output goes to `daemon.log` beside it. Each line the daemon writes there starts with the UTC time it was written (`2026-11-11T15:33:02.123Z `); what Node or the engine write to the file directly, such as the report of a fatal error, has no time, nor do the lines of the `rerail daemon start` that a hook or session runs to start the daemon. `RERAIL_AUTOSTART=0` or `RERAIL_AUTOSTART=false` stops automatic daemon creation (any other value leaves it on): no hook or set-up starts the daemon (OMP sessions, and Pi sessions of a managed install, start their own), so command hooks need an existing daemon or explicit endpoint. A hook that finds none records nothing and logs no failure; the session's start says so (Claude Code and Codex show the line, and Cursor's agent is asked to relay it), and `rerail status` says the same: the daemon is not running, and `RERAIL_AUTOSTART=0` keeps hooks from starting it, so nothing is recorded until it runs. A daemon that runs but that hooks may not use, one of another Rerail package or, on Windows, of Rerail 0.1.4 or earlier, is not replaced either: the session's start says that nothing is recorded until a daemon from the active package runs, and to run `rerail daemon stop`, then `rerail daemon start`.
+`~/.rerail/daemon.json` (or `$RERAIL_HOME/daemon.json`) holds pid, port and database path; output goes to `daemon.log` beside it. Each line the daemon writes there starts with the UTC time it was written (`2026-11-11T15:33:02.123Z `); what Node or the engine write to the file directly, such as the report of a fatal error, has no time, nor do the lines of the `rerail daemon start` that a hook or session runs to start the daemon. `RERAIL_AUTOSTART=0` or `RERAIL_AUTOSTART=false` stops automatic daemon creation (any other value leaves it on): no hook, OMP or Pi session or set-up starts the daemon, so command hooks need an existing daemon or explicit endpoint, and OMP and Pi sessions an existing daemon. A hook or session that finds none records nothing and logs no failure; the session's start says so (Claude Code, Codex, OMP and Pi show the line, and Cursor's agent is asked to relay it), and `rerail status` and `rerail start` say the same: the daemon is not running, and `RERAIL_AUTOSTART=0` keeps hooks from starting it, so nothing is recorded until it runs. An OMP or Pi session attaches once the daemon runs. A daemon that runs but that hooks and sessions may not use, one of another Rerail package or, on Windows, of Rerail 0.1.4 or earlier, is not replaced either: the session's start says that nothing is recorded until a daemon from the active package runs, and to run `rerail daemon stop`, then `rerail daemon start`.
 
-**Tray icon** ([internal testing](../README.md#internal-testing); experimental: off unless the daemon runs with `RERAIL_EXPERIMENTAL_TRAY_ICON=1`). While the daemon runs on a desktop, an icon with the Rerail mark shows in the macOS menu bar, the Windows notification area or the Linux system tray, and goes when the daemon stops. The icon carries a "!" badge in its corner only when something needs attention: the daemon is unhealthy or a newer Rerail is out (monochrome on macOS, amber on Windows and Linux). Its menu shows, in order: a status line, "Rerail is running" or "Rerail needs attention: <why>", with a green or red circle, then "Version <v>" and "Home path: <path>", the Rerail home this daemon keeps its files in (`~/.rerail` by default; on macOS and Linux a home inside your home folder starts with `~`); Go to the Dashboard, which opens the dashboard; Repositories, a line for each repository Rerail knows on this computer with what its rules do, in the words of the dashboard's repository list ("12 rules on", "Off · 12 rules", "No rules added" or "Not set up"), a green circle where its rules run and a grey one where they don't, which opens the dashboard at that repository (the first eight are listed, and "<n> more…" opens Settings, which lists them all; a session's own count can differ, since it also counts its checkout's own settings and rules); Settings… (⌘, on macOS), which opens its Settings page; Documentation, which opens this documentation's site; "Update to <latest>", when a newer release is out, which runs `rerail update`, after which the daemon restarts on the new version and its icon comes back with it (an update that fails reads "Update failed, see daemon.log", and a click tries it again); Restart, which closes the daemon and starts it again on the same version, with its icon; and Stop Rerail, which stops the daemon like `rerail daemon stop`, so a hook from a session that is still open starts it again. `RERAIL_EXPERIMENTAL_TRAY_ICON=0` keeps it off even with `RERAIL_EXPERIMENTAL=1`. The daemon of a development checkout also needs `RERAIL_TRAY=1`, so a developer's worktrees put up no icons of their own. There is no icon under CI, over SSH, for a daemon bound to a host other than loopback (`--host` with `--allow-remote`), or without a desktop session. On GNOME the Linux icon needs the AppIndicator extension; KDE, Xfce and Cinnamon show it without one.
+**Tray icon** ([internal testing](../README.md#internal-testing); experimental: off unless the daemon runs with `RERAIL_EXPERIMENTAL_TRAY_ICON=1`). While the daemon runs on a desktop, an icon with the Rerail mark shows in the macOS menu bar, the Windows notification area or the Linux system tray, and goes when the daemon stops. The icon carries a "!" badge in its corner only when something needs attention: the daemon is unhealthy or an update is offered (monochrome on macOS, amber on Windows and Linux). Its menu shows, in order: a status line, "Rerail is running" or "Rerail needs attention: <why>", with a green or red circle, then "Version <v>" and "Home path: <path>", the Rerail home this daemon keeps its files in (`~/.rerail` by default; on macOS and Linux a home inside your home folder starts with `~`); Go to the Dashboard, which opens the dashboard; Repositories, a line for each repository Rerail knows on this computer with what its rules do, in the words of the dashboard's repository list ("12 rules on", "Off · 12 rules", "No rules added" or "Not set up"), a green circle where its rules run and a grey one where they don't, which opens the dashboard at that repository (the first eight are listed, and "<n> more…" opens Settings, which lists them all; a session's own count can differ, since it also counts its checkout's own settings and rules); Settings… (⌘, on macOS), which opens its Settings page; Documentation, which opens this documentation's site; "Update to <latest>", when a newer release is out, or "Update to the <v> release" on a computer that updates from `next` or `beta` once the version running is promoted to `latest` (as the dashboard offers it, [Update](#update)), which runs `rerail update`, after which the daemon restarts on the new version and its icon comes back with it (an update that fails reads "Update failed, see daemon.log", and a click tries it again); Restart, which closes the daemon and starts it again on the same version, with its icon; and Stop Rerail, which stops the daemon like `rerail daemon stop`, so a hook from a session that is still open starts it again. `RERAIL_EXPERIMENTAL_TRAY_ICON=0` keeps it off even with `RERAIL_EXPERIMENTAL=1`. The daemon of a development checkout also needs `RERAIL_TRAY=1`, so a developer's worktrees put up no icons of their own. There is no icon under CI, over SSH, for a daemon bound to a host other than loopback (`--host` with `--allow-remote`), or without a desktop session. On GNOME the Linux icon needs the AppIndicator extension; KDE, Xfce and Cinnamon show it without one.
 
 <details>
 <summary>Ports, reuse and the kernel socket</summary>
 
-`daemon-port.json` remembers the last port (or `--port`), reused by a start without `--port` so dashboard links survive restarts. `rerail daemon start` reuses a running daemon and says where; stale state from a crash or reboot is cleared. `stop`, `status` and `manage` run from the launcher you invoked, not the managed version, so they work mid-update.
+`daemon-port.json` remembers the last port (or `--port`), reused by a start without `--port` so the dashboard keeps its address across restarts (a new start still needs a new link, since its capability is new). When another process holds the port a start without `--port` tries first, the daemon listens on another and records the held one as `portTaken` in `daemon.json`; `daemon.log`, `rerail status` and `rerail daemon start` name it, since dashboard tabs open on that port now reach that process: close them, and find out what holds the port. `rerail daemon start` reuses a running daemon and says where; stale state from a crash or reboot is cleared. `stop`, `status` and `manage` run from the launcher you invoked, not the managed version, so they work mid-update.
 
 A Rerail home has one daemon. The daemon holds `locks/daemon.lock` in the home for as long as it runs. Another daemon started there stops and names the first as soon as the first answers as the home's daemon. When the first does not answer, the new daemon waits up to a second for the lock and stops if the first still holds it. The daemon also checks every second that `daemon.json` still holds what it wrote and writes it again when it is gone or changed, so `rerail daemon start` and `rerail daemon stop` find a running daemon even after its `daemon.json` was removed. `rerail daemon stop` ends a daemon that does not answer only when the process `daemon.json` names holds that lock as the pid recorded beside it, or started no later than the `startedAt` time `daemon.json` records (the start is read on Linux and Windows), a time no more than 10 s past the reader's clock: a later one, as a daemon stamps before the clock is set back, would come after any process's start, so it proves nothing. It removes `daemon.json` and ends nothing of that process when the process started more than 10 s after that time, as one does after a daemon was killed and the system gave its pid to another program, or, when that process's start cannot be read or falls within those 10 s, when the lock is held by the process recorded beside it, which started no later than that record was written; when a daemon holds the home's lock, the stop then stops that daemon once it records itself again, or says which pid holds the lock, and when none does it says so. Otherwise it ends nothing, keeps `daemon.json` and says how to check the process: so for a busy daemon of Rerail 0.1.4 or earlier, which holds no lock, on macOS, where no start time is read (read from the code; no macOS run has shown it). The stop decides just before each signal it sends from those facts, never from what `daemon.json` says by then: a daemon still proven is ended whether its `daemon.json` is gone, unreadable or names another pid, as when its own shutdown removed it after another stop asked first, and one that outlives its `SIGTERM` is killed while one of those facts still proves it, its start included once it has let go of the lock. A daemon that held the lock when the stop began, whether it answered or was too busy to, and has let go of it since is ended while it runs, as when its exit runs on, unless its start reads more than 10 s later than that time or the lock belongs by then to another live process and `daemon.json` no longer names it. A daemon that did not hold the lock when the stop began, recorded beside the lock whose lock file is there and held by no one, and whose start does not prove it, is left to exit, and the stop says it stopped: a daemon lets go of the lock once it has closed. A missing lock file proves nothing. A process the stop no longer proves gets nothing: once it has exited the stop says it stopped; when the home's lock belongs to another live process by then and `daemon.json` no longer names the stopped one, as after a start replaced that daemon, the stop leaves the record as it is and says to run it again; while nothing proves it either way, the stop keeps every record and says how to check the process. Afterwards the stop removes `daemon.json` unless it cannot be read or names the live process that holds the home's lock as the pid recorded beside it, as a daemon a start launched meanwhile does. `rerail status` and hooks read the same facts within the lookup's own wait, and remove the record only when they prove another process; otherwise they say the daemon is alive but not answering. On Windows the start time is read through the engine (`GetProcessTimes`), a system call that needs none of that wait left; `rerail install --remove`, which deletes the folder the engine loads from next, reads it through the engine in a child process that has exited before that: the child is ended only when it has not answered within 30 s, and the stop then ends nothing and says that the read did not answer. Where that child gives no answer, as when the engine does not load, it reads through Windows PowerShell, which is ended at what is left of the stop's 10 s.
 
@@ -688,7 +703,7 @@ The hook checks once and sends its events afterwards; [the threat model](threat-
 
 ### Session storage
 
-Each session keeps its ledger (events and file preimages) under a storage root, `<workspace>/.rerail/sessions` by default, and loads the bundled embedding model. `RERAIL_STORAGE_ROOT` and `RERAIL_MODEL_PATH` replace them: a relative value resolves against the session's workspace, the folder the coding agent runs in, and an empty one counts as unset. Hooks, `rerail events`, OMP and Pi (in process or through the daemon) and the daemon itself all resolve them this way. Only the default root gets a `.gitignore` of `*`; a custom one may hold your own files, so Rerail leaves it as it is.
+Each session keeps its ledger (events and file preimages) under a storage root, `<workspace>/.rerail/sessions` by default, and loads the bundled embedding model. `RERAIL_STORAGE_ROOT` and `RERAIL_MODEL_PATH` replace them: a relative value resolves against the session's workspace, the folder the coding agent runs in, and an empty one counts as unset. Hooks, `rerail events`, OMP and Pi (in process or through the daemon) and the daemon itself all resolve them this way. The daemon runs each session with the model and storage root it opened with: a hook of that session that names others, such as one run after `RERAIL_MODEL_PATH` was set or unset, or an event a hook left for a busy daemon before `rerail update`, goes to the session as it runs. A session's next start after its end, or its first event after the daemon restarts or lets it go once quiet (30 minutes, or a day while it waits on a tool call), opens it with what that hook names. Only the default root gets a `.gitignore` of `*`; a custom one may hold your own files, so Rerail leaves it as it is.
 
 ### Event ordering and edit capture
 
@@ -698,14 +713,14 @@ Each session has its own serialized lane, and native tool-call IDs pair edits wi
 <summary>Ordering, restarts and per-host capture</summary>
 
 - Pairing holds even for concurrent calls to one tool.
-- Lanes are keyed by runtime configuration and session ID. One agent's open, audit or delivery never holds up another, and separate databases or workspaces never share a lane, even when session IDs coincide.
+- Lanes are keyed by session ID and the runtime the session runs in. One agent's open, audit or delivery never holds up another, and separate databases or workspaces never share a lane, even when session IDs coincide.
 - Pending calls and captured preimages survive daemon restarts.
 - A call the daemon takes up only after its tool ran (the hook gave up waiting on a busy daemon) captures the file as the tool left it. In Claude Code, once the session's code rules are open, its edit is then read against the file as the tool's result says it was: an empty file where the Write's result says `type: "create"`; otherwise the text the result's line diff (`structuredPatch`) rebuilds from the file, or `originalFile` where the result has no line diff or the file no longer holds the diff's lines. Where the file changed again after the call captured it (a formatter, the next edit), the text before is rebuilt from that capture instead, and the edit takes in the later change too, as an edit whose call came on time does. An edit whose call came on time keeps its own capture: the line diff places a capture taken before the tool ran, with the diff's lines before the tool where `oldStart` puts them and a removed line, a line after an added one or the file's end where the tool's lines go; an edit whose file was put back before its result then changes nothing. A Write whose result says it made a file the call read with other text than its `content` (in the file's form, with or without a last line ending) keeps that capture: the file was removed between the call and the tool, or a formatter changed the made file before the call was taken up, and no result tells the two apart. The line diff shows each tab of the run of tabs a line starts with as two spaces; the rebuild reads it that way and puts the tabs back where the file's lines there indent with tabs. The line diff may show the file's first line without its byte order mark: the rebuild matches that line with or without the mark and puts the mark back. `originalFile` takes the file's byte order mark, and its CRLF line endings where it has none of its own; a made file's `content` is compared with the file in that form. Where the file no longer holds the diff's lines, the result has no `originalFile` and the capture is the file now, what the file held is unknown: the edit is checked over its whole file, as a shell write to a file never seen is. Where the file changed again and the result neither rebuilds the text from the capture nor places it before the tool, the edit is read against `originalFile`, an empty file for a Write that made the file, or the text the diff rebuilds from the capture; where the result says none of these, against the capture, as an edit whose result says nothing is.
 - Turn checkpoints catch filesystem changes from shells or tools without explicit edit paths. They keep source fingerprints, not a copy of the source or a baseline of violations.
 
 OMP captures pre-edit source in its awaited `tool_call` hook and submits post-edit source from `tool_result` for background evaluation. Its asynchronous `tool_execution_start` and `tool_execution_end` notifications aren't execution barriers and aren't used.
 
-Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. Transcript tool-use records never become invented tool events.
+Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. A whole line that is no JSON, or no transcript record, is passed over and named by its number (its byte offset when the transcript cannot be read again) in the hook failure log (`rerail status`), never by its text, and the end of its turn is checked with no reply unless a reply follows it; a last line with no newline yet is read once Cursor ends it. Transcript tool-use records never become invented tool events.
 
 </details>
 
@@ -733,7 +748,7 @@ Open pull requests are read through the person's own `gh` sign-in, read-only. [P
 
 ### Scan and settings controls
 
-An audit runs code rules at one of three scopes, in one of two independent run modes. Full-repository scanning (`rerail scan`, explicit audit requests, repository audit operations) is in [internal testing](../README.md#internal-testing), and experimental: `rerail scan --session` and the audit-request and repository-audit operations need `RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1` for the daemon, and `rerail scan` without `--session` needs `RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1` ([Internal testing](internal-testing.md)). The automatic first repository audit is a separate experiment, `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` for the runtime's process, and runs without `REPOSITORY_SCAN` ([below](#defaults-and-requested-audits)); the repository-audit operations list its result only with `REPOSITORY_SCAN` on.
+An audit runs code rules at one of three scopes, in one of two independent run modes. Full-repository scanning in the daemon (`rerail scan --session`, explicit audit requests, repository audit operations) is in [internal testing](../README.md#internal-testing), and experimental: `rerail scan --session` and the audit-request and repository-audit operations need `RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1` for the daemon ([Internal testing](internal-testing.md)); `rerail scan` without `--session` ([headless scan](headless-scan.md)) needs no variable. The automatic first repository audit is a separate experiment, `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` for the runtime's process, and runs without `REPOSITORY_SCAN` ([below](#defaults-and-requested-audits)); the repository-audit operations list its result only with `REPOSITORY_SCAN` on.
 
 #### Scopes and run modes
 
@@ -787,7 +802,7 @@ AI-output scope diffs source, not violation IDs: it compares each edit with pre-
 <details>
 <summary>Fallbacks when no pre-edit source was captured</summary>
 
-Without a boundary (a shell write, a Codex `apply_patch` its hooks don't show), Rerail uses the file's last-seen text this session (from the most recently changed 64 MB). For a file Git lists as modified or untracked when Rerail first sees it (`git ls-files --modified --others --exclude-standard`), that is the text it held then, up to 8 MB of such files per session. Else it uses the file's Git index or `HEAD` blob. Each counts only if its SHA-256 matches the pre-change file. Blob reads never fetch a partial clone's missing objects.
+Without a boundary (a shell write, an `apply_patch` of a Codex before 0.124, which runs no hook for it), Rerail uses the file's last-seen text this session (from the most recently changed 64 MB). For a file Git lists as modified or untracked when Rerail first sees it (`git ls-files --modified --others --exclude-standard`), that is the text it held then, up to 8 MB of such files per session. Else it uses the file's Git index or `HEAD` blob. Each counts only if its SHA-256 matches the pre-change file. Blob reads never fetch a partial clone's missing objects.
 
 If nothing matches, the edit reports its whole file, as `touched-files` does, until Rerail has seen the file change in the session. Parsing and cross-file query context may exceed reporting scope. Source, parse and match caches are incremental; repository scans stream bounded batches through a separate native workspace.
 
@@ -809,7 +824,7 @@ A file written and committed in one command stays an edit, measured from the tre
 <details>
 <summary>What counts as the session's own write</summary>
 
-A session's walk finds that a file changed, not who changed it, so it goes by the file's timestamp, and by its folder's for a file removed. An agent writes only through its tool calls, so each session notes when each of its calls ran, whatever the tool, including those answered while its code rules were still opening. A Codex `apply_patch` runs no hook, so a Codex session counts its whole turn, from your prompt (or, after a daemon restart, its next tool call) to the turn's end, as one call. A change stamped while one of them ran is the session's own. Any other is another writer's (another session, your editor, a process a command left running in the background): it steers nobody, and the session's next shell edit of the file is measured from what that writer left; where the session had changed the file, the change is recorded in Log with no generated lines. When two sessions' calls ran at once, both take a change made then, so a Codex session in the middle of a turn takes another session's change too. In another of the repository's worktrees, a change is the session's own only when the call that ran as it was written ran in that worktree, by the folder the hook names ([Rule scoping](rule-scoping.md)); one no session made there is recorded once, in Log, as the repository's. A call whose result never comes (one you interrupted) counts as running until the turn or the session ends; a subagent's, until the main agent's next stop after its own.
+A session's walk finds that a file changed, not who changed it, so it goes by the file's timestamp, and by its folder's for a file removed. An agent writes only through its tool calls, so each session notes when each of its calls ran, whatever the tool, including those answered while its code rules were still opening. Codex runs no hook for `apply_patch` before 0.124, so until a Codex session's hooks show a call that names the files it writes, the session counts its whole turn, from your prompt (or, after a daemon restart, its next tool call) to the turn's end, as one call; once they have, across daemon restarts too, it counts only its calls, as every other agent does. A change stamped while one of them ran is the session's own. Any other is another writer's (another session, your editor, a process a command left running in the background): it steers nobody, and the session's next shell edit of the file is measured from what that writer left; where the session had changed the file, the change is recorded in Log with no generated lines. When two sessions' calls ran at once, both take a change made then, so a Codex session in the middle of a turn takes another session's change too; but when one of them was an edit tool's call that named the file and finished without failing, only that session takes it, as its result checked it. In another of the repository's worktrees, a change is the session's own only when the call that ran as it was written ran in that worktree, by the folder the hook names ([Rule scoping](rule-scoping.md)); one no session made there is recorded once, in Log, as the repository's. A call whose result never comes (one you interrupted) counts as running until the turn or the session ends; a subagent's, until the main agent's next stop after its own.
 
 </details>
 
@@ -831,38 +846,84 @@ Delivery is not an audit: it has no acceptance callback, acknowledgement persist
 #### Rules written in .rerail
 
 A pack's rules written in `.rerail` ([pack format](pack-format.md#rules-written-in-rerail)) run through a separate
-engine path: a short-lived process reads the checkout's files from disk and runs the rules over all of them. They
-run at different times from JSON rules.
+engine path: the engine reads the checkout's files from disk and runs the rules over all of them, in a process of its
+own that each checkout keeps while a session works in it.
 
 | When | What runs | Recorded as |
 | --- | --- | --- |
-| A session writes a file in the scope of a `.rerail` rule | Once the checkout has had no write for 10 seconds, or the agent's turn ends, the rules that take the written files run over the whole checkout. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
+| A checkout's rules open in a session | Every active `.rerail` rule over the whole checkout, in the checkout's engine session: its first run. `rerail scan` makes no edits and starts no engine session. | Nothing; its findings go to no one. |
+| A session writes a file in the scope of a `.rerail` rule | The session's run after the write, which reads again only the files changed since its last run and reruns only the cross-file work they reach. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
 | `rerail scan`, an audit request, the first repository audit | Every active `.rerail` rule, beside the JSON rules. | The same audit as the JSON rules; it finishes when both have. |
+| A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
-- **Steering.** An edit's check never waits for its `.rerail` run. The run's findings are selected as the session's
-  scope says (`ai-output`: lines written since the file's last run; `touched-files`: the whole written files) and
-  steer at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
-- **One run at a time per checkout.** Writes made while a run goes on wait for the next run, which carries every
-  session's writes since. A run is never started with writes newer ones made stale. A change to the checkout's
-  `.rerail` rules (a rule turned off, a pack updated or removed) stops a session's running run, records it
-  `superseded`, and runs its files again with the new rules; a session that ends stops its run and records it
-  `interrupted`.
-- **Budgets.** A run after edits may take 5 minutes: a steer later than that reaches an agent that has moved on. On
-  a large repository that is not enough on a laptop (the Django pack needs about 2 minutes after a one-file edit of
-  a 1,300-file application on 16 threads), and such edits record each rule's budget gap instead of findings. A scan's
-  run takes the `.rerail` runner's default deadline, since no agent waits for it. `RERAIL_RR_DEADLINE_MS` replaces
-  both. A run is also bounded by memory (`RERAIL_RR_MEMORY_MB`) and threads (`RERAIL_RR_THREADS`).
-  `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at a budget gives each of its rules a
-  `budget-exceeded` failure that names the setting to raise; the other rules' results stand. `RERAIL_RR_STORE=checkout`
-  keeps the engine's store of the checkout between runs: faster on a small project, slower and heavier on a large one.
-- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, and waits at most 30
-  seconds for that; the runs' deadline does not change it, `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. A pack whose rules
-  take longer is left out, with a message that names the limit; Rerail reads them again the next time it loads its
-  packs.
+- **Steering.** An edit's answer waits for its `.rerail` check as it waits for its JSON check (a hook up to 1 second,
+  OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
+  those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
+  write caused in a file it did not write, which the run before it, of the same rules, did not have and could have
+  had (its rule ran there). After a cold run (the checkout's first, or the first of rules just changed) the session
+  runs one check with nothing changed to measure what a check costs; until it ends, an edit's answer does not wait.
+  Where the last check took longer than the agent's wait (the Django pack's check on a medium application takes about
+  4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the
+  session's answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits
+  behind a cold run: a hook's stop, and the end of an OMP or Pi agent's run, up to 15 seconds for the turn's checks
+  together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule
+  in `log` mode are recorded only.
+- **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
+  at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
+  ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
+  the session runs the new rules in the background, and the user prompt that read them waits for that run and its
+  measuring check for at most 5 seconds, so the next edit is checked warm; the first check of them reports no finding
+  in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.
+- **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
+  it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
+  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it
+  failed, or ended by the sessions' shared memory budget), for as long as a session works in the checkout. Such a
+  run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
+  next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
+  memory budget ended starts again at a tool call where what it held fits.
+- **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
+  runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
+  session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
+  no agent waits for it.
+  `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time, and
+  their memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the machine's by default, which also bounds each child
+  on its own; past it, the session no check used for longest and none is using now is ended). Each child's engine has
+  `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
+  a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
+  results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
+  whole checkout: faster on a small project, slower and heavier on a large one.
+- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
+  (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
+  `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
+  long. The daemon reads them off the thread that answers hooks, two children at a time: a file not read yet is left
+  out as still being read, only a session whose own rules it is waits for it (its tool-call rules included), and every
+  other session, the dashboard and `/healthz` go on. A command (`rerail scan`, the rule commands) waits for the read. A
+  pack whose rules take longer is left out, with a message that names the limit. In the daemon such a read is tried
+  again after 5 s and after 30 s; after that, or after a stop at its memory budget, a file the engine was stopped on is
+  not read again until it changes. Whether a rule file or a file it includes changed is told by reading only a regular
+  file of at most 1 MiB, without blocking, so an include that is a pipe holds nothing up.
+- **Daemon memory.** The engine's parsers run inside the daemon, so the daemon watches its own resident memory against
+  a ceiling: half the machine's, or `RERAIL_DAEMON_MEMORY_MB`. Past it the daemon restarts, saying why in `daemon.log`,
+  and is ended if the restart has not brought it back under within 10 s or it grows a quarter past the ceiling first.
+  A JSON code rule check whose engine call takes more than 60 s is given up, its workspace closed so other
+  repositories' checks go on, and its audit recorded as failed; a `.rerail` run keeps the deadlines above.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
   not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
-  like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`.
+  like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`, and no
+  file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
   Findings in a checkout nested in this one are left to that checkout's own rules.
+- **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
+  the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
+  rule's does.
+- **Rules of several documents.** A rule written as several `.rerail` files of one id, one a language (its `parts`),
+  runs each of them in the same run; a write starts a run when any of them takes the file, and every finding is the
+  rule's, under its id, mode and settings.
+- **Tool calls.** A rule that reads tool calls runs at each call of a session where conversation rules run, in a
+  process of its own that reads no file of the checkout, within 30 seconds (`RERAIL_RR_DEADLINE_MS` replaces it). It
+  waits for no other `.rerail` run. A call it cannot be found at starts no process: one of a tool it does not read, or
+  without a string at any argument it reads (a Read or an Edit, for a rule that reads only a `command`). Each finding
+  steers at the call, every time; a run that fails steers nothing and says why in the daemon's log.
 
 #### Command reference
 
@@ -886,7 +947,7 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 
 - **`/rerail`**: rendered by `rerail session`; Cursor gets the repository-level form.
 - **`/rerail-manage`**: the same link the footer's rule count carries.
-- **`/rerail-create`**: suggestions come from sessions (`rerail rules evidence`) and written standards. Following `skills/rerail-create`, the agent drafts each rule and tests it (`rerail rules test <draft.json>`). A suggested rule that passes is added with `rerail rules add <draft.json>`, and a rule you asked for is read back and added on your yes. Either way it runs in Log until you approve it on its page in the dashboard, which the dashboard's Overview sends you to: `rerail rules approve <id>` is refused in the agent's session. Either way the repository is set up with that rule if needed. It also tunes misfiring rules, changes where a rule applies (its scope only, a shipped rule's as your copy, without the full review), and audits a pending rule or pack before asking you to approve it.
+- **`/rerail-create`**: suggestions come from sessions (`rerail rules evidence`) and written standards. Following `skills/rerail-create`, the agent drafts each rule in `.rerail` and tests it (`rerail rules test <rule.rerail>`). A suggested rule that passes is added with `rerail rules add <rule.rerail>`, and a rule you asked for is read back and, on your yes, written as a file in the repository's `.rerail/rules/`, or added with `rules add` when you ask to keep it on this computer only. Either way it runs as it is set at once, and the repository is set up with that rule if needed. It also tunes misfiring rules, and changes where a rule applies (its scope only, a shipped rule's as your copy, without the full review).
 - **`/rerail-start`**: OMP and Pi ask set-up's questions via their picker; Claude Code and Cursor as text.
 - **`/rerail-stop`**: the shared daemon keeps running; the reply names `rerail daemon stop`, run in a terminal.
 - **`/rerail-uninstall`**: offers both removals, keeping a backup or deleting everything, the second with its `--dry-run` output. OMP and Pi ask via a native selector, then confirm a full deletion after showing that output; Claude Code doesn't pre-approve either removal.
@@ -899,10 +960,10 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 
 A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `rerail rules test --help` prints the format; [Writing rules](writing-rules.md#testing-a-draft) explains each field.
 
-- `rerail rules show <rule id> [--repo <dir>]` prints a rule as a draft: one of yours, or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). A note on stderr, so stdout saves as a draft file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
-- `rerail rules test` validates a draft, runs its cases and a repository pass over the folders `rules add` would add the rule at, and writes nothing. It says where `rules add` would refuse the draft, a draft without a `title` included; a worktree's rule file on its own is checked as it loads, with no title needed. Given a `.rerail` rule file, it runs the tests the file carries (`.test ... .end`) against the `.rerail` rule library the package ships.
-- `rerail rules add` stores the draft in your library and adds it, on, to this repository (or the draft's `folder`). It refuses a rule without a `title`, the rule in your own words that the dashboard lists it by. A draft that keeps a By Rerail rule's id is stored as your copy (`<id>-copy`), added where the original is in this repository; approving the copy turns the original off there ([copy on edit](rule-scoping.md#coding-agents)).
-- The rule runs in Log until `rerail rules approve [<rule id | package> …] [--repo <dir>]` approves it as it is now ([approval](rule-scoping.md#approval)), or a person approves it on its page in the dashboard. In a coding agent's session, `rules approve` only lists what waits, and `rules add` of a draft that changes one of your approved rules saves it as a copy that waits ([coding agents](rule-scoping.md#coding-agents)).
+- `rerail rules show <rule id> [--repo <dir>]` prints a rule as a draft: one of yours, one of this repository's own rules in `.rerail/rules` (pack `worktree`, as `rerail packs list` lists it), or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). A rule written in `.rerail` (yours, a pack's, or this repository's own) is printed as its file's text, which `rules add <file>.rerail` takes back. A note on stderr, so stdout saves as a draft file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a repository's own rule, that it changes in its file and, until approved, runs in Log; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
+- `rerail rules test` validates a draft, runs its cases and a repository pass over the folders `rules add` would add the rule at, and writes nothing. It says where `rules add` would refuse the draft, a draft without a `title` included; a repository's own rule file on its own is checked as it loads, with no title needed. Given a `.rerail` rule file, it runs the tests the file carries (`.test ... .end`) against the `.rerail` rule library the package ships, then the same repository pass through the `.rerail` runner.
+- `rerail rules add` stores the draft in your library and adds it, on, to this repository (or the draft's `folder`). It refuses a rule without a `title`, the rule in your own words that the dashboard lists it by. A draft that keeps a By Rerail rule's id is stored as your copy (`<id>-copy`), added where the original is in this repository; adding the copy turns the original off there ([copy on edit](rule-scoping.md#coding-agents)). A draft that keeps the id of one of your rules changes it in place. `rerail rules add <rule>.rerail` does the same for a rule written in `.rerail`: its `.policy` id is its id, it needs a `.description`, a `.test` block that fails refuses it, and it has the limits a pack's `.rerail` rule has ([writing rules](writing-rules.md#testing-a-draft)).
+- The rule runs as it is set at once, whether you or a coding agent runs `rules add` ([coding agents](rule-scoping.md#coding-agents)).
 
 <details>
 <summary>Test output and add details</summary>
@@ -911,9 +972,9 @@ A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `
 - The pass lists files the rule couldn't check and counts in-scope binary files, which no rule reads.
 - Text output shows the first five matches and files; `--json` shows all. Path and `file`-query matches have no line.
 - A bare rule document, such as `.rerail/rules/<name>.json`, gets validation and the repository pass only.
-- A `.rerail` rule file, in the new rule language: `rules test` runs the tests it carries (`.test ... .end`) against the `.rerail` rule library the package ships, and reports each as passed or failed (`--json`: every test with its failures and findings).
+- A `.rerail` rule file, in the new rule language: `rules test` runs the tests it carries (`.test ... .end`) against the `.rerail` rule library the package ships, and reports each as passed or failed (`--json`: `tests`, every test with its failures and findings). Its repository pass has a draft's fields; what the runner could not check is named for the rule as a whole (`repository.unchecked.unattributed`), and a run stopped past its deadline or memory budget lists no match and says why (`repository.notCompleted`). A failed test, a stopped run, or a file with no tests exits 1.
 
-`rerail rules add` sets the repository up with only that rule if needed. A rule already added here stays where it is when the draft names no `folder`; `"folder": ""` widens it to the whole repository. It never replaces a rule shipped by Rerail. Your copy of one takes no `folder`. It is refused where the repository does not add the original, and where your copy of it is already added; `rules show` names that copy, the one to change. Your copy made for another repository is refused where its original runs and the copy is not added, since both would steer. `rerail rules approve` with no names lists everything awaiting approval and its source.
+`rerail rules add` sets the repository up with only that rule if needed. A rule already added here stays where it is when the draft names no `folder`; `"folder": ""` widens it to the whole repository. It never replaces a rule shipped by Rerail. Your copy of one takes no `folder`. It is refused where the repository does not add the original, and where your copy of it is already added; `rules show` names that copy, the one to change. Your copy made for another repository is refused where its original runs and the copy is not added, since both would steer.
 
 </details>
 
@@ -937,6 +998,7 @@ Rerail is off in every repository until started. Rules belong to the repository;
 
 - `rerail start --repository` and `rerail stop --repository` (or the dashboard) act on every checkout.
 - Stopping applies immediately in OMP and Pi, and before the next one-shot Claude Code, Codex or Cursor hook. It survives restarts and keeps history, rules and the shared daemon.
+- `rerail start --cursor-cloud` is for a Cursor cloud agent's VM only ([below](#cursor-cloud-agents)).
 
 <details>
 <summary>What stopping does, inheritance and the footer</summary>
@@ -950,6 +1012,19 @@ In a repository not set up, `/rerail-start` (or `rerail start`) runs set-up firs
 The Claude Code, OMP and Pi footer is not shown in a stopped checkout, or one Rerail was never started in. With a daemon running, it shows `R E R A I L ○ not set up · rerail start` in a started repository that isn't set up. `/rerail` and `rerail status` report the checkout's state.
 
 </details>
+
+##### Cursor cloud agents
+
+A Cursor cloud agent loads only its repository's own `.cursor/hooks.json`, never `~/.cursor/hooks.json`, and fires no `sessionStart` or `sessionEnd`. `rerail start --cursor-cloud [--repo <dir>] [--database <file>]` prepares its VM: it starts Rerail in the checkout as `rerail start` does, writes Rerail's hooks for all 8 Cursor events into `<checkout>/.cursor/hooks.json` with this VM's node and Rerail install (other entries in the file stay), keeps that file out of Git (listed in the clone's `info/exclude`, or marked `--skip-worktree` where the repository tracks its own), marks the VM as a cloud VM (`cursor-cloud.json` beside the database), and waits until the daemon answers. It opens no session: the agent starts its own, and Rerail records it from the agent's hooks. Run again, it changes nothing. In a repository that is not set up it exits 1 and writes nothing for Cursor. It refuses on Windows, and it is not for a local Cursor, whose hooks set-up already writes.
+
+It is meant for `.cursor/environment.json`, whose `install` runs once per Build and `start` on every agent boot:
+
+```json
+{
+  "install": "npx -y @neralabs/rerail@latest setup --agents cursor --repo \"$PWD\" --allow-sessions --answer pick-myself --packs <pack@version,...> && ~/.rerail/bin/rerail start --cursor-cloud",
+  "start": "~/.rerail/bin/rerail start --cursor-cloud"
+}
+```
 
 #### Scan and settings from the terminal
 
@@ -978,6 +1053,18 @@ Without `--wait`, the request prints immediately. `--wait` polls up to ten secon
 Findings alone don't turn successful execution into a failure. Read outcomes by the reported run IDs, with `GET /api/audits?auditId=<run id>`; the dashboard does not show scans. The Rerail home's daemon serves every recorded session, so the commands work from any directory.
 
 </details>
+
+#### Who wrote a file
+
+A program that writes files for a coding agent (a code generator, a formatter daemon, a dev server) can say which agent they are for, so a steer about them reaches that agent. In a Claude Code or Pi agent's shell, `RERAIL_SESSION_ID` names the session; elsewhere pass `--session`.
+
+```sh
+rerail provenance claim src/generated/api.ts            # the agent whose shell runs it
+rerail provenance claim --session <id> --agent <subagent-id> --until <epoch-ms> <path>...
+rerail provenance dispatch --session <child-id> --by <parent-id>   # a launcher that does not pass RERAIL_SESSION_ID on
+```
+
+A claim covers changes from a minute before it on, until `--until` when given. It adds the agent among the agents that may have made a change; it never takes a change from the agent whose edit tool or command wrote the file by name.
 
 #### Audit settings and scan operations
 

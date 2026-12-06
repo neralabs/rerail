@@ -2,19 +2,67 @@ import { statSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
-import { CALLER_CWD_HEADER, normalizeFolder, type ApiCaller } from "../engine/catalog/repository-model.js";
-import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { recordedCheckoutsVersion } from "../engine/catalog/repository-registry.js";
+import { CALLER_CWD_HEADER, normalizeFolder, type ApiCaller, type CheckoutContext } from "../engine/catalog/repository-model.js";
+import { placementRanToLimit } from "../engine/catalog/repository-identity.js";
+import { locationNow, recordedCheckoutsVersion, resolverPlaced, stillPlaces, type KeptLocation } from "../engine/catalog/repository-registry.js";
 import { allowedHost, type PublicHosts } from "./http.js";
 import { ApiError, invokeOperation, operationAvailable, type Operation, type RerailApiStores } from "./operation.js";
 import { operationInputShape } from "./operations.js";
 import { within } from "./repository-operations.js";
 
 /**
+ * The operation's MCP tool as `registerTool` takes it: the description and schemas of its HTTP route, and what the tool
+ * does to the daemon's state, from the route's method.
+ */
+export function mcpToolRegistration(operation: Operation) {
+  return {
+    description: operation.summary,
+    inputSchema: operationInputShape(operation),
+    outputSchema: operation.output,
+    annotations: { readOnlyHint: operation.method === "GET", destructiveHint: operation.method === "DELETE", idempotentHint: operation.method !== "POST" },
+  };
+}
+
+/**
+ * Each operation's tool as `tools/list` lists it. The SDK writes every tool's schemas as JSON Schema at each listing
+ * (about 350 ms for all of them on one core at rest, nearly all of it the inputs), and the daemon builds a server for
+ * each request, so every agent that connected paid it again for the same answer. An operation and its schemas never
+ * change, so each listing is written once, at its first listing, and served from then on.
+ */
+const listings = new WeakMap<Operation, Tool>();
+
+/**
+ * The operation's tool as the SDK's own `tools/list` writes it from the same registration: the input and output schemas
+ * as draft-7 JSON Schema in their input and output forms, an output schema only for an object, and the task support
+ * `registerTool` gives.
+ */
+function toolListing(operation: Operation): Tool {
+  let listing = listings.get(operation);
+  if (listing !== undefined) return listing;
+  const { description, inputSchema, outputSchema, annotations } = mcpToolRegistration(operation);
+  const input = z.toJSONSchema(z.object(inputSchema), { target: "draft-7", io: "input" });
+  const output = outputSchema instanceof z.ZodObject ? z.toJSONSchema(outputSchema, { target: "draft-7", io: "output" }) : undefined;
+  // Both are written from object schemas, so each is the object JSON Schema a tool's listing declares.
+  listing = {
+    name: operation.id,
+    description,
+    inputSchema: input as Tool["inputSchema"],
+    annotations,
+    execution: { taskSupport: "forbidden" },
+    ...(output === undefined ? {} : { outputSchema: output as Tool["outputSchema"] }),
+  };
+  listings.set(operation, listing);
+  return listing;
+}
+
+/**
  * Every operation becomes one MCP tool with the same id, description, and schemas as its HTTP route, but for one of an
  * experimental feature this daemon runs without: a coding agent is never offered a tool that would only refuse.
+ * `tools/list` answers with each tool's kept listing ({@link toolListing}).
  */
 export function createRerailMcpServer(
   stores: RerailApiStores,
@@ -23,20 +71,11 @@ export function createRerailMcpServer(
   caller: ApiCaller = { kind: "agent", checkout: undefined, folder: "" },
 ): McpServer {
   const server = new McpServer({ name: "rerail", version: info.version });
-  for (const operation of operations) {
-    if (!operationAvailable(operation)) continue;
+  const offered = operations.filter(operation => operationAvailable(operation));
+  for (const operation of offered) {
     server.registerTool(
       operation.id,
-      {
-        description: operation.summary,
-        inputSchema: operationInputShape(operation),
-        outputSchema: operation.output,
-        annotations: {
-          readOnlyHint: operation.method === "GET",
-          destructiveHint: operation.method === "DELETE",
-          idempotentHint: operation.method !== "POST",
-        },
-      },
+      mcpToolRegistration(operation),
       async input => {
         try {
           const result = await invokeOperation(operation, stores, input as Record<string, unknown>, caller) as Record<string, unknown>;
@@ -48,6 +87,7 @@ export function createRerailMcpServer(
       },
     );
   }
+  server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offered.map(toolListing) }));
   return server;
 }
 
@@ -68,42 +108,92 @@ const invalidParams = (id: unknown, message: string): Response =>
 const INVALID_CALLER = `${CALLER_CWD_HEADER} must be the URI-encoded absolute path of an existing folder`;
 
 /**
- * Checkout root of each caller folder already resolved; a bridge sends the same folder on every request. Forgotten
- * whenever the recorded checkouts change, so a folder that became a recorded checkout of its own resolves to it.
+ * Each caller folder already resolved, with its location as the checkout resolver reads it ({@link locationNow}) and
+ * the checkout root that location names; a bridge sends the same folder on every request. A folder in Git serves while
+ * its location still places it ({@link stillPlaces}), so a folder made a repository of its own (`git init` in it or in
+ * a folder between it and its top level) resolves to that repository at its next request, at one lstat per folder
+ * between and with no Git process. A folder whose Git ran to its time limit serves as its own checkout until the
+ * request's checkout resolver keeps it in Git ({@link keptCaller}). All are forgotten whenever the recorded checkouts
+ * change, so a folder that became a recorded checkout of its own resolves to it.
  */
-const callerCheckouts = new Map<string, string>();
+const callerCheckouts = new Map<string, { readonly kept: KeptLocation; readonly checkout: string }>();
 const CALLER_CACHE_LIMIT = 1_024;
 let callerCacheVersion: string | undefined;
+
+/** The request's checkout lookup ({@link RerailApiStores.checkouts}). */
+type CheckoutLookup = (workspace: string) => CheckoutContext | undefined;
+
+/**
+ * The checkout root of the caller folder `real`: the kept one while it serves ({@link keptCaller}), else read afresh.
+ * As the checkout resolver does, a location in Git is kept, and a folder outside Git is read again at each request, so
+ * a later `git init` above it is seen, and so is the next answer after a Git that could not start or failed. A folder
+ * whose Git ran to its time limit is kept too, so the bridge asks that Git once.
+ */
+function callerCheckout(real: string, resolver: CheckoutLookup | undefined): string {
+  const known = keptCaller(real, resolver);
+  if (known !== undefined) return known.checkout;
+  const kept = locationNow(real);
+  return !kept.location.git && !placementRanToLimit(kept.location) ? physicalPath(kept.location.workspaceRoot) : keepCaller(real, kept).checkout;
+}
+
+/** Keeps `kept` as the caller folder `real`'s location, with the checkout root it names. */
+function keepCaller(real: string, kept: KeptLocation): { readonly kept: KeptLocation; readonly checkout: string } {
+  if (callerCheckouts.size >= CALLER_CACHE_LIMIT) callerCheckouts.clear();
+  const entry = { kept, checkout: physicalPath(kept.location.workspaceRoot) };
+  callerCheckouts.set(real, entry);
+  return entry;
+}
+
+/**
+ * The kept caller location of `real` where it serves: one in Git while it still places the folder ({@link stillPlaces});
+ * one whose Git ran to its time limit until `resolver` keeps the folder in Git ({@link resolverPlaced}), as its read
+ * for a call that names no target does once Git answers, and from then on the resolver's location, read with no Git.
+ */
+function keptCaller(real: string, resolver: CheckoutLookup | undefined): { readonly checkout: string } | undefined {
+  const known = callerCheckouts.get(real);
+  if (known === undefined) return undefined;
+  if (known.kept.location.git) return stillPlaces(known.kept) ? known : undefined;
+  const placed = resolver === undefined ? undefined : resolverPlaced(resolver, real);
+  return placed === undefined ? known : keepCaller(real, placed);
+}
+
+/** Forgets every kept caller checkout once `recordedVersion`, the recorded checkouts' version, moves. */
+function forgetOnRecordedChange(recordedVersion: string | undefined): void {
+  if (recordedVersion === undefined || recordedVersion === callerCacheVersion) return;
+  callerCheckouts.clear();
+  callerCacheVersion = recordedVersion;
+}
+
+/**
+ * The real path of the folder `header` names, URI-encoded; undefined where it is not the absolute path of an existing
+ * folder.
+ */
+function callerFolder(header: string): string | undefined {
+  try {
+    const cwd = decodeURIComponent(header);
+    if (cwd.includes("\0") || !isAbsolute(cwd)) return undefined;
+    // Spelt as the checkout is (on Windows each name's long form), or a folder sent with 8.3 short names (an account
+    // folder named `RUNNER~1`) lies outside it.
+    const real = checkoutRealpath(cwd);
+    return statSync(real).isDirectory() ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The calling agent from {@link CALLER_CWD_HEADER}: the URI-encoded real path of the folder its bridge started in,
  * resolved to the checkout that folder is in and the folder inside it. No header is an agent with no checkout, which
- * must name its target. Returns the reason when the header is unusable.
+ * must name its target. `resolver`, the request's checkout lookup, places a folder whose Git ran to its time limit once
+ * it keeps that folder in Git ({@link keptCaller}). Returns the reason when the header is unusable.
  */
-export function callerFromHeader(header: string | null, recordedVersion?: string): ApiCaller | string {
+export function callerFromHeader(header: string | null, recordedVersion?: string, resolver?: CheckoutLookup): ApiCaller | string {
   if (header === null) return { kind: "agent", checkout: undefined, folder: "" };
-  if (recordedVersion !== undefined && recordedVersion !== callerCacheVersion) {
-    callerCheckouts.clear();
-    callerCacheVersion = recordedVersion;
-  }
-  let real: string;
+  forgetOnRecordedChange(recordedVersion);
+  const real = callerFolder(header);
+  if (real === undefined) return INVALID_CALLER;
   try {
-    const cwd = decodeURIComponent(header);
-    if (cwd.includes("\0") || !isAbsolute(cwd)) return INVALID_CALLER;
-    // Spelt as the checkout is (on Windows each name's long form), or a folder sent with 8.3 short names
-    // (`C:\Users\RUNNER~1\...`) lies outside it.
-    real = checkoutRealpath(cwd);
-    if (!statSync(real).isDirectory()) return INVALID_CALLER;
-  } catch {
-    return INVALID_CALLER;
-  }
-  try {
-    let checkout = callerCheckouts.get(real);
-    if (checkout === undefined) {
-      checkout = physicalPath(repositoryIdentityLocation(real).workspaceRoot);
-      if (callerCheckouts.size >= CALLER_CACHE_LIMIT) callerCheckouts.clear();
-      callerCheckouts.set(real, checkout);
-    }
+    const checkout = callerCheckout(real, resolver);
     const inside = within(checkout, real);
     return { kind: "agent", checkout, folder: inside === undefined ? "" : normalizeFolder(inside.split(sep).join("/")) };
   } catch {
@@ -142,7 +232,7 @@ export function createRerailMcpHandler(
     const duplicate = duplicateJsonKeyError(text, "request body");
     if (duplicate !== undefined) return invalidParams(requestId(text), duplicate);
     const header = request.headers.get(CALLER_CWD_HEADER);
-    const caller = callerFromHeader(header, header === null ? undefined : recordedCheckoutsVersion(stores.database()));
+    const caller = header === null ? callerFromHeader(null) : callerFromHeader(header, recordedCheckoutsVersion(stores.database()), stores.checkouts());
     if (typeof caller === "string") return invalidParams(requestId(text), caller);
     const server = createRerailMcpServer(stores, operations, info, caller);
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });

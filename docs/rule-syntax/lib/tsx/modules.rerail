@@ -98,13 +98,13 @@ plain_param(p) :- kind(p, k), (k = "required_parameter" ; k = "optional_paramete
 
 // ---- strict mode -----------------------------------------------------------------------------------------------
 // strict_scope(s): s is a program, function or class body whose code is strict. Strict code comes from a
-// "use strict" directive, a module (always strict), a class (class bodies are always strict), the parser's
-// impliedStrict, or an enclosing strict scope:
+// "use strict" directive (not under ecmaVersion 3, which has no directives: eslint-scope's isStrictScope), a module
+// (always strict), a class (class bodies are always strict), the parser's impliedStrict, or an enclosing strict scope:
 //   class A { m() { function g() {} } }    the class body, m and g are strict
 .decl strict_scope(s: node)
 strict_scope(p) :- program(d, p), source_type(d, "module").
 strict_scope(p) :- program(_, p), option("impliedStrict", "true").
-strict_scope(s) :- directive(s, _, "use strict").
+strict_scope(s) :- directive(s, _, "use strict"), !option("ecmaVersion", "3").
 strict_scope(c) :- kind(c, "class_body").
 strict_scope(f) :- fn_region(f, _), nearest(f, r, region), code_region(r, s), strict_scope(s).
 // fn_region(f, r): r is where f's own code is. A method's computed name is not: in
