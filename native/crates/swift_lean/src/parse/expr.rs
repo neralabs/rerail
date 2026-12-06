@@ -171,6 +171,8 @@ impl<'a> P<'a> {
     fn operators(&mut self, m: crate::tw::Mark, cx: Cx) -> R<()> {
         // `try`'s operand gone on through an optional chain past its first call.
         let mut chained = false;
+        // Whether the expression read so far may be an assignment's `directly_assignable_expression` target.
+        let mut assignable = true;
         loop {
             if self.ends() {
                 return Ok(());
@@ -287,6 +289,7 @@ impl<'a> P<'a> {
                     self.expect(T::Colon)?;
                     self.expr_f(HACK, f::IF_FALSE)?;
                     self.close(n);
+                    assignable = false;
                     if cx.stop == 1 {
                         return Ok(());
                     }
@@ -296,13 +299,17 @@ impl<'a> P<'a> {
                     if !cx.shifts(-3) && cx.stop != 1 {
                         return Ok(());
                     }
+                    if !assignable {
+                        return self.refuse();
+                    }
                     let d = self.t.wrap(m, K::DirectlyAssignableExpression, f::TARGET);
                     self.close(d);
                     let n = self.t.wrap(m, K::Assignment, f::NONE);
                     let k = super::punct(t.kind).expect("an operator");
                     self.tkf(k, f::OPERATOR)?;
-                    self.expr_f(Cx { prec: -3, right: false, hack: false, stop: 0, split: false }, f::RESULT)?;
+                    self.expr_f(Cx { prec: -3, right: true, hack: false, stop: 0, split: false }, f::RESULT)?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::DotDotDot | T::DotDotLt => {
                     if !cx.shifts(-1) {
@@ -314,6 +321,7 @@ impl<'a> P<'a> {
                         let n = self.t.wrap(m, K::OpenEndRangeExpression, f::NONE);
                         self.tk(K::TDotDotDot)?;
                         self.close(n);
+                        assignable = false;
                         continue;
                     }
                     self.t.field_since(m, f::START);
@@ -321,6 +329,7 @@ impl<'a> P<'a> {
                     self.tkf(super::punct(t.kind).expect("an operator"), f::OP)?;
                     self.expr_f(HACK, f::END)?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::Name if !t.tick && t.word == w::AS => {
                     if !cx.shifts(-1) {
@@ -331,6 +340,7 @@ impl<'a> P<'a> {
                     self.as_operator()?;
                     self.cast_type()?;
                     self.close(n);
+                    assignable = false;
                 }
                 T::Name if !t.tick && t.word == w::IS => {
                     if !cx.shifts(7) {
@@ -341,6 +351,7 @@ impl<'a> P<'a> {
                     self.tkf(K::TIs, f::OP)?;
                     self.cast_type()?;
                     self.close(n);
+                    assignable = false;
                 }
                 _ => {
                     let Some(Op::Bin(kind, prec, lf, rf, of, hack, right)) = self.binary(t.kind) else { return Ok(()) };
@@ -366,6 +377,7 @@ impl<'a> P<'a> {
                     };
                     self.expr_f(rcx, rf)?;
                     self.close(n);
+                    assignable = false;
                     if cx.stop == 1 {
                         return Ok(());
                     }

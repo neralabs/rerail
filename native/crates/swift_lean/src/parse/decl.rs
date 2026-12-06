@@ -459,10 +459,12 @@ impl<'a> P<'a> {
             w::FUNC => Some(K::TFunc),
             _ => None,
         };
-        if let Some(k) = k
-            && self.kind_at(1) == T::Name {
-                self.tk(k)?;
+        if let Some(k) = k {
+            if self.kind_at(1) != T::Name {
+                return self.refuse();
             }
+            self.tk(k)?;
+        }
         self.identifier(f::NONE)?;
         Ok(())
     }

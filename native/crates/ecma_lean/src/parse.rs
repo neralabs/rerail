@@ -1377,6 +1377,9 @@ impl<'a> P<'a> {
         self.after = 0;
         if self.ts {
             if self.peek() == T::Bang {
+                if self.peek_at(1).kind != T::Colon {
+                    return self.refuse();
+                }
                 self.tk(K::VariableDeclarator, K::TBang, f::NONE)?;
             }
             if self.peek() == T::Colon {
@@ -2171,11 +2174,11 @@ impl<'a> P<'a> {
         n <= 2 && (n == 1 || kind_of(unkey(self.w.key(start + 1)).0) == K::TStatic)
     }
 
-    /// The last child of the open node `at`.
+    /// The last child of the open node `at`, or `at` where it has none.
     fn last_child(&self, at: usize) -> usize {
         let end = self.w.len();
         let mut c = at + 1;
-        let mut last = c;
+        let mut last = at;
         while c < end {
             last = c;
             c += self.w.size(c).max(1) as usize;
