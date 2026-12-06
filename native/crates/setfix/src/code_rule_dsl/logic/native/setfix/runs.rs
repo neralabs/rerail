@@ -766,8 +766,30 @@ impl Run {
         #[cfg(test)]
         probe_reads::add(0, 1);
         let (lo, hi) = {
-            let a = gallop(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), |&f| { #[cfg(test)] probe_reads::add(2, 1); f < lead });
-            let b = a + gallop(&self.fences[a..], 0, |&f| { #[cfg(test)] probe_reads::add(2, 1); f == lead });
+            #[cfg(test)]
+            let counted = probe_reads::ON.load(AtomicOrdering::Relaxed);
+            #[cfg(not(test))]
+            let counted = false;
+            let (a, b) = if counted {
+                #[cfg(test)]
+                {
+                    let a = gallop(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), |&f| { probe_reads::add(2, 1); f < lead });
+                    let b = a + gallop(&self.fences[a..], 0, |&f| { probe_reads::add(2, 1); f == lead });
+                    (a, b)
+                }
+                #[cfg(not(test))]
+                unreachable!()
+            } else {
+                let a = rerail_blocks::order::gallop_i64(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), lead);
+                let b = if a >= self.fences.len() || self.fences[a] != lead {
+                    a
+                } else if a + 1 >= self.fences.len() || self.fences[a + 1] != lead {
+                    a + 1
+                } else {
+                    a + 2 + rerail_blocks::order::upper_bound_i64(&self.fences[a + 2..], lead)
+                };
+                (a, b)
+            };
             (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
         };
         // A leading value's span can hold thousands of ids (dead code's import_start by module), and a scan of its
@@ -1974,38 +1996,84 @@ impl Index {
             }
             stretches.push(at as u32..id.len() as u32);
         }
-        // Element `a` before `b`: the columns, then id (`cmp_rows`).
-        let before = |a: u32, b: u32| {
-            let (a, b) = (a as usize, b as usize);
-            keys[a * w..a * w + w].cmp(&keys[b * w..b * w + w]).then_with(|| id[a].cmp(&id[b])).is_le()
-        };
-        // The runs as lists of elements, merged two smallest at a time.
-        let mut lists: Vec<Vec<u32>> = stretches.into_iter().map(|r| r.collect()).collect();
-        let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, usize)>> = lists.iter().enumerate().map(|(i, l)| std::cmp::Reverse((l.len(), i))).collect();
-        while heap.len() > 1 {
-            let std::cmp::Reverse((_, i)) = heap.pop().expect("a run");
-            let std::cmp::Reverse((_, j)) = heap.pop().expect("a run");
-            let (a, b) = (std::mem::take(&mut lists[i]), std::mem::take(&mut lists[j]));
-            let mut out = Vec::with_capacity(a.len() + b.len());
-            let (mut x, mut y) = (0, 0);
-            while x < a.len() && y < b.len() {
-                if before(a[x], b[y]) {
-                    out.push(a[x]);
-                    x += 1;
-                } else {
-                    out.push(b[y]);
-                    y += 1;
-                }
-            }
-            out.extend_from_slice(&a[x..]);
-            out.extend_from_slice(&b[y..]);
-            heap.push(std::cmp::Reverse((out.len(), i)));
-            lists[i] = out;
+        // Element `a` before `b`: inline `(lead_key, idx)` eliminates random L3 misses into `keys`
+        // during the O(n log k) merge passes; `keys` is only touched on leading-key ties.
+        #[derive(Clone, Copy)]
+        struct Entry {
+            lead: i64,
+            idx: u32,
         }
-        let order = std::mem::take(&mut lists[heap.pop().expect("a run").0 .1]);
+        let tie_le = |a: u32, b: u32| -> bool {
+            let (au, bu) = (a as usize, b as usize);
+            keys[au * w + 1..au * w + w].cmp(&keys[bu * w + 1..bu * w + w]).then_with(|| id[au].cmp(&id[bu])).is_le()
+        };
+        let mut cur: Vec<Entry> = Vec::with_capacity(n);
+        let mut bounds: Vec<usize> = Vec::with_capacity(stretches.len() + 1);
+        bounds.push(0);
+        for r in stretches {
+            for e in r {
+                cur.push(Entry { lead: keys[e as usize * w], idx: e });
+            }
+            bounds.push(cur.len());
+        }
+        // Ping-pong adjacent 2-way merge passes in a single reused buffer (zero per-merge allocs):
+        let mut next_buf: Vec<Entry> = Vec::with_capacity(n);
+        let mut next_bounds: Vec<usize> = Vec::with_capacity(bounds.len());
+        while bounds.len() > 2 {
+            next_buf.clear();
+            next_bounds.clear();
+            next_bounds.push(0);
+            let mut p = 0usize;
+            while p + 1 < bounds.len() {
+                let a0 = bounds[p];
+                let mid = bounds[p + 1];
+                let b1 = if p + 2 < bounds.len() { bounds[p + 2] } else { mid };
+                let (mut x, mut y) = (a0, mid);
+                let out_base = next_buf.len();
+                let dst_ptr = next_buf.as_mut_ptr();
+                let mut o = out_base;
+                if w == 1 {
+                    while x < mid && y < b1 {
+                        let ea = unsafe { *cur.get_unchecked(x) };
+                        let eb = unsafe { *cur.get_unchecked(y) };
+                        let take_a = if ea.lead != eb.lead { ea.lead < eb.lead } else { id[ea.idx as usize] <= id[eb.idx as usize] };
+                        unsafe { dst_ptr.add(o).write(if take_a { ea } else { eb }) };
+                        x += usize::from(take_a);
+                        y += usize::from(!take_a);
+                        o += 1;
+                    }
+                } else {
+                    while x < mid && y < b1 {
+                        let ea = unsafe { *cur.get_unchecked(x) };
+                        let eb = unsafe { *cur.get_unchecked(y) };
+                        let take_a = if ea.lead != eb.lead { ea.lead < eb.lead } else { tie_le(ea.idx, eb.idx) };
+                        unsafe { dst_ptr.add(o).write(if take_a { ea } else { eb }) };
+                        x += usize::from(take_a);
+                        y += usize::from(!take_a);
+                        o += 1;
+                    }
+                }
+                let rem_a = mid - x;
+                if rem_a > 0 {
+                    unsafe { core::ptr::copy_nonoverlapping(cur.as_ptr().add(x), dst_ptr.add(o), rem_a) };
+                    o += rem_a;
+                }
+                let rem_b = b1 - y;
+                if rem_b > 0 {
+                    unsafe { core::ptr::copy_nonoverlapping(cur.as_ptr().add(y), dst_ptr.add(o), rem_b) };
+                    o += rem_b;
+                }
+                // SAFETY: all `o` entries up to `b1 - a0` were just written.
+                unsafe { next_buf.set_len(o) };
+                next_bounds.push(o);
+                p += 2;
+            }
+            core::mem::swap(&mut cur, &mut next_buf);
+            core::mem::swap(&mut bounds, &mut next_bounds);
+        }
         let home = data.home();
-        let ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), order.iter().map(|&e| id[e as usize]));
-        let prints = if printed { crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), order.iter().map(|&e| prints[e as usize])) } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
+        let ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), cur.iter().map(|e| id[e.idx as usize]));
+        let prints = if printed { crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), cur.iter().map(|e| prints[e.idx as usize])) } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
         Run { prints, ..Run::fenced(data, k, cols, Ids::List(ids)) }
     }
 
