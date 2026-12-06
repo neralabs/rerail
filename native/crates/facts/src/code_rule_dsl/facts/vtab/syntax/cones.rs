@@ -133,13 +133,32 @@ pub fn register(e: &'static dyn Executor) {
     all.push((e, Box::leak(forms.into_boxed_slice())));
 }
 
-/// The executors registered.
+/// Registers an owned dynamically compiled cone executor, returning its `'static` handle. If an executor with the
+/// same content-addressed name is already registered, drops `e` and returns the existing handle without leaking.
+pub fn register_owned(e: Box<dyn Executor>) -> &'static dyn Executor {
+    let mut all = EXECUTORS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((existing, _)) = all.iter().find(|(x, _)| x.name() == e.name()) {
+        return *existing;
+    }
+    let e: &'static dyn Executor = Box::leak(e);
+    let forms: Vec<&'static dyn Form> = (0..e.exits().len())
+        .map(|exit| {
+            let name: &'static str = Box::leak(format!("cone.{}.{}", e.name(), e.exits()[exit].0).into_boxed_str());
+            let f: &'static dyn Form = Box::leak(Box::new(Exit { e, exit, name }));
+            f
+        })
+        .collect();
+    all.push((e, Box::leak(forms.into_boxed_slice())));
+    e
+}
+
+/// The hand-written executors registered (excluding content-addressed `auto.*` compiled cones).
 pub fn executors() -> Vec<&'static dyn Executor> {
-    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).collect()
+    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).filter(|e| !e.name().starts_with("auto.")).collect()
 }
 
 pub fn executor(name: &str) -> Option<&'static dyn Executor> {
-    executors().into_iter().find(|e| e.name() == name)
+    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).find(|e| e.name() == name)
 }
 
 /// The form of an executor's exit, named `cone.NAME.EXIT`.
