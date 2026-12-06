@@ -1030,15 +1030,20 @@ pub fn price_flat_step(
     let card = (rel.card as f64).max(1.0);
     let const_sel = (f64::from(lit.const_sel_ppm) / 1_000_000.0).clamp(1e-6, 1.0);
 
-    // Determine bound columns (constants + already-bound variables) and key NDV.
+    // Determine bound columns (constants + already-bound variables) and combined variable-bound NDV.
+    // Constant columns are already priced into `const_sel`, so only variable-bound columns contribute to `key_ndv`
+    // (preventing double-dividing by a constant column's NDV). Multiple bound variable columns combine via damped
+    // independence: `min(card, max_ndv * sqrt(prod_ndv / max_ndv))`.
     let mut bound_cols_mask = lit.const_mask;
     let mut bound_count = lit.const_mask.count_ones();
-    let mut key_ndv = 1.0f64;
+    let mut max_var_ndv = 1.0f64;
+    let mut prod_var_ndv = 1.0f64;
     let arity = (lit.arity as usize).min(8);
     for c in 0..arity {
         let v = lit.arg_vars[c];
-        let is_bound = ((lit.const_mask >> c) & 1) != 0 || (v != NO_VAR && v < 64 && ((bound_vars >> v) & 1) != 0);
-        if is_bound {
+        let is_const = ((lit.const_mask >> c) & 1) != 0;
+        let is_var_bound = !is_const && v != NO_VAR && v < 64 && ((bound_vars >> v) & 1) != 0;
+        if is_var_bound {
             if ((bound_cols_mask >> c) & 1) == 0 {
                 bound_cols_mask |= 1u64 << c;
                 bound_count += 1;
@@ -1046,15 +1051,20 @@ pub fn price_flat_step(
             let cndv = batch
                 .col_stat(lit.rel_id, c as u32)
                 .map_or((card.sqrt()).max(1.0), |cs| (cs.ndv as f64).max(1.0));
-            key_ndv = key_ndv.max(cndv);
+            if cndv > max_var_ndv {
+                max_var_ndv = cndv;
+            }
+            prod_var_ndv = (prod_var_ndv * cndv).min(card * card);
         }
     }
+    let key_ndv = (max_var_ndv * (prod_var_ndv / max_var_ndv).sqrt()).min(card).max(1.0);
 
     let (access, prior_fan, base_cost) = match lit.kind {
         LIT_FILTER => (ACCESS_FILTER, const_sel, in_rows * 0.25),
         LIT_NEG => {
             let probe = if (rel.index_mask & bound_cols_mask) != 0 { 1.5 } else { 4.0 };
-            let hit_prob = (card / key_ndv.max(1.0) / card).clamp(0.01, 0.95);
+            let rpk = (card * const_sel / key_ndv.max(1.0)).min(1.0);
+            let hit_prob = (0.35 + 0.45 * rpk).clamp(0.05, 0.85);
             (ACCESS_ANTI, (1.0 - hit_prob).max(0.05), in_rows * probe)
         }
         LIT_SEMI => {
