@@ -559,3 +559,111 @@ impl<const S: usize, F: ViewForm> Step<S> for Witness<F> {
         next.take(c);
     }
 }
+
+/// Slot `to` of each live row: node `from`'s text read in place through its batch's views' directory
+/// (`rerail_reads::dir_reads`), either as a made text in `book` or (`found`) its atom id in `atoms`.
+/// A node the directory does not hold (comment/match span or foreign batch) increments `unheld` and drops the row.
+pub struct NodeText;
+pub struct NodeTextSetup {
+    pub b: *const *mut u8,
+    pub dir: *const rerail_reads::views::ViewDir,
+    pub atoms: *const u8,
+    pub book: rerail_jp_text::Texts,
+    pub from: usize,
+    pub to: usize,
+    pub lines: bool,
+    pub found: bool,
+    pub or_none: bool,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+impl NodeTextSetup {
+    /// Resolves `dir_ref` (`rerail_blocks::descriptor::Ref`) through the host descriptor table `b`.
+    ///
+    /// # Safety
+    /// `dir_ref` must name a live `ViewDir` in `b` for the duration of the run.
+    pub unsafe fn from_dir_ref(
+        b: *const u64,
+        dir_ref: u64,
+        atoms: *const u8,
+        book: rerail_jp_text::Texts,
+        from: usize,
+        to: usize,
+        lines: bool,
+        found: bool,
+        or_none: bool,
+    ) -> Self {
+        let b = b.cast::<*mut u8>();
+        let dir = unsafe { (*b.add((dir_ref >> 32) as usize)).cast_const().wrapping_add(dir_ref as u32 as usize).cast::<rerail_reads::views::ViewDir>() };
+        NodeTextSetup { b, dir, atoms, book, from, to, lines, found, or_none, unheld: Default::default() }
+    }
+}
+
+impl<const S: usize> Step<S> for NodeText {
+    type Setup<'a> = NodeTextSetup;
+    fn run<N: Rest<S>>(s: &NodeTextSetup, c: &mut Chunk<S>, next: &mut N) {
+        use rerail_reads::views::{NO_DOC, NO_SPAN, ViewDir};
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        if n == 0 {
+            next.take(c);
+            return;
+        }
+        let mut last_m = NO_DOC;
+        let mut last_doc: Option<rerail_reads::view_reads::Doc<'_>> = None;
+        for &r in &at[..n] {
+            let r = r as usize;
+            let cell = c.cols[s.from][r];
+            if cell < 0 || s.dir.is_null() {
+                s.unheld.set(s.unheld.get() + 1);
+                c.live[r / 64] &= !(1 << (r % 64));
+                continue;
+            }
+            // SAFETY: `s.dir` and `s.b` are kept alive by the caller for the duration of the run.
+            let m = unsafe { ViewDir::doc_of_cell(s.dir, cell, last_m) };
+            if m == NO_DOC {
+                s.unheld.set(s.unheld.get() + 1);
+                c.live[r / 64] &= !(1 << (r % 64));
+                continue;
+            }
+            if m != last_m || last_doc.is_none() {
+                last_m = m;
+                last_doc = Some(unsafe { rerail_reads::dir_reads::doc(s.b, s.dir, m) });
+            }
+            let doc = last_doc.as_ref().expect("doc just loaded");
+            let low = unsafe { ViewDir::pos_of_cell(s.dir, cell) };
+            let text_opt = if doc.line_span(low) != NO_SPAN {
+                if !s.lines {
+                    c.live[r / 64] &= !(1 << (r % 64));
+                    continue;
+                }
+                doc.line_text(low)
+            } else {
+                let l = doc.number(low);
+                if l == u32::MAX {
+                    s.unheld.set(s.unheld.get() + 1);
+                    c.live[r / 64] &= !(1 << (r % 64));
+                    continue;
+                }
+                doc.text(l)
+            };
+            let Some(text) = text_opt else {
+                s.unheld.set(s.unheld.get() + 1);
+                c.live[r / 64] &= !(1 << (r % 64));
+                continue;
+            };
+            let bytes = text.as_bytes();
+            if s.found {
+                // SAFETY: the run's atoms' directory, its blocks mapped while the class runs.
+                match unsafe { rerail_blocks::atoms::find_through(s.atoms, bytes, rerail_blocks::atoms::text_hash(bytes)) } {
+                    Some(a) => c.cols[s.to][r] = i64::from(a),
+                    None if s.or_none => c.cols[s.to][r] = rerail_jp_text::NO_ATOM,
+                    None => c.live[r / 64] &= !(1 << (r % 64)),
+                }
+            } else {
+                c.cols[s.to][r] = s.book.borrow_mut().made(bytes);
+            }
+        }
+        next.take(c);
+    }
+}

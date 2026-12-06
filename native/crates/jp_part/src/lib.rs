@@ -5,8 +5,8 @@ use rerail_join_site::{Bindings, ByValue, Group, KeyLed, Listed, Merge, OneRun, 
 use rerail_jp_agg::AggSetup;
 use rerail_jp_keyed::ProbeSetup;
 use rerail_jp_scan::{FilterSetup, MapSetup, ScanSetup};
-use rerail_jp_nodes::WitnessSetup;
-use rerail_jp_text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextLenSetup, TextOpSetup};
+use rerail_jp_nodes::{NodeTextSetup, WitnessSetup};
+use rerail_jp_text::{FuncSetup, MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextLenSetup, TextOpSetup};
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class. A
 /// chunk's columns are written and read only where a part binds or carries them, so the slots unused cost nothing.
@@ -16,7 +16,7 @@ pub const SLOTS: usize = 24;
 pub const DEVICE_SLOTS: usize = 16;
 
 /// Every part's kind, as a chain line names it before its form (`Probe` of `Probe<Search<KeyLed>>`).
-pub const PART_NAMES: &[&str] = &["Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp", "Witness"];
+pub const PART_NAMES: &[&str] = &["Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "MadeText", "TextCmp", "TextOp", "Witness", "NodeText", "Func"];
 
 /// A scan's setup in its form: the form is the type its class is built for (`Scan<OneRun>`).
 pub enum Scans<'a> {
@@ -133,6 +133,10 @@ pub enum Part<'a> {
     TextOp(TextOpSetup),
     /// A witness of its first atom and probes, each read through its key-led run.
     Witness(WitnessSetup<'a, Search<KeyLed>>),
+    /// A node's text read in place from its batch's views' directory.
+    NodeText(NodeTextSetup),
+    /// A text test or pure text/numeric function (`TextPart::Test` / `TextPart::Func`).
+    Func(FuncSetup),
 }
 
 impl Part<'_> {
@@ -154,6 +158,8 @@ impl Part<'_> {
             Part::TextCmp(_) => "TextCmp",
             Part::TextOp(_) => "TextOp",
             Part::Witness(_) => "Witness",
+            Part::NodeText(_) => "NodeText",
+            Part::Func(_) => "Func",
         }
     }
 

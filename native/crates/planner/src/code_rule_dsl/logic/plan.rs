@@ -1338,28 +1338,16 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        {
+        let (n, live) = {
             let _span = super::profile::span(|| "form rows: held".to_owned());
-            component::retain_cells(self.db, rel, out.cells, vec![b'i'; width])?;
-        }
-        self.native_rels.insert(rel.to_owned());
-        let source = component::derived(self.db, rel).expect("just retained");
-        let stats = {
-            let _span = super::profile::span(|| "form rows: statistics".to_owned());
-            source.statistics().expect("retained relations own their statistics")
+            component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
         };
-        live_stats(&mut self.model, rel, LiveRel {
-            n: source.len() as i64,
-            delta: source.len() as i64,
-            ndv: stats.iter().map(|s| s.2).collect(),
-            sq: stats.iter().map(|s| s.3).collect(),
-            freq: Vec::new(),
-            keys: Vec::new(),
-            counts: Vec::new(),
-        });
+        self.native_rels.insert(rel.to_owned());
+        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+        live_stats(&mut self.model, rel, live);
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
-        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), source.len()));
-        Ok(source.len())
+        super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
+        Ok(n)
     }
 
     /// One producer invocation for a completed demand relation; native rows never take a SQL round trip.
@@ -4548,13 +4536,18 @@ impl<'a> Run<'a, '_> {
         }
         let mut ended_rels: HashSet<String> = HashSet::new();
         let mut specs = Vec::with_capacity(cone.strata.len());
+        let mut ran_keys: Vec<PlanKey> = Vec::new();
         let mut ok = true;
         with_speculative_plans(|| -> Result<()> {
             for &m in &cone.strata {
                 let scc = super::front::CompAt::of(sccs, m);
                 let rules = &by_stratum[m];
                 match self.setfix_spec(&scc, rules)? {
-                    Specced::Made(specd) => specs.push(specd.spec),
+                    Specced::Made(specd) => {
+                        ran_keys.extend(specd.keys.into_iter().flatten());
+                        ran_keys.extend(specd.whole_lines.keys.into_values());
+                        specs.push(specd.spec);
+                    }
                     Specced::Ended(ran) => {
                         if ran {
                             already_ended.insert(m);
@@ -4600,7 +4593,12 @@ impl<'a> Run<'a, '_> {
             return Ok((false, already_ended));
         };
         match prep.run(self) {
-            Ok(rerail_exec::Ran::Done) => Ok((true, already_ended)),
+            Ok(rerail_exec::Ran::Done) => {
+                for key in ran_keys {
+                    Model::ran(key, 1.0);
+                }
+                Ok((true, already_ended))
+            }
             Ok(_) => Ok((false, already_ended)),
             Err(e) => Err(Error::Plan(format!("fused cone {cone_name}: {e:#}"))),
         }
@@ -4672,6 +4670,16 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(ref ce) = class_exec {
             if let Some(res) = try_exec(self, ce)? {
+                if matches!(res, Native::Ran) {
+                    if let Some(specd) = self.specd.take() {
+                        for key in specd.keys.into_iter().flatten() {
+                            Model::ran(key, 1.0);
+                        }
+                        for key in specd.whole_lines.keys.into_values() {
+                            Model::ran(key, 1.0);
+                        }
+                    }
+                }
                 return Ok(res);
             }
         }

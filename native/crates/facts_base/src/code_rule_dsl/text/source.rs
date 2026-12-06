@@ -89,12 +89,43 @@ impl Source {
     }
 }
 
+/// A compiled path glob matcher (`Spelling::PathGlob`: nested braces flattened, `*` within one path segment).
+#[derive(Clone)]
+pub struct CompiledPathGlob(std::sync::Arc<globset::GlobMatcher>);
+
+impl CompiledPathGlob {
+    #[inline]
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
+/// Run-local cache of compiled path globs (decision 0442: no process-global state). Avoids rebuilding a
+/// `globset::GlobMatcher` (and determinizing its dense DFA) on every file / row check.
+#[derive(Default)]
+struct SharedPathGlobs(std::sync::RwLock<std::collections::HashMap<String, Option<CompiledPathGlob>>>);
+
+/// Compiles `glob` once per run and returns its cached matcher (`None` if `glob` is invalid).
+pub fn compile_path_glob(glob: &str) -> Option<CompiledPathGlob> {
+    let shared = crate::code_rule_dsl::logic::profile::shared::<SharedPathGlobs>();
+    if let Some(hit) = shared.0.read().unwrap_or_else(|p| p.into_inner()).get(glob) {
+        return hit.clone();
+    }
+    let flat = flatten_braces(glob);
+    let pat = flat.as_deref().unwrap_or(glob);
+    let built = globset::GlobBuilder::new(pat)
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|g| CompiledPathGlob(std::sync::Arc::new(g.compile_matcher())));
+    let mut guard = shared.0.write().unwrap_or_else(|p| p.into_inner());
+    guard.entry(glob.to_owned()).or_insert_with(|| built.clone()).clone()
+}
+
 /// Whether `text` matches path glob `glob` as a rule's `glob(glob, p)` tests it (`Spelling::PathGlob`: nested braces
 /// flattened, `*` within one part of the path).
 pub fn path_glob_matches(glob: &str, text: &str) -> bool {
-    let flat = flatten_braces(glob);
-    let glob = flat.as_deref().unwrap_or(glob);
-    globset::GlobBuilder::new(glob).literal_separator(true).build().is_ok_and(|g| g.compile_matcher().is_match(text))
+    compile_path_glob(glob).is_some_and(|m| m.is_match(text))
 }
 
 /// A glob with nested `{…}` as one level of alternatives: `{{a,}b,c}d` is `{abd,bd,cd}`. `None` when no braces
