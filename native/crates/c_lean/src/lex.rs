@@ -1005,16 +1005,48 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
             i = e;
         }
     }
-    while if cpp {
+    if cpp {
         if is_float {
-            matches!(at(i), b'f' | b'F' | b'l' | b'L')
+            if matches!(at(i), b'f' | b'F' | b'l' | b'L') {
+                i += 1;
+            }
         } else {
-            matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'z' | b'Z')
+            // C++ integer suffix: `([uU](ll|LL|l|L|z|Z)? | (ll|LL|l|L|z|Z)[uU]?)`.
+            // Greedy repetition (`-0zz`) would steal the start of a user-defined `literal_suffix`.
+            let u = |b: u8| matches!(b, b'u' | b'U');
+            let l = |b: u8| matches!(b, b'l' | b'L');
+            let z = |b: u8| matches!(b, b'z' | b'Z');
+            if u(at(i)) {
+                i += 1;
+                if l(at(i)) {
+                    let first = at(i);
+                    i += 1;
+                    if at(i) == first {
+                        i += 1;
+                    }
+                } else if z(at(i)) {
+                    i += 1;
+                }
+            } else if l(at(i)) {
+                let first = at(i);
+                i += 1;
+                if at(i) == first {
+                    i += 1;
+                }
+                if u(at(i)) {
+                    i += 1;
+                }
+            } else if z(at(i)) {
+                i += 1;
+                if u(at(i)) {
+                    i += 1;
+                }
+            }
         }
     } else {
-        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D')
-    } {
-        i += 1;
+        while matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D') {
+            i += 1;
+        }
     }
     // A name's byte right after a number is no token tree-sitter reads apart in C (refused);
     // in C++, the remaining trailing identifier is a `literal_suffix` (`5fexplicit` -> `5` +

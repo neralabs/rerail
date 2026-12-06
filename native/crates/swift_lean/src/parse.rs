@@ -1066,6 +1066,11 @@ impl<'a> P<'a> {
             })?;
         }
         self.expect(T::Colon)?;
+        // `tree-sitter-swift` requires at least one statement in a `switch_entry`; an empty
+        // `case ...:` immediately before another `case`/`default`/`}` is refused.
+        if self.statements_end(true) {
+            return self.refuse();
+        }
         // `fallthrough` is read as a name (the grammar's token is never taken).
         self.statements(true)?;
         self.close(n);

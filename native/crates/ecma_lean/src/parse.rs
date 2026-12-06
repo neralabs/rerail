@@ -1057,11 +1057,6 @@ impl<'a> P<'a> {
             }
             let mut s = false;
             if self.scan_asi(x.end as usize, v, &mut s) {
-                // At EOF (no following token), trailing comments before the zero-width ASI
-                // stay outside the closed statement as siblings in tree-sitter.
-                if t.kind == T::Eof && x.end as usize >= self.src.len() {
-                    return Some(self.last_end);
-                }
                 return Some(x.end);
             }
             k += 1;

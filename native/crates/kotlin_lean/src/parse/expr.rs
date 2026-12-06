@@ -84,8 +84,8 @@ impl<'a> P<'a> {
             }
             // A generic call or navigation over what is read since `m` (an operand's, deferred to
             // here: see `postfix`).
-            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m)? {
-                self.postfix(m, usize::MAX, true)?;
+            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m, min == prec::COMPARISON)? {
+                self.postfix(m, usize::MAX, true, min == prec::COMPARISON)?;
                 if wrapped && {
                     let t = self.tok();
                     !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
@@ -126,6 +126,14 @@ impl<'a> P<'a> {
                         self.expr(p)?;
                     } else {
                         self.tk(K::TIs)?;
+                        if self.is_word(w::DYNAMIC) && self.kind_at(1) == T::Dot {
+                            self.tk(K::TDynamic)?;
+                            self.close(n);
+                            while self.peek() == T::Dot {
+                                self.navigation(m)?;
+                            }
+                            continue;
+                        }
                         if self.split_type(m, n)? {
                             continue;
                         }
@@ -144,6 +152,11 @@ impl<'a> P<'a> {
                         self.leaf(K::SimpleIdentifier, f::NONE)?;
                     } else {
                         self.simple_identifier()?;
+                    }
+                    // `a op@b`: `@` touching the infix name lexes as a `label` token (`op@`)
+                    // in tree-sitter-kotlin rather than infix operator + `@b` annotation.
+                    if self.peek() == T::At && self.tok().start == self.t.last_end {
+                        return self.refuse();
                     }
                     self.expr(p)?;
                 }
@@ -199,7 +212,7 @@ impl<'a> P<'a> {
             }
             self.close(s);
             self.close(c);
-            self.postfix(m, usize::MAX, false)?;
+            self.postfix(m, usize::MAX, false, false)?;
         }
         Ok(true)
     }
@@ -335,7 +348,7 @@ impl<'a> P<'a> {
             }
             _ => {
                 self.primary()?;
-                self.postfix(m, usize::MAX, min <= prec::COMPARISON)
+                self.postfix(m, usize::MAX, min <= prec::COMPARISON, min == prec::COMPARISON)
             }
         }
     }
@@ -379,11 +392,12 @@ impl<'a> P<'a> {
 
     /// A call or navigation with type arguments (`<` next) over what is read since `m`, where the
     /// type arguments close before what such a suffix continues with: whether it was read.
-    fn generic_suffix(&mut self, m: Mark) -> R<bool> {
+    fn generic_suffix(&mut self, m: Mark, in_comparison: bool) -> R<bool> {
         let Some(e) = self.type_args_end(0) else { return Ok(false) };
         match self.kind_at(e) {
             T::LParen => self.call(m, true)?,
             T::LBrace if !self.no_lambda => self.call(m, true)?,
+            T::ColonColon if in_comparison => return Ok(false),
             T::Dot | T::QuestionDot | T::ColonColon => self.navigation(m)?,
             _ => return Ok(false),
         }
@@ -396,7 +410,7 @@ impl<'a> P<'a> {
     /// comparison, tree-sitter's GLR parse keeps the reading where `<` is a comparison's, the operand
     /// reduced first, and the type arguments end up over the whole operation
     /// (`a ?: f<T>()` is `call(elvis(a, f), <T>())`), its symbol the lower.
-    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool) -> R<()> {
+    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool, in_comparison: bool) -> R<()> {
         loop {
             if self.i >= limit {
                 return Ok(());
@@ -410,7 +424,7 @@ impl<'a> P<'a> {
                 T::LBrace if !self.no_lambda => self.call(m, false)?,
                 T::Name if !self.no_lambda && self.label_ahead() && self.kind_at(2) == T::LBrace => self.call(m, false)?,
                 T::Lt if generic => {
-                    if !self.generic_suffix(m)? {
+                    if !self.generic_suffix(m, in_comparison)? {
                         return Ok(());
                     }
                 }
@@ -1262,7 +1276,7 @@ impl<'a> P<'a> {
         let m = self.mark();
         self.primary()?;
         if call_end > 0 {
-            self.postfix(m, limit, true)?;
+            self.postfix(m, limit, true, false)?;
         }
         self.t.unmark(m);
         // The suffixes after it, flat.
