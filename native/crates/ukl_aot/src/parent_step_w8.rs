@@ -196,9 +196,12 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u64, a2: u64, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t) -> R<4> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a4 = R([a4_0, a4_1]);
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	let mut v8: R<2>;
 	let mut v16: u32;
 	let mut v24: u64;
@@ -705,7 +708,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
 			v60 = any(&v59);
 			if v60 {
 				v63 = sub_r(v48, splat(1u32 as u32));
-				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59[0], v59[1], v5, v6, v5, 0u32, v63[0], v63[1]);
+				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59[0], v59[1], 0u32, v63[0], v63[1]);
 				v67 = eq64(and_r(v64, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v68 = and_r(v59, v67);
 				v70 = bsl_w(v68, cat_w(v63, R([vdupq_n_u32(0); 2])), splat64(v58 as u64));
@@ -865,7 +868,7 @@ unsafe fn b0_parent_step_f(cx: Cx) {
 			v59 = any(&v58);
 			if v59 {
 				v62 = sub_r(v48, splat(1u32 as u32));
-				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58[0], v58[1], v5, v6, v5, 0u32, v62[0], v62[1]);
+				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58[0], v58[1], 0u32, v62[0], v62[1]);
 				v66 = eq64(and_r(v63, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v67 = and_r(v58, v66);
 				v69 = bsl_w(v67, cat_w(v62, R([vdupq_n_u32(0); 2])), splat64(v57 as u64));

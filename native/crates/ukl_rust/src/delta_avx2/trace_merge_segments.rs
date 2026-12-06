@@ -29,6 +29,6 @@ pub unsafe fn merge_segments_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5fe0485910bb2e81(cx);
+		i002f709560cb3f83(cx);
 	}
 }

@@ -196,9 +196,12 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u64, a2: u64, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t) -> R<4> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a4 = R([a4_0, a4_1]);
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	let mut v8: R<2>;
 	let mut v16: u32;
 	let mut v24: u64;
@@ -718,7 +721,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 				v64 = any(&v63);
 				if v64 {
 					v79 = sub_r(v51, splat(1u32 as u32));
-					v80 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v63[0], v63[1], v5, v6, v5, 0u32, v79[0], v79[1]);
+					v80 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v63[0], v63[1], 0u32, v79[0], v79[1]);
 					v83 = eq64(and_r(v80, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v84 = and_r(v63, v83);
 					v86 = bsl_w(v84, cat_w(v79, R([vdupq_n_u32(0); 2])), splat64(v62 as u64));
@@ -979,7 +982,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 						v190 = any(&v189);
 						if v190 {
 							v199 = sub_r(v184, splat(1u32 as u32));
-							v200 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v189[0], v189[1], v5, v6, v5, 0u32, v199[0], v199[1]);
+							v200 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v189[0], v189[1], 0u32, v199[0], v199[1]);
 							v203 = eq64(and_r(v200, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v204 = and_r(v189, v203);
 							v206 = bsl_w(v204, cat_w(v199, R([vdupq_n_u32(0); 2])), splat64(v188 as u64));
@@ -1041,7 +1044,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 										v267 = any(&v266);
 										if v267 {
 											v270 = sub_r(v261, splat(1u32 as u32));
-											v271 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v266[0], v266[1], v5, v6, v5, 0u32, v270[0], v270[1]);
+											v271 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v266[0], v266[1], 0u32, v270[0], v270[1]);
 											v272 = bsl_w(v266, v271, v247);
 											v275 = eq64(and_r(v272, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v276 = and_r(v266, v275);
@@ -1239,7 +1242,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 				v63 = any(&v62);
 				if v63 {
 					v77 = sub_r(v51, splat(1u32 as u32));
-					v78 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v62[0], v62[1], v5, v6, v5, 0u32, v77[0], v77[1]);
+					v78 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v62[0], v62[1], 0u32, v77[0], v77[1]);
 					v81 = eq64(and_r(v78, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v82 = and_r(v62, v81);
 					v84 = bsl_w(v82, cat_w(v77, R([vdupq_n_u32(0); 2])), splat64(v61 as u64));
@@ -1497,7 +1500,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 						v188 = any(&v187);
 						if v188 {
 							v197 = sub_r(v182, splat(1u32 as u32));
-							v198 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v187[0], v187[1], v5, v6, v5, 0u32, v197[0], v197[1]);
+							v198 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v187[0], v187[1], 0u32, v197[0], v197[1]);
 							v201 = eq64(and_r(v198, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v202 = and_r(v187, v201);
 							v204 = bsl_w(v202, cat_w(v197, R([vdupq_n_u32(0); 2])), splat64(v186 as u64));
@@ -1559,7 +1562,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 										v265 = any(&v264);
 										if v265 {
 											v268 = sub_r(v259, splat(1u32 as u32));
-											v269 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v264[0], v264[1], v5, v6, v5, 0u32, v268[0], v268[1]);
+											v269 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v264[0], v264[1], 0u32, v268[0], v268[1]);
 											v270 = bsl_w(v264, v269, v245);
 											v273 = eq64(and_r(v270, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v274 = and_r(v264, v273);

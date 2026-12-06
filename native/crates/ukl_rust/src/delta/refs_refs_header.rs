@@ -27,6 +27,6 @@ pub unsafe fn refs_header_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id840589ddf17d8c8(cx);
+		ibaf1225a3999d030(cx);
 	}
 }

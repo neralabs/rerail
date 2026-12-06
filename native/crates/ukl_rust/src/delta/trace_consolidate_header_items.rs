@@ -27,6 +27,6 @@ pub unsafe fn consolidate_header_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i68c152b2170f1ab4(cx);
+		icb19a32a45bef229(cx);
 	}
 }

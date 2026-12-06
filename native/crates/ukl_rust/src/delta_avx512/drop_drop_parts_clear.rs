@@ -29,6 +29,6 @@ pub unsafe fn drop_parts_clear_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ib919c7e763c8ddc2(cx);
+		i9c77628b69ab8a04(cx);
 	}
 }

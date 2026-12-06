@@ -29,6 +29,6 @@ pub unsafe fn wave_retract_header_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibc7d69f2cf9582d9(cx);
+		if6b67c98af3498c1(cx);
 	}
 }

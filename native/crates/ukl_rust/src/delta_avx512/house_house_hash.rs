@@ -29,6 +29,6 @@ pub unsafe fn house_hash_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5ed7b0343cac320f(cx);
+		i2f4f48f6c1c5f0cf(cx);
 	}
 }

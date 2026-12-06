@@ -29,6 +29,6 @@ pub unsafe fn wave_seed_open_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id334309419bec53f(cx);
+		ic1dc5923799c81b5(cx);
 	}
 }

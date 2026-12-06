@@ -29,6 +29,6 @@ pub unsafe fn semi_change_clear_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i38b51da1e0efbe4b(cx);
+		icf5e90186d8a89ae(cx);
 	}
 }

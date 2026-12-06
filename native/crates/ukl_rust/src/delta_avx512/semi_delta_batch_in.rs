@@ -29,6 +29,6 @@ pub unsafe fn delta_batch_in_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 16, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7d847a4fbb038f33(cx);
+		i0cf80d9afe4c362a(cx);
 	}
 }

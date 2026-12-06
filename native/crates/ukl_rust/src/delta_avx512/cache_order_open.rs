@@ -29,6 +29,6 @@ pub unsafe fn order_open_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i1b2342ad8ba49e08(cx);
+		i74a2467adb002ef3(cx);
 	}
 }
