@@ -2302,6 +2302,7 @@ fn run_observed_within(
                     format!("{made} of {} source files are its documents; {libraries} library documents the imports reached", stated.len())
                 });
                 phase_one_run = Some(run);
+                crate::code_rule_dsl::facts::rows::release_open_blocks();
                 Some(phases::PhaseOneHeld::enter(one))
             }
         } else {
@@ -4413,7 +4414,9 @@ fn run_observed_within(
     let gather = |got: Outcome, outputs: &mut BTreeMap<String, Vec<Arc<output::Rows>>>, node_columns: &mut BTreeMap<String, Vector<usize>>, keep: &dyn Fn(&str) -> bool| {
         let _gather = crate::code_rule_dsl::logic::profile::span(|| "gather outputs".into());
         for (rel, rows) in got.outputs {
-            if keep(&rel) {
+            // Stage probes (`rr_probe_*`) are only kept in per-file memo entries and stripped before output
+            // emission (`outputs.retain(|rel, _| !phases::is_probe(rel))`); never retain 160+ chunks of them here.
+            if keep(&rel) && !phases::is_probe(&rel) {
                 outputs.entry(rel.clone()).or_default().push(rows);
                 node_columns.insert(rel.clone(), got.nodes[&rel].clone());
             }
@@ -6187,13 +6190,27 @@ fn run_observed_within(
             key.update(own.as_bytes());
             key.finalize().into()
         };
-        let fast_hit = built_sources
-            .0
-            .read()
-            .entries
-            .get(&shared)
-            .filter(|(h, _)| !keep_tapes || h.1.is_some())
-            .map(|(h, _)| Arc::clone(h));
+        let fast_hit = {
+            let hit = built_sources
+                .0
+                .read()
+                .entries
+                .get(&shared)
+                .filter(|(h, _)| !keep_tapes || h.1.is_some())
+                .map(|(h, sz)| (Arc::clone(h), *sz));
+            // In the final outer run (`!nested`), no later phase will read `built_sources`, so drain non-trivial
+            // hits as they are consumed instead of keeping 128+ MiB of decompressed tapes pinned through `main`.
+            if !nested
+                && let Some((_, sz)) = hit
+                && sz >= 4096
+            {
+                let mut inner = built_sources.0.write();
+                if let Some((_, old_sz)) = inner.entries.remove(&shared) {
+                    inner.bytes = inner.bytes.saturating_sub(old_sz);
+                }
+            }
+            hit.map(|(h, _)| h)
+        };
         let held = if let Some(held) = fast_hit {
             if tapes.is_some() {
                 if tape.is_none()
@@ -6260,7 +6277,7 @@ fn run_observed_within(
                 let tape_extra = if tape.is_some() { facts.tape_bytes() / 2 } else { 0 };
                 let bytes = facts.tape_bytes() + tape_extra + facts.source.len() + std::mem::size_of::<BuiltSource>();
                 let result = Arc::new((Arc::new(facts), tape, fdigest));
-                {
+                if nested {
                     let mut inner = built_sources.0.write();
                     let RunBuiltSourcesInner { entries, bytes: total } = &mut *inner;
                     if let Some((old, old_bytes)) = entries.get_mut(&shared) {
@@ -8319,11 +8336,15 @@ fn run_observed_within(
                 let moved: Vec<String> = e.outputs.keys().filter(|r| !cone.contains(*r) && r.as_str() != memo::VALUES).cloned().collect();
                 for rel in moved {
                     let (columns, rows) = e.outputs.remove(&rel).expect("listed");
-                    let rows = Arc::new(rows);
-                    outputs.entry(rel.clone()).or_default().push(Arc::clone(&rows));
-                    node_columns.insert(rel.clone(), columns.clone());
-                    if let Some(entry) = entries.get_mut(d) {
-                        entry.outputs.insert(rel, (columns, Arc::unwrap_or_clone(rows)));
+                    if !phases::is_probe(&rel) {
+                        let rows = Arc::new(rows);
+                        outputs.entry(rel.clone()).or_default().push(Arc::clone(&rows));
+                        node_columns.insert(rel.clone(), columns.clone());
+                        if let Some(entry) = entries.get_mut(d) {
+                            entry.outputs.insert(rel, (columns, Arc::unwrap_or_clone(rows)));
+                        }
+                    } else if let Some(entry) = entries.get_mut(d) {
+                        entry.outputs.insert(rel, (columns, rows));
                     }
                 }
                 // The values its file asked before (`memo::VALUES`) stay the entry's, those the cone did not see
@@ -10666,6 +10687,7 @@ fn run_observed_within(
         // base-relation statistics or cross-file evaluation.
         stage_digests.release_index();
         cone_vm::release_caches(true);
+        crate::code_rule_dsl::facts::rows::release_open_blocks();
         if !nested {
             let mut inner = built_sources.0.write();
             inner.entries.clear();

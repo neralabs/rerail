@@ -325,6 +325,22 @@ fn with_open_blocks<R>(f: impl FnOnce(&Open) -> R) -> R {
     if in_run { crate::code_rule_dsl::logic::profile::with_local::<Open, R>(f) } else { f(&crate::code_rule_dsl::logic::profile::machine::<Open>()) }
 }
 
+/// Drops the run's cached open-block handles (`Open`) so blocks from finished phases or constant folds whose
+/// relations have already been dropped unmap immediately instead of remaining pinned for the rest of the run.
+/// Any still-live `Part` / `Rows` keeps its own `Arc<Facts>` unaffected.
+pub fn release_open_blocks() {
+    with_open_blocks(|open| {
+        for slot in &open.0 {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        for lanes in &open.1.0 {
+            for slot in lanes {
+                slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+        }
+    });
+}
+
 /// Every block leased on this machine, by `Life`, while it lives: what a profile reads (`held`; decision 0442: the
 /// machine's, as the memory it counts is).
 #[derive(Default)]
@@ -2897,12 +2913,23 @@ impl Rows {
         Rows { k, life, ..Rows::default() }
     }
 
+    /// How long these rows live.
+    pub fn life(&self) -> Life {
+        self.life
+    }
+
     /// `n` rows of `k` values of a relation that does not grow (an `InRel` made of them): one frozen segment, shared
     /// by a relation started from it without a copy. `k` is given, not read off the rows: with none, a relation started
     /// from them (kept empty, grown in a later run) had no width, and its tail took no row.
     pub fn frozen(k: usize, rows: Vector<i64>, n: usize) -> Rows {
+        Self::frozen_living(k, Life::Run, rows, n)
+    }
+
+    /// `frozen`, placed in blocks of `life` (so `Life::Kept` relations sorted at close do not move into `Life::Run`
+    /// chunk open blocks and pin them past the chunk's end).
+    pub fn frozen_living(k: usize, life: Life, rows: Vector<i64>, n: usize) -> Rows {
         debug_assert_eq!(rows.len(), k * n, "{n} rows of {k} values");
-        let mut r = Rows::new(k);
+        let mut r = Rows::living(k, life);
         if n > 0 && !rows.is_empty() {
             r.hint = n;
             r.extend_from_slice(&rows);

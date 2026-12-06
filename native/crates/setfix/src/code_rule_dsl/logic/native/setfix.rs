@@ -11051,7 +11051,7 @@ impl InRel {
         let mut sorted = runs::Sorted::no_rows();
         let lead: Vector<usize> = [on].into_iter().collect();
         sorted.note(&flat[..], k, &lead, 0, n as u32);
-        let rows = Rows::frozen(k, flat, n);
+        let rows = Rows::frozen_living(k, rel.data.life(), flat, n);
         // Its known-sorted ranges and its levels in its block too (decision 0478 steps 5c, R5).
         if let Some(p) = rows.parts().last() {
             run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
