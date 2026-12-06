@@ -68,6 +68,8 @@ struct Sg {
     own: crate::fiber::Ctx,
     back: crate::fiber::Ctx,
     stack: Option<crate::fiber::Stack>,
+    /// Collected per-lane fragment pointers (`c`, `a`, `b`) across chunks for `O::MatrixSgMma`.
+    mma_ptrs: [[u64; W]; 3],
 }
 
 /// The values each agreed decision took, by its node: the first SIMD group's in turn, and how many each group has
@@ -435,6 +437,7 @@ pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: L
                     own: Default::default(),
                     back: Default::default(),
                     stack: None,
+                    mma_ptrs: [[0; W]; 3],
                 }
             })
             .collect();
@@ -521,6 +524,10 @@ pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: L
                 h_copy as *const () as u64,
                 h_zero as *const () as u64,
                 h_clock as *const () as u64,
+                h_gemm_tile as *const () as u64,
+                h_sg_mma as *const () as u64,
+                h_sg_mma_put as *const () as u64,
+                h_sg_mma_run as *const () as u64,
             ],
             // SAFETY: `cx` lives until this call returns.
             cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
@@ -660,6 +667,10 @@ pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: L
             h_copy as *const () as u64,
             h_zero as *const () as u64,
             h_clock as *const () as u64,
+            h_gemm_tile as *const () as u64,
+            h_sg_mma as *const () as u64,
+            h_sg_mma_put as *const () as u64,
+            h_sg_mma_run as *const () as u64,
         ],
         // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
         cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
@@ -908,6 +919,46 @@ unsafe extern "C" fn h_copy(to: u64, from: u64, n: u64) {
 unsafe extern "C" fn h_zero(to: u64, n: u64) {
     // SAFETY: the kernel's address, of `n` bytes.
     unsafe { std::ptr::write_bytes(to as usize as *mut u8, 0, n as usize) }
+}
+
+unsafe extern "C" fn h_gemm_tile(kind: u64, desc: u64) {
+    unsafe { rerail_ukl_lanes::matrix::cpu_gemm_tile(kind as u32, desc as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc) }
+}
+
+unsafe extern "C" fn h_sg_mma(kind: u64, w: u64, c_ptrs: u64, a_ptrs: u64, b_ptrs: u64) {
+    unsafe {
+        rerail_ukl_lanes::matrix::cpu_sg_mma(
+            kind as u32,
+            w as u32,
+            c_ptrs as usize as *const u64,
+            a_ptrs as usize as *const u64,
+            b_ptrs as usize as *const u64,
+        )
+    }
+}
+
+unsafe extern "C" fn h_sg_mma_put(sg: *mut u8, lane0: u64, w: u64, c_ptrs: u64, a_ptrs: u64, b_ptrs: u64) {
+    unsafe {
+        let sg = &mut *(sg as *mut Sg);
+        let l0 = lane0 as usize;
+        let n = w as usize;
+        std::ptr::copy_nonoverlapping(c_ptrs as usize as *const u64, sg.mma_ptrs[0].as_mut_ptr().add(l0), n);
+        std::ptr::copy_nonoverlapping(a_ptrs as usize as *const u64, sg.mma_ptrs[1].as_mut_ptr().add(l0), n);
+        std::ptr::copy_nonoverlapping(b_ptrs as usize as *const u64, sg.mma_ptrs[2].as_mut_ptr().add(l0), n);
+    }
+}
+
+unsafe extern "C" fn h_sg_mma_run(sg: *mut u8, kind: u64, w: u64) {
+    unsafe {
+        let sg = &*(sg as *const Sg);
+        rerail_ukl_lanes::matrix::cpu_sg_mma(
+            kind as u32,
+            w as u32,
+            sg.mma_ptrs[0].as_ptr(),
+            sg.mma_ptrs[1].as_ptr(),
+            sg.mma_ptrs[2].as_ptr(),
+        )
+    }
 }
 
 // ============================================================================

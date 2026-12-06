@@ -80,7 +80,11 @@ pub const H_FAIL: i32 = 3;
 pub const H_COPY: i32 = 4;
 pub const H_ZERO: i32 = 5;
 pub const H_CLOCK: i32 = 6;
-pub const HELPERS: usize = 7;
+pub const H_GEMM_TILE: i32 = 7;
+pub const H_SG_MMA: i32 = 8;
+pub const H_SG_MMA_PUT: i32 = 9;
+pub const H_SG_MMA_RUN: i32 = 10;
+pub const HELPERS: usize = 11;
 
 /// An exchange area's half: the lanes' values (8 bytes a lane), then their bits at `XWORD`.
 pub const XHALF: i32 = 512;
@@ -98,6 +102,7 @@ const ACT_NONE: i64 = 0;
 const ACT_X: i64 = 1;
 const ACT_BAR: i64 = 2;
 const ACT_YIELD: i64 = 3;
+const ACT_MMA: i64 = 4;
 /// A region's number where no chunk has said which runs next, and the code's end.
 const NEXT_NONE: i64 = -1;
 const NEXT_END: i64 = -2;
@@ -584,7 +589,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL005";
+const KEPT: &[u8; 8] = b"UKLCL006";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -1857,9 +1862,18 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.b.ins().jump(fin, &[]);
         self.b.switch_to_block(not_bar);
         let is = self.b.ins().icmp_imm(IntCC::Equal, a, ACT_YIELD);
-        self.b.ins().brif(is, poll, &[], fin, &[]);
+        let (not_yield, mma_blk) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(is, poll, &[], not_yield, &[]);
         self.b.switch_to_block(poll);
         self.helper(H_YIELD, 1, 0, &[sg]);
+        self.b.ins().jump(fin, &[]);
+        self.b.switch_to_block(not_yield);
+        let is = self.b.ins().icmp_imm(IntCC::Equal, a, ACT_MMA);
+        self.b.ins().brif(is, mma_blk, &[], fin, &[]);
+        self.b.switch_to_block(mma_blk);
+        let kind = self.b.ins().ushr_imm(act, 8);
+        let w_sg = self.b.ins().iconst(I64, i64::from(self.sg_lanes));
+        self.helper(H_SG_MMA_RUN, 3, 0, &[sg, kind, w_sg]);
         self.b.ins().jump(fin, &[]);
         self.b.switch_to_block(fin);
         let done = self.b.ins().icmp_imm(IntCC::Equal, nx, NEXT_END);
@@ -5668,6 +5682,43 @@ impl<'a, 'b> Cg<'a, 'b> {
             O::Clock => {
                 let t = self.helper(H_CLOCK, 0, 1, &[])[0];
                 Rp::U(norm_u(&mut self.b, i.m, t))
+            }
+            O::MatrixGemm => {
+                let kind = self.u(i.a);
+                let k = self.mask(i.c);
+                let desc = self.lane_addrs(i.b);
+                self.each_lane(&k, &mut |g, j| {
+                    let dp = g.lane_addr(&desc, j);
+                    g.helper(H_GEMM_TILE, 2, 0, &[kind, dp]);
+                });
+                Rp::None
+            }
+            O::MatrixSgMma => {
+                let cs = self.lane_addrs(i.a);
+                let as_ = self.lane_addrs(i.b);
+                let bs = self.lane_addrs(i.c);
+                let sl = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 3 * w * 8, 3));
+                for j in 0..w {
+                    let cp = self.lane_addr(&cs, j);
+                    let ap = self.lane_addr(&as_, j);
+                    let bp = self.lane_addr(&bs, j);
+                    self.b.ins().stack_store(cp, sl, (j * 8) as i32);
+                    self.b.ins().stack_store(ap, sl, ((w + j) * 8) as i32);
+                    self.b.ins().stack_store(bp, sl, ((2 * w + j) * 8) as i32);
+                }
+                let c_base = self.b.ins().stack_addr(I64, sl, 0);
+                let a_base = self.b.ins().stack_addr(I64, sl, (w * 8) as i32);
+                let b_base = self.b.ins().stack_addr(I64, sl, (2 * w * 8) as i32);
+                let wv = self.b.ins().iconst(I64, i64::from(w));
+                if self.chunked {
+                    let (sg, lane0) = (self.sg, self.lane0);
+                    self.helper(H_SG_MMA_PUT, 6, 0, &[sg, lane0, wv, c_base, a_base, b_base]);
+                    self.split(ACT_MMA | i64::from(i.sub) << 8);
+                } else {
+                    let kind = self.b.ins().iconst(I64, i64::from(i.sub));
+                    self.helper(H_SG_MMA, 5, 0, &[kind, wv, c_base, a_base, b_base]);
+                }
+                Rp::None
             }
             O::Call => {
                 let callee = &self.ssa.funcs[i.a as usize];

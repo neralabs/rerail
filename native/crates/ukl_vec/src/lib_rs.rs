@@ -782,7 +782,7 @@ impl<'a> Fun<'a> {
                     if matches!(b, Builtin::Barrier | Builtin::Yield | Builtin::SubGroupBarrier) {
                         return Err("a barrier".into());
                     }
-                    if matches!(b, Builtin::Fma | Builtin::Sqrt | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::LocalAtomicInc | Builtin::LocalAtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs) {
+                    if matches!(b, Builtin::Fma | Builtin::Sqrt | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::LocalAtomicInc | Builtin::LocalAtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs | Builtin::MatrixGemmTile | Builtin::MatrixSgMma) {
                         return Err(format!("{b:?}"));
                     }
                 }

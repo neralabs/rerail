@@ -17,6 +17,11 @@ pub mod label_leaves_w8;
 pub mod delta;
 #[cfg(target_arch = "aarch64")]
 pub mod forest;
+/// 512-bit Streaming SVE2 (`w = 16`) random-forest kernels for Apple M4/M5 (and ARMv9 SME2),
+/// compiled by `build.rs` with `-march=armv8.6-a+sme2 -O3` and runtime-dispatched via
+/// `rerail_ukl_lanes::matrix::sme2_available()`.
+#[cfg(ukl_sme2_aot)]
+pub mod forest_sme2;
 /// Hardware SVE2 random-forest kernels (8 lanes), compiled on Linux aarch64 and runtime-dispatched via
 /// `rerail_ukl_lanes::sve2::available()`.
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -127,6 +132,30 @@ pub fn cpu_group() -> u32 {
     8
 }
 
+/// The CPU SIMD group width for random-forest kernels: 16 lanes on x86-64 AVX-512 (per-core 512-bit
+/// SIMD, 1.11-1.15x faster than AVX2 on AMD EPYC 9R45), and 8 lanes by default on aarch64 (NEON /
+/// Linux non-streaming SVE2) and x86-64 AVX2.
+///
+/// On Apple M4/M5, Streaming SVE2 (`forest_sme2`, `w=16`) routes 512-bit vector instructions through
+/// the cluster-shared SME coprocessor rather than per-core 4x128-bit NEON pipes: measured on Apple M5
+/// Max (18 cores), pure FMA throughput scales to 187.3 GFLOP/s on NEON vs 66.3 GFLOP/s on Streaming
+/// SVE2 (2.83x contention wall; 261 ms vs 1441 ms wall on Wide 16-feat training, 749 ms vs 6618 ms
+/// CPU on Large-N), whereas SME2 ZA matrix outer products (`ukl_lanes::matrix`) are 9.5-36.4x faster
+/// and remain enabled by default. Set `RERAIL_FOREST_SIMD_W=16` to run `forest_sme2` on SME2 hardware,
+/// or `RERAIL_FOREST_SIMD_W=8` to force 8-lane AVX2 on x86-64.
+pub fn forest_cpu_group() -> u32 {
+    if let Ok(v) = std::env::var("RERAIL_FOREST_SIMD_W") {
+        if v == "8" {
+            return 8;
+        }
+        #[cfg(ukl_sme2_aot)]
+        if v == "16" && rerail_ukl_lanes::matrix::sme2_available() {
+            return 16;
+        }
+    }
+    cpu_group()
+}
+
 /// The delta programs' Rust this processor runs: their digests and their kernels by digest, of the set of its
 /// features (`cpu_group`'s), or none.
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
@@ -172,6 +201,10 @@ fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str
 
 #[cfg(target_arch = "aarch64")]
 fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    #[cfg(ukl_sme2_aot)]
+    if rerail_ukl_lanes::matrix::sme2_available() && d == forest_sme2::DIGEST {
+        return with_scalar_predict(forest_sme2::kernels(d));
+    }
     #[cfg(target_os = "linux")]
     if rerail_ukl_lanes::sve2::available() {
         return with_scalar_predict(forest_sve2::kernels(d));

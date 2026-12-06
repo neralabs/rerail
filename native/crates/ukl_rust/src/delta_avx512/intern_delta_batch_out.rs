@@ -23,7 +23,7 @@ pub unsafe fn delta_batch_out_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "delta_batch_out: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 5632);
+	let frames: *mut u8 = core::ptr::null_mut();
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;

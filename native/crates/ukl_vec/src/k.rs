@@ -290,12 +290,18 @@ pub enum Builtin {
     /// The device's clock in nanoseconds (`__ukl_clock_ns`, `ukl_clock_ns`'s for a trace): the host's monotonic
     /// clock (`crate::clock_ns`), read once by the SIMD group where it is reached. Each read its own (an effect).
     ClockNs,
+    /// CPU hardware matrix-unit Level-2 64×64 GEMM tile (`__ukl_cpu_gemm_tile(kind, &desc)`):
+    /// dispatches to Apple SME2 (`FMOPA`/`BFMOPA`/`SMOPA`/`BMOPA`) on M4/M5 and Apple AMX (`FMA32`/`MAC16`) on M1–M3.
+    MatrixGemmTile,
+    /// CPU hardware matrix-unit Level-1 16×16 subgroup MMA (`__ukl_cpu_sg_mma(kind, c, a, b)`):
+    /// syncs across all lanes of the SIMD group and executes `rerail_ukl_lanes::matrix::cpu_sg_mma`.
+    MatrixSgMma,
 }
 
 impl Builtin {
     pub fn of(w: u32) -> Builtin {
-        assert!(w <= Builtin::ClockNs as u32, "a builtin: {w}");
-        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `ClockNs` in order.
+        assert!(w <= Builtin::MatrixSgMma as u32, "a builtin: {w}");
+        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `MatrixSgMma` in order.
         unsafe { std::mem::transmute::<u32, Builtin>(w) }
     }
 
@@ -307,6 +313,7 @@ impl Builtin {
                 | Builtin::SubGroupReduceAdd
                 | Builtin::SubGroupReduceMin
                 | Builtin::SubGroupReduceMax
+                | Builtin::MatrixSgMma
         )
     }
 
@@ -360,6 +367,8 @@ impl Builtin {
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
             "__ukl_clock_ns" => Builtin::ClockNs,
+            "__ukl_cpu_gemm_tile" => Builtin::MatrixGemmTile,
+            "__ukl_cpu_sg_mma" => Builtin::MatrixSgMma,
             _ if as_type(name).is_some() => Builtin::As,
             _ => return None,
         })

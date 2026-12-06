@@ -149,6 +149,10 @@ pub enum O {
     Yield,
     /// The device's clock (`Builtin::ClockNs`), of `m`: the SIMD group's one read, each its own.
     Clock,
+    /// `[kind, desc_ptr, mask]`: Level-2 64×64 CPU matrix-unit GEMM tile (`rerail_ukl_lanes::matrix::cpu_gemm_tile`).
+    MatrixGemm,
+    /// `[c_ptr, a_ptr, b_ptr, mask]`, sub `kind`: Level-1 16×16 subgroup CPU matrix-unit MMA (`rerail_ukl_lanes::matrix::cpu_sg_mma`).
+    MatrixSgMma,
     /// A SIMD group barrier: what its lanes wrote before it, each lane reads after it (cross-lane: a chunk of fewer
     /// lanes than the group's ends at it).
     SgBar,
@@ -182,7 +186,7 @@ impl O {
 
     /// Whether it reads the SIMD group's lanes as a whole (the back ends' widths end at it).
     pub fn cross_lane(self) -> bool {
-        matches!(self, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar)
+        matches!(self, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar | O::MatrixSgMma)
     }
 }
 
@@ -214,9 +218,9 @@ impl Inst {
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo => [Some(a), None, None, None],
             O::Select | O::Store => [Some(a), Some(b), Some(c), None],
             O::First | O::Load | O::Zero | O::Reduce => [Some(a), Some(b), None, None],
-            O::Copy | O::Shuffle => [Some(a), Some(b), Some(c), None],
+            O::Copy | O::Shuffle | O::MatrixGemm => [Some(a), Some(b), Some(c), None],
             O::LaneOp => [Some(a), Some(b), Some(d), None],
-            O::Atomic => [Some(a), Some(b), Some(c), Some(d)],
+            O::Atomic | O::MatrixSgMma => [Some(a), Some(b), Some(c), Some(d)],
             O::Agree => [Some(c), Some(d), None, None],
             O::Call => [Some(d), None, None, None],
             O::Br | O::Switch => [Some(a), None, None, Some(d)],
@@ -236,8 +240,8 @@ impl Inst {
             O::LaneOp => vec![a, b, d],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo | O::Ret => vec![a],
             O::Br | O::Switch => vec![a, d],
-            O::Select | O::Store | O::Copy | O::Shuffle => vec![a, b, c],
-            O::Atomic => vec![a, b, c, d],
+            O::Select | O::Store | O::Copy | O::Shuffle | O::MatrixGemm => vec![a, b, c],
+            O::Atomic | O::MatrixSgMma => vec![a, b, c, d],
             O::Agree => vec![c, d],
             O::Call => vec![d],
         };
@@ -991,6 +995,20 @@ pub fn call_uniformity(vt: &Tape, called: &dyn Fn(u32) -> bool) -> HashMap<u32, 
     out
 }
 
+/// Whether expression `n` in the vector tape directly forms a per-lane frame address (`Kind::Local`),
+/// which `vector` marks `Level::Uniform` ("same variable in every lane") even though each lane's byte
+/// address in the frame differs.
+fn is_local_ptr(v: &View, n: usize) -> bool {
+    match v.kind(n) {
+        Kind::Local => true,
+        Kind::Cast => is_local_ptr(v, v.child(n, 0)),
+        Kind::Bin => is_local_ptr(v, v.child(n, 0)) || is_local_ptr(v, v.child(n, 1)),
+        Kind::Comma => is_local_ptr(v, v.child(n, 1)),
+        Kind::Cond => is_local_ptr(v, v.child(n, 1)) || is_local_ptr(v, v.child(n, 2)),
+        _ => false,
+    }
+}
+
 /// The calls of the function at `root` (through the bodies it inlines too) to `out`, and each called body's
 /// arguments' uniformity (every call's, by its context's levels) joined into `uniform_arg`.
 fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out: &mut Vec<usize>, uniform_arg: &mut HashMap<u32, Vec<bool>>) {
@@ -1004,7 +1022,14 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
             }
             out.push(k);
             let bp = v.p(body);
-            let u: Vec<bool> = v.children(i).enumerate().map(|(a, c)| v.level(c) <= Level::SimdGroup && !M(bp[8 + 2 * a]).is_agg()).collect();
+            let u: Vec<bool> = v
+                .children(i)
+                .enumerate()
+                .map(|(a, c)| {
+                    let pm = M(bp[8 + 2 * a]);
+                    v.level(c) <= Level::SimdGroup && !pm.is_agg() && !(pm == M::PTR && is_local_ptr(v, c))
+                })
+                .collect();
             let e = uniform_arg.entry(id).or_insert_with(|| u.clone());
             for (x, y) in e.iter_mut().zip(&u) {
                 *x &= *y;
@@ -1561,6 +1586,7 @@ fn unwritten(funcs: &[Func], aliased: &std::collections::BTreeSet<u32>) -> bool 
             for i in &f.insts {
                 match i.op {
                     O::Store | O::Copy | O::Zero | O::Atomic => w = w.or(r[i.a as usize]),
+                    O::MatrixGemm | O::MatrixSgMma => w.unknown = true,
                     O::Call => {
                         let c = writes[i.a as usize];
                         w.unknown |= c.unknown;
@@ -4586,6 +4612,27 @@ impl<'a, 't> Fb<'a, 't> {
                 let r = self.ins(O::Clock, m, 0, 0, 0, 0);
                 set(self, r, Shape::Uniform)
             }
+            Builtin::MatrixGemmTile => {
+                let kind_v = self.fit(args[0], M::U32);
+                let kind = self.scalar(kind_v);
+                let desc = self.fit(args[1], M::PTR);
+                let c = self.cur();
+                self.ins(O::MatrixGemm, M::VOID, kind, desc, c, 0);
+                NONE
+            }
+            Builtin::MatrixSgMma => {
+                let kind = {
+                    let ki = self.insts[self.resolve(args[0]) as usize];
+                    assert!(ki.op == O::Const, "__ukl_cpu_sg_mma kind must be a constant");
+                    ki.a
+                };
+                let cp = self.fit(args[1], M::PTR);
+                let ap = self.fit(args[2], M::PTR);
+                let bp = self.fit(args[3], M::PTR);
+                let c = self.cur();
+                self.ins_sub(O::MatrixSgMma, kind, M::VOID, [cp, ap, bp, c]);
+                NONE
+            }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);
                 let r = self.ins_sub(O::GroupInfo, b as u32, m, [dim, 0, 0, 0]);
@@ -4846,7 +4893,7 @@ impl<'a, 't> Fb<'a, 't> {
             .zip(shapes)
             .zip(base_shapes)
             .map(|((&x, s), b)| match s {
-                Shape::Uniform if !one && b != Shape::Uniform && !self.levels && !self.is_uniform(x) => {
+                Shape::Uniform if !one && b != Shape::Uniform && !self.is_uniform(x) => {
                     let y = self.scalar(x);
                     self.assumed.push((site, y));
                     y
@@ -5642,7 +5689,7 @@ pub fn group_decisions(ssa: &Ssa, f: &Func) -> Vec<bool> {
 /// address that nothing the function does before it can have written (no store, copy, clear, atomic, call, barrier or
 /// poll on a path from the entry to it): every chunk reads the same bytes. A block's parameter is not.
 pub fn chunk_alike(f: &Func, kernel: bool) -> Vec<bool> {
-    let writes = |op: O| matches!(op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::Yield | O::SgBar);
+    let writes = |op: O| matches!(op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::Yield | O::SgBar | O::MatrixGemm | O::MatrixSgMma);
     let nb = f.blocks.len();
     // The blocks a write can precede: those a writing block reaches.
     let mut after = vec![false; nb];
@@ -5753,7 +5800,7 @@ pub enum Lab {
 pub fn splits(f: &Func, dec: &[bool], b: usize, x: V) -> u8 {
     let i = f.inst(x);
     match i.op {
-        O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar => 1,
+        O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar | O::MatrixSgMma => 1,
         O::Atomic if i.shape == Shape::Uniform && atomic_once(f, x) => 2,
         O::Br | O::Switch if dec[b] => match f.inst(i.a).op {
             O::Agree | O::Const | O::AnyGroup => 0,

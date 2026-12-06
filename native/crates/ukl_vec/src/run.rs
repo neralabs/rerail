@@ -982,6 +982,20 @@ unsafe fn exec_in<const ONE: bool>(cx: &Cx, sg: &mut Sg) -> R<Stop> {
                         std::ptr::write_bytes(at[l] as usize as *mut u8, 0, b);
                     }
                 }
+                I::MatrixGemm => {
+                    let kind = s!(a) as u32;
+                    let ds = r64!(b);
+                    for l in lanes(cur) {
+                        rerail_ukl_lanes::matrix::cpu_gemm_tile(kind, ds[l] as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc);
+                    }
+                }
+                I::MatrixSgMma => {
+                    let kind = s!(d) as u32;
+                    let cp = *r64!(a);
+                    let ap = *r64!(b);
+                    let bp = *r64!(c);
+                    rerail_ukl_lanes::matrix::cpu_sg_mma(kind, W as u32, cp.as_ptr(), ap.as_ptr(), bp.as_ptr());
+                }
 
                 I::VLid | I::VGid => {
                     let dim = s!(b) as usize;

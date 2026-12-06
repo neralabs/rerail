@@ -71,15 +71,11 @@ pub fn ukl_cpu_text(w: u32) -> String {
     format!("#define UKL_SIMD_WIDTH {w}u\n{}", ukl_inline_text())
 }
 
-/// The CPU SIMD group width for random-forest kernels: uses `rerail_gpu::vec::cpu_group()`
-/// (16 lanes on x86-64 AVX-512, 8 lanes on NEON/SVE2/AVX2). Set `RERAIL_FOREST_SIMD_W=8` on
-/// AVX-512 CPUs to A/B benchmark 8-lane AVX2 against 16-lane AVX-512.
+/// The CPU SIMD group width for random-forest kernels: 16 lanes on x86-64 AVX-512 and Apple M4/M5
+/// 512-bit Streaming SVE2, 8 lanes on NEON/SVE2/AVX2. Set `RERAIL_FOREST_SIMD_W=8` to A/B benchmark
+/// 8-lane NEON/AVX2 against 16-lane SME2/AVX-512.
 pub fn forest_cpu_group() -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    if std::env::var("RERAIL_FOREST_SIMD_W").is_ok_and(|v| v == "8") {
-        return 8;
-    }
-    rerail_gpu::vec::cpu_group()
+    rerail_ukl_rust::forest_cpu_group()
 }
 
 /// The kernels' library, compiled on the shared device the first time it is asked for.
@@ -232,6 +228,34 @@ mod tests {
                 .filter(|n| !files.iter().any(|(f, _)| f == n))
                 .collect();
             assert!(extra.is_empty(), "{}: files no forest kernel has (UKL_RS_WRITE=1 removes them): {extra:?}", dir.display());
+        }
+        // 512-bit Streaming SVE2 (w=16) AOT C kernels for Apple M4/M5 (`forest_sme2`).
+        {
+            let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../native/crates/ukl_rust/src/forest_sme2"));
+            let text = ukl_cpu_text(16);
+            assert_eq!(rerail_ukl_vec::delta_digest(&text), rerail_ukl_rust::digest(&text, &[]));
+            let files = rerail_ukl_vec::sme2_c::forest_sme2_files("/<forest>/randomforest_kernels_ukl.h", &text, AOT_KERNELS)
+                .unwrap_or_else(|e| panic!("forest_sme2: {}", e.0));
+            if write {
+                std::fs::create_dir_all(&dir).unwrap();
+                for e in std::fs::read_dir(&dir).unwrap() {
+                    let p = e.unwrap().path();
+                    if !files.iter().any(|(f, _)| p.file_name().is_some_and(|n| n == f.as_str())) {
+                        std::fs::remove_file(&p).unwrap();
+                    }
+                }
+                for (f, content) in &files {
+                    if std::fs::read_to_string(dir.join(f)).ok().as_deref() != Some(content.as_str()) {
+                        std::fs::write(dir.join(f), content).unwrap();
+                    }
+                }
+            }
+            let stale: Vec<&str> = files
+                .iter()
+                .filter(|(f, content)| std::fs::read_to_string(dir.join(f)).ok().as_deref() != Some(content.as_str()))
+                .map(|(f, _)| f.as_str())
+                .collect();
+            assert!(stale.is_empty(), "{} is not the forest SME2 kernels (UKL_RS_WRITE=1 writes it): {stale:?}", dir.display());
         }
     }
 }

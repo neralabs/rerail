@@ -1407,6 +1407,8 @@ impl L<'_> {
             }
             Builtin::Popcount | Builtin::Clz | Builtin::Sqrt | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
             Builtin::ClockNs => (U64, vec![]),
+            Builtin::MatrixGemmTile => (Ty::Void, vec![U32, arg(1)]),
+            Builtin::MatrixSgMma => (Ty::Void, vec![U32, arg(1), arg(2), arg(3)]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));
                 (t.clone(), vec![t.clone(), t])

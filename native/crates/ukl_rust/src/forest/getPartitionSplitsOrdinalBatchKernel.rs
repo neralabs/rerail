@@ -3894,7 +3894,7 @@ pub unsafe fn getPartitionSplitsOrdinalBatchKernel_w8(argv: *const *const u8, l:
 	assert!(n == 8, "getPartitionSplitsOrdinalBatchKernel: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 37888);
+	let frames: *mut u8 = core::ptr::null_mut();
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
