@@ -7,7 +7,7 @@
 //! - fused preorder `nearest(n, a, ks)` and `rr_near_child_ks(a, c, n)` arrays for every kind-set `ks` used in the cone.
 
 use crate::code_rule_dsl::facts::core::{FactsIn, kind_code, kind_tag};
-use crate::code_rule_dsl::facts::vtab::syntax::{PlaceAmong, Projected};
+use crate::code_rule_dsl::facts::vtab::syntax::{Batch, PlaceAmong, Projected};
 use rustc_hash::FxHashMap;
 
 pub const NONE: u32 = u32::MAX;
@@ -29,6 +29,12 @@ pub struct TapeSchema {
     pub reads_kind_var: bool,
     /// Whether any rule reads `field(p, var, c)` with a non-constant field variable.
     pub reads_field_var: bool,
+    /// Non-empty when every tape scan in the cone is top-down from these `kind_id`s (no upward/global ops,
+    /// no kind sets, no `NodeOrder`, no `ColType::Node` externals), enabling O(|matches|) sparse subtree extraction
+    /// via `DocIndex::listed` / SIMD `match_codes_visit`.
+    pub sparse_root_kinds: Vec<u16>,
+    /// True when no rule reads `tape.children(...)`, so `child_off`/`child_buf` need not be built.
+    pub skip_children: bool,
 }
 
 impl TapeSchema {
@@ -92,13 +98,21 @@ pub struct CodeInfo {
     pub is_comment: bool,
 }
 
-/// Per-worker cache of decoded `CodeInfo` tables keyed by `(code_table_key, tag)`.
+/// Precomputed per-tape-code metadata table shared via `Arc` across all rayon workers and batches for one language.
+pub struct CachedCodeTable {
+    pub info: Vec<CodeInfo>,
+    /// Extra kind-set membership when `schema.kind_sets.len() > 64`: `[code][word]`.
+    pub extra_ks: Vec<Vec<u64>>,
+    /// Precomputed tape codes whose `kind_id` is in `schema.sparse_root_kinds`.
+    pub sparse_root_codes: Vec<u32>,
+}
+
+/// Per-worker L1 cache of decoded `CachedCodeTable` backed by a shared L2 cache on `CompiledCone` (owned/`'static`
+/// so `WorkerState` remains pooled across chunks on `CompiledCone::worker_pool`).
 #[derive(Default)]
 pub struct TapeCodeCache {
     cached_key: (usize, u8),
-    cached_info: Vec<CodeInfo>,
-    /// Extra kind-set membership when `schema.kind_sets.len() > 64`: `[code][word]`.
-    extra_ks: Vec<Vec<u64>>,
+    cached: Option<std::sync::Arc<CachedCodeTable>>,
 }
 
 impl TapeCodeCache {
@@ -106,19 +120,33 @@ impl TapeCodeCache {
         Self::default()
     }
 
-    pub fn info_for(&mut self, schema: &TapeSchema, f: FactsIn<'_>) -> (&[CodeInfo], &[Vec<u64>]) {
+    pub fn table_for(
+        &mut self,
+        schema: &TapeSchema,
+        shared: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+        f: FactsIn<'_>,
+    ) -> std::sync::Arc<CachedCodeTable> {
         let key = (f.code_table_key(), f.tag);
-        if key.0 != 0 && self.cached_key == key && !self.cached_info.is_empty() {
-            return (&self.cached_info, &self.extra_ks);
+        if key.0 != 0 && self.cached_key == key
+            && let Some(ref tbl) = self.cached
+        {
+            return std::sync::Arc::clone(tbl);
+        }
+        if key.0 != 0 {
+            if let Ok(guard) = shared.read()
+                && let Some((_, tbl)) = guard.iter().find(|(k, _)| *k == key)
+            {
+                let tbl = std::sync::Arc::clone(tbl);
+                self.cached_key = key;
+                self.cached = Some(std::sync::Arc::clone(&tbl));
+                return tbl;
+            }
         }
         let nc = f.code_count();
-        self.cached_info.clear();
-        self.cached_info.reserve(nc);
+        let mut info = Vec::with_capacity(nc);
         let extra_words = schema.kind_sets.len().saturating_sub(64).div_ceil(64);
-        self.extra_ks.clear();
-        if extra_words > 0 {
-            self.extra_ks.reserve(nc);
-        }
+        let mut extra_ks = if extra_words > 0 { Vec::with_capacity(nc) } else { Vec::new() };
+        let mut sparse_root_codes = Vec::new();
         let lang_kinds = crate::code_rule_dsl::language::from_tape_tag(f.tag).map(|d| d.kinds());
         for c in 0..nc as u32 {
             let (atom, fc) = f.code_entry(c);
@@ -131,6 +159,9 @@ impl TapeCodeCache {
             let fname = if fc == 0 { "" } else { ktable.and_then(|k| k.field_name(fc)).unwrap_or("") };
             let kind_id = schema.kind_index.get(kname).copied().unwrap_or(NO_ID);
             let field_id = if fname.is_empty() { NO_ID } else { schema.field_index.get(fname).copied().unwrap_or(NO_ID) };
+            if kind_id != NO_ID && schema.sparse_root_kinds.contains(&kind_id) {
+                sparse_root_codes.push(c);
+            }
             let mut ks_mask = 0u64;
             let mut extra = if extra_words > 0 { vec![0u64; extra_words] } else { Vec::new() };
             for (ksi, (names, _, _)) in schema.kind_sets.iter().enumerate() {
@@ -148,13 +179,22 @@ impl TapeCodeCache {
             }
             let named = f.code_flags(c) & 1 != 0;
             let is_comment = kname == "comment";
-            self.cached_info.push(CodeInfo { kind_id, field_id, ks_mask, kind_name: kname, field_name: fname, named, is_comment });
+            info.push(CodeInfo { kind_id, field_id, ks_mask, kind_name: kname, field_name: fname, named, is_comment });
             if extra_words > 0 {
-                self.extra_ks.push(extra);
+                extra_ks.push(extra);
             }
         }
-        self.cached_key = key;
-        (&self.cached_info, &self.extra_ks)
+        let tbl = std::sync::Arc::new(CachedCodeTable { info, extra_ks, sparse_root_codes });
+        if key.0 != 0 {
+            if let Ok(mut guard) = shared.write()
+                && !guard.iter().any(|(k, _)| *k == key)
+            {
+                guard.push((key, std::sync::Arc::clone(&tbl)));
+            }
+            self.cached_key = key;
+            self.cached = Some(std::sync::Arc::clone(&tbl));
+        }
+        tbl
     }
 }
 
@@ -180,6 +220,10 @@ pub struct DocTapeBuf {
     by_kind_off: Vec<u32>,
     by_kind_buf: Vec<u32>,
     kcur: Vec<u32>,
+    kind_hits: Vec<(u16, u32)>,
+    sparse_codes: Vec<u32>,
+    sparse_roots: Vec<u32>,
+    sparse_local: Vec<u32>,
     ks_masks: Vec<u64>,
     node_codes: Vec<u32>,
     extra_ks_per_node: Vec<Vec<u64>>,
@@ -188,6 +232,8 @@ pub struct DocTapeBuf {
 
 /// One document's syntax tape materialized in a single preorder pass into dense `u32` arrays.
 pub struct DocTape<'a> {
+    pub batch: &'a Batch,
+    pub doc_idx: usize,
     pub p: &'a Projected,
     pub source: &'a str,
     /// Node document key (`p.key()`, used for `@doc(n)`).
@@ -219,19 +265,262 @@ pub struct DocTape<'a> {
     pub ks_present_mask: u64,
     /// Per-node extra kind-set membership for `ks >= 64` (empty when `nks <= 64`).
     pub extra_ks_per_node: &'a [Vec<u64>],
+    /// Non-empty in sparse subtree mode: maps dense sparse node index `0..n` -> projected local node ID.
+    pub sparse_local: &'a [u32],
 }
 
 impl<'a> DocTape<'a> {
-    pub fn read_into(
+    fn read_sparse(
         buf: &'a mut DocTapeBuf,
+        batch: &'a Batch,
+        doc_idx: usize,
         p: &'a Projected,
         doc_key: i64,
         schema: &TapeSchema,
+        shared_tables: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
         cache: &mut TapeCodeCache,
     ) -> Self {
-        let cap = p.len() as usize;
         let f = p.f();
-        let (code_info, extra_ks) = cache.info_for(schema, f);
+        let tbl = cache.table_for(schema, shared_tables, f);
+        let code_info = tbl.info.as_slice();
+        let nk = schema.kinds.len();
+        let skip_comments = p.place_kind() == PlaceAmong::PastComments;
+        let idx = f.index();
+
+        buf.sparse_codes.clear();
+        for &c in &tbl.sparse_root_codes {
+            if idx.count(c) > 0 {
+                buf.sparse_codes.push(c);
+            }
+        }
+        buf.sub_end.clear();
+        buf.start.clear();
+        buf.stop.clear();
+        buf.par.clear();
+        buf.idx.clear();
+        buf.counts_in_place.clear();
+        buf.kind_id.clear();
+        buf.field_id.clear();
+        buf.kind_name.clear();
+        buf.field_name.clear();
+        buf.deg.clear();
+        buf.sparse_local.clear();
+        buf.kind_hits.clear();
+        buf.kind_cnt.clear();
+        buf.kind_cnt.resize(nk, 0);
+        buf.ks_masks.clear();
+        buf.extra_ks_per_node.clear();
+
+        if buf.sparse_codes.is_empty() {
+            buf.child_off.clear();
+            buf.child_off.push(0);
+            buf.child_buf.clear();
+            buf.by_kind_off.clear();
+            buf.by_kind_off.resize(nk + 1, 0);
+            buf.by_kind_buf.clear();
+            return DocTape {
+                batch,
+                doc_idx,
+                p,
+                source: p.facts.source.as_str(),
+                doc_key,
+                file_key: i64::from(p.file()),
+                is_guest: p.key() != p.file(),
+                n: 0,
+                sub_end: &buf.sub_end,
+                start: &buf.start,
+                stop: &buf.stop,
+                par: &buf.par,
+                idx: &buf.idx,
+                counts_in_place: &buf.counts_in_place,
+                kind_id: &buf.kind_id,
+                field_id: &buf.field_id,
+                kind_name: &buf.kind_name,
+                field_name: &buf.field_name,
+                child_off: &buf.child_off,
+                child_buf: &buf.child_buf,
+                by_kind_off: &buf.by_kind_off,
+                by_kind_buf: &buf.by_kind_buf,
+                ks_masks: &buf.ks_masks,
+                ks_present_mask: 0,
+                extra_ks_per_node: &buf.extra_ks_per_node,
+                sparse_local: &buf.sparse_local,
+            };
+        }
+
+        buf.sparse_roots.clear();
+        let mut all_listed = true;
+        for &c in &buf.sparse_codes {
+            if let Some(iter) = idx.listed(c) {
+                buf.sparse_roots.extend(iter);
+            } else {
+                all_listed = false;
+                break;
+            }
+        }
+        if !all_listed {
+            buf.sparse_roots.clear();
+            f.match_codes_visit(&buf.sparse_codes, |t_id| buf.sparse_roots.push(t_id));
+        }
+        buf.sparse_roots.sort_unstable();
+        buf.sparse_roots.dedup();
+
+        let mut last_end = 0u32;
+        for ri in 0..buf.sparse_roots.len() {
+            let root_id = buf.sparse_roots[ri];
+            if root_id < last_end {
+                continue;
+            }
+            buf.open.clear();
+            f.preorder_subtree_visit(root_id, |t_id, code, tend, tstart, tstop| {
+                if tend > last_end {
+                    last_end = tend;
+                }
+                let local = p.local_of_node(t_id);
+                if local == NONE {
+                    return;
+                }
+                let u = buf.par.len() as u32;
+                while buf.open.last().is_some_and(|&(_, oe, _)| oe <= t_id) {
+                    let (ol, _, _) = buf.open.pop().unwrap();
+                    buf.sub_end[ol as usize] = u;
+                }
+                let ci = &code_info[code as usize];
+                let p_id = buf.open.last().map_or(NONE, |o| o.0);
+                let cip = ci.named && (!skip_comments || !ci.is_comment);
+                let child_idx = match buf.open.last_mut() {
+                    None => 0,
+                    Some(o) => {
+                        let cur = o.2;
+                        if cip {
+                            o.2 += 1;
+                        }
+                        cur
+                    }
+                };
+                if p_id != NONE {
+                    buf.deg[p_id as usize] += 1;
+                }
+                buf.deg.push(0);
+                if ci.kind_id != NO_ID {
+                    buf.kind_cnt[ci.kind_id as usize] += 1;
+                    buf.kind_hits.push((ci.kind_id, u));
+                }
+                buf.sub_end.push(0);
+                buf.start.push(tstart);
+                buf.stop.push(tstop);
+                buf.par.push(p_id);
+                buf.idx.push(child_idx);
+                buf.counts_in_place.push(cip);
+                buf.kind_id.push(ci.kind_id);
+                buf.field_id.push(ci.field_id);
+                if schema.reads_kind_var {
+                    buf.kind_name.push(ci.kind_name);
+                }
+                if schema.reads_field_var {
+                    buf.field_name.push(ci.field_name);
+                }
+                buf.sparse_local.push(local);
+                buf.open.push((u, tend, 0));
+            });
+            let end_u = buf.par.len() as u32;
+            for &(ol, _, _) in &buf.open {
+                buf.sub_end[ol as usize] = end_u;
+            }
+        }
+
+        let n = buf.par.len();
+        buf.child_off.clear();
+        buf.child_buf.clear();
+        if !schema.skip_children {
+            buf.child_off.reserve(n + 1);
+            let mut total = 0u32;
+            buf.child_off.push(0);
+            for &d in &buf.deg[..n] {
+                total += d;
+                buf.child_off.push(total);
+            }
+            buf.child_buf.resize(total as usize, 0);
+            buf.cursor.clear();
+            buf.cursor.extend_from_slice(&buf.child_off[..n]);
+            for l in 0..n {
+                let p_id = buf.par[l];
+                if p_id != NONE {
+                    let slot = buf.cursor[p_id as usize];
+                    buf.child_buf[slot as usize] = l as u32;
+                    buf.cursor[p_id as usize] = slot + 1;
+                }
+            }
+        }
+
+        buf.by_kind_off.clear();
+        buf.by_kind_off.reserve(nk + 1);
+        let mut ktot = 0u32;
+        buf.by_kind_off.push(0);
+        for &c in &buf.kind_cnt {
+            ktot += c;
+            buf.by_kind_off.push(ktot);
+        }
+        buf.by_kind_buf.clear();
+        buf.by_kind_buf.resize(ktot as usize, 0);
+        buf.kcur.clear();
+        buf.kcur.extend_from_slice(&buf.by_kind_off[..nk]);
+        for &(kid, u) in &buf.kind_hits {
+            let slot = buf.kcur[kid as usize];
+            buf.by_kind_buf[slot as usize] = u;
+            buf.kcur[kid as usize] = slot + 1;
+        }
+
+        DocTape {
+            batch,
+            doc_idx,
+            p,
+            source: p.facts.source.as_str(),
+            doc_key,
+            file_key: i64::from(p.file()),
+            is_guest: p.key() != p.file(),
+            n,
+            sub_end: &buf.sub_end,
+            start: &buf.start,
+            stop: &buf.stop,
+            par: &buf.par,
+            idx: &buf.idx,
+            counts_in_place: &buf.counts_in_place,
+            kind_id: &buf.kind_id,
+            field_id: &buf.field_id,
+            kind_name: &buf.kind_name,
+            field_name: &buf.field_name,
+            child_off: &buf.child_off,
+            child_buf: &buf.child_buf,
+            by_kind_off: &buf.by_kind_off,
+            by_kind_buf: &buf.by_kind_buf,
+            ks_masks: &buf.ks_masks,
+            ks_present_mask: 0,
+            extra_ks_per_node: &buf.extra_ks_per_node,
+            sparse_local: &buf.sparse_local,
+        }
+    }
+
+    pub fn read_into(
+        buf: &'a mut DocTapeBuf,
+        batch: &'a Batch,
+        doc_idx: usize,
+        p: &'a Projected,
+        doc_key: i64,
+        schema: &TapeSchema,
+        shared_tables: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+        cache: &mut TapeCodeCache,
+    ) -> Self {
+        let f = p.f();
+        if !schema.sparse_root_kinds.is_empty() && f.has_tape() && !f.is_empty() && p.len() > 0 {
+            return Self::read_sparse(buf, batch, doc_idx, p, doc_key, schema, shared_tables, cache);
+        }
+        let cap = p.len() as usize;
+        buf.sparse_local.clear();
+        buf.kind_hits.clear();
+        let tbl = cache.table_for(schema, shared_tables, f);
+        let code_info = tbl.info.as_slice();
+        let extra_ks = tbl.extra_ks.as_slice();
         let nk = schema.kinds.len();
         let nks = schema.kind_sets.len();
         let skip_comments = p.place_kind() == PlaceAmong::PastComments;
@@ -287,6 +576,7 @@ impl<'a> DocTape<'a> {
             }
             if ci.kind_id != NO_ID {
                 buf.kind_cnt[ci.kind_id as usize] += 1;
+                buf.kind_hits.push((ci.kind_id, l));
             }
             buf.start.push(tstart);
             buf.stop.push(tstop);
@@ -318,27 +608,29 @@ impl<'a> DocTape<'a> {
         buf.sub_end.truncate(n);
         // Flat CSR children.
         buf.child_off.clear();
-        buf.child_off.reserve(n + 1);
-        let mut total = 0u32;
-        buf.child_off.push(0);
-        for &d in &buf.deg[..n] {
-            total += d;
-            buf.child_off.push(total);
-        }
         buf.child_buf.clear();
-        buf.child_buf.resize(total as usize, 0);
-        buf.cursor.clear();
-        buf.cursor.extend_from_slice(&buf.child_off[..n]);
-        for l in 0..n {
-            let p_id = buf.par[l];
-            if p_id != NONE {
-                let slot = buf.cursor[p_id as usize];
-                buf.child_buf[slot as usize] = l as u32;
-                buf.cursor[p_id as usize] = slot + 1;
+        if !schema.skip_children {
+            buf.child_off.reserve(n + 1);
+            let mut total = 0u32;
+            buf.child_off.push(0);
+            for &d in &buf.deg[..n] {
+                total += d;
+                buf.child_off.push(total);
+            }
+            buf.child_buf.resize(total as usize, 0);
+            buf.cursor.clear();
+            buf.cursor.extend_from_slice(&buf.child_off[..n]);
+            for l in 0..n {
+                let p_id = buf.par[l];
+                if p_id != NONE {
+                    let slot = buf.cursor[p_id as usize];
+                    buf.child_buf[slot as usize] = l as u32;
+                    buf.cursor[p_id as usize] = slot + 1;
+                }
             }
         }
 
-        // Flat CSR nodes-by-kind.
+        // Flat CSR nodes-by-kind (scatter only matching `kind_hits` instead of a full 0..n pass!).
         buf.by_kind_off.clear();
         buf.by_kind_off.reserve(nk + 1);
         let mut ktot = 0u32;
@@ -351,13 +643,10 @@ impl<'a> DocTape<'a> {
         buf.by_kind_buf.resize(ktot as usize, 0);
         buf.kcur.clear();
         buf.kcur.extend_from_slice(&buf.by_kind_off[..nk]);
-        for l in 0..n {
-            let kid = buf.kind_id[l];
-            if kid != NO_ID {
-                let slot = buf.kcur[kid as usize];
-                buf.by_kind_buf[slot as usize] = l as u32;
-                buf.kcur[kid as usize] = slot + 1;
-            }
+        for &(kid, l) in &buf.kind_hits {
+            let slot = buf.kcur[kid as usize];
+            buf.by_kind_buf[slot as usize] = l;
+            buf.kcur[kid as usize] = slot + 1;
         }
 
         buf.extra_ks_per_node.clear();
@@ -371,6 +660,8 @@ impl<'a> DocTape<'a> {
         let file_key = i64::from(p.file());
         let is_guest = p.key() != p.file();
         DocTape {
+            batch,
+            doc_idx,
             p,
             source: p.facts.source.as_str(),
             doc_key,
@@ -394,7 +685,13 @@ impl<'a> DocTape<'a> {
             ks_masks: &buf.ks_masks,
             ks_present_mask: any_ks_mask,
             extra_ks_per_node: &buf.extra_ks_per_node,
+            sparse_local: &buf.sparse_local,
         }
+    }
+
+    #[inline]
+    pub fn local_id(&self, u: u32) -> u32 {
+        if self.sparse_local.is_empty() { u } else { self.sparse_local[u as usize] }
     }
 
     #[inline]

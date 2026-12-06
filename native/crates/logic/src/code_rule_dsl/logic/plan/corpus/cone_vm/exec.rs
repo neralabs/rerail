@@ -1,7 +1,7 @@
 //! Per-document compiled-cone VM executor (`Executor` implementation for `CompiledCone`).
 
 use super::ir::*;
-use super::store::{AggIndexData, DynMatcher, RelStore, SharedGlobalRel, SmallKey, StoreKind, SymInterner};
+use super::store::{AggIndexData, RelStore, SharedGlobalRel, SmallKey, StoreKind, SymInterner};
 use super::tape::{DocTape, DocTapeBuf, NO_ID, NONE, TapeCodeCache};
 use crate::code_rule_dsl::facts::vtab::Source as VtabSource;
 use crate::code_rule_dsl::facts::vtab::syntax::cones::{ExecCall, Executor};
@@ -47,9 +47,7 @@ fn eval_dynamic_str_test(cone: &CompiledCone, op: &str, sid: u32, pid: u32, syms
             Some(opt) => opt,
             None => {
                 let pats: Vec<String> = pat.split(strings::SET_SEP).map(str::to_owned).collect();
-                let m = strings::Matcher::new(op, &pats)
-                    .ok()
-                    .map(|inner| DynMatcher::new(op, pat, Arc::new(inner)));
+                let m = CompiledMatcher::compile(op, &pats).ok();
                 let mut guard = cone.dyn_matchers.write().unwrap();
                 if guard.len() < 4096 {
                     guard.insert((op_tag, pat.to_owned()), m.clone());
@@ -691,7 +689,7 @@ fn run_doc(
     let doc_key = i64::from(batch.docs.key(doc_idx));
     let prof_on = ws.stratum_ns.is_some();
     let t_tape = prof_on.then(std::time::Instant::now);
-    let tape = DocTape::read_into(&mut ws.tape_buf, p, doc_key, &cone.tape_schema, &mut ws.tape_cache);
+    let tape = DocTape::read_into(&mut ws.tape_buf, batch, doc_idx, p, doc_key, &cone.tape_schema, &cone.code_tables, &mut ws.tape_cache);
     if let Some(t0) = t_tape {
         ws.tape_ns += t0.elapsed().as_nanos() as u64;
     }
@@ -837,19 +835,40 @@ fn run_doc(
     }
 
     // Extract ONLY exit relations (zero-copy `std::mem::take` for packed rows)!
+    let sparse_local = tape.sparse_local;
     let mut exits = Vec::with_capacity(cone.exit_rel_ids.len());
     for &rid in &cone.exit_rel_ids {
         let st = &mut stores[rid];
         if st.kind == StoreKind::NodeBits {
             let mut packed = Vec::with_capacity(st.node_list.len());
-            for &n in &st.node_list {
-                packed.push(i64::from(n));
+            if sparse_local.is_empty() {
+                for &n in &st.node_list {
+                    packed.push(i64::from(n));
+                }
+            } else {
+                for &n in &st.node_list {
+                    packed.push(i64::from(sparse_local[n as usize]));
+                }
             }
             exits.push(packed);
         } else if st.width == 0 {
             exits.push(if st.has_empty_row { vec![1] } else { Vec::new() });
         } else {
-            exits.push(std::mem::take(&mut st.rows));
+            let mut rows = std::mem::take(&mut st.rows);
+            if !sparse_local.is_empty() && !rows.is_empty() {
+                let cols = &cone.rels[rid].cols;
+                let w = cols.len();
+                if cols.contains(&ColType::Node) {
+                    for row in rows.chunks_exact_mut(w) {
+                        for (c, &ct) in cols.iter().enumerate() {
+                            if ct == ColType::Node {
+                                row[c] = i64::from(sparse_local[row[c] as usize]);
+                            }
+                        }
+                    }
+                }
+            }
+            exits.push(rows);
         }
     }
     DocOut { doc_idx, exits }
@@ -1089,6 +1108,19 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                 if stores[*rel_id].shared_global.is_none() {
                     stores[*rel_id].ensure_agg_index(index_key);
                 }
+            }
+            Op::AggStrJoin { rel_id, key_cols, .. } => {
+                let st = &mut stores[*rel_id];
+                if st.is_empty() || key_cols.is_empty() {
+                    continue;
+                }
+                if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
+                    continue;
+                }
+                st.ensure_index(key_cols);
             }
             _ => {}
         }
@@ -1350,6 +1382,39 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| i64::from(syms.intern(tape.text(n))))
         }
+        Expr::NodeName(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeStr(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeValue(inner) => {
+            let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None)?;
+            Some(i64::from(syms.intern(&s)))
+        }
+        Expr::NodeOpAt(node_e, idx_e) => {
+            let n = eval_expr(cone, node_e, tape, regs, syms)? as u32;
+            let i = eval_expr(cone, idx_e, tape, regs, syms)?;
+            if (n as usize) >= tape.n {
+                return None;
+            }
+            let s = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(i))?;
+            Some(i64::from(syms.intern(&s)))
+        }
         Expr::NodeOrder(inner) => {
             let n = eval_expr(cone, inner, tape, regs, syms)? as u32;
             ((n as usize) < tape.n).then(|| tape.node_order(n))
@@ -1394,8 +1459,39 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
             let id = eval_expr(cone, subj, tape, regs, syms)? as u32;
             Some(i64::from(set.contains(&id)))
         }
-        Expr::StrTest { op, subject, pattern } => {
+        Expr::StrTest { op, subject, pattern, prefilter } => {
             let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
+            if !prefilter.is_empty() {
+                for pf in prefilter {
+                    let Some(pf_id) = eval_expr(cone, pf, tape, regs, syms) else {
+                        return Some(0);
+                    };
+                    let pf_s = syms.get(pf_id as u32);
+                    if !pf_s.is_empty()
+                        && !pf_s.bytes().any(|b| {
+                            matches!(
+                                b,
+                                b'.' | b'?'
+                                    | b'*'
+                                    | b'+'
+                                    | b'('
+                                    | b')'
+                                    | b'['
+                                    | b']'
+                                    | b'{'
+                                    | b'}'
+                                    | b'|'
+                                    | b'^'
+                                    | b'$'
+                                    | b'\\'
+                            )
+                        })
+                        && !syms.get(sid).contains(pf_s)
+                    {
+                        return Some(0);
+                    }
+                }
+            }
             let pid = eval_expr(cone, pattern, tape, regs, syms)? as u32;
             let hit = if op == "equals" {
                 sid == pid
@@ -1406,7 +1502,7 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
         }
         Expr::StrTestConst { matcher, subject } => {
             let sid = eval_expr(cone, subject, tape, regs, syms)? as u32;
-            Some(i64::from(matcher.0.is_match(syms.get(sid))))
+            Some(i64::from(matcher.is_match(syms.get(sid))))
         }
         Expr::Call { name, args, ret } => {
             let mut text_ids = [0u32; 8];
@@ -1909,6 +2005,102 @@ fn eval_step(
             if !hit {
                 pc += 1;
                 continue;
+            }
+        }
+        Op::NameOfNode { node_reg, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None)
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiNodeName { node_reg, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_name", None) {
+                    None => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::OpAtOfNode { node_reg, idx_src, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            let idx = read_rc(*idx_src, regs);
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx))
+                && !s.is_empty()
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiOpAt { node_reg, idx_src, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let idx = read_rc(*idx_src, regs);
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_op_at", Some(idx)) {
+                    None => false,
+                    Some(s) if s.is_empty() => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::StrOfNode { node_reg, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None)
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiStrOfNode { node_reg, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_str", None) {
+                    None => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::ValueOfNode { node_reg, sym_bind } => {
+            let n = regs[*node_reg as usize] as u32;
+            if (n as usize) < tape.n
+                && let Some(s) = tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None)
+                && apply_sym_bind(*sym_bind, &s, regs, syms)
+            {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiValueOfNode { node_reg, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let hit = (n as usize) < tape.n
+                && match tape.batch.node_read_local(tape.doc_idx, tape.local_id(n), tape.tid[n as usize], "rr_node_value", None) {
+                    None => false,
+                    Some(s) => match sym_src {
+                        None => true,
+                        Some(src) => s.as_str() == syms.get(read_rc(*src, regs) as u32),
+                    },
+                };
+            if !hit {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
             }
         }
         Op::FieldFromParent { parent_reg, field_id, field_bind, child_bind } => {
@@ -2734,6 +2926,103 @@ fn eval_step(
                 continue;
             }
         }
+        Op::AggStrJoin {
+            rel_id,
+            key_cols,
+            group_srcs,
+            const_filters,
+            eq_filters,
+            x_col,
+            by_cols,
+            sep_sym,
+            out_reg,
+            bind_out,
+        } => {
+            #[derive(PartialEq, Eq, PartialOrd, Ord)]
+            enum Sortable {
+                Number(i64),
+                Text(String),
+            }
+            let st = &stores[*rel_id];
+            let mut got: Vec<(Vec<Sortable>, String)> = Vec::new();
+            if !st.is_empty() {
+                let w = st.width;
+                let mut push_row = |row: &[i64]| {
+                    for &(c, v) in const_filters {
+                        if row[c as usize] != v {
+                            return;
+                        }
+                    }
+                    for &(a, b) in eq_filters {
+                        if row[a as usize] != row[b as usize] {
+                            return;
+                        }
+                    }
+                    let val_s = if x_col.1 {
+                        syms.get(row[x_col.0 as usize] as u32).to_owned()
+                    } else {
+                        row[x_col.0 as usize].to_string()
+                    };
+                    let mut sk = Vec::with_capacity(by_cols.len() + 1);
+                    for &(bc, is_sym) in by_cols.iter().chain(std::iter::once(x_col)) {
+                        let v = row[bc as usize];
+                        sk.push(if is_sym {
+                            Sortable::Text(syms.get(v as u32).to_owned())
+                        } else {
+                            Sortable::Number(v)
+                        });
+                    }
+                    got.push((sk, val_s));
+                };
+                if key_cols.is_empty() {
+                    for r in 0..st.len() {
+                        push_row(&st.rows[r * w..(r + 1) * w]);
+                    }
+                } else if st.kind == StoreKind::NodeIndexed
+                    && key_cols.first() == Some(&0)
+                    && (key_cols.len() == 1 || !st.is_node_overflow())
+                {
+                    let ni = read_rc(group_srcs[0], regs) as u32 as usize;
+                    if ni < st.head_by_node.len() {
+                        let mut cur = st.head_by_node[ni];
+                        while cur != u32::MAX {
+                            let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
+                            if key_cols.iter().zip(group_srcs.iter()).skip(1).all(|(&kc, &gs)| row[kc as usize] == read_rc(gs, regs)) {
+                                push_row(row);
+                            }
+                            cur = st.next_row[cur as usize];
+                        }
+                    }
+                } else if let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
+                    let key = make_small_key(group_srcs, regs);
+                    for &ri in ix.probe(&key) {
+                        push_row(&st.rows[ri as usize * w..(ri as usize + 1) * w]);
+                    }
+                }
+            }
+            got.sort();
+            got.dedup();
+            let joined = if got.is_empty() {
+                String::new()
+            } else {
+                let sep = syms.get(*sep_sym);
+                let mut buf = String::new();
+                for (i, (_, v)) in got.into_iter().enumerate() {
+                    if i > 0 {
+                        buf.push_str(sep);
+                    }
+                    buf.push_str(&v);
+                }
+                buf
+            };
+            let out_id = i64::from(syms.intern(&joined));
+            if *bind_out {
+                regs[*out_reg as usize] = out_id;
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            } else if regs[*out_reg as usize] == out_id {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
         Op::AggChildCount { parent_reg, idx_check, out_reg, bind_out } => {
             let p = regs[*parent_reg as usize] as u32;
             let cnt = if (p as usize) < tape.n {
@@ -2838,8 +3127,9 @@ impl Executor for CompiledCone {
             let tot_s: u64 = tot_stratum_ns.iter().sum();
             let kw_cnt = self.strata.iter().filter(|s| matches!(s, StratumPlan::KeyedWalk(_))).count();
             eprintln!(
-                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}) tape={:.2}ms strata={:.2}ms",
+                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}, sparse={}) tape={:.2}ms strata={:.2}ms",
                 self.name, active.len(), self.rels.len(), self.exit_rel_ids.len(), self.strata.len(), kw_cnt,
+                self.tape_schema.sparse_root_kinds.len(),
                 tot_tape_ns as f64 / 1e6, tot_s as f64 / 1e6
             );
             let mut order: Vec<usize> = (0..self.strata.len()).collect();

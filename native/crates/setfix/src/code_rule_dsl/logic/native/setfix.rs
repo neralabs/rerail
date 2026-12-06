@@ -1270,7 +1270,11 @@ impl Lat {
 /// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns), its live rows counted, each column by its
 /// statistic's hash (`with_stat_hash`: its texts' where `syms` says it holds symbols as atoms).
 fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
-    let mut sketches = vec![Sketch::default(); k];
+    if n == 0 || k == 0 {
+        return Vec::new();
+    }
+    let live_est = n.max(1);
+    let mut sketches: Vec<Sketch> = (0..k).map(|_| Sketch::expecting(live_est)).collect();
     for (c, sk) in sketches.iter_mut().enumerate() {
         with_stat_hash(syms.get(c) == Some(&true), |stat| {
             for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
@@ -1280,6 +1284,7 @@ fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> 
     }
     for (c, sk) in sketches.iter_mut().enumerate() {
         sk.grow(|| (0..n as u32).map(|id| rows.value(id, k, c)));
+        sk.fit();
     }
     sketches
 }
@@ -9154,14 +9159,25 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
 pub fn hold_held(
     conn: impl Scoped,
     table: &str,
+    rel: rerail_exec::plan_at::held::HeldRel,
+) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
+    hold_held_opt(conn, table, rel, true)
+}
+
+/// Like [`hold_held`], but skips column sketch and Bloom filter construction when `!need_sketches`
+/// (exit-only relations never read by any subsequent stratum in the run) or when `n == 0`.
+pub fn hold_held_opt(
+    conn: impl Scoped,
+    table: &str,
     mut rel: rerail_exec::plan_at::held::HeldRel,
+    need_sketches: bool,
 ) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
     let conn = conn.db();
     let _ = symbols(conn);
     let k = rel.k;
     let n = rel.n;
     let (types, syms) = split_types(&rel.types);
-    let sketches = if rel.view.is_none() {
+    let sketches = if need_sketches && n > 0 && rel.view.is_none() {
         sketches_of(&syms, &rel.rows, k, n, &rel.dead)
     } else {
         Vec::new()
@@ -9290,14 +9306,21 @@ pub fn retain_cells_count(conn: impl Scoped, table: &str, mut cells: Vector<i64>
 /// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
 /// relation's `Live` statistics directly — avoiding a redundant `stated_sorted` pass and a full `measured()` HashMap
 /// pass over every column on form outputs.
-pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+pub fn retain_cells_live(conn: impl Scoped, table: &str, cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+    retain_cells_live_opt(conn, table, cells, types, true)
+}
+
+/// Like [`retain_cells_live`], but skips column sketch and Bloom filter construction when `!need_sketches`
+/// (exit-only relations never read by any subsequent stratum in the run) or when `n == 0`.
+pub fn retain_cells_live_opt(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>, need_sketches: bool) -> Result<(usize, Live)> {
     let conn = conn.db();
     let k = types.len();
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    let mut sketches: Vec<Sketch> = Vec::with_capacity(k);
-    if n > 0 {
+    let mut sketches: Vec<Sketch> = Vec::new();
+    if need_sketches && n > 0 {
+        sketches.reserve(k);
         let flat = cells.as_slice();
         // Column 0 is already sorted by `sort_cells`: count exact NDV in one unhashed pass, pre-size the bloom
         // filter once (`Sketch::expecting(2 * ndv)` — zero `grow()` pass!), and hash each distinct run once via
@@ -9331,7 +9354,7 @@ pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>,
         // Remaining columns `1..k`: collapse consecutive equal runs (common on sorted `(col0, col1)` pairs and
         // low-NDV columns) and pre-size/fit to avoid redundant second-pass re-hashing.
         for c in 1..k {
-            let mut sk = Sketch::expecting(n.min(4096));
+            let mut sk = Sketch::expecting(n);
             with_stat_hash(false, |stat| {
                 let mut cur = flat[c];
                 let mut run = 1u64;
@@ -9351,8 +9374,6 @@ pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>,
             sk.fit();
             sketches.push(sk);
         }
-    } else {
-        sketches.resize_with(k, Sketch::default);
     }
     let live = live_from(n, n, &sketches);
     let mut rel = InRel::of_cells_unsorted_flag(cells, n, types, false);
@@ -9424,6 +9445,20 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     rows.dedup();
     holds_sorted(conn, table, InRel::flat(&rows, types));
     Ok(())
+}
+
+/// Reads a SQLite-evaluated relation into native `derived` storage so a downstream form (e.g. `cone_vm`) can read it.
+pub fn retain_sql_table(conn: impl Scoped, table: &str, types: Vec<u8>) -> Result<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> {
+    let conn = conn.db();
+    let symbols = symbols(conn)?;
+    let mut syms = Interner::for_loading(&symbols);
+    let Ok(mut rows) = read_rows(conn, table, &types, &mut syms) else {
+        return Ok(None);
+    };
+    rows.sort_unstable();
+    rows.dedup();
+    holds_sorted(conn, table, InRel::flat(&rows, types));
+    Ok(derived(conn, table))
 }
 
 /// SPIKE (`spike_strata`): `retain` of rows held flat, `types.len()` values a row: sorted and deduplicated by their
@@ -9580,6 +9615,16 @@ pub fn kept_rel(conn: &Connection, table: &str) -> Option<Arc<InRel>> {
 /// Holds `table` in `conn`'s run as relation `of` (`hold_as`) where every live row of `of` passes `keep` (t52 step 3:
 /// a filter every row passes is its relation), read where they lie to check. The rows held; `None` where `of` is not
 /// held as rows, or a row fails `keep`.
+pub fn hold_as_of(conn: &Connection, table: &str, of: &str) -> Option<usize> {
+    let rel = on(conn).derived.read().get(of).cloned()?;
+    if rel.view.is_some() {
+        return None;
+    }
+    let n = rel.len();
+    hold_as(conn, table, rel);
+    Some(n)
+}
+
 pub fn hold_as_where_all(conn: &Connection, table: &str, of: &str, keep: impl Fn(&dyn crate::code_rule_dsl::facts::vtab::Source, usize) -> bool) -> Option<usize> {
     let rel = on(conn).derived.read().get(of).cloned()?;
     if rel.view.is_some() {

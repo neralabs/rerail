@@ -1,7 +1,7 @@
 //! Intermediate representation (`CompiledCone`, `StratumPlan`, `RulePlan`, `Op`, `Expr`) for the generic
 //! per-document compiled-cone VM (`cone_vm`).
 
-use super::store::{AggIndexKey, DynMatcher, StoreKind};
+use super::store::{AggIndexKey, StoreKind};
 use super::tape::TapeSchema;
 use crate::code_rule_dsl::logic::program_image::CmpOp;
 use crate::code_rule_dsl::logic::strings::Matcher;
@@ -80,9 +80,55 @@ pub enum RegOrConst {
     Const(i64),
 }
 
-/// Wrapper around `Arc<strings::Matcher>` providing `Debug` for `Expr`.
+/// Pre-compiled string matcher: fast `regex::Regex` for single regular expressions (10× faster compile than full
+/// text-layer lowering, exact same `is_match` semantics), falling back to `strings::Matcher` for backreferences,
+/// globs, words, and `@set(...)` multi-patterns.
 #[derive(Clone)]
-pub struct CompiledMatcher(pub Arc<Matcher>);
+pub enum CompiledMatcher {
+    Exact(String),
+    SimpleGlob { pre: String, suf: String },
+    Regex(Arc<regex::Regex>),
+    Text(Arc<Matcher>),
+}
+
+impl CompiledMatcher {
+    pub fn compile(op: &str, pats: &[String]) -> Result<Self, String> {
+        if pats.len() == 1 {
+            let p = &pats[0];
+            if op == "glob" && !p.bytes().any(|b| matches!(b, b'/' | b'[' | b'{' | b'?' | b'\\')) {
+                let mut stars = p.match_indices('*');
+                match (stars.next(), stars.next()) {
+                    (None, None) => return Ok(Self::Exact(p.clone())),
+                    (Some((pos, _)), None) => {
+                        return Ok(Self::SimpleGlob { pre: p[..pos].to_owned(), suf: p[pos + 1..].to_owned() });
+                    }
+                    _ => {}
+                }
+            } else if op == "rx" {
+                if let Ok(re) = regex::Regex::new(p) {
+                    return Ok(Self::Regex(Arc::new(re)));
+                }
+            } else if op == "irx" {
+                if let Ok(re) = regex::RegexBuilder::new(p).case_insensitive(true).build() {
+                    return Ok(Self::Regex(Arc::new(re)));
+                }
+            }
+        }
+        Matcher::new(op, pats).map(|m| Self::Text(Arc::new(m)))
+    }
+
+    #[inline]
+    pub fn is_match(&self, s: &str) -> bool {
+        match self {
+            Self::Exact(p) => s == p,
+            Self::SimpleGlob { pre, suf } => {
+                !s.contains('/') && s.len() >= pre.len() + suf.len() && s.starts_with(pre.as_str()) && s.ends_with(suf.as_str())
+            }
+            Self::Regex(re) => re.is_match(s),
+            Self::Text(m) => m.is_match(s),
+        }
+    }
+}
 
 impl std::fmt::Debug for CompiledMatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -103,6 +149,14 @@ pub enum Expr {
     TextLen(Box<Expr>),
     /// `@rr_node_text(n)` / `@rr_node_text_any(n)`: node `n`'s source text as Sym.
     NodeText(Box<Expr>),
+    /// `@rr_node_name(n)`: node `n`'s semantic name (`core_rr::node_name` / T's `name`).
+    NodeName(Box<Expr>),
+    /// `@rr_node_str(n)`: string literal node `n`'s decoded content (`core_rr::node_str` / T's `str`).
+    NodeStr(Box<Expr>),
+    /// `@rr_node_value(n)`: node `n`'s literal value (`tape_rows::values`).
+    NodeValue(Box<Expr>),
+    /// `@rr_node_op_at(n, i)`: `i`-th operator text of node `n` (`""` past last).
+    NodeOpAt(Box<Expr>, Box<Expr>),
     /// `@rr_node_order(n)`: `(doc_key << 32) | order(n)`.
     NodeOrder(Box<Expr>),
     /// `@cat(a, b)` (dot-join): `if a.is_empty() { b } else { format!("{a}.{b}") }`.
@@ -112,7 +166,9 @@ pub enum Expr {
     /// `@equals(s, @set(c1, c2, ...))`: set membership test returning 1 or 0.
     InSymSet(Box<Expr>, Vec<u32>),
     /// String test (`contains`, `prefix`, `suffix`, `glob`, `iglob`, `rx`, `irx`, `equals`, `word`, etc.) returning 1 or 0.
-    StrTest { op: String, subject: Box<Expr>, pattern: Box<Expr> },
+    /// `prefilter` holds optional expressions whose literal string values MUST appear in `subject` whenever they
+    /// contain no regex metacharacters (sound compile-time pre-filter for dynamic `rx` over `Concat` templates).
+    StrTest { op: String, subject: Box<Expr>, pattern: Box<Expr>, prefilter: Vec<Expr> },
     /// Pre-compiled lock-free string test for constant patterns or `@set(...)` (compiled once at `compile_cone` time!).
     StrTestConst { matcher: CompiledMatcher, subject: Box<Expr> },
     /// General scalar function delegated to `strings::functions::eval(name, texts, nums)`.
@@ -209,6 +265,22 @@ pub enum Op {
     TextOfNode { node_reg: u8, sym_bind: ColBind },
     /// Negated `!text(node_reg, sym_src)` -> O(1) check `tape.text(node_reg) != sym_src` (or `false` if wild).
     AntiText { node_reg: u8, sym_src: Option<RegOrConst> },
+    /// `name(node_reg, sym_bind)` -> per-node `rr_node_name` read + bind/check without interning on check.
+    NameOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!name(node_reg, sym_src)`.
+    AntiNodeName { node_reg: u8, sym_src: Option<RegOrConst> },
+    /// `op_at(node_reg, idx_src, sym_bind)` -> per-node `rr_node_op_at` read (succeeds iff non-empty).
+    OpAtOfNode { node_reg: u8, idx_src: RegOrConst, sym_bind: ColBind },
+    /// Negated `!op_at(node_reg, idx_src, sym_src)`.
+    AntiOpAt { node_reg: u8, idx_src: RegOrConst, sym_src: Option<RegOrConst> },
+    /// `str(node_reg, sym_bind)` -> per-node `rr_node_str` read + bind/check without interning on check.
+    StrOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!str(node_reg, sym_src)`.
+    AntiStrOfNode { node_reg: u8, sym_src: Option<RegOrConst> },
+    /// `value(node_reg, sym_bind)` -> per-node `rr_node_value` read + bind/check without interning on check.
+    ValueOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!value(node_reg, sym_src)`.
+    AntiValueOfNode { node_reg: u8, sym_src: Option<RegOrConst> },
     /// `field(parent, field_id, child)` when `parent` is bound (scans tiny `tape.children(parent)` slice!).
     FieldFromParent { parent_reg: u8, field_id: Option<u16>, field_bind: ColBind, child_bind: ColBind },
     /// `field(parent, field_id, child)` when `child` is bound (O(1): `tape.field_id[c]` and `tape.par[c]`!).
@@ -281,6 +353,22 @@ pub enum Op {
         /// For `Bounded { max, bound_reg, strict }`: `(max, bound_src, strict)`.
         bounded: Option<(bool, RegOrConst, bool)>,
         /// Destination register (if `bind_out`) or comparison value (if `!bind_out`).
+        out_reg: u8,
+        bind_out: bool,
+    },
+    /// String join aggregate (`join x by b1, ... sep s : { rel(...) }`), matching `setfix`'s `Step::StrJoin`.
+    AggStrJoin {
+        rel_id: usize,
+        key_cols: Vec<u8>,
+        group_srcs: Vec<RegOrConst>,
+        const_filters: Vec<(u8, i64)>,
+        eq_filters: Vec<(u8, u8)>,
+        /// `(col_idx, is_sym)` for the joined value column `x`.
+        x_col: (u8, bool),
+        /// `(col_idx, is_sym)` for the `by` sort-key columns in order.
+        by_cols: Vec<(u8, bool)>,
+        /// Pre-interned separator symbol ID.
+        sep_sym: u32,
         out_reg: u8,
         bind_out: bool,
     },
@@ -378,11 +466,13 @@ pub struct CompiledCone {
     /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!
-    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<DynMatcher>>>,
+    pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<CompiledMatcher>>>,
     /// Cross-batch single-flight cache of read-only `SharedGlobalRel`s (at most 1 live entry per `rel_id`).
     pub(super) global_cache: std::sync::Mutex<Vec<super::exec::GlobalCacheSlot>>,
     /// Reusable pool of `WorkerState`s avoiding per-chunk `RelStore` / `DocTapeBuf` / `KeyIndex` churn.
     pub(super) worker_pool: std::sync::Mutex<Vec<super::exec::WorkerState>>,
+    /// Cross-batch / cross-worker cache of decoded `CodeTable` metadata keyed by `(code_table_key, tag)`.
+    pub code_tables: std::sync::RwLock<Vec<((usize, u8), Arc<super::tape::CachedCodeTable>)>>,
 }
 
 impl CompiledCone {

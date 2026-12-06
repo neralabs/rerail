@@ -130,7 +130,7 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedDecline {
 }
 
 struct PreparedCone {
-    plan: ConePlan,
+    plan: Arc<ConePlan>,
     state: runner::ConeState,
     jit: Arc<dyn JitRegistry>,
     gpu_fraction: f32,
@@ -221,7 +221,7 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
             return Err(Unfit::Unbuilt { rule: 0, names: why.to_owned() });
         }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
-        let plan = ConePlan::from_comp_plan(name, c)?;
+        let plan = Arc::new(ConePlan::from_comp_plan(name, c)?);
         for pipe in &plan.pipelines {
             for op in &pipe.ops {
                 if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op

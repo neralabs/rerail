@@ -46,7 +46,7 @@ impl DynMatcher {
 pub struct SymInterner {
     pub syms: Vec<String>,
     of: hashbrown::HashTable<u32>,
-    pub dyn_matchers: FxHashMap<(u8, u32), Option<DynMatcher>>,
+    pub dyn_matchers: FxHashMap<(u8, u32), Option<super::ir::CompiledMatcher>>,
 }
 
 impl Default for SymInterner {
