@@ -132,12 +132,44 @@ impl std::ops::Index<usize> for Blocks {
 #[derive(Clone)]
 struct Keys<K: ShardKey = u32> {
     log: Option<Arc<KeyLog>>,
+    /// True when `log` is shared across multiple relations' `Parts` (first-part batch template in `Values::add_within`).
+    /// Mutating a shared `Keys` clones `KeyLog` first (`detach`) so later rounds on one relation stay isolated.
+    shared: bool,
     _k: std::marker::PhantomData<K>,
 }
 
 impl<K: ShardKey> Default for Keys<K> {
     fn default() -> Self {
-        Keys { log: None, _k: std::marker::PhantomData }
+        Keys { log: None, shared: false, _k: std::marker::PhantomData }
+    }
+}
+
+impl KeyLog {
+    /// Deep-copies `table`, `links`, and `counts` into an independent `KeyLog` when a shared first-part template
+    /// receives a second part on a specific relation.
+    fn deep_clone(&self) -> KeyLog {
+        let counts = *self.counts.lock();
+        let src_table = self.table.load_full();
+        let dst_table = KeyTable::with_room(src_table.slots.len());
+        for (s, d) in src_table.slots.iter().zip(dst_table.slots.iter()) {
+            let f = s.first.load(Ordering::Acquire);
+            if f != EMPTY {
+                d.key.store(s.key.load(Ordering::Relaxed), Ordering::Relaxed);
+                d.last.store(s.last.load(Ordering::Relaxed), Ordering::Relaxed);
+                d.first.store(f, Ordering::Relaxed);
+            }
+        }
+        let dst_links = AppendLog::<AtomicU64>::default();
+        for i in 0..counts.0 as usize {
+            if let Some(w) = self.links.get(i) {
+                dst_links.slot(i).store(w.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
+        KeyLog {
+            table: arc_swap::ArcSwap::from_pointee(dst_table),
+            links: dst_links,
+            counts: parking_lot::Mutex::new(counts),
+        }
     }
 }
 
@@ -232,9 +264,19 @@ impl<K: ShardKey> Keys<K> {
             Some(part)
         })
     }
+    /// Detaches from a shared first-part template before mutating.
+    fn detach(&mut self) {
+        if self.shared {
+            if let Some(log) = &self.log {
+                self.log = Some(Arc::new(log.deep_clone()));
+            }
+            self.shared = false;
+        }
+    }
     /// Part `i` holds rows of key `k` (the one writer).
     #[allow(dead_code)]
     fn add(&mut self, k: K, i: usize) {
+        self.detach();
         let key = k.bits();
         let log = Arc::clone(self.log.get_or_insert_with(Arc::default));
         let mut counts = log.counts.lock();
@@ -280,6 +322,7 @@ impl<K: ShardKey> Keys<K> {
         if keys.is_empty() {
             return;
         }
+        self.detach();
         let log = Arc::clone(self.log.get_or_insert_with(Arc::default));
         let mut counts = log.counts.lock();
         let mut table = log.table.load_full();
@@ -498,6 +541,12 @@ impl Values {
                 .or_else(|| batches_guard.iter().find_map(|b| crate::code_rule_dsl::facts::vtab::Cells::document(&**b, n)))?;
             u32::try_from(doc).ok()
         };
+        // Share first-part (i == 0) key maps across all ~400 relations admitted together (e.g. 994 string annotations
+        // -> 4 KeyTables instead of ~800 KeyTables); copy-on-write via `Keys::detach` isolates any later part (i >= 1).
+        let mut tmpl_docs: Option<Keys<u32>> = None;
+        let mut tmpl_own_docs: Option<Keys<u32>> = None;
+        let mut tmpl_own: Option<Keys<u32>> = None;
+        let mut tmpl_own_hosts: Option<Keys<u32>> = None;
         for (name, src) in sources {
             // A relation made on lookup (containment, an axis) has its rows only once a lookup asks. The long-text
             // nodes' source holds the value's batch, which every node read of the value goes through
@@ -512,12 +561,12 @@ impl Values {
             // documents'; any other the value's own, and the hosts' nodes its rows name (`hosted`). `own` is every
             // value admitted together (`admit_values`, corpus.rs), the hosts apart (`hosts`): keyed by the first alone, a round's later
             // values' nodes were read in no batch (`Optional` of R10's second annotation).
-            let (keyed, general) = if name == super::LONG_TEXT_NODES {
-                (own, false)
+            let (keyed, general, use_own_docs) = if name == super::LONG_TEXT_NODES {
+                (own, false, false)
             } else if src.rows_of_own_documents() && !own_docs.is_empty() {
-                (&own_docs[..], false)
+                (&own_docs[..], false, true)
             } else {
-                (own, true)
+                (own, true, false)
             };
             if !parts.contains_key(name.as_str()) {
                 parts.insert(Arc::from(name.as_str()), Arc::default());
@@ -530,15 +579,59 @@ impl Values {
             p.whole = slice.filter(|_| p.sliced).map(|sl| Arc::clone(&sl.whole));
             p.list.push(Part { start: p.total, src: Arc::clone(&src) });
             p.total += src.len();
-            p.by_doc.add_many(&docs, i);
-            p.by_key.add_many(keyed, i);
+            if i == 0 && p.by_doc.log.is_none() {
+                let t = tmpl_docs.get_or_insert_with(|| {
+                    let mut k = Keys::default();
+                    k.add_many(&docs, 0);
+                    k.shared = true;
+                    k
+                });
+                p.by_doc = t.clone();
+            } else {
+                p.by_doc.add_many(&docs, i);
+            }
             if !general {
+                if i == 0 && p.by_key.log.is_none() {
+                    let slot = if use_own_docs { &mut tmpl_own_docs } else { &mut tmpl_own };
+                    let t = slot.get_or_insert_with(|| {
+                        let mut k = Keys::default();
+                        k.add_many(keyed, 0);
+                        k.shared = true;
+                        k
+                    });
+                    p.by_key = t.clone();
+                } else {
+                    p.by_key.add_many(keyed, i);
+                }
                 continue;
             }
             if src.made_on_lookup() {
                 // No rows yet: found by its hosts' keys too.
-                p.by_key.add_many(hosts, i);
+                if i == 0 && p.by_key.log.is_none() {
+                    let t = tmpl_own_hosts.get_or_insert_with(|| {
+                        let mut k = Keys::default();
+                        k.add_many(keyed, 0);
+                        k.add_many(hosts, 0);
+                        k.shared = true;
+                        k
+                    });
+                    p.by_key = t.clone();
+                } else {
+                    p.by_key.add_many(keyed, i);
+                    p.by_key.add_many(hosts, i);
+                }
             } else {
+                if i == 0 && p.by_key.log.is_none() {
+                    let t = tmpl_own.get_or_insert_with(|| {
+                        let mut k = Keys::default();
+                        k.add_many(keyed, 0);
+                        k.shared = true;
+                        k
+                    });
+                    p.by_key = t.clone();
+                } else {
+                    p.by_key.add_many(keyed, i);
+                }
                 // Each node of another document its rows name, read off its rows once, by the source's walk: a view
                 // read in place answers its `len` from its statistics before its rows are walked, and is not read a
                 // row at a time.
