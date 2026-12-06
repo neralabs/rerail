@@ -630,6 +630,10 @@ fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8]
     let mut at = 0;
     for (y, &id) in keys.iter().enumerate().take(n.min(MAX_STEPS)) {
         let (kk, j) = k.key(id);
+        let rel = k.get(STEP, id, 5);
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_KIND + 8 * y, k.get(STEP, id, 4));
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_REL + 8 * y, rel);
+        memo[e + ME_KEYS + KEPT_DER + y] = u8::from(derived(k, rel));
         let ar = k.arity(m, rule, kk, j);
         if at + ar > ARG_CELLS {
             memo[e + ME_AR + y] = ARGS_NONE;
@@ -1782,7 +1786,11 @@ pub const KEPT_VAL: usize = KEPT_TAG + ARG_CELLS;
 pub const KEPT_HAR: usize = KEPT_VAL + 8 * ARG_CELLS;
 pub const KEPT_HTAG: usize = KEPT_HAR + 8;
 pub const KEPT_HVAL: usize = KEPT_HTAG + MAX_ARITY;
-pub const KEPT_BYTES: usize = KEPT_HVAL + 8 * MAX_ARITY;
+/// Then each step's kind and relation (words), and whether its relation is one the program derives (a byte, `derived`).
+pub const KEPT_KIND: usize = KEPT_HVAL + 8 * MAX_ARITY;
+pub const KEPT_REL: usize = KEPT_KIND + 8 * MAX_STEPS;
+pub const KEPT_DER: usize = KEPT_REL + 8 * MAX_STEPS;
+pub const KEPT_BYTES: usize = KEPT_DER + MAX_STEPS;
 pub const ME_AR: usize = ME_KEYS + KEPT_AR;
 pub const ME_AT: usize = ME_KEYS + KEPT_AT;
 pub const ME_TAG: usize = ME_KEYS + KEPT_TAG;

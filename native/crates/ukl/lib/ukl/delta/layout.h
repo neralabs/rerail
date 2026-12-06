@@ -418,7 +418,7 @@
 #define PO_SLOT_RELS 12u
 #define PO_SLOT_MEMO 13u
 #define PO_MEMO_AT 336u
-#define PO_MEMO_ENTRY 3392u
+#define PO_MEMO_ENTRY 4480u
 #define PO_ME_PRICE 0u
 #define PO_ME_KEY_PRICE 8u
 #define PO_ME_STATE 16u
@@ -455,7 +455,10 @@
 #define CH_KEPT_HAR 1536u
 #define CH_KEPT_HTAG 1544u
 #define CH_KEPT_HVAL 1560u
-#define CH_KEPT_BYTES 1688u
+#define CH_KEPT_KIND 1688u
+#define CH_KEPT_REL 2200u
+#define CH_KEPT_DER 2712u
+#define CH_KEPT_BYTES 2776u
 #define PO_MH_DUE_AT 320u
 #define PO_MH_FOLDS_AT 324u
 #define PO_MH_CHAINS_AT 328u

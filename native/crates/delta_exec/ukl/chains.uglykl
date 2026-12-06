@@ -294,106 +294,12 @@ UKL_INLINE uint32_t ch_bound(CBlk ch, uint32_t o, uint32_t upto, int64_t name) {
     return NONE;
 }
 
-// Function step `id`'s entries (`arity`) at word `s` of the chain at `o`, its variables those the entries before `s`
-// bound: `bound` (a constant, or a variable bound) and `wild` (`_`), a bit an entry (the twin's `fn_step`'s terms);
-// false where an argument has no term.
-UKL_INLINE bool ch_fn_state(Kf k, CBlk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id, uint32_t arity, UKL_PRIVATE uint32_t* bound, UKL_PRIVATE uint32_t* wild) {
-    *bound = 0u;
-    *wild = 0u;
-    for (uint32_t i = 0u; i < arity; i++) {
-        uint32_t x = ch_step_arg(k, ch, m, rule, id, i);
-        int64_t v = 0;
-        uint32_t tag = x == NONE ? 0u : ch_term(k, m, (int64_t)x, &v);
-        if (tag == CH_TAG_SYM || tag == CH_TAG_NUM) *bound |= 1u << i;
-        else if (tag == CH_TAG_BIND && ch_bound(ch, o, s, v) != NONE) *bound |= 1u << i;
-        else if (tag == CH_TAG_WILD) *wild |= 1u << i;
-        else if (tag == 0u && i + 1u < arity) return false;
-    }
-    return true;
-}
-
-// Function step `id` written at word `s` of the chain at `o` (the twin's `lower_fn`, `CH_OP_MAP`): its function,
-// forwards or by an inverse (`ch_fn_pattern`), its entries the arguments it is called with, then its result: one it
-// binds a frame column it adds (`*width`, the next), at `CH_SRC_VALUE`. Its next word in `*next`; why it is refused
-// (0: not).
-UKL_INLINE uint32_t ch_lower_fn(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id, UKL_PRIVATE uint32_t* width, UKL_PRIVATE uint32_t* next) {
-    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id), rel = state_get(k.t, k.step, id, 5u);
-    uint32_t n = ch_arity(k, m, rule, sk, sj), b, wl, x = NONE;
-    uint32_t pat = ch_fn_state(k, ch, o, s, m, rule, id, n, &b, &wl) ? ch_fn_pattern(ch, rel, n, b, wl, &x) : NONE;
-    if (pat == NONE) return ch_fn_of(ch, rel, n == 0u ? 0u : n - 1u) == NONE ? CH_WHY_FN_UNKNOWN : CH_WHY_FN_UNBOUND;
-    uint32_t nargs = n - 1u;
-    bool swap = ch_fn_swap(ch, x);
-    // Its function (`via`), that one's arguments' count and sources (a code each, as an inverse's word has them: an
-    // argument's number, 14 the result, 15 the empty text), and the call's entry its last entry reads.
-    uint32_t via = ch_fn_f(ch, x), nv = nargs, srcs = 0x210u, last = nargs;
-    if (pat != 0u) {
-        uint32_t iw = ch_fn_word(ch, x, 1u + pat);
-        via = iw >> 8u & 0xFFu;
-        nv = iw >> 16u & 0xFu;
-        srcs = iw >> 20u;
-        last = ch_perm(iw >> 4u & 0xFu, swap);
-    }
-    CW(s) = CH_OP_MAP;
-    CW(s + 1u) = (uint32_t)rel;
-    CW(s + 2u) = nv + 1u;
-    CW(s + 3u) = via;
-    CW(s + 4u) = (uint32_t)sk;
-    CW(s + 5u) = (uint32_t)sj;
-    CW(s + 6u) = NONE;
-    CW(s + 7u) = 0u;
-    uint32_t adds = NONE, mask = 0u;
-    for (uint32_t xx = 0u; xx <= nv; xx++) {
-        uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * xx;
-        CW(e) = 0u;
-        uint32_t c = xx == nv ? NONE : srcs >> (4u * xx) & 0xFu, tag = CH_TAG_EMPTY, l = 0u;
-        int64_t val = 0;
-        if (c != 15u) {
-            uint32_t ei = xx == nv ? last : c == 14u ? nargs : ch_perm(c, swap);
-            uint32_t a = ch_step_arg(k, ch, m, rule, id, ei);
-            tag = a == NONE ? 0u : ch_term(k, m, (int64_t)a, &val);
-            if (a == NONE) val = 0;
-        }
-        if (tag == CH_TAG_BIND) {
-            uint32_t f = ch_bound(ch, o, e, val);
-            if (f != NONE) {
-                tag = CH_TAG_READ;
-                l = CW(f + 1u);
-            } else if (xx == nv) {
-                adds = *width;
-                *width = *width + 1u;
-                l = ch_loc(adds, CH_SRC_VALUE, 0u);
-            } else {
-                return CH_WHY_FN_UNBOUND;
-            }
-        } else if (tag == CH_TAG_WILD) {
-            if (xx != nv) return CH_WHY_FN_UNBOUND;
-        } else if (tag == 0u) {
-            return CH_WHY_BAD_TERM;
-        }
-        if (tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM || tag == CH_TAG_EMPTY) mask |= 1u << xx;
-        CW(e) = tag;
-        CW(e + 1u) = l;
-        CW(e + 2u) = (uint32_t)val;
-        CW(e + 3u) = (uint32_t)((uint64_t)val >> 32u);
-    }
-    CW(s + 6u) = adds;
-    CW(s + 7u) = mask;
-    *next = s + CH_STEP_WORDS + CH_COL_WORDS * (nv + 1u);
-    return 0u;
-}
-
-// Rule `rule`'s `x`-th step in key order (NONE: none).
-UKL_LARGE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
-    uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
-    for (uint32_t q = 0u; q < x && id != NONE; q++) id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id));
-    return id;
-}
-
 // Rule `rule` of module `m`'s steps kept at byte `kat` of `b` (the twin's `set_keys` and `set_args`), read by a lane,
 // not probed for each read (the rule's arguments twice, the terms up to four times): its steps in key order (words, the
 // first `CH_MAX_STEPS`), each one's arity (a byte at `CH_KEPT_AR`; `PO_ARGS_NONE`: not kept, past `PO_ARG_CELLS`
 // cells) and first cell (`CH_KEPT_AT`), each cell's term's tag (`CH_KEPT_TAG`; `CH_ARG_NONE`: no argument) and value
-// (`CH_KEPT_VAL`); then the head's arguments (`CH_KEPT_HAR`..: `PO_ARGS_NONE` past `CH_MAX_ARITY`). Its steps' count.
+// (`CH_KEPT_VAL`); then the head's arguments (`CH_KEPT_HAR`..: `PO_ARGS_NONE` past `CH_MAX_ARITY`); each step's kind,
+// relation, and whether the program derives it (`CH_KEPT_KIND`, `CH_KEPT_REL`, `CH_KEPT_DER`). Its steps' count.
 UKL_LARGE uint32_t ch_keep(Kf k, CBlk ch, int64_t m, int64_t rule, Blk b, uint32_t kat) {
     uint32_t n = 0u;
     for (uint32_t id = ch_next_step(k, m, rule, true, 0, 0); id != NONE; id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id))) {
@@ -403,6 +309,10 @@ UKL_LARGE uint32_t ch_keep(Kf k, CBlk ch, int64_t m, int64_t rule, Blk b, uint32
     uint32_t nk = n < CH_MAX_STEPS ? n : CH_MAX_STEPS, at = 0u;
     for (uint32_t y = 0u; y < nk; y++) {
         uint32_t id = U32(b, kat + 4u * y), ar = ch_arity(k, m, rule, ch_sk(k, id), ch_sj(k, id));
+        int64_t rel = state_get(k.t, k.step, id, 5u);
+        I64(b, kat + CH_KEPT_KIND + 8u * y) = state_get(k.t, k.step, id, 4u);
+        I64(b, kat + CH_KEPT_REL + 8u * y) = rel;
+        b[kat + CH_KEPT_DER + y] = ch_derived(k, rel) ? 1u : 0u;
         if (at + ar > PO_ARG_CELLS) {
             b[kat + CH_KEPT_AR + y] = (uint8_t)PO_ARGS_NONE;
             continue;
@@ -440,9 +350,9 @@ UKL_INLINE uint32_t ch_karity(Kf k, int64_t m, int64_t rule, CBlk ob, uint32_t k
     return held != PO_ARGS_NONE ? held : ch_arity(k, m, rule, ch_sk(k, id), ch_sj(k, id));
 }
 
-// Its argument `i`'s term (a step that is no function's call): its tag (`CH_ARG_NONE`: no argument; 0: no term) and
-// value, kept at `ob[kat..]`, else probed.
-UKL_INLINE uint32_t ch_kterm(Kf k, int64_t m, int64_t rule, CBlk ob, uint32_t kat, uint32_t x, uint32_t id, uint32_t i, UKL_PRIVATE int64_t* v) {
+// Its entry `i`'s term (`ch_step_arg`'s): its tag (`CH_ARG_NONE`: no argument; 0: no term) and value, kept at
+// `ob[kat..]`, else probed.
+UKL_INLINE uint32_t ch_kterm(Kf k, CBlk ch, int64_t m, int64_t rule, CBlk ob, uint32_t kat, uint32_t x, uint32_t id, uint32_t i, UKL_PRIVATE int64_t* v) {
     uint32_t held = kat != NONE && x < CH_MAX_STEPS ? (uint32_t)ob[kat + CH_KEPT_AR + x] : PO_ARGS_NONE;
     *v = 0;
     if (held != PO_ARGS_NONE) {
@@ -451,8 +361,108 @@ UKL_INLINE uint32_t ch_kterm(Kf k, int64_t m, int64_t rule, CBlk ob, uint32_t ka
         *v = I64(ob, kat + CH_KEPT_VAL + 8u * c);
         return ob[kat + CH_KEPT_TAG + c];
     }
-    uint32_t a = ch_arg(k, m, rule, ch_sk(k, id), ch_sj(k, id), i);
+    uint32_t a = ch_step_arg(k, ch, m, rule, id, i);
     return a == NONE ? CH_ARG_NONE : ch_term(k, m, (int64_t)a, v);
+}
+
+// Its kind, relation, and whether the program derives its relation: kept, else read.
+UKL_INLINE bool ch_kept(CBlk ob, uint32_t kat, uint32_t x) { return kat != NONE && x < CH_MAX_STEPS; }
+UKL_INLINE int64_t ch_kkind(Kf k, CBlk ob, uint32_t kat, uint32_t x, uint32_t id) { return ch_kept(ob, kat, x) ? I64(ob, kat + CH_KEPT_KIND + 8u * x) : state_get(k.t, k.step, id, 4u); }
+UKL_INLINE int64_t ch_krel(Kf k, CBlk ob, uint32_t kat, uint32_t x, uint32_t id) { return ch_kept(ob, kat, x) ? I64(ob, kat + CH_KEPT_REL + 8u * x) : state_get(k.t, k.step, id, 5u); }
+UKL_INLINE bool ch_kderived(Kf k, CBlk ob, uint32_t kat, uint32_t x, int64_t rel) { return ch_kept(ob, kat, x) ? ob[kat + CH_KEPT_DER + x] != 0u : ch_derived(k, rel); }
+
+// Function step `id`'s entries (`arity`) at word `s` of the chain at `o`, its variables those the entries before `s`
+// bound: `bound` (a constant, or a variable bound) and `wild` (`_`), a bit an entry (the twin's `fn_step`'s terms);
+// false where an argument has no term.
+UKL_INLINE bool ch_fn_state(Kf k, CBlk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, CBlk ob, uint32_t kat, uint32_t kx, uint32_t id, uint32_t arity, UKL_PRIVATE uint32_t* bound, UKL_PRIVATE uint32_t* wild) {
+    *bound = 0u;
+    *wild = 0u;
+    for (uint32_t i = 0u; i < arity; i++) {
+        int64_t v = 0;
+        uint32_t tag = ch_kterm(k, ch, m, rule, ob, kat, kx, id, i, &v);
+        if (tag == CH_ARG_NONE) tag = 0u;
+        if (tag == CH_TAG_SYM || tag == CH_TAG_NUM) *bound |= 1u << i;
+        else if (tag == CH_TAG_BIND && ch_bound(ch, o, s, v) != NONE) *bound |= 1u << i;
+        else if (tag == CH_TAG_WILD) *wild |= 1u << i;
+        else if (tag == 0u && i + 1u < arity) return false;
+    }
+    return true;
+}
+
+// Function step `id` written at word `s` of the chain at `o` (the twin's `lower_fn`, `CH_OP_MAP`): its function,
+// forwards or by an inverse (`ch_fn_pattern`), its entries the arguments it is called with, then its result: one it
+// binds a frame column it adds (`*width`, the next), at `CH_SRC_VALUE`. Its next word in `*next`; why it is refused
+// (0: not).
+UKL_INLINE uint32_t ch_lower_fn(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, CBlk ob, uint32_t kat, uint32_t kx, uint32_t id, UKL_PRIVATE uint32_t* width, UKL_PRIVATE uint32_t* next) {
+    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id), rel = ch_krel(k, ob, kat, kx, id);
+    uint32_t n = ch_karity(k, m, rule, ob, kat, kx, id), b, wl, x = NONE;
+    uint32_t pat = ch_fn_state(k, ch, o, s, m, rule, ob, kat, kx, id, n, &b, &wl) ? ch_fn_pattern(ch, rel, n, b, wl, &x) : NONE;
+    if (pat == NONE) return ch_fn_of(ch, rel, n == 0u ? 0u : n - 1u) == NONE ? CH_WHY_FN_UNKNOWN : CH_WHY_FN_UNBOUND;
+    uint32_t nargs = n - 1u;
+    bool swap = ch_fn_swap(ch, x);
+    // Its function (`via`), that one's arguments' count and sources (a code each, as an inverse's word has them: an
+    // argument's number, 14 the result, 15 the empty text), and the call's entry its last entry reads.
+    uint32_t via = ch_fn_f(ch, x), nv = nargs, srcs = 0x210u, last = nargs;
+    if (pat != 0u) {
+        uint32_t iw = ch_fn_word(ch, x, 1u + pat);
+        via = iw >> 8u & 0xFFu;
+        nv = iw >> 16u & 0xFu;
+        srcs = iw >> 20u;
+        last = ch_perm(iw >> 4u & 0xFu, swap);
+    }
+    CW(s) = CH_OP_MAP;
+    CW(s + 1u) = (uint32_t)rel;
+    CW(s + 2u) = nv + 1u;
+    CW(s + 3u) = via;
+    CW(s + 4u) = (uint32_t)sk;
+    CW(s + 5u) = (uint32_t)sj;
+    CW(s + 6u) = NONE;
+    CW(s + 7u) = 0u;
+    uint32_t adds = NONE, mask = 0u;
+    for (uint32_t xx = 0u; xx <= nv; xx++) {
+        uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * xx;
+        CW(e) = 0u;
+        uint32_t c = xx == nv ? NONE : srcs >> (4u * xx) & 0xFu, tag = CH_TAG_EMPTY, l = 0u;
+        int64_t val = 0;
+        if (c != 15u) {
+            uint32_t ei = xx == nv ? last : c == 14u ? nargs : ch_perm(c, swap);
+            tag = ch_kterm(k, ch, m, rule, ob, kat, kx, id, ei, &val);
+            if (tag == CH_ARG_NONE) { tag = 0u; val = 0; }
+        }
+        if (tag == CH_TAG_BIND) {
+            uint32_t f = ch_bound(ch, o, e, val);
+            if (f != NONE) {
+                tag = CH_TAG_READ;
+                l = CW(f + 1u);
+            } else if (xx == nv) {
+                adds = *width;
+                *width = *width + 1u;
+                l = ch_loc(adds, CH_SRC_VALUE, 0u);
+            } else {
+                return CH_WHY_FN_UNBOUND;
+            }
+        } else if (tag == CH_TAG_WILD) {
+            if (xx != nv) return CH_WHY_FN_UNBOUND;
+        } else if (tag == 0u) {
+            return CH_WHY_BAD_TERM;
+        }
+        if (tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM || tag == CH_TAG_EMPTY) mask |= 1u << xx;
+        CW(e) = tag;
+        CW(e + 1u) = l;
+        CW(e + 2u) = (uint32_t)val;
+        CW(e + 3u) = (uint32_t)((uint64_t)val >> 32u);
+    }
+    CW(s + 6u) = adds;
+    CW(s + 7u) = mask;
+    *next = s + CH_STEP_WORDS + CH_COL_WORDS * (nv + 1u);
+    return 0u;
+}
+
+// Rule `rule`'s `x`-th step in key order (NONE: none).
+UKL_LARGE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
+    uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
+    for (uint32_t q = 0u; q < x && id != NONE; q++) id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id));
+    return id;
 }
 
 // `ch_key_step`, read from the words `ob[kat..]` where they are kept (`ch_lower`'s).
@@ -465,24 +475,24 @@ UKL_INLINE uint32_t ch_lkey(Kf k, int64_t m, int64_t rule, CBlk ob, uint32_t kat
 // no row (`ch_lower`'s filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the
 // program derives, joins). A term that is no test, or refused, is not one (the twin's `is_test`).
 UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, CBlk ob, uint32_t kat, uint32_t kx, uint32_t id, bool single, bool recheck, int64_t head) {
-    int64_t kind = state_get(k.t, k.step, id, 4u), rel = state_get(k.t, k.step, id, 5u);
+    int64_t kind = ch_kkind(k, ob, kat, kx, id), rel = ch_krel(k, ob, kat, kx, id);
     if (kind == ch_name(ch, CH_N_FN)) {
         // A function's call: placed as soon as its pattern's places are bound (it tests its result, or binds it).
         uint32_t ar = ch_karity(k, m, rule, ob, kat, kx, id), b, w, x;
-        if (!ch_fn_state(k, ch, o, s, m, rule, id, ar, &b, &w)) return false;
+        if (!ch_fn_state(k, ch, o, s, m, rule, ob, kat, kx, id, ar, &b, &w)) return false;
         return ch_fn_pattern(ch, rel, ar, b, w, &x) != NONE;
     }
     bool binds = false, wild = false;
     for (uint32_t i = 0u, arity = ch_karity(k, m, rule, ob, kat, kx, id); i < arity; i++) {
         int64_t name;
-        uint32_t tag = ch_kterm(k, m, rule, ob, kat, kx, id, i, &name);
+        uint32_t tag = ch_kterm(k, ch, m, rule, ob, kat, kx, id, i, &name);
         if (tag == 0u || tag == CH_ARG_NONE) return false;
         if (tag == CH_TAG_BIND && ch_bound(ch, o, s, name) == NONE) binds = true;
         if (tag == CH_TAG_WILD) wild = true;
     }
     if (binds) return false;
     if (kind == ch_name(ch, CH_N_CMP)) return !wild;
-    return kind == ch_name(ch, CH_N_NOT) || !((wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel))));
+    return kind == ch_name(ch, CH_N_NOT) || !((wild && !single && !recheck) || (!single && (rel == head || ch_kderived(k, ob, kat, kx, rel))));
 }
 
 // Rule item `item`'s chain `c` written at byte `o` of the chain block (its words `ch_measure` counted): its steps, the
@@ -590,12 +600,12 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
                 if ((placed >> x & 1u) == 0u) q = x;
             // No test due: the next join the first left in the order.
             if (q != NONE && ordered && !tested) {
-                int64_t kq = state_get(k.t, k.step, ch_lkey(k, m, rule, ob, kat, q), 4u);
+                int64_t kq = ch_kkind(k, ob, kat, q, ch_lkey(k, m, rule, ob, kat, q));
                 if (kq != cmp && kq != not_ && kq != fn) {
                     q = NONE;
                     for (uint32_t y = 0u; y < CH_MAX_STEPS && q == NONE; y++) {
                         uint32_t x = ob[oat + y];
-                        int64_t kx = x < n ? state_get(k.t, k.step, ch_lkey(k, m, rule, ob, kat, x), 4u) : cmp;
+                        int64_t kx = x < n ? ch_kkind(k, ob, kat, x, ch_lkey(k, m, rule, ob, kat, x)) : cmp;
                         if (x < n && (placed >> x & 1u) == 0u && kx != cmp && kx != not_ && kx != fn) q = x;
                     }
                 }
@@ -604,11 +614,11 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
         placed |= (uint64_t)1u << q;
         uint32_t id = ch_lkey(k, m, rule, ob, kat, q);
         int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
-        int64_t kind = state_get(k.t, k.step, id, 4u), rel = state_get(k.t, k.step, id, 5u);
+        int64_t kind = ch_kkind(k, ob, kat, q, id), rel = ch_krel(k, ob, kat, q, id);
         uint32_t arity = ch_karity(k, m, rule, ob, kat, q, id);
         if (kind == fn) {
             uint32_t next = s;
-            uint32_t why = ch_lower_fn(k, ch, o, s, m, rule, id, &width, &next);
+            uint32_t why = ch_lower_fn(k, ch, o, s, m, rule, ob, kat, q, id, &width, &next);
             if (why != 0u) return why;
             s = next;
             continue;
@@ -620,7 +630,7 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
         bool binds = false, wild = false;
         for (uint32_t i = 0u; i < arity; i++) {
             int64_t name;
-            uint32_t tag = ch_kterm(k, m, rule, ob, kat, q, id, i, &name);
+            uint32_t tag = ch_kterm(k, ch, m, rule, ob, kat, q, id, i, &name);
             if (tag == 0u || tag == CH_ARG_NONE) return CH_WHY_BAD_TERM;
             if (tag == CH_TAG_BIND && ch_bound(ch, o, s, name) == NONE) binds = true;
             if (tag == CH_TAG_WILD) wild = true;
@@ -645,7 +655,7 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
             // that reads a relation the program derives (its rule's own head, another of its recursive part: 0364)
             // joins too, bound or not: the row it reads gives the derivation's level, which a test of existence would
             // not keep. Bound, a set's row is one at most: what the test cost.
-            bool each = binds || (wild && !single && !recheck) || (!single && (rel == head || ch_derived(k, rel)));
+            bool each = binds || (wild && !single && !recheck) || (!single && (rel == head || ch_kderived(k, ob, kat, q, rel)));
             op = (source || (each && first)) ? CH_OP_SOURCE : each ? CH_OP_JOIN : CH_OP_SEMI;
             wh = view == NONE ? CH_WHERE_TRACE : view;
         }
@@ -656,7 +666,7 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
             uint32_t node_col = view == NONE ? NONE : ch_view_node_col(view), held = NONE;
             if (node_col != NONE) {
                 int64_t name;
-                if (ch_kterm(k, m, rule, ob, kat, q, id, node_col, &name) == CH_TAG_BIND) {
+                if (ch_kterm(k, ch, m, rule, ob, kat, q, id, node_col, &name) == CH_TAG_BIND) {
                     uint32_t e = ch_bound(ch, o, s, name);
                     if (e != NONE) {
                         uint32_t l = CW(e + 1u);
@@ -682,7 +692,7 @@ UKL_LARGE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o,
         uint32_t mask = 0u;
         for (uint32_t i = 0u; i < arity; i++) {
             int64_t val;
-            uint32_t tag = ch_kterm(k, m, rule, ob, kat, q, id, i, &val), l = 0u;
+            uint32_t tag = ch_kterm(k, ch, m, rule, ob, kat, q, id, i, &val), l = 0u;
             uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * i;
             // Set before it is looked up past: an entry not yet written is no binding.
             CW(e) = 0u;
