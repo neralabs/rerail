@@ -898,22 +898,10 @@ def top():
         let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
         exits.iter().map(|&(n, t)| (n, outputs.rows(&format!("o_{n}")).iter().map(|r| (0..t.len()).map(|c| r.get(c).to_string()).collect()).collect())).collect()
     };
-    let report = dir.path().join("cones.tsv");
-    let runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::SCOPES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let runs = || crate::code_rule_dsl::logic::plan::corpus::cone_vm::exec::CONE_VM_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let before = runs();
-    let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let refs_before = refs_runs();
-    let by_executor = {
-        let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
-        run(&dir.path().join("out-exec"))
-    };
-    let reported = std::fs::read_to_string(&report).unwrap_or_default();
-    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
-        std::fs::write(&to, &reported).unwrap();
-    }
-    assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
-    assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
-    assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
+    let by_executor = run(&dir.path().join("out-exec"));
+    assert!(runs() > before, "cone_vm did not run: the swap did not compile and take the per-file cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))

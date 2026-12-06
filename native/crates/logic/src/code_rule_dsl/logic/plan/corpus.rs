@@ -93,6 +93,7 @@ pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::sizing;
 pub mod kept_strata;
 pub mod maintained;
 pub mod cone_rounds;
+pub mod cone_vm;
 pub mod calls;
 pub mod prepared;
 pub use rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::maintain;
@@ -14615,10 +14616,14 @@ pub struct Swapped {
 pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
     use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
     use crate::code_rule_dsl::logic::program_image::{RelId, cones};
-    if crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").is_ok_and(|m| m == "rules") {
+    let mode = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").ok();
+    if mode.as_deref() == Some("rules") {
         return Ok(None);
     }
     let mut all = exec::executors();
+    if mode.as_deref() == Some("auto") || all.is_empty() {
+        return swap_auto_only(v);
+    }
     if all.is_empty() {
         return Ok(None);
     }
@@ -14642,9 +14647,9 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             rel_readers[a.rel().index()].push(h);
         }
     }
-    // Fast skip: if no registered executor has any derived exit in `v`, skip About/strata/graph entirely.
+    // Fast skip: if no registered hand-written executor has any derived exit in `v`, fall through to generic `cone_vm`.
     if !all.iter().any(|e| e.exits().iter().any(|(n, _)| v.find(n).and_then(|a| v.rel_of(a)).is_some_and(|r| derived[r.index()]))) {
-        return Ok(None);
+        return swap_auto_only(v);
     }
     for rs in &mut rel_readers {
         rs.sort_unstable();
@@ -14826,7 +14831,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         matched.push((e, cone, reads));
     }
     if matched.is_empty() {
-        return Ok(None);
+        return swap_auto_only(v);
     }
     // What no rule makes now: every matched cone's relations but its exits.
     let gone: std::collections::BTreeSet<RelId> = matched.iter().flat_map(|(_, c, _)| c.relations.iter().copied().filter(|r| c.exits.binary_search(r).is_err())).collect();
@@ -14880,6 +14885,67 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     let (now, _) = b.finish().map_err(Error::Plan)?;
     for s in &out {
         crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || format!("{}: {} relations not made, {} exits as rows, {} by value", s.executor, s.dropped.len(), s.rows.len(), s.by_value.len()));
+    }
+    Ok(Some((now, out)))
+}
+
+/// Swaps maximal compilable per-file syntax cones using the generic compiled-cone VM (`cone_vm`) without relying on
+/// any hand-written language cone executors (`RERAIL_CONES=auto`).
+fn swap_auto_only(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
+    use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
+    use crate::code_rule_dsl::logic::program_image::RelId;
+    if v.rules().take(6).count() < 6 {
+        return Ok(None);
+    }
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let strata = crate::code_rule_dsl::logic::program_image::analyses::strata(v, &about).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+    let auto = cone_vm::compile_auto_cones(v, &about, &strata, &std::collections::BTreeSet::new());
+    if auto.is_empty() {
+        return Ok(None);
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    let mut drop: std::collections::BTreeSet<RelId> = std::collections::BTreeSet::new();
+    let mut swapped_names: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ac in &auto {
+        let exit_set: std::collections::BTreeSet<RelId> = ac.exits.iter().copied().collect();
+        for &r in &ac.relations {
+            swapped_names.insert(v.rel_name(r));
+            if !exit_set.contains(&r) {
+                drop.insert(r);
+            }
+        }
+    }
+    // Remove pre-existing `.form` declarations for any relation absorbed into the compiled cone before adding ours.
+    b.fields().retain_settings_with(&|key, text| {
+        key != "form" || !text.split_whitespace().next().is_some_and(|r| swapped_names.contains(r))
+    });
+    let mut out = Vec::with_capacity(auto.len());
+    for ac in &auto {
+        let exit_set: std::collections::BTreeSet<RelId> = ac.exits.iter().copied().collect();
+        let reads_clause = if ac.reads.is_empty() {
+            String::new()
+        } else {
+            let joined = ac.reads.join(" ");
+            format!(" args {joined} reads {joined}")
+        };
+        let mut rows_names = Vec::with_capacity(ac.exits.len());
+        for &ex in &ac.exits {
+            let name = v.rel_name(ex);
+            b.fields().add_setting("form", &format!("{name} {}{reads_clause}", exec::form_name(ac.executor, name)));
+            rows_names.push(name.to_owned());
+        }
+        let dropped: Vec<String> = ac.relations.iter().filter(|r| !exit_set.contains(r)).map(|r| v.rel_name(*r).to_owned()).collect();
+        out.push(Swapped { executor: ac.executor.name(), dropped, rows: rows_names, by_value: Vec::new() });
+    }
+    let ids: Vec<_> = v.rules().filter(|r| drop.contains(&r.head().rel())).map(|r| r.id()).collect();
+    for id in ids {
+        b.remove(id);
+    }
+    let (now, _) = b.finish().map_err(Error::Plan)?;
+    for s in &out {
+        crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || {
+            format!("{}: {} relations not made, {} exits as rows, 0 by value", s.executor, s.dropped.len(), s.rows.len())
+        });
     }
     Ok(Some((now, out)))
 }

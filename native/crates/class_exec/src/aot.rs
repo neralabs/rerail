@@ -348,12 +348,16 @@ fn plan_probe<R: RunAt + ?Sized>(
                 let mut need = key_cols.to_vec();
                 need.push(rc);
                 let oi = loc.ensure_order_upto(&need, false, limit);
-                if loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
+                if loc.orders[oi].upto > limit || loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
                     return Ok(None);
                 }
                 oi
             } else {
-                loc.ensure_order_upto(key_cols, false, limit)
+                let oi = loc.ensure_order_upto(key_cols, false, limit);
+                if loc.orders[oi].upto > limit {
+                    return Ok(None);
+                }
+                oi
             };
             if loc.orders[ord_idx].upto > limit {
                 return Ok(None);
@@ -382,12 +386,16 @@ fn plan_probe<R: RunAt + ?Sized>(
                 let mut need = key_cols.to_vec();
                 need.push(rc);
                 let oi = loc.ensure_order_upto(&need, false, limit);
-                if loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
+                if loc.orders[oi].upto > limit || loc.orders[oi].cols.get(key_cols.len()) != Some(&rc) {
                     return Ok(None);
                 }
                 oi
             } else {
-                loc.ensure_order_upto(key_cols, false, limit)
+                let oi = loc.ensure_order_upto(key_cols, false, limit);
+                if loc.orders[oi].upto > limit {
+                    return Ok(None);
+                }
+                oi
             };
             if loc.orders[ord_idx].upto > limit {
                 return Ok(None);

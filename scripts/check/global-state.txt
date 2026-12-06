@@ -275,8 +275,8 @@ native/crates/lang_php/src/code_rule_dsl/scope/php_names.rs::BUILTINS	stays	comp
 native/crates/lang_php/src/code_rule_dsl/suppress/psalm.rs::STAR_LINE	stays	a regex of a literal
 native/crates/lang_python/src/code_rule_dsl/calls/summary/python/chains.rs::SHAPES	review	
 native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/py_families.rs::STRINGS	stays	computed once from the engine's constants
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::REFS_RUNS	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::SCOPES_RUNS	review	
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm.rs::COMPILED_CACHE	review	
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm/exec.rs::CONE_VM_RUNS	review	
 native/crates/lang_python/src/code_rule_dsl/literal/annotation.rs::PYTHON	stays	the engine's own grammar
 native/crates/lang_python/src/code_rule_dsl/scope/python.rs::PYTHON	stays	computed once from the engine's own files
 native/crates/lang_python/src/code_rule_dsl/suppress/nosec.rs::NOSEC_COMMENT	stays	a regex of a literal

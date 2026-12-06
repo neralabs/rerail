@@ -36,4 +36,4 @@ cranelift-jit = "=0.125.4"
 
 [dev-dependencies]
 rerail-class-exec = { path = ".", features = ["test-hooks"] }
-rerail-tape-format = { path = "../tape_format" }
+rerail-tape-format = { path = "../tape_format", features = ["test-hooks"] }
