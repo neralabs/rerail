@@ -31,6 +31,9 @@ typedef int32_t atomic_int;
 // A threadgroup's own storage, declared in a kernel's entry (a `SHARED` row).
 #define __UKL_LOCAL_STORAGE __attribute__((ukl_local))
 #define __UKL_KERNEL __attribute__((ukl_kernel))
+#define __constant
+#define __local
+#define __global
 
 #define __UKL_PARAMS
 #define __UKL_ARGS
@@ -109,6 +112,22 @@ typedef int32_t atomic_int;
 #define ukl_vec_el(expr, el) (expr).el
 #define ukl_popcount __ukl_popcount
 #define ukl_clz __ukl_clz
+#define min(a, b) __ukl_min((a), (b))
+#define max(a, b) __ukl_max((a), (b))
+#define __UKL_VEC_SHIM_FMA 1
+static inline float fma(float a, float b, float c) { return __ukl_fma(a, b, c); }
+#define INFINITY __ukl_as_float(0x7f800000u)
+#define NAN __ukl_as_float(0x7fc00000u)
+
+static inline float sqrt(float x)
+{
+    if (x <= 0.0f) return 0.0f;
+    float y = __ukl_as_float(0x1fbd1df5u + (__ukl_as_uint32_t(x) >> 1u));
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    return y;
+}
 
 // Metal's `extract_bits`: `bits` bits of `val` from `offset` up.
 static inline uint32_t extract_bits(uint32_t val, uint16_t offset, uint32_t bits)

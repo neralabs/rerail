@@ -26,7 +26,7 @@
 use crate::compute_kernel::*;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 
 /// The defines a CPU compile takes from the environment: `RERAIL_CPU_SIMD_WIDTH` (SIMD groups of another width, a
@@ -609,13 +609,18 @@ impl Worker {
     }
 }
 
-/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order.
+/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order,
+/// plus a shared worker lock so synchronous flushes with no prior async work in flight run inline without thread-hop latency.
 #[derive(Clone)]
 pub struct CpuQueueRoot(Root);
 
 #[derive(Clone)]
 enum Root {
-    Thread(Arc<Mutex<mpsc::Sender<Batch>>>),
+    Thread {
+        tx: Arc<Mutex<mpsc::Sender<Batch>>>,
+        worker: Arc<Mutex<Worker>>,
+        in_flight: Arc<AtomicUsize>,
+    },
 }
 
 impl Worker {
@@ -639,19 +644,24 @@ impl Worker {
 impl CpuQueueRoot {
     pub fn new(_device: CpuDevice) -> CpuQueueRoot {
         let (tx, rx) = mpsc::channel::<Batch>();
+        let worker = Arc::new(Mutex::new(Worker::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let w_bg = worker.clone();
+        let inf_bg = in_flight.clone();
         std::thread::Builder::new()
             .name("rerail-cpu-queue".into())
             .stack_size(8 << 20)
             .spawn(move || {
-                let mut w = Worker::new();
                 for b in rx {
                     let _run = b.run.map(|r| rerail_context::enter(Some(r)));
-                    *b.done.result.lock().unwrap() = Some(w.run(b.ops));
+                    let res = w_bg.lock().unwrap().run(b.ops);
+                    *b.done.result.lock().unwrap() = Some(res);
+                    inf_bg.fetch_sub(1, Ordering::Release);
                     b.done.cv.notify_all();
                 }
             })
             .expect("the CPU queue's thread");
-        CpuQueueRoot(Root::Thread(Arc::new(Mutex::new(tx))))
+        CpuQueueRoot(Root::Thread { tx: Arc::new(Mutex::new(tx)), worker, in_flight })
     }
 }
 
@@ -664,11 +674,13 @@ pub struct CpuComputeQueue {
     /// run, as Metal's `useResource` holds for its encoder's life. A span of residency is a submission (`flushes`).
     resident: RefCell<Vec<CpuBuffer>>,
     flushes: std::cell::Cell<u64>,
+    /// True if any queued op waits on a `CpuSharedEvent` (must run on the background queue thread so the caller can signal it).
+    has_wait: std::cell::Cell<bool>,
 }
 
 impl CpuComputeQueue {
     pub fn new(root: &CpuQueueRoot) -> Self {
-        CpuComputeQueue { root: root.clone(), ops: Default::default(), resident: Default::default(), flushes: Default::default() }
+        CpuComputeQueue { root: root.clone(), ops: Default::default(), resident: Default::default(), flushes: Default::default(), has_wait: std::cell::Cell::new(false) }
     }
 
     /// Its submissions so far: a buffer made resident stays resident for every launch of the work until the next
@@ -678,7 +690,7 @@ impl CpuComputeQueue {
     }
 
     pub fn new_bind_context<'a>(&'a self, function: &'a CpuComputeFunction) -> CpuBindContext<'a> {
-        CpuBindContext { queue: self, function, params: vec![Vec::new(); function.param_sizes.len()], shared: 0, keep: Vec::new() }
+        CpuBindContext { queue: self, function, params: vec![ParamVal::Empty; function.param_sizes.len()], local_args: Vec::new(), shared: 0, keep: Vec::new() }
     }
 
     fn push(&self, op: impl FnOnce(&mut Worker) -> Result<(), String> + Send + 'static) {
@@ -716,6 +728,7 @@ impl CpuComputeQueue {
 
     /// Holds the root's later work until the host signals `event` with `value` or more (Metal's `encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &CpuSharedEvent, value: u64) {
+        self.has_wait.set(true);
         let event = event.clone();
         self.push(move |_| {
             event.wait_for(value);
@@ -727,10 +740,11 @@ impl CpuComputeQueue {
     /// order, each done before the next.
     pub fn memory_barrier(&self) {}
 
-    /// The work so far, handed to the root's thread; its event.
+    /// The work so far, run inline when no async work is in flight and no event wait is queued, else handed to the
+    /// root's thread in FIFO order; its event.
     pub fn flush(&mut self) -> CpuComputeEvent {
-        let done = Arc::new(Done::default());
         let mut ops = std::mem::take(&mut *self.ops.borrow_mut());
+        let has_wait = self.has_wait.replace(false);
         // The submission's resident buffers, kept until its last work has run.
         let resident = std::mem::take(&mut *self.resident.borrow_mut());
         if !resident.is_empty() {
@@ -741,13 +755,22 @@ impl CpuComputeQueue {
         }
         self.flushes.set(self.flushes.get() + 1);
         match &self.root.0 {
-            Root::Thread(tx) => {
+            Root::Thread { tx, worker, in_flight } => {
+                if !has_wait && in_flight.load(Ordering::Acquire) == 0
+                    && let Ok(mut w) = worker.try_lock()
+                    && in_flight.load(Ordering::Acquire) == 0
+                {
+                    let (res, secs) = w.run(ops);
+                    return CpuComputeEvent { done: EventState::Inline(res, secs) };
+                }
+                let done = Arc::new(Done::default());
                 // The flusher's run, where it holds one (a run's thread, or a test's): never a read outside any run.
                 let run = rerail_context::starter_object().and_then(|_| rerail_context::job_run());
-                tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone")
+                in_flight.fetch_add(1, Ordering::AcqRel);
+                tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone");
+                CpuComputeEvent { done: EventState::Async(done) }
             }
         }
-        CpuComputeEvent { done }
     }
 
     pub fn finish(mut self) -> Result<(), String> {
@@ -755,30 +778,49 @@ impl CpuComputeQueue {
     }
 }
 
+enum EventState {
+    Inline(Result<(), String>, f64),
+    Async(Arc<Done>),
+}
+
 /// The work a queue flushed (`MetalComputeEvent`).
 pub struct CpuComputeEvent {
-    done: Arc<Done>,
+    done: EventState,
 }
 
 impl CpuComputeEvent {
     /// Waits for the work to complete; its first error, if it had one.
     pub fn await_(&self) -> Result<(), String> {
-        let mut g = self.done.result.lock().unwrap();
-        while g.is_none() {
-            g = self.done.cv.wait(g).unwrap();
+        match &self.done {
+            EventState::Inline(r, s) => {
+                CPU_NANOS.fetch_add((*s * 1e9) as u64, Ordering::Relaxed);
+                r.clone()
+            }
+            EventState::Async(done) => {
+                let mut g = done.result.lock().unwrap();
+                while g.is_none() {
+                    g = done.cv.wait(g).unwrap();
+                }
+                let (r, s) = g.as_ref().unwrap();
+                CPU_NANOS.fetch_add((s * 1e9) as u64, Ordering::Relaxed);
+                r.clone()
+            }
         }
-        let (r, s) = g.as_ref().unwrap();
-        CPU_NANOS.fetch_add((s * 1e9) as u64, Ordering::Relaxed);
-        r.clone()
     }
 
     pub fn is_complete(&self) -> bool {
-        self.done.result.lock().unwrap().is_some()
+        match &self.done {
+            EventState::Inline(..) => true,
+            EventState::Async(done) => done.result.lock().unwrap().is_some(),
+        }
     }
 
     /// The seconds the work took on the root's thread (the work must have completed).
     pub fn gpu_seconds(&self) -> f64 {
-        self.done.result.lock().unwrap().as_ref().map_or(0.0, |(_, s)| *s)
+        match &self.done {
+            EventState::Inline(_, s) => *s,
+            EventState::Async(done) => done.result.lock().unwrap().as_ref().map_or(0.0, |(_, s)| *s),
+        }
     }
 }
 
@@ -796,11 +838,14 @@ enum Grid {
 const POOL_GROUPS: u64 = 32;
 const POOL_TASK_GROUPS: u64 = 4;
 
-/// Runs `f` over ranges of `0..n` (in chunks of at least `grain`) across the shared CPU pool (`rerail_context::cores_map`)
-/// when inside a run; outside any run (standalone tests), runs inline to keep decision 0442's invariant.
+/// Runs `f` over ranges of `0..n` (in chunks of at least `grain`) across the shared CPU pool (`rerail_context::cores_map`):
+/// already on the pool it splits immediately (~5 us); outside a pool it enters `on_cores` only when `n >= POOL_GROUPS`
+/// (or inside a run) so small standalone batches avoid pool wakeup overhead.
 pub fn cores_map(n: usize, grain: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)) {
-    if rerail_context::shared_object().is_some() || rerail_context::on_engine_pool() {
+    if rerail_context::on_engine_pool() {
         rerail_context::cores_map(n, grain, 0, f);
+    } else if rerail_context::shared_object().is_some() || n >= POOL_GROUPS as usize {
+        rerail_context::on_cores(|| rerail_context::cores_map(n, grain, 0, f));
     } else {
         f(0..n);
     }
@@ -813,42 +858,81 @@ struct Argv(Vec<*const u8>);
 // SAFETY: read only, by the launch's groups, while the launch holds what each address names.
 unsafe impl Sync for Argv {}
 
+/// A bound parameter's bytes: inline up to 64 bytes (covers every buffer pointer and `ARGS` struct with zero
+/// heap allocation), falling back to a `Vec<u64>` only for larger aggregates.
+#[derive(Clone)]
+enum ParamVal {
+    Empty,
+    Inline([u64; 8], usize),
+    Heap(Vec<u64>),
+}
+
+impl ParamVal {
+    fn is_empty(&self) -> bool {
+        matches!(self, ParamVal::Empty)
+    }
+
+    fn as_slice(&self) -> &[u64] {
+        match self {
+            ParamVal::Empty => &[],
+            ParamVal::Inline(buf, n) => &buf[..*n],
+            ParamVal::Heap(v) => v,
+        }
+    }
+
+    fn from_u64(v: u64) -> Self {
+        let mut buf = [0u64; 8];
+        buf[0] = v;
+        ParamVal::Inline(buf, 1)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let nw = bytes.len().div_ceil(8).max(1);
+        if nw <= 8 {
+            let mut buf = [0u64; 8];
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            ParamVal::Inline(buf, nw)
+        } else {
+            let mut w = vec![0u64; nw];
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            ParamVal::Heap(w)
+        }
+    }
+}
+
 pub struct CpuBindContext<'a> {
     queue: &'a CpuComputeQueue,
     function: &'a CpuComputeFunction,
-    params: Vec<Vec<u64>>,
+    params: Vec<ParamVal>,
+    /// `(arg_index, byte_offset)` for each `RWLOCAL` argument bound via `set_thread_group_memory`.
+    local_args: Vec<(usize, u64)>,
     shared: u64,
     keep: Vec<CpuBuffer>,
-}
-
-fn words(bytes: &[u8]) -> Vec<u64> {
-    let mut w = vec![0u64; bytes.len().div_ceil(8).max(1)];
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w.as_mut_ptr().cast::<u8>(), bytes.len()) };
-    w
 }
 
 impl CpuBindContext<'_> {
     pub fn set_primitive(&mut self, arg_num: u64, bytes: &[u8]) {
         let want = self.function.param_sizes[arg_num as usize];
         assert_eq!(bytes.len(), want, "{}: argument {arg_num} is {want} bytes, given {}", self.function.name, bytes.len());
-        self.params[arg_num as usize] = words(bytes);
+        self.params[arg_num as usize] = ParamVal::from_bytes(bytes);
     }
 
     pub fn set_buffer(&mut self, arg_num: u64, buffer: &CpuBuffer) {
         self.keep.push(buffer.clone());
-        self.params[arg_num as usize] = vec![buffer.device_address()];
+        self.params[arg_num as usize] = ParamVal::from_u64(buffer.device_address());
     }
 
     pub fn set_buffer_at(&mut self, arg_num: u64, buffer: &CpuBuffer, offset: u64) -> Result<(), String> {
         self.keep.push(buffer.clone());
-        self.params[arg_num as usize] = vec![buffer.device_address() + offset];
+        self.params[arg_num as usize] = ParamVal::from_u64(buffer.device_address() + offset);
         Ok(())
     }
 
     pub fn set_thread_group_memory(&mut self, arg_num: u64, n_bytes: u64) {
         let at = self.shared.next_multiple_of(16);
         self.shared = at + n_bytes;
-        self.params[arg_num as usize] = vec![at];
+        self.params[arg_num as usize] = ParamVal::from_u64(at);
+        self.local_args.push((arg_num as usize, at));
     }
 
     pub fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String> {
@@ -881,7 +965,9 @@ impl CpuBindContext<'_> {
         let threads = block.iter().map(|&b| b as usize).product::<usize>();
         let (entry, name, shared) = (f.entry.clone(), f.name.clone(), self.shared);
         let params = std::mem::take(&mut self.params);
-        self.params = vec![Vec::new(); params.len()];
+        let local_args = std::mem::take(&mut self.local_args);
+        self.params = vec![ParamVal::Empty; params.len()];
+        self.shared = 0;
         let keep = std::mem::take(&mut self.keep);
         // The launching thread's stratum (`stage_prof`, a measurement aid): the tag the threads running its groups take.
         let tag = rerail_ukl_rust::stage_prof::tag();
@@ -897,42 +983,73 @@ impl CpuBindContext<'_> {
             }
             let entry = match entry {
                 Run::Compiled(e) => e,
-                Run::Interpreted(i) => return i.launch(&name, &params, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}")),
+                Run::Interpreted(i) => {
+                    let owned: Vec<Vec<u64>> = params.iter().map(|p| p.as_slice().to_vec()).collect();
+                    return i.launch(&name, &owned, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}"));
+                }
                 Run::Host(k) => {
-                    // Its threadgroup memory is its own (`tg`, its `SHARED` rows'): a row of the launch's has no place.
-                    if shared != 0 {
-                        return Err(format!("{name} on the CPU: its Rust takes no threadgroup row of the launch's"));
-                    }
                     // The shim's two arguments past the kernel's: no groups' counts (the device read them), and the
                     // first group's position 0.
                     let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
-                    let mut argv: Vec<*const u8> = params.iter().map(|p| p.as_ptr().cast::<u8>()).collect();
-                    argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
-                    // A kernel's panic is its launch's error: the queue's thread goes on, and its waiters hear of it.
-                    // Its groups run across the cores, in no order, as a GPU runs them: what one group writes that
-                    // another reads is written atomically, as in the kernel's UKL (the join program's claims, counters,
-                    // arena and `ctl`, decision 0648), and no group waits on another.
-                    let argv = &Argv(argv);
+                    let mut base_argv: Vec<*const u8> = params.iter().map(|p| p.as_slice().as_ptr().cast::<u8>()).collect();
+                    base_argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
+                    let base_argv = &Argv(base_argv);
+                    let local_args = &local_args;
                     let groups = grid.iter().map(|&g| u64::from(g)).product::<u64>();
-                    let one = |i: u64| {
-                        let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
-                        let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
-                        let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
-                        // SAFETY: `argv` holds the kernel's arguments as its rows bound them (each buffer's address,
-                        // each value's bytes), and the shim's two; it outlives the launch's groups.
-                        let was = rerail_ukl_rust::stage_prof::set_tag(tag);
-                        unsafe { k(argv.0.as_ptr(), &l) };
-                        rerail_ukl_rust::stage_prof::set_tag(was);
+                    let run_range = |range: std::ops::Range<usize>| {
+                        if shared == 0 {
+                            let was = rerail_ukl_rust::stage_prof::set_tag(tag);
+                            for idx in range {
+                                let i = idx as u64;
+                                let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
+                                let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
+                                let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
+                                unsafe { k(base_argv.0.as_ptr(), &l) };
+                            }
+                            rerail_ukl_rust::stage_prof::set_tag(was);
+                        } else {
+                            thread_local! {
+                                static LOCAL_TG: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
+                            }
+                            LOCAL_TG.with(|cell| {
+                                let mut tg = cell.borrow_mut();
+                                let need_u128 = (shared as usize).div_ceil(16).max(1);
+                                if tg.len() < need_u128 {
+                                    tg.resize(need_u128, 0u128);
+                                }
+                                let tg_base = tg.as_mut_ptr() as u64;
+                                let mut local_ptrs: Vec<u64> = local_args.iter().map(|&(_, off)| tg_base + off).collect();
+                                let mut argv = base_argv.0.clone();
+                                for (idx_in_local, &(arg_idx, _)) in local_args.iter().enumerate() {
+                                    argv[arg_idx] = (&raw const local_ptrs[idx_in_local]).cast::<u8>();
+                                }
+                                let was = rerail_ukl_rust::stage_prof::set_tag(tag);
+                                for idx in range {
+                                    let i = idx as u64;
+                                    let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
+                                    let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
+                                    let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
+                                    unsafe { k(argv.as_ptr(), &l) };
+                                }
+                                rerail_ukl_rust::stage_prof::set_tag(was);
+                                let _ = &mut local_ptrs;
+                            });
+                        }
                     };
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        // A launch of few groups on this thread: waking the pool's threads for it costs more than its
-                        // groups (a recursive stratum's rounds are thousands of launches of a few groups each).
-                        if groups < POOL_GROUPS {
-                            (0..groups).for_each(one);
+                        let on_pool = rerail_context::on_engine_pool();
+                        let should_par = if on_pool {
+                            groups >= 2 && (groups >= POOL_GROUPS || groups * (threads as u64) >= 128 || (groups >= 4 && threads >= 8))
                         } else {
-                            // Offered to the cores (`cores_map`): the threads free take its groups' tasks as they
-                            // finish theirs, this one too; its flusher's run's machine's.
-                            rerail_context::cores_map(groups as usize, POOL_TASK_GROUPS as usize, 0, |r| r.for_each(|i| one(i as u64)));
+                            groups >= POOL_GROUPS
+                        };
+                        if !should_par {
+                            run_range(0..groups as usize);
+                        } else {
+                            let grain = if groups < 64 { 1 } else { POOL_TASK_GROUPS as usize };
+                            rerail_context::on_cores(|| {
+                                rerail_context::cores_map(groups as usize, grain, 0, run_range);
+                            });
                         }
                     }));
                     return ran.map_err(|p| {
@@ -948,7 +1065,7 @@ impl CpuBindContext<'_> {
             // A stack for each thread of each resident group, and, past one group, one for each group's own coroutine.
             let (stacks, stride) = w.stacks(threads * resident + if resident > 1 { resident } else { 0 });
             let mut error = vec![0 as c_char; 1024];
-            let ptrs: Vec<*const c_void> = params.iter().map(|p| p.as_ptr().cast::<c_void>()).collect();
+            let ptrs: Vec<*const c_void> = params.iter().map(|p| p.as_slice().as_ptr().cast::<c_void>()).collect();
             let launch = Launch {
                 grid,
                 block,

@@ -79,22 +79,22 @@ UKL_DEFINE_KERNEL(randomforest_kernels, testFeatureKernel,
                   RWLOCAL,  W,               w,                 "[maxLocalBuckets]",
                   RWBUFFER, W,               partitionBuckets,  "[numBuckets]",
                   GID0,     uint32_t,        gid0,              ,
+                  GSZ0,     uint32_t,        gsz0,              ,
                   GID1,     uint32_t,        gid1,              ,
-                  GSZ1,     uint32_t,        gsz1,              ,
-                  LID1,     uint32_t,        lid1,              ,
-                  LSZ1,     uint32_t,        lsz1,              ,
+                  LID0,     uint32_t,        lid0,              ,
+                  LSZ0,     uint32_t,        lsz0,              ,
                   DOMAIN, uint32_t, fidx,            "[numActiveFeatures]",
                   DOMAIN, uint32_t, rowNum,          "[numRows]",
                   TUNE,   uint32_t, localBucketMem,  16384,
                   TUNE,   uint32_t, maxLocalBuckets, "localBucketMem / 12",
                   TUNE,   uint32_t, threadsPerBlock, 256,
                   TUNE,   uint32_t, blocksPerGrid,   32,
-                  GRID,   uint32_t, groups,          "[numActiveFeatures,blocksPerGrid]",
-                  GRID,   uint32_t, threads,         "[1,threadsPerBlock]")
+                  GRID,   uint32_t, groups,          "[blocksPerGrid,numActiveFeatures]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock,1]")
 {
     testFeatureImpl(decodedRows, args.numRows, bucketData, bucketDataOffsets, bucketNumbers,
                     bucketEntryBits, activeFeatureList, w, args.maxLocalBuckets, partitionBuckets,
-                    gid0, lid1, lsz1, gid1, gsz1);
+                    gid1, lid0, lsz0, gid0, gsz0);
 }
 
 typedef struct GetPartitionSplitsArgs {
@@ -222,16 +222,16 @@ UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsKernel,
                   RWBUFFER,    uint32_t,         numNonZeroDirectionIndices, "[1]",
                   CONSTBUFFER, uint8_t,          smallSideIndexes,           "[numActivePartitions]",
                   GID0,        uint32_t,         gid0,                       ,
-                  GSZ0,        uint32_t,         gsz0,                       ,
                   GID1,        uint32_t,         gid1,                       ,
+                  GSZ1,        uint32_t,         gsz1,                       ,
                   DOMAIN, uint32_t, bucket,              "[numActiveBuckets]",
                   TUNE,   uint32_t, gridBlockSize,       64,
                   TUNE,   uint32_t, numPartitionsAtOnce, 256,
-                  GRID,   uint32_t, groups,              "[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]",
-                  GRID,   uint32_t, threads,             "[1,gridBlockSize]")
+                  GRID,   uint32_t, groups,              "[ceilDiv(numActiveBuckets,gridBlockSize),numPartitionsAtOnce]",
+                  GRID,   uint32_t, threads,             "[gridBlockSize,1]")
 {
     clearBucketsImpl(treeTrainingInfo, treeDepthInfo, buckets, wAll, numNonZeroDirectionIndices,
-                     smallSideIndexes, gid0, gsz0, gid1);
+                     smallSideIndexes, gid1, gsz1, gid0);
 }
 
 // Second part: per feature plus wAll, transfer examples. [rowNumber]
@@ -337,16 +337,16 @@ UKL_DEFINE_KERNEL(randomforest_kernels, fixupBucketsKernel,
                   ROBUFFER, PartitionInfo,    partitionInfo,    "[np]",
                   ROBUFFER, uint8_t,          smallSideIndexes, "[newNumPartitions]",
                   GID0,     uint32_t,         gid0,             ,
-                  GSZ0,     uint32_t,         gsz0,             ,
                   GID1,     uint32_t,         gid1,             ,
+                  GSZ1,     uint32_t,         gsz1,             ,
                   DOMAIN, uint32_t, bucket,              "[numActiveBuckets]",
                   TUNE,   uint32_t, gridBlockSize,       64,
                   TUNE,   uint32_t, numPartitionsAtOnce, 256,
-                  GRID,   uint32_t, groups,              "[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]",
-                  GRID,   uint32_t, threads,             "[1,gridBlockSize]")
+                  GRID,   uint32_t, groups,              "[ceilDiv(numActiveBuckets,gridBlockSize),numPartitionsAtOnce]",
+                  GRID,   uint32_t, threads,             "[gridBlockSize,1]")
 {
     fixupBucketsImpl(treeTrainingInfo, treeDepthInfo, buckets, wAll, partitionInfo, smallSideIndexes,
-                     gid1, gid0, gsz0);
+                     gid0, gid1, gsz1);
 }
 
 typedef struct PredictForestArgs {
@@ -423,6 +423,79 @@ UKL_DEFINE_KERNEL(randomforest_kernels, predictValuesForestKernel,
                             columns, numbers, codes, splitKeys, codeTables,
                             nodes, subsets, forestTreeStart, treeRoots, treeWeights, leafPreds,
                             predictionsOut, partials, group, tid, ntid);
+}
+
+typedef struct PredictForest1LaneArgs {
+    uint32_t numItems;
+    uint32_t numForests;
+    uint32_t numFeatures;
+    uint32_t maxDepth;
+    uint32_t lanesPerRow;
+    uint32_t columnStride;
+} PredictForest1LaneArgs;
+UKL_REFLECT_STRUCT(PredictForest1LaneArgs, numItems, numForests, numFeatures, maxDepth, lanesPerRow, columnStride)
+
+// Zero-barrier, zero-RWLOCAL forest prediction (1-lane direct or single-warp shuffle reduction).
+UKL_DEFINE_KERNEL(randomforest_kernels, predictForest1LaneKernel,
+                  ARGS,     PredictForest1LaneArgs, args,            ,
+                  ROBUFFER, uint32_t,               bucketData,      "[bucketDataLength]",
+                  ROBUFFER, uint32_t,               featureBits,     "[numFeatures]",
+                  ROBUFFER, PredictNode,            nodes,           "[numNodes]",
+                  ROBUFFER, uint32_t,               subsets,         "[numSubsetWords]",
+                  ROBUFFER, uint32_t,               forestTreeStart, "[numForests + 1]",
+                  ROBUFFER, int32_t,                treeRoots,       "[numTrees]",
+                  ROBUFFER, float,                  treeWeights,     "[numTrees]",
+                  ROBUFFER, float,                  leafPreds,       "[numLeafPreds]",
+                  RWBUFFER, float,                  predictionsOut,  "[numItems * 2]",
+                  TGID0,    uint32_t,               group,           ,
+                  LID0,     uint32_t,               tid,             ,
+                  LSZ0,     uint32_t,               ntid,            ,
+                  DOMAIN, uint32_t, item,            "[numItems]",
+                  TUNE,   uint32_t, threadsPerGroup, 128,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numItems,threadsPerGroup / lanesPerRow)]",
+                  GRID,   uint32_t, threads,         "[threadsPerGroup]")
+{
+    predictForest1LaneImpl(args.numItems, args.numForests, args.numFeatures, args.maxDepth, args.lanesPerRow, args.columnStride,
+                           bucketData, featureBits, nodes, subsets, forestTreeStart, treeRoots, treeWeights, leafPreds,
+                           predictionsOut, group, tid, ntid);
+}
+
+typedef struct PredictValuesForest1LaneArgs {
+    uint32_t numItems;
+    uint32_t numForests;
+    uint32_t numFeatures;
+    uint32_t maxDepth;
+    uint32_t lanesPerRow;
+} PredictValuesForest1LaneArgs;
+UKL_REFLECT_STRUCT(PredictValuesForest1LaneArgs, numItems, numForests, numFeatures, maxDepth, lanesPerRow)
+
+// Zero-barrier, zero-RWLOCAL fused bucketize + forest prediction (numFeatures <= 16).
+UKL_DEFINE_KERNEL(randomforest_kernels, predictValuesForest1LaneKernel,
+                  ARGS,     PredictValuesForest1LaneArgs, args,            ,
+                  ROBUFFER, uint32_t,                     columns,         "[numFeatures * 8]",
+                  ROBUFFER, uint64_t,                     numbers,         "[numNumbers]",
+                  ROBUFFER, uint32_t,                     codes,           "[numCodes]",
+                  ROBUFFER, int64_t,                      splitKeys,       "[numSplitKeys]",
+                  ROBUFFER, uint32_t,                     codeTables,      "[numTableEntries]",
+                  ROBUFFER, PredictNode,                  nodes,           "[numNodes]",
+                  ROBUFFER, uint32_t,                     subsets,         "[numSubsetWords]",
+                  ROBUFFER, uint32_t,                     forestTreeStart, "[numForests + 1]",
+                  ROBUFFER, int32_t,                      treeRoots,       "[numTrees]",
+                  ROBUFFER, float,                        treeWeights,     "[numTrees]",
+                  ROBUFFER, float,                        leafPreds,       "[numLeafPreds]",
+                  RWBUFFER, float,                        predictionsOut,  "[numItems * 2]",
+                  TGID0,    uint32_t,                     group,           ,
+                  LID0,     uint32_t,                     tid,             ,
+                  LSZ0,     uint32_t,                     ntid,            ,
+                  DOMAIN, uint32_t, item,            "[numItems]",
+                  TUNE,   uint32_t, threadsPerGroup, 128,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numItems,threadsPerGroup / lanesPerRow)]",
+                  GRID,   uint32_t, threads,         "[threadsPerGroup]")
+{
+    predictValuesForest1LaneImpl(args.numItems, args.numForests, args.numFeatures, args.maxDepth, args.lanesPerRow,
+                                 columns, numbers, codes, splitKeys, codeTables,
+                                 nodes, subsets, forestTreeStart, treeRoots, treeWeights, leafPreds,
+                                 predictionsOut, group, tid, ntid);
 }
 
 typedef struct NumericBucketsArgs {
@@ -745,11 +818,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsOrdinalBatchKernel,
                   LSZ0,        uint32_t,                           lsz0,                   ,
                   TGID1,       uint32_t,                           tgid1,                  ,
                   TGID2,       uint32_t,                           tgid2,                  ,
-                  DOMAIN, uint32_t, part,   "[maxPartitions]",
-                  DOMAIN, uint32_t, fidx,   "[maxNaf]",
-                  DOMAIN, uint32_t, slot,   "[curBatch]",
-                  GRID,   uint32_t, groups, "[min(maxPartitions,256),maxNaf,curBatch]",
-                  GRID,   uint32_t, threads,"[32,1,1]")
+                  DOMAIN, uint32_t, part,           "[maxPartitions]",
+                  DOMAIN, uint32_t, fidx,           "[maxNaf]",
+                  DOMAIN, uint32_t, slot,           "[curBatch]",
+                  TUNE,   uint32_t, ordinalThreads, 32,
+                  GRID,   uint32_t, groups,         "[min(maxPartitions,256),maxNaf,curBatch]",
+                  GRID,   uint32_t, threads,        "[ordinalThreads,1,1]")
 {
     getPartitionSplitsOrdinalBatchImpl(args.curBatch, args.nf, args.maxNaf, args.maxNab, args.width, args.maskWords,
                                        treeTrainingInfo, bucketNumbers, activeFeatureList, featureIsOrdinal,
@@ -891,9 +965,10 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bestSplitAndAssignBatchKernel,
                   SHARED,   uint32_t,                    sharedBase,                1,
                   TGID0,    uint32_t,                    tgid0,                     ,
                   LID0,     uint16_t,                    lid0,                      ,
-                  DOMAIN, uint32_t, slot,    "[curBatch]",
-                  GRID,   uint32_t, groups,  "[curBatch]",
-                  GRID,   uint32_t, threads, "[128]")
+                  DOMAIN, uint32_t, slot,          "[curBatch]",
+                  TUNE,   uint32_t, assignThreads, 128,
+                  GRID,   uint32_t, groups,        "[curBatch]",
+                  GRID,   uint32_t, threads,       "[assignThreads]")
 {
     bestSplitAndAssignBatchImpl(args.curBatch, args.batchTreeOffset, args.levels,
                                 args.maxNaf, args.maxSubNaf, args.width, args.doAssign, args.hasSubsets,
@@ -924,21 +999,21 @@ UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsBatchKernel,
                   RWBUFFER,    W,                     wAll,                       "[curBatch * width]",
                   RWBUFFER,    uint32_t,              chunkMask,                  "[curBatch * width * maskWords]",
                   RWBUFFER,    uint32_t,              numNonZeroDirectionIndices, "[curBatch]",
-                  TGID0,    uint32_t,              tgid0,                      ,
-                  GSZ0,     uint32_t,              gsz0,                       ,
-                  GID1,     uint32_t,              gid1,                       ,
+                  GID0,     uint32_t,              gid0,                       ,
+                  TGID1,    uint32_t,              tgid1,                      ,
+                  GSZ1,     uint32_t,              gsz1,                       ,
                   TGID2,    uint32_t,              tgid2,                      ,
-                  DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, bucket,        "[maxNab]",
+                  DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, slot,          "[curBatch]",
                   TUNE,   uint32_t, gridBlockSize, 256,
-                  GRID,   uint32_t, groups,        "[min(maxPartitions,256),ceilDiv(maxNab,gridBlockSize),curBatch]",
-                  GRID,   uint32_t, threads,       "[1,gridBlockSize,1]")
+                  GRID,   uint32_t, groups,        "[ceilDiv(maxNab,gridBlockSize),min(maxPartitions,256),curBatch]",
+                  GRID,   uint32_t, threads,       "[gridBlockSize,1,1]")
 {
     clearBucketsBatchImpl(args.curBatch, args.maxNab, args.width, args.maskWords,
                           treeTrainingInfo, treeDepthInfo, continuingParts, treeNumContinuing,
                           buckets, wAll, chunkMask, numNonZeroDirectionIndices,
-                          tgid0, gsz0, gid1, tgid2);
+                          tgid1, gsz1, gid0, tgid2);
 }
 
 typedef struct UpdatePartitionNumbersBatchArgs {
@@ -1060,22 +1135,22 @@ UKL_DEFINE_KERNEL(randomforest_kernels, fixupBucketsBatchKernel,
                   RWBUFFER,    W,                     buckets,          "[curBatch * width * maxNab]",
                   RWBUFFER,    W,                     wAll,             "[curBatch * width]",
                   ROBUFFER,    uint32_t,              chunkMask,        "[curBatch * width * maskWords]",
-                  TGID0,       uint32_t,              tgid0,            ,
-                  GSZ0,        uint32_t,              gsz0,             ,
-                  GID1,        uint32_t,              gid1,             ,
+                  GID0,        uint32_t,              gid0,             ,
+                  TGID1,       uint32_t,              tgid1,            ,
+                  GSZ1,        uint32_t,              gsz1,             ,
                   TGID2,       uint32_t,              tgid2,            ,
-                  DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, bucket,        "[maxNab]",
+                  DOMAIN, uint32_t, part,          "[maxPartitions]",
                   DOMAIN, uint32_t, slot,          "[curBatch]",
                   TUNE,   uint32_t, gridBlockSize, 256,
-                  GRID,   uint32_t, groups,        "[min(maxPartitions,256),ceilDiv(maxNab,gridBlockSize),curBatch]",
-                  GRID,   uint32_t, threads,       "[1,gridBlockSize,1]")
+                  GRID,   uint32_t, groups,        "[ceilDiv(maxNab,gridBlockSize),min(maxPartitions,256),curBatch]",
+                  GRID,   uint32_t, threads,       "[gridBlockSize,1,1]")
 {
     fixupBucketsBatchImpl(args.curBatch, args.maxNab, args.width, args.maskWords,
                           treeTrainingInfo, treeDepthInfo,
                           continuingParts, continuingParents, treeNumContinuing,
                           buckets, wAll, chunkMask,
-                          gid1, tgid0, gsz0, tgid2);
+                          gid0, tgid1, gsz1, tgid2);
 }
 
 typedef struct CopyContinuationBatchArgs {

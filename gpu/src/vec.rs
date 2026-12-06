@@ -21,6 +21,11 @@ pub fn on(device: &Device) -> bool {
     matches!(device, Device::Cpu(_))
 }
 
+/// The CPU SIMD group width (`rerail_ukl_rust::cpu_group`: 16 on AVX-512, 8 on NEON/AVX2/WASM).
+pub fn cpu_group() -> u32 {
+    rerail_ukl_rust::cpu_group()
+}
+
 /// How the vector path runs a kernel's code tape: `RERAIL_CPU_EXEC` (`vec`, `jit` or `ssa`), else its SSA compiled.
 fn exec() -> rerail_ukl_vec::run::Exec {
     match std::env::var("RERAIL_CPU_EXEC").as_deref() {
@@ -48,12 +53,18 @@ pub fn library(name: &str, path: &str, text: &str, defines: &[(&str, &str)]) -> 
     Ok(ComputeFunctionLibrary::Cpu(CpuComputeFunctionLibrary::interpreted(Arc::new(Interpreted { program, key, kernels: Mutex::default() }), name)))
 }
 
+struct PreparedKernel {
+    vk: Arc<Kernel>,
+    /// For each bound argument (in kernel parameter order), whether it is `RWLOCAL`/`LOCAL` (`true`) or `Bytes` (`false`).
+    is_local: Vec<bool>,
+}
+
 struct Interpreted {
     program: Program,
     /// The store's key of its source (`crate::store`): with a kernel's name, its code tape's.
     key: String,
-    /// Each kernel's vector tape, made on its first launch, or why it is refused.
-    kernels: Mutex<HashMap<String, Result<Arc<Kernel>, String>>>,
+    /// Each kernel's vector tape and parsed argument kinds, made on its first launch, or why it is refused.
+    kernels: Mutex<HashMap<String, Result<Arc<PreparedKernel>, String>>>,
 }
 
 impl Interpreted {
@@ -123,22 +134,35 @@ impl CpuInterpreter for Interpreted {
     }
 
     fn launch(&self, kernel: &str, params: &[Vec<u64>], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String> {
-        let k = self.program.kernel(kernel).ok_or_else(|| format!("no kernel {kernel}"))?;
-        let rows = rerail_device::rows::split_top(self.params(kernel)?);
-        let mut args = Vec::with_capacity(params.len() + 2);
-        let mut at = 0;
-        for row in rows.chunks(4) {
-            if !is_argument(row[0]) {
-                continue;
+        let prepared = {
+            let mut map = self.kernels.lock().map_err(|_| "a kernel's vectorizing panicked".to_string())?;
+            if let Some(res) = map.get(kernel) {
+                res.clone()?
+            } else {
+                let res = (|| -> Result<Arc<PreparedKernel>, String> {
+                    let k = self.program.kernel(kernel).ok_or_else(|| format!("no kernel {kernel}"))?;
+                    let rows = rerail_device::rows::split_top(self.params(kernel)?);
+                    let is_local: Vec<bool> = rows
+                        .chunks(4)
+                        .filter(|row| is_argument(row[0]))
+                        .map(|row| matches!(row[0], "RWLOCAL" | "LOCAL"))
+                        .collect();
+                    let vk = self.vectorized(kernel, k)?;
+                    Ok(Arc::new(PreparedKernel { vk, is_local }))
+                })();
+                map.insert(kernel.to_string(), res.clone());
+                res?
             }
+        };
+        let mut args = Vec::with_capacity(prepared.is_local.len() + 2);
+        for (at, &local) in prepared.is_local.iter().enumerate() {
             let words = params.get(at).ok_or_else(|| format!("{kernel}: argument {at} not given"))?;
-            args.push(if matches!(row[0], "RWLOCAL" | "LOCAL") { Arg::Local(words[0]) } else { Arg::Bytes(words.iter().flat_map(|w| w.to_le_bytes()).collect()) });
-            at += 1;
+            args.push(if local { Arg::Local(words[0]) } else { Arg::Bytes(words.iter().flat_map(|w| w.to_le_bytes()).collect()) });
         }
         // The entry's indirect counts (`__ukl_groups`, `__ukl_groups_at`): none, the device read them (`launch_indirect`).
         args.push(Arg::Bytes(vec![0; 8]));
         args.push(Arg::Bytes(vec![0; 4]));
-        let vk = self.kernels.lock().map_err(|_| "a kernel's vectorizing panicked".to_string())?.entry(kernel.to_string()).or_insert_with(|| self.vectorized(kernel, k)).clone()?;
+        let vk = &prepared.vk;
         // The groups that run together: the coroutines' count (`compute_kernel_cpu::resident_groups`).
         let resident = crate::compute_kernel_cpu::resident_groups(block.iter().map(|&b| b as usize).product());
         let exec = exec();

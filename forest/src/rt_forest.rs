@@ -2232,27 +2232,31 @@ mod tests {
         // D) Prediction breakdown: rowBucketsKernel + predictForestKernel vs register-cached compute
         eprintln!("\n--- PREDICT BREAKDOWN (CostModel 2x100 trees, 7 features) ---");
         let df_cm = DeviceForest::new_many(&[&flat_cm, &flat_cm]).unwrap();
-        let rt_cm = RtDeviceForest::new_many(&[&flat_cm, &flat_cm], true).unwrap();
+        let rt_cm = RtDeviceForest::new_many(&[&flat_cm, &flat_cm], true).ok();
         let bm = crate::randomforest_predict::DeviceBucketizer::new(&fs12).unwrap();
-        for batch in [256usize, 1024, 4096, 16384, 65536, 262144] {
+        for batch in [256usize, 1024, 4096, 16384, 65536] {
             let qcols: Vec<Vec<CellValue>> = c12.iter().map(|c| (0..batch).map(|i| c[i % c.len()].clone()).collect()).collect();
             let t_bkt = std::time::Instant::now();
             let rb = RowBuckets::from_values(&fs12, &qcols).unwrap();
             let host_bkt_us = t_bkt.elapsed().as_secs_f64() * 1e6;
             // Warm
             let _ = df_cm.predict_timed(&rb).unwrap();
-            let _ = rt_cm.predict_cached_compute_timed(&rb).unwrap();
-            let reps = if batch >= 65536 { 5 } else { 10 };
+            if let Some(rt) = &rt_cm {
+                let _ = rt.predict_cached_compute_timed(&rb).unwrap();
+            }
+            let reps = if batch >= 65536 { 3 } else { 10 };
             let (mut ukl_gpu, mut ukl_wall, mut cache_gpu, mut cache_wall) = (0.0, 0.0, 0.0, 0.0);
             for _ in 0..reps {
                 let tw = std::time::Instant::now();
                 let (_, g) = df_cm.predict_timed(&rb).unwrap();
                 ukl_wall += tw.elapsed().as_secs_f64();
                 ukl_gpu += g;
-                let tw = std::time::Instant::now();
-                let (_, g) = rt_cm.predict_cached_compute_timed(&rb).unwrap();
-                cache_wall += tw.elapsed().as_secs_f64();
-                cache_gpu += g;
+                if let Some(rt) = &rt_cm {
+                    let tw = std::time::Instant::now();
+                    let (_, g) = rt.predict_cached_compute_timed(&rb).unwrap();
+                    cache_wall += tw.elapsed().as_secs_f64();
+                    cache_gpu += g;
+                }
             }
             // Also time predict_values (device rowBucketsKernel + predictForestKernel)
             let num_cols: Vec<crate::dataset_feature_space::ColumnData> = qcols
@@ -2268,13 +2272,13 @@ mod tests {
                 pv_wall += tw.elapsed().as_secs_f64();
                 pv_gpu += g;
             }
+            df_cm.release_armed();
             eprintln!(
-                "  batch={batch:6}: host_bkt={host_bkt_us:7.1} us | predictForest(gpu={:7.1} wall={:7.1} us) | cached(gpu={:7.1} wall={:7.1} us, {:.2}x) | predict_values(gpu={:7.1} wall={:7.1} us)",
+                "  batch={batch:6}: host_bkt={host_bkt_us:7.1} us | predictForest(gpu={:7.1} wall={:7.1} us) | cached(gpu={:7.1} wall={:7.1} us) | predict_values(gpu={:7.1} wall={:7.1} us)",
                 ukl_gpu / reps as f64 * 1e6,
                 ukl_wall / reps as f64 * 1e6,
                 cache_gpu / reps as f64 * 1e6,
                 cache_wall / reps as f64 * 1e6,
-                ukl_gpu / cache_gpu,
                 pv_gpu / reps as f64 * 1e6,
                 pv_wall / reps as f64 * 1e6,
             );

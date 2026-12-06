@@ -232,7 +232,7 @@ unsafe fn b0_mix_lanes_p(cx: Cx, k: R<8>) {
 			v62 = cne_r(and_r(v59, splat(1u32 as u32)), R([vdupq_n_u32(0); 8]));
 			v63 = bic_r(v53, v62);
 			v65 = add_r(mul_r(v59, splat(3u32 as u32)), splat(1u32 as u32));
-			v67 = bsl_r(v63, R(core::array::from_fn(|r| vshlq_u32(v59.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))))), v65);
+			v67 = bsl_r(v63, R(core::array::from_fn::<_, 8, _>(|r| vshlq_u32(v59.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))))), v65);
 			v69 = clt_r(v59, splat(4026531840u32 as u32));
 			v70 = and_r(v53, v69);
 			v72 = bsl_r(v70, add_r(v67, v59), v67);
@@ -420,7 +420,7 @@ unsafe fn b0_mix_lanes_f(cx: Cx) {
 			v61 = cne_r(and_r(v58, splat(1u32 as u32)), R([vdupq_n_u32(0); 8]));
 			v62 = bic_r(v52, v61);
 			v64 = add_r(mul_r(v58, splat(3u32 as u32)), splat(1u32 as u32));
-			v66 = bsl_r(v62, R(core::array::from_fn(|r| vshlq_u32(v58.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))))), v64);
+			v66 = bsl_r(v62, R(core::array::from_fn::<_, 8, _>(|r| vshlq_u32(v58.0[r], vdupq_n_s32(-(((1u32 as u32) % 32) as i32))))), v64);
 			v68 = clt_r(v58, splat(4026531840u32 as u32));
 			v69 = and_r(v52, v68);
 			v71 = bsl_r(v69, add_r(v66, v58), v66);

@@ -1,0 +1,39 @@
+//! `updatePartitionNumbersBatchKernel` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
+//! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.
+
+//!
+//! Groups of one chunk: Shuffle in `updatePartitionNumbersBatchKernel`.
+
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+
+use crate::Launch;
+use core::arch::aarch64::*;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use rerail_ukl_lanes::neon::w8::*;
+use super::shared::*;
+
+/// The group `l.group`'s threads, 8 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
+/// a value's bytes).
+///
+/// # Safety
+///
+/// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
+pub unsafe fn updatePartitionNumbersBatchKernel_w8(argv: *const *const u8, l: &Launch) {
+	let n = l.block[0] * l.block[1] * l.block[2];
+	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
+	assert!(n == 8, "updatePartitionNumbersBatchKernel: a group of one SIMD group (8 threads)");
+	let mut tgm = core::mem::MaybeUninit::<[u64; 4]>::uninit();
+	let tg = tgm.as_mut_ptr() as *mut u8;
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 35840);
+	for c in 0..n.div_ceil(8) as usize {
+		let lid0 = (c * 8) as u32;
+		let fp = frames;
+		
+		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
+		if lid0 + 8 <= n {
+			ia83c4fb5e0f8607d(cx);
+		} else {
+			i9bbc9e99248252c1(cx, clt_r(iota(lid0), splat(n)));
+		}
+	}
+}

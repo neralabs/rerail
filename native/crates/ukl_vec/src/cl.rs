@@ -116,6 +116,9 @@ pub struct Compiled {
     /// Whether its SIMD groups wait for each other (a barrier, a poll): the runtime runs them as fibers then, and
     /// else calls each SIMD group's code in turn.
     pub waits: bool,
+    /// Whether the kernel polls another threadgroup's progress (`Yield`): only yielding kernels require co-scheduled
+    /// resident groups; barrier-only kernels have independent threadgroups and fan out across CPU cores.
+    pub yields: bool,
     /// Each function's machine code as text (`compile_listed`; the kernel's for a chunk whose lanes all run last),
     /// else none.
     pub listing: Vec<String>,
@@ -311,6 +314,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
     }
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
+    let yields = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Yield)));
     // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
     // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
     let mut can_fail: Vec<bool> = ssa
@@ -353,7 +357,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     let mut ctx = module.make_context();
     // The kernel's function again for a chunk whose lanes all run (`Cg::full`), after the SSA's functions.
     let full_id = module.declare_function("full", Linkage::Local, &sigs[0]).map_err(|e| Error(format!("{name}: {e}")))?;
-    let mut kept = Some(Kept::new(w | u32::from(chunked) << 16 | u32::from(waits) << 17, ssa.funcs.len() + 2));
+    let mut kept = Some(Kept::new(w | u32::from(chunked) << 16 | u32::from(waits) << 17 | u32::from(yields) << 18, ssa.funcs.len() + 2));
     // A development hook: each machine instruction's SSA value, to the file `RERAIL_UKL_VEC_CL_MAP` names (appended),
     // for a profile of the compiled code: `start end kernel function value operation`.
     let map = std::env::var("RERAIL_UKL_VEC_CL_MAP").ok();
@@ -537,7 +541,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             let _ = fh.write_all(out.as_bytes());
         }
     }
-    Ok((Compiled { _module: module, entry, width: w, chunked, waits, listing }, kept.map(|k| k.out)))
+    Ok((Compiled { _module: module, entry, width: w, chunked, waits, yields, listing }, kept.map(|k| k.out)))
 }
 
 /// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, its
@@ -558,7 +562,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL002";
+const KEPT: &[u8; 8] = b"UKLCL003";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -617,7 +621,7 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
     }
     let u32_of = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
     let wc = u32_of(take(4)?);
-    let (w, chunked, waits) = (wc & 0xffff, wc >> 16 & 1 == 1, wc >> 17 & 1 == 1);
+    let (w, chunked, waits, yields) = (wc & 0xffff, wc >> 16 & 1 == 1, wc >> 17 & 1 == 1, wc >> 18 & 1 == 1);
     let n = u32_of(take(4)?) as usize;
     if n == 0 {
         return None;
@@ -650,7 +654,7 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
     module.finalize_definitions().ok()?;
     // SAFETY: the kept form's last function is its entry, of `Entry`'s signature.
     let entry = unsafe { std::mem::transmute::<*const u8, Entry>(module.get_finalized_function(*ids.last()?)) };
-    Some(Compiled { _module: module, entry, width: w, chunked, waits, listing: Vec::new() })
+    Some(Compiled { _module: module, entry, width: w, chunked, waits, yields, listing: Vec::new() })
 }
 
 /// The address space a kernel's code is in: one arena, so a call of one of its functions by another is in a direct
@@ -4272,7 +4276,9 @@ impl<'a, 'b> Cg<'a, 'b> {
         let per = self.r.lanes_of(m);
         // A lane of the register's lane type: loaded into its vector (`load_lane`), in order with the other loads,
         // its first lane's splat (`ld1r`); no lane's value held apart from the vector (decision 0756).
-        if matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && t.lane_bits() == 8 * m.bytes() {
+        // Cranelift's x64 ISLE backend does not implement `load_lane` for float vectors (`F32X4`/`F64X2`), so keep
+        // float loads on `load` + `insertlane` on non-aarch64 targets.
+        if matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && (!m.float() || cfg!(target_arch = "aarch64")) && t.lane_bits() == 8 * m.bytes() {
             let lt = t.lane_type();
             return (0..n as u32)
                 .map(|p| {

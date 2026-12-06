@@ -11,6 +11,7 @@
 //!
 //! A prediction is the two labels' weighted leaf distributions (label 1's is the probability the row is true).
 
+#[cfg(test)]
 use rerail_context::CarriedExt;
 use std::collections::HashMap;
 
@@ -71,17 +72,22 @@ impl Forest {
     }
 
     /// The predictions on the host: the committee, each tree routing the row by its buckets.
+    /// Retired from production now that UglyKL CPU AOT/JIT handles CPU prediction; kept as a test oracle.
+    #[cfg(test)]
     pub fn predict_host(&self, rows: &RowBuckets) -> Result<Vec<[f32; 2]>, String> {
         HostForest::new(self).predict(rows)
     }
 }
 
 /// The committee on the host, built once (its trees and the features' columns), predicting batch after batch.
+/// Retired from production; kept under `#[cfg(test)]` as a reference oracle for device parity tests.
+#[cfg(test)]
 pub struct HostForest {
     committee: Committee,
     index: std::collections::HashMap<crate::jml::feature::Feature, usize>,
 }
 
+#[cfg(test)]
 impl HostForest {
     pub fn new(forest: &Forest) -> Self {
         let mut index = std::collections::HashMap::new();
@@ -313,6 +319,25 @@ pub fn lanes_per_row(num_rows: usize, num_trees: usize) -> u32 {
     let want = (65536 / num_rows.max(1)).clamp(1, group).min(num_trees.max(1).next_power_of_two());
     // The largest power of 2 not above `want`.
     1 << (usize::BITS - 1 - want.leading_zeros())
+}
+
+/// `(lanes_per_row, threads_per_group)` for prediction on the active device: on CPU, matches the SIMD group width
+/// (`8` on NEON/AVX2, `16` on AVX-512) so 1-lane batches use zero barriers and tiny batches split trees across the
+/// single SIMD group; on GPU, uses the full 128-thread workgroup.
+fn predict_shape(items: usize, num_trees: usize) -> (u32, u32) {
+    let is_cpu = crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device));
+    if is_cpu {
+        let w = rerail_gpu::vec::cpu_group();
+        if items >= w as usize {
+            (1, w)
+        } else {
+            let slots = items.max(1).next_power_of_two() as u32;
+            let lanes = (w / slots).clamp(1, (num_trees.max(1).next_power_of_two() as u32).min(w));
+            (lanes, w)
+        }
+    } else {
+        (lanes_per_row(items, num_trees), predict_group_threads())
+    }
 }
 
 /// Flattened forests resident on the device, uploaded once and predicting batch after batch: every forest over
@@ -592,6 +617,13 @@ impl DeviceForest {
         // Every column at the same stride (the widest column's words), so a node finds its column without a load.
         let stride = rows.columns.iter().map(|c| c.storage.data().len()).max().unwrap_or(0) + 1;
         let words = stride * rows.columns.len() + 1;
+        // Release any pending armed prediction before growing device buffers (avoids CUDA's global stream sync
+        // during allocation deadlocking against `cuStreamWaitValue64` on `shared.waiting`).
+        if scratch.data.as_ref().is_none_or(|(_, cap)| *cap < words)
+            && let Some(a) = scratch.armed.take()
+        {
+            let _ = Self::fire(&scratch, &a);
+        }
         let d_data = kept::<u32>(&shared.device, &mut scratch.data, words);
         let data = unsafe { std::slice::from_raw_parts_mut(d_data.contents().cast::<u32>(), words) };
         for (i, c) in rows.columns.iter().enumerate() {
@@ -625,7 +657,27 @@ impl DeviceForest {
         if num_rows == 0 {
             return Ok((Vec::new(), 0.0));
         }
-        crate::gpu::shared::get().ok_or("no Metal device")?;
+        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        if rerail_gpu::vec::on(&shared.device) {
+            let categorical: Vec<bool> = columns.iter().map(|c| matches!(c, PredictColumn::Buckets(_))).collect();
+            return self.predict_direct_timed(b, &categorical, num_rows, |numbers, codes, stride| {
+                let (mut num_at, mut code_at) = (0usize, 0usize);
+                for c in columns {
+                    match c {
+                        PredictColumn::Numbers(v) => {
+                            let at = num_at * stride;
+                            numbers[at..at + v.len()].copy_from_slice(v);
+                            num_at += 1;
+                        }
+                        PredictColumn::Buckets(v) => {
+                            let at = code_at * stride;
+                            codes[at..at + v.len()].copy_from_slice(v);
+                            code_at += 1;
+                        }
+                    }
+                }
+            });
+        }
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
         let categorical: Vec<bool> = columns.iter().map(|c| matches!(c, PredictColumn::Buckets(_))).collect();
         let a = match scratch.armed.take() {
@@ -671,8 +723,96 @@ impl DeviceForest {
         if num_rows == 0 {
             return Ok((Vec::new(), 0.0));
         }
-        crate::gpu::shared::get().ok_or("no Metal device")?;
+        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
+        if rerail_gpu::vec::on(&shared.device) {
+            // On CPU there is no GPU driver submission latency to hide: run directly on `num_rows` without
+            // pre-arming a 64-row background-queue command buffer.
+            let device = &shared.device;
+            let ncat = categorical.iter().filter(|&&c| c).count();
+            let nnum = categorical.len() - ncat;
+            let fused = self.use_fused();
+            let d_columns = kept::<u32>(device, &mut scratch.columns, categorical.len() * ROW_BUCKET_WORDS);
+            let d_numbers = kept::<u64>(device, &mut scratch.numbers, (nnum * num_rows).max(1));
+            let d_codes = kept::<u32>(device, &mut scratch.codes, (ncat * num_rows).max(1));
+            let table_words = if fused { 1 } else { Self::identity_words(b, categorical).max(1) };
+            let d_tables = kept::<u32>(device, &mut scratch.tables, table_words);
+            let desc = unsafe { std::slice::from_raw_parts_mut(d_columns.contents().cast::<u32>(), categorical.len() * ROW_BUCKET_WORDS) };
+            let numbers = unsafe { std::slice::from_raw_parts_mut(d_numbers.contents().cast::<f64>(), nnum.max(1) * num_rows) };
+            let codes = unsafe { std::slice::from_raw_parts_mut(d_codes.contents().cast::<u32>(), ncat.max(1) * num_rows) };
+            write(numbers, codes, num_rows);
+            let (mut num_at, mut code_at, mut at_table) = (0usize, 0usize, 0usize);
+            let mut max_words = 0usize;
+            for (i, (&is_cat, bc)) in categorical.iter().zip(&b.columns).enumerate() {
+                let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
+                d[1] = bc.bits;
+                if fused {
+                    d[7] = num_rows as u32;
+                } else {
+                    let w = crate::bucket::WritableBucketList::words_required(num_rows, (1u32 << bc.bits) - 1);
+                    max_words = max_words.max(w);
+                    d[7] = w as u32;
+                }
+                if is_cat {
+                    let at = code_at * num_rows;
+                    let n = 1u32 << bc.bits;
+                    let kind = if fused { 2u32 } else { 1u32 };
+                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (kind, at as u32, n, at_table as u32, 0, bc.null_bucket);
+                    if !fused {
+                        let t = unsafe { std::slice::from_raw_parts_mut(d_tables.contents().cast::<u32>(), table_words) };
+                        for v in 0..n as usize {
+                            t[at_table + v] = v as u32;
+                        }
+                        t[at_table + n as usize] = bc.null_bucket;
+                    }
+                    code_at += 1;
+                    at_table += n as usize + 1;
+                } else {
+                    let at = num_at * num_rows;
+                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (0, at as u32, bc.num_splits, bc.split_start, bc.numeric_offset, bc.null_bucket);
+                    num_at += 1;
+                }
+            }
+            let items = num_rows * self.num_forests as usize;
+            let mut run_exec = || -> Result<(Vec<[f32; 2]>, f64), String> {
+                if fused {
+                    let Scratch { queue, fused_plans, out, .. } = &mut *scratch;
+                    let d_out = kept::<f32>(device, out, items * 2);
+                    let queue = queue.get_or_insert_with(|| ComputeQueue::new(&shared.queue));
+                    self.encode_values_forest(fused_plans, queue, &d_columns, &d_numbers, &d_codes, &b.split_keys, &d_tables, &d_out, num_rows)?;
+                    let event = queue.flush();
+                    event.await_()?;
+                    let out = unsafe { std::slice::from_raw_parts(d_out.contents().cast::<[f32; 2]>(), items) };
+                    if out.iter().any(|v| v[0].is_nan()) {
+                        return Err("a walk did not reach a leaf".into());
+                    }
+                    return Ok((out.to_vec(), event.gpu_seconds()));
+                }
+                use ComputeKernelArgument::{Buffer as B, Int};
+                let stride = max_words + 1;
+                let d_data = kept::<u32>(device, &mut scratch.data, stride * categorical.len() + 1);
+                let k = kernel("rowBucketsKernel")?;
+                let buffers: [(&str, &crate::device::BufferRef); 6] =
+                    [("columns", &d_columns), ("numbers", &d_numbers), ("codes", &d_codes), ("splitKeys", &b.split_keys), ("codeTables", &d_tables), ("bucketDataOut", &d_data)];
+                let key = (num_rows, stride);
+                if !scratch.row_plans.contains_key(&key) {
+                    let mut named = vec![("numRows", Int(num_rows as i64)), ("numColumns", Int(categorical.len() as i64)), ("columnStride", Int(stride as i64))];
+                    named.extend(buffers.iter().map(|&(n, b)| (n, B(b))));
+                    if scratch.row_plans.len() >= 64 {
+                        scratch.row_plans.clear();
+                    }
+                    scratch.row_plans.insert(key, k.plan(&named, &[(categorical.len() * stride) as u32])?);
+                }
+                {
+                    let Scratch { queue, row_plans: plans, .. } = &mut *scratch;
+                    let queue = queue.get_or_insert_with(|| ComputeQueue::new(&shared.queue));
+                    let mut ctx = queue.new_bind_context(k.function);
+                    k.launch_plan(&plans[&key], &buffers, &mut ctx)?;
+                }
+                self.launch(&mut scratch, &d_data, num_rows, stride)
+            };
+            return run_exec();
+        }
         let a = match scratch.armed.take() {
             Some(a) if a.identity && a.rows >= num_rows && a.categorical.as_slice() == categorical => a,
             other => {
@@ -731,6 +871,9 @@ impl DeviceForest {
         if buckets.len() != self.num_features || b.columns.len() != self.num_features {
             return Err(format!("{} columns and a bucketizer of {} for a forest over {}", buckets.len(), b.columns.len(), self.num_features));
         }
+        if crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device)) {
+            return Ok(());
+        }
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
         if scratch.armed.is_none() {
             let tables = Self::identity_words(b, buckets);
@@ -782,6 +925,9 @@ impl DeviceForest {
         if like.len() != self.num_features || b.columns.len() != self.num_features {
             return Err(format!("{} columns and a bucketizer of {} for a forest over {}", like.len(), b.columns.len(), self.num_features));
         }
+        if crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device)) {
+            return Ok(());
+        }
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
         if scratch.armed.is_none() {
             let categorical = like.iter().map(|c| matches!(c, ColumnData::Categorical { .. })).collect();
@@ -805,9 +951,17 @@ impl DeviceForest {
         if num_rows == 0 {
             return Ok((Vec::new(), 0.0));
         }
-        crate::gpu::shared::get().ok_or("no Metal device")?;
+        let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        let is_cpu = rerail_gpu::vec::on(&shared.device);
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
-        let words: Vec<usize> = b.columns.iter().map(|c| crate::bucket::WritableBucketList::words_required(num_rows, (1u32 << c.bits) - 1)).collect();
+        let words: Vec<usize> = if is_cpu && self.use_fused() {
+            Vec::new()
+        } else {
+            b.columns.iter().map(|c| crate::bucket::WritableBucketList::words_required(num_rows, (1u32 << c.bits) - 1)).collect()
+        };
+        if is_cpu {
+            return self.predict_values_now(&mut scratch, b, columns, num_rows, &words);
+        }
         let categorical: Vec<bool> = columns.iter().map(|c| matches!(c, ColumnData::Categorical { .. })).collect();
         let table_words: usize = columns.iter().map(|c| if let ColumnData::Categorical { names, .. } = c { names.len() + 1 } else { 0 }).sum();
         if let Some(a) = scratch.armed.take() {
@@ -1003,8 +1157,9 @@ impl DeviceForest {
     ) -> Result<(), String> {
         use ComputeKernelArgument::{Buffer as B, Int};
         let items = num_rows * self.num_forests as usize;
-        let k = kernel("predictForestKernel")?;
-        let lanes = lanes_per_row(items, self.max_trees as usize);
+        let (lanes, tpg) = predict_shape(items, self.max_trees as usize);
+        let is_cpu = crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device));
+        let k = kernel(if lanes == 1 || is_cpu { "predictForest1LaneKernel" } else { "predictForestKernel" })?;
         let buffers: [(&str, &crate::device::BufferRef); 9] = [
             ("bucketData", d_data),
             ("featureBits", &self.feature_bits_buf),
@@ -1030,14 +1185,14 @@ impl DeviceForest {
             if plans.len() >= 64 {
                 plans.clear();
             }
-            plans.insert(key, k.plan(&named, &[items as u32])?);
+            plans.insert(key, k.plan_with(&named, &[items as u32], &[("threadsPerGroup", tpg as i64)])?);
         }
         let mut ctx = queue.new_bind_context(k.function);
         k.launch_plan(&plans[&key], &buffers, &mut ctx)?;
         Ok(())
     }
 
-    /// Encodes the fused bucketize + forest walk (`predictValuesForestKernel`) for `num_features <= 16`.
+    /// Encodes the fused bucketize + forest walk (`predictValuesForestKernel` / `predictValuesForest1LaneKernel`) for `num_features <= 16`.
     #[allow(clippy::too_many_arguments)]
     fn encode_values_forest(
         &self,
@@ -1053,8 +1208,9 @@ impl DeviceForest {
     ) -> Result<(), String> {
         use ComputeKernelArgument::{Buffer as B, Int};
         let items = num_rows * self.num_forests as usize;
-        let k = kernel("predictValuesForestKernel")?;
-        let lanes = lanes_per_row(items, self.max_trees as usize);
+        let (lanes, tpg) = predict_shape(items, self.max_trees as usize);
+        let is_cpu = crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device));
+        let k = kernel(if lanes == 1 || is_cpu { "predictValuesForest1LaneKernel" } else { "predictValuesForestKernel" })?;
         let buffers: [(&str, &crate::device::BufferRef); 12] = [
             ("columns", d_columns),
             ("numbers", d_numbers),
@@ -1082,7 +1238,7 @@ impl DeviceForest {
             if plans.len() >= 64 {
                 plans.clear();
             }
-            plans.insert(key, k.plan(&named, &[items as u32])?);
+            plans.insert(key, k.plan_with(&named, &[items as u32], &[("threadsPerGroup", tpg as i64)])?);
         }
         let mut ctx = queue.new_bind_context(k.function);
         k.launch_plan(&plans[&key], &buffers, &mut ctx)?;
@@ -1186,7 +1342,7 @@ impl DeviceForest {
 #[cfg(test)]
 impl DeviceForest {
     /// Releases the armed prediction: the next call encodes its own (`predict_values_now`).
-    fn release_armed(&self) {
+    pub(crate) fn release_armed(&self) {
         let mut scratch = self.scratch.lock().unwrap();
         if let Some(a) = scratch.armed.take() {
             Self::fire(&scratch, &a).unwrap();
@@ -1943,8 +2099,10 @@ mod tests {
             if k == 3 {
                 eprintln!("an armed prediction 20 ms after arming: {:.3} ms of the GPU", gpu * 1e3);
             }
-            assert!(f.armed_count() > armed_before, "call {k}: armed after");
-            armed_before = f.armed_count();
+            if !crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device)) {
+                assert!(f.armed_count() > armed_before, "call {k}: armed after");
+                armed_before = f.armed_count();
+            }
             if k == 4 && let Some(i) = values.iter().position(|v| matches!(v, ColumnData::Categorical { .. })) {
                 values[i] = ColumnData::Numeric((0..n).map(|r| r as f64).collect());
                 let mut swapped = part.clone();

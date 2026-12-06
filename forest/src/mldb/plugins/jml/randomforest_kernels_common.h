@@ -582,7 +582,7 @@ UKL_FUNCTION(v1,float,scoreSplit)(W wFalse, W wTrue, uint32_t criterion)
     float sr2 = sqrt3(arg2);
     float score = 2.0f * (sr1 + sr2);
     return score;
-};
+}
 #endif
 
 UKL_FUNCTION(v1,void,incrementW)(__local W * out, __local const W * in);
@@ -2187,6 +2187,62 @@ fixupBucketsImpl) (CONSTBUFFER(TreeTrainingInfo) treeTrainingInfo,
 // Prediction (rerail's addition): a forest flattened into nodes, routing each row by its buckets as training did.
 
 // One node of a flattened forest. A child is a node's index when it is at least 0, and leaf -(child + 1) when it is
+// Single-warp shuffle primitives (32 lanes on GPU; UKL_SIMD_WIDTH = 8 or 16 on CPU vector/AOT).
+#ifdef UKL_SIMD_WIDTH
+#define RF_SIMD_W UKL_SIMD_WIDTH
+#else
+#define RF_SIMD_W 32u
+#endif
+#if RF_SIMD_W < 32u
+#define RF_ASSIGN_WARPS 1u
+#define RF_ASSIGN_THREADS RF_SIMD_W
+#else
+#define RF_ASSIGN_WARPS 4u
+#define RF_ASSIGN_THREADS 128u
+#endif
+#if defined(UKL_METAL)
+#define RF_HAS_WARP_SHUFFLE 1
+static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)(metal::simd_vote::vote_t)metal::simd_ballot(pred); }
+static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) { (void)lane; return metal::simd_prefix_inclusive_sum(v); }
+static inline int32_t  rfSimdShuffleI32(int32_t v, uint16_t src)    { return metal::simd_shuffle(v, src); }
+static inline int32_t  rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return metal::simd_shuffle_down(v, d); }
+static inline float    rfSimdShuffleDownF32(float v, uint16_t d)    { return metal::simd_shuffle_down(v, d); }
+#elif defined(UKL_CUDA) && !defined(UKL_HIP)
+#define RF_HAS_WARP_SHUFFLE 1
+static __device__ __forceinline__ uint32_t rfSimdBallot(bool pred) { return __ballot_sync(0xffffffffu, pred); }
+static __device__ __forceinline__ int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
+    int32_t x = __shfl_up_sync(0xffffffffu, v, 1);  if (lane >= 1u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 2);          if (lane >= 2u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 4);          if (lane >= 4u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 8);          if (lane >= 8u)  v += x;
+    x = __shfl_up_sync(0xffffffffu, v, 16);         if (lane >= 16u) v += x;
+    return v;
+}
+static __device__ __forceinline__ int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return __shfl_sync(0xffffffffu, v, src); }
+static __device__ __forceinline__ int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return __shfl_down_sync(0xffffffffu, v, d); }
+static __device__ __forceinline__ float   rfSimdShuffleDownF32(float v, uint16_t d)    { return __shfl_down_sync(0xffffffffu, v, d); }
+#elif defined(UKL_VEC)
+#define RF_HAS_WARP_SHUFFLE 1
+static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)__ukl_sg_ballot(pred); }
+static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
+    uint32_t x = __ukl_sg_shuffle_up((uint32_t)v, 1u);  v += (int32_t)((-(uint32_t)(lane >= 1u)) & x);
+    x = __ukl_sg_shuffle_up((uint32_t)v, 2u);           v += (int32_t)((-(uint32_t)(lane >= 2u)) & x);
+    x = __ukl_sg_shuffle_up((uint32_t)v, 4u);           v += (int32_t)((-(uint32_t)(lane >= 4u)) & x);
+#if RF_SIMD_W > 8u
+    x = __ukl_sg_shuffle_up((uint32_t)v, 8u);           v += (int32_t)((-(uint32_t)(lane >= 8u)) & x);
+#endif
+#if RF_SIMD_W > 16u
+    x = __ukl_sg_shuffle_up((uint32_t)v, 16u);          v += (int32_t)((-(uint32_t)(lane >= 16u)) & x);
+#endif
+    return v;
+}
+static inline int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return (int32_t)__ukl_sg_shuffle((uint32_t)v, (uint32_t)src); }
+static inline int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return (int32_t)__ukl_sg_shuffle_down((uint32_t)v, (uint32_t)d); }
+static inline float   rfSimdShuffleDownF32(float v, uint16_t d)    { return reinterpretIntAsFloat((int32_t)__ukl_sg_shuffle_down((uint32_t)reinterpretFloatAsInt(v), (uint32_t)d)); }
+#else
+#define RF_HAS_WARP_SHUFFLE 0
+#endif
+
 // below 0.
 typedef struct PredictNode {
     uint16_t feature;       // The feature's index (its bucket column)
@@ -2198,22 +2254,177 @@ typedef struct PredictNode {
     int32_t childFalse;
 } PredictNode;
 
-UKL_FUNCTION(v1,uint16_t,predictPick16)(uint16_t f,
-                                         uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3,
-                                         uint16_t r4, uint16_t r5, uint16_t r6, uint16_t r7,
-                                         uint16_t r8, uint16_t r9, uint16_t r10, uint16_t r11,
-                                         uint16_t r12, uint16_t r13, uint16_t r14, uint16_t r15)
+// Branchless packed-pair feature bucket pickers: 2x 16-bit buckets packed per uint32_t register.
+// Zero CFG branches in ukl_vec (both JIT and AOT), half the registers on GPU, and 4-pair fast path for <= 8 features.
+UKL_FUNCTION(v1,uint32_t,predictPick8)(uint32_t f,
+                                       uint32_t p01, uint32_t p23, uint32_t p45, uint32_t p67)
 {
-    return f < 8u
-        ? (f == 0u ? r0 : f == 1u ? r1 : f == 2u ? r2 : f == 3u ? r3
-         : f == 4u ? r4 : f == 5u ? r5 : f == 6u ? r6 : r7)
-        : (f == 8u ? r8 : f == 9u ? r9 : f == 10u ? r10 : f == 11u ? r11
-         : f == 12u ? r12 : f == 13u ? r13 : f == 14u ? r14 : r15);
+    uint32_t fp = f >> 1u;
+    uint32_t pair = ((-(uint32_t)(fp == 0u)) & p01)
+                  | ((-(uint32_t)(fp == 1u)) & p23)
+                  | ((-(uint32_t)(fp == 2u)) & p45)
+                  | ((-(uint32_t)(fp == 3u)) & p67);
+    return (pair >> ((f & 1u) << 4u)) & 0xffffu;
+}
+
+UKL_FUNCTION(v1,uint32_t,predictPick16Pairs)(uint32_t f,
+                                             uint32_t p01, uint32_t p23, uint32_t p45, uint32_t p67,
+                                             uint32_t p89, uint32_t pAB, uint32_t pCD, uint32_t pEF)
+{
+    uint32_t fp = f >> 1u;
+    uint32_t pair = ((-(uint32_t)(fp == 0u)) & p01)
+                  | ((-(uint32_t)(fp == 1u)) & p23)
+                  | ((-(uint32_t)(fp == 2u)) & p45)
+                  | ((-(uint32_t)(fp == 3u)) & p67)
+                  | ((-(uint32_t)(fp == 4u)) & p89)
+                  | ((-(uint32_t)(fp == 5u)) & pAB)
+                  | ((-(uint32_t)(fp == 6u)) & pCD)
+                  | ((-(uint32_t)(fp == 7u)) & pEF);
+    return (pair >> ((f & 1u) << 4u)) & 0xffffu;
 }
 
 // [row group]: the forest's prediction for each row, the trees' leaf distributions (two labels) weighted.
+// Zero-barrier, zero-RWLOCAL prediction kernel:
+// - When lanesPerRow == 1: each lane walks all trees of one item directly with zero shuffles.
+// - When lanesPerRow > 1 (single-warp CPU/GPU group, threadsPerGroup <= RF_SIMD_W): lane 0 extracts
+//   feature buckets and broadcasts across lanesPerRow via warp shuffle, each lane walks 1/lanesPerRow of
+//   the trees, and warp-shuffle reduction sums (p0, p1) with zero shared memory and zero barriers.
+UKL_FUNCTION(v1,void,
+predictForest1LaneImpl) (uint32_t numItems,
+                         uint32_t numForests,
+                         uint32_t numFeatures,
+                         uint32_t maxDepth,
+                         uint32_t lanesPerRow,
+                         uint32_t columnStride,
+                         ROBUFFER(uint32_t) bucketData,
+                         ROBUFFER(uint32_t) featureBits,
+                         ROBUFFER(PredictNode) nodes,
+                         ROBUFFER(uint32_t) subsets,
+                         ROBUFFER(uint32_t) forestTreeStart,
+                         ROBUFFER(int32_t) treeRoots,
+                         ROBUFFER(float) treeWeights,
+                         ROBUFFER(float) leafPreds,
+                         RWBUFFER(float) predictionsOut,
+                         uint32_t groupId,
+                         uint16_t threadId,
+                         uint16_t threadsPerGroup)
+{
+    uint32_t rowsPerGroup = threadsPerGroup / lanesPerRow;
+    uint32_t localRow = threadId % rowsPerGroup;
+    uint32_t lane = threadId / rowsPerGroup;
+    uint32_t r = groupId * rowsPerGroup + localRow;
+    if (lanesPerRow == 1u && r >= numItems)
+        return;
+    uint32_t numRows = numItems / numForests;
+    uint32_t forest = r / numRows;
+    uint32_t row = r - forest * numRows;
+    uint32_t outIdx = row * numForests + forest;
+    bool active = r < numItems;
+
+    bool useReg8 = numFeatures <= 8u;
+    bool useReg16 = numFeatures <= 16u;
+    uint32_t p01 = 0u, p23 = 0u, p45 = 0u, p67 = 0u;
+    uint32_t p89 = 0u, pAB = 0u, pCD = 0u, pEF = 0u;
+    if (useReg16) {
+        if (active && lane == 0u) {
+            uint32_t r0 = ( 0u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  0u * columnStride, (uint16_t)featureBits[ 0u], row) : 0u;
+            uint32_t r1 = ( 1u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  1u * columnStride, (uint16_t)featureBits[ 1u], row) : 0u;
+            uint32_t r2 = ( 2u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  2u * columnStride, (uint16_t)featureBits[ 2u], row) : 0u;
+            uint32_t r3 = ( 3u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  3u * columnStride, (uint16_t)featureBits[ 3u], row) : 0u;
+            uint32_t r4 = ( 4u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  4u * columnStride, (uint16_t)featureBits[ 4u], row) : 0u;
+            uint32_t r5 = ( 5u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  5u * columnStride, (uint16_t)featureBits[ 5u], row) : 0u;
+            uint32_t r6 = ( 6u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  6u * columnStride, (uint16_t)featureBits[ 6u], row) : 0u;
+            uint32_t r7 = ( 7u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  7u * columnStride, (uint16_t)featureBits[ 7u], row) : 0u;
+            p01 = r0 | (r1 << 16u);
+            p23 = r2 | (r3 << 16u);
+            p45 = r4 | (r5 << 16u);
+            p67 = r6 | (r7 << 16u);
+            if (!useReg8) {
+                uint32_t r8  = ( 8u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  8u * columnStride, (uint16_t)featureBits[ 8u], row) : 0u;
+                uint32_t r9  = ( 9u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  9u * columnStride, (uint16_t)featureBits[ 9u], row) : 0u;
+                uint32_t r10 = (10u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 10u * columnStride, (uint16_t)featureBits[10u], row) : 0u;
+                uint32_t r11 = (11u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 11u * columnStride, (uint16_t)featureBits[11u], row) : 0u;
+                uint32_t r12 = (12u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 12u * columnStride, (uint16_t)featureBits[12u], row) : 0u;
+                uint32_t r13 = (13u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 13u * columnStride, (uint16_t)featureBits[13u], row) : 0u;
+                uint32_t r14 = (14u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 14u * columnStride, (uint16_t)featureBits[14u], row) : 0u;
+                uint32_t r15 = (15u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 15u * columnStride, (uint16_t)featureBits[15u], row) : 0u;
+                p89 = r8  | (r9  << 16u);
+                pAB = r10 | (r11 << 16u);
+                pCD = r12 | (r13 << 16u);
+                pEF = r14 | (r15 << 16u);
+            }
+        }
+#if RF_HAS_WARP_SHUFFLE
+        if (lanesPerRow > 1u) {
+            p01 = (uint32_t)rfSimdShuffleI32((int32_t)p01, (uint16_t)localRow);
+            p23 = (uint32_t)rfSimdShuffleI32((int32_t)p23, (uint16_t)localRow);
+            p45 = (uint32_t)rfSimdShuffleI32((int32_t)p45, (uint16_t)localRow);
+            p67 = (uint32_t)rfSimdShuffleI32((int32_t)p67, (uint16_t)localRow);
+            if (!useReg8) {
+                p89 = (uint32_t)rfSimdShuffleI32((int32_t)p89, (uint16_t)localRow);
+                pAB = (uint32_t)rfSimdShuffleI32((int32_t)pAB, (uint16_t)localRow);
+                pCD = (uint32_t)rfSimdShuffleI32((int32_t)pCD, (uint16_t)localRow);
+                pEF = (uint32_t)rfSimdShuffleI32((int32_t)pEF, (uint16_t)localRow);
+            }
+        }
+#endif
+    }
+
+    ROBUFFER(uint64_t) nodePairs = CAST_ROBUFFER(nodes, uint64_t);
+    ROBUFFER(uint64_t) leafPairs = CAST_ROBUFFER(leafPreds, uint64_t);
+    float p0 = 0.0f, p1 = 0.0f;
+    if (active) {
+        uint32_t endTree = forestTreeStart[forest + 1u];
+        for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
+            int32_t at = treeRoots[t];
+            for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                uint32_t uat = (uint32_t)at;
+                uint64_t hdr  = nodePairs[uat * 2u];
+                uint64_t kids = (nodePairs + 1u)[uat * 2u];
+                uint32_t w0 = (uint32_t)hdr;
+                uint32_t splitBucket = (uint32_t)(hdr >> 32u);
+                uint32_t childTrue  = (uint32_t)kids;
+                uint32_t childFalse = (uint32_t)(kids >> 32u);
+                uint32_t feature = w0 & 0xffffu;
+                uint32_t ordinal = w0 >> 24u;
+                uint32_t bucket = useReg8
+                    ? predictPick8(feature, p01, p23, p45, p67)
+                    : useReg16
+                        ? predictPick16Pairs(feature, p01, p23, p45, p67, p89, pAB, pCD, pEF)
+                        : (uint32_t)extract16BitRange32(bucketData + feature * columnStride, (uint16_t)((w0 >> 16u) & 0xffu), row);
+                bool isTrue = ((ordinal == 1u) & (bucket < splitBucket)) | ((ordinal == 0u) & (bucket == splitBucket));
+                if (ordinal == 2u) {
+                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
+                }
+                uint32_t tm = -(uint32_t)isTrue;
+                at = (int32_t)((tm & childTrue) | (~tm & childFalse));
+            }
+            if (at >= 0) {
+                p0 = p1 = NAN;
+                break;
+            }
+            uint32_t leaf = (uint32_t)(-(at + 1));
+            float w = treeWeights[t];
+            uint64_t lp = leafPairs[leaf];
+            p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
+            p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+        }
+    }
+#if RF_HAS_WARP_SHUFFLE
+    for (uint32_t step = lanesPerRow >> 1u;  step > 0u;  step >>= 1u) {
+        uint16_t delta = (uint16_t)(step * rowsPerGroup);
+        p0 += rfSimdShuffleDownF32(p0, delta);
+        p1 += rfSimdShuffleDownF32(p1, delta);
+    }
+#endif
+    if (active && lane == 0u) {
+        predictionsOut[2u * outIdx] = p0;
+        predictionsOut[2u * outIdx + 1u] = p1;
+    }
+}
+
 // Uses coalesced row-major thread mapping (`localRow = threadId % rowsPerGroup`) and caches up to 16 feature
-// buckets once per row in scalar registers so tree walks avoid per-node bit-extraction memory loads.
+// buckets once per row in packed uint32_t pairs so tree walks avoid per-node bit-extraction memory loads.
 SYNC_FUNCTION(v1,void,
 predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row r / numForests, forest r % numForests
                     uint32_t numForests,
@@ -2246,38 +2457,61 @@ predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row 
     uint32_t row = r - forest * numRows;
     uint32_t outIdx = row * numForests + forest;
 
+    ROBUFFER(uint32_t) nodeWords = CAST_ROBUFFER(nodes, uint32_t);
     float p0 = 0.0f, p1 = 0.0f;
     if (r < numItems) {
-        bool useReg = numFeatures <= 16u;
-        uint16_t r0  = (useReg &&  0u < numFeatures) ? extract16BitRange32(bucketData +  0u * columnStride, (uint16_t)featureBits[ 0u], row) : 0u;
-        uint16_t r1  = (useReg &&  1u < numFeatures) ? extract16BitRange32(bucketData +  1u * columnStride, (uint16_t)featureBits[ 1u], row) : 0u;
-        uint16_t r2  = (useReg &&  2u < numFeatures) ? extract16BitRange32(bucketData +  2u * columnStride, (uint16_t)featureBits[ 2u], row) : 0u;
-        uint16_t r3  = (useReg &&  3u < numFeatures) ? extract16BitRange32(bucketData +  3u * columnStride, (uint16_t)featureBits[ 3u], row) : 0u;
-        uint16_t r4  = (useReg &&  4u < numFeatures) ? extract16BitRange32(bucketData +  4u * columnStride, (uint16_t)featureBits[ 4u], row) : 0u;
-        uint16_t r5  = (useReg &&  5u < numFeatures) ? extract16BitRange32(bucketData +  5u * columnStride, (uint16_t)featureBits[ 5u], row) : 0u;
-        uint16_t r6  = (useReg &&  6u < numFeatures) ? extract16BitRange32(bucketData +  6u * columnStride, (uint16_t)featureBits[ 6u], row) : 0u;
-        uint16_t r7  = (useReg &&  7u < numFeatures) ? extract16BitRange32(bucketData +  7u * columnStride, (uint16_t)featureBits[ 7u], row) : 0u;
-        uint16_t r8  = (useReg &&  8u < numFeatures) ? extract16BitRange32(bucketData +  8u * columnStride, (uint16_t)featureBits[ 8u], row) : 0u;
-        uint16_t r9  = (useReg &&  9u < numFeatures) ? extract16BitRange32(bucketData +  9u * columnStride, (uint16_t)featureBits[ 9u], row) : 0u;
-        uint16_t r10 = (useReg && 10u < numFeatures) ? extract16BitRange32(bucketData + 10u * columnStride, (uint16_t)featureBits[10u], row) : 0u;
-        uint16_t r11 = (useReg && 11u < numFeatures) ? extract16BitRange32(bucketData + 11u * columnStride, (uint16_t)featureBits[11u], row) : 0u;
-        uint16_t r12 = (useReg && 12u < numFeatures) ? extract16BitRange32(bucketData + 12u * columnStride, (uint16_t)featureBits[12u], row) : 0u;
-        uint16_t r13 = (useReg && 13u < numFeatures) ? extract16BitRange32(bucketData + 13u * columnStride, (uint16_t)featureBits[13u], row) : 0u;
-        uint16_t r14 = (useReg && 14u < numFeatures) ? extract16BitRange32(bucketData + 14u * columnStride, (uint16_t)featureBits[14u], row) : 0u;
-        uint16_t r15 = (useReg && 15u < numFeatures) ? extract16BitRange32(bucketData + 15u * columnStride, (uint16_t)featureBits[15u], row) : 0u;
+        bool useReg8 = numFeatures <= 8u;
+        bool useReg16 = numFeatures <= 16u;
+        uint32_t p01 = 0u, p23 = 0u, p45 = 0u, p67 = 0u;
+        uint32_t p89 = 0u, pAB = 0u, pCD = 0u, pEF = 0u;
+        if (useReg16) {
+            uint32_t r0 = ( 0u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  0u * columnStride, (uint16_t)featureBits[ 0u], row) : 0u;
+            uint32_t r1 = ( 1u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  1u * columnStride, (uint16_t)featureBits[ 1u], row) : 0u;
+            uint32_t r2 = ( 2u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  2u * columnStride, (uint16_t)featureBits[ 2u], row) : 0u;
+            uint32_t r3 = ( 3u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  3u * columnStride, (uint16_t)featureBits[ 3u], row) : 0u;
+            uint32_t r4 = ( 4u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  4u * columnStride, (uint16_t)featureBits[ 4u], row) : 0u;
+            uint32_t r5 = ( 5u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  5u * columnStride, (uint16_t)featureBits[ 5u], row) : 0u;
+            uint32_t r6 = ( 6u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  6u * columnStride, (uint16_t)featureBits[ 6u], row) : 0u;
+            uint32_t r7 = ( 7u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  7u * columnStride, (uint16_t)featureBits[ 7u], row) : 0u;
+            p01 = r0 | (r1 << 16u);
+            p23 = r2 | (r3 << 16u);
+            p45 = r4 | (r5 << 16u);
+            p67 = r6 | (r7 << 16u);
+            if (!useReg8) {
+                uint32_t r8  = ( 8u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  8u * columnStride, (uint16_t)featureBits[ 8u], row) : 0u;
+                uint32_t r9  = ( 9u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData +  9u * columnStride, (uint16_t)featureBits[ 9u], row) : 0u;
+                uint32_t r10 = (10u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 10u * columnStride, (uint16_t)featureBits[10u], row) : 0u;
+                uint32_t r11 = (11u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 11u * columnStride, (uint16_t)featureBits[11u], row) : 0u;
+                uint32_t r12 = (12u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 12u * columnStride, (uint16_t)featureBits[12u], row) : 0u;
+                uint32_t r13 = (13u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 13u * columnStride, (uint16_t)featureBits[13u], row) : 0u;
+                uint32_t r14 = (14u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 14u * columnStride, (uint16_t)featureBits[14u], row) : 0u;
+                uint32_t r15 = (15u < numFeatures) ? (uint32_t)extract16BitRange32(bucketData + 15u * columnStride, (uint16_t)featureBits[15u], row) : 0u;
+                p89 = r8  | (r9  << 16u);
+                pAB = r10 | (r11 << 16u);
+                pCD = r12 | (r13 << 16u);
+                pEF = r14 | (r15 << 16u);
+            }
+        }
 
-        uint32_t endTree = forestTreeStart[forest + 1];
+        uint32_t endTree = forestTreeStart[forest + 1u];
         for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
             int32_t at = treeRoots[t];
-            for (uint32_t d = 0;  d < maxDepth && at >= 0;  ++d) {
-                PredictNode node = nodes[at];
-                uint16_t bucket = useReg
-                    ? predictPick16(node.feature, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15)
-                    : extract16BitRange32(bucketData + (uint32_t)node.feature * columnStride, node.bucketBits, row);
-                bool isTrue = node.ordinal == 1 ? bucket < node.splitBucket
-                    : node.ordinal == 0 ? bucket == node.splitBucket
-                    : inCategorySet(subsets + (uint32_t)node.splitBucket * CATEGORY_SET_WORDS, bucket);
-                at = isTrue ? node.childTrue : node.childFalse;
+            for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                uint32_t base = ((uint32_t)at) << 2u;
+                uint32_t w0 = nodeWords[base];
+                uint32_t splitBucket = nodeWords[base + 1u];
+                uint32_t feature = w0 & 0xffffu;
+                uint32_t ordinal = w0 >> 24u;
+                uint32_t bucket = useReg8
+                    ? predictPick8(feature, p01, p23, p45, p67)
+                    : useReg16
+                        ? predictPick16Pairs(feature, p01, p23, p45, p67, p89, pAB, pCD, pEF)
+                        : (uint32_t)extract16BitRange32(bucketData + feature * columnStride, (uint16_t)((w0 >> 16u) & 0xffu), row);
+                bool isTrue = ((ordinal == 1u) & (bucket < splitBucket)) | ((ordinal == 0u) & (bucket == splitBucket));
+                if (ordinal == 2u) {
+                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
+                }
+                at = (int32_t)nodeWords[base + (3u - (uint32_t)isTrue)];
             }
             if (at >= 0) {
                 p0 = p1 = NAN;
@@ -2285,25 +2519,24 @@ predictForestImpl) (uint32_t numItems,     // rows times forests: item r is row 
             }
             uint32_t leaf = (uint32_t)(-(at + 1));
             float w = treeWeights[t];
-            p0 += w * leafPreds[2 * leaf];
-            p1 += w * leafPreds[2 * leaf + 1];
+            p0 += w * leafPreds[2u * leaf];
+            p1 += w * leafPreds[2u * leaf + 1u];
         }
     }
+
+    if (lanesPerRow != 1) {
+        partials[2 * threadId] = p0;
+        partials[2 * threadId + 1] = p1;
+    }
+
+    ukl_threadgroup_barrier();
 
     if (lanesPerRow == 1) {
         if (r < numItems) {
             predictionsOut[2 * outIdx] = p0;
             predictionsOut[2 * outIdx + 1] = p1;
         }
-        SYNC_RETURN();
-    }
-
-    partials[2 * threadId] = p0;
-    partials[2 * threadId + 1] = p1;
-
-    ukl_threadgroup_barrier();
-
-    if (r < numItems && lane == 0) {
+    } else if (r < numItems && lane == 0) {
         float s0 = 0.0f, s1 = 0.0f;
         for (uint32_t l = 0;  l < lanesPerRow;  ++l) {
             uint32_t idx = l * rowsPerGroup + localRow;
@@ -2435,8 +2668,141 @@ rowBucketOf) (ROBUFFER(uint32_t) col,
 }
 
 // Fused bucketize + forest prediction for numFeatures <= 16: computes each row's feature buckets directly into
-// scalar registers (coalesced across warp lanes) and walks all trees in one launch — zero rowBucketsKernel,
-// zero intermediate bit-packed bucketData buffer, and early-exits rows past `columns[RB_WORDS]` (activeRows).
+// packed uint32_t pairs and walks all trees in one launch — zero rowBucketsKernel, zero bucketData buffer.
+// Zero-barrier, zero-RWLOCAL kernel supporting lanesPerRow == 1 (direct walk) and lanesPerRow > 1 (single-warp
+// bucket broadcast + warp-shuffle reduction).
+UKL_FUNCTION(v1,void,
+predictValuesForest1LaneImpl) (uint32_t numItems,
+                               uint32_t numForests,
+                               uint32_t numFeatures,
+                               uint32_t maxDepth,
+                               uint32_t lanesPerRow,
+                               ROBUFFER(uint32_t) columns,
+                               ROBUFFER(uint64_t) numbers,
+                               ROBUFFER(uint32_t) codes,
+                               ROBUFFER(int64_t) splitKeys,
+                               ROBUFFER(uint32_t) codeTables,
+                               ROBUFFER(PredictNode) nodes,
+                               ROBUFFER(uint32_t) subsets,
+                               ROBUFFER(uint32_t) forestTreeStart,
+                               ROBUFFER(int32_t) treeRoots,
+                               ROBUFFER(float) treeWeights,
+                               ROBUFFER(float) leafPreds,
+                               RWBUFFER(float) predictionsOut,
+                               uint32_t groupId,
+                               uint16_t threadId,
+                               uint16_t threadsPerGroup)
+{
+    uint32_t rowsPerGroup = threadsPerGroup / lanesPerRow;
+    uint32_t localRow = threadId % rowsPerGroup;
+    uint32_t lane = threadId / rowsPerGroup;
+    uint32_t r = groupId * rowsPerGroup + localRow;
+    uint32_t activeRows = columns[RB_WORDS];
+    uint32_t numRows = numItems / numForests;
+    uint32_t forest = r / numRows;
+    uint32_t row = r - forest * numRows;
+    bool active = r < numItems && row < activeRows;
+    if (lanesPerRow == 1u && !active)
+        return;
+    uint32_t outIdx = row * numForests + forest;
+
+    bool useReg8 = numFeatures <= 8u;
+    uint32_t p01 = 0u, p23 = 0u, p45 = 0u, p67 = 0u;
+    uint32_t p89 = 0u, pAB = 0u, pCD = 0u, pEF = 0u;
+    if (active && lane == 0u) {
+        uint32_t r0 = ( 0u < numFeatures) ? rowBucketOf(columns +  0u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r1 = ( 1u < numFeatures) ? rowBucketOf(columns +  1u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r2 = ( 2u < numFeatures) ? rowBucketOf(columns +  2u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r3 = ( 3u < numFeatures) ? rowBucketOf(columns +  3u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r4 = ( 4u < numFeatures) ? rowBucketOf(columns +  4u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r5 = ( 5u < numFeatures) ? rowBucketOf(columns +  5u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r6 = ( 6u < numFeatures) ? rowBucketOf(columns +  6u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r7 = ( 7u < numFeatures) ? rowBucketOf(columns +  7u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        p01 = r0 | (r1 << 16u);
+        p23 = r2 | (r3 << 16u);
+        p45 = r4 | (r5 << 16u);
+        p67 = r6 | (r7 << 16u);
+        if (!useReg8) {
+            uint32_t r8  = ( 8u < numFeatures) ? rowBucketOf(columns +  8u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r9  = ( 9u < numFeatures) ? rowBucketOf(columns +  9u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r10 = (10u < numFeatures) ? rowBucketOf(columns + 10u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r11 = (11u < numFeatures) ? rowBucketOf(columns + 11u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r12 = (12u < numFeatures) ? rowBucketOf(columns + 12u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r13 = (13u < numFeatures) ? rowBucketOf(columns + 13u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r14 = (14u < numFeatures) ? rowBucketOf(columns + 14u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r15 = (15u < numFeatures) ? rowBucketOf(columns + 15u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            p89 = r8  | (r9  << 16u);
+            pAB = r10 | (r11 << 16u);
+            pCD = r12 | (r13 << 16u);
+            pEF = r14 | (r15 << 16u);
+        }
+    }
+#if RF_HAS_WARP_SHUFFLE
+    if (lanesPerRow > 1u) {
+        p01 = (uint32_t)rfSimdShuffleI32((int32_t)p01, (uint16_t)localRow);
+        p23 = (uint32_t)rfSimdShuffleI32((int32_t)p23, (uint16_t)localRow);
+        p45 = (uint32_t)rfSimdShuffleI32((int32_t)p45, (uint16_t)localRow);
+        p67 = (uint32_t)rfSimdShuffleI32((int32_t)p67, (uint16_t)localRow);
+        if (!useReg8) {
+            p89 = (uint32_t)rfSimdShuffleI32((int32_t)p89, (uint16_t)localRow);
+            pAB = (uint32_t)rfSimdShuffleI32((int32_t)pAB, (uint16_t)localRow);
+            pCD = (uint32_t)rfSimdShuffleI32((int32_t)pCD, (uint16_t)localRow);
+            pEF = (uint32_t)rfSimdShuffleI32((int32_t)pEF, (uint16_t)localRow);
+        }
+    }
+#endif
+
+    ROBUFFER(uint64_t) nodePairs = CAST_ROBUFFER(nodes, uint64_t);
+    ROBUFFER(uint64_t) leafPairs = CAST_ROBUFFER(leafPreds, uint64_t);
+    float p0 = 0.0f, p1 = 0.0f;
+    if (active) {
+        uint32_t endTree = forestTreeStart[forest + 1u];
+        for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
+            int32_t at = treeRoots[t];
+            for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                uint32_t uat = (uint32_t)at;
+                uint64_t hdr  = nodePairs[uat * 2u];
+                uint64_t kids = (nodePairs + 1u)[uat * 2u];
+                uint32_t w0 = (uint32_t)hdr;
+                uint32_t splitBucket = (uint32_t)(hdr >> 32u);
+                uint32_t childTrue  = (uint32_t)kids;
+                uint32_t childFalse = (uint32_t)(kids >> 32u);
+                uint32_t feature = w0 & 0xffffu;
+                uint32_t ordinal = w0 >> 24u;
+                uint32_t bucket = useReg8
+                    ? predictPick8(feature, p01, p23, p45, p67)
+                    : predictPick16Pairs(feature, p01, p23, p45, p67, p89, pAB, pCD, pEF);
+                bool isTrue = ((ordinal == 1u) & (bucket < splitBucket)) | ((ordinal == 0u) & (bucket == splitBucket));
+                if (ordinal == 2u) {
+                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
+                }
+                uint32_t tm = -(uint32_t)isTrue;
+                at = (int32_t)((tm & childTrue) | (~tm & childFalse));
+            }
+            if (at >= 0) {
+                p0 = p1 = NAN;
+                break;
+            }
+            uint32_t leaf = (uint32_t)(-(at + 1));
+            float w = treeWeights[t];
+            uint64_t lp = leafPairs[leaf];
+            p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
+            p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+        }
+    }
+#if RF_HAS_WARP_SHUFFLE
+    for (uint32_t step = lanesPerRow >> 1u;  step > 0u;  step >>= 1u) {
+        uint16_t delta = (uint16_t)(step * rowsPerGroup);
+        p0 += rfSimdShuffleDownF32(p0, delta);
+        p1 += rfSimdShuffleDownF32(p1, delta);
+    }
+#endif
+    if (active && lane == 0u) {
+        predictionsOut[2u * outIdx] = p0;
+        predictionsOut[2u * outIdx + 1u] = p1;
+    }
+}
+
 SYNC_FUNCTION(v1,void,
 predictValuesForestImpl) (uint32_t numItems,
                           uint32_t numForests,
@@ -2472,35 +2838,55 @@ predictValuesForestImpl) (uint32_t numItems,
     uint32_t activeRows = columns[RB_WORDS];
     bool active = r < numItems && row < activeRows;
 
+    ROBUFFER(uint32_t) nodeWords = CAST_ROBUFFER(nodes, uint32_t);
     float p0 = 0.0f, p1 = 0.0f;
     if (active) {
-        uint16_t r0  = ( 0u < numFeatures) ? (uint16_t)rowBucketOf(columns +  0u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r1  = ( 1u < numFeatures) ? (uint16_t)rowBucketOf(columns +  1u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r2  = ( 2u < numFeatures) ? (uint16_t)rowBucketOf(columns +  2u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r3  = ( 3u < numFeatures) ? (uint16_t)rowBucketOf(columns +  3u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r4  = ( 4u < numFeatures) ? (uint16_t)rowBucketOf(columns +  4u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r5  = ( 5u < numFeatures) ? (uint16_t)rowBucketOf(columns +  5u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r6  = ( 6u < numFeatures) ? (uint16_t)rowBucketOf(columns +  6u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r7  = ( 7u < numFeatures) ? (uint16_t)rowBucketOf(columns +  7u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r8  = ( 8u < numFeatures) ? (uint16_t)rowBucketOf(columns +  8u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r9  = ( 9u < numFeatures) ? (uint16_t)rowBucketOf(columns +  9u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r10 = (10u < numFeatures) ? (uint16_t)rowBucketOf(columns + 10u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r11 = (11u < numFeatures) ? (uint16_t)rowBucketOf(columns + 11u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r12 = (12u < numFeatures) ? (uint16_t)rowBucketOf(columns + 12u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r13 = (13u < numFeatures) ? (uint16_t)rowBucketOf(columns + 13u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r14 = (14u < numFeatures) ? (uint16_t)rowBucketOf(columns + 14u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
-        uint16_t r15 = (15u < numFeatures) ? (uint16_t)rowBucketOf(columns + 15u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        bool useReg8 = numFeatures <= 8u;
+        uint32_t r0 = ( 0u < numFeatures) ? rowBucketOf(columns +  0u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r1 = ( 1u < numFeatures) ? rowBucketOf(columns +  1u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r2 = ( 2u < numFeatures) ? rowBucketOf(columns +  2u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r3 = ( 3u < numFeatures) ? rowBucketOf(columns +  3u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r4 = ( 4u < numFeatures) ? rowBucketOf(columns +  4u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r5 = ( 5u < numFeatures) ? rowBucketOf(columns +  5u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r6 = ( 6u < numFeatures) ? rowBucketOf(columns +  6u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t r7 = ( 7u < numFeatures) ? rowBucketOf(columns +  7u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+        uint32_t p01 = r0 | (r1 << 16u);
+        uint32_t p23 = r2 | (r3 << 16u);
+        uint32_t p45 = r4 | (r5 << 16u);
+        uint32_t p67 = r6 | (r7 << 16u);
+        uint32_t p89 = 0u, pAB = 0u, pCD = 0u, pEF = 0u;
+        if (!useReg8) {
+            uint32_t r8  = ( 8u < numFeatures) ? rowBucketOf(columns +  8u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r9  = ( 9u < numFeatures) ? rowBucketOf(columns +  9u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r10 = (10u < numFeatures) ? rowBucketOf(columns + 10u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r11 = (11u < numFeatures) ? rowBucketOf(columns + 11u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r12 = (12u < numFeatures) ? rowBucketOf(columns + 12u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r13 = (13u < numFeatures) ? rowBucketOf(columns + 13u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r14 = (14u < numFeatures) ? rowBucketOf(columns + 14u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            uint32_t r15 = (15u < numFeatures) ? rowBucketOf(columns + 15u * ROW_BUCKET_WORDS, numbers, codes, splitKeys, codeTables, row) : 0u;
+            p89 = r8  | (r9  << 16u);
+            pAB = r10 | (r11 << 16u);
+            pCD = r12 | (r13 << 16u);
+            pEF = r14 | (r15 << 16u);
+        }
 
-        uint32_t endTree = forestTreeStart[forest + 1];
+        uint32_t endTree = forestTreeStart[forest + 1u];
         for (uint32_t t = forestTreeStart[forest] + lane;  t < endTree;  t += lanesPerRow) {
             int32_t at = treeRoots[t];
-            for (uint32_t d = 0;  d < maxDepth && at >= 0;  ++d) {
-                PredictNode node = nodes[at];
-                uint16_t bucket = predictPick16(node.feature, r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15);
-                bool isTrue = node.ordinal == 1 ? bucket < node.splitBucket
-                    : node.ordinal == 0 ? bucket == node.splitBucket
-                    : inCategorySet(subsets + (uint32_t)node.splitBucket * CATEGORY_SET_WORDS, bucket);
-                at = isTrue ? node.childTrue : node.childFalse;
+            for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                uint32_t base = ((uint32_t)at) << 2u;
+                uint32_t w0 = nodeWords[base];
+                uint32_t splitBucket = nodeWords[base + 1u];
+                uint32_t feature = w0 & 0xffffu;
+                uint32_t ordinal = w0 >> 24u;
+                uint32_t bucket = useReg8
+                    ? predictPick8(feature, p01, p23, p45, p67)
+                    : predictPick16Pairs(feature, p01, p23, p45, p67, p89, pAB, pCD, pEF);
+                bool isTrue = ((ordinal == 1u) & (bucket < splitBucket)) | ((ordinal == 0u) & (bucket == splitBucket));
+                if (ordinal == 2u) {
+                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
+                }
+                at = (int32_t)nodeWords[base + (3u - (uint32_t)isTrue)];
             }
             if (at >= 0) {
                 p0 = p1 = NAN;
@@ -2508,24 +2894,23 @@ predictValuesForestImpl) (uint32_t numItems,
             }
             uint32_t leaf = (uint32_t)(-(at + 1));
             float w = treeWeights[t];
-            p0 += w * leafPreds[2 * leaf];
-            p1 += w * leafPreds[2 * leaf + 1];
+            p0 += w * leafPreds[2u * leaf];
+            p1 += w * leafPreds[2u * leaf + 1u];
         }
     }
+
+    if (lanesPerRow != 1) {
+        partials[2 * threadId] = p0;
+        partials[2 * threadId + 1] = p1;
+    }
+    ukl_threadgroup_barrier();
 
     if (lanesPerRow == 1) {
         if (active) {
             predictionsOut[2 * outIdx] = p0;
             predictionsOut[2 * outIdx + 1] = p1;
         }
-        SYNC_RETURN();
-    }
-
-    partials[2 * threadId] = p0;
-    partials[2 * threadId + 1] = p1;
-    ukl_threadgroup_barrier();
-
-    if (active && lane == 0) {
+    } else if (active && lane == 0) {
         float s0 = 0.0f, s1 = 0.0f;
         for (uint32_t l = 0;  l < lanesPerRow;  ++l) {
             uint32_t idx = l * rowsPerGroup + localRow;
@@ -2764,45 +3149,7 @@ UKL_FUNCTION(v1,void,rfAtomicAnd)(UKL_GLOBAL_PTR(atomic_uint) p, uint32_t v)
 #endif
 }
 
-// 32-lane single-warp shuffle primitives for zero-shared-memory, zero-barrier ordinal split search.
-#if defined(UKL_METAL)
-#define RF_HAS_WARP_SHUFFLE 1
-static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)(metal::simd_vote::vote_t)metal::simd_ballot(pred); }
-static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) { (void)lane; return metal::simd_prefix_inclusive_sum(v); }
-static inline int32_t  rfSimdShuffleI32(int32_t v, uint16_t src)    { return metal::simd_shuffle(v, src); }
-static inline int32_t  rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return metal::simd_shuffle_down(v, d); }
-static inline float    rfSimdShuffleDownF32(float v, uint16_t d)    { return metal::simd_shuffle_down(v, d); }
-#elif defined(UKL_CUDA) && !defined(UKL_HIP)
-#define RF_HAS_WARP_SHUFFLE 1
-static __device__ __forceinline__ uint32_t rfSimdBallot(bool pred) { return __ballot_sync(0xffffffffu, pred); }
-static __device__ __forceinline__ int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
-    int32_t x = __shfl_up_sync(0xffffffffu, v, 1);  if (lane >= 1u)  v += x;
-    x = __shfl_up_sync(0xffffffffu, v, 2);          if (lane >= 2u)  v += x;
-    x = __shfl_up_sync(0xffffffffu, v, 4);          if (lane >= 4u)  v += x;
-    x = __shfl_up_sync(0xffffffffu, v, 8);          if (lane >= 8u)  v += x;
-    x = __shfl_up_sync(0xffffffffu, v, 16);         if (lane >= 16u) v += x;
-    return v;
-}
-static __device__ __forceinline__ int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return __shfl_sync(0xffffffffu, v, src); }
-static __device__ __forceinline__ int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return __shfl_down_sync(0xffffffffu, v, d); }
-static __device__ __forceinline__ float   rfSimdShuffleDownF32(float v, uint16_t d)    { return __shfl_down_sync(0xffffffffu, v, d); }
-#elif defined(UKL_VEC)
-#define RF_HAS_WARP_SHUFFLE 1
-static inline uint32_t rfSimdBallot(bool pred) { return (uint32_t)__ukl_sg_ballot(pred); }
-static inline int32_t  rfSimdPrefixIncI32(int32_t v, uint16_t lane) {
-    int32_t x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 1u);  if (lane >= 1u)  v += x;
-    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 2u);          if (lane >= 2u)  v += x;
-    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 4u);          if (lane >= 4u)  v += x;
-    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 8u);          if (lane >= 8u)  v += x;
-    x = (int32_t)__ukl_sg_shuffle_up((uint32_t)v, 16u);         if (lane >= 16u) v += x;
-    return v;
-}
-static inline int32_t rfSimdShuffleI32(int32_t v, uint16_t src)    { return (int32_t)__ukl_sg_shuffle((uint32_t)v, (uint32_t)src); }
-static inline int32_t rfSimdShuffleDownI32(int32_t v, uint16_t d)  { return (int32_t)__ukl_sg_shuffle_down((uint32_t)v, (uint32_t)d); }
-static inline float   rfSimdShuffleDownF32(float v, uint16_t d)    { return reinterpretIntAsFloat((int32_t)__ukl_sg_shuffle_down((uint32_t)reinterpretFloatAsInt(v), (uint32_t)d)); }
-#else
-#define RF_HAS_WARP_SHUFFLE 0
-#endif
+// Single-warp shuffle primitives moved above PredictNode so prediction kernels share them.
 
 UKL_FUNCTION(v1,void,
 bagRowsBatchImpl) (uint32_t numRows,
@@ -3047,7 +3394,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         W bestW = W_INIT;
 
         if (ordinal) {
-            if (numBuckets <= 32u) {
+            if (numBuckets <= RF_SIMD_W) {
                 W wb = (lane < numBuckets) ? myW[lane] : wZero;
                 int32_t p0 = rfSimdPrefixIncI32(wb.vals[0], lane);
                 int32_t p1 = rfSimdPrefixIncI32(wb.vals[1], lane);
@@ -3064,9 +3411,9 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
             else {
                 W prefix = W_INIT;
-                for (uint32_t start = 0u;  start < numBuckets;  start += 32u) {
+                for (uint32_t start = 0u;  start < numBuckets;  start += RF_SIMD_W) {
                     uint32_t g0 = bucketStart + start;
-                    uint32_t g1 = bucketStart + min(start + 31u, numBuckets - 1u);
+                    uint32_t g1 = bucketStart + min(start + (RF_SIMD_W - 1u), numBuckets - 1u);
                     uint32_t c0 = g0 >> 5u;
                     uint32_t c1 = g1 >> 5u;
                     bool hasChunk = ((pMask[c0 >> 5u] >> (c0 & 31u)) & 1u) != 0u
@@ -3080,9 +3427,9 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
                     int32_t p0 = prefix.vals[0] + rfSimdPrefixIncI32(wb.vals[0], lane);
                     int32_t p1 = prefix.vals[1] + rfSimdPrefixIncI32(wb.vals[1], lane);
                     int32_t pc = prefix.count   + rfSimdPrefixIncI32(wb.count, lane);
-                    prefix.vals[0] = rfSimdShuffleI32(p0, 31u);
-                    prefix.vals[1] = rfSimdShuffleI32(p1, 31u);
-                    prefix.count   = rfSimdShuffleI32(pc, 31u);
+                    prefix.vals[0] = rfSimdShuffleI32(p0, (uint16_t)(RF_SIMD_W - 1u));
+                    prefix.vals[1] = rfSimdShuffleI32(p1, (uint16_t)(RF_SIMD_W - 1u));
+                    prefix.count   = rfSimdShuffleI32(pc, (uint16_t)(RF_SIMD_W - 1u));
                     if (wb.count > 0 && pc < pAll.count) {
                         W cw = { { p0, p1 }, pc };
                         float sc = scoreSplitWithBase(cw, pAll, baseVar, criterion);
@@ -3098,9 +3445,9 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
         }
         else {
-            for (uint32_t start = 0u;  start < numBuckets;  start += 32u) {
+            for (uint32_t start = 0u;  start < numBuckets;  start += RF_SIMD_W) {
                 uint32_t g0 = bucketStart + start;
-                uint32_t g1 = bucketStart + min(start + 31u, numBuckets - 1u);
+                uint32_t g1 = bucketStart + min(start + (RF_SIMD_W - 1u), numBuckets - 1u);
                 uint32_t c0 = g0 >> 5u;
                 uint32_t c1 = g1 >> 5u;
                 bool hasChunk = ((pMask[c0 >> 5u] >> (c0 & 31u)) & 1u) != 0u
@@ -3122,8 +3469,8 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
             }
         }
 
-        // Zero-shared-memory 5-step warp-shuffle argmin reduction with deterministic index tie-breaking.
-        for (uint16_t d = 16u;  d > 0u;  d >>= 1) {
+        // Zero-shared-memory log2(RF_SIMD_W)-step warp-shuffle argmin reduction with deterministic index tie-breaking.
+        for (uint16_t d = (uint16_t)(RF_SIMD_W >> 1u);  d > 0u;  d >>= 1) {
             int32_t iOther  = rfSimdShuffleDownI32(bestIdx, d);
             float   sOther  = rfSimdShuffleDownF32(bestScore, d);
             int32_t v0Other = rfSimdShuffleDownI32(bestW.vals[0], d);
@@ -3411,8 +3758,13 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
         SYNC_RETURN();
     }
 
+#if RF_ASSIGN_WARPS == 1u
+    const uint16_t warp = 0u;
+    const uint16_t lane = lid0;
+#else
     const uint16_t warp = lid0 >> 5u;
     const uint16_t lane = lid0 & 31u;
+#endif
     const uint16_t numActiveFeatures = tti->numActiveFeatures;
     const uint16_t maxNumActivePartitions = tti->maxNumActivePartitions;
 
@@ -3444,7 +3796,7 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
     uint32_t firstSmallSide = 0u;
     bool firstDir = false;
     bool firstDiscard = true;
-    for (uint16_t i = 0;  i < numActivePartitions;  i += 128u) {
+    for (uint16_t i = 0;  i < numActivePartitions;  i += (uint16_t)RF_ASSIGN_THREADS) {
         uint16_t p = i + lid0;
         bool discard = false;
         if (p < numActivePartitions) {
@@ -3517,6 +3869,10 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             uint32_t wMask = ukl_simdgroup_ballot(discard, lane, scratch + warp);
             uint32_t wCount = ukl_popcount(wMask);
             uint32_t wRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, discard, lane, scratch + warp);
+#if RF_ASSIGN_WARPS == 1u
+            uint32_t wBase = 0u;
+            uint32_t totalDiscarded = wCount;
+#else
             if (lane == 0u)
                 warpSums[warp] = wCount;
             ukl_threadgroup_barrier();
@@ -3525,6 +3881,7 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             if (warp > 1u) wBase += warpSums[1];
             if (warp > 2u) wBase += warpSums[2];
             uint32_t totalDiscarded = warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
+#endif
             if (p < numActivePartitions) {
                 if (discard) {
                     ssiOut[p] = 255;
@@ -3535,7 +3892,9 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                 }
             }
             numInactive += totalDiscarded;
+#if RF_ASSIGN_WARPS > 1u
             ukl_threadgroup_barrier();
+#endif
         }
     }
 
@@ -3570,7 +3929,7 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
     uint32_t baseN = 0u;
     uint32_t totalSmallSideRows = 0u;
     if (numContinuing > 0u) {
-        for (uint16_t i = 0;  i < numActivePartitions;  i += 128u) {
+        for (uint16_t i = 0;  i < numActivePartitions;  i += (uint16_t)RF_ASSIGN_THREADS) {
             uint16_t p = i + lid0;
             RWBUFFER(PartitionInfo) info = partInfo + p;
             bool discard = true;
@@ -3612,6 +3971,10 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             uint32_t keepMask = ukl_simdgroup_ballot(keep, lane, scratch + warp);
             uint32_t wKeepCount = ukl_popcount(keepMask);
             uint32_t laneRank = SYNC_CALL_3(ukl_simdgroup_prefix_exclusive_sum_bools, keep, lane, scratch + warp);
+#if RF_ASSIGN_WARPS == 1u
+            uint32_t wBase = 0u;
+            uint32_t totalKeep = wKeepCount;
+#else
             if (lane == 0u)
                 warpSums[warp] = wKeepCount;
             ukl_threadgroup_barrier();
@@ -3620,6 +3983,7 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             if (warp > 1u) wBase += warpSums[1];
             if (warp > 2u) wBase += warpSums[2];
             uint32_t totalKeep = warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
+#endif
             if (keep) {
                 uint32_t minorPartitionIndex = baseN + wBase + laneRank;
                 uint32_t minorPartitionNumber = minorPartitionIndex < numInactive
@@ -3648,6 +4012,10 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
                 SplitChildren sc = { (int16_t)info->left, (int16_t)info->right };
                 splitChildren[splitBase + p] = sc;
             }
+#if RF_ASSIGN_WARPS == 1u
+            totalSmallSideRows += wSmallRows;
+            baseN += totalKeep;
+#else
             ukl_threadgroup_barrier();
             if (lane == 0u)
                 warpSums[warp] = wSmallRows;
@@ -3655,14 +4023,15 @@ bestSplitAndAssignBatchImpl) (uint32_t curBatch,
             totalSmallSideRows += warpSums[0] + warpSums[1] + warpSums[2] + warpSums[3];
             baseN += totalKeep;
             ukl_threadgroup_barrier();
+#endif
         }
-        for (uint32_t n = baseN + (uint32_t)lid0;  n < numInactive;  n += 128u) {
+        for (uint32_t n = baseN + (uint32_t)lid0;  n < numInactive;  n += RF_ASSIGN_THREADS) {
             uint32_t part = (uint32_t)inactivePartitions[n];
             ssiOut[part] = 0;
             partIdx[part].index = 0;
         }
         uint32_t ssiEnd = min(255u, nextNumActive / 2u);
-        for (uint32_t ssi = baseN + (uint32_t)lid0;  ssi < ssiEnd;  ssi += 128u) {
+        for (uint32_t ssi = baseN + (uint32_t)lid0;  ssi < ssiEnd;  ssi += RF_ASSIGN_THREADS) {
             ssi2pOut[ssi + 1u] = 0;
         }
     }
@@ -3800,6 +4169,72 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
     ROBUFFER(PartitionInfo) pInfo = partitionInfo + slot * width;
     ROBUFFER(float) dec = decodedRows + bag * numRows * 2u;
 
+#if RF_SIMD_W < 32u
+    const uint16_t simdgroup_lane = lid0;
+    UKL_LOCAL_PTR(atomic_uint) simdgroup_scratch = scratch;
+    const uint32_t blockId = ukl_simdgroup_broadcast_first(gid0 / RF_SIMD_W, simdgroup_lane, simdgroup_scratch);
+    const uint32_t numBlocks = gsz0 / RF_SIMD_W;
+    const uint32_t totalRowBlocks = (numRows + 31u) >> 5u;
+
+    for (uint32_t rowBlock = blockId;  rowBlock < totalRowBlocks;  rowBlock += numBlocks) {
+        if (depth != 0u && (((rowBlocks[rowBlock >> 5u] >> (rowBlock & 31u)) & 1u) == 0u))
+            continue;
+        uint32_t anyAliveBlock = 0u;
+        for (uint32_t sub = 0u;  sub < 32u;  sub += RF_SIMD_W) {
+            uint32_t r = rowBlock * 32u + sub + (uint32_t)simdgroup_lane;
+            uint16_t storedPartition = r < numRows ? treeParts[r].num : 0u;
+            uint16_t oldPartition = depth != 0u ? storedPartition
+                : (r < numRows && dec[2u * r] == 0.0f && dec[2u * r + 1u] == 0.0f ? (uint16_t)-1 : 0u);
+            uint16_t partition = oldPartition;
+
+            if (r < numRows && partition != (uint16_t)-1) {
+                PartitionInfo info = pInfo[partition];
+                if (info.left == -1 || info.right == -1) {
+                    partition = (uint16_t)-1;
+                }
+                else {
+                    CompactIndexedSplit sp = levelSplits[partition];
+                    int16_t splitFeature = sp.feature;
+                    uint16_t splitValue = (uint16_t)sp.value;
+                    uint32_t kind = featureIsOrdinal[(uint32_t)splitFeature];
+                    uint32_t splitBucketDataOffset = bucketDataOffsets[(uint32_t)splitFeature];
+                    ROBUFFER(uint32_t) splitBucketData = bucketData + splitBucketDataOffset;
+                    uint16_t splitBucketBits = (uint16_t)bucketEntryBits[(uint32_t)splitFeature];
+                    uint16_t bucket = getBucket(r, splitBucketData, 0, splitBucketBits, 0);
+                    uint16_t side = kind == 1u ? (bucket >= splitValue)
+                        : kind == 2u ? !inCategorySet(packedSubsets + sp.subsetIdx * CATEGORY_SET_WORDS, bucket)
+                        : (bucket != splitValue);
+                    partition = (uint16_t)(side ? info.right : info.left);
+                }
+            }
+
+            bool direction = r < numRows && partition != oldPartition && partition != (uint16_t)-1;
+            if (r < numRows && partition != storedPartition)
+                treeParts[r].num = partition;
+
+            anyAliveBlock |= ukl_simdgroup_ballot(r < numRows && partition != (uint16_t)-1, simdgroup_lane, simdgroup_scratch);
+
+            uint32_t simdDirections = ukl_simdgroup_ballot(direction, simdgroup_lane, simdgroup_scratch);
+            uint16_t numDirections = (uint16_t)ukl_popcount(simdDirections);
+            if (numDirections != 0u) {
+                uint32_t nonZeroDirectionBase = 0u;
+                if (simdgroup_lane == 0u) {
+                    nonZeroDirectionBase = atom_add(nonZeroCount, (uint32_t)numDirections);
+                }
+                nonZeroDirectionBase = ukl_simdgroup_broadcast_first(nonZeroDirectionBase, simdgroup_lane, simdgroup_scratch);
+                uint16_t n = (uint16_t)ukl_prefix_exclusive_sum_bitmask(simdDirections, simdgroup_lane);
+                if (direction) {
+                    uint16_t smallPartitionIndex = ssi[partition];
+                    const UpdateWorkEntry work = { r, partition, smallPartitionIndex, { dec[2u * r], dec[2u * r + 1u] } };
+                    workOut[nonZeroDirectionBase + n] = work;
+                }
+            }
+        }
+        if (anyAliveBlock == 0u && simdgroup_lane == 0u) {
+            rfAtomicAnd(CAST_RWBUFFER(rowBlocks + (rowBlock >> 5u), atomic_uint), ~(1u << (rowBlock & 31u)));
+        }
+    }
+#else
     const uint16_t simdgroup_lane = lid0 & 31u;
     const uint16_t simdgroup_num  = lid0 >> 5u;
     UKL_LOCAL_PTR(atomic_uint) simdgroup_scratch = scratch + simdgroup_num;
@@ -3807,8 +4242,10 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
     for (uint32_t i = 0u;  i < numRows;  i += gsz0) {
         uint32_t r = i + gid0;
         uint32_t rowBlock = r >> 5u;
-        if (depth != 0u && rowBlock < (numRows + 31u) / 32u) {
-            if (((rowBlocks[rowBlock >> 5u] >> (rowBlock & 31u)) & 1u) == 0u)
+        if (depth != 0u) {
+            bool blockActive = (rowBlock < (numRows + 31u) / 32u)
+                && (((rowBlocks[rowBlock >> 5u] >> (rowBlock & 31u)) & 1u) != 0u);
+            if (ukl_simdgroup_ballot(blockActive, simdgroup_lane, simdgroup_scratch) == 0u)
                 continue;
         }
 
@@ -3864,6 +4301,7 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
             workOut[nonZeroDirectionBase + n] = work;
         }
     }
+#endif
     SYNC_RETURN();
 }
 

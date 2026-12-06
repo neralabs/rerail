@@ -564,7 +564,7 @@ unsafe fn b0_wide_lanes_p(cx: Cx, k: R<2>) {
 				v427 = 25u32.wrapping_mul(v60);
 				v431 = add64(splat64(v21 as u64), mul64(cat_w(add_r(splat(v427 as u32), v93), R([vdupq_n_u32(0); 2])), splat64(8u64 as u64)));
 				v432 = add_r(v93, splat(3u32 as u32));
-				v435 = mul64(cat_w(R(core::array::from_fn(|r| vshlq_u32(v432.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 2])), splat64(1000u64 as u64));
+				v435 = mul64(cat_w(R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v432.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 2])), splat64(1000u64 as u64));
 				stj_u64(v97, add64(v435, cat_w(and_r(v432, splat(255u32 as u32)), R([vdupq_n_u32(0); 2]))), |j| ((0u64.wrapping_add((v21 as u64))).wrapping_add(((((v427 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 8)) as *mut u8);
 				v440 = 26u32.wrapping_mul(v60);
 				v444 = add64(splat64(v21 as u64), mul64(cat_w(add_r(splat(v440 as u32), v93), R([vdupq_n_u32(0); 2])), splat64(8u64 as u64)));
@@ -1124,7 +1124,7 @@ unsafe fn b0_wide_lanes_f(cx: Cx) {
 				v426 = 25u32.wrapping_mul(v60);
 				v430 = add64(splat64(v21 as u64), mul64(cat_w(add_r(splat(v426 as u32), v93), R([vdupq_n_u32(0); 2])), splat64(8u64 as u64)));
 				v431 = add_r(v93, splat(3u32 as u32));
-				v434 = mul64(cat_w(R(core::array::from_fn(|r| vshlq_u32(v431.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 2])), splat64(1000u64 as u64));
+				v434 = mul64(cat_w(R(core::array::from_fn::<_, 2, _>(|r| vshlq_u32(v431.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), R([vdupq_n_u32(0); 2])), splat64(1000u64 as u64));
 				stj_u64(v96, add64(v434, cat_w(and_r(v431, splat(255u32 as u32)), R([vdupq_n_u32(0); 2]))), |j| ((0u64.wrapping_add((v21 as u64))).wrapping_add(((((v426 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 8)) as *mut u8);
 				v439 = 26u32.wrapping_mul(v60);
 				v443 = add64(splat64(v21 as u64), mul64(cat_w(add_r(splat(v439 as u32), v93), R([vdupq_n_u32(0); 2])), splat64(8u64 as u64)));

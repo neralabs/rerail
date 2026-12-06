@@ -28,6 +28,11 @@ cc = "=1.11.2"
 # UKL's shims applied by the in-process preprocessor (decision 0440 §4).
 rerail-ukl = { path = "../native/crates/ukl" }
 
+[dev-dependencies]
+# Vectorized UKL -> AOT Rust codegen (`the_forest_kernels_rust_is_the_checked_in_one`).
+rerail-ukl-vec = { path = "../native/crates/ukl_vec" }
+rerail-ukl-rust = { path = "../native/crates/ukl_rust" }
+
 [lints.rust]
 # objc 0.2's `msg_send!` tests a `cargo-clippy` feature in the calling crate.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

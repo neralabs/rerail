@@ -269,7 +269,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a
 		v34 = (((a1.wrapping_add((((16u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
 		v37 = (v34.wrapping_shr(4u32.wrapping_mul(a3) as u32) & 15u32);
 		v38 = 1u32.wrapping_add(a3);
-		v39 = R(core::array::from_fn(|r| vshlq_u32(a4.0[r], vdupq_n_s32(-(((10u32 as u32) % 32) as i32)))));
+		v39 = R(core::array::from_fn::<_, 8, _>(|r| vshlq_u32(a4.0[r], vdupq_n_s32(-(((10u32 as u32) % 32) as i32)))));
 		v44 = (((a1.wrapping_add((((40u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
 		v45 = mul_r(v39, splat(v44 as u32));
 		v50 = (((a1.wrapping_add((((20u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
@@ -279,7 +279,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a
 			break 'b3;
 		} else {
 			v59 = (((a1.wrapping_add((((4u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-			v61 = sub_r(splat(v59 as u32), R(core::array::from_fn(|r| vshlq_u32(v39.0[r], vdupq_n_s32((((10u32 as u32) % 32) as i32))))));
+			v61 = sub_r(splat(v59 as u32), R(core::array::from_fn::<_, 8, _>(|r| vshlq_u32(v39.0[r], vdupq_n_s32((((10u32 as u32) % 32) as i32))))));
 			v63 = clt_r(v61, splat(1024u32 as u32));
 			v64 = bic_r(v8, v63);
 			v65 = bsl_r(v64, splat(1024u32 as u32), v61);
@@ -349,7 +349,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a
 				v162 = clt_r(splat(4u32 as u32), v160);
 				v163 = bic_r(v102, v162);
 				v164 = bsl_r(v163, v160, splat(4u32 as u32));
-				v166 = and_r(R(core::array::from_fn(|r| vshlq_u32(a4.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), splat(3u32 as u32));
+				v166 = and_r(R(core::array::from_fn::<_, 8, _>(|r| vshlq_u32(a4.0[r], vdupq_n_s32(-(((8u32 as u32) % 32) as i32))))), splat(3u32 as u32));
 				v168 = ceq_r(v166, splat(0u32 as u32));
 				v169 = bic_r(v102, v168);
 				v170 = any(&v169);

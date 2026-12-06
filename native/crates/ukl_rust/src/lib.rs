@@ -13,10 +13,16 @@ pub mod label_leaves_w8;
 /// (`delta_wasm`, decision 0753).
 #[cfg(target_arch = "aarch64")]
 pub mod delta;
+#[cfg(target_arch = "aarch64")]
+pub mod forest;
 #[cfg(target_arch = "x86_64")]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
+pub mod forest_avx2;
+#[cfg(target_arch = "x86_64")]
 pub mod delta_avx512;
+#[cfg(target_arch = "x86_64")]
+pub mod forest_avx512;
 #[cfg(target_arch = "wasm32")]
 pub mod delta_wasm;
 /// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
@@ -131,6 +137,25 @@ fn delta_set() -> Option<DeltaSet> {
     None
 }
 
+#[cfg(target_arch = "aarch64")]
+fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    forest::kernels(d)
+}
+#[cfg(target_arch = "x86_64")]
+fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    if x86::avx512() {
+        forest_avx512::kernels(d)
+    } else if x86::avx2() {
+        forest_avx2::kernels(d)
+    } else {
+        Vec::new()
+    }
+}
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn forest_kernels(_d: u64) -> Vec<(&'static str, Kernel)> {
+    Vec::new()
+}
+
 /// Whether `text` is a delta operations' program for the CPU's groups (rerail-delta-device's `program_text` for groups
 /// of one SIMD group: its threads defined at its top).
 pub fn is_cpu_delta_program(text: &str) -> bool {
@@ -170,6 +195,7 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
              is not run in the Rust's place."
         ));
     }
+    out.extend(forest_kernels(d));
     Ok(out)
 }
 

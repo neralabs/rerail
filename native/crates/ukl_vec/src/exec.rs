@@ -80,6 +80,8 @@ struct Slot {
     /// The SIMD groups' exchange areas (two halves of `cl::XHALF` bytes each), for chunks.
     xbufs: Vec<u128>,
     shared: Vec<u128>,
+    /// Per-slot argument table (copy of launch `argv`, with `Arg::Local` entries pointing into this slot's `shared`).
+    argv: Vec<u64>,
     g: Vec<Sg>,
     agreed: Agreed,
     group: [u32; 3],
@@ -330,6 +332,7 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         })
         .collect();
     let waits = c.waits;
+    let yields = c.yields;
     let (bx, by) = (block[0].max(1), block[1].max(1));
     let xhalf = cl::XHALF as usize;
     // A chunked kernel's SIMD group runs on a copy of its frame for each chunk (`cl::Places::cframe`).
@@ -368,7 +371,7 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
                 }
             })
             .collect();
-        Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
+        Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], argv: Vec::new(), g, agreed: HashMap::new(), group: [0; 3], busy: false }
     };
     let entry = c.entry;
     let init_slot = |sl: &mut Slot, at: usize, envp: u64, with_fibers: bool| {
@@ -378,11 +381,19 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         sl.shared.fill(0);
         sl.xbufs.fill(0);
         let sh = sl.shared.as_mut_ptr() as u64;
+        sl.argv.clear();
+        sl.argv.extend_from_slice(&argv);
+        for (j, a) in args.iter().enumerate() {
+            if let Arg::Local(o) = *a {
+                sl.argv[j] = sh + own + o;
+            }
+        }
+        let argv_ptr = sl.argv.as_ptr() as u64;
         for sg in sl.g.iter_mut() {
             let mask = live(sg.index as usize);
             sg.env = envp;
             sg.live = mask;
-            sg.args = argv.as_ptr() as u64;
+            sg.args = argv_ptr;
             (sg.xpar, sg.failed) = (0, 0);
             (sg.done, sg.wait, sg.entry) = (false, Wait::Run, Some(entry));
             for (j, a) in args.iter().enumerate() {
@@ -410,16 +421,19 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         }
         sl.busy = true;
     };
-    // Non-waiting kernels (`!waits`: no barriers, no yields) have independent threadgroups, so large launches fan out
-    // across cores on the caller's pool, each worker keeping a single thread-local Slot.
-    if !waits && groups >= PAR_GROUPS && let Some(par_for) = par {
+    // Non-yielding kernels (`!yields`: no cross-group polls; threadgroup barriers are strictly intra-group) have
+    // independent threadgroups, so launches fan out across cores on the caller's pool, each worker keeping a
+    // thread-local Slot.
+    let should_par = !yields && groups >= 2 && (groups >= PAR_GROUPS || groups * threads >= 256);
+    if should_par && let Some(par_for) = par {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, Ordering};
         let aborted = AtomicBool::new(false);
         let first_err: Mutex<Option<Error>> = Mutex::new(None);
         let par_shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, 1, copies];
+        let grain = if groups < 64 { 1 } else { PAR_GRAIN };
         let _keep_aggs = &aggs;
-        par_for(groups, PAR_GRAIN, &|range| {
+        par_for(groups, grain, &|range| {
             if aborted.load(Ordering::Relaxed) {
                 return;
             }
@@ -457,10 +471,10 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
                 if aborted.load(Ordering::Relaxed) {
                     break;
                 }
-                init_slot(sl, at, envp, false);
+                init_slot(sl, at, envp, waits);
                 (env.shared, env.group) = (sl.shared.as_mut_ptr() as u64, sl.group);
                 std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
-                let ended = group_calls(&cx, &mut sl.g);
+                let ended = if waits { group_run(&cx, &mut sl.g) } else { group_calls(&cx, &mut sl.g) };
                 std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
                 sl.busy = false;
                 if let Err(e) = ended {
