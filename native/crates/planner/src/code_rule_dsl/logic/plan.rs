@@ -349,6 +349,9 @@ impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
 }
 
 impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
+    fn has_cells(&self) -> bool {
+        crate::code_rule_dsl::facts::vtab::cells_of(self.db).is_some()
+    }
     fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
         let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
@@ -4802,7 +4805,7 @@ impl<'a> Run<'a, '_> {
         let class_exec = match ce_mode {
             Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
             Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
-            None if nonrec_default => Some(class_run::class_executor(true)),
+            None if nonrec_default && !class_run::has_deep_join(&self.versions, rules) => Some(class_run::class_executor(true)),
             _ => None,
         };
         let empty_orders = rerail_exec::OrderPlan::default();

@@ -2110,7 +2110,7 @@ impl ViewProbePlan {
                 .enumerate()
                 .filter(|&(_, &sc)| view.src.indexed(sc))
                 .map(|(ki, &sc)| (view.src.estimated_matches(sc, false), ki))
-                .filter(|&(m, _)| key_src.len() <= 1 || m <= LEAD_MATCHES || view.src.made_on_lookup())
+                .filter(|&(m, _)| key_src.len() <= 1 || (!view.src.kept() && m <= LEAD_MATCHES) || view.src.made_on_lookup())
                 .min_by_key(|&(m, _)| m)
                 .map(|(_, ki)| ki)
         });

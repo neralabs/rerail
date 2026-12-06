@@ -8401,7 +8401,7 @@ impl<'a> RowRef<'a> {
 /// when first probed (`ordered`: printed or not, decision 0186), so an order no probe reaches costs nothing.
 /// Over a relation whose key column `cols[lead]` ascends over its rows (`InRel::keyed`), a probe is that column's
 /// binary search, at most one row, every other key checked by the step (`keyed`): nothing is built.
-pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<usize>, lead: usize, composite: bool, keyed: bool, ordered: Option<bool>, order: OnceLock<Index>,
+pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<usize>, lead: usize, composite: bool, stream_comp: bool, keyed: bool, ordered: Option<bool>, order: OnceLock<Index>,
     /// A derived input's order (`ordered`) for a ranged probe (`Ranged`): the key's columns, then this one, so a key's
     /// rows are in its order and a range of it is found by searching (`Found::within`).
     then: Option<usize>,
@@ -8467,7 +8467,7 @@ impl Csr {
     /// An order on `cols` then column `c`, made on its first probe (`index_then`).
     fn then_order(cols: &[usize], c: usize) -> Csr {
         run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None }
+        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, stream_comp: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None }
     }
     /// The form its open made it by (`made_index`'s path), as a plan names a read's (`plan_at::ReadForm`): a block hash
     /// index found, built or made at its first probe alike (`Block`). `None` for no key, or a view's lookup.
@@ -8484,7 +8484,7 @@ impl Csr {
         }
     }
     fn bare(cols: &[usize]) -> Csr {
-        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None }
+        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, stream_comp: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None }
     }
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
@@ -11597,11 +11597,26 @@ impl InRel {
     /// lookup) with at most `LEAD_MATCHES` rows a value: its position in `cols`, and whether sorted.
     fn lead(&self, cols: &[usize]) -> Option<(usize, bool)> {
         const LEAD_MATCHES: usize = 8;
-        let v = self.view.as_ref().filter(|_| cols.len() > 1)?;
+        // Only use single-column lead scans (`path(8)`) for syntax/tape views (`made_on_lookup()` or
+        // `lookup_read_at`), where node columns are 1-to-1 with zero Zipf skew. Materialized cross-file
+        // tables (`KeptSource`, `LayerSource`, `OldInput`, `Version`, `Mutable`, `Renamed`, etc.) have
+        // skewed symbol/module columns and costly random row reads; returning `None` routes them to
+        // `path(13)` (`view_index`) to build one O(1) composite block hash index.
+        let v = self.view.as_ref().filter(|v| cols.len() > 1 && !v.src.kept())?;
+        let is_syntax = |sc: usize| -> bool {
+            if v.src.made_on_lookup() {
+                return true;
+            }
+            let mut cur = crate::code_rule_dsl::facts::vtab::ProbeCursor::default();
+            v.src.lookup_read_at(sc, i64::MIN, &[], &mut cur, &mut |_, _| {})
+        };
         cols.iter()
             .enumerate()
             .filter_map(|(j, &c)| {
                 let sc = v.cols[c];
+                if !is_syntax(sc) {
+                    return None;
+                }
                 let sorted_source = v.src.sorts_rows(sc);
                 let sorted = sorted_source && v.ids.is_none() && v.eqs.is_empty();
                 let source = !sorted_source && v.ids.is_none() && v.src.indexed(sc);
@@ -11892,7 +11907,7 @@ impl InRel {
             // The order planner's form for the read, where it was asked (`planned_form`).
             let planned = std::cell::Cell::new(None::<crate::code_rule_dsl::logic::access::Form>);
             let path = |i: usize| { took.set(i); run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
-            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None };
+            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, stream_comp: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new(), took: (0, false), planned: None };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
             } else if self.view.is_none() {
@@ -11991,9 +12006,21 @@ impl InRel {
             } else if let (Some(v), [c]) = (&self.view, cols) && v.src.indexed(v.cols[*c]) && !v.src.sorts_rows(v.cols[*c]) {
                 // (A source's lookup allocates each probe's rows; over a sorted source a filtered view builds its own.)
                 path(6); empty(true, false)
-            } else if let Some(v) = &self.view && cols.len() > 1 && v.ids.is_none() && v.eqs.is_empty() && v.src.composite() {
+            } else if let Some(v) = &self.view
+                && cols.len() > 1
+                && v.ids.is_none()
+                && v.eqs.is_empty()
+                && v.src.composite()
+                // Primary-key-ordered sources (`Version`/`Mutable`) only have a composite order on prefixes
+                // starting at column 0; non-prefix keys (e.g. `(c2, c3)` on `main.fwd`) fall through to
+                // `path(13)` (`view_index`) for an O(1) composite block hash index instead of scanning a
+                // skewed single-column secondary B-tree.
+                && (v.src.primary_key_len().is_none() || cols.iter().any(|&c| v.cols[c] == 0))
+            {
                 // The source answers every key column at once (the reach index's bitmap test).
-                path(7); Csr { composite: true, ..empty(false, false) }
+                let mut cur = crate::code_rule_dsl::facts::vtab::ProbeCursor::default();
+                let stream_comp = v.src.lookup_read_at(v.cols[cols[0]], i64::MIN, &[], &mut cur, &mut |_, _| {});
+                path(7); Csr { composite: true, stream_comp, ..empty(false, false) }
             } else if let Some((lead, sorted)) = self.lead(cols) {
                 // A key of several columns, one of them selective in the source's own index (a node column of
                 // `inside_<set>`, `node`, `name`): its candidates, checked against the other keys by the step, not a
@@ -12462,9 +12489,18 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
             return Ok(rel);
         }
         // A held relation bound whole (an export the chunks handed on): its rows bound where they lie, as the
-        // relation's own, its order record and dead rows the held relation's.
-        let held = held_rel(from.as_ref(), k).ok_or_else(|| err(format!("{table}: bound over a held relation setfix does not hold")))?;
-        let rel = Arc::new(made(held.n, held.rows.clone(), None, held.sorted.clone(), held.dead.clone(), held.ndead));
+        // relation's own, its order record and dead rows the held relation's. Transparent wrappers (`Renamed`/`Traced`)
+        // forward `Source::held()` without downcasting to `Derived`, so reconstruct zero-copy directly from `rec`.
+        let rel = match held_rel(from.as_ref(), k) {
+            Some(held) => Arc::new(made(held.n, held.rows.clone(), None, held.sorted.clone(), held.dead.clone(), held.ndead)),
+            None => {
+                let mut sorted = runs::Sorted::no_rows();
+                for (lo, hi, cols) in &rec.lying {
+                    sorted.note(&rec.rows, k, cols, *lo, *hi);
+                }
+                Arc::new(made(rec.n, rec.rows.clone(), None, sorted, rec.dead.clone(), rec.ndead))
+            }
+        };
         loaded(0, thread_cpu() - c0, 0);
         let _ = rel.name.set(table.clone());
         // Held rows bound here are frozen here: the forms its recorded reads were planned (P4).

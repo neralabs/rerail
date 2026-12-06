@@ -388,6 +388,11 @@ pub trait RunAt {
             Err(anyhow::anyhow!("`{table}` reached {cap} rows"))
         }
     }
+    /// True when the current run uses dense cell node IDs (`< 1 << 32`, decision 0724 §9), where `@doc(n)` cannot be
+    /// computed as `n >> 32` without consulting the run's cell map.
+    fn has_cells(&self) -> bool {
+        false
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

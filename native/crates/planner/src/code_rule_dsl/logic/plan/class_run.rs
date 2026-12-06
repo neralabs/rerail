@@ -41,6 +41,22 @@ pub(super) fn cone_capture_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
 }
 
+/// Maximum positive body atoms for default `class_exec` / `cone_exec` dispatch.
+/// Deep multi-way joins (>= 8 positive atoms, e.g. 10-atom cross-phase `rr_probe_*` joins) have
+/// compounding static cardinality uncertainty and benefit from `setfix`'s adaptive mid-join replanner
+/// (decision 0206); explicit `RERAIL_CLASS_EXEC=on` / `RERAIL_CONE_EXEC=on` still overrides this.
+pub(super) const MAX_STATIC_JOIN_ATOMS: usize = 7;
+
+pub(super) fn has_deep_join(run_vs: &Versions, rules: &[RuleKey]) -> bool {
+    rules.iter().any(|&rk| {
+        let (_, r) = run_vs.rule_at(rk);
+        r.body()
+            .filter(|l| matches!(l.view(), super::super::program_image::Lit::Atom(a) if !a.neg()))
+            .count()
+            > MAX_STATIC_JOIN_ATOMS
+    })
+}
+
 pub(super) fn class_exec_any_on() -> bool {
     !cone_capture_on() && switch_default_on("RERAIL_CLASS_EXEC")
 }
@@ -159,9 +175,11 @@ pub(super) fn discover_cones(
                         )
                     })
                 });
+            let force_cone = switch_on("RERAIL_CONE_EXEC");
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
                 && (fuse_recursive || !is_recursive)
+                && (force_cone || !has_deep_join(run_vs, rules))
                 && scc.iter().all(|r| {
                     !views.contains(r)
                         && !held_views.contains(r)

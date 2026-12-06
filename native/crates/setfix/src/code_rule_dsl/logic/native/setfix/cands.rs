@@ -428,7 +428,7 @@ fn candidates_of<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64
                 (Rows::In(rel), Cands::Runs(found))
             }
             else if ix.keyed { let r = rel.keyed_rows(key[ix.lead]); (Rows::In(rel), Cands::Range(r.start, r.end)) }
-            else if ix.composite && let Some(v) = &rel.view && stream && key.len() <= STREAM_KEY && v.streams(&ix.cols) && need != 0 {
+            else if ix.composite && ix.stream_comp && let Some(v) = &rel.view && stream && key.len() <= STREAM_KEY && v.streams(&ix.cols) && need != 0 {
                 // A composite probe the view reads as found (a field by its parent and field): streamed by its first
                 // column, the others handed to the source as a hint and checked by the step.
                 // Led by the column the source looks up most cheaply (a field's parent).

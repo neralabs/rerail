@@ -3328,7 +3328,7 @@ impl FieldRows {
         let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
         let mut atoms: Vec<(i64, u32)> = Vec::new();
         // Fast direct cache for the active dialect tag's field codes (< 256 in all grammars; fallback HashMap otherwise).
-        let mut cur_tag: u8 = u8::MAX;
+        let mut cur_tag: Option<u8> = None;
         let mut tag_map: Vec<(u8, [u16; 256])> = Vec::new();
         let mut active_tbl_idx: usize = 0;
         let mut fallback_map: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
@@ -3336,8 +3336,8 @@ impl FieldRows {
             let p = &b.docs[doc];
             let f = p.f();
             let tag = p.tag();
-            if tag != cur_tag {
-                cur_tag = tag;
+            if cur_tag != Some(tag) {
+                cur_tag = Some(tag);
                 active_tbl_idx = match tag_map.iter().position(|&(t, _)| t == tag) {
                     Some(idx) => idx,
                     None => {
