@@ -565,12 +565,10 @@ native/crates/typing/src/lib.rs::LOAD	stays	code registered at load (an init-arr
 native/crates/uglycl/src/lib.rs::LANG	stays	computed once from the grammar's constants
 native/crates/ukl_label/src/paths.rs::AT	review	
 native/crates/ukl_label/src/paths.rs::PCS	review	
-native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	review	
-native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	review	
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	review	
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	review	
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	review	
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	review	
+native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kernel cache
+native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
+native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
+native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	review	
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	review	
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement

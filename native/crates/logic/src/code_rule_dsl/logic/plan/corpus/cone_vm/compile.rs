@@ -76,6 +76,7 @@ fn is_str_test(name: &str) -> bool {
     matches!(
         name,
         "equals"
+            | "iequals"
             | "contains"
             | "icontains"
             | "prefix"
@@ -262,12 +263,170 @@ fn resolve_transduced_ks<'a>(name: &'a str, kind_sets: &'a FxHashMap<String, Vec
 pub struct DiscoveredCone {
     pub relations: BTreeSet<RelId>,
     pub exits: Vec<RelId>,
+    /// Trivial 1-literal tape aliases inside `relations` that are ALSO read by outside rules: `cone_vm` evaluates
+    /// them internally, while `swap_auto_only` leaves their 1-line rule in `v` (no `.form`) so `plan.inline` +
+    /// `demand` still inline them cleanly into outside rules!
+    pub keep_rules: BTreeSet<RelId>,
     /// For each exit `RelId`, the exact subset of external input relation names it transitively reads!
     pub exit_reads: BTreeMap<RelId, Vec<String>>,
     /// All external reads unioned across exits.
     pub all_reads: Vec<String>,
     /// Stable content digest of the cone's rules + exits.
     pub digest: [u8; 32],
+}
+
+/// Returns the column indices of `name` that pin an atom to a single document (`node`, `place`, or `doc` columns).
+fn doc_pin_cols(v: &Version, name: &str) -> Vec<usize> {
+    match name {
+        "kind" | "node_order" | "text" | "host_node" => return vec![0],
+        "field" => return vec![0, 2],
+        "child" | "node" | "docof" | "within" | "precedes" => return vec![0, 1],
+        _ if name.starts_with("rr_near_child_") => return vec![0, 1, 2],
+        _ if name.starts_with("rr_inside_") || name.starts_with("rr_has_") || name.starts_with("rr_nearest_") => {
+            return vec![0, 1];
+        }
+        _ => {}
+    }
+    let mut cols = Vec::new();
+    if let Some(decl) = v.decl_of(name) {
+        for (i, (_, ty)) in decl.cols().enumerate() {
+            if matches!(v.text(ty), "node" | "place" | "doc") {
+                cols.push(i);
+            }
+        }
+    }
+    if let Some(dc) = crate::code_rule_dsl::typing::file_local::document_column(name)
+        && !cols.contains(&dc)
+    {
+        cols.push(dc);
+    }
+    cols
+}
+
+/// Checks whether a rule is strictly document-local: every non-global positive, negated, and aggregate atom has at
+/// least one `node`/`doc` variable (never `Wild`/const only), and all non-global atoms form ONE connected component
+/// through shared `node`/`doc` variables and positive doc-local atoms.
+///
+/// This guarantees that computing the rule independently per document produces the EXACT same tuples as running it
+/// across the whole corpus — admitting doc-local `staged`/`cross_file` exits like `rf_imported`, `rf_named_fn`,
+/// `rf_class_name` while rejecting cross-file joins like `rf_only_classes` (`!rf_nonclass_name(_, q)`) and
+/// `rf_by_import` (`rf_imported(_, m, x, b), rf_class_name(_, b)`).
+fn is_doc_local_rule(v: &Version, rule: RuleRef<'_>, is_global_const: &impl Fn(&str) -> bool) -> bool {
+    // Union-find over Slot IDs appearing in doc-pin positions.
+    let mut parent: FxHashMap<Slot, Slot> = FxHashMap::default();
+    fn find(parent: &mut FxHashMap<Slot, Slot>, mut x: Slot) -> Slot {
+        let mut root = x;
+        while let Some(&p) = parent.get(&root) {
+            if p == root {
+                break;
+            }
+            root = p;
+        }
+        while let Some(&p) = parent.get(&x) {
+            if p == root {
+                break;
+            }
+            parent.insert(x, root);
+            x = p;
+        }
+        root
+    }
+    fn union(parent: &mut FxHashMap<Slot, Slot>, a: Slot, b: Slot) {
+        let ra = find(parent, a);
+        let rb = find(parent, b);
+        if ra != rb {
+            parent.insert(ra, rb);
+        }
+    }
+
+    let mut atom_anchors: Vec<Slot> = Vec::new();
+    let mut check_atoms: Vec<Vec<Slot>> = Vec::new();
+    let mut eq_pairs: Vec<(Slot, Slot)> = Vec::new();
+
+    for l in rule.body() {
+        match l.view() {
+            Lit::Atom(a) => {
+                let name = v.rel_name(a.rel());
+                if name == "split_dot" || is_global_const(name) || is_neg_guest_check(v, a) {
+                    continue;
+                }
+                let pcols = doc_pin_cols(v, name);
+                let args: Vec<TermRef<'_>> = a.args().collect();
+                let mut vars = Vec::new();
+                for ci in pcols {
+                    if let Some(TermRef::Var(s)) = args.get(ci) {
+                        parent.entry(*s).or_insert(*s);
+                        vars.push(*s);
+                    }
+                }
+                if vars.is_empty() {
+                    return false;
+                }
+                if a.neg() {
+                    check_atoms.push(vars);
+                } else {
+                    let first = vars[0];
+                    for &s in &vars[1..] {
+                        union(&mut parent, first, s);
+                    }
+                    atom_anchors.push(first);
+                }
+            }
+            Lit::Nearest { n, a, .. } => {
+                parent.entry(n).or_insert(n);
+                parent.entry(a).or_insert(a);
+                union(&mut parent, n, a);
+                atom_anchors.push(n);
+            }
+            Lit::Agg { atom, .. } => {
+                let name = v.rel_name(atom.rel());
+                if name == "split_dot" || is_global_const(name) {
+                    continue;
+                }
+                let pcols = doc_pin_cols(v, name);
+                let args: Vec<TermRef<'_>> = atom.args().collect();
+                let mut vars = Vec::new();
+                for ci in pcols {
+                    if let Some(TermRef::Var(s)) = args.get(ci) {
+                        parent.entry(*s).or_insert(*s);
+                        vars.push(*s);
+                    }
+                }
+                if vars.is_empty() {
+                    return false;
+                }
+                check_atoms.push(vars);
+            }
+            Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                if let (Some(a), Some(b)) = (l.var(), r.var()) {
+                    eq_pairs.push((a, b));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (a, b) in eq_pairs {
+        if parent.contains_key(&a) && parent.contains_key(&b) {
+            union(&mut parent, a, b);
+        }
+    }
+
+    let Some(&first) = atom_anchors.first() else {
+        return false;
+    };
+    let root = find(&mut parent, first);
+    for &s in &atom_anchors[1..] {
+        if find(&mut parent, s) != root {
+            return false;
+        }
+    }
+    for vars in &check_atoms {
+        // Every negated/agg atom must share at least one doc-pin variable in the main component!
+        if !vars.iter().any(|&s| find(&mut parent, s) == root) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Discovers maximal compilable per-file cones in `v` (avoiding `already_taken` relations from hand-written executors).
@@ -323,6 +482,19 @@ pub fn discover_per_file_cones(
             })
             .collect();
 
+    let is_global_const = |name: &str| -> bool {
+        (has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
+            || matches!(
+                name,
+                "builtin"
+                    | "references_given"
+                    | "references_include"
+                    | "references_exclude"
+                    | "references_sibling"
+                    | "references_field"
+            )
+    };
+
     // Allowed external batch inputs: pure base/constant inputs that `ExecCall::read_opt` can supply cleanly as rows
     // (never `answers` like `guest_of`, which are derived in a recursive fixpoint from `rr_embed_req`!).
     let allowed_external_base = |name: &str| -> bool {
@@ -332,31 +504,38 @@ pub fn discover_per_file_cones(
         if answers.contains(name) {
             return false;
         }
-        if has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))) {
+        if is_global_const(name) {
             return true;
         }
         matches!(
             name,
             "doc"
                 | "pkg"
-                | "builtin"
                 | "unpackaged"
                 | "tape_error"
-                | "references_given"
-                | "references_include"
-                | "references_exclude"
-                | "references_sibling"
-                | "references_field"
+                | "path_part"
+                | "file_name"
+                | "syntax_error"
+                | "line_count"
+                | "doc_grammar"
         )
     };
 
     let diag = std::env::var_os("RERAIL_CONE_VM_PROF").is_some();
     // Pass 1: Identify every SCC whose relations are individually per-file & compilable.
+    // `staged` / `cross_file` relations are admitted ONLY when they carry a `node`/`doc` column and every rule
+    // defining them is strictly doc-anchored (`is_doc_local_rule`), pulling doc-local staged exits like
+    // `rf_imported`, `rf_named_fn`, `rf_class_name` into `cone_vm` while rejecting cross-file joins!
     let mut eligible_rel: FxHashSet<RelId> = FxHashSet::default();
+    let mut staged_or_cf: FxHashSet<RelId> = FxHashSet::default();
     for scc in &strata.sccs {
         let mut scc_ok = !scc.is_empty();
         for &r in scc {
             let name = v.rel_name(r);
+            let is_scf = is_qual(name, "cross_file") || is_qual(name, "staged");
+            if is_scf {
+                staged_or_cf.insert(r);
+            }
             let reason: Option<String> = if already_taken.contains(&r) {
                 Some("already_taken".into())
             } else if is_tape_pred(name) {
@@ -375,18 +554,22 @@ pub fn discover_per_file_cones(
                 Some("has_facts".into())
             } else if crate::code_rule_dsl::logic::rr::is_request(name) {
                 Some("is_request".into())
-            } else if is_qual(name, "cross_file") || is_qual(name, "staged") || is_qual(name, "read_located") {
+            } else if is_qual(name, "read_located") {
                 Some("qualifier".into())
             } else if name.starts_with("staged_") || name.starts_with("rr_embed_") || name.starts_with("rr_value_") || name.contains("ann_host") || name.contains("ann_parse") {
                 Some("prefix".into())
             } else if let Some(decl) = v.decl_of(name) {
                 if let Some((cn, ct)) = decl.cols().find(|(_, t)| !matches!(v.text(*t), "node" | "int" | "sym" | "number" | "symbol" | "doc")) {
                     Some(format!("col_type({}:{})", v.text(cn), v.text(ct)))
+                } else if is_scf && doc_pin_cols(v, name).is_empty() {
+                    Some("staged_no_doc_col".into())
                 } else if let Some(rs) = rules_by_head.get(&r) {
                     if rs.is_empty() {
                         Some("no_rules".into())
                     } else if let Some(bad) = rs.iter().find(|rule| !rule_supported(v, **rule, &kind_sets)) {
                         Some(format!("rule_unsupported({})", v.show_rule(*bad)))
+                    } else if is_scf && !rs.iter().all(|rule| is_doc_local_rule(v, *rule, &is_global_const)) {
+                        Some("staged_not_doc_local".into())
                     } else {
                         None
                     }
@@ -397,7 +580,7 @@ pub fn discover_per_file_cones(
                 Some("undeclared".into())
             };
             if let Some(why) = reason {
-                if diag && matches!(name, "walk" | "look" | "scope_up" | "binding" | "bound_in" | "rf_bind" | "rf_ref" | "rf_names" | "rf_ref_sym" | "rf_fn_at" | "rf_from_function" | "rf_mlast" | "rf_mbind") {
+                if diag && matches!(name, "walk" | "look" | "scope_up" | "binding" | "bound_in" | "rf_bind" | "rf_ref" | "rf_names" | "rf_ref_sym" | "rf_fn_at" | "rf_from_function" | "rf_mlast" | "rf_mbind" | "rf_imported" | "rf_named_fn" | "rf_module") {
                     eprintln!("[cone_vm diag] pass1 reject {name}: {why}");
                 }
                 scc_ok = false;
@@ -410,7 +593,8 @@ pub fn discover_per_file_cones(
     }
 
     // Pass 2: Greatest fixpoint — an eligible relation must read ONLY eligible relations, tape predicates,
-    // static fact tables, allowed external base relations, or `ann_host`.
+    // static fact tables, allowed external base relations, or `ann_host`. Any rule reading a `staged`/`cross_file`
+    // relation must itself be strictly doc-local (`is_doc_local_rule`) so cross-file joins stay outside!
     let mut changed = true;
     while changed {
         changed = false;
@@ -421,14 +605,22 @@ pub fn discover_per_file_cones(
             }
             let ok = scc.iter().all(|&r| {
                 rules_by_head.get(&r).into_iter().flatten().all(|rule| {
-                    rule.reads().all(|a| {
+                    let reads_ok = rule.reads().all(|a| {
                         let dep = a.rel();
                         let dname = v.rel_name(dep);
                         eligible_rel.contains(&dep)
                             || allowed_external_base(dname)
                             || dname == "ann_host"
                             || is_neg_guest_check(v, a)
-                    })
+                    });
+                    if !reads_ok {
+                        return false;
+                    }
+                    let touches_scf = rule.reads().any(|a| staged_or_cf.contains(&a.rel()));
+                    if touches_scf && !is_doc_local_rule(v, *rule, &is_global_const) {
+                        return false;
+                    }
+                    true
                 })
             });
             if !ok {
@@ -518,14 +710,40 @@ pub fn discover_per_file_cones(
         return Vec::new();
     }
 
+    // Trivial 1-rule, 1-tape-literal aliases (like `scope_node($n, $s) :- nearest($n, $s, ks20)`,
+    // `doc_of($n, $d) :- docof($n, $d)`, `rf_start($n, $s) :- node(_, $n, _, $s, _)`) must NOT be exported as `.form`
+    // exits: leaving their 1-line rule in `v` lets `plan.inline` inline them into outside readers (preserving
+    // `demand::over`'s cardinality propagation and avoiding materializing whole-AST `.form` exit tables!).
+    // Internal cone relations may still read them inside `cone_vm`.
+    let is_trivial_tape_alias = |r: RelId| -> bool {
+        let Some(rs) = rules_by_head.get(&r) else { return false };
+        if rs.len() != 1 {
+            return false;
+        }
+        let body: Vec<Lit<'_>> = rs[0].body().map(|l| l.view()).collect();
+        if body.len() != 1 {
+            return false;
+        }
+        match body[0] {
+            Lit::Nearest { .. } => true,
+            Lit::Atom(a) if !a.neg() => is_tape_pred(v.rel_name(a.rel())),
+            _ => false,
+        }
+    };
+
     // Pass 4: Find live relations reachable from outputs / external readers outside `eligible_rel`.
     let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
+    let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
     for r in v.rules() {
         let h = r.head().rel();
         if !eligible_rel.contains(&h) {
             for a in r.reads() {
                 if eligible_rel.contains(&a.rel()) {
-                    read_by_outside.insert(a.rel());
+                    if is_trivial_tape_alias(a.rel()) {
+                        outside_trivial.insert(a.rel());
+                    } else {
+                        read_by_outside.insert(a.rel());
+                    }
                 }
             }
         }
@@ -534,14 +752,22 @@ pub fn discover_per_file_cones(
         if !eligible_rel.contains(&n.rel) {
             for &dep in &n.reads {
                 if eligible_rel.contains(&dep) {
-                    read_by_outside.insert(dep);
+                    if is_trivial_tape_alias(dep) {
+                        outside_trivial.insert(dep);
+                    } else {
+                        read_by_outside.insert(dep);
+                    }
                 }
             }
         }
     }
     for &o in &outputs {
         if eligible_rel.contains(&o) {
-            read_by_outside.insert(o);
+            if is_trivial_tape_alias(o) {
+                outside_trivial.insert(o);
+            } else {
+                read_by_outside.insert(o);
+            }
         }
     }
     if read_by_outside.is_empty() {
@@ -563,6 +789,7 @@ pub fn discover_per_file_cones(
         }
     }
     let exits: Vec<RelId> = read_by_outside.into_iter().filter(|r| live.contains(r)).collect();
+    let keep_rules: BTreeSet<RelId> = outside_trivial.into_iter().filter(|r| live.contains(r)).collect();
     if live.len().saturating_sub(exits.len()) < 6 || exits.is_empty() {
         return Vec::new();
     }
@@ -672,6 +899,7 @@ pub fn discover_per_file_cones(
     vec![DiscoveredCone {
         relations: live,
         exits,
+        keep_rules,
         exit_reads,
         all_reads: all_reads_set.into_iter().collect(),
         digest,
@@ -679,7 +907,9 @@ pub fn discover_per_file_cones(
 }
 
 /// Compiles a `DiscoveredCone` into a ready-to-run `CompiledCone` executor.
-pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Result<CompiledCone, String> {
+/// On failure inside a specific rule, returns `(Some(head_rel), msg)` so the caller can exclude just that relation
+/// and retry discovery without discarding the rest of the cone!
+pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Result<CompiledCone, (Option<RelId>, String)> {
     let kind_sets_map = collect_kind_sets(v);
     let mut rules_by_head: FxHashMap<RelId, Vec<RuleRef<'_>>> = FxHashMap::default();
     for r in v.rules() {
@@ -709,8 +939,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     let mut static_facts: Vec<StaticFact> = Vec::new();
     let mut externals: Vec<ExternalRead> = Vec::new();
 
-    let decl_cols = |name: &str| -> Result<Vec<ColType>, String> {
-        let decl = v.decl_of(name).ok_or_else(|| format!("cone_vm: undeclared relation {name}"))?;
+    let decl_cols = |name: &str| -> Result<Vec<ColType>, (Option<RelId>, String)> {
+        let decl = v.decl_of(name).ok_or_else(|| (None, format!("cone_vm: undeclared relation {name}")))?;
         Ok(decl.cols().map(|(_, t)| ColType::from_decl(v.text(t))).collect())
     };
 
@@ -832,7 +1062,10 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 if rule_reads_ann_host(v, rule) {
                     continue;
                 }
-                compiled.push(compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, None)?);
+                compiled.push(
+                    compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                        .map_err(|e| (Some(rule.head().rel()), e))?,
+                );
             }
             strata_plans.push(StratumPlan::NonRecursive { heads: scc_ids, rules: compiled });
             continue;
@@ -862,18 +1095,26 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             &kind_sets_map,
             &mut tape_schema,
             &mut intern_const,
-        )? {
+        )
+        .map_err(|e| (scc.first().copied(), e))?
+        {
             strata_plans.push(StratumPlan::KeyedWalk(kw));
             continue;
         }
 
         let mut seed_rules = Vec::with_capacity(seed_raw.len());
         for rule in seed_raw {
-            seed_rules.push(compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, None)?);
+            seed_rules.push(
+                compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                    .map_err(|e| (Some(rule.head().rel()), e))?,
+            );
         }
         let mut rec_rules = Vec::with_capacity(rec_raw.len());
         for rule in rec_raw {
-            rec_rules.push(compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))?);
+            rec_rules.push(
+                compile_rule(v, rule, &rels, &rel_id_of, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))
+                    .map_err(|e| (Some(rule.head().rel()), e))?,
+            );
         }
         strata_plans.push(StratumPlan::Recursive { heads: scc_ids, seed_rules, rec_rules });
     }
@@ -1266,16 +1507,37 @@ fn lower_term(
                 ResolvedFn::Set => Err("cone_vm: bare @set outside @equals".into()),
                 ResolvedFn::StrTest(op) => {
                     let (subj, _) = lower_term(v, args_vec[0], reg_of, slot_ty, intern_const)?;
-                    if op == "equals"
-                        && let TermRef::Call(sf, sargs) = args_vec[1]
+                    if let TermRef::Call(sf, sargs) = args_vec[1]
                         && v.text(sf) == "set"
                     {
-                        let mut set_ids = Vec::new();
+                        if op == "equals" {
+                            let mut set_ids = Vec::new();
+                            for sa in sargs {
+                                let TermRef::Str(a) = sa else { return Err("cone_vm: non-string in @set".into()) };
+                                set_ids.push(intern_const(v.text(a)));
+                            }
+                            return Ok((Expr::InSymSet(Box::new(subj), set_ids), ColType::Int));
+                        }
+                        let mut pats = Vec::new();
                         for sa in sargs {
                             let TermRef::Str(a) = sa else { return Err("cone_vm: non-string in @set".into()) };
-                            set_ids.push(intern_const(v.text(a)));
+                            pats.push(v.text(a).to_owned());
                         }
-                        return Ok((Expr::InSymSet(Box::new(subj), set_ids), ColType::Int));
+                        return match crate::code_rule_dsl::logic::strings::Matcher::new(&op, &pats) {
+                            Ok(m) => Ok((Expr::StrTestConst { matcher: CompiledMatcher(std::sync::Arc::new(m)), subject: Box::new(subj) }, ColType::Int)),
+                            Err(_) => Ok((Expr::ConstInt(0), ColType::Int)),
+                        };
+                    }
+                    if op != "equals" && let TermRef::Str(a) = args_vec[1] {
+                        let pats: Vec<String> = v
+                            .text(a)
+                            .split(crate::code_rule_dsl::logic::strings::SET_SEP)
+                            .map(str::to_owned)
+                            .collect();
+                        return match crate::code_rule_dsl::logic::strings::Matcher::new(&op, &pats) {
+                            Ok(m) => Ok((Expr::StrTestConst { matcher: CompiledMatcher(std::sync::Arc::new(m)), subject: Box::new(subj) }, ColType::Int)),
+                            Err(_) => Ok((Expr::ConstInt(0), ColType::Int)),
+                        };
                     }
                     let (pat, _) = lower_term(v, args_vec[1], reg_of, slot_ty, intern_const)?;
                     Ok((Expr::StrTest { op, subject: Box::new(subj), pattern: Box::new(pat) }, ColType::Int))
@@ -1511,7 +1773,7 @@ fn lit_cost(
             None
         }
         Lit::Nearest { n, a, .. } => {
-            if bound.contains(n) { Some(2) } else if bound.contains(a) { Some(50) } else { None }
+            if bound.contains(n) { Some(2) } else if bound.contains(a) { Some(50) } else { Some(80) }
         }
         Lit::Agg { op, over, atom, .. } => {
             let aname = v.rel_name(atom.rel());
@@ -1774,9 +2036,13 @@ fn emit_lit(
             if bound.contains(n) {
                 let anc_bind = make_bind(TermRef::Var(*a), bound, intern_const, next_reg, ops)?;
                 ops.push(Op::Nearest { node_reg: reg_of[n], ks, anc_bind, neg: false });
-            } else {
+            } else if bound.contains(a) {
                 bound.insert(*n);
                 ops.push(Op::NearestFromAnc { anc_reg: reg_of[a], ks, node_reg: reg_of[n] });
+            } else {
+                bound.insert(*n);
+                let anc_bind = make_bind(TermRef::Var(*a), bound, intern_const, next_reg, ops)?;
+                ops.push(Op::ScanNearest { ks, node_reg: reg_of[n], anc_bind });
             }
             Ok(())
         }
@@ -1795,7 +2061,7 @@ fn emit_lit(
                 ops.push(Op::AggChildCount { parent_reg: reg_of[&p_slot], idx_check, out_reg, bind_out });
                 return Ok(());
             }
-            let rid = rel_id_of[aname];
+            let rid = rel_id_of.get(aname).copied().ok_or_else(|| format!("cone_vm: missing agg rel {aname}"))?;
             let mut group_cols = Vec::new();
             let mut group_srcs = Vec::new();
             let mut const_filters = Vec::new();
@@ -2131,7 +2397,7 @@ fn emit_lit(
                     Ok(())
                 }
                 _ => {
-                    let rid = rel_id_of[name];
+                    let rid = rel_id_of.get(name).copied().ok_or_else(|| format!("cone_vm: missing rel {name}"))?;
                     let mut key_cols = Vec::new();
                     let mut key_srcs = Vec::new();
                     let mut cols = Vec::with_capacity(args.len());
@@ -2263,6 +2529,26 @@ fn emit_neg_atom(
             ops.push(Op::CheckNotGuest);
             Ok(())
         }
+        "text" => {
+            let nr = reg_of[&args[0].var().ok_or("cone_vm: neg text arg0")?];
+            let sym_src = match args[1] {
+                TermRef::Wild => None,
+                TermRef::Str(sa) => Some(RegOrConst::Const(i64::from(intern_const(v.text(sa))))),
+                TermRef::Var(s) => Some(RegOrConst::Reg(reg_of[&s])),
+                TermRef::Call(_, _) => {
+                    let r = hoist_call_to_reg(v, args[1], reg_of, slot_ty, intern_const, next_reg, ops)?;
+                    Some(RegOrConst::Reg(r))
+                }
+                _ => return Err("cone_vm: neg text arg1".into()),
+            };
+            ops.push(Op::AntiText { node_reg: nr, sym_src });
+            Ok(())
+        }
+        "host_node" => {
+            // `!host_node(n)` holds iff this document is a guest.
+            ops.push(Op::Cmp { l: Expr::ConstInt(1), op: CmpOp::Eq, r: Expr::ConstInt(0), ty: ColType::Int });
+            return Err("cone_vm: neg host_node unsupported".into());
+        }
         "split_dot" => {
             let mut to_check = |t: TermRef<'_>, ops: &mut Vec<Op>| -> Result<ColBind, String> {
                 match t {
@@ -2324,7 +2610,7 @@ fn emit_neg_atom(
             Ok(())
         }
         _ => {
-            let rid = rel_id_of[name];
+            let rid = rel_id_of.get(name).copied().ok_or_else(|| format!("cone_vm: missing neg rel {name}"))?;
             let mut key_cols = Vec::new();
             let mut key_srcs = Vec::new();
             let mut const_checks = Vec::new();

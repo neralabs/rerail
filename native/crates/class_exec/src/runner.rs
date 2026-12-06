@@ -60,14 +60,22 @@ impl ConeState {
 
     /// Lazily resolves a Tier 2 whole-cone JIT kernel once we know the cone is eligible (`!prefer_aot && all_stored`)
     /// and its estimated root-scan rows (`est_scan_rows`): cache hits always reuse the native kernel; fresh compiles
-    /// only trigger when `est_scan_rows >= jit.min_rows()`.
+    /// only trigger when `est_scan_rows` clears both `jit.min_rows()` and a compile-cost break-even scaled by total
+    /// ops (`total_ops * 256`) so large multi-pipeline cones with small inputs do not pay Cranelift compile overhead.
     pub fn ensure_cone_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry, est_scan_rows: usize) -> Option<ConeJitFn> {
         if !self.cone_jit_checked {
             self.cone_jit_checked = true;
             if plan.gates.is_empty() && plan.requests.is_empty() {
+                let min_rows = jit.min_rows();
+                let thresh = if min_rows == 0 {
+                    0
+                } else {
+                    let total_ops: usize = plan.pipelines.iter().map(|p| p.ops.len()).sum();
+                    min_rows.max(total_ops.saturating_mul(256))
+                };
                 if let Some((cfn, _)) = jit.cached_cone(plan) {
                     self.compiled_cone = Some(cfn);
-                } else if est_scan_rows >= jit.min_rows()
+                } else if est_scan_rows >= thresh
                     && let Some((cfn, _)) = jit.compile_cone(plan)
                 {
                     self.compiled_cone = Some(cfn);

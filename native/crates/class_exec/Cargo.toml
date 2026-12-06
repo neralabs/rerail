@@ -8,7 +8,7 @@ description = "The class and cone executor behind rerail-exec: computes signatur
 [features]
 default = ["device", "rerail-logic-core/default"]
 device = ["rerail-join-classes/device", "dep:rerail-accel-gpu", "dep:rerail-gpu", "dep:rerail-ukl", "dep:rerail-ukl-vec"]
-test-hooks = ["rerail-blocks/test-hooks", "rerail-clif/test-hooks", "rerail-exec/test-hooks", "rerail-join-classes/test-hooks", "rerail-join-site/test-hooks", "rerail-logic-core/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-clif/test-hooks", "rerail-exec/test-hooks", "rerail-join-classes/test-hooks", "rerail-join-site/test-hooks", "rerail-logic-core/test-hooks", "rerail-ukl/test-hooks", "rerail-ukl-vec/test-hooks"]
 
 [dependencies]
 anyhow = "1"

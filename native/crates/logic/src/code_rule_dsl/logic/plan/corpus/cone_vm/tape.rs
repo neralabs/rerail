@@ -145,6 +145,36 @@ impl<'a> TapeCodeCache<'a> {
     }
 }
 
+/// Reusable per-worker scratch allocations backing `DocTape<'a>`, avoiding ~40 `Vec` allocations per document!
+#[derive(Default)]
+pub struct DocTapeBuf {
+    tid: Vec<u32>,
+    end: Vec<u32>,
+    start: Vec<u32>,
+    stop: Vec<u32>,
+    par: Vec<u32>,
+    idx: Vec<u32>,
+    counts_in_place: Vec<bool>,
+    kind_id: Vec<u16>,
+    field_id: Vec<u16>,
+    kind_name: Vec<&'static str>,
+    field_name: Vec<&'static str>,
+    deg: Vec<u32>,
+    kind_cnt: Vec<u32>,
+    child_off: Vec<u32>,
+    child_buf: Vec<u32>,
+    cursor: Vec<u32>,
+    by_kind_off: Vec<u32>,
+    by_kind_buf: Vec<u32>,
+    kcur: Vec<u32>,
+    near_ks: Vec<Vec<u32>>,
+    near_child_ks: Vec<Vec<u32>>,
+    ks_masks: Vec<u64>,
+    node_codes: Vec<u32>,
+    extra_ks_per_node: Vec<Vec<u64>>,
+    open: Vec<(u32, u32, u32)>,
+}
+
 /// One document's syntax tape materialized in a single preorder pass into dense `u32` arrays.
 pub struct DocTape<'a> {
     pub p: &'a Projected,
@@ -156,35 +186,41 @@ pub struct DocTape<'a> {
     /// True iff this document is a guest fragment (`p.key() != p.file()`).
     pub is_guest: bool,
     pub n: usize,
-    pub tid: Vec<u32>,
-    pub end: Vec<u32>,
-    pub start: Vec<u32>,
-    pub stop: Vec<u32>,
-    pub par: Vec<u32>,
-    pub idx: Vec<u32>,
-    pub counts_in_place: Vec<bool>,
-    pub kind_id: Vec<u16>,
-    pub field_id: Vec<u16>,
-    pub kind_name: Vec<&'static str>,
-    pub field_name: Vec<&'static str>,
+    pub tid: &'a [u32],
+    pub end: &'a [u32],
+    pub start: &'a [u32],
+    pub stop: &'a [u32],
+    pub par: &'a [u32],
+    pub idx: &'a [u32],
+    pub counts_in_place: &'a [bool],
+    pub kind_id: &'a [u16],
+    pub field_id: &'a [u16],
+    pub kind_name: &'a [&'static str],
+    pub field_name: &'a [&'static str],
     /// Flat CSR children: children of `l` are `&child_buf[child_off[l]..child_off[l+1]]`.
-    pub child_off: Vec<u32>,
-    pub child_buf: Vec<u32>,
+    pub child_off: &'a [u32],
+    pub child_buf: &'a [u32],
     /// Flat CSR nodes by `kind_id`: nodes of kind `k` are `&by_kind_buf[by_kind_off[k]..by_kind_off[k+1]]`.
-    pub by_kind_off: Vec<u32>,
-    pub by_kind_buf: Vec<u32>,
+    pub by_kind_off: &'a [u32],
+    pub by_kind_buf: &'a [u32],
     /// Precomputed `nearest(l, a, ks)` per kind set `ks`: `near_ks[ks][l]`.
-    pub near_ks: Vec<Vec<u32>>,
+    pub near_ks: &'a [Vec<u32>],
     /// Precomputed `rr_near_child_ks(a, c, l)` (`c` = child of `a` holding `l`) when `schema.kind_sets[ks].1`.
-    pub near_child_ks: Vec<Vec<u32>>,
+    pub near_child_ks: &'a [Vec<u32>],
     /// Per-node kind-set bitmask (for `ks < 64`) enabling O(1) `in_ks(l, ks)`.
-    pub ks_masks: Vec<u64>,
+    pub ks_masks: &'a [u64],
     /// Per-node extra kind-set membership for `ks >= 64` (empty when `nks <= 64`).
-    pub extra_ks_per_node: Vec<Vec<u64>>,
+    pub extra_ks_per_node: &'a [Vec<u64>],
 }
 
 impl<'a> DocTape<'a> {
-    pub fn read(p: &'a Projected, doc_key: i64, schema: &TapeSchema, cache: &mut TapeCodeCache<'_>) -> Self {
+    pub fn read_into(
+        buf: &'a mut DocTapeBuf,
+        p: &'a Projected,
+        doc_key: i64,
+        schema: &TapeSchema,
+        cache: &mut TapeCodeCache<'_>,
+    ) -> Self {
         let cap = p.len() as usize;
         let f = p.f();
         let (code_info, extra_ks) = cache.info_for(f);
@@ -192,24 +228,28 @@ impl<'a> DocTape<'a> {
         let nks = schema.kind_sets.len();
         let skip_comments = p.place_kind() == PlaceAmong::PastComments;
 
-        let mut tid = Vec::with_capacity(cap);
-        let mut end = Vec::with_capacity(cap);
-        let mut start = Vec::with_capacity(cap);
-        let mut stop = Vec::with_capacity(cap);
-        let mut par = Vec::with_capacity(cap);
-        let mut idx = Vec::with_capacity(cap);
-        let mut counts_in_place = Vec::with_capacity(cap);
-        let mut kind_id = Vec::with_capacity(cap);
-        let mut field_id = Vec::with_capacity(cap);
-        let mut kind_name = if schema.reads_kind_var { Vec::with_capacity(cap) } else { Vec::new() };
-        let mut field_name = if schema.reads_field_var { Vec::with_capacity(cap) } else { Vec::new() };
-        let mut deg = vec![0u32; cap];
-        let mut kind_cnt = vec![0u32; nk];
-        let mut ks_masks: Vec<u64> = if nks > 0 { Vec::with_capacity(cap) } else { Vec::new() };
-        let mut node_codes: Vec<u32> = if nks > 64 { Vec::with_capacity(cap) } else { Vec::new() };
+        buf.tid.clear(); buf.tid.reserve(cap);
+        buf.end.clear(); buf.end.reserve(cap);
+        buf.start.clear(); buf.start.reserve(cap);
+        buf.stop.clear(); buf.stop.reserve(cap);
+        buf.par.clear(); buf.par.reserve(cap);
+        buf.idx.clear(); buf.idx.reserve(cap);
+        buf.counts_in_place.clear(); buf.counts_in_place.reserve(cap);
+        buf.kind_id.clear(); buf.kind_id.reserve(cap);
+        buf.field_id.clear(); buf.field_id.reserve(cap);
+        buf.kind_name.clear();
+        if schema.reads_kind_var { buf.kind_name.reserve(cap); }
+        buf.field_name.clear();
+        if schema.reads_field_var { buf.field_name.reserve(cap); }
+        buf.deg.clear(); buf.deg.resize(cap, 0);
+        buf.kind_cnt.clear(); buf.kind_cnt.resize(nk, 0);
+        buf.ks_masks.clear();
+        if nks > 0 { buf.ks_masks.reserve(cap); }
+        buf.node_codes.clear();
+        if nks > 64 { buf.node_codes.reserve(cap); }
 
         // Stack of open projected ancestors: `(local_id, tape_subtree_end, sibling_place_counter)`.
-        let mut open: Vec<(u32, u32, u32)> = Vec::with_capacity(64);
+        buf.open.clear();
         let mut proj = p.nodes().peekable();
         f.preorder_kept_visit(|t_id, code, tend, tstart, tstop| {
             let Some(&(_, px)) = proj.peek() else { return };
@@ -217,13 +257,13 @@ impl<'a> DocTape<'a> {
                 return;
             }
             let (l, _) = proj.next().unwrap();
-            while open.last().is_some_and(|&(_, oe, _)| oe <= t_id) {
-                open.pop();
+            while buf.open.last().is_some_and(|&(_, oe, _)| oe <= t_id) {
+                buf.open.pop();
             }
             let ci = &code_info[code as usize];
-            let p_id = open.last().map_or(NONE, |o| o.0);
+            let p_id = buf.open.last().map_or(NONE, |o| o.0);
             let cip = ci.named && (!skip_comments || !ci.is_comment);
-            let child_idx = match open.last_mut() {
+            let child_idx = match buf.open.last_mut() {
                 None => 0,
                 Some(o) => {
                     let cur = o.2;
@@ -234,102 +274,116 @@ impl<'a> DocTape<'a> {
                 }
             };
             if p_id != NONE {
-                deg[p_id as usize] += 1;
+                buf.deg[p_id as usize] += 1;
             }
             if ci.kind_id != NO_ID {
-                kind_cnt[ci.kind_id as usize] += 1;
+                buf.kind_cnt[ci.kind_id as usize] += 1;
             }
-            tid.push(t_id);
-            end.push(tend);
-            start.push(tstart);
-            stop.push(tstop);
-            par.push(p_id);
-            idx.push(child_idx);
-            counts_in_place.push(cip);
-            kind_id.push(ci.kind_id);
-            field_id.push(ci.field_id);
+            buf.tid.push(t_id);
+            buf.end.push(tend);
+            buf.start.push(tstart);
+            buf.stop.push(tstop);
+            buf.par.push(p_id);
+            buf.idx.push(child_idx);
+            buf.counts_in_place.push(cip);
+            buf.kind_id.push(ci.kind_id);
+            buf.field_id.push(ci.field_id);
             if schema.reads_kind_var {
-                kind_name.push(ci.kind_name);
+                buf.kind_name.push(ci.kind_name);
             }
             if schema.reads_field_var {
-                field_name.push(ci.field_name);
+                buf.field_name.push(ci.field_name);
             }
             if nks > 0 {
-                ks_masks.push(ci.ks_mask);
+                buf.ks_masks.push(ci.ks_mask);
             }
             if nks > 64 {
-                node_codes.push(code);
+                buf.node_codes.push(code);
             }
-            open.push((l, tend, 0));
+            buf.open.push((l, tend, 0));
         });
 
-        let n = tid.len();
+        let n = buf.tid.len();
         // Flat CSR children.
-        let mut child_off = Vec::with_capacity(n + 1);
+        buf.child_off.clear();
+        buf.child_off.reserve(n + 1);
         let mut total = 0u32;
-        child_off.push(0);
-        for &d in &deg[..n] {
+        buf.child_off.push(0);
+        for &d in &buf.deg[..n] {
             total += d;
-            child_off.push(total);
+            buf.child_off.push(total);
         }
-        let mut child_buf = vec![0u32; total as usize];
-        let mut cursor = child_off[..n].to_vec();
+        buf.child_buf.clear();
+        buf.child_buf.resize(total as usize, 0);
+        buf.cursor.clear();
+        buf.cursor.extend_from_slice(&buf.child_off[..n]);
         for l in 0..n {
-            let p_id = par[l];
+            let p_id = buf.par[l];
             if p_id != NONE {
-                let slot = cursor[p_id as usize];
-                child_buf[slot as usize] = l as u32;
-                cursor[p_id as usize] = slot + 1;
+                let slot = buf.cursor[p_id as usize];
+                buf.child_buf[slot as usize] = l as u32;
+                buf.cursor[p_id as usize] = slot + 1;
             }
         }
 
         // Flat CSR nodes-by-kind.
-        let mut by_kind_off = Vec::with_capacity(nk + 1);
+        buf.by_kind_off.clear();
+        buf.by_kind_off.reserve(nk + 1);
         let mut ktot = 0u32;
-        by_kind_off.push(0);
-        for &c in &kind_cnt {
+        buf.by_kind_off.push(0);
+        for &c in &buf.kind_cnt {
             ktot += c;
-            by_kind_off.push(ktot);
+            buf.by_kind_off.push(ktot);
         }
-        let mut by_kind_buf = vec![0u32; ktot as usize];
-        let mut kcur = by_kind_off[..nk].to_vec();
+        buf.by_kind_buf.clear();
+        buf.by_kind_buf.resize(ktot as usize, 0);
+        buf.kcur.clear();
+        buf.kcur.extend_from_slice(&buf.by_kind_off[..nk]);
         for l in 0..n {
-            let kid = kind_id[l];
+            let kid = buf.kind_id[l];
             if kid != NO_ID {
-                let slot = kcur[kid as usize];
-                by_kind_buf[slot as usize] = l as u32;
-                kcur[kid as usize] = slot + 1;
+                let slot = buf.kcur[kid as usize];
+                buf.by_kind_buf[slot as usize] = l as u32;
+                buf.kcur[kid as usize] = slot + 1;
             }
         }
 
-        // Fused preorder nearest + near_child arrays for all kind sets (outer loop over `ksi` so each `near` array is
-        // written strictly sequentially in L1 cache with zero inner-loop branches on `ksi < 64` or `needs_child`!).
-        let mut near_ks: Vec<Vec<u32>> = (0..nks).map(|_| vec![NONE; n]).collect();
-        let mut near_child_ks: Vec<Vec<u32>> = schema
-            .kind_sets
-            .iter()
-            .map(|(_, need_c)| if *need_c { vec![NONE; n] } else { Vec::new() })
-            .collect();
+        // Fused preorder nearest + near_child arrays for all kind sets (reusing Vec allocations across docs!).
+        if buf.near_ks.len() < nks {
+            buf.near_ks.resize_with(nks, Vec::new);
+        }
+        if buf.near_child_ks.len() < nks {
+            buf.near_child_ks.resize_with(nks, Vec::new);
+        }
         for ksi in 0..nks {
-            let near = &mut near_ks[ksi];
-            let has_child = !near_child_ks[ksi].is_empty();
+            let need_c = schema.kind_sets[ksi].1;
+            let near = &mut buf.near_ks[ksi];
+            near.clear();
+            near.resize(n, NONE);
+            if need_c {
+                let nc = &mut buf.near_child_ks[ksi];
+                nc.clear();
+                nc.resize(n, NONE);
+            } else {
+                buf.near_child_ks[ksi].clear();
+            }
             if ksi < 64 {
                 let bit = 1u64 << ksi;
-                if !has_child {
+                if !need_c {
                     for l in 0..n {
-                        let p_id = par[l];
+                        let p_id = buf.par[l];
                         if p_id != NONE {
                             let pi = p_id as usize;
-                            near[l] = if (ks_masks[pi] & bit) != 0 { p_id } else { near[pi] };
+                            near[l] = if (buf.ks_masks[pi] & bit) != 0 { p_id } else { near[pi] };
                         }
                     }
                 } else {
-                    let nchild = &mut near_child_ks[ksi];
+                    let nchild = &mut buf.near_child_ks[ksi];
                     for l in 0..n {
-                        let p_id = par[l];
+                        let p_id = buf.par[l];
                         if p_id != NONE {
                             let pi = p_id as usize;
-                            if (ks_masks[pi] & bit) != 0 {
+                            if (buf.ks_masks[pi] & bit) != 0 {
                                 near[l] = p_id;
                                 nchild[l] = l as u32;
                             } else {
@@ -342,19 +396,19 @@ impl<'a> DocTape<'a> {
             } else {
                 let w = (ksi - 64) / 64;
                 let bit = 1u64 << ((ksi - 64) % 64);
-                let nchild = &mut near_child_ks[ksi];
+                let nchild = &mut buf.near_child_ks[ksi];
                 for l in 0..n {
-                    let p_id = par[l];
+                    let p_id = buf.par[l];
                     if p_id != NONE {
                         let pi = p_id as usize;
-                        if (extra_ks[node_codes[pi] as usize][w] & bit) != 0 {
+                        if (extra_ks[buf.node_codes[pi] as usize][w] & bit) != 0 {
                             near[l] = p_id;
-                            if has_child {
+                            if need_c {
                                 nchild[l] = l as u32;
                             }
                         } else {
                             near[l] = near[pi];
-                            if has_child {
+                            if need_c {
                                 nchild[l] = nchild[pi];
                             }
                         }
@@ -363,11 +417,13 @@ impl<'a> DocTape<'a> {
             }
         }
 
-        let extra_ks_per_node = if nks > 64 {
-            node_codes.iter().map(|&c| extra_ks[c as usize].clone()).collect()
-        } else {
-            Vec::new()
-        };
+        buf.extra_ks_per_node.clear();
+        if nks > 64 {
+            buf.extra_ks_per_node.reserve(n);
+            for &c in &buf.node_codes {
+                buf.extra_ks_per_node.push(extra_ks[c as usize].clone());
+            }
+        }
 
         let file_key = i64::from(p.file());
         let is_guest = p.key() != p.file();
@@ -378,25 +434,25 @@ impl<'a> DocTape<'a> {
             file_key,
             is_guest,
             n,
-            tid,
-            end,
-            start,
-            stop,
-            par,
-            idx,
-            counts_in_place,
-            kind_id,
-            field_id,
-            kind_name,
-            field_name,
-            child_off,
-            child_buf,
-            by_kind_off,
-            by_kind_buf,
-            near_ks,
-            near_child_ks,
-            ks_masks,
-            extra_ks_per_node,
+            tid: &buf.tid,
+            end: &buf.end,
+            start: &buf.start,
+            stop: &buf.stop,
+            par: &buf.par,
+            idx: &buf.idx,
+            counts_in_place: &buf.counts_in_place,
+            kind_id: &buf.kind_id,
+            field_id: &buf.field_id,
+            kind_name: &buf.kind_name,
+            field_name: &buf.field_name,
+            child_off: &buf.child_off,
+            child_buf: &buf.child_buf,
+            by_kind_off: &buf.by_kind_off,
+            by_kind_buf: &buf.by_kind_buf,
+            near_ks: &buf.near_ks[..nks],
+            near_child_ks: &buf.near_child_ks[..nks],
+            ks_masks: &buf.ks_masks,
+            extra_ks_per_node: &buf.extra_ks_per_node,
         }
     }
 
