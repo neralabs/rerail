@@ -277,14 +277,14 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (Phases 1–9 complete — 44 / 44 verified across 5 silicon targets + Cranelift AVX-512/SME2/AMX JIT)",
+  updated: "2026-12-06 (Phases 1–9 complete — 45 / 45 verified across 5 silicon targets + live Cranelift AVX-512/SME2/AMX UKL JIT)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
-    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1–8 + Phase 9 live Cranelift SME2 JIT (rdsvl, streaming Z ALU, FMOPA 16×16 matmul, 4/4 accel_jit_tests), portable ukl_aot::hand (17/17), ukl_rust (9/9), and 0/0 steer rules" },
-    { name: "Apple M3 Max & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8), and Phase 9 live Cranelift AMX JIT (FMA32 16×16 outer product, 4/4 accel_jit_tests on M1 Max)" },
-    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1–6 SVE2 + Phase 9 live label_leaves_sve2_w8 execution & portable ukl_aot::hand (17/17 ukl_aot, 9/9 ukl_rust)" },
-    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified Phase 1–8 AVX-512/AVX2 + Phase 9 Cranelift 512-bit EVEX ZMM codegen (10/10 wide_tests), widened 256-bit AVX2 ukl_vec JIT (144/144), portable ukl_aot::hand (7/7), and label_leaves_avx2/avx512 (9/9)" },
-    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 zero-warning check (rerail-simd/simd8/reads/ukl-lanes/ukl-rust), 10/10 Explorer bundle" }
+    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1–9: live 512-bit SME2 streaming-SVE2 UKL C JIT + SME2 ZA tile GEMM (148/148 rerail-ukl-vec), portable ukl_aot::hand (17/17), ukl_rust (9/9), and 0/0/0 steer rules" },
+    { name: "Apple M3 & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8), and Phase 9 live Cranelift AMX tile GEMM JIT (6/6 accel_jit_tests on Apple M3 & M1 Max)" },
+    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1–6 SVE2 + Phase 9 live label_leaves_sve2_w8, portable ukl_aot::hand (17/17 ukl_aot, 9/9 ukl_rust), and 6/6 accel_jit_tests (TileBackend::Simd128)" },
+    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified live 512-bit EVEX ZMM Cranelift JIT on AMD EPYC 9R45 (10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests incl. w=32 ZMM UKL JIT & TileBackend::Avx512Zmm, 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B)" },
+    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 check with with_scalar_predict warning cleared, 10/10 Explorer bundle" }
   ],
   items: [
     {
@@ -555,6 +555,11 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 9 (R3–R6) — Comprehensive Generic-SIMD Sweep, Vendored Cranelift AVX-512 / SME2 / AMX JIT, Widened JIT Callers & Multi-ISA label_leaves",
       summary: "Completed the full secondary sweep and end-to-end wide/accelerator JIT path: (R3) generalized rerail-simd8 (slice/mask/lib) to 64B chunks, rerail-reads::bytes to lane-generic Bytes<N>, and rerail-simd::chunks::x86::cast to generic widths, narrowed .rerail exclusions to simd8/src/lib.rs only, and added engine-no-128bit-clif-vectors (798803b5d6); (R4) extended vendored cranelift-0.125.4 with full 512-bit EVEX L512 ZMM support (wide512.rs, wide_vectors_512, 64B spills/moves/callee-saves, split_wide_512 with AVX-512 sub-feature awareness) plus 22 AArch64 SME2 & Apple AMX CLIF opcodes/encodings/lowerings, verified live on Apple M5 Max SME2 (4/4 accel_jit_tests), Apple M1 Max AMX (4/4 accel_jit_tests), and x86-64 Linux (10/10 wide_tests incl. EVEX L512 codegen) (9e9ef30fc8); (R5) widened ukl_vec::cl and ukl_vec::jit (JitVec, 48→5 CLIF 128-bit findings) to 128/256/512 bits and generalized compiler::native_cpu_block::bitmask by lane_count() (144/144 ukl_vec PASS on x86-64 AVX2) (7b8e41d53c); (R6) rewrote ukl_aot::hand with portable rerail-simd (0 raw NEON intrinsics, unlocked for ARM64/x86-64/WASM), generated & wired multi-ISA label_leaves (sve2_w8, avx2_w8, avx512_w16, wasm_w8), tightened steer rules to enforce ukl_aot/src/hand.rs (0/0 findings), and verified across M5 Max (17/17 + 9/9), x86-64 Linux AVX2 (7/7 + 9/9), Cortex-X925 SVE2 (17/17 + 9/9), and wasm32-wasip1 (1b312b3be7)."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R7) — End-to-End SME2 Streaming-SVE2 & Multi-Accelerator Tile GEMM JIT + Live AMD EPYC 9R45 AVX-512 Execution & A/B Benchmarks",
+      summary: "Wired Cranelift's SME2, AMX, and 512-bit EVEX ZMM opcodes end-to-end into ukl_vec::cl and verified live across all 5 silicon targets: (1) added 5 streaming-SVE2 opcodes (sme_mul_z32, sme_fadd_z32, sme_fsub_z32, sme_fmul_z32, sme_dup_z32) to vendored Cranelift, wired automatic w=16 streaming-SVE2 lowering into ukl_vec::cl for eligible UKL C kernels (smstart sm..smstop sm with partial tail on NEON), and fixed a pre-existing partial-chunk masking bug where non-full kernel chunks bypassed lane masking; (2) added ukl_vec::cl_tile (cl::tile) unified 16×16×K f32 tile GEMM JIT dispatching across SME2 ZA (fmopa), Apple AMX (FMA32), AVX-512 ZMM (vmovdqu64+vfmadd213ps), AVX2 YMM, and SIMD128; (3) fixed 512-bit vconst32/vconst64 and wide_vectors flags in ukl_vec::cl (e5b5d63797) and verified live on AMD EPYC 9R45 AVX-512: 10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests (w=32 2×512-bit ZMM + TileBackend::Avx512Zmm), 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B (load avg 3.65, 50 runs: label_parents records 360.4 vs 322.2 Mnodes/s = +11.9%, random 166.1 vs 131.1 Mnodes/s = +26.7%; label_leaves records 41.6 vs 64.8 Mnodes/s showing gather/scatter-heavy tree walks favor w=8); (4) verified 148/148 rerail-ukl-vec on Apple M5 Max SME2, 6/6 accel_jit_tests on Apple M3 & M1 Max AMX, 6/6 on Cortex-X925 ARM64 Linux, and cleared the wasm32 with_scalar_predict warning (6fcc3ba3c5). Audited all 74 compiler CLIF 128-bit sites (Opcode::Swizzle/Shuffle/NEON addp/short-string bounds)."
     }
   ],
   phase9: [
@@ -597,6 +602,16 @@ const ROADMAP = {
       after: "0 raw NEON in hand.rs (enforced by steer rules at 0/0); full multi-ISA label_leaves dispatch across ARM64, x86-64 & WASM",
       speedup: "Portable hand.rs verified on ARM64, x86-64 AVX2 & SVE2 · live SVE2 label_leaves verified on Cortex-X925",
       tests: "M5 Max (17/17+9/9), x86-64 Linux (7/7+9/9), Cortex-X925 SVE2 (17/17+9/9), wasm32-wasip1, 0/0 steer rules", commit: "1b312b3be7"
+    },
+    {
+      id: "R7", tier: 1, status: "done", archs: ["sme2", "amx", "x86", "web"],
+      title: "End-to-end SME2 streaming-SVE2 & multi-accelerator tile GEMM in ukl_vec::cl + live AMD EPYC 9R45 AVX-512 A/B",
+      desc: "Added 5 streaming-SVE2 opcodes to vendored Cranelift and wired automatic 512-bit SME2 streaming-SVE2 lowering (w=16) plus unified 16×16×K f32 tile GEMM JIT (cl_tile: SME2 ZA / Apple AMX / AVX-512 ZMM / AVX2 YMM / SIMD128) into ukl_vec::cl; fixed 512-bit vconst32/vconst64 and partial-tail lane masking in cl.rs; gated wasm32 with_scalar_predict; unlocked cross-ISA label_bench and audited all 74 compiler CLIF 128-bit sites.",
+      targets: ["ukl_vec::cl", "ukl_vec::cl_tile", "vendor/cranelift-codegen", "ukl_rust", "label_bench"],
+      before: "SME2/AMX opcodes only exercised in standalone CLIF unit tests; 512-bit vconst fell back to 128-bit; label_bench aarch64-only",
+      after: "Live 512-bit SME2 & AVX-512 UKL C JIT + 5-backend tile GEMM verified across M5 Max, M3/M1 Max, EPYC 9R45, and Cortex-X925",
+      speedup: "EPYC 9R45 label_parents AVX-512 w16 vs AVX2 w8: +11.9% records (360.4 vs 322.2 Mnodes/s), +26.7% random (166.1 vs 131.1 Mnodes/s)",
+      tests: "M5 Max (148/148), M3/M1 Max (6/6 AMX), EPYC 9R45 (151/151+2/2+delta+forest), Cortex-X925 (6/6), wasm32, 0/0/0 steer", commit: "e5b5d63797 + 6fcc3ba3c5"
     }
   ],
   phase8: [
