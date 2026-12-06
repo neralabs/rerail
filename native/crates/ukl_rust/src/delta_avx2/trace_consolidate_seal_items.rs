@@ -29,6 +29,6 @@ pub unsafe fn consolidate_seal_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i579cb79cbdedc80c(cx);
+		i3b800df8b9ef0e21(cx);
 	}
 }

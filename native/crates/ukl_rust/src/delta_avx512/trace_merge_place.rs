@@ -32,6 +32,6 @@ pub unsafe fn merge_place_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i529a535a3e1b1024(cx);
+		i0c144089c629132b(cx);
 	}
 }

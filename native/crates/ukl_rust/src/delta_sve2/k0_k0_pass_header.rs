@@ -29,6 +29,6 @@ pub unsafe fn k0_pass_header_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ib439c4dd5b754cc5(cx);
+		i6d81b11d68fa6c42(cx);
 	}
 }

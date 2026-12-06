@@ -27,6 +27,6 @@ pub unsafe fn merge_place_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(10, 3072, 8, false), (20, 5632, 8, false), (23, 6400, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id3a029419543b366(cx);
+		ia5bb60ee0072108b(cx);
 	}
 }

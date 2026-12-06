@@ -29,6 +29,6 @@ pub unsafe fn wave_retract_clear_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i81834a6c6c3dd0e0(cx);
+		i43df9e3e21d9688d(cx);
 	}
 }

@@ -29,6 +29,6 @@ pub unsafe fn intern_hash_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i1556fe7d4f1de3fa(cx);
+		i09de2b3558a9360c(cx);
 	}
 }

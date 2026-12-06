@@ -258,6 +258,11 @@ pub fn compiled_kept_sg<'k>(p: &Program, k: &'k Kernel, sg_lanes: u32, kept: imp
             // the source leaves inline is a call where its copies, at every call, would come to more than the budget
             // (`kept_inline`), or where the kernel would be too large to compile with it inlined.
             let ssa = crate::rsa::jit_ssa(p, k, kept_inline()).map_err(|e| e.0)?;
+            // A development hook: the SSA the JIT compiles, to the directory `RERAIL_UKL_VEC_SSA` names (as the tests'
+            // `ssa_of` writes theirs).
+            if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
+                let _ = std::fs::write(format!("{dir}/{}.ssa", k.name), ssa.listing());
+            }
             let st = t.elapsed().as_secs_f64();
             let (c, bytes) = cl::compile_sg(&ssa, &k.name, width(), sg_lanes, &places()).map_err(|e| e.0)?;
             if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {

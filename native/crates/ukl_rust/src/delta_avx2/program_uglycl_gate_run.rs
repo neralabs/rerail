@@ -29,6 +29,6 @@ pub unsafe fn uglycl_gate_run_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i714a3f2cce7e8e1f(cx);
+		i9b154c82360d3174(cx);
 	}
 }

@@ -29,6 +29,6 @@ pub unsafe fn drop_parts_drop_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i964477a165f46ba1(cx);
+		i4549183dfaa71abb(cx);
 	}
 }

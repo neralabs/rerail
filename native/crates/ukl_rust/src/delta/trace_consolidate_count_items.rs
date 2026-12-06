@@ -27,6 +27,6 @@ pub unsafe fn consolidate_count_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(10, 3072, 8, false), (20, 5632, 8, false), (23, 6400, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibda7e703ce3d3956(cx);
+		i869102774da425a2(cx);
 	}
 }

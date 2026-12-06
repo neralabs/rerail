@@ -29,6 +29,6 @@ pub unsafe fn chains_count_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ida38c4825fe15604(cx);
+		i3397c60f6b7065be(cx);
 	}
 }

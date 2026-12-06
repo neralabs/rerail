@@ -13,6 +13,7 @@ use rerail_c_lean::{Dialect, Tape};
 
 pub mod cl;
 pub mod code;
+pub mod copies;
 pub mod jit;
 pub mod ctape;
 pub mod exec;

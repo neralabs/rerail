@@ -29,6 +29,6 @@ pub unsafe fn chains_finish_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(1792) as *mut u64).write_unaligned((argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(2048) as *mut u64).write_unaligned((argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5632 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(21).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5888 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(22).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6144 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(3, 768, 24, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4f77eea615cf36c7(cx);
+		i06a337cdaaae9151(cx);
 	}
 }

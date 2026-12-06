@@ -32,6 +32,6 @@ pub unsafe fn consolidate_count_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i605c61bd4d554903(cx);
+		i5211a5fa4c517593(cx);
 	}
 }

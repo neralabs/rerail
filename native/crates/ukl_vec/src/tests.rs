@@ -920,6 +920,18 @@ fn ssa_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[
     }
 }
 
+/// The JIT's SSA of the kernel (`rsa::jit_ssa`: its large functions kept calls), compiled at each width, runs as
+/// interpreted: a kernel too large to inline whole (`ssa_of`'s), as the delta library's.
+fn jit_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[u32]) {
+    for w in [1u32, 2, 4, 8, 16, 32] {
+        let ssa = super::rsa::jit_ssa(p, k, super::exec::kept_inline()).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+        let (c, _) = super::cl::compile(&ssa, &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+        let again = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = again.cl.set(Ok(c));
+        assert_eq!(run_on(p, &again, super::run::Exec::Ssa), want, "{} at width {w}: the JIT's SSA against the interpreter", k.name);
+    }
+}
+
 /// Kernel `t_rule` of a source whose body is `body`, lowered and vectorized.
 pub(crate) fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
     kernel_of_with("", body)
@@ -1179,6 +1191,46 @@ fn a_threadgroup_barrier_in_a_chunked_kernel_waits_for_the_other_simd_group() {
         assert_eq!(out[l as usize], ((l ^ 32) * 5 + ballot(o)) ^ sum, "lane {l}");
     }
     assert!(super::fiber::prepared() > fibers, "the SIMD groups wait for each other as fibers");
+}
+
+/// A function kept a call that writes uniform values through its pointer argument writes it (`Func::arg_written`):
+/// its caller reads the fields it wrote, not what they held before (`k0_item`'s `w->d`, read by `k0_pass_scan` as
+/// the value before the call: the variable one, its writes uniform under the whole mask, taken as no write).
+#[test]
+fn a_call_writing_uniform_values_through_its_pointer_writes_them() {
+    // Over 8 bytes: a structure its fields' values (`split`) where every use is a field's or a read of it whole.
+    let prelude = "typedef struct S { uint32_t a, b, c, d; } S;\nstatic __attribute__((noinline)) void fill(UKL_PRIVATE S* s, uint32_t x) { s->a = x; s->b = x + 1u; s->c = x + 2u; s->d = x + 3u; }\n";
+    let body = "    S s;\n    fill(&s, 7u);\n    out[lid] = s.a + s.b + s.c + s.d + lid;";
+    let want: Vec<u32> = (0..64u32).map(|l| 34 + l).collect();
+    assert_eq!(ran_with(prelude, body), want);
+}
+
+/// A field of a call's structure result read straight off the call (`sv_range(t).ok != 0u ? 1u : 0u`) is each lane's:
+/// the result is each lane's own variable, not memory the lanes share (whose level was the call's address's, uniform:
+/// the SSA branched on the first lane's).
+#[test]
+fn a_field_of_a_calls_structure_result_is_each_lanes() {
+    let prelude = "typedef struct G { uint32_t ok, n, a, b, c; } G;\nstatic G scan(uint32_t x) {\n    G g;\n    g.ok = x % 3u != 1u ? 1u : 0u;\n    g.n = x;\n    g.a = 1u;\n    g.b = 0u;\n    g.c = 2u;\n    return g;\n}\n";
+    let body = "    if (lid >= 32u) return;\n    out[lid] = scan(lid).ok != 0u ? 7u : 3u;";
+    let (p, k) = kernel_of_with(prelude, body);
+    let want = run_on(&p, &k, super::run::Exec::Interpret);
+    assert_eq!(want[..32], (0..32u32).map(|l| if l % 3 != 1 { 7 } else { 3 }).collect::<Vec<_>>()[..]);
+    ssa_runs_equal(&p, &k, &want);
+    jit_runs_equal(&p, &k, &want);
+}
+
+/// A group scan's exclusive sum is each lane's own (its total the group's): a function kept a call, given it, takes it
+/// in lanes, as `drop_parts_drop`'s writing call of `drop_part` gives `at + run + e.exclusive` (it took each lane's
+/// place as the first's).
+#[test]
+fn a_scans_exclusive_sum_is_passed_in_lanes() {
+    let prelude = "static __attribute__((noinline)) void put(UKL_GLOBAL uint32_t* out, uint32_t at, uint32_t x) { out[at] = x; }\n";
+    let body = "    uint32_t v = out[lid] & 1u;\n    UklScan e = ukl_tg_exclusive_sum(v, lid, lsz, scratch __UKL_ARGS);\n    if (v != 0u) put(out, e.exclusive, lid + e.total);";
+    let (p, k) = group_kernel(prelude, "SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,\n               LID0,     uint32_t, lid, ,\n               LSZ0,     uint32_t, lsz, ", body, 32);
+    let s = ssa_of(&p, &k);
+    let put: Vec<_> = s.funcs.iter().filter(|f| f.name == "put").collect();
+    assert!(!put.is_empty(), "`put` a call:\n{}", s.listing());
+    assert!(put.iter().all(|f| f.args[1].1 != super::ssa::Shape::Uniform), "`put` takes the exclusive sum (`at`) in lanes: {:?}", put.iter().map(|f| &f.args).collect::<Vec<_>>());
 }
 
 /// A call keeps the caller's registers where the caller keeps vector registers live across it
@@ -3159,4 +3211,31 @@ fn a5_a6_ukl_library_fast_paths_and_sg_ops_parity_and_bench() {
         bytes / dt_f / 1e9,
         dt_i / dt_f,
     );
+}
+
+/// A call's structure result assigned to a variable is copied once, from the callee's slot into the variable: not
+/// into a temporary first and from it again (`copies`).
+#[test]
+fn a_structure_result_is_copied_once_into_its_variable() {
+    let pre = "typedef struct S { uint32_t w[8]; } S;\n\
+               UKL_SHARED S mk(UKL_GLOBAL uint32_t* out, uint32_t i) { S s; for (uint32_t k = 0u; k < 8u; k++) s.w[k] = out[k] + i; return s; }\n";
+    let body = "    S t = mk(out, 3u);\n    out[lid] = t.w[lid & 7u];";
+    let rust = group_rust_at(pre, "LID0,     uint32_t, lid, ", body, 8).unwrap();
+    for f in rust.split("\nunsafe fn b0_t_rule_").skip(1) {
+        let f = &f[..f.find("\n}\n").unwrap_or(f.len())];
+        let copies = f.lines().filter(|l| l.contains("core::ptr::copy((v") && l.ends_with(", 32);")).count();
+        assert!(f.contains("_mk(cx") && copies == 1, "{copies} copies of the result, not 1:\n{f}");
+    }
+}
+
+/// A call of a cold function (`UKL_COLD`: each running lane's in turn) of a structure result: its value the variable
+/// each lane's call copied it into, read after the lanes' loop (its address once made in the loop's block, which does
+/// not dominate the read: the SSA refused).
+#[test]
+fn a_cold_call_returns_a_structure() {
+    let pre = "typedef struct S { uint32_t w[8]; } S;\n\
+               UKL_COLD S mk(UKL_GLOBAL uint32_t* out, uint32_t i) { S s; for (uint32_t k = 0u; k < 8u; k++) s.w[k] = out[k] + i; return s; }\n";
+    for body in ["    S t = mk(out, 3u);\n    out[lid] = t.w[lid & 7u];", "    S t = mk(out, lid);\n    out[lid] = t.w[lid & 7u];"] {
+        group_rust_at(pre, "LID0,     uint32_t, lid, ", body, 8).unwrap_or_else(|e| panic!("{}", e.lines().next().unwrap_or("")));
+    }
 }
