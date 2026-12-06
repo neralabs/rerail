@@ -504,6 +504,15 @@ impl Buffer {
             _ => None,
         }
     }
+
+    /// The CUDA device address of this buffer range, kept internal to the device crate (decision 0749).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn cuda_device_address(&self) -> Option<u64> {
+        match &self.whole {
+            Whole::Native(b) => Some(b.device_address() + self.at),
+            _ => None,
+        }
+    }
 }
 
 /// A value the host signals and a queue waits for.
@@ -970,6 +979,17 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
             BindKind::Native(c) => c.set_thread_group_memory(arg_num, n_bytes),
             BindKind::Cpu(c) => c.set_thread_group_memory(arg_num, n_bytes),
             BindKind::OpenCl(c) => c.set_thread_group_memory(arg_num, n_bytes),
+        }
+    }
+
+    fn set_acceleration_structure(&mut self, arg_num: u64, accel: &AccelerationStructure) -> Result<(), String> {
+        match (&mut self.kind, accel) {
+            #[cfg(target_os = "macos")]
+            (BindKind::Native(c), AccelerationStructure::Metal(a)) => {
+                c.set_acceleration_structure(arg_num, &a.accel);
+                Ok(())
+            }
+            _ => Err("ray-tracing acceleration structures are not supported on this backend".into()),
         }
     }
 
@@ -1443,6 +1463,68 @@ pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usi
 /// The device seconds of every event awaited so far in this process.
 pub fn gpu_seconds_awaited() -> f64 {
     native::gpu_seconds_awaited() + cpu::gpu_seconds_awaited() + cl::gpu_seconds_awaited()
+}
+
+/// A hardware ray-tracing bottom-level acceleration structure (BLAS) for `<ukl/rt.h>` kernels.
+pub enum AccelerationStructure {
+    #[cfg(target_os = "macos")]
+    Metal(crate::compute_kernel_metal::MetalAccelerationStructure),
+    #[cfg(not(target_os = "macos"))]
+    Optix(crate::optix_rt::OptixAccel),
+}
+
+impl AccelerationStructure {
+    /// Whether `device` supports hardware/driver ray-tracing acceleration structures.
+    pub fn supported(device: &Device) -> bool {
+        match device {
+            #[cfg(target_os = "macos")]
+            Device::Native(d) => crate::compute_kernel_metal::MetalAccelerationStructure::supports_raytracing(d),
+            #[cfg(not(target_os = "macos"))]
+            Device::Native(d) => crate::optix_rt::supported(d),
+            _ => false,
+        }
+    }
+
+    /// Builds a triangle-mesh BLAS from `vertices` and optional 32-bit `indices`, returning `(accel, build_gpu_seconds)`.
+    pub fn build_triangles(
+        device: &Device,
+        queue: &QueueRoot,
+        vertices: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        compact: bool,
+    ) -> Result<(Self, f64), String> {
+        match (device, queue) {
+            #[cfg(target_os = "macos")]
+            (Device::Native(d), QueueRoot::Native(q)) => {
+                let (a, secs) = crate::compute_kernel_metal::MetalAccelerationStructure::build_triangles(d, q, vertices, indices, compact)?;
+                Ok((AccelerationStructure::Metal(a), secs))
+            }
+            #[cfg(not(target_os = "macos"))]
+            (Device::Native(d), QueueRoot::Native(_)) => {
+                let (a, secs) = crate::optix_rt::OptixAccel::build_triangles(d, vertices, indices, compact)?;
+                Ok((AccelerationStructure::Optix(a), secs))
+            }
+            _ => Err("ray-tracing acceleration structures are not supported on this backend".into()),
+        }
+    }
+
+    /// Size of the built acceleration structure in bytes.
+    pub fn size_bytes(&self) -> u64 {
+        match self {
+            #[cfg(target_os = "macos")]
+            AccelerationStructure::Metal(a) => a.size_bytes,
+            #[cfg(not(target_os = "macos"))]
+            AccelerationStructure::Optix(a) => a.size_bytes,
+        }
+    }
+
+    /// OptiX traversable handle, kept internal to the device crate.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn optix_handle(&self) -> Option<u64> {
+        match self {
+            AccelerationStructure::Optix(a) => Some(a.handle),
+        }
+    }
 }
 
 #[cfg(test)]

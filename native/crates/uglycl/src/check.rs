@@ -237,9 +237,10 @@ pub enum Kind {
 pub enum Ref {
     /// The program's parameter of this index.
     Param(usize),
-    /// The program's word, room, or queue's slots or control words, of this index.
+    /// The program's word, room, working buffer, or queue's slots or control words, of this index.
     Word(usize),
     Room(usize),
+    Buffer(usize),
     QueueSlots(usize),
     QueueControl(usize),
     /// A room's control words (`room.control`): its capacity and its need, in its elements (decision 0731 §3).
@@ -258,6 +259,8 @@ pub struct Site {
     pub kernel: &'static Declared,
     pub library: bool,
     pub buffers: Vec<(&'static str, Ref)>,
+    /// Element-offset slices on `buffers`: `(index_in_buffers, element_offset_expr, element_bytes)`.
+    pub slices: Vec<(usize, Expr, u32)>,
     pub scalars: Vec<(&'static str, Expr)>,
     pub over: Option<(&'static str, Expr)>,
     /// An arm of a launch by kind: the extent of its first dimension (its `DOMAIN` row's single name), which the
@@ -309,6 +312,14 @@ pub struct Room {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct BufferDecl {
+    pub name: String,
+    pub ty: String,
+    pub count: Expr,
+    pub element_bytes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Queue {
     pub name: String,
     pub capacity: Expr,
@@ -327,6 +338,7 @@ pub struct Checked {
     pub sites: Vec<Site>,
     pub words: Vec<Word>,
     pub rooms: Vec<Room>,
+    pub buffers: Vec<BufferDecl>,
     pub queues: Vec<Queue>,
     pub launches: Expr,
     /// Each `(phase ...)`, by its statement (`lower`'s key: the statement's address).
@@ -337,6 +349,11 @@ impl Checked {
     /// The parameter named `name`'s index.
     pub fn param(&self, name: &str) -> Option<usize> {
         self.program.params.iter().position(|p| p == name)
+    }
+
+    /// The working buffer named `name`'s index (matching `DeviceRun::buffer` and `KeptRooms::buffer`).
+    pub fn buffer(&self, name: &str) -> Option<usize> {
+        self.buffers.iter().position(|b| b.name == name)
     }
 
     /// Whether a run needs the device's runtime: a word, room or queue, a condition or grid of the device's, a launch
@@ -395,7 +412,7 @@ impl Checked {
 
 /// `program` held to the kernels' declarations: the checked program, or every difference.
 pub fn check(program: Program, kernels: &'static [Declared], structs: &'static [DeclaredStruct]) -> Result<Checked, Vec<String>> {
-    let mut c = Checker { program: &program, kernels, structs, errs: Vec::new(), kinds: vec![Kind::Unused; program.params.len()], sites: vec![None; program.sites.len()], words: Vec::new(), rooms: Vec::new(), queues: Vec::new(), arms: vec![false; program.sites.len()], phases: BTreeMap::new() };
+    let mut c = Checker { program: &program, kernels, structs, errs: Vec::new(), kinds: vec![Kind::Unused; program.params.len()], sites: vec![None; program.sites.len()], words: Vec::new(), rooms: Vec::new(), buffers: Vec::new(), queues: Vec::new(), arms: vec![false; program.sites.len()], phases: BTreeMap::new() };
     for (i, p) in program.params.iter().enumerate() {
         if program.params[..i].contains(p) {
             c.errs.push(format!("{}: {p} is a parameter twice", program.name));
@@ -411,12 +428,12 @@ pub fn check(program: Program, kernels: &'static [Declared], structs: &'static [
     if c.errs.is_empty() {
         c.phases(&program.body, false);
     }
-    let Checker { errs, kinds, sites, words, rooms, queues, phases, .. } = c;
+    let Checker { errs, kinds, sites, words, rooms, buffers, queues, phases, .. } = c;
     if !errs.is_empty() {
         return Err(errs);
     }
     let sites = sites.into_iter().map(Option::unwrap).collect();
-    Ok(Checked { program, kinds, sites, words, rooms, queues, launches, phases })
+    Ok(Checked { program, kinds, sites, words, rooms, buffers, queues, launches, phases })
 }
 
 fn mark_arms(body: &[Stmt], arms: &mut [bool]) {
@@ -442,6 +459,7 @@ struct Checker<'p> {
     sites: Vec<Option<Site>>,
     words: Vec<Word>,
     rooms: Vec<Room>,
+    buffers: Vec<BufferDecl>,
     queues: Vec<Queue>,
     /// Each site that is an arm of a launch by kind.
     arms: Vec<bool>,
@@ -508,6 +526,26 @@ impl Checker<'_> {
                     self.host(capacity, &[], *line, &format!("room {name}'s capacity"));
                     self.rooms.push(Room { name: name.to_owned(), ty: ty.clone(), capacity: capacity.clone(), element_bytes: bytes });
                 }
+                Decl::Buffer { ty, count, element_bytes, line, .. } => {
+                    let Some(ty) = self.type_of(name, ty.as_deref(), *line, "buffer") else { continue };
+                    let ty = &ty;
+                    let bytes = match element_bytes {
+                        Some(b) if *b > 0 && *b <= u32::MAX as i64 => *b as u32,
+                        Some(b) => {
+                            self.errs.push(self.at(*line, format!("buffer {name}: #:element-bytes {b}")));
+                            continue;
+                        }
+                        None => match rerail_ukl_rows::size_of(ty).or_else(|| self.structs.iter().find(|s| s.name == ty).and_then(|s| s.size())) {
+                            Some(b) => b,
+                            None => {
+                                self.errs.push(self.at(*line, format!("buffer {name}: the size of a {ty} is not known: give #:element-bytes")));
+                                continue;
+                            }
+                        },
+                    };
+                    self.host(count, &[], *line, &format!("buffer {name}'s count"));
+                    self.buffers.push(BufferDecl { name: name.to_owned(), ty: ty.clone(), count: count.clone(), element_bytes: bytes });
+                }
                 Decl::Queue { capacity, line, .. } => {
                     self.host(capacity, &[], *line, &format!("queue {name}'s capacity"));
                     self.queues.push(Queue { name: name.to_owned(), capacity: capacity.clone() });
@@ -529,7 +567,11 @@ impl Checker<'_> {
             let Some(k) = k else { continue };
             let (args, _) = arguments(prog, call, k, &[], self.arms[s]);
             for (row, e) in &args {
-                if e == &Expr::Name(name.to_owned())
+                let matches_name = match e {
+                    Expr::Name(n) | Expr::Slice(n, _) => n == name,
+                    _ => false,
+                };
+                if matches_name
                     && let Some(r) = k.row(row).filter(|r| binds(r.access).is_some())
                     && !tys.contains(&r.ty)
                 {
@@ -554,11 +596,15 @@ impl Checker<'_> {
     }
 
     /// What buffer `e` names, of element type `ty` (a row's), and whether a kernel's row of this kind may bind it.
-    fn buffer(&mut self, e: &Expr, ty: &str, writes: bool, access: &str, what: &str, line: usize) -> Option<Ref> {
+    fn buffer(&mut self, e: &Expr, ty: &str, writes: bool, access: &str, what: &str, line: usize) -> Option<(Ref, Option<Expr>)> {
         let prog = self.program;
-        let Expr::Name(n) = e else {
-            self.errs.push(self.at(line, format!("{what} is a buffer: pass it a parameter")));
-            return None;
+        let (n, slice_off) = match e {
+            Expr::Name(n) => (n, None),
+            Expr::Slice(n, off) => (n, Some((**off).clone())),
+            _ => {
+                self.errs.push(self.at(line, format!("{what} is a buffer: pass it a parameter")));
+                return None;
+            }
         };
         let mismatch = |me: &Self, of: &str, has: &str| me.at(line, format!("{what} is a {ty}, and {of} is a {has}"));
         if let Some(i) = prog.params.iter().position(|q| q == n) {
@@ -578,42 +624,54 @@ impl Checker<'_> {
                 // A launch's sites are found first; a seed's or a launch by kind's buffer after the scalars before it.
                 Kind::Scalar => self.errs.push(format!("{}: line {line}: {n} is passed as a buffer to {what}, and read as a scalar", prog.name)),
             }
-            return Some(Ref::Param(i));
+            return Some((Ref::Param(i), slice_off));
         }
         if let Some(w) = self.words.iter().position(|w| &w.name == n) {
+            if slice_off.is_some() {
+                self.errs.push(self.at(line, format!("{what}: cannot slice word {n}")));
+                return None;
+            }
             if self.words[w].ty != ty {
                 self.errs.push(mismatch(self, n, &self.words[w].ty.clone()));
             }
-            return Some(Ref::Word(w));
+            return Some((Ref::Word(w), None));
         }
         if access == "WORD" {
             self.errs.push(self.at(line, format!("{what} is a WORD row: {n} is no word of the program's")));
             return None;
         }
+        if let Some(b) = self.buffers.iter().position(|b| &b.name == n) {
+            if self.buffers[b].ty != ty {
+                self.errs.push(mismatch(self, n, &self.buffers[b].ty.clone()));
+            }
+            return Some((Ref::Buffer(b), slice_off));
+        }
         if let Some(r) = self.rooms.iter().position(|r| &r.name == n) {
             if self.rooms[r].ty != ty {
                 self.errs.push(mismatch(self, n, &self.rooms[r].ty.clone()));
             }
-            return Some(Ref::Room(r));
+            return Some((Ref::Room(r), slice_off));
         }
-        if let Some((rm, "control")) = n.split_once('.')
+        if slice_off.is_none()
+            && let Some((rm, "control")) = n.split_once('.')
             && let Some(r) = self.rooms.iter().position(|x| x.name == rm)
         {
             if ty != "uint32_t" {
                 self.errs.push(mismatch(self, n, "uint32_t"));
             }
-            return Some(Ref::RoomControl(r));
+            return Some((Ref::RoomControl(r), None));
         }
-        if let Some((q, f)) = n.split_once('.')
+        if slice_off.is_none()
+            && let Some((q, f)) = n.split_once('.')
             && let Some(qi) = self.queues.iter().position(|x| x.name == q)
             && matches!(f, "slots" | "control")
         {
             if ty != "uint32_t" {
                 self.errs.push(mismatch(self, n, "uint32_t"));
             }
-            return Some(if f == "slots" { Ref::QueueSlots(qi) } else { Ref::QueueControl(qi) });
+            return Some((if f == "slots" { Ref::QueueSlots(qi) } else { Ref::QueueControl(qi) }, None));
         }
-        self.errs.push(self.at(line, format!("{what}: {n} is no parameter, word, room or queue (`q.slots`, `q.control`, `room.control`)")));
+        self.errs.push(self.at(line, format!("{what}: {n} is no parameter, word, buffer, room or queue (`q.slots`, `q.control`, `room.control`)")));
         None
     }
 
@@ -646,6 +704,7 @@ impl Checker<'_> {
         }
         let controls = room_controls(k);
         let mut bound = Vec::new();
+        let mut slices = Vec::new();
         for r in k.rows.iter().filter(|r| binds(r.access).is_some()) {
             if arm && matches!(r.name, "kindSel" | "kindInfo") {
                 if call.args.iter().any(|(a, _)| a == r.name) {
@@ -671,7 +730,13 @@ impl Checker<'_> {
                 continue;
             };
             let what = format!("{}'s #:{}", k.name, r.name);
-            if let Some(b) = self.buffer(e, r.ty, binds(r.access) == Some(true), r.access, &what, call.line) {
+            if let Some((b, off)) = self.buffer(e, r.ty, binds(r.access) == Some(true), r.access, &what, call.line) {
+                if let Some(off) = off {
+                    match rerail_ukl_rows::size_of(r.ty).or_else(|| self.structs.iter().find(|s| s.name == r.ty).and_then(|s| s.size())) {
+                        Some(bytes) => slices.push((bound.len(), off, bytes)),
+                        None => self.errs.push(self.at(call.line, format!("{what}: cannot slice {}: element size is not known", r.ty))),
+                    }
+                }
                 bound.push((r.name, b));
             }
         }
@@ -758,7 +823,7 @@ impl Checker<'_> {
                 self.errs.push(self.at(call.line, format!("{}: it writes room {n} (#:{row}), and is not passed {n}.control: a room's capacity is the runtime's", k.name)));
             }
         }
-        self.sites[s] = Some(Site { kernel: k, library, buffers: bound, scalars, over, kind_extent, rooms, phase: None });
+        self.sites[s] = Some(Site { kernel: k, library, buffers: bound, slices, scalars, over, kind_extent, rooms, phase: None });
     }
 
     /// Decision 0731 §3: the phases, each a `(phase ...)` or a launch that writes a room outside one, checked: what
@@ -1086,9 +1151,13 @@ impl Checker<'_> {
         let call = &prog.sites[site];
         let Some(s) = &self.sites[site] else { return };
         let scalars: Vec<(&'static str, Expr)> = s.scalars.clone();
+        let slices: Vec<(usize, Expr)> = s.slices.iter().map(|(i, e, _)| (*i, e.clone())).collect();
         let over = s.over.clone();
         for (a, e) in scalars {
             self.host(&e, vars, call.line, &format!("{}'s #:{a}", call.kernel));
+        }
+        for (_, e) in slices {
+            self.host(&e, vars, call.line, &format!("{}'s slice offset", call.kernel));
         }
         if let Some((_, e)) = over {
             let mut names = Vec::new();

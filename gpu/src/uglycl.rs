@@ -15,6 +15,7 @@
 //! between runs (`KeptRooms`) are taken again where they are large enough.
 
 use crate::device::{Buffer, BufferRef, ComputeFunction, ComputeQueue};
+use rerail_device::compute_kernel_grid::GridBindContext;
 use crate::kernels::{alloc, buffer_of, launch, program, read, Program};
 use crate::library;
 use rerail_uglycl::gate::{self, RowExpr};
@@ -67,24 +68,56 @@ fn args_bytes(structs: &'static [DeclaredStruct], ty: &str, known: &[(&'static s
         let v = known.iter().find(|(n, _)| n == f).map(|(_, v)| *v).ok_or_else(|| format!("{ty}'s field {f} is not known"))?;
         let at = at as usize;
         let bytes = rerail_ukl::declared::size_of(t).ok_or_else(|| format!("{ty}'s field {f} is a {t}"))? as usize;
-        if t.starts_with("float") || t == "double" {
-            return Err(format!("{ty}'s field {f} is a {t}: a launch's scalars are integers"));
+        if t == "float" && bytes == 4 {
+            out[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+        } else if t == "double" && bytes == 8 {
+            out[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+        } else if t.starts_with("float") || t == "double" {
+            return Err(format!("{ty}'s field {f} is a {t}: unsupported float width"));
+        } else {
+            out[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes]);
         }
-        out[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes]);
     }
     Ok(out)
 }
 
-/// A program's rooms between its runs: each one's buffer and bytes, taken by the next run (`DeviceRun::keeping`)
-/// where it is as large as that run's room.
+/// A program's rooms and working buffers between its runs: each one's buffer and bytes, taken by the next run
+/// (`DeviceRun::keeping`) where it is as large as that run's allocation.
 #[derive(Default)]
-pub struct KeptRooms(Vec<Option<(Buffer, u64)>>);
+pub struct KeptRooms {
+    rooms: Vec<Option<(Buffer, u64)>>,
+    buffers: Vec<Option<(Buffer, u64)>>,
+}
 
 impl KeptRooms {
     /// Room `r`'s buffer, kept from the last run.
     pub fn room(&self, r: usize) -> Option<&Buffer> {
-        self.0.get(r)?.as_ref().map(|k| &k.0)
+        self.rooms.get(r)?.as_ref().map(|k| &k.0)
     }
+
+    /// Working buffer `b`'s buffer, kept from the last run.
+    pub fn buffer(&self, b: usize) -> Option<&Buffer> {
+        self.buffers.get(b)?.as_ref().map(|k| &k.0)
+    }
+}
+
+/// Cached per-(site, scalars) launch plan: avoids re-parsing `RowExpr` and resolving functions inside loops.
+struct PlannedLaunch {
+    function: &'static ComputeFunction,
+    groups: Vec<u64>,
+    threads: Vec<u64>,
+    known: Vec<(&'static str, i64)>,
+    args: Vec<(&'static str, Vec<u8>)>,
+    locals: Vec<(&'static str, u64)>,
+    scratch_parts: Vec<(&'static str, u64)>,
+    scratch_need: u64,
+}
+
+/// A gated indirect launch queued behind a fused `uglycl_gate` batch (its kernel does not bind `Arg::Control(_)`).
+struct PendingIndirect {
+    key: (usize, Vec<i64>),
+    buffers: Vec<(&'static str, Arg)>,
+    counts: u32,
 }
 
 /// The bytes a `SCRATCH` row's part of the arena starts at a multiple of.
@@ -100,7 +133,9 @@ pub struct DeviceRun<'a> {
     params: Vec<Option<&'a BufferRef>>,
     control: Option<Buffer>,
     words: u32,
+    device_control: bool,
     rooms: Vec<(Buffer, u64)>,
+    buffers: Vec<(Buffer, u64)>,
     kept: Option<&'a mut KeptRooms>,
     /// The scratch's arena and its bytes.
     scratch: Option<(Buffer, u64)>,
@@ -110,18 +145,63 @@ pub struct DeviceRun<'a> {
     /// The gate's programs' blocks, and the `u32`s used of the last.
     code: Vec<Buffer>,
     code_used: usize,
+    /// Fused gate bytecode and indirect launches waiting to flush together.
+    pending_gate: Vec<u32>,
+    pending_launches: Vec<PendingIndirect>,
     /// What the run's launches bind that it made, kept until they have run (`end`).
     keep: Vec<Buffer>,
+    /// Cached resolved launch plans keyed by `(site, scalar_values)`.
+    plans: std::collections::HashMap<(usize, Vec<i64>), PlannedLaunch>,
+    /// Optional custom device-loop polling batch schedule (`Launcher::batch`).
+    batch_fn: Option<fn(u64) -> u64>,
+    /// Optional per-launch profiler hook `(kernel_name, gpu_seconds, wall_seconds)`.
+    profile: Option<&'a mut dyn FnMut(&'static str, f64, f64)>,
     /// Each gate run, as `rerail_uglycl::run`'s report counts them, and the launches made.
     pub gates: u64,
 }
 
 impl<'a> DeviceRun<'a> {
     pub fn new(queue: &'a mut ComputeQueue, kernels: &'a dyn Fn(&str) -> Result<&'static ComputeFunction, String>, structs: &'static [DeclaredStruct], params: Vec<Option<&'a BufferRef>>) -> Self {
-        DeviceRun { queue, kernels, structs, params, control: None, words: 0, rooms: Vec::new(), kept: None, scratch: None, slots: Vec::new(), queues_at: Vec::new(), sels: Vec::new(), code: Vec::new(), code_used: 0, keep: Vec::new(), gates: 0 }
+        DeviceRun {
+            queue,
+            kernels,
+            structs,
+            params,
+            control: None,
+            words: 0,
+            device_control: false,
+            rooms: Vec::new(),
+            buffers: Vec::new(),
+            kept: None,
+            scratch: None,
+            slots: Vec::new(),
+            queues_at: Vec::new(),
+            sels: Vec::new(),
+            code: Vec::new(),
+            code_used: 0,
+            pending_gate: Vec::new(),
+            pending_launches: Vec::new(),
+            keep: Vec::new(),
+            plans: std::collections::HashMap::new(),
+            batch_fn: None,
+            profile: None,
+            gates: 0,
+        }
     }
 
-    /// The run, its rooms taken from `kept` where large enough, and given back to it at the end.
+    /// Sets a custom device-loop polling batch schedule (`Launcher::batch`).
+    pub fn with_batch(mut self, f: fn(u64) -> u64) -> Self {
+        self.batch_fn = Some(f);
+        self
+    }
+
+    /// Sets a per-launch profiler hook (flushes and awaits each launch when set).
+    pub fn with_profile(mut self, hook: &'a mut dyn FnMut(&'static str, f64, f64)) -> Self {
+        self.profile = Some(hook);
+        self
+    }
+
+    /// The run, its rooms and working buffers taken from `kept` where large enough, and given back to it at the end.
     pub fn keeping(mut self, kept: &'a mut KeptRooms) -> Self {
         self.kept = Some(kept);
         self
@@ -130,6 +210,11 @@ impl<'a> DeviceRun<'a> {
     /// Room `r`'s buffer (after `begin`).
     pub fn room(&self, r: usize) -> Option<&Buffer> {
         self.rooms.get(r).map(|r| &r.0)
+    }
+
+    /// Working buffer `b`'s buffer (after `begin`).
+    pub fn buffer(&self, b: usize) -> Option<&Buffer> {
+        self.buffers.get(b).map(|r| &r.0)
     }
 
     /// The scratch arena's bytes: the largest launch's scratch.
@@ -145,7 +230,11 @@ impl<'a> DeviceRun<'a> {
     fn bind(&self, a: Arg) -> Result<(&Buffer, u64), String> {
         Ok(match a {
             Arg::Param(i) => (self.params.get(i).copied().flatten().ok_or_else(|| format!("no buffer for parameter {i}"))?, 0),
+            Arg::ParamSlice(i, off) => (self.params.get(i).copied().flatten().ok_or_else(|| format!("no buffer for parameter {i}"))?, off),
+            Arg::Buffer(b) => (&self.buffers[b].0, 0),
+            Arg::BufferSlice(b, off) => (&self.buffers[b].0, off),
             Arg::Room(r) => (&self.rooms[r].0, 0),
+            Arg::RoomSlice(r, off) => (&self.rooms[r].0, off),
             Arg::QueueSlots(q) => (&self.slots[q].0, 0),
             Arg::Sel(s) => (&self.sels[s].as_ref().ok_or("a launch by kind's items before its scatter")?.0, 0),
             Arg::Control(at) => (self.control()?, 4 * u64::from(at)),
@@ -154,9 +243,8 @@ impl<'a> DeviceRun<'a> {
         })
     }
 
-    /// The gate's `code`, checked (its depth, and every slot it names a control word of the run's), written into a
-    /// block of its own, and run by one thread.
-    fn run_gate(&mut self, code: &[u32]) -> Result<(), String> {
+    /// Validates `code` and stages it into the current code block, returning `(block_index, word_offset)`.
+    fn stage_gate(&mut self, code: &[u32]) -> Result<(usize, usize), String> {
         gate::depth(code)?;
         let mut i = 0;
         while i < code.len() {
@@ -169,24 +257,32 @@ impl<'a> DeviceRun<'a> {
             self.code.push(alloc::<u32>(CODE_BLOCK)?);
             self.code_used = 0;
         }
-        let block = self.code.last().expect("a block");
+        let block_idx = self.code.len() - 1;
+        let block = &self.code[block_idx];
         let at = self.code_used;
         // SAFETY: the block holds `CODE_BLOCK` words, and these, past every program written before, no launch reads
         // yet.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), block.contents().cast::<u32>().add(at), code.len()) };
         // A program's start at a multiple of 4 words (a buffer's offset is aligned).
         self.code_used += code.len().div_ceil(4) * 4;
+        Ok((block_idx, at))
+    }
+
+    /// The gate's `code`, checked (its depth, and every slot it names a control word of the run's), written into a
+    /// block of its own, and run by one thread.
+    fn run_gate(&mut self, code: &[u32]) -> Result<(), String> {
+        let (block_idx, at) = self.stage_gate(code)?;
         self.gates += 1;
         let args = [code.len() as u32, self.words];
         launch(self.queue, runtime()?.function("uglycl_gate")?)
             .bytes("args", bytemuck_words(&args))
-            .buffer_at("code", block, 4 * at as u64)
+            .buffer_at("code", &self.code[block_idx], 4 * at as u64)
             .buffer("control", self.control()?)
             .run(&[1], &[1])
     }
 
-    /// The gate's code a launch runs first: `pre`, then where it is gated its counts (`gate::counts`).
-    fn gate_for(&mut self, kernel: Option<&'static Declared>, pre: &[u32], gated: Option<&Gated>, most: &[u64], known: &[(&'static str, i64)]) -> Result<(), String> {
+    /// Builds the gate bytecode for a launch (`pre`, then where it is gated its counts).
+    fn build_gate_code(kernel: Option<&'static Declared>, pre: &[u32], gated: Option<&Gated>, most: &[u64], known: &[(&'static str, i64)]) -> Result<Vec<u32>, String> {
         let mut code = pre.to_vec();
         if let Some(g) = gated {
             let look = |n: &str| known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
@@ -197,21 +293,122 @@ impl<'a> DeviceRun<'a> {
             };
             code.extend(gate::counts(g.counts, g.chain, most, over.as_ref())?.0);
         }
-        if code.is_empty() { Ok(()) } else { self.run_gate(&code) }
+        Ok(code)
+    }
+
+    /// Flushes any fused pending gate bytecode and queued indirect launches onto the device queue.
+    fn flush_pending(&mut self) -> Result<(), String> {
+        let gate_code = std::mem::take(&mut self.pending_gate);
+        if !gate_code.is_empty() {
+            self.run_gate(&gate_code)?;
+        }
+        let queued = std::mem::take(&mut self.pending_launches);
+        for pl in queued {
+            let p = &self.plans[&pl.key];
+            let mut b = launch(self.queue, p.function);
+            for &(row, at) in &p.scratch_parts {
+                b = b.buffer_at(row, &self.scratch.as_ref().expect("the arena").0, at);
+            }
+            for (row, bytes) in &p.args {
+                b = b.bytes(row, bytes);
+            }
+            for &(row, bytes) in &p.locals {
+                b = b.local(row, bytes);
+            }
+            for &(row, a) in pl.buffers.iter().filter(|(_, a)| *a != Arg::Scratch) {
+                let (buf, off) = self.bind(a)?;
+                b = b.buffer_at(row, buf, off);
+            }
+            b.run_indirect(self.control()?, 4 * u64::from(pl.counts), &p.groups, &p.threads)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `code` stores to any `counts..counts+3` slot currently queued in `pending_launches`.
+    fn writes_pending_counts(&self, code: &[u32]) -> bool {
+        if self.pending_launches.is_empty() {
+            return false;
+        }
+        let mut i = 0;
+        while i < code.len() {
+            if code[i] == gate::STORE {
+                let dst = code[i + 1];
+                if self.pending_launches.iter().any(|pl| dst >= pl.counts && dst < pl.counts + 3) {
+                    return true;
+                }
+            }
+            i += if matches!(code[i], gate::CONST | gate::LOAD | gate::STORE) { 2 } else { 1 };
+        }
+        false
     }
 
     /// A runtime launch of `name`, `groups` groups (or as the gate wrote them).
     fn runtime_launch(&mut self, name: &str, args: &[u32], buffers: &[(&str, Arg)], groups: u64, pre: &[u32], gated: Option<Gated>) -> Result<(), String> {
-        self.gate_for(None, pre, gated.as_ref(), &[groups], &[])?;
-        let f = runtime()?.function(name)?;
-        let mut l = launch(self.queue, f).bytes("args", bytemuck_words(args));
-        for &(row, a) in buffers {
-            let (b, off) = self.bind(a)?;
-            l = l.buffer_at(row, b, off);
+        if !self.pending_launches.is_empty() {
+            self.flush_pending()?;
         }
-        match gated {
-            Some(g) => l.run_indirect(self.control()?, 4 * u64::from(g.counts), &[groups], &[THREADS]),
-            None => l.run(&[groups], &[THREADS]),
+        let added = Self::build_gate_code(None, pre, gated.as_ref(), &[groups], &[])?;
+        if self.pending_gate.len() + added.len() > gate::MAX_WORDS {
+            self.flush_pending()?;
+        }
+        let mut code = std::mem::take(&mut self.pending_gate);
+        code.extend(added);
+        let f = runtime()?.function(name)?;
+        if let Some(g) = gated {
+            if !code.is_empty() {
+                let gate_tail = runtime()?.function("uglycl_gate_tail")?;
+                let can_tail = self.queue.new_bind_context(gate_tail).tails(f);
+                if can_tail {
+                    let (block_idx, at) = self.stage_gate(&code)?;
+                    self.gates += 1;
+                    let gate_args = [code.len() as u32, self.words, g.counts];
+                    let control = self.control()?;
+                    let code_buf = &self.code[block_idx];
+                    let mut bound = Vec::with_capacity(buffers.len());
+                    for &(row, a) in buffers {
+                        let (b, off) = self.bind(a)?;
+                        bound.push((row, b, off));
+                    }
+                    let q: &ComputeQueue = self.queue;
+                    return launch(q, gate_tail)
+                        .bytes("args", bytemuck_words(&gate_args))
+                        .buffer_at("code", code_buf, 4 * at as u64)
+                        .buffer("control", control)
+                        .run_tailed(
+                            &[1],
+                            &[1],
+                            f,
+                            || {
+                                let mut l = launch(q, f).bytes("args", bytemuck_words(args));
+                                for (row, b, off) in bound {
+                                    l = l.buffer_at(row, b, off);
+                                }
+                                l
+                            },
+                            control,
+                            4 * u64::from(g.counts),
+                            &[groups],
+                            &[THREADS],
+                        );
+                }
+                self.run_gate(&code)?;
+            }
+            let mut l = launch(self.queue, f).bytes("args", bytemuck_words(args));
+            for &(row, a) in buffers {
+                let (b, off) = self.bind(a)?;
+                l = l.buffer_at(row, b, off);
+            }
+            l.run_indirect(self.control()?, 4 * u64::from(g.counts), &[groups], &[THREADS])
+        } else {
+            if !code.is_empty() {
+                self.run_gate(&code)?;
+            }
+            let mut l = launch(self.queue, f).bytes("args", bytemuck_words(args));
+            for &(row, a) in buffers {
+                let (b, off) = self.bind(a)?;
+                l = l.buffer_at(row, b, off);
+            }
+            l.run(&[groups], &[THREADS])
         }
     }
 
@@ -238,16 +435,31 @@ fn word(v: i64, what: &str) -> Result<u32, String> {
 impl Launcher for DeviceRun<'_> {
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
         self.words = layout.control.len() as u32;
-        self.control = Some(buffer_of(&layout.control)?);
-        let mut kept = self.kept.as_mut().map(|k| std::mem::take(&mut k.0)).unwrap_or_default();
-        kept.resize_with(layout.rooms.len().max(kept.len()), || None);
+        self.device_control = layout.device;
+        self.control = if layout.device { Some(buffer_of(&layout.control)?) } else { None };
+        let mut kept_rooms = self.kept.as_mut().map(|k| std::mem::take(&mut k.rooms)).unwrap_or_default();
+        kept_rooms.resize_with(layout.rooms.len().max(kept_rooms.len()), || None);
         self.rooms = layout
             .rooms
             .iter()
-            .zip(kept.iter_mut())
+            .zip(kept_rooms.iter_mut())
             .map(|(r, k)| match k.take() {
                 Some((b, bytes)) if bytes >= r.bytes => Ok((b, bytes)),
                 _ => alloc::<u8>(r.bytes as usize).map(|b| (b, r.bytes)),
+            })
+            .collect::<Result<_, String>>()?;
+        let mut kept_bufs = self.kept.as_mut().map(|k| std::mem::take(&mut k.buffers)).unwrap_or_default();
+        kept_bufs.resize_with(layout.buffers.len().max(kept_bufs.len()), || None);
+        self.buffers = layout
+            .buffers
+            .iter()
+            .zip(kept_bufs.iter_mut())
+            .map(|(&bytes, k)| {
+                let bytes = bytes.max(16);
+                match k.take() {
+                    Some((b, have)) if have >= bytes => Ok((b, have)),
+                    _ => alloc::<u8>(bytes as usize).map(|b| (b, bytes)),
+                }
             })
             .collect::<Result<_, String>>()?;
         self.slots = layout.queues.iter().map(|&(_, cap)| alloc::<u32>(cap as usize).map(|b| (b, cap))).collect::<Result<_, _>>()?;
@@ -256,60 +468,187 @@ impl Launcher for DeviceRun<'_> {
         Ok(())
     }
 
+    fn batch(&self, done: u64) -> u64 {
+        match self.batch_fn {
+            Some(f) => f(done),
+            None => done.max(1),
+        }
+    }
+
     fn gate(&mut self, code: &[u32]) -> Result<(), String> {
-        self.run_gate(code)
+        if self.writes_pending_counts(code) || self.pending_gate.len() + code.len() > gate::MAX_WORDS {
+            self.flush_pending()?;
+        }
+        self.pending_gate.extend_from_slice(code);
+        Ok(())
     }
 
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         let k = l.kernel;
-        let s = shape(k, l.scalars)?;
-        if !l.again {
-            self.gate_for(Some(k), l.pre, l.gated.as_ref(), &s.groups, &s.known)?;
+        let key = (l.site, l.scalars.iter().map(|&(_, v)| v).collect::<Vec<i64>>());
+        if !self.plans.contains_key(&key) {
+            let s = shape(k, l.scalars)?;
+            let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
+            let mut scratch_parts = Vec::new();
+            let mut scratch_need = 0u64;
+            let arena = |row: &str| l.buffers.iter().any(|&(r, a)| r == row && a == Arg::Scratch);
+            for r in k.rows.iter().filter(|r| r.access == "SCRATCH" && arena(r.name)) {
+                let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
+                let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
+                scratch_parts.push((r.name, scratch_need));
+                scratch_need = (scratch_need + u64::try_from(n).map_err(|_| format!("its SCRATCH {} of {n}", r.name))? * u64::from(each)).div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
+            }
+            let mut args = Vec::new();
+            let mut locals = Vec::new();
+            for r in k.rows {
+                match r.access {
+                    "ARGS" => args.push((r.name, args_bytes(self.structs, r.ty, &s.known)?)),
+                    "RWLOCAL" | "LOCAL" => {
+                        let n: i64 = RowExpr::parse(r.bounds)?.eval(&look)?.iter().product();
+                        let each = rerail_ukl::declared::size_of(r.ty).or_else(|| self.structs.iter().find(|st| st.name == r.ty).and_then(|st| st.size())).ok_or_else(|| format!("its {} row {} of {}", r.access, r.name, r.ty))?;
+                        locals.push((r.name, n as u64 * u64::from(each)));
+                    }
+                    _ => {}
+                }
+            }
+            let function = (self.kernels)(k.name)?;
+            self.plans.insert(key.clone(), PlannedLaunch { function, groups: s.groups, threads: s.threads, known: s.known, args, locals, scratch_parts, scratch_need });
         }
-        // Its scratch rows' parts of the arena, grown to the most a launch has taken (the old one kept to the end:
-        // the launches before bind it).
-        let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
-        let mut parts = Vec::new();
-        let mut need = 0u64;
-        // A scratch row passed a buffer (by hand) is that buffer's, no part of the arena.
-        let arena = |row: &str| l.buffers.iter().any(|&(r, a)| r == row && a == Arg::Scratch);
-        for r in k.rows.iter().filter(|r| r.access == "SCRATCH" && arena(r.name)) {
-            let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
-            let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
-            parts.push((r.name, need));
-            need = (need + u64::try_from(n).map_err(|_| format!("its SCRATCH {} of {n}", r.name))? * u64::from(each)).div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
-        }
-        if need > self.scratch_bytes() {
+        let scratch_need = self.plans[&key].scratch_need;
+        if scratch_need > self.scratch_bytes() {
+            self.flush_pending()?;
             if let Some((old, _)) = self.scratch.take() {
                 self.keep.push(old);
             }
-            self.scratch = Some((alloc::<u8>(need as usize)?, need));
+            self.scratch = Some((alloc::<u8>(scratch_need as usize)?, scratch_need));
         }
-        let f = (self.kernels)(k.name)?;
-        let mut b = launch(self.queue, f);
-        for (row, at) in parts {
+
+        let touches_control = l.buffers.iter().any(|(_, a)| matches!(a, Arg::Control(_)));
+        let can_tail = if !l.again && l.gated.is_some() && self.profile.is_none() {
+            let gate_tail = runtime()?.function("uglycl_gate_tail")?;
+            let f = self.plans[&key].function;
+            self.queue.new_bind_context(gate_tail).tails(f)
+        } else {
+            false
+        };
+
+        if !l.again {
+            if let Some(g) = &l.gated {
+                let code = {
+                    let p = &self.plans[&key];
+                    Self::build_gate_code(Some(k), l.pre, Some(g), &p.groups, &p.known)?
+                };
+                if can_tail {
+                    if !self.pending_launches.is_empty() || self.pending_gate.len() + code.len() > gate::MAX_WORDS {
+                        self.flush_pending()?;
+                    }
+                    let mut full_code = std::mem::take(&mut self.pending_gate);
+                    full_code.extend_from_slice(&code);
+                    let gate_tail = runtime()?.function("uglycl_gate_tail")?;
+                    let (block_idx, at) = self.stage_gate(&full_code)?;
+                    self.gates += 1;
+                    let gate_args = [full_code.len() as u32, self.words, g.counts];
+                    let control = self.control()?;
+                    let code_buf = &self.code[block_idx];
+                    let p = &self.plans[&key];
+                    let mut bound = Vec::with_capacity(l.buffers.len());
+                    for &(row, a) in l.buffers.iter().filter(|(_, a)| *a != Arg::Scratch) {
+                        let (buf, off) = self.bind(a)?;
+                        bound.push((row, buf, off));
+                    }
+                    let q: &ComputeQueue = self.queue;
+                    let scratch_buf = self.scratch.as_ref().map(|s| &s.0);
+                    return launch(q, gate_tail)
+                        .bytes("args", bytemuck_words(&gate_args))
+                        .buffer_at("code", code_buf, 4 * at as u64)
+                        .buffer("control", control)
+                        .run_tailed(
+                            &[1],
+                            &[1],
+                            p.function,
+                            || {
+                                let mut b = launch(q, p.function);
+                                for &(row, at) in &p.scratch_parts {
+                                    b = b.buffer_at(row, scratch_buf.expect("the arena"), at);
+                                }
+                                for (row, bytes) in &p.args {
+                                    b = b.bytes(row, bytes);
+                                }
+                                for &(row, bytes) in &p.locals {
+                                    b = b.local(row, bytes);
+                                }
+                                for (row, buf, off) in bound {
+                                    b = b.buffer_at(row, buf, off);
+                                }
+                                b
+                            },
+                            control,
+                            4 * u64::from(g.counts),
+                            &p.groups,
+                            &p.threads,
+                        );
+                }
+                if self.profile.is_none()
+                    && !touches_control
+                    && !self.writes_pending_counts(&code)
+                    && !self.pending_launches.iter().any(|pl| pl.counts == g.counts)
+                {
+                    if self.pending_gate.len() + code.len() > gate::MAX_WORDS {
+                        self.flush_pending()?;
+                    }
+                    self.pending_gate.extend_from_slice(&code);
+                    self.pending_launches.push(PendingIndirect { key, buffers: l.buffers.to_vec(), counts: g.counts });
+                    return Ok(());
+                }
+                if !self.pending_launches.is_empty() || self.pending_gate.len() + code.len() > gate::MAX_WORDS {
+                    self.flush_pending()?;
+                }
+                let mut full_code = std::mem::take(&mut self.pending_gate);
+                full_code.extend_from_slice(&code);
+                if !full_code.is_empty() {
+                    self.run_gate(&full_code)?;
+                }
+            } else {
+                if !self.pending_launches.is_empty() || self.pending_gate.len() + l.pre.len() > gate::MAX_WORDS {
+                    self.flush_pending()?;
+                }
+                let mut full_code = std::mem::take(&mut self.pending_gate);
+                full_code.extend_from_slice(l.pre);
+                if !full_code.is_empty() {
+                    self.run_gate(&full_code)?;
+                }
+            }
+        } else {
+            self.flush_pending()?;
+        }
+
+        let p = &self.plans[&key];
+        let mut b = launch(self.queue, p.function);
+        for &(row, at) in &p.scratch_parts {
             b = b.buffer_at(row, &self.scratch.as_ref().expect("the arena").0, at);
         }
-        for r in k.rows {
-            match r.access {
-                "ARGS" => b = b.bytes(r.name, &args_bytes(self.structs, r.ty, &s.known)?),
-                "RWLOCAL" | "LOCAL" => {
-                    let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
-                    let n: i64 = RowExpr::parse(r.bounds)?.eval(&look)?.iter().product();
-                    let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its {} row {} of {}", r.access, r.name, r.ty))?;
-                    b = b.local(r.name, n as u64 * u64::from(each));
-                }
-                _ => {}
-            }
+        for (row, bytes) in &p.args {
+            b = b.bytes(row, bytes);
+        }
+        for &(row, bytes) in &p.locals {
+            b = b.local(row, bytes);
         }
         for &(row, a) in l.buffers.iter().filter(|(_, a)| *a != Arg::Scratch) {
             let (buf, off) = self.bind(a)?;
             b = b.buffer_at(row, buf, off);
         }
-        match &l.gated {
-            Some(g) => b.run_indirect(self.control()?, 4 * u64::from(g.counts), &s.groups, &s.threads),
-            None => b.run(&s.groups, &s.threads),
+        let res = match &l.gated {
+            Some(g) => b.run_indirect(self.control()?, 4 * u64::from(g.counts), &p.groups, &p.threads),
+            None => b.run(&p.groups, &p.threads),
+        };
+        res?;
+        if let Some(hook) = self.profile.as_deref_mut() {
+            let t0 = std::time::Instant::now();
+            let ev = self.queue.flush();
+            ev.await_()?;
+            hook(k.name, ev.gpu_seconds(), t0.elapsed().as_secs_f64());
         }
+        Ok(())
     }
 
     fn runtime(&mut self, op: &Runtime, pre: &[u32], gated: Option<Gated>) -> Result<(), String> {
@@ -342,6 +681,7 @@ impl Launcher for DeviceRun<'_> {
     }
 
     fn library(&mut self, op: &'static Declared, buffers: &[(&'static str, Arg)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
+        self.flush_pending()?;
         let scalar = |n: &str| -> Result<u32, String> { word(scalars.iter().find(|(m, _)| *m == n).ok_or_else(|| format!("no #:{n}"))?.1, n) };
         let q: &ComputeQueue = self.queue;
         match op.name {
@@ -378,22 +718,26 @@ impl Launcher for DeviceRun<'_> {
     }
 
     fn end(&mut self) -> Result<Vec<u32>, String> {
+        self.flush_pending()?;
         self.queue.flush().await_()?;
         self.keep.clear();
-        let control = read::<u32>(self.control()?, self.words as usize);
+        let control = if self.device_control { read::<u32>(self.control()?, self.words as usize) } else { Vec::new() };
         if let Some(k) = self.kept.as_mut() {
-            k.0 = std::mem::take(&mut self.rooms).into_iter().map(Some).collect();
+            k.rooms = std::mem::take(&mut self.rooms).into_iter().map(Some).collect();
+            k.buffers = std::mem::take(&mut self.buffers).into_iter().map(Some).collect();
         }
         Ok(control)
     }
 
     fn park(&mut self, slots: &[u32]) -> Result<Vec<u32>, String> {
+        self.flush_pending()?;
         self.queue.flush().await_()?;
         let control = read::<u32>(self.control()?, self.words as usize);
         slots.iter().map(|&s| control.get(s as usize).copied().ok_or_else(|| format!("a park reads control word {s} of {}", self.words))).collect()
     }
 
     fn grow(&mut self, room: usize, bytes: u64, keep: u64) -> Result<(), String> {
+        self.flush_pending()?;
         let grown = alloc::<u8>(bytes as usize)?;
         let words = word(i64::try_from(keep / 4).map_err(|_| "a room's kept bytes")?, "a room's kept words")?;
         if words > 0 {
