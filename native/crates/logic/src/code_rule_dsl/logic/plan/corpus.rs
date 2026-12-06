@@ -8123,19 +8123,13 @@ fn run_observed_within(
                     }
                 }
             }
-            if memo_layer_enabled {
-                let mut col = memo_layer_collector.lock();
-                for (d, path, source_id, _, _, _) in &chunk_docs {
-                    if let (Some(entry), Some(c)) = (entries.get(d), *source_id) {
-                        col.record_entry(store, *d, c, path, entry, stage_digests.probe_specs(), &phases::is_probe);
-                    }
-                }
-            }
-            let work: Vec<(i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
+            let work: Vec<(usize, i64, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
                 .iter()
-                .filter_map(|(d, path, source_id, _, _, digest)| entries.remove(d).map(|entry| (*d, path.as_str(), *source_id, *digest, entry)))
+                .enumerate()
+                .filter_map(|(idx, (d, _, source_id, _, _, digest))| entries.remove(d).map(|entry| (idx, *d, *source_id, *digest, entry)))
                 .collect();
-            let prep = |(d, path, source_id, digest, mut entry): (i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)| {
+            let prep = |(idx, d, source_id, digest, mut entry): (usize, i64, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)| {
+                let path = chunk_docs[idx].1.as_str();
                 // Noted for every entry, one not written too: the stage's held rows are the chunk's all the same.
                 let guests = note_guests(&entry, d);
                 let id = source_id?;
@@ -8145,15 +8139,25 @@ fn run_observed_within(
                 }
                 memo::cover(&mut entry, ids.values());
                 let stands = standing(&d, &entry);
-                Some((id, world::store_path(path).to_owned(), d, entry, stands, digest))
+                Some((id, idx, d, entry, stands, digest))
             };
-            if work.len() >= 16 {
+            let prepared: Vec<(memo::Content, usize, i64, memo::Entry, bool, Option<[u8; 32]>)> = if work.len() >= 16 {
                 stage_digests.ensure_materialized();
                 use rayon::prelude::*;
-                publish.extend(crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().filter_map(prep).collect::<Vec<_>>()));
+                crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().filter_map(prep).collect())
             } else {
-                publish.extend(work.into_iter().filter_map(prep));
+                work.into_iter().filter_map(prep).collect()
+            };
+            // Record entries into `CorpusMemoLayer` AFTER `prep` populates `memo::GUESTS`, so documents whose held
+            // rows name guest nodes are excluded from `docs.blk` (`memo_layer.rs`'s `has_guests` check) and fall back
+            // to `RRIM` where `note_hit_guests` runs on warm hits.
+            if memo_layer_enabled {
+                let mut col = memo_layer_collector.lock();
+                for (c, idx, d, entry, _, _) in &prepared {
+                    col.record_entry(store, *d, *c, &chunk_docs[*idx].1, entry, stage_digests.probe_specs(), &phases::is_probe);
+                }
             }
+            publish.extend(prepared.into_iter().map(|(id, idx, d, entry, stands, digest)| (id, world::store_path(&chunk_docs[idx].1).to_owned(), d, entry, stands, digest)));
             // The tape values the chunk's passes made rows of, each kept under its text (decision 0597 rule 8).
             if let Some(m) = memo {
                 for (key, grammar, text, entry) in kept_values {
