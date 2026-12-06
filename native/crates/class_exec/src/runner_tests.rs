@@ -2688,3 +2688,234 @@ fn cranelift_jit_min_rows_skips_tiny_compiles_and_reuses_warm_cache() {
     assert_eq!(jit.compiled_cones(), 1, "cache hit must not recompile");
     assert_eq!(jit.cone_cache_hits(), 1, "small input must reuse cached Tier 2 kernel");
 }
+
+#[test]
+fn held_view_fast_paths_avoid_ids_materialization_and_row_at_reads() {
+    struct FastViewSource {
+        rows: Vec<[i64; 3]>,
+        row_at_calls: AtomicUsize,
+        lookup_read_at_calls: AtomicUsize,
+        test_at_calls: AtomicUsize,
+        for_rows_in_calls: AtomicUsize,
+    }
+    impl vtab::Source for FastViewSource {
+        fn columns(&self) -> Vec<String> {
+            vec!["p".into(), "f".into(), "c".into()]
+        }
+        fn len(&self) -> usize {
+            self.rows.len()
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.rows[row][column]
+        }
+        fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+            self.row_at_calls.fetch_add(1, Ordering::Relaxed);
+            for (o, &c) in out.iter_mut().zip(columns) {
+                *o = self.rows[row][c];
+            }
+        }
+        fn indexed(&self, column: usize) -> bool {
+            column == 0
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if column != 0 {
+                return None;
+            }
+            let mut out = Vector::new();
+            for (i, r) in self.rows.iter().enumerate() {
+                if values.contains(&r[0]) {
+                    out.push(i);
+                }
+            }
+            Some(out)
+        }
+        fn lookup_read_at(
+            &self,
+            column: usize,
+            value: i64,
+            columns: &[usize],
+            _cursor: &mut vtab::ProbeCursor,
+            each: &mut dyn FnMut(usize, &[i64]),
+        ) -> bool {
+            if column != 0 {
+                return false;
+            }
+            self.lookup_read_at_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = [0i64; 8];
+            for (i, r) in self.rows.iter().enumerate() {
+                if r[0] == value {
+                    for (j, &c) in columns.iter().enumerate() {
+                        buf[j] = r[c];
+                    }
+                    each(i, &buf[..columns.len()]);
+                }
+            }
+            true
+        }
+        fn test_at(
+            &self,
+            column: usize,
+            value: i64,
+            columns: &[usize],
+            want: &[i64],
+            _cursor: &mut vtab::ProbeCursor,
+        ) -> Option<bool> {
+            if column != 0 {
+                return None;
+            }
+            self.test_at_calls.fetch_add(1, Ordering::Relaxed);
+            Some(
+                self.rows
+                    .iter()
+                    .any(|r| r[0] == value && columns.iter().zip(want).all(|(&c, &w)| r[c] == w)),
+            )
+        }
+        fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+            self.for_rows_in_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = [0i64; 8];
+            for i in range {
+                for (j, &c) in columns.iter().enumerate() {
+                    buf[j] = self.rows[i][c];
+                }
+                if !each(i, &buf[..columns.len()]) {
+                    break;
+                }
+            }
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            if column == 0 { 1 } else { self.rows.len() }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::no_rows()
+        }
+    }
+
+    let src = Arc::new(FastViewSource {
+        rows: vec![[1, 100, 10], [1, 200, 99], [2, 100, 20], [3, 200, 30]],
+        row_at_calls: AtomicUsize::new(0),
+        lookup_read_at_calls: AtomicUsize::new(0),
+        test_at_calls: AtomicUsize::new(0),
+        for_rows_in_calls: AtomicUsize::new(0),
+    });
+    // Constant-filtered view: field(p, c) where src col 1 == 100, projecting cols [0, 2], with lazy OnceLock `ids`.
+    let filtered_view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 2],
+        Some(std::sync::OnceLock::new()),
+        vec![(1, 100)],
+        Some(Arc::from("field_100")),
+    ));
+    let whole_view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1, 2],
+        None,
+        Vec::new(),
+        Some(Arc::from("field_all")),
+    ));
+
+    let mut run = TestRun::new();
+    run.add_rel("seeds", 1, &[&[1], &[2], &[3]], vec![(0, 3, vec![0])], true);
+    run.rels.insert(
+        "field_100".into(),
+        Arc::new(HeldRel {
+            name: Some("field_100".into()),
+            k: 2,
+            base: false,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(Arc::clone(&filtered_view)),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+    run.rels.insert(
+        "field_all".into(),
+        Arc::new(HeldRel {
+            name: Some("field_all".into()),
+            k: 3,
+            base: true,
+            types: vec![b'i', b'i', b'i'],
+            rows: Rows::living(3, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(whole_view),
+            keyed: None,
+            from: None,
+            start: None,
+        }),
+    );
+
+    // 1) Probe join + semi-join against lazy constant-filtered `field_100`:
+    //    out_join(p, c) :- seeds(p), field_100(p, c).
+    //    out_semi(p)    :- seeds(p), field_100(p, _).
+    //    out_scan(p, c) :- field_all(p, 100, c).
+    let cs = ComponentSpec {
+        name: "held_view_fast".into(),
+        lines: vec![
+            SLine::Rel { name: "out_join".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "out_semi".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Rel { name: "out_scan".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("seeds".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("field_100".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![3.0, 3.0]),
+            },
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("seeds".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("field_100".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![3.0, 3.0]),
+            },
+            SLine::Seed {
+                head: 2,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("field_all".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Int(100)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("out_join"), BTreeSet::from([vec![1, 10], vec![2, 20]]));
+    assert_eq!(run.exit_rows("out_semi"), BTreeSet::from([vec![1], vec![2]]));
+    assert_eq!(run.exit_rows("out_scan"), BTreeSet::from([vec![1, 10], vec![2, 20]]));
+    assert!(
+        filtered_view.ids.as_ref().unwrap().get().is_none(),
+        "lazy constant-filtered HeldView::ids must NOT be materialized during probe or observe_probe"
+    );
+    assert_eq!(src.row_at_calls.load(Ordering::Relaxed), 0, "fast paths must not fall back to point row_at");
+    assert!(src.lookup_read_at_calls.load(Ordering::Relaxed) >= 3, "probe join must use lookup_read_at");
+    assert!(src.test_at_calls.load(Ordering::Relaxed) >= 3, "semi probe must use test_at");
+    assert!(src.for_rows_in_calls.load(Ordering::Relaxed) >= 1, "whole view scan must use for_rows_in");
+}
