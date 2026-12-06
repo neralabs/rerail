@@ -38,9 +38,10 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// The most bytes queued and unwritten: a few chunks' memo entries, 192 MB of the default 1 GB budget, scaled with the
-/// budget (`rerail_accel::budget::share`, decision 0126).
+/// budget (`rerail_accel::budget::share`, decision 0126) and capped at 256 MB so large `RERAIL_MEMORY_MB` ceilings
+/// do not let gigabytes of unwritten jobs accumulate in RAM.
 fn cap_bytes_default() -> usize {
-    rerail_accel::budget::share(192 << 20)
+    rerail_accel::budget::share(192 << 20).min(256 << 20)
 }
 
 /// The queue's cap: 192 MB, or `RERAIL_WRITE_QUEUE_MB` (a measurement aid: how far behind the writer may fall).
@@ -184,9 +185,10 @@ pub struct Closed {
     pub now: Option<(usize, Work)>,
 }
 
-/// The bytes a gather holds in memory before it is closed: 16 MB of the default 1 GB budget, scaled with it.
+/// The bytes a gather holds in memory before it is closed: 16 MB of the default 1 GB budget, scaled with it and
+/// capped at 24 MB so parsed sources and tapes flush promptly to disk-backed segments under large memory budgets.
 pub(super) fn gather_cap() -> usize {
-    rerail_accel::budget::share(16 << 20)
+    rerail_accel::budget::share(16 << 20).min(24 << 20)
 }
 
 /// Runs `job` until it does not find the store busy, waiting a jittered backoff between runs from

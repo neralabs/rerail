@@ -1236,9 +1236,13 @@ pub fn clear_source_error(root: &Path, path: &str) {
 }
 
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
     let path = path.as_ref();
     let Some(v) = view(path) else {
-        return std::fs::read(path);
+        let mut file = crate::content_store::observe::listing::lookup(|| std::fs::File::open(path))?;
+        let mut buf = Vec::with_capacity(file.metadata().map(|m| m.len() as usize).unwrap_or(0));
+        file.read_to_end(&mut buf)?;
+        return Ok(buf);
     };
     let Entry::File(id) = v.entry(path)? else {
         return Err(io::Error::from(io::ErrorKind::IsADirectory));
