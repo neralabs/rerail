@@ -1,15 +1,11 @@
-//! `named_blocks_named_blocks` at 16 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
-//! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
+//! `named_blocks_named_blocks` at 16 lanes (1 AVX-512 register), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
+//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-//!
-//! Groups of one chunk: Shuffle in `ukl_tg_exclusive_sum`.
-
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
-use rerail_ukl_lanes::x86::avx512::*;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use rerail_ukl_lanes::x86::avx512_w16::*;
+use crate::x86::avx512::*;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
 /// The group `l.group`'s threads, 16 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
@@ -19,19 +15,40 @@ use super::shared::*;
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn named_blocks_named_blocks_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
-	assert!(n == 16, "named_blocks_named_blocks: a group of one SIMD group (16 threads)");
-	let mut tgm = core::mem::MaybeUninit::<[u64; 546]>::uninit();
-	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 173056);
-	for c in 0..n.div_ceil(16) as usize {
-		let lid0 = (c * 16) as u32;
-		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (9, 2816, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (27, 7424, 8, true), (28, 7680, 4, true)]);
-		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7e3142897628837b(cx);
+	assert!(n == 16 && l.block[0] == 16, "named_blocks_named_blocks: a 1-D group of one SIMD group (16 threads)");
+	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
+	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
+	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
+	let x3: *const u8 = *argv.add(3);
+	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
+	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
+	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
+	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
+	let mut tg = [0u64; 546];
+	let arg8: *const u8 = tg.as_mut_ptr() as *const u8;
+	let mut t5130: bool = !arg6.is_null();
+	if t5130 {
+		let mut t5131: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t5131 {
+			t5131 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		}
+		let mut t5132: bool = t5131;
+		if !t5132 {
+			t5132 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		}
+		t5130 = t5132;
+	}
+	if t5130 {
+		return;
+	}
+	{
+		let lid0 = 0u32;
+		let mut live = splat(u32::MAX);
+		let gid0 = l.group[0] * l.block[0];
+		'chunk: {
+			ib6a6dd807867afa7(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(272), l.group[0], lid0, l.block[0]);
+		}
 	}
 }

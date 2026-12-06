@@ -14,28 +14,6 @@ fn the_layout_header_is_the_twins() {
     assert_eq!(include_str!("../../ukl/lib/ukl/delta/layout.h"), want, "RERAIL_WRITE_LAYOUT=1 writes it again");
 }
 
-/// `ukl/delta/unicode.h` is the twin's Unicode tables (`unicode_h`).
-#[test]
-fn the_unicode_header_is_the_twins() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/delta/unicode.h");
-    let want = super::unicode_h();
-    if std::env::var_os("RERAIL_WRITE_UNICODE").is_some() {
-        std::fs::write(path, &want).unwrap();
-    }
-    assert_eq!(include_str!("../../ukl/lib/ukl/delta/unicode.h"), want, "RERAIL_WRITE_UNICODE=1 writes it again");
-}
-
-/// `ukl/delta/rx_tables.h` is the twin's regex tables (`rx_tables_h`).
-#[test]
-fn the_rx_tables_header_is_the_twins() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/delta/rx_tables.h");
-    let want = super::rx_tables_h();
-    if std::env::var_os("RERAIL_WRITE_UNICODE").is_some() {
-        std::fs::write(path, &want).unwrap();
-    }
-    assert_eq!(include_str!("../../ukl/lib/ukl/delta/rx_tables.h"), want, "RERAIL_WRITE_UNICODE=1 writes it again");
-}
-
 /// The *Priced Chain Orders* page's P8: `a_line_is_put_in_its_cheapest_order`'s rule with `.shape c bound y` (decision
 /// 0137). `a`'s term would be cheaper with `c` before `b`; the hint holds `c` back until `b` binds `y`, so it keeps key
 /// order. With `.shape c after b`, the same. A hint that no order can meet (`b` waiting on `c` and `c` on `b`) is
@@ -393,7 +371,7 @@ fn a_reordered_lines_pattern_is_built_before_it_runs_and_an_unread_one_dropped()
     );
     let before: Vec<(u32, u32, u32)> = {
         let l = dir.read("chains", &[x.chains.block]).unwrap();
-        twin::patterns(l.block(0)).collect()
+        twin::patterns(l.block(0)).map(|(r, a, m, _)| (r, a, m)).collect()
     };
     let rels = super::waved(&mut dir, &x);
     crate::chains::plan_lines(&cpu, &mut dir, &x.chains, rels, false).unwrap();
@@ -408,7 +386,7 @@ fn a_reordered_lines_pattern_is_built_before_it_runs_and_an_unread_one_dropped()
     let (table, folds) = {
         let l = dir.read("chains", &[x.chains.block, x.chains.memo]).unwrap();
         let (ch, memo) = (l.block(0), l.block(1));
-        let table: Vec<(u32, u32, u32)> = twin::patterns(ch).collect();
+        let table: Vec<(u32, u32, u32)> = twin::patterns(ch).map(|(r, a, m, _)| (r, a, m)).collect();
         let at = twin::memo_folds_at(twin::answer(ch).chains as usize);
         let n = u32::from_le_bytes(memo[twin::MH_FOLDS_AT..twin::MH_FOLDS_AT + 4].try_into().unwrap()) as usize;
         let folds: Vec<u32> = (0..n).map(|i| u32::from_le_bytes(memo[at + 4 * i..at + 4 * i + 4].try_into().unwrap())).collect();
@@ -445,4 +423,120 @@ fn a_reordered_lines_pattern_is_built_before_it_runs_and_an_unread_one_dropped()
     let l = dir.read("memo", &[x2.chains.memo]).unwrap();
     let n = u32::from_le_bytes(l.block(0)[twin::MH_FOLDS_AT..twin::MH_FOLDS_AT + 4].try_into().unwrap());
     assert_eq!(n, 0, "every pattern served: no whole fold");
+}
+
+/// A chain's head and its steps' marks (`chain_marks`).
+type ChainMarks = (String, Vec<(String, u32, bool)>);
+
+/// Each chain of a chain block: its head's relation, and each step's relation (its name; a filter's, its code), its
+/// range's distance (`WH_RANGE_*`) and whether it is marked own (`WH_OWN`).
+fn chain_marks(dir: &Directory, ch: crate::dir::BlockId, atoms: crate::dir::BlockId) -> Vec<ChainMarks> {
+    use rerail_delta_twins::chains as twin;
+    let l = dir.read("chains", &[ch]).unwrap();
+    let b = l.block(0);
+    let name = |s: u32| crate::sym::Atoms(atoms).name(dir, i64::from(s));
+    (0..twin::answer(b).chains as usize)
+        .map(|x| {
+            let w: Vec<u32> = twin::chain_words_at(b, twin::chain_at(b, x)).collect();
+            let (mut s, mut steps) = (twin::CHAIN_WORDS, Vec::new());
+            for _ in 0..w[6] {
+                let (op, rel, wh) = (w[s], w[s + 1], w[s + 3]);
+                let what = if op == twin::OP_FILTER { format!("cmp{}", wh & 0xFF) } else { name(rel) };
+                steps.push((what, (wh & twin::WH_RANGE_MASK) >> twin::WH_RANGE_SHIFT, wh & twin::WH_OWN != 0));
+                s += twin::STEP_WORDS + twin::COL_WORDS * w[s + 2] as usize;
+            }
+            (name(w[2]), steps)
+        })
+        .collect()
+}
+
+/// R14 S2: the lowering marks a range probe on a trace step whose column a comparison right after it reads against a
+/// term bound before it (its distance to the comparison), its pattern its key's columns then the range's; a read of the
+/// rule's own recursive part a comparison reads is marked own and not ranged.
+#[test]
+fn the_lowering_marks_range_probes() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let cpu = Runner::new().unwrap();
+    let k = super::kform_of(&mut dir, &[("range.rerail", super::RANGES)]);
+    let x = crate::chains::chains(&cpu, &mut dir, &k.heads, k.atoms).unwrap();
+    let marks = chain_marks(&dir, x.block, k.atoms);
+    use std::collections::BTreeSet;
+    let ranged = |head: &str, rel: &str| marks.iter().filter(|(h, _)| h == head).flat_map(|(_, s)| s.iter()).filter(|(r, _, _)| r == rel).map(|&(_, d, own)| (d, own)).collect::<BTreeSet<_>>();
+    // q: `e` after `g`'s change ranged by the comparison right after it; from `e`'s change, nothing to range.
+    assert!(ranged("q", "e").contains(&(1, false)), "q's e ranged at 1: {marks:?}");
+    // r: `f` ranged by its second filter (`w != 3` first).
+    assert!(ranged("r", "f").contains(&(2, false)), "r's f ranged at 2: {marks:?}");
+    // s: the cold chain's source `e` of no key, ranged on `y`.
+    assert!(ranged("s", "e").contains(&(1, false)), "s's cold e ranged at 1: {marks:?}");
+    // t: its own `t` marked own, never ranged; `e` from `t`'s change ranged.
+    assert!(ranged("t", "t").iter().all(|&(d, _)| d == 0) && ranged("t", "t").contains(&(0, true)), "t's own read marked, not ranged: {marks:?}");
+    assert!(ranged("t", "e").contains(&(1, false)), "t's e from t's change ranged: {marks:?}");
+    let l = dir.read("chains", &[x.block]).unwrap();
+    let sym = |s: &str| crate::sym::Atoms(k.atoms).find(&dir, s).unwrap() as u32;
+    let table: BTreeSet<(u32, u32, u32, u32)> = twin::patterns(l.block(0)).collect();
+    for want in [(sym("e"), 2, 0b01, 2), (sym("f"), 3, 0b010, 1), (sym("e"), 2, 0, 2), (sym("e"), 2, 0b10, 1)] {
+        assert!(table.contains(&want), "pattern {want:?} in {table:?}");
+    }
+}
+
+/// `x`'s term from `rel`'s change: its rows walked and bindings seen after a wave (`ME_RAN`), and the output's rows.
+fn ran_and_out(dir: &mut Directory, x: &super::Cross, rel: &str) -> (u64, Vec<Vec<i64>>) {
+    use rerail_delta_twins::chains as twin;
+    let cpu = Runner::new().unwrap();
+    let rels = super::waved(dir, x);
+    crate::chains::plan_lines(&cpu, dir, &x.chains, rels, false).unwrap();
+    let ran = memo_word(dir, &x.chains, term_of(dir, &x.chains, rel), twin::ME_RAN, 8);
+    let l = dir.read("out", &[x.runs[0]]).unwrap();
+    let r = rerail_blocks::layer::Runs::of(l.block(0)).unwrap();
+    let mut out: Vec<Vec<i64>> = (0..r.len()).map(|i| (0..3).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect();
+    out.sort();
+    (ran, out)
+}
+
+/// R14 S2, the range probe's bound (§11's table: O(log + the rows in range)): `g(1, 5)` added under
+/// `p(x, y, z) :- g(x, y), e(x, z), z < y.` with `e(1, _)` a thousand rows. Its term probes `e` by `x` and seeks `z`
+/// below 5 in `e`'s canonical order: five rows walked, not a thousand; the same rows out.
+#[test]
+fn a_range_probe_walks_its_range_alone() {
+    let mut dir = Directory::default();
+    let e: Vec<Vec<i64>> = (0..1000).map(|z| vec![1, z]).collect();
+    let (x, _) = super::bare_rule_over(&mut dir, "p(x, y, z) :- g(x, y), e(x, z), z < y.\n", &[("g", vec![vec![2, 9]], vec![(vec![1, 5], 1)]), ("e", e, vec![(vec![9, 9], 1)])], 3);
+    let (ran, out) = ran_and_out(&mut dir, &x, "g");
+    assert_eq!(out, (0..5).map(|z| vec![1, 5, z, 1]).collect::<Vec<_>>());
+    assert!(ran < 30, "g's term walked its range of e, not e(1, _) whole: {ran}");
+}
+
+/// R14 S2: the range's column before its key's, the comparison turned (`y >= z`): `e(z, x)` probed by `x`, ranged on
+/// `z`. Its pattern asks the order [1, 0], which `e`'s canonical order does not lead; `e` folded whole with the table's
+/// patterns serves it, and the term then walks its range alone.
+#[test]
+fn a_turned_range_probe_seeks_the_order_its_pattern_builds() {
+    use rerail_delta_twins::chains as twin;
+    let mut dir = Directory::default();
+    let cpu = Runner::new().unwrap();
+    let e: Vec<Vec<i64>> = (0..1000).map(|z| vec![z, 1]).collect();
+    let (x, mut traces) = super::bare_rule_over(&mut dir, "p(x, y, z) :- g(x, y), e(z, x), y >= z.\n", &[("g", vec![vec![2, 9]], vec![(vec![1, 5], 1)]), ("e", e, vec![(vec![9, 9], 1)])], 3);
+    let se = crate::sym::Atoms(x.chains.atoms).find(&dir, "e").unwrap() as u32;
+    {
+        let l = dir.read("chains", &[x.chains.block]).unwrap();
+        let table: Vec<_> = twin::patterns(l.block(0)).filter(|p| p.0 == se).collect();
+        assert!(table.contains(&(se, 2, 0b10, 1)), "e by its second column, ranged on its first: {table:?}");
+    }
+    let mut binds = x.binds.clone();
+    let (_, tr) = traces.iter_mut().find(|(s, _)| *s == se).unwrap();
+    tr.set_patterns(x.chains.block, se);
+    let head = tr.fold_whole(&cpu, &mut dir, crate::op::Tiling::WHOLE).unwrap().unwrap();
+    {
+        let l = dir.read("e folded", &[head]).unwrap();
+        let reach = l.table();
+        let st = rerail_blocks::layer::State::chain(&reach, Some(head.0), 2).unwrap();
+        assert!(st.serves(&[1, 0]), "e's fold built the order [1, 0]");
+    }
+    let bind = binds.iter_mut().find(|b| b.sym == se).unwrap();
+    (bind.before, bind.after) = (Some(head), Some(head));
+    let x2 = super::Cross { binds, ..x };
+    let (ran, out) = ran_and_out(&mut dir, &x2, "g");
+    assert_eq!(out, (0..=5).map(|z| vec![1, 5, z, 1]).collect::<Vec<_>>());
+    assert!(ran < 30, "g's term walked its range of e, not e's thousand rows: {ran}");
 }

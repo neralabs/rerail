@@ -234,6 +234,8 @@ native/crates/lang/src/code_rule_dsl/language.rs::JSX_IMPORT_SOURCE_PRAGMA	stays
 native/crates/lang/src/code_rule_dsl/language.rs::JSX_PRAGMA	stays	a regex of a literal
 native/crates/lang/src/code_rule_dsl/language.rs::MANIFEST_READER	stays	code registered at load
 native/crates/lang/src/code_rule_dsl/language.rs::NO_MANIFEST	stays	code a crate above registers at load
+native/crates/lang/src/code_rule_dsl/semver/mod.rs::MINIMUM_VERSION	stays	computed once from the engine's constants
+native/crates/lang/src/code_rule_dsl/semver/mod.rs::REGEXES	stays	computed once from the engine's constants
 native/crates/lang/src/code_rule_dsl/suppress/kinds.rs::KINDS	stays	code registered at load
 native/crates/lang/src/code_rule_dsl/tape.rs::GRAMMARS	stays	computed once from the engine's own files
 native/crates/lang/src/code_rule_dsl/tape.rs::ROUTER	stays	computed once from the engine's own files

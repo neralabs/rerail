@@ -116,7 +116,7 @@
     },
     {
       "id": "ruff-b005-strip-with-multi-characters",
-      "document": "rules/ruff-b005-strip-with-multi-characters.rerail",
+      "document": "rules/ruff-b005-strip-with-multi-characters.json",
       "title": "Ruff B005: Strip with multi characters",
       "group": "Ruff",
       "on": false
@@ -1312,7 +1312,7 @@
     },
     {
       "id": "ruff-d215-overindented-section-underline",
-      "document": "rules/ruff-d215-overindented-section-underline.rerail",
+      "document": "rules/ruff-d215-overindented-section-underline.json",
       "title": "Ruff D215: Overindented section underline",
       "group": "Ruff",
       "on": false
@@ -1354,35 +1354,35 @@
     },
     {
       "id": "ruff-d406-missing-new-line-after-section-name",
-      "document": "rules/ruff-d406-missing-new-line-after-section-name.rerail",
+      "document": "rules/ruff-d406-missing-new-line-after-section-name.json",
       "title": "Ruff D406: Missing new line after section name",
       "group": "Ruff",
       "on": false
     },
     {
       "id": "ruff-d408-missing-section-underline-after-name",
-      "document": "rules/ruff-d408-missing-section-underline-after-name.rerail",
+      "document": "rules/ruff-d408-missing-section-underline-after-name.json",
       "title": "Ruff D408: Missing section underline after name",
       "group": "Ruff",
       "on": false
     },
     {
       "id": "ruff-d409-mismatched-section-underline-length",
-      "document": "rules/ruff-d409-mismatched-section-underline-length.rerail",
+      "document": "rules/ruff-d409-mismatched-section-underline-length.json",
       "title": "Ruff D409: Mismatched section underline length",
       "group": "Ruff",
       "on": false
     },
     {
       "id": "ruff-d411-no-blank-line-before-section",
-      "document": "rules/ruff-d411-no-blank-line-before-section.rerail",
+      "document": "rules/ruff-d411-no-blank-line-before-section.json",
       "title": "Ruff D411: No blank line before section",
       "group": "Ruff",
       "on": false
     },
     {
       "id": "ruff-d412-blank-lines-between-header-and-content",
-      "document": "rules/ruff-d412-blank-lines-between-header-and-content.rerail",
+      "document": "rules/ruff-d412-blank-lines-between-header-and-content.json",
       "title": "Ruff D412: Blank lines between header and content",
       "group": "Ruff",
       "on": false
@@ -3273,7 +3273,7 @@
     },
     {
       "id": "ruff-up015-redundant-open-modes",
-      "document": "rules/ruff-up015-redundant-open-modes.rerail",
+      "document": "rules/ruff-up015-redundant-open-modes.json",
       "title": "Ruff UP015: Redundant open modes",
       "group": "Ruff",
       "on": false

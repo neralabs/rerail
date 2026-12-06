@@ -22,6 +22,3 @@ rerail-adapters = { path = "../adapters", default-features = false }
 [dev-dependencies]
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-cpython = { path = ".", features = ["test-hooks"] }
-# The delta twins' `py_repr` (R13's function table): its table of what `str.isprintable` rejects is written from this
-# crate's (`value::twin_tests`), and its answers held to `str_repr`.
-rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }

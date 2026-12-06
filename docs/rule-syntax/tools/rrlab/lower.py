@@ -122,15 +122,6 @@ def tokenize(s, with_pos=False):
 def split_statements(text):
     """(directives, clauses): directives as (line, text) with their continuation lines, clauses as (line, tokens)."""
     lines = strip_comments(text).split("\n")
-    # A library's `.test NAME … .end` and `.fixtures NAME … .end` blocks are its own tests, not rules: blank lines here (numbering kept).
-    inside = False
-    for k, ln in enumerate(lines):
-        if re.match(r"\.(test|fixtures)\b", ln):
-            inside = True
-        if inside:
-            lines[k] = ""
-            if re.match(r"\.end\b", ln):
-                inside = False
     directives, body = [], []
     i = 0
     while i < len(lines):
@@ -139,8 +130,7 @@ def split_statements(text):
             start, buf = i, [ln]
             depth = ln.count("(") - ln.count(")")
             i += 1
-            # `.violation` continues on indented lines, as does any directive whose line ends with a comma (`.keyed a,`).
-            cont = ln.startswith(".violation") or ln.rstrip().endswith(",")
+            cont = ln.startswith(".violation")
             while i < len(lines) and (depth > 0 or (cont and lines[i][:1] in (" ", "\t") and lines[i].strip())):
                 buf.append(lines[i]); depth += lines[i].count("(") - lines[i].count(")"); i += 1
             directives.append((start + 1, "\n".join(buf)))

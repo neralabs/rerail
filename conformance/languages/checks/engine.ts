@@ -8,15 +8,10 @@ import { join } from "node:path";
 import {
   bundledCodeRuleDslDirectory,
   codeRuleSchema,
-  describeRerailRules,
   loadPackRuleDocuments,
   loadNativeBinding,
   parseJsonWithoutDuplicateKeys,
   stableJsonText,
-  unsupportedRerailRule,
-  type RerailDescription,
-  type RrDescription,
-  type RuleMode,
 } from "../../../src/engine/index.js";
 
 interface ZodLike {
@@ -30,10 +25,6 @@ export interface RerailModules {
   stableJsonText(value: unknown): string | undefined;
   /** Each pack directory's `rules/*.json`, read as rerail reads the packs it loads. */
   loadPackRuleDocuments(packs: readonly string[]): { kind: string; rule: { id: string } }[];
-  /** The engine's reading of each `.rerail` file (`describeRr`), as a pack's reader asks it (`readRulePack`). */
-  describeRerailRules(paths: readonly string[]): readonly RrDescription[];
-  /** Why a pack cannot list a `.rerail` rule yet, or undefined (`readRulePack`'s refusal). */
-  unsupportedRerailRule(described: RerailDescription, entryMode: RuleMode | undefined): string | undefined;
 }
 
 export interface CompiledPolicy {
@@ -70,7 +61,7 @@ export function loadEngine(): Engine {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
   return {
-    rerail: { findDuplicateJsonKeys, codeRuleSchema, stableJsonText, loadPackRuleDocuments, describeRerailRules, unsupportedRerailRule },
+    rerail: { findDuplicateJsonKeys, codeRuleSchema, stableJsonText, loadPackRuleDocuments },
     compile(text) {
       const compiled = runtime.compile(text, "json", capabilities);
       return { canonicalJson: compiled.canonicalJson(), inScope: (path) => compiled.inScope(path) };

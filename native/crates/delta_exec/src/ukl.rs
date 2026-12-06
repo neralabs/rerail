@@ -34,8 +34,6 @@ use rerail_delta_twins::semi::{ReplaceP, SemiP};
 use rerail_delta_twins::intern as intern_twin;
 use rerail_delta_twins::chains as ch_twin;
 use rerail_delta_twins::wave as wave_twin;
-use rerail_delta_twins::functions::rx as rx_twin;
-use rerail_delta_twins::functions::rx_compile as rxc_twin;
 use rerail_blocks::atoms::AtomsRoot;
 use rerail_rr_syntax::tape::Kind;
 
@@ -84,21 +82,21 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_regex_case, k0_regex_refused_case, k0_backref_refused_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_agg_case, k0_refused_case, k0_agg_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_range_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case, merge_range_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case, chains_aggs_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case, plan_agg_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case, lines_agg_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
-    Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck, wave_map_table], shape: None },
-    Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls, intern_made_table], shape: None },
+    Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
+    Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls], shape: None },
     Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
@@ -917,31 +915,6 @@ fn k0_fn_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "h(v, w) :- e(x, y), v = @add(x, \"k\"), w = x * 2, v < w.\nk(t) :- e(t, _), t = @now().\n"])
 }
 
-/// `match` and `match_all` over a text (R13 T7): each named group with a variable of its name an argument past those
-/// written; groups in a class, past an escape, look-behinds and groups no variable is named for are none; a negated one
-/// binds nothing; a pattern of escapes the string reads (`\u{e9}`).
-fn k0_regex_case(dir: &mut Directory) -> Case {
-    k0_launch(dir, &["e(1, 2).\n", K0_REGEX_DOC])
-}
-
-/// `k0_regex_case`'s document of matches (`tests::k0_pass_binds_a_matchs_named_groups` reads it too).
-pub(crate) const K0_REGEX_DOC: &str = r#"pe(i, k, v) :- opt(i, b), match_all("\"(?<k>[a-z_]+)\": (?<v>-?[0-9]+|null)", b).
-h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?<=a)(?P<y>[0-9\\]]+)", s), !match("(?<x>q)", s), match("(?<y>\u{e9})", s).
-m(o, a, b, c) :- t(s), match_all("(?<c>x)", s, o, a, b), !match_all("y", s).
-"#;
-
-/// A match over a node (`match_all("re", n, m)`) in the second document, `match_group` in the third: the first by
-/// document and node order refused, named.
-fn k0_regex_refused_case(dir: &mut Directory) -> Case {
-    k0_launch(dir, &["e(1, 2).\n", "p(m) :- e(n), match(\"(?<m>x)\", n), match_all(\"x\", n, m).\n", "q(g) :- e(n), match_group(\"x\", n, \"g\", g).\n"])
-}
-
-/// A pattern with a backreference, negated, in the third document, after one whose escaped backslash before a digit is
-/// none: refused, named (the R13 page §7b).
-fn k0_backref_refused_case(dir: &mut Directory) -> Case {
-    k0_launch(dir, &["e(1, 2).\n", r#"p(s) :- e(s, _), match("\\\\1[a1]", s)."#, r#"q(s) :- e(s, _), !match("(.)\\1", s)."#])
-}
-
 /// A join shape hint that is neither `B after A` nor `B bound x, …`, in a run of documents that are K0: refused, named.
 fn k0_shape_refused_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\n.shape e near x\n", "q(y) :- e(y, _).\n.shape e bound y\n"])
@@ -949,7 +922,22 @@ fn k0_shape_refused_case(dir: &mut Directory) -> Case {
 
 /// A run with a document past K0 between two that are: refused, the first refusal by document and node order named.
 fn k0_refused_case(dir: &mut Directory) -> Case {
-    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\nn(c) :- c = count : { e(_, _) }.\n", "q(1).\n"])
+    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\nn(c) :- c = count : { e(x, _), 0 = count : { e(_, x) } }.\n", "q(1).\n"])
+}
+
+/// Aggregates (§11): on either side of `=`, an implied `count`, a value, and a body of each literal's kind keyed under
+/// its step, beside a comparison and a call.
+fn k0_agg_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &[
+        "e(1, 2).\n",
+        "n(x, c) :- e(x, _), c = count : { f(x, y), y > 2, !g(y) }.\nm(x) :- e(x, _), min y : { f(x, y), z = y + 1, w = @add(z, 1) } = 3, x < 4.\n",
+        "k(x, s) :- e(x, _), s = sum y : { f(x, y) }.\n",
+    ])
+}
+
+/// An aggregate compared by `>`: refused, named (the twin's reason 20), after a document of aggregates K0 reads.
+fn k0_agg_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["n(x, c) :- e(x, _), c = count : { f(x, _) }.\n", "p(x) :- e(x, _), count : { f(x, _) } > 1.\n"])
 }
 
 /// Documents of many statements (more than a round of the scan's group in one): every K0 form, repeated.
@@ -1029,11 +1017,23 @@ fn chains_l0_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[("bootstrap-l0.rerail", crate::L0)])
 }
 
-/// Rules refused for each reason a walk finds, between rules that lower, single-file and across files.
+/// Aggregates (R14, S3), each rule's parts lowered into chains of their own: `count`, `sum` and `min` over a body that
+/// binds its shared variable, and a `count` whose body tests one its context binds; then a rule refused for each of
+/// R14's reasons (an operator no aggregate has, a shared variable no context binds, a body over its own head, a
+/// single-file rule's aggregate).
+fn chains_aggs_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "c(x, n) :- p(x), n = count : { q(x, y) }.\ns(x, t) :- p(x), t = sum y : { q(x, y) }.\nm(x, v) :- p(x), v = min y : { q(x, y) }.\nr(g, j, n) :- k(g, j), n = count : { k(g, i), i < j }.\n"),
+        ("b.rerail", "f(x, n) :- p(x), n = product y : { q(x, y) }.\nu(z, n) :- n = count : { q(x, _), x < z }.\nw(x, n) :- p(x), n = count : { w(x, _) }.\na(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.\n"),
+    ])
+}
+
+/// Rules refused for each reason a walk finds, between rules that lower (`y`'s aggregate among them, R14), single-file and
+/// across files.
 fn chains_refused_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[
         ("a.rerail", "p(d, x) :- kind(d, x, \"atom\"), field(d, x, \"head\", h).\nr(x) :- q(x), !s(x, y).\nt(x) :- q(x), x < y.\n"),
-        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\nz(v) :- q(x), v = x + 1.\n"),
+        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\nz(v) :- q(x), v = x + 1.\ny(c) :- q(x), c = count : { s(x, _) }.\n"),
     ])
 }
 
@@ -1082,6 +1082,20 @@ fn chains_real_case(dir: &mut Directory) -> Case {
         datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail")),
     );
     chains_launch(dir, &[("data-layer-classvar-check.rerail", &a), ("data-layer-forwardref.rerail", &b)])
+}
+
+/// Range probes (R14), for `chains`' marks: a join a comparison right after it ranges; one whose comparison is the second
+/// filter after it (its key `x`, its range its first column); a source of no key a comparison ranges; and a read of a
+/// rule's own recursive part a comparison reads, marked own and not ranged.
+const RANGES: &str = "q(x, y, z) :- g(x, y), e(x, z), z < y.\n\
+r(x, y, z) :- g(x, y), f(z, x, w), w != 3, y >= z.\n\
+s(x) :- e(x, y), y > 4.\n\
+t(x, y) :- e(x, y).\n\
+t(x, z) :- e(x, y), t(y, z), z > x.\n";
+
+/// `chains` over `RANGES`.
+fn chains_range_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[("range.rerail", RANGES)])
 }
 
 /// Three rules over the views beside l0's, for the operators l0's rules leave idle: a filter, a negation, two semis.
@@ -1206,6 +1220,13 @@ fn lines_ran_case(dir: &mut Directory) -> Case {
     lines_launch_over(dir, &x, rels, false)
 }
 
+/// The range rule's lines after a wave: the ranged join's fan-out observed as a range's (`OBS_RANGED`).
+fn lines_range_case(dir: &mut Directory) -> Case {
+    let x = range_rules(dir);
+    let rels = waved(dir, &x);
+    lines_launch_over(dir, &x, rels, false)
+}
+
 /// A closure's lines after a wave over its rounds, planned in key order first: each judged by its work and growth.
 fn lines_closure_case(dir: &mut Directory) -> Case {
     let x = removal_on(dir, &[[0, 1], [1, 2], [2, 3], [4, 3]], &[[0, 2, 2], [1, 3, 2], [0, 3, 3]], 0, 0, 0);
@@ -1304,6 +1325,12 @@ fn plan_cmp_case(dir: &mut Directory) -> Case {
     plan_launch(dir, x, 0)
 }
 
+/// A range probe priced (R14): `g`'s term probes `e` by `x`, its comparison `z < y` the range of `z` it seeks.
+fn plan_range_case(dir: &mut Directory) -> Case {
+    let x = range_rules(dir);
+    plan_launch(dir, x, 0)
+}
+
 /// `a`'s term choosing `b` by `x` over key order's cross product of `c`, priced cheaper (P9: fewer cross products first).
 fn plan_cross_case(dir: &mut Directory) -> Case {
     let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
@@ -1329,6 +1356,27 @@ fn plan_call_case(dir: &mut Directory) -> Case {
     let b: Vec<Vec<i64>> = (1..=20).flat_map(|y| (0..3).map(move |z| vec![y, z])).collect();
     let x = rule_over(dir, "p(x, z) :- a(x), b(y, z), y = x + 1.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![5, 7], 1)])], 2);
     plan_launch(dir, x, 0)
+}
+
+/// Two rules with aggregates, priced (R14): `a`'s `count` over `b`, its `G` probed by `x` once `a` binds it (a test);
+/// and a `count` whose body tests `j`, its context `b(x, j)`. Each body's chains are lines of their own.
+fn agg_rules(dir: &mut Directory) -> Cross {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..4).map(move |y| vec![x, y])).collect();
+    rule_over(dir, "p(x, n) :- a(x), n = count : { b(x, y) }.\np(x, n) :- b(x, j), n = count : { b(x, i), i < j }.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![4, 1], 1)])], 2)
+}
+
+/// `agg_rules`' lines priced.
+fn plan_agg_case(dir: &mut Directory) -> Case {
+    let x = agg_rules(dir);
+    plan_launch(dir, x, 0)
+}
+
+/// `agg_rules`' lines before any has run: each part's due as its change has rows.
+fn lines_agg_case(dir: &mut Directory) -> Case {
+    let x = agg_rules(dir);
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).expect("the relations block");
+    lines_launch_over(dir, &x, rels, false)
 }
 
 /// An input relation of a test's rule: its name, its rows and its edit.
@@ -1402,6 +1450,40 @@ fn fanned_rules(dir: &mut Directory) -> Cross {
         crate::wave::Bind { sym: sym(dir, "p"), arity: 4, before: None, after: None, out: Some(0), docs: None, counts: None },
     ];
     let shapes = [cols_shape(4)];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
+}
+
+/// A range probe (R14): `q(x, y, z) :- g(x, y), e(x, z), z < y.` over `e(1, _)` a hundred rows, an edit adding
+/// `g(1, 5)`: its term probes `e` by `x` and seeks `z` below 5 in `e`'s canonical order, five rows of the hundred.
+fn range_rules(dir: &mut Directory) -> Cross {
+    ranged_over(dir, "q(x, y, z) :- g(x, y), e(x, z), z < y.\n", |x, z| vec![x, z])
+}
+
+/// The comparison turned and the range's column before the key's: `q(x, y, z) :- g(x, y), e(z, x), y >= z.` `e` is probed
+/// by its second column (its hashed index, no order of it leading with that column then the first), each row then tested
+/// against the range.
+fn range_turned_rules(dir: &mut Directory) -> Cross {
+    ranged_over(dir, "q(x, y, z) :- g(x, y), e(z, x), y >= z.\n", |x, z| vec![z, x])
+}
+
+/// Rule `src` of `g` and `e` (two columns each), its output `q` of three: `e` a hundred rows of `x` 1 (`row(x, z)`, `z`
+/// from 0) and one of 2, `g` one row, an edit adding `g(1, 5)`.
+fn ranged_over(dir: &mut Directory, src: &str, row: impl Fn(i64, i64) -> Vec<i64>) -> Cross {
+    let p = kform_of(dir, &[("range.rerail", src)]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let e: Vec<Vec<i64>> = (0..100).map(|z| row(1, z)).chain([row(2, 3)]).collect();
+    let eg = two_states(dir, &pair_shape(), &[vec![2, 9]], &[(vec![1, 5], 1)]);
+    let ee = two_states(dir, &pair_shape(), &e, &[(row(9, 9), 1)]);
+    let input = |sym: u32, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym, arity: 2, before, after, out: None, docs: None, counts: None };
+    let binds = vec![
+        input(sym(dir, "g"), eg),
+        input(sym(dir, "e"), ee),
+        crate::wave::Bind { sym: sym(dir, "q"), arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+    ];
+    let shapes = [cols_shape(3)];
     let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
@@ -1601,82 +1683,6 @@ fn calls_rules(dir: &mut Directory) -> Cross {
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
 
-/// The texts every function of the table is called on (`table_rules`): its first text argument any of `TABLE_TEXTS`,
-/// a later one any of the first `TABLE_LATER` of them; likewise its numbers, `TABLE_NUMBERS`.
-const TABLE_TEXTS: [&str; 39] = [
-    "dash", "max-age", "", "a", "maxAge_v2.x/y z", "Straße",
-    // `ed25519_ok`'s signature (RFC 8032's test 1, of the empty message), among the texts every argument takes.
-    "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw==",
-    // `semver_subset`'s range every argument takes: a prerelease bound and a caret over a prerelease.
-    ">=1.2.0 <2.0.0-0 || ^0.3.1-rc.1",
-    "ΣΑΣ ΟΔΟΣ", "İz", "1.5", "-0x1F", "  a b  ", "a.b.c", "ǅungla", "%a_", "😀é'", "abcabc",
-    // NFKC's: compatibility forms and long decompositions, marks out of order and blocked, Hangul made of its jamo
-    // and a mark before any starter.
-    "ﬁ½①ｶﾞ", "e\u{301}\u{323}\u{1E0B}\u{323}", "한\u{1100}\u{1161}\u{11A8}\u{212B}", "\u{301}a\u{FDFA}\u{F900}",
-    // Python's `repr`'s: both quotes with a backslash and controls, and characters `str.isprintable` rejects at each
-    // escape's width beside ones it keeps.
-    "say \"hi\" it's\\ \t\n\r\u{7}\u{7f}", "\u{a0}\u{ad}\u{378}\u{200b}\u{2028}\u{e000}\u{10ffff}\u{1f600}\u{e9}",
-    // `to_precision`'s: a small float, a tie in white space, the least subnormal, an infinity.
-    "123.456e-12", " -9.995 ", "5e-324", "-inf",
-    // `ed25519_ok`'s keys: the signature's in lower and upper case, and RFC 8032 test 2's (a point, the wrong key).
-    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A",
-    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-    // `semver`'s ranges: tilde, x-range, an operator apart from its version, build metadata, a hyphen of partials,
-    // caret on 0.0.z, numeric and text prerelease ids, the null set beside ANY, JS white space, and texts outside the
-    // grammar (a `*` stuck to a version, `x.1`, a leading zero).
-    "~1.2.3-beta.2 || 1.x || >= 2.0.0+b", "1.2 - 2.3.4-rc.1", "^0.0.3 <0.0.3-alpha.10", "<0.0.0-0 || *",
-    "=v1.2.3\u{a0}\u{3000}>1.0.0", "1.2.3*", "x.1", "01.2.3",
-];
-const TABLE_LATER: usize = 8;
-const TABLE_NUMBERS: [i64; 7] = [2, 0, -1, 1, 5, 100, -40];
-
-/// Every function of the table (`rerail_delta_twins::functions`) called forwards: a rule each, `fx(f, a0, a1, a2, r)
-/// :- …, r = @name(a0, …)`, over a delta that adds every argument (`TABLE_TEXTS`' atoms, `TABLE_NUMBERS`), so its map
-/// step calls each function on every one of their combinations; texts made are interned (`intern_made`).
-fn table_rules(dir: &mut Directory) -> Cross {
-    use rerail_delta_twins::functions::{F, Kind};
-    let mut rules = String::new();
-    for f in F::ALL {
-        let sig = f.sig();
-        let args: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
-        let reads: Vec<String> = sig.args.iter().enumerate().map(|(i, k)| format!("{}{}(a{i})", if *k == Kind::Text { "t" } else { "n" }, if i == 0 { "w" } else { "n" })).collect();
-        let head: Vec<String> = (0..3).map(|i| if i < args.len() { args[i].clone() } else { "0".into() }).collect();
-        rules += &format!("fx({}, {}, r) :- {}, r = @{}({}).\n", *f as u32, head.join(", "), reads.join(", "), sig.name, args.join(", "));
-    }
-    let p = kform_of(dir, &[("table.rerail", &rules)]);
-    let cpu = Runner::new().expect("the CPU's runner");
-    // The vocabulary's texts, interned (not lowered): a document of them, as the ladder's (`ladder::atoms`).
-    let words: String = TABLE_TEXTS.iter().map(|t| format!("text({}).\n", rerail_rr_syntax::syntax::quote(t))).collect();
-    let mut blobs = crate::files::BlobRows::new();
-    let ids = crate::files::doc_of(&cpu, dir, &mut blobs, &words).expect("the words' document");
-    let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
-    crate::intern::intern(&cpu, dir, &mut blobs, crate::sym::Atoms(p.atoms), s, t, "words.rerail", "words").expect("the words interned");
-    blobs.commit(&cpu, dir).expect("the words' blobs");
-    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the table's chains");
-    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).unwrap_or_else(|| panic!("{s:?}: an atom")) as u32;
-    let texts: Vec<Vec<i64>> = TABLE_TEXTS.iter().map(|t| vec![i64::from(sym(dir, t))]).collect();
-    let numbers: Vec<Vec<i64>> = TABLE_NUMBERS.iter().map(|&v| vec![v]).collect();
-    // Each input none before, its rows after.
-    let input = |dir: &mut Directory, rows: &[Vec<i64>]| {
-        let mut t = Trace::new(&cols_shape(1)).expect("a trace").with_roll_up(RollUp::Never);
-        let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
-        (None, Some(push_layer(&cpu, dir, &mut t, &pairs).expect("the after state")))
-    };
-    let (tw, tn) = (input(dir, &texts), input(dir, &texts[..TABLE_LATER]));
-    let (nw, nn) = (input(dir, &numbers), input(dir, &numbers[..TABLE_LATER.min(TABLE_NUMBERS.len())]));
-    let bind = |dir: &Directory, name: &str, (before, after): (Option<crate::dir::BlockId>, Option<crate::dir::BlockId>)| crate::wave::Bind { sym: sym(dir, name), arity: 1, before, after, out: None, docs: None, counts: None };
-    let binds = vec![
-        bind(dir, "tw", tw),
-        bind(dir, "tn", tn),
-        bind(dir, "nw", nw),
-        bind(dir, "nn", nn),
-        crate::wave::Bind { sym: sym(dir, "fx"), arity: 5, before: None, after: None, out: Some(0), docs: None, counts: None },
-    ];
-    let shapes: Vec<Shape> = vec![cols_shape(5)];
-    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 1 << 16)).collect();
-    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
-}
-
 /// `calls_rules`' delta in its recheck: a call's bound result tested.
 fn calls_recheck(dir: &mut Directory) -> Cross {
     Cross { mode: Some(rerail_delta_twins::wave::MODE_RECHECK), ..calls_rules(dir) }
@@ -1694,20 +1700,12 @@ fn wave_map_calls_recheck(dir: &mut Directory) -> Case {
     let x = calls_recheck(dir);
     cross_launch(dir, &crate::wave::MAP, x)
 }
-fn wave_map_table(dir: &mut Directory) -> Case {
-    let x = table_rules(dir);
-    cross_launch(dir, &crate::wave::MAP, x)
-}
 /// `intern_made`'s first launch with a text to intern: single-file over l0's tape; a cross-file delta's.
 fn intern_made_l0(dir: &mut Directory) -> Case {
     wave_launch_of(dir, &crate::intern::INTERN_MADE, &[("bootstrap-l0.rerail", crate::L0)], CALLS_PROBE)
 }
 fn intern_made_calls(dir: &mut Directory) -> Case {
     let x = calls_rules(dir);
-    cross_launch(dir, &crate::intern::INTERN_MADE, x)
-}
-fn intern_made_table(dir: &mut Directory) -> Case {
-    let x = table_rules(dir);
     cross_launch(dir, &crate::intern::INTERN_MADE, x)
 }
 
@@ -2107,6 +2105,8 @@ cross_cases! {
     wave_join_order, order_rules, crate::wave::JOIN;
     wave_join_heavy, heavy_rules, crate::wave::JOIN;
     wave_join_cross, cross_rules, crate::wave::JOIN;
+    wave_join_range, range_rules, crate::wave::JOIN;
+    wave_join_range_turned, range_turned_rules, crate::wave::JOIN;
     wave_semi_two, two_rules, crate::wave::SEMI;
     wave_filter_two, two_rules, crate::wave::FILTER;
     wave_filter_order, order_rules, crate::wave::FILTER;
@@ -2188,8 +2188,15 @@ fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)])
 /// reads), its entries relation `sym`'s bound columns `masks` of arity 3, and relation `sym + 1`'s second column (a
 /// pattern no fold of `sym` reads), past an empty entry.
 fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::BlockId {
+    let words: Vec<u32> = masks.iter().map(|&m| 3 | m << 16).collect();
+    patterns_block_of(dir, sym, &words)
+}
+
+/// `patterns_block` of whole pattern words (an arity, a range's column plus one a byte up, the bound columns two bytes
+/// up: `chains::patterns`).
+fn patterns_block_of(dir: &mut Directory, sym: u32, words: &[u32]) -> crate::dir::BlockId {
     use rerail_delta_twins::chains::{CH_PCAP_AT, CH_PTABLE_AT};
-    let (pcap, ptable) = (8usize, BODY_AT + 256);
+    let (pcap, ptable) = (8usize, rerail_delta_twins::chains::CH_LSYMS_AT);
     let id = dir.make(kind::CONTROL, ptable + 8 * pcap - BODY_AT);
     let b = dir.block(id).expect("just made");
     let mut w = pin_block(&b, "a patterns' table", true).expect("a write pin");
@@ -2197,7 +2204,7 @@ fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::B
     set_word::<u32>(bytes, CH_PCAP_AT, pcap as u32);
     set_word::<u32>(bytes, CH_PTABLE_AT, ptable as u32);
     let mut entries: Vec<(u32, u32)> = vec![(0, 0), (sym + 1, 3 | 2 << 16)];
-    entries.extend(masks.iter().map(|&m| (sym, 3 | m << 16)));
+    entries.extend(words.iter().map(|&w| (sym, w)));
     entries.resize(pcap, (0, 0));
     for (e, (r, am)) in entries.into_iter().enumerate() {
         set_word::<u32>(bytes, ptable + 8 * e, r);
@@ -2217,6 +2224,18 @@ fn consolidate_patterns_case(dir: &mut Directory) -> Case {
     let t = trace_of(dir, orders_shape(), &order_layers());
     let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
     let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
+}
+
+/// `orders_shape`'s relation's range probes in a patterns' table (R14), each key its bound columns then its range's:
+/// [2, 1], [1, 2], [2] and [0, 1] (led by the canonical order: none).
+const RANGE_PATTERNS: [u32; 4] = [3 | 2 << 8 | 0b100 << 16, 3 | 3 << 8 | 0b010 << 16, 3 | 3 << 8, 3 | 2 << 8 | 0b001 << 16];
+
+/// A layer of `orders_shape` over two, its sorted orders a table's range probes'.
+fn consolidate_range_patterns_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, orders_shape(), &order_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block_of(dir, ORDERS_SYM, &RANGE_PATTERNS);
     consolidate_launch_with(dir, &t, &pairs, (pat, ORDERS_SYM))
 }
 
@@ -2505,6 +2524,14 @@ fn merge_patterns_case(dir: &mut Directory) -> Case {
     let [first, second] = order_layers();
     let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
     let pat = patterns_block(dir, ORDERS_SYM, &ORDERS_MASKS);
+    merge_launch_with(dir, orders_shape(), &[first, second, third], 0, (pat, ORDERS_SYM))
+}
+
+/// Three layers of `orders_shape` merged, their sorted orders a table's range probes'.
+fn merge_range_patterns_case(dir: &mut Directory) -> Case {
+    let [first, second] = order_layers();
+    let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
+    let pat = patterns_block_of(dir, ORDERS_SYM, &RANGE_PATTERNS);
     merge_launch_with(dir, orders_shape(), &[first, second, third], 0, (pat, ORDERS_SYM))
 }
 
@@ -2962,6 +2989,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("KIND_COMPARISON", Kind::Comparison as usize),
         ("KIND_FUNCTOR_CALL", Kind::FunctorCall as usize),
         ("KIND_BINARY_EXPRESSION", Kind::BinaryExpression as usize),
+        ("KIND_AGGREGATE", Kind::Aggregate as usize),
+        ("KIND_COUNT", Kind::Count as usize),
         ("KIND_SETTING", Kind::Setting as usize),
         ("FIELD_NAME", field("name")),
         ("FIELD_ARGUMENT", field("argument")),
@@ -2976,6 +3005,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("FIELD_LEFT", field("left")),
         ("FIELD_RIGHT", field("right")),
         ("FIELD_FUNCTION", field("function")),
+        ("FIELD_VALUE", field("value")),
+        ("FIELD_KEY", field("key")),
+        ("FIELD_SEPARATOR", field("separator")),
         // `rerail_delta_twins::k0`'s slots and control.
         ("K0_DOCS", k0_twin::DOCS),
         ("K0_ATOMS", k0_twin::ATOMS),
@@ -3014,23 +3046,60 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_MAX_STEPS", ch_twin::MAX_STEPS),
         ("CH_MAX_ARITY", ch_twin::MAX_ARITY),
         ("CH_NAMES", ch_twin::NAMES),
-        ("CH_N_ATOM", ch_twin::N_ATOM),
         ("CH_N_NOT", ch_twin::N_NOT),
         ("CH_N_CMP", ch_twin::N_CMP),
         ("CH_N_FN", ch_twin::N_FN),
+        ("CH_N_AGG", ch_twin::N_AGG),
+        ("CH_N_ATOM", ch_twin::N_ATOM),
+        ("CH_N_COUNT", ch_twin::N_COUNT),
+        ("CH_AGG_OPS", ch_twin::AGG_OPS.len()),
+        ("CH_AGG_COUNT", ch_twin::AGG_COUNT as usize),
+        ("CH_AGG_SUM", ch_twin::AGG_SUM as usize),
+        ("CH_AGG_MIN", ch_twin::AGG_MIN as usize),
+        ("CH_AGG_MAX", ch_twin::AGG_MAX as usize),
+        ("CH_AGG_REL", ch_twin::AGG_REL as usize),
+        ("CH_AGG_G", ch_twin::AGG_G as usize),
+        ("CH_AGG_M", ch_twin::AGG_M as usize),
+        ("CH_AGG_C", ch_twin::AGG_C as usize),
+        ("CH_MAX_AGGS", ch_twin::MAX_AGGS),
+        ("CH_AGG_BYTES", ch_twin::AGG_BYTES),
+        ("CH_AR_K", ch_twin::AR_K),
+        ("CH_AR_OP", ch_twin::AR_OP),
+        ("CH_AR_A", ch_twin::AR_A),
+        ("CH_AR_NX", ch_twin::AR_NX),
+        ("CH_AR_CMASK", ch_twin::AR_CMASK),
+        ("CH_AR_TMASK", ch_twin::AR_TMASK),
+        ("CH_AR_STEPS", ch_twin::AR_STEPS),
+        ("CH_AR_CCHAINS", ch_twin::AR_CCHAINS),
+        ("CH_AR_BCHAINS", ch_twin::AR_BCHAINS),
+        ("CH_AR_X", ch_twin::AR_X),
+        ("CH_ITEM_AGGS", ch_twin::ITEM_AGGS),
+        ("CH_ITEM_RECORD", ch_twin::ITEM_RECORD),
+        ("CH_ITEM_AGG_REC", ch_twin::ITEM_AGG_REC as usize),
+        ("CH_AGGS_AT", ch_twin::CH_AGGS_AT),
+        ("CH_ALIST_AT", ch_twin::CH_ALIST_AT),
+        ("CH_ADESC_AT", ch_twin::CH_ADESC_AT),
+        ("CH_NAGGS_AT", ch_twin::CH_NAGGS_AT),
+        ("CH_PART_RULE", ch_twin::PART_RULE as usize),
+        ("CH_PART_CONTEXT", ch_twin::PART_CONTEXT as usize),
+        ("CH_PART_BODY", ch_twin::PART_BODY as usize),
+        ("CH_WAVE_CONTEXT", ch_twin::WAVE_CONTEXT as usize),
+        ("CH_WAVE_BODY", ch_twin::WAVE_BODY as usize),
+        ("CH_HEAD_AGG_SHIFT", ch_twin::HEAD_AGG_SHIFT as usize),
+        ("CH_HEAD_AGG_MASK", ch_twin::HEAD_AGG_MASK as usize),
+        ("CH_WH_EMPTY", ch_twin::WH_EMPTY as usize),
         ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
-        ("CH_N_SHAPE", ch_twin::N_SHAPE),
-        ("CH_N_MATCH", ch_twin::N_MATCH),
-        ("CH_N_MATCH_ALL", ch_twin::N_MATCH_ALL),
-        ("CH_N_MATCH_GROUP", ch_twin::N_MATCH_GROUP),
         ("CH_VIEWS", ch_twin::VIEWS),
         ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
         ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),
         ("CH_OP_JOIN", ch_twin::OP_JOIN as usize),
         ("CH_WH_GROUP_SHIFT", ch_twin::WH_GROUP_SHIFT as usize),
         ("CH_WH_GROUP_MASK", ch_twin::WH_GROUP_MASK as usize),
+        ("CH_WH_RANGE_SHIFT", ch_twin::WH_RANGE_SHIFT as usize),
+        ("CH_WH_RANGE_MASK", ch_twin::WH_RANGE_MASK as usize),
+        ("CH_WH_OWN", ch_twin::WH_OWN as usize),
         ("CH_OP_SEMI", ch_twin::OP_SEMI as usize),
         ("CH_OP_ANTI", ch_twin::OP_ANTI as usize),
         ("CH_OP_FILTER", ch_twin::OP_FILTER as usize),
@@ -3038,8 +3107,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_OP_GIVEN", ch_twin::OP_GIVEN as usize),
         ("CH_OP_CHECK", ch_twin::OP_CHECK as usize),
         ("CH_OP_MAP", ch_twin::OP_MAP as usize),
-        ("CH_OP_ROWS", ch_twin::OP_ROWS as usize),
-        ("CH_WH_ALL", ch_twin::WH_ALL as usize),
         ("CH_MAPS_AT", ch_twin::CH_MAPS_AT),
         ("CH_WAVE_SINGLE", ch_twin::WAVE_SINGLE as usize),
         ("CH_WAVE_CROSS", ch_twin::WAVE_CROSS as usize),
@@ -3075,6 +3142,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
+        ("CH_WHY_AGG_SINGLE", ch_twin::WHY_AGG_SINGLE as usize),
+        ("CH_WHY_AGG_RECURSIVE", ch_twin::WHY_AGG_RECURSIVE as usize),
+        ("CH_WHY_AGG_FORM", ch_twin::WHY_AGG_FORM as usize),
+        ("CH_WHY_AGG_UNBOUND", ch_twin::WHY_AGG_UNBOUND as usize),
         ("CH_WHY_FN_UNKNOWN", ch_twin::WHY_FN_UNKNOWN as usize),
         ("CH_WHY_FN_UNBOUND", ch_twin::WHY_FN_UNBOUND as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),
@@ -3133,6 +3204,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_DUE_GREEDY", ch_twin::DUE_GREEDY as usize),
         ("PO_DUE_SEARCH", ch_twin::DUE_SEARCH as usize),
         ("PO_NO_OBS", ch_twin::NO_OBS as usize),
+        ("PO_OBS_RANGED", ch_twin::OBS_RANGED as usize),
         ("PO_SEARCH_WORK", ch_twin::SEARCH_WORK as usize),
         ("PO_MISPRICED", ch_twin::MISPRICED as usize),
         ("PO_DP_JOINS", ch_twin::DP_JOINS),
@@ -3215,15 +3287,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("F_VALS", wave_twin::F_VALS),
         ("F_TEXTS", wave_twin::F_TEXTS),
         ("F_ATOMS", wave_twin::F_ATOMS),
-        ("F_PROGS", wave_twin::F_PROGS),
-        ("F_RXSC", wave_twin::F_RXSC),
-        ("PG_N_AT", wave_twin::PG_N_AT),
-        ("PG_CAP_AT", wave_twin::PG_CAP_AT),
-        ("PG_USED_AT", wave_twin::PG_USED_AT),
-        ("PG_SCRATCH_AT", wave_twin::PG_SCRATCH_AT),
-        ("PG_ASK_AT", wave_twin::PG_ASK_AT),
-        ("PG_TABLE_AT", wave_twin::PG_TABLE_AT),
-        ("PG_ENTRY", wave_twin::PG_ENTRY),
         ("S_VALS", wave_twin::S_VALS),
         ("S_TEXTS", wave_twin::S_TEXTS),
         ("VL_N_AT", wave_twin::VL_N_AT),
@@ -3316,53 +3379,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("WHY_COUNTS_GROUP", wave_twin::WHY_COUNTS_GROUP as usize),
         ("WHY_DEPTH", wave_twin::WHY_DEPTH as usize),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
-        // A regex program's words (`functions::rx`, R13 T8): its header's, its states' kinds, its looks.
-        ("RX_P_STATES", rx_twin::P_STATES),
-        ("RX_P_SLOTS", rx_twin::P_SLOTS),
-        ("RX_P_START", rx_twin::P_START),
-        ("RX_P_STACK", rx_twin::P_STACK),
-        ("RX_P_STATES_AT", rx_twin::P_STATES_AT),
-        ("RX_P_NAMES_AT", rx_twin::P_NAMES_AT),
-        ("RX_P_EMPTY", rx_twin::P_EMPTY),
-        ("RX_P_WORDS", rx_twin::P_WORDS),
-        ("RX_S_FAIL", rx_twin::S_FAIL as usize),
-        ("RX_S_RANGE", rx_twin::S_RANGE as usize),
-        ("RX_S_SPARSE", rx_twin::S_SPARSE as usize),
-        ("RX_S_UNION", rx_twin::S_UNION as usize),
-        ("RX_S_CAPTURE", rx_twin::S_CAPTURE as usize),
-        ("RX_S_LOOK", rx_twin::S_LOOK as usize),
-        ("RX_S_MATCH", rx_twin::S_MATCH as usize),
-        ("RX_S_EMPTY", rx_twin::S_EMPTY as usize),
-        ("RX_S_SPLIT", rx_twin::S_SPLIT as usize),
-        ("RX_L_START", rx_twin::L_START as usize),
-        ("RX_L_END", rx_twin::L_END as usize),
-        ("RX_L_START_LF", rx_twin::L_START_LF as usize),
-        ("RX_L_END_LF", rx_twin::L_END_LF as usize),
-        ("RX_L_START_CRLF", rx_twin::L_START_CRLF as usize),
-        ("RX_L_END_CRLF", rx_twin::L_END_CRLF as usize),
-        ("RX_L_WORD_ASCII", rx_twin::L_WORD_ASCII as usize),
-        ("RX_L_WORD_ASCII_NEGATE", rx_twin::L_WORD_ASCII_NEGATE as usize),
-        ("RX_L_WORD_UNICODE", rx_twin::L_WORD_UNICODE as usize),
-        ("RX_L_WORD_UNICODE_NEGATE", rx_twin::L_WORD_UNICODE_NEGATE as usize),
-        ("RX_L_WORD_START_ASCII", rx_twin::L_WORD_START_ASCII as usize),
-        ("RX_L_WORD_END_ASCII", rx_twin::L_WORD_END_ASCII as usize),
-        ("RX_L_WORD_START_UNICODE", rx_twin::L_WORD_START_UNICODE as usize),
-        ("RX_L_WORD_END_UNICODE", rx_twin::L_WORD_END_UNICODE as usize),
-        ("RX_L_WORD_START_HALF_ASCII", rx_twin::L_WORD_START_HALF_ASCII as usize),
-        ("RX_L_WORD_END_HALF_ASCII", rx_twin::L_WORD_END_HALF_ASCII as usize),
-        ("RX_L_WORD_START_HALF_UNICODE", rx_twin::L_WORD_START_HALF_UNICODE as usize),
-        ("RX_L_WORD_END_HALF_UNICODE", rx_twin::L_WORD_END_HALF_UNICODE as usize),
-        // The compile's (`functions::rx_compile`): a hole's mark, the nesting limit, the most words a program takes,
-        // and its scratch rooms' sizes.
-        ("RX_C_HOLE", rxc_twin::HOLE as usize),
-        ("RX_C_NEST", rxc_twin::NEST as usize),
-        ("RX_C_LIMIT_WORDS", rxc_twin::LIMIT_WORDS),
-        ("RX_C_NODE", rxc_twin::NODE),
-        ("RX_C_CACHE", rxc_twin::CACHE),
-        ("RX_C_LEVEL_WORDS", rxc_twin::LEVEL_WORDS),
-        ("RX_C_CLASS_WORDS", rxc_twin::CLASS_WORDS),
-        ("RX_C_WHOLE", rxc_twin::C_WHOLE as usize),
-        ("RX_C_FOLD", rxc_twin::C_FOLD as usize),
     ]
 }
 
@@ -3372,107 +3388,6 @@ fn field(f: &str) -> usize {
 }
 
 /// `<ukl/delta/layout.h>`'s text: `layout`'s constants.
-/// `ukl/delta/unicode.h`: the twin's Unicode tables (`rerail_delta_twins::functions::unicode`), as UKL tables of words:
-/// a run four (`first, last, delta` as its bits, `stride`), a many-character entry four (the character, then its up to
-/// three), a range two (inclusive).
-pub fn unicode_h() -> String {
-    use rerail_delta_twins::functions::nfkc as nk;
-    use rerail_delta_twins::functions::unicode as u;
-    let mut s = String::from(
-        "// Generated by native/crates/delta_exec/src/ukl.rs (`unicode_h`); do not edit. The twin's Unicode tables\n\
-         // (`rerail_delta_twins::functions::unicode`: Rust's case maps and the properties `str::to_lowercase` reads;\n\
-         // `functions::nfkc`: NFKC's decompositions, classes and composites; `functions::printable`: what CPython's\n\
-         // `str.isprintable` rejects; `functions`' SHA-512 and Ed25519 constants; `functions::rx_word`: regex's `\\w`), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib ukl::tests::the_unicode_header_is_the_twins`\n\
-         // writes it again.\n#pragma once\n",
-    );
-    let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
-        *s += &format!("#define {name}_N {}u\nUKL_TABLE uint32_t {name}[{}] = {{\n", words.len() / per, words.len().max(1));
-        for line in words.chunks(per * 4) {
-            *s += &format!("    {}\n", line.iter().map(|w| format!("{w:#x}u,")).collect::<Vec<_>>().join(" "));
-        }
-        if words.is_empty() {
-            *s += "    0u,\n";
-        }
-        *s += "};\n";
-    };
-    let runs = |r: &[(u32, u32, i32, u32)]| r.iter().flat_map(|&(a, b, d, k)| [a, b, d as u32, k]).collect::<Vec<u32>>();
-    let multi = |m: &[(u32, [u32; 3])]| m.iter().flat_map(|&(c, t)| [c, t[0], t[1], t[2]]).collect::<Vec<u32>>();
-    let ranges = |r: &[(u32, u32)]| r.iter().flat_map(|&(a, b)| [a, b]).collect::<Vec<u32>>();
-    table(&mut s, "UC_LOWER_RUNS", runs(&u::LOWER_RUNS), 4);
-    table(&mut s, "UC_LOWER_MULTI", multi(&u::LOWER_MULTI), 4);
-    table(&mut s, "UC_UPPER_RUNS", runs(&u::UPPER_RUNS), 4);
-    table(&mut s, "UC_UPPER_MULTI", multi(&u::UPPER_MULTI), 4);
-    table(&mut s, "UC_LOWERCASE", ranges(&u::LOWERCASE), 2);
-    table(&mut s, "UC_UPPERCASE", ranges(&u::UPPERCASE), 2);
-    table(&mut s, "UC_SIGMA_SKIP", ranges(&u::SIGMA_SKIP), 2);
-    table(&mut s, "UC_SIGMA_CASED", ranges(&u::SIGMA_CASED), 2);
-    let triples = |r: &[(u32, u32, u32)]| r.iter().flat_map(|&(a, b, c)| [a, b, c]).collect::<Vec<u32>>();
-    table(&mut s, "UC_NK_DECOMP", triples(&nk::DECOMP), 3);
-    table(&mut s, "UC_NK_CHARS", nk::CHARS.to_vec(), 1);
-    table(&mut s, "UC_NK_CLASS", triples(&nk::CLASS), 3);
-    table(&mut s, "UC_NK_COMPOSE", triples(&nk::COMPOSE), 3);
-    table(&mut s, "UC_PY_NOT_PRINTABLE", ranges(&rerail_delta_twins::functions::printable::NOT_PRINTABLE), 2);
-    // `rx`'s Unicode word characters past ASCII (`\\w`, regex-syntax's), as ranges.
-    table(&mut s, "RX_WORD", ranges(&rerail_delta_twins::functions::rx_word::WORD), 2);
-    // `ed25519_ok`'s: SHA-512's constants as (high, low) words; the curve's d, 2d, sqrt(-1), base x and y as 16-bit
-    // limbs; ℓ's bytes.
-    use rerail_delta_twins::functions as f;
-    let halves = |w: &[u64]| w.iter().flat_map(|&x| [(x >> 32) as u32, x as u32]).collect::<Vec<u32>>();
-    table(&mut s, "ED_SHA512_K", halves(&f::SHA512_K), 2);
-    table(&mut s, "ED_SHA512_H", halves(&f::SHA512_H), 2);
-    let limbs = [f::ED_D, f::ED_D2, f::ED_I, f::ED_BX, f::ED_BY].iter().flatten().map(|&l| l as u32).collect::<Vec<u32>>();
-    table(&mut s, "ED_GF", limbs, 16);
-    table(&mut s, "ED_L", f::ED_L.iter().map(|&b| b as u32).collect(), 1);
-    s
-}
-
-/// `ukl/delta/rx_tables.h`: the regex compile's Unicode data (`rerail_delta_twins::functions::rx_tables`, regex-syntax
-/// 0.8.12's), as UKL tables of words: a name's bytes one a word; a property's alias three (its bytes' first, their
-/// count, the property); a value four (the property, its bytes' first and count, its set or age); a set two (its
-/// ranges' first, their count); a range two (inclusive); a fold four (the character, then up to three).
-pub fn rx_tables_h() -> String {
-    use rerail_delta_twins::functions::rx_tables as t;
-    let mut s = String::from(
-        "// Generated by native/crates/delta_exec/src/ukl.rs (`rx_tables_h`); do not edit. The regex compile's Unicode data\n\
-         // (`rerail_delta_twins::functions::rx_tables`, regex-syntax 0.8.12's: property names and values, the sets they name,\n\
-         // simple case folding), as words. `RERAIL_WRITE_UNICODE=1 cargo test -p rerail-delta-exec --lib\n\
-         // ukl::tests::the_rx_tables_header_is_the_twins` writes it again.\n#pragma once\n",
-    );
-    let table = |s: &mut String, name: &str, words: Vec<u32>, per: usize| {
-        *s += &format!("#define {name}_N {}u\nUKL_TABLE uint32_t {name}[{}] = {{\n", words.len() / per, words.len().max(1));
-        for line in words.chunks(per * 4) {
-            *s += &format!("    {}\n", line.iter().map(|w| format!("{w:#x}u,")).collect::<Vec<_>>().join(" "));
-        }
-        *s += "};\n";
-    };
-    table(&mut s, "RXT_NAMES", t::NAMES.iter().map(|&b| u32::from(b)).collect(), 1);
-    table(&mut s, "RXT_PROPS", t::PROPS.iter().flat_map(|&(a, b, c)| [a, b, c]).collect(), 3);
-    table(&mut s, "RXT_PROP_SET", t::PROP_SET.to_vec(), 1);
-    table(&mut s, "RXT_VALUES", t::VALUES.iter().flat_map(|&(a, b, c, d)| [a, b, c, d]).collect(), 4);
-    table(&mut s, "RXT_SETS", t::SETS.iter().flat_map(|&(a, b)| [a, b]).collect(), 2);
-    table(&mut s, "RXT_RANGES", t::RANGES.iter().flat_map(|&(a, b)| [a, b]).collect(), 2);
-    table(&mut s, "RXT_FOLD", t::FOLD.iter().flat_map(|&(c, f)| [c, f[0], f[1], f[2]]).collect(), 4);
-    table(&mut s, "RXT_AGES", t::AGES.to_vec(), 1);
-    for (name, v) in [
-        ("RXT_PROP_GC", t::PROP_GC),
-        ("RXT_PROP_SC", t::PROP_SC),
-        ("RXT_PROP_SCX", t::PROP_SCX),
-        ("RXT_PROP_AGE", t::PROP_AGE),
-        ("RXT_PROP_GCB", t::PROP_GCB),
-        ("RXT_PROP_SB", t::PROP_SB),
-        ("RXT_PROP_WB", t::PROP_WB),
-        ("RXT_SET_DIGIT", t::SET_DIGIT),
-        ("RXT_SET_SPACE", t::SET_SPACE),
-        ("RXT_SET_WORD", t::SET_WORD),
-        ("RXT_SET_UNASSIGNED", t::SET_UNASSIGNED),
-        ("RXT_SET_ALPHABETIC", t::SET_ALPHABETIC),
-        ("RXT_SET_NUMBER", t::SET_NUMBER),
-    ] {
-        s += &format!("#define {name} {v}u\n");
-    }
-    s
-}
-
 pub fn layout_h() -> String {
     let mut s = String::from(
         "// Generated by native/crates/delta_exec/src/ukl.rs (`layout_h`); do not edit. The block layouts the delta operations'\n\
