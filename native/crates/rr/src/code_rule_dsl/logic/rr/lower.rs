@@ -393,6 +393,9 @@ struct Lowerer {
     seed_deps: Option<std::sync::Arc<BTreeMap<String, BTreeSet<String>>>>,
     /// Seeded scope natives shared read-only across modules lowered in the same scope.
     seed_natives: Option<std::sync::Arc<BTreeMap<String, Native>>>,
+    /// Seeded scope declarations and inputs shared read-only across modules lowered in the same scope so per-module
+    /// lowering starts with an empty `Builder` instead of cloning and later unseeding hundreds of library declarations.
+    seed_prog: Option<std::sync::Arc<SeedProg>>,
     /// Natives added by this module during lowering (mirrors `prog`'s own natives for O(log N) lookup).
     own_natives: BTreeMap<String, Native>,
     /// Dirty flags tracking whether this module wrote to each `.about` field in `prog` (so `unseed` skips untouched fields).
@@ -1027,13 +1030,18 @@ impl Given {
 
 /// `statements` lowered as a module whose includes are `scope` (each module it reaches, once): its clauses read their
 /// declarations, inputs, lattices, kind sets and natives, and the result holds only its own (`Module`).
+/// Read-only snapshot of a scope's seeded declarations and inputs, shared via `Arc` by every module lowered in that scope.
+struct SeedProg {
+    decls: BTreeMap<String, Vec<(String, String)>>,
+    inputs: BTreeSet<String>,
+}
+
 /// A scope seeded once (decision 0246 §2): a lowerer holding what a scope's modules give the modules lowered in it,
 /// with what it took and the scope's tape types. Every program of a run in the same scope starts from a copy.
 pub struct Seeds {
     l: Lowerer,
-    /// Stripped `Builder<'static>` holding only seeded declarations and inputs (without the 6 `.about` tables),
-    /// cloned per module in `lower_module_seeded_written` so lowering never clones or unseeds library `.about` rows.
-    lower_prog: crate::code_rule_dsl::logic::program_image::Builder<'static>,
+    /// Read-only seeded declarations and inputs shared via `Arc` across per-module lowerings in this scope.
+    seed_prog: std::sync::Arc<SeedProg>,
     seeded: Seeded,
     given: BTreeMap<String, Vec<String>>,
     /// Seeded scope dependency map shared via `Arc` instead of deep-cloning `l.deps` per module.
@@ -1054,7 +1062,7 @@ pub struct Seeds {
 pub fn seeds(scope: &[&Module]) -> Seeds {
     let _seeding = crate::code_rule_dsl::logic::profile::span(|| "seed a scope".to_owned());
     let mut l = Lowerer::default();
-    let (seeded, lower_prog, natives, kindsets, qualifiers) = l.seed(scope);
+    let (seeded, seed_prog, natives, kindsets, qualifiers) = l.seed(scope);
     let deps = std::sync::Arc::new(std::mem::take(&mut l.deps));
     let mut given: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for m in scope {
@@ -1062,7 +1070,7 @@ pub fn seeds(scope: &[&Module]) -> Seeds {
     }
     let printed = scope.iter().flat_map(|m| m.l.printed_demands.iter().cloned()).collect();
     let families = scope.iter().flat_map(|m| m.families.iter().cloned()).collect();
-    Seeds { l, lower_prog, seeded, given, deps, natives: std::sync::Arc::new(natives), kindsets, qualifiers, printed, families }
+    Seeds { l, seed_prog: std::sync::Arc::new(seed_prog), seeded, given, deps, natives: std::sync::Arc::new(natives), kindsets, qualifiers, printed, families }
 }
 
 /// `statements` lowered as a module of a scope seeded already (`seeds`), its rules written as a version in the walk
@@ -1090,13 +1098,13 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
     let reading = crate::code_rule_dsl::logic::profile::span(|| "read the statements".to_owned());
     let declares_docof = statements.iter().any(|s| s.what() == Some(S::Decl("docof")));
     let mut l = Lowerer {
-        prog: seeds.lower_prog.clone(),
         lattices: seeds.l.lattices.clone(),
         three: seeds.l.three.clone(),
         violations: seeds.l.violations.clone(),
         docof_of_locs: seeds.l.docof_of_locs,
         seed_deps: Some(std::sync::Arc::clone(&seeds.deps)),
         seed_natives: Some(std::sync::Arc::clone(&seeds.natives)),
+        seed_prog: Some(std::sync::Arc::clone(&seeds.seed_prog)),
         without: firsts.without.clone(),
         ..Lowerer::default()
     };
@@ -1211,7 +1219,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         l.prog.fields().add_facts(&rel, &rows);
     }
     for (text, line) in layouts {
-        let (rel, facts) = layout(&l.prog, &text).map_err(|m| Error::Syntax(format!("line {line}: `.layout {}`: {m}", text.trim())))?;
+        let (rel, facts) = layout(|r| l.columns_of(r), &text).map_err(|m| Error::Syntax(format!("line {line}: `.layout {}`: {m}", text.trim())))?;
         l.prog.edit(ProgramFields::layouts, |x| Field::Layouts(x), |x| crate::code_rule_dsl::logic::front::add_layout(x.entry(rel).or_default(), facts));
     }
     drop(reading);
@@ -1311,10 +1319,10 @@ fn shapes_hold(version: &crate::code_rule_dsl::logic::program_image::Version, sh
 
 /// A `.layout` line's relation and facts (decision 0361): the relation must be declared, and each fact names its
 /// columns.
-fn layout(prog: &(impl ProgramFields + ?Sized), text: &str) -> Result<(String, Vec<crate::code_rule_dsl::logic::front::LayoutFact>), String> {
+fn layout(columns_of: impl Fn(&str) -> Option<Vec<(String, String)>>, text: &str) -> Result<(String, Vec<crate::code_rule_dsl::logic::front::LayoutFact>), String> {
     let text = text.trim();
     let (rel, rest) = text.split_once(|c: char| c.is_whitespace()).unwrap_or((text, ""));
-    let cols = prog.columns_of(rel).ok_or_else(|| format!("`{rel}` is not declared"))?;
+    let cols = columns_of(rel).ok_or_else(|| format!("`{rel}` is not declared"))?;
     let col = |w: &str| cols.iter().position(|(c, _)| c.as_str() == w).ok_or_else(|| format!("`{rel}` has no column `{w}`"));
     Ok((rel.to_owned(), crate::code_rule_dsl::logic::front::layout_facts(rest, &col)?))
 }
@@ -1497,8 +1505,9 @@ impl Lowerer {
     ///
     /// Each module's header was read once (`Given`); the scope's natives, kind sets, lattice, tapes and qualifiers are
     /// gathered over its modules, in order, and each field stated once.
-    fn seed(&mut self, scope: &[&Module]) -> (Seeded, crate::code_rule_dsl::logic::program_image::Builder<'static>, BTreeMap<String, Native>, BTreeMap<String, Vec<String>>, BTreeMap<String, BTreeSet<String>>) {
+    fn seed(&mut self, scope: &[&Module]) -> (Seeded, SeedProg, BTreeMap<String, Native>, BTreeMap<String, Vec<String>>, BTreeMap<String, BTreeSet<String>>) {
         let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), column_types: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
+        let mut seed_decls: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         let mut natives = BTreeMap::new();
         let mut kindsets = BTreeMap::new();
         let mut lattice = BTreeMap::new();
@@ -1509,6 +1518,7 @@ impl Lowerer {
             let g = m.given();
             for (rel, cols) in &g.decls {
                 seeded.decls.insert(rel.clone());
+                seed_decls.insert(rel.clone(), cols.clone());
                 self.prog.declare_cols(rel, cols.iter().map(|(c, t)| (c.as_str(), t.as_str())));
             }
             for rel in &g.inputs {
@@ -1553,9 +1563,7 @@ impl Lowerer {
                 self.docof_of_locs = d;
             }
         }
-        // Snapshot the decls + inputs-only header BEFORE writing the 6 `.about` tables so per-module lowering
-        // starts from a slim `Builder` without cloning or later stripping hundreds of seeded `.about` rows.
-        let lower_prog = self.prog.clone();
+        let seed_prog = SeedProg { decls: seed_decls, inputs: seeded.inputs.clone() };
         if !natives.is_empty() {
             self.prog.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.extend(natives.iter().map(|(r, v)| (r.clone(), v.clone()))));
         }
@@ -1574,21 +1582,58 @@ impl Lowerer {
         if !qualifiers.is_empty() {
             self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| qualifiers.iter().for_each(|(rel, qs)| q.entry(rel.clone()).or_default().extend(qs.iter().cloned())));
         }
-        (seeded, lower_prog, natives, kindsets, qualifiers)
+        (seeded, seed_prog, natives, kindsets, qualifiers)
+    }
+
+    fn declares(&self, rel: &str) -> bool {
+        self.prog.declares(rel) || self.seed_prog.as_ref().is_some_and(|s| s.decls.contains_key(rel))
+    }
+
+    fn columns_of(&self, rel: &str) -> Option<Vec<(String, String)>> {
+        self.prog.columns_of(rel).or_else(|| self.seed_prog.as_ref().and_then(|s| s.decls.get(rel).cloned()))
+    }
+
+    fn has_input(&self, rel: &str) -> bool {
+        self.prog.has_input(rel) || self.seed_prog.as_ref().is_some_and(|s| s.inputs.contains(rel))
     }
 
     /// The module's own part: what `seed` took from its includes taken out. The includes' `.violation`s its rules
     /// gave a place to are returned.
     fn unseed(&mut self, seeded: &Seeded, seed_kindsets: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
         let uses = std::mem::take(&mut self.uses);
+        let seed_prog = self.seed_prog.take();
         let p = &mut self.prog;
-        for r in &seeded.decls {
-            if !uses.contains(r) {
-                p.fields().undeclare(r);
+        if let Some(sp) = seed_prog {
+            // `p` only holds this module's own declarations/inputs (never cloned the scope's ~350 decls):
+            // strip any seeded name that was written to `p` without being in `uses`, and materialize only `uses`.
+            let own_decls = p.declared_names();
+            for r in own_decls {
+                if seeded.decls.contains(&r) && !uses.contains(&r) {
+                    p.fields().undeclare(&r);
+                }
             }
-        }
-        if !seeded.inputs.is_empty() {
-            p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
+            if !seeded.inputs.is_empty() && !p.input_names().is_empty() {
+                p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
+            }
+            for r in &uses {
+                if !p.declares(r)
+                    && let Some(cols) = sp.decls.get(r)
+                {
+                    p.declare_cols(r, cols.iter().map(|(c, t)| (c.as_str(), t.as_str())));
+                }
+                if sp.inputs.contains(r) && !p.has_input(r) {
+                    p.fields().add_input(r);
+                }
+            }
+        } else {
+            for r in &seeded.decls {
+                if !uses.contains(r) {
+                    p.fields().undeclare(r);
+                }
+            }
+            if !seeded.inputs.is_empty() {
+                p.fields().retain_inputs(|r| !seeded.inputs.contains(r) || uses.contains(r));
+            }
         }
         if self.own_natives.keys().any(|r| seeded.natives.contains(r)) {
             p.edit(|b| b.natives(), |n| Field::Natives(n), |n| n.retain(|r, _| !seeded.natives.contains(r)));
@@ -2820,7 +2865,8 @@ impl Lowerer {
             return name;
         }
         let prog = &self.prog;
-        let name = fresh_name(&mut self.next, &mut self.made, |n| prog.declares(n), stem);
+        let seed_prog = self.seed_prog.as_deref();
+        let name = fresh_name(&mut self.next, &mut self.made, |n| prog.declares(n) || seed_prog.is_some_and(|s| s.decls.contains_key(n)), stem);
         self.log.push(Logged::Name(name.clone()));
         name
     }
@@ -2951,7 +2997,7 @@ impl Lowerer {
         let mut vars = BTreeSet::new();
         args.iter().for_each(|t| tm_vars(&self.prog, t, &mut vars));
         if !neg {
-            let cols = self.prog.columns_of(rel);
+            let cols = self.columns_of(rel);
             let axis = crate::code_rule_dsl::logic::front::is_axis(rel);
             let near = crate::code_rule_dsl::logic::front::near_child(rel).is_some();
             for (i, t) in args.iter().enumerate() {
@@ -3037,7 +3083,7 @@ impl Lowerer {
             AggOp::Join { .. } => "sym".to_owned(),
             AggOp::Min | AggOp::Max | AggOp::Bounded { .. } => {
                 let col = args.iter().position(|t| over.is_some() && tm_var(&self.prog, t) == over);
-                col.and_then(|c| self.prog.columns_of(rel)?.get(c).map(|(_, ty)| ty.clone())).unwrap_or_else(|| "int".to_owned())
+                col.and_then(|c| self.columns_of(rel)?.get(c).map(|(_, ty)| ty.clone())).unwrap_or_else(|| "int".to_owned())
             }
         };
         let mut vars = BTreeSet::new();
@@ -3752,9 +3798,9 @@ impl Lowerer {
                     _ => return Err(Error::Syntax("@git_commit_location takes a repository, a commit and an optional field".to_owned())),
                 };
                 rel = commit_location_relation(&head.rel);
-                if self.prog.columns_of(&rel).is_none() {
+                if self.columns_of(&rel).is_none() {
                     let mut cols: Vec<(String, String)> = [("repository", "sym"), ("commit", "sym"), ("has_field", "int"), ("field", "sym")].into_iter().map(|(c, t)| (c.to_owned(), t.to_owned())).collect();
-                    cols.extend(self.prog.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
+                    cols.extend(self.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
                     self.prog.declare_cols(&rel, cols);
                 }
                 let field = match field {
@@ -3774,7 +3820,7 @@ impl Lowerer {
                 if !self.violations[k].places {
                     self.violations[k].places = true;
                     let mut cols = vec![("path".to_owned(), "sym".to_owned()), ("line".to_owned(), "int".to_owned())];
-                    cols.extend(self.prog.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
+                    cols.extend(self.columns_of(&head.rel).expect("a `.violation` is declared").into_iter().skip(1));
                     self.prog.declare_cols(&place_relation(&head.rel), cols);
                     // A finding declared `cross_file`: its places are the run's too (decision 0729 rule 3).
                     if self.violations[k].cross {
@@ -3957,7 +4003,7 @@ impl Lowerer {
                 let &(_, _, rel, cols) = TAPE_OPS.iter().find(|(f, k, _, _)| *f == name && *k == args.len()).expect("matched");
                 let s = place(self, sub, "tape");
                 out.push(LitAt::Op(n, s));
-                if !self.prog.has_input(rel) {
+                if !self.has_input(rel) {
                     self.prog.fields().add_input(rel);
                     self.prog.declare_cols(rel, cols.iter().copied());
                     self.dirty_tapes = true;
@@ -3970,7 +4016,7 @@ impl Lowerer {
                 self.hoist(&args[0], base, sub, out, true);
                 let s = place(self, sub, "digest");
                 out.push(LitAt::Op(n, s));
-                if !self.prog.has_input("tree_digest") {
+                if !self.has_input("tree_digest") {
                     self.prog.fields().add_input("tree_digest");
                     self.prog.declare_cols("tree_digest", [("n", "node"), ("s", "int")]);
                 }
@@ -4197,7 +4243,7 @@ impl Lowerer {
             self.siblings.retain(|_| joined.next().unwrap_or(false));
             let loc = self.siblings.iter().find_map(|l| match self.lit(l) {
                 L::Atom { rel, args, neg: false } => {
-                    let decl = self.prog.columns_of(rel.as_str());
+                    let decl = self.columns_of(rel.as_str());
                     let doc = crate::code_rule_dsl::logic::front::document_column(&rel);
                     // A document's key, or a node (`true`), whose document the request is keyed by (below).
                     args.iter().enumerate().find_map(|(c, a)| match self.tv(a) {
@@ -4498,7 +4544,7 @@ impl Lowerer {
             _ => "set".to_owned(),
         };
         let name = format!("{RESERVED}prec_{label}");
-        if self.prog.declares(&name) {
+        if self.declares(&name) {
             return name;
         }
         // `rel(args)`, each a variable or (`_`) a wildcard.
@@ -4568,17 +4614,17 @@ impl Lowerer {
     /// A set argument that names a relation of nodes (`.decl block_node(n: node)`), not of kinds.
     fn node_set(&self, set: &At) -> Option<String> {
         let T::Var(name) = self.tv(set) else { return None };
-        let cols = self.prog.columns_of(&name)?;
+        let cols = self.columns_of(&name)?;
         (cols.len() == 1 && cols[0].1 == "node").then_some(name)
     }
 
     /// `tape(n, par, size, depth)`, read by the tree's ranges and climbs.
     fn need_tape(&mut self) {
         self.uses.insert("tape".to_owned());
-        if !self.prog.declares("tape") {
+        if !self.declares("tape") {
             self.prog.declare_cols("tape", ["n", "par", "size", "depth"].map(|c| (c, "int")));
         }
-        if !self.prog.has_input("tape") {
+        if !self.has_input("tape") {
             self.prog.fields().add_input("tape");
         }
     }
@@ -4739,7 +4785,7 @@ impl Lowerer {
         let (n, a) = (self.term_tm(n)?, self.term_tm(a)?);
         let within = crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
         self.prog.declare_cols(within, [("n", "node"), ("a", "node")]);
-        if !self.prog.has_input(within) {
+        if !self.has_input(within) {
             self.prog.fields().add_input(within);
         }
         let below = |me: &mut Self, neg: bool| me.emit_atom(within, vec![n.clone(), a.clone()], neg, false);
@@ -4797,7 +4843,7 @@ impl Lowerer {
         }
         let slot = self.log.len();
         self.log.push(Logged::Skip(0));
-        if !self.prog.declares(&name) {
+        if !self.declares(&name) {
             let args = [At::Var("n".to_owned()), At::Var("a".to_owned()), stop.clone()];
             let decided = self.decide(|me, p| me.within_put("within_stop", &args, false, p))?;
             self.prog.declare_cols(&name, [("n", "node"), ("a", "node")]);
@@ -4867,7 +4913,7 @@ impl Lowerer {
         // Over texts, as print writes it: a relation of a text column read (and the nodes that place each text, left
         // unread), and the head declared (if it is) with the native's columns. Over a node or span (`piece(t: loc)`)
         // the matches are spans placed in the file, which `text_matches` makes.
-        let types = |rel: &str| self.prog.columns_of(rel).map(|cols| cols.into_iter().map(|(_, t)| t).collect::<Vec<String>>());
+        let types = |rel: &str| self.columns_of(rel).map(|cols| cols.into_iter().map(|(_, t)| t).collect::<Vec<String>>());
         if !types(input).is_some_and(|t| t.len() == 1 + places.len() && t[0] == "sym" && t[1..].iter().all(|t| matches!(t.as_str(), "node" | "place"))) {
             return false;
         }
@@ -5059,7 +5105,7 @@ impl Lowerer {
         let T::Var(n) = self.tv(subject) else {
             return Err(Error::Syntax(format!("`{pattern}`: a pattern's subject is a variable")));
         };
-        if !self.prog.has_input("ast_match") {
+        if !self.has_input("ast_match") {
             self.prog.fields().add_input("ast_match");
             let cols = [("p", "sym"), ("n", "node"), ("g", "sym"), ("c", "node")];
             self.prog.declare_cols("ast_match", cols.iter().copied());
@@ -5082,7 +5128,7 @@ impl Lowerer {
     /// `rx_span` as an input of the program (`facts::vtab::syntax`'s `Extra` makes it).
     fn rx_span_input(&mut self) {
         self.uses.insert("rx_span".to_owned());
-        if !self.prog.has_input("rx_span") {
+        if !self.has_input("rx_span") {
             self.prog.fields().add_input("rx_span");
             let cols = [("p", "sym"), ("c", "node"), ("j", "int"), ("g", "sym"), ("m", "node")];
             self.prog.declare_cols("rx_span", cols.iter().copied());
@@ -5141,7 +5187,7 @@ impl Lowerer {
     /// (`(php_arg(c, 1, l) ; php_named_arg(c, "level", l)), match("…", l)` tests l's text, not its id).
     fn node_in(&self, l: &LitAt, v: &str) -> bool {
         match self.lit(l) {
-            L::Atom { rel, args, neg: false } => self.prog.columns_of(rel.as_str()).is_some_and(|cols| {
+            L::Atom { rel, args, neg: false } => self.columns_of(rel.as_str()).is_some_and(|cols| {
                 args.iter().zip(cols).any(|(a, (_, t))| matches!(self.tv(a), T::Var(x) if x == v) && t == "node")
             }),
             L::Group { alts, neg: false } => !alts.is_empty() && alts.iter().all(|alt| alt.iter().any(|l| self.node_in(l, v))),
@@ -5385,7 +5431,7 @@ impl Lowerer {
                 let (input,targets,context,member)=(name(input)?,name(targets)?,literal(context)?,literal(member)?);
                 if !crate::code_rule_dsl::logic::front::PYTHON_CONTEXTS.contains(&context.as_str()) {return Err(Error::Syntax(format!("unknown Python execution context {context}")));}
                 for name in [&input,&targets] {
-                    if !self.prog.columns_of(name.as_str()).is_some_and(|cols| cols.len() == 1) {return Err(Error::Syntax(format!("python_candidates: {name} must be a declared unary relation")));}
+                    if !self.columns_of(name.as_str()).is_some_and(|cols| cols.len() == 1) {return Err(Error::Syntax(format!("python_candidates: {name} must be a declared unary relation")));}
                 }
                 let native=Native::PythonCandidates{input:input.clone(),targets:targets.clone(),context,member};
                 // Named by its native's content (decision 0639 §4): one native, one relation, in every module.
@@ -5501,7 +5547,7 @@ impl Lowerer {
         }
         self.close(o);
         // The edge relation's column types (a node, a number, a symbol); nodes where it is declared later.
-        let edge_cols = self.prog.columns_of(edge);
+        let edge_cols = self.columns_of(edge);
         let ty = |c: usize, or: &str| edge_cols.as_ref().and_then(|cols| cols.get(c)).map_or_else(|| or.to_owned(), |(_, t)| t.clone());
         let cols = [("r".to_owned(), ty(0, "node")), ("hit".to_owned(), ty(1, "node")), ("first".to_owned(), ty(2, "int"))];
         self.prog.declare_cols(&rel, cols.iter().map(|(c, t)| (c.to_string(), t.to_string())));
@@ -5613,7 +5659,6 @@ impl Lowerer {
         // to their recursion (`type_app(t, h, i, a) :- ann_input(t), …, field(m, "subscript", a), i = count : {
         // field(m, "subscript", a0), a0 < a }` with ann_input recursive through type_app would aggregate in its
         // own component). The context may hold more rows than the rule; the rule joins it with its own literals.
-        let inputs: BTreeSet<String> = self.prog.input_names().into_iter().collect();
         // A derived atom over the head's variables alone, not of the clause's own heads, is the clause's demand
         // (`read_elsewhere(n, S) :- demand_read_elsewhere(n, S), …`): it narrows the context to the rows the rule is
         // asked for. Without it, a context of inputs over `n` is every identifier of every scope (up028: 1.7 M rows
@@ -5648,9 +5693,9 @@ impl Lowerer {
             _ => false,
         };
         let input_only = |l: &LitAt| match self.lit(l) {
-            L::Atom { rel, .. } if inputs.contains(&rel) => true,
+            L::Atom { rel, .. } if self.has_input(&rel) => true,
             L::Atom { .. } => demand_of_head(l),
-            L::Group { alts, .. } => alts.iter().flatten().all(|l| !matches!(self.lit(l), L::Atom { rel, .. } if !inputs.contains(&rel))),
+            L::Group { alts, .. } => alts.iter().flatten().all(|l| !matches!(self.lit(l), L::Atom { rel, .. } if !self.has_input(&rel))),
             _ => true,
         };
         let base: Vec<LitAt> = context(false).into_iter().filter(|l| input_only(l)).collect();
@@ -6160,7 +6205,7 @@ impl Lowerer {
         // it), and nowhere a node or a symbol.
         let mut types = rest.iter().flat_map(|l| match self.lit(l) {
             L::Atom { rel, args, neg: false } => {
-                let cols = self.prog.columns_of(&rel).unwrap_or_default();
+                let cols = self.columns_of(&rel).unwrap_or_default();
                 args.iter().zip(cols).filter(|(a, _)| matches!(self.tv(a), T::Var(v) if v == t)).map(|(_, (_, ty))| ty).collect::<Vec<_>>()
             }
             _ => Vec::new(),
