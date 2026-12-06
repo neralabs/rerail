@@ -1758,7 +1758,9 @@ fn document(d: &Doc, syms: &mut Interner, impmods_of: &FxHashMap<u32, Vec<Sym>>,
         v.decl.extend(ts.iter().map(|&t| (s, x, t)));
     }
     for &(s, x, q) in &ribind_q {
-        for t in home(s, x) {
+        let one = [s];
+        let homes: &[u32] = decl.get(&(s, x)).map_or(&one, Vec::as_slice);
+        for &t in homes {
             v.ibind.push((t, x, q));
         }
     }
