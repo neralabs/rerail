@@ -188,6 +188,19 @@ impl Facts {
         Facts { block: Arc::new(block), ix: Mutex::new(Vec::new()), given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(), tally, life, shared }
     }
 
+    /// Wraps an already-frozen `rerail_blocks::block::Frozen` (for example a committed `blocks::layer::Layer` mapped
+    /// from disk or frozen in memory) so `InBlock` / `Source::in_block()` binds it in place on CPU and GPU with zero copy.
+    pub fn from_frozen(frozen: rerail_blocks::block::Frozen) -> Arc<Facts> {
+        Arc::new(Facts {
+            block: Arc::clone(frozen.arc()),
+            ix: Mutex::new(Vec::new()),
+            given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(),
+            tally: None,
+            life: Life::Run,
+            shared: false,
+        })
+    }
+
     /// Whether relations are made in it while it has room (`shared`), not one alone in it.
     pub fn is_shared(&self) -> bool {
         self.shared
