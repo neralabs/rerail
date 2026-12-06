@@ -3282,7 +3282,7 @@ fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::Devic
     // The wave's work first, as a batch of its own commits it (`direct_batch`, Q48): the indexes the classes find
     // may be its.
     commit_wave()?;
-    let st = ClassStratum::new(rules, cs, store, names)?;
+    let st = ClassStratum::new(rules, cs, store, names, Some(fresh))?;
     let ran = {
         let (runs, hruns) = st.runs();
         rerail_join_classes::device::run_stratum(&runs, &hruns)?
@@ -3380,7 +3380,7 @@ fn class_atoms(texts: bool, names: &Interner) -> Result<Option<rerail_join_class
 }
 
 impl ClassStratum {
-    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner) -> Result<ClassStratum, String> {
+    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner, fresh: Option<&[Fresh]>) -> Result<ClassStratum, String> {
         // The stratum's heads, each its relation of its own, the rows it holds and their index.
         let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
         // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does,
@@ -3410,7 +3410,9 @@ impl ClassStratum {
                 Some(at) => at,
                 None => {
                     let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
-                    let part = Part::for_writes(store.rels[h].k, rows);
+                    // Beside the head's rows (the wave's lot placed last, else its relation's), so a reader binds
+                    // them and these as one relation (`Rows::links`).
+                    let part = store.rels[h].part_beside(fresh.and_then(|f| f[h].last_placed()), rows);
                     let hb = part.in_block(0);
                     let held = match held {
                         // Its every-column index found or built in the launch (below).
@@ -4062,7 +4064,7 @@ fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::De
         APART.set(APART.get() + 1);
         return Ok(None);
     }
-    let st = ClassStratum::new(rules, cs, store, names)?;
+    let st = ClassStratum::new(rules, cs, store, names, None)?;
     let launch = {
         let (runs, hruns) = st.runs();
         let mut launch = rerail_join_classes::device::Launch::new(&runs, &hruns)?;

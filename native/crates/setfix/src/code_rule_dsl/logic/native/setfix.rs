@@ -1575,6 +1575,20 @@ impl Rel {
     pub fn wave_room(&self) -> Arc<rows::WaveRoom> {
         Arc::clone(self.room.get_or_init(|| Arc::new(rows::WaveRoom::open(&self.data, self.k, self.lat.is_some()))))
     }
+    /// A relation of `k` columns for a writer other than its own, with room for `rows` rows (`Part::for_writes`),
+    /// made beside its rows where their block has room (`Part::for_writes_beside`): past `after` (the wave's lot
+    /// placed last, which its rows follow), else its own last part. So a reader binds its parts, these appended to
+    /// them (`Rows::append_part`), as one relation (`Rows::links`: every part in one block), as a device class's head
+    /// (decision 0724) writes them; a block of their own only where that one has no room.
+    pub fn part_beside(&self, after: Option<&Placed>, rows: usize) -> rows::Part {
+        let near = match after {
+            Some(Placed::Part(p)) => Some(p),
+            Some(Placed::Tail { lent, .. }) => Some(lent.tail()),
+            Some(Placed::Wave { room, r, .. }) => Some(room.part(*r)),
+            None => self.data.last_part(),
+        };
+        near.and_then(|p| rows::Part::for_writes_beside(p, self.k, rows)).unwrap_or_else(|| rows::Part::for_writes(self.k, rows))
+    }
     /// Room for `n` rows past its rows in its tail's block, for the device to write them there (decision 0384 step
     /// 3): the tail, and the place in it of the first. `push_fresh` then claims them (`Placed::Tail`).
     pub fn tail_room(&self, n: usize) -> Option<crate::code_rule_dsl::facts::rows::Lent> {
@@ -2215,6 +2229,9 @@ impl Rel {
                 }
                 self.n += 1;
             }
+            // Its rows in the order the fold first met their keys, no order its writer states: recorded as they lie
+            // (the design "Planned Row Orders", step 4: every row is recorded in an order).
+            self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, 0, self.n as u32);
             return m > 0;
         }
         // A lattice's derived rows are folded, each read where it lies: its wave room is a relation of their own
@@ -2223,6 +2240,7 @@ impl Rel {
             debug_assert!(!pend, "a lattice relation in a gate's place");
             f.settle(self);
             let mut any = false;
+            let cols = self.idx[0].cols.clone();
             if let Some(slots) = f.slots() {
                 let ids: Vec<u32> = (0..f.n as u32).collect();
                 let from = self.n as u32;
@@ -2231,7 +2249,6 @@ impl Rel {
                 // first came (`Lat::group`): the rows it adds lie in the first order, recorded so (the design
                 // "Planned Row Orders", step 4: every row is recorded in an order).
                 // That holds where the first order leads with the keys (a key's row is one, its value the fold's).
-                let cols = self.idx[0].cols.clone();
                 let keys = self.lat.as_ref().map_or(0, |l| l.keys);
                 if cols.len() >= keys && (0..keys).all(|c| cols[..keys].contains(&c)) {
                     self.sorted.note(&self.data, self.k, &cols, from, self.n as u32);
@@ -2241,10 +2258,14 @@ impl Rel {
                     }
                 }
             }
+            // The device's lots folded as they lie, in no order their writer states: the rows they add recorded as
+            // they lie.
+            let from = self.n as u32;
             for (p, _) in &placed {
                 let ids: Vec<u32> = (0..p.len()).collect();
                 any |= self.fold_rows(p, &ids);
             }
+            self.sorted.note_as_they_lie(&self.data, self.k, &cols, from, self.n as u32);
             drop((f, placed));
             drop(self.room.take());
             return any;
@@ -2364,6 +2385,10 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 as usize == at + m as usize, "a lot's runs its rows");
+            } else {
+                // A lot its writer put in no order (a device head it did not sort, `Fresh::place`): recorded as it
+                // lies, as the room's lots below are.
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at as u32, (at + m as usize) as u32);
             }
             at += m as usize;
         }
@@ -3109,9 +3134,8 @@ pub struct ClassLot {
 }
 
 impl ClassLot {
-    /// An empty lot of `k` columns: room for its first rows reserved, its block's room address space.
-    pub(super) fn new(k: usize) -> ClassLot {
-        let part = crate::code_rule_dsl::facts::rows::Part::for_writes_with_room(k, 1024, 0).unwrap_or_else(|e| panic!("a class's head rows' lot: {e}"));
+    /// An empty lot in `part` (room for its first rows reserved).
+    pub(super) fn new(part: crate::code_rule_dsl::facts::rows::Part) -> ClassLot {
         ClassLot { part, seen: Default::default(), n: 0, runs: Vec::new(), checked: true }
     }
     /// Its row `i`'s values, where they lie.
@@ -3368,10 +3392,14 @@ impl RowData for Slots<'_> {
 
 impl Fresh {
     /// The lot a class writes its head rows into (`Emit<InOrder>`): this writer's last, which it goes on writing past
-    /// (its `seen` holds each of its rows), else a new one of `k` columns. Taken out while the class runs, and given
-    /// back (`give_lot`).
-    pub(super) fn take_lot(&mut self, k: usize) -> ClassLot {
-        self.lots.pop().unwrap_or_else(|| ClassLot::new(k))
+    /// (its `seen` holds each of its rows), else a new one, a relation of `rel`'s made beside its rows
+    /// (`Rel::part_beside`: a reader binds them and the lot's as one). Taken out while the class runs, and given back
+    /// (`give_lot`).
+    pub(super) fn take_lot(&mut self, rel: &Rel) -> ClassLot {
+        match self.lots.pop() {
+            Some(lot) => lot,
+            None => ClassLot::new(rel.part_beside(self.last_placed(), 1024)),
+        }
     }
     /// A lot taken (`take_lot`) given back, its rows `made` offered (kept or not).
     pub(super) fn give_lot(&mut self, lot: ClassLot, made: u64) {

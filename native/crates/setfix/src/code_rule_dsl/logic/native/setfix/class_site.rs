@@ -1650,7 +1650,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let to_head = matches!(sig.emit, Emit::Planned | Emit::Led(_) | Emit::WriterSorted);
     debug_assert!(!to_head || (rel.is_some() && plan.made_head.is_empty() && !batched && !matches!(drive, Drive::Each(..))), "a head written in order by a run that offers its rows: {sig}");
     let led_of = |led: Option<usize>| led.unwrap_or(usize::MAX);
-    let mut lot = to_head.then(|| fresh[head].take_lot(terms.len()));
+    let mut lot = to_head.then(|| fresh[head].take_lot(&store.rels[head]));
     let cap = super::super::width::Limits::here().cap;
     let (head_room, dedup, one_taken) = match fresh.get(head).filter(|_| to_head) {
         Some(f) => {
