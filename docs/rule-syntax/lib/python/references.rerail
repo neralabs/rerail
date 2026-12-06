@@ -90,16 +90,27 @@ rf_owner_class(t, c, q) :- rf_top(t, t), nearest(t, c, rf_dc), kind(c, "class_de
 // W reads three kinds of node: a call's callee; an attribute `o.a` of a name o that is no call's callee; and a name
 // read that is neither an attribute's object nor a call's callee.
 // rf_site(n): n is one of them, in some function's body or not.
+// Bare identifiers that are Python 3.10 builtins or definitely function-local (non-annot, non-defn/param or
+// outermost-function param) are pruned here before rf_in_body / rf_owner / rf_expr / rf_local.
+.decl rf_builtin_310(x: symbol)
+rf_builtin_310(x) :- builtin(x), !rf_after_310(x).
+.decl rf_bare_raw(i: node)
+rf_bare_raw(i) :- nameref(i, x), !rf_builtin_310(x), !bind_only(i), !rf_deleted(i), !guest_of(i, _),
+    !field(_, "function", i), !rf_object(i).
+// rf_local_var(s, x): non-module scope s's binding of x is always a local variable (non-def, non-param, or an
+// outermost function's own parameter), computed once per (scope, name) rather than per read.
+.decl rf_local_var(s: node, x: symbol)
+rf_local_var(s, x) :- bound_in(s, x), !kind(s, "module"), !defn(s, x, _), !param(s, x, _).
+rf_local_var(s, x) :- gbind(s, x, _), !kind(s, "module"), !defn(s, x, _), !param(s, x, _).
+rf_local_var(s, x) :- param(s, x, _), kind(s, "function_definition"), !rf_fn_in(s, _).
+.decl rf_bare_local(i: node)
+rf_bare_local(i) :- rf_bare_raw(i), !rf_in_annot(i), look(i, x, s), rf_local_var(s, x).
 .decl rf_site(n: node)
 rf_site(c) :- kind(c, "call").
 rf_site(a) :- kind(a, "attribute"), field(a, "object", o), kind(o, "identifier"), !field(_, "function", a).
-rf_site(i) :- kind(i, "identifier"), !field(_, "function", i), rf_read(i), !rf_object(i).
+rf_site(i) :- rf_bare_raw(i), !rf_bare_local(i).
 .decl rf_object(i: node)
 rf_object(i) :- kind(a, "attribute"), field(a, "object", i).
-// rf_read(i): identifier i is a read of a name (a load), in its file's code: not a node of a string parsed as code
-// (`guest_of`, decision 0431: a string's parsed nodes are its file's rows; they were a fragment document's).
-.decl rf_read(i: node)
-rf_read(i) :- nameref(i, _), !bind_only(i), !rf_deleted(i), !guest_of(i, _).
 // rf_deleted(i): `del x` deletes name i: no load (W's reference reads loads only).
 .decl rf_deleted(i: node)
 rf_deleted(n) :- del_unbinds(_, n).
@@ -312,11 +323,7 @@ rf_import_target(a, q) :- import_alias(i, a, m, "", _), kind(i, "import_statemen
 // A name expression: bare, or unqualified in a method.
 .decl rf_named(e: node, t: node)
 rf_named(e, t) :- rf_expr(n, e, t), kind(e, "identifier"), kind(n, "call").
-rf_named(e, t) :- rf_expr_ident(e, t), !rf_local(e, t), text(e, x), !rf_builtin(e, x).
-.decl rf_builtin(e: node, x: symbol)
-// From the builtins' names, by nameref's name key: a builtin read is a read of the name (its identifier is no attribute's
-// name), so only the reads of a builtin's name are asked about, not every identifier's text.
-rf_builtin(e, x) :- builtin(x), !rf_after_310(x), nameref(e, x), rf_expr(e, e, _).
+rf_named(e, t) :- rf_expr_ident(e, t), !rf_local(e, t).
 // rf_after_310(x): a builtin Python 3.10 lacks. W's graph reads the builtins of Ruff's default target, 3.10, so these
 // are module names to it.
 .decl rf_after_310(x: symbol)
@@ -341,10 +348,11 @@ rf_unq_bare(t, c, x, m) :- rf_ref_unq_n(t, c, x, _, m).
 // An attribute expression o.f.
 .decl rf_attr(e: node, t: node, o: node, f: symbol)
 rf_attr(e, t, o, f) :- rf_expr(_, e, t), kind(e, "attribute"), field(e, "object", o), field(e, "attribute", fa), text(fa, f).
+.decl rf_selfish_word(x: symbol)
+rf_selfish_word("self"). rf_selfish_word("cls").
 .decl rf_selfish(o: node)
-// Each one an attribute's object, a read: nameref's rows of the two names, by its name key, not every identifier's text.
-rf_selfish(o) :- nameref(o, "self").
-rf_selfish(o) :- nameref(o, "cls").
+// Attribute object identifier named self or cls (scans rf_object once rather than all 2.45M nameref rows twice).
+rf_selfish(o) :- rf_object(o), kind(o, "identifier"), text(o, x), rf_selfish_word(x).
 .decl rf_ref_self_n(t: node, c: symbol, f: symbol)
 rf_ref_self_n(t, c, f) :- rf_attr(_, t, o, f), rf_selfish(o), rf_owner_class(t, _, c).
 .decl rf_ref_field_n(t: node, c: symbol, x: symbol, f: symbol)
@@ -844,10 +852,11 @@ rf_seen_at(h, u) :- rf_value_last(_, h), kind(h, "identifier"), look(h, x, s), r
 .decl rf_seen_bind(h: node, b: node, form: symbol)
 rf_seen_bind(h, b, form) :- rf_seen_at(h, u), look(h, x, s), binding(s, x, b, form), rf_start(b, u).
 // rf_open_scope(s): a scope whose assignments can affect module/class-level rf_opaque_site (module/class scopes,
-// plus any function enclosing a class definition). Skips ~99% of function-local assignments.
+// plus any function enclosing a class definition). Walks up from class_definition via nearest instead of down every fn.
 .decl rf_open_scope(s: node)
 rf_open_scope(s) :- rf_bscope(s).
-rf_open_scope(s) :- kind(c, "class_definition"), within(c, s), kind(s, "function_definition").
+rf_open_scope(s) :- kind(c, "class_definition"), nearest(c, s, fdef).
+rf_open_scope(s2) :- rf_open_scope(s), kind(s, "function_definition"), nearest(s, s2, fdef).
 // rf_value_head(r, h): value r less its attributes and parentheses.
 .decl rf_value_head(r: node, h: node)
 rf_value_head(r, r) :- asg(s, _, r, _), rf_open_scope(s).

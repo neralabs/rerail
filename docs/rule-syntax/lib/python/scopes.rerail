@@ -286,15 +286,17 @@ tp_owner(o, tp) :- (kind(o, "function_definition") ; kind(o, "class_definition")
     kind(tp, "type_parameter").
 tp_owner(o, tp) :- kind(o, "type_alias_statement"), field(o, "left", l), child(l, g, 0), kind(g, "generic_type"),
     child(g, tp, _), kind(tp, "type_parameter").
-.decl tp_list(tp: node, x: symbol)
-tp_list(tp, x) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl(d, x).
+.decl tp_decl_cand(tp: node, d: node)
+tp_decl_cand(tp, d) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0).
 // PEP 696's default, `T: int = int`: the declaration is the `type_default`'s name.
-tp_list(tp, x) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
-    child(ty, d, 0), tp_decl(d, x).
+tp_decl_cand(tp, d) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
+    child(ty, d, 0).
+.decl tp_list(tp: node, x: symbol)
+tp_list(tp, x) :- tp_decl_cand(tp, d), tp_decl(d, x).
 .decl tp_decl(d: node, x: symbol)
-tp_decl(d, x) :- kind(d, "identifier"), text(d, x).
-tp_decl(d, x) :- kind(d, "splat_type"), child(d, i, _), kind(i, "identifier"), text(i, x).
-tp_decl(d, x) :- kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier"), text(i, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "identifier"), text(d, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "splat_type"), child(d, i, _), kind(i, "identifier"), text(i, x).
+tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier"), text(i, x).
 // tp_ref(n, x): n names type parameter x inside the definition that declares it.
 .decl tp_ref(n: node, x: symbol)
 tp_ref(n, x) :- tp_doc(d), docof(n, d), nameref(n, x), tp_name(o, x), docof(o, d), within(n, o).
@@ -427,7 +429,7 @@ binding(s, x, f, "def")    :- defn(s, x, f), kind(f, "function_definition").
 binding(s, x, f, "class")  :- defn(s, x, f), kind(f, "class_definition").
 binding(s, x, a, "assign") :- asg(s, x, _, a).
 // For a parameter the site is the parameter node itself (`x`, or `x: int = 1`).
-binding(f, x, p, "param")  :- param(f, x, i), field(f, "parameters", ps), child(ps, p, i).
+binding(f, x, p, "param")  :- param(f, x, i), param_list(f, ps), child(ps, p, i).
 // For an import the site is the alias node (`a as b`, or the dotted name), one per imported name.
 binding(s, x, i, "import") :- import_site(i, x), nearest(i, s0, scope), home(s0, x, s).
 binding(s, x, t, form)    :- tgt(t), kind(t, "identifier"), text(t, x), target_form(t, form),
@@ -482,14 +484,12 @@ ann_site(s, x, a) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identi
 .decl tp_site(o: node, d: node)
 tp_site(o, d) :- tp_owner(o, tp), tp_ident(tp, d).
 .decl tp_ident(tp: node, i: node)  // read from tp_owner's, as tp_list is
-tp_ident(tp, i) :- tp_owner(_, tp), child(tp, ty, _), kind(ty, "type"), child(ty, d, 0), tp_decl_id(d, i).
-tp_ident(tp, i) :- tp_owner(_, tp), child(tp, td, _), kind(td, "type_default"), field(td, "name", ty),
-    child(ty, d, 0), tp_decl_id(d, i).
+tp_ident(tp, i) :- tp_decl_cand(tp, d), tp_decl_id(d, i).
 // tp_decl_id(d, i): the identifier i of tp_decl's d, rule for rule.
 .decl tp_decl_id(d: node, i: node)
-tp_decl_id(d, d) :- kind(d, "identifier").
-tp_decl_id(d, i) :- kind(d, "splat_type"), child(d, i, _), kind(i, "identifier").
-tp_decl_id(d, i) :- kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier").
+tp_decl_id(d, d) :- tp_decl_cand(_, d), kind(d, "identifier").
+tp_decl_id(d, i) :- tp_decl_cand(_, d), kind(d, "splat_type"), child(d, i, _), kind(i, "identifier").
+tp_decl_id(d, i) :- tp_decl_cand(_, d), kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), kind(i, "identifier").
 // glob_site(s, n, g): `global x` statement g, in a function or class scope s, names x at identifier n. Ruff binds
 // the name in the declaring scope (a `global` at module level binds nothing).
 .decl glob_site(s: node, n: node, g: node)
@@ -534,9 +534,9 @@ ref_site(r, site) :- ann_look(r, x, s), binding(s, x, site, _).   // a name an a
 .decl bind_only(n: node)
 bind_only(l) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier").
 bind_only(t) :- tgt(t), kind(t, "identifier"), !aug_target(t).
-bind_only(id) :- field(f, "parameters", ps), child(ps, p, _), (id = p ; child(p, id, 0)), kind(id, "identifier").
+bind_only(id) :- param_list(_, ps), child(ps, p, _), (id = p ; child(p, id, 0)), kind(id, "identifier").
 // A typed splat's name, `*x: int` and `**x: int` (param's third rule), sits under the splat.
-bind_only(id) :- field(f, "parameters", ps), child(ps, p, _), kind(p, "typed_parameter"), child(p, sp, 0),
+bind_only(id) :- param_list(_, ps), child(ps, p, _), kind(p, "typed_parameter"), child(p, sp, 0),
     child(sp, id, 0), kind(id, "identifier").
 // A type parameter's name, `T` in `def f[T]` and `class K[T: B]`, declares it (tp_site; a subscript's arguments in an
 // annotation, `dict[str, T]`, are `type_parameter` nodes too, and are reads).
@@ -642,7 +642,9 @@ assigned_attr(f, o, a, r) :- kind(s, "assignment"), field(s, "left", l), kind(l,
 target_stmt("assignment"). target_stmt("augmented_assignment"). target_stmt("for_statement").
 target_stmt("for_in_clause"). target_stmt("named_expression"). target_stmt("with_item").
 target_stmt("except_clause"). target_stmt("case_clause"). target_stmt("type_alias_statement").
-target_form(t, f) :- nearest(t, a, target_stmt), kind(a, k), form_of_kind(k, f).
+.decl target_kind(t: node, k: symbol)
+target_kind(t, k) :- tgt(t), kind(t, "identifier"), nearest(t, a, target_stmt), kind(a, k).
+target_form(t, f) :- target_kind(t, k), form_of_kind(k, f).
 // form_of_kind(k, form): node kind to the short form name used in binding.
 .decl form_of_kind(k: symbol, form: symbol)
 form_of_kind("assignment", "assign"). form_of_kind("augmented_assignment", "augassign").
