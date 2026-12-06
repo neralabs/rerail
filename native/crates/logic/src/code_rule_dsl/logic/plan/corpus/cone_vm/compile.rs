@@ -603,11 +603,11 @@ pub fn discover_per_file_cones(
             || crate::code_rule_dsl::logic::rr::is_request(name)
             || crate::code_rule_dsl::typing::file_local::POSITIONS.contains(&name)
             // Phase/stage inputs (`phase__rel`, e.g., an asked phase's `q__ask_in`) and `.keyed` settings
-            // (`setting_input`, e.g., `tsconfig_for`/`tsconfig_path`) are keyed per-file in the corpus memo
-            // (`OwnFile` vs `All`, decision 0665/0705) by how their Datalog rules join `doc`/keys, and in asked phases
-            // partition round-2 partial hits from held non-ask relations. Absorbing them into a `.form` replaces the
-            // join with `!input(_, _)`, downgrading memo keying to `All` (invalidating every file when any setting or
-            // ask changes) and breaking partial hits.
+            // (`setting_input`, e.g., `tsconfig_for`/`tsconfig_path`/`package_for`) are keyed per-file in the corpus
+            // memo (`OwnFile` vs `All`, decision 0665/0705) by how their Datalog rules join `doc`/keys, and in asked
+            // phases partition round-2 partial hits from held non-ask relations. Absorbing them into a `.form` replaces
+            // the join with `!input(_, _)`, downgrading memo keying to `All` (invalidating every file when any setting
+            // or ask changes) and breaking partial hits.
             || name.contains("__")
             || crate::code_rule_dsl::typing::file_local::setting_input(name)
             || name.contains("ann_host")
@@ -692,10 +692,14 @@ pub fn discover_per_file_cones(
                 || requests.contains(name)
                 || crate::code_rule_dsl::logic::rr::is_request(name)
                 || is_qual(name, "read_located")
+                || is_qual(name, "staged")
+                || name.contains("__")
+                || crate::code_rule_dsl::typing::file_local::setting_input(name)
                 || name.starts_with("staged_")
                 || name.starts_with("rr_embed_")
                 || name.contains("ann_host")
                 || name.contains("ann_parse")
+                || name.starts_with(crate::code_rule_dsl::logic::front::graph::GUEST_COPY)
                 || doc_pins.get(name).is_some_and(|cols| !cols.is_empty())
                 || crate::code_rule_dsl::typing::file_local::document_column(name).is_some();
             if bad_base {
@@ -718,6 +722,7 @@ pub fn discover_per_file_cones(
                         let dn = v.rel_name(dep);
                         tape_or_doc_tainted.contains(&dep)
                             || is_tape_pred(dn)
+                            || dn.contains("__")
                             || answers.contains(dn)
                             || requests.contains(dn)
                             || existing_cone_forms.contains(dn)
@@ -746,11 +751,51 @@ pub fn discover_per_file_cones(
             }
         }
     }
+    // Distinguish pure-global derived relations that depend on runtime inputs (`option`, `env`, phase inputs — e.g.
+    // `targets`, `py_version`, `py_platform`) from pure static-fact unions (e.g. `lscope(k) :- scope(k) ; comp_scope(k)`).
+    // Runtime-input globals stay outside `cone_vm` as `ExternalRead`s, while pure static-fact unions stay eligible for
+    // `cone_vm` (eliminating an outer stratum AND letting `kind(s, k), lscope(k)` fuse into `ScanInKs`!).
+    let mut reads_runtime_input: FxHashSet<RelId> = FxHashSet::default();
+    for scc in &strata.sccs {
+        for &r in scc {
+            let name = v.rel_name(r);
+            if inputs.contains(name)
+                || matches!(
+                    name,
+                    "env"
+                        | "option"
+                        | "builtin"
+                        | "references_given"
+                        | "references_include"
+                        | "references_exclude"
+                        | "references_sibling"
+                        | "references_field"
+                )
+            {
+                reads_runtime_input.insert(r);
+            }
+        }
+    }
+    let mut rri_changed = true;
+    while rri_changed {
+        rri_changed = false;
+        for (&r, rs) in &rules_by_head {
+            if reads_runtime_input.contains(&r) {
+                continue;
+            }
+            if rs.iter().any(|rule| rule.reads().any(|a| reads_runtime_input.contains(&a.rel()))) {
+                reads_runtime_input.insert(r);
+                rri_changed = true;
+            }
+        }
+    }
     let mut pure_global_derived: FxHashSet<String> = FxHashSet::default();
+    let mut pure_static_derived: FxHashSet<String> = FxHashSet::default();
     for scc in &strata.sccs {
         if scc.iter().any(|r| tape_or_doc_tainted.contains(r)) {
             continue;
         }
+        let scc_reads_runtime = scc.iter().any(|r| reads_runtime_input.contains(r));
         for &r in scc {
             let name = v.rel_name(r);
             if inputs.contains(name) || !rules_by_head.contains_key(&r) {
@@ -761,7 +806,11 @@ pub fn discover_per_file_cones(
                 if !cols.is_empty()
                     && cols.iter().all(|(_, ct)| matches!(v.text(*ct), "int" | "sym" | "number" | "symbol"))
                 {
-                    pure_global_derived.insert(name.to_owned());
+                    if scc_reads_runtime {
+                        pure_global_derived.insert(name.to_owned());
+                    } else {
+                        pure_static_derived.insert(name.to_owned());
+                    }
                 }
             }
         }
@@ -770,10 +819,12 @@ pub fn discover_per_file_cones(
     let is_global_const = |name: &str| -> bool {
         (has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
             || pure_global_derived.contains(name)
+            || pure_static_derived.contains(name)
             || name.starts_with("strtest_")
             || matches!(
                 name,
-                "builtin"
+                "env"
+                    | "builtin"
                     | "references_given"
                     | "references_include"
                     | "references_exclude"
@@ -860,7 +911,12 @@ pub fn discover_per_file_cones(
                 Some("qualifier".into())
             } else if is_qual(name, "staged") && !outputs.contains(&r) {
                 Some("staged_pending_cut".into())
-            } else if name.starts_with("staged_") || name.starts_with("rr_embed_") || name.contains("ann_host") || name.contains("ann_parse") {
+            } else if name.starts_with("staged_")
+                || name.starts_with("rr_embed_")
+                || name.starts_with(crate::code_rule_dsl::logic::front::graph::GUEST_COPY)
+                || name.contains("ann_host")
+                || name.contains("ann_parse")
+            {
                 Some("prefix".into())
             } else if let Some(decl) = v.decl_of(name) {
                 if let Some((cn, ct)) = decl.cols().find(|(_, t)| !matches!(v.text(*t), "node" | "int" | "sym" | "number" | "symbol" | "doc")) {
@@ -1205,16 +1261,54 @@ pub fn discover_per_file_cones(
             }
         }
     }
-    let exits: Vec<RelId> = read_by_outside.into_iter().filter(|r| live.contains(r)).collect();
-    let keep_rules: BTreeSet<RelId> = outside_trivial.into_iter().filter(|r| live.contains(r)).collect();
+    let exits_all: Vec<RelId> = read_by_outside.into_iter().filter(|r| live.contains(r)).collect();
+    let keep_rules_all: BTreeSet<RelId> = outside_trivial.into_iter().filter(|r| live.contains(r)).collect();
     if diag {
         let outs: Vec<&str> = outputs.iter().map(|r| v.rel_name(*r)).collect();
-        let exs: Vec<&str> = exits.iter().map(|r| v.rel_name(*r)).collect();
+        let exs: Vec<&str> = exits_all.iter().map(|r| v.rel_name(*r)).collect();
         eprintln!("[cone_vm diag] outputs={} ({:?}) exits={} ({:?})", outs.len(), outs, exs.len(), exs);
     }
-    let multi_tape_exits = exits.iter().filter(|r| touches_tape.contains(r)).count() >= 2;
-    if (live.len().saturating_sub(exits.len()) < 6 && !(live.len() >= 3 && multi_tape_exits)) || exits.is_empty() {
+    if exits_all.is_empty() {
         return Vec::new();
+    }
+
+    // Partition `live` into weakly connected components over internal dependency edges so disconnected rule
+    // subgraphs NEVER share one `auto.<digest>` form (decision 0225 §2: editing an unrelated rule must keep
+    // partial-hit memoization for untouched subgraphs intact).
+    let mut adj: FxHashMap<RelId, Vec<RelId>> = FxHashMap::default();
+    for &r in &live {
+        for rule in rules_by_head.get(&r).into_iter().flatten() {
+            if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+                continue;
+            }
+            for a in rule.reads() {
+                let dep = a.rel();
+                if dep != r && live.contains(&dep) {
+                    adj.entry(r).or_default().push(dep);
+                    adj.entry(dep).or_default().push(r);
+                }
+            }
+        }
+    }
+    let mut visited: FxHashSet<RelId> = FxHashSet::default();
+    let mut components: Vec<BTreeSet<RelId>> = Vec::new();
+    for &seed in &live {
+        if !visited.insert(seed) {
+            continue;
+        }
+        let mut comp: BTreeSet<RelId> = BTreeSet::new();
+        let mut q = vec![seed];
+        while let Some(u) = q.pop() {
+            comp.insert(u);
+            if let Some(nbrs) = adj.get(&u) {
+                for &w in nbrs {
+                    if visited.insert(w) {
+                        q.push(w);
+                    }
+                }
+            }
+        }
+        components.push(comp);
     }
 
     // Compute per-exit exact transitive external reads (so e.g. `binding` does NOT inherit `ann_host`!).
@@ -1225,119 +1319,132 @@ pub fn discover_per_file_cones(
             && name != "guest_of"
             && !(has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
     };
-    let mut exit_reads: BTreeMap<RelId, Vec<String>> = BTreeMap::new();
-    let mut all_reads_set: BTreeSet<String> = BTreeSet::new();
-    for &ex in &exits {
-        let mut seen: FxHashSet<RelId> = FxHashSet::default();
-        let mut st = vec![ex];
-        let mut ext: BTreeSet<String> = BTreeSet::new();
-        while let Some(r) = st.pop() {
-            if !seen.insert(r) {
-                continue;
-            }
-            for rule in rules_by_head.get(&r).into_iter().flatten() {
-                if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
-                    continue;
-                }
-                for a in rule.reads() {
-                    let dep = a.rel();
-                    if live.contains(&dep) {
-                        st.push(dep);
-                    } else {
-                        let dn = v.rel_name(dep);
-                        if is_external_read(dn) {
-                            ext.insert(dn.to_owned());
-                            all_reads_set.insert(dn.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        exit_reads.insert(ex, ext.into_iter().collect());
-    }
-    if diag {
-        let scf_live: Vec<&str> = live.iter().filter(|r| staged_or_cf.contains(r)).map(|r| v.rel_name(*r)).collect();
-        eprintln!("[cone_vm diag] discovered live={} exits={} all_reads={:?} scf_live={:?}", live.len(), exits.len(), all_reads_set, scf_live);
-    }
 
-    // Compute stable content digest of the cone's rules + exits + ALL referenced static facts + kindsets!
-    let digest = {
-        use sha2::Digest as _;
-        let mut h = sha2::Sha256::new();
-        h.update(b"cone_vm_v1\0");
+    let mut out_cones: Vec<DiscoveredCone> = Vec::new();
+    for comp in components {
+        let exits: Vec<RelId> = exits_all.iter().copied().filter(|r| comp.contains(r)).collect();
+        let keep_rules: BTreeSet<RelId> = keep_rules_all.iter().copied().filter(|r| comp.contains(r)).collect();
+        let multi_tape_exits = exits.iter().filter(|r| touches_tape.contains(r)).count() >= 2;
+        if (comp.len().saturating_sub(exits.len()) < 6 && !(comp.len() >= 3 && multi_tape_exits)) || exits.is_empty() {
+            continue;
+        }
+
+        let mut exit_reads: BTreeMap<RelId, Vec<String>> = BTreeMap::new();
+        let mut all_reads_set: BTreeSet<String> = BTreeSet::new();
         for &ex in &exits {
-            h.update(v.rel_name(ex).as_bytes());
-            h.update(b"\0");
-        }
-        h.update(b"--rules--\0");
-        let mut rtexts: Vec<String> = live
-            .iter()
-            .flat_map(|&r| rules_by_head.get(&r).into_iter().flatten().copied())
-            .map(|r| v.show_rule(r))
-            .collect();
-        rtexts.sort();
-        for t in &rtexts {
-            h.update(t.as_bytes());
-            h.update(b"\n");
-        }
-        // Hash every stated fact table referenced by any rule in the cone (e.g. `references_given`,
-        // `references_sibling`, `references_field`, `references_include`, `references_exclude`, options, etc.)
-        // so two runs with different `.references` or fact tables NEVER share a cached `CompiledCone`!
-        h.update(b"--facts--\0");
-        let mut ref_fact_names: BTreeSet<String> = BTreeSet::new();
-        for &r in &live {
-            for rule in rules_by_head.get(&r).into_iter().flatten() {
-                if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+            let mut seen: FxHashSet<RelId> = FxHashSet::default();
+            let mut st = vec![ex];
+            let mut ext: BTreeSet<String> = BTreeSet::new();
+            while let Some(r) = st.pop() {
+                if !seen.insert(r) {
                     continue;
                 }
-                for a in rule.reads() {
-                    let dep = a.rel();
-                    if !live.contains(&dep) {
-                        let dn = v.rel_name(dep);
-                        if has_facts(dn) {
-                            ref_fact_names.insert(dn.to_owned());
+                for rule in rules_by_head.get(&r).into_iter().flatten() {
+                    if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+                        continue;
+                    }
+                    for a in rule.reads() {
+                        let dep = a.rel();
+                        if comp.contains(&dep) {
+                            st.push(dep);
+                        } else {
+                            let dn = v.rel_name(dep);
+                            if is_external_read(dn) {
+                                ext.insert(dn.to_owned());
+                                all_reads_set.insert(dn.to_owned());
+                            }
                         }
                     }
                 }
             }
+            exit_reads.insert(ex, ext.into_iter().collect());
         }
-        for fname in &ref_fact_names {
-            h.update(fname.as_bytes());
-            h.update(b"\0");
-            let mut frows: Vec<String> = Vec::new();
-            for f in v.all_facts() {
-                if v.text(f.name()) != fname {
-                    continue;
-                }
-                for row in f.rows() {
-                    let mut line = String::new();
-                    for cell in row {
-                        match cell {
-                            Cell::Int(i) => line.push_str(&format!("i{i}\t")),
-                            Cell::Str(a) => line.push_str(&format!("s{}\t", v.text(a))),
-                            Cell::Branded(b) => line.push_str(&format!("b{b:?}\t")),
-                        }
-                    }
-                    frows.push(line);
-                }
+        if diag {
+            let scf_live: Vec<&str> = comp.iter().filter(|r| staged_or_cf.contains(r)).map(|r| v.rel_name(*r)).collect();
+            eprintln!("[cone_vm diag] discovered comp live={} exits={} all_reads={:?} scf_live={:?}", comp.len(), exits.len(), all_reads_set, scf_live);
+        }
+
+        // Compute stable content digest of the cone's rules + exits + ALL referenced static facts + kindsets!
+        let digest = {
+            use sha2::Digest as _;
+            let mut h = sha2::Sha256::new();
+            h.update(b"cone_vm_v1\0");
+            for &ex in &exits {
+                h.update(v.rel_name(ex).as_bytes());
+                h.update(b"\0");
             }
-            frows.sort();
-            for line in frows {
-                h.update(line.as_bytes());
+            h.update(b"--rules--\0");
+            let mut rtexts: Vec<String> = comp
+                .iter()
+                .flat_map(|&r| rules_by_head.get(&r).into_iter().flatten().copied())
+                .map(|r| v.show_rule(r))
+                .collect();
+            rtexts.sort();
+            for t in &rtexts {
+                h.update(t.as_bytes());
                 h.update(b"\n");
             }
-        }
-        h.finalize().into()
-    };
+            // Hash every stated fact table referenced by any rule in the cone (e.g. `references_given`,
+            // `references_sibling`, `references_field`, `references_include`, `references_exclude`, options, etc.)
+            // so two runs with different `.references` or fact tables NEVER share a cached `CompiledCone`!
+            h.update(b"--facts--\0");
+            let mut ref_fact_names: BTreeSet<String> = BTreeSet::new();
+            for &r in &comp {
+                for rule in rules_by_head.get(&r).into_iter().flatten() {
+                    if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+                        continue;
+                    }
+                    for a in rule.reads() {
+                        let dep = a.rel();
+                        if !comp.contains(&dep) {
+                            let dn = v.rel_name(dep);
+                            if has_facts(dn) {
+                                ref_fact_names.insert(dn.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            for fname in &ref_fact_names {
+                h.update(fname.as_bytes());
+                h.update(b"\0");
+                let mut frows: Vec<String> = Vec::new();
+                for f in v.all_facts() {
+                    if v.text(f.name()) != fname {
+                        continue;
+                    }
+                    for row in f.rows() {
+                        let mut line = String::new();
+                        for cell in row {
+                            match cell {
+                                Cell::Int(i) => line.push_str(&format!("i{i}\t")),
+                                Cell::Str(a) => line.push_str(&format!("s{}\t", v.text(a))),
+                                Cell::Branded(b) => line.push_str(&format!("b{b:?}\t")),
+                            }
+                        }
+                        frows.push(line);
+                    }
+                }
+                frows.sort();
+                for line in frows {
+                    h.update(line.as_bytes());
+                    h.update(b"\n");
+                }
+            }
+            h.finalize().into()
+        };
 
-    vec![DiscoveredCone {
-        relations: live,
-        exits,
-        keep_rules,
-        exit_reads,
-        all_reads: all_reads_set.into_iter().collect(),
-        digest,
-    }]
+        out_cones.push(DiscoveredCone {
+            relations: comp,
+            exits,
+            keep_rules,
+            exit_reads,
+            all_reads: all_reads_set.into_iter().collect(),
+            digest,
+        });
+    }
+
+    out_cones
 }
 
 /// Compiles a `DiscoveredCone` into a ready-to-run `CompiledCone` executor.
@@ -1569,6 +1676,47 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 rels.push(RelMeta { name: name.clone(), cols, store_kind, is_exit: ex_idx.is_some(), exit_idx: ex_idx });
                 rel_id_of.insert(name, rid);
             }
+        }
+    }
+
+    // Fold 1-col `Sym` unions of `static_str_sets` (e.g., `lscope(k) :- scope(k) ; comp_scope(k)`) into
+    // `static_str_sets` so `kind(s, k), lscope(k)` fuses into O(1) `ScanInKs`/`CheckInKs`!
+    for scc in &cone_sccs {
+        if scc.len() != 1 {
+            continue;
+        }
+        let r = scc[0];
+        let rid = rel_id_of[v.rel_name(r)];
+        if rels[rid].cols.as_slice() != [ColType::Sym] {
+            continue;
+        }
+        let Some(rs) = rules_by_head.get(&r) else { continue };
+        if rs.is_empty() {
+            continue;
+        }
+        let mut merged: BTreeSet<String> = BTreeSet::new();
+        let mut all_ok = true;
+        for rule in rs {
+            let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+            let body: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+            if hargs.len() == 1
+                && let Some(hv) = hargs[0].var()
+                && body.len() == 1
+                && let Lit::Atom(a) = body[0]
+                && !a.neg()
+                && let Some(&src_rid) = rel_id_of.get(v.rel_name(a.rel()))
+                && let Some(src_strs) = static_str_sets.get(&src_rid)
+                && a.args().count() == 1
+                && a.args().next().and_then(|t| t.var()) == Some(hv)
+            {
+                merged.extend(src_strs.iter().cloned());
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+        if all_ok && !merged.is_empty() && merged.len() <= 64 {
+            static_str_sets.insert(rid, merged.into_iter().collect());
         }
     }
 
@@ -1804,15 +1952,19 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     continue;
                 }
                 let mut rmin = 95u32;
+                let mut has_within = false;
                 for l in rule.body() {
                     match l.view() {
                         Lit::Atom(a) if !a.neg() => {
                             let an = v.rel_name(a.rel());
+                            if an == "within" {
+                                has_within = true;
+                            }
                             let c = match an {
                                 "kind" => match a.args().nth(1) {
                                     Some(TermRef::Str(ka)) if v.text(ka) == "identifier" => 80,
                                     Some(TermRef::Str(_)) => 15,
-                                    _ => 60,
+                                    _ => 95,
                                 },
                                 "node" => 95,
                                 "field" | "child" => 55,
@@ -1826,6 +1978,9 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                         }
                         _ => {}
                     }
+                }
+                if has_within {
+                    rmin = (rmin * 2).min(95);
                 }
                 max_c = max_c.max(rmin);
             }
@@ -3546,13 +3701,12 @@ fn lit_cost(
             match name {
                 "kind" => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
-                    let k_const = matches!(args.get(1), Some(TermRef::Str(_)));
                     let k_var_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if n_b {
                         Some(2)
-                    } else if k_const {
-                        let is_ident = matches!(args.get(1), Some(TermRef::Str(ka)) if v.text(*ka) == "identifier");
-                        Some(40 + u32::from(is_ident) * 5 + cart_pen)
+                    } else if let Some(TermRef::Str(ka)) = args.get(1) {
+                        let base = if v.text(*ka) == "identifier" { 45 } else { 38 };
+                        Some(base + cart_pen)
                     } else if k_var_b {
                         Some(42)
                     } else {
@@ -3585,8 +3739,9 @@ fn lit_cost(
                     let k_var_b = args.get(2).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s)) {
                         Some(2)
-                    } else if matches!(args.get(2), Some(TermRef::Str(_))) {
-                        Some(40 + cart_pen)
+                    } else if let Some(TermRef::Str(ka)) = args.get(2) {
+                        let base = if v.text(*ka) == "identifier" { 45 } else { 38 };
+                        Some(base + cart_pen)
                     } else if k_var_b {
                         Some(42)
                     } else {
@@ -3677,7 +3832,7 @@ fn lit_cost(
                         Some(6)
                     } else if bound_keys > 0 {
                         Some(12)
-                    } else if matches!(name, "doc" | "pkg" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field") {
+                    } else if matches!(name, "doc" | "pkg" | "env" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field") {
                         Some(15)
                     } else if matches!(name, "str" | "value" | "node_text") {
                         Some(42 + cart_pen)

@@ -304,9 +304,59 @@ impl PackedKeyIndex {
     }
 }
 
+/// Flat O(1) CSR direct-indexed lookup for single-column `ColType::Node` indexes (`unparen(_, m)`,
+/// `type_bare(_, m)`, `ast_parent(_, p)`, `py_next_code(_, b)`, etc.) — zero hashing, L1-cache-resident!
+pub struct NodeColIndex {
+    offsets: Vec<u32>,
+    row_ids: Vec<u32>,
+}
+
+impl NodeColIndex {
+    pub fn build(col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> Option<Self> {
+        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let c = col as usize;
+        let mut counts = vec![0u32; doc_nodes + 1];
+        for r in 0..nrows {
+            let v = rows[r * width + c];
+            if v < 0 || (v as usize) >= doc_nodes {
+                return None;
+            }
+            counts[v as usize + 1] += 1;
+        }
+        for i in 1..=doc_nodes {
+            counts[i] += counts[i - 1];
+        }
+        let offsets = counts;
+        let mut cursor = offsets[..doc_nodes].to_vec();
+        let mut row_ids = vec![0u32; nrows];
+        for r in 0..nrows {
+            let v = rows[r * width + c] as usize;
+            let dst = cursor[v] as usize;
+            cursor[v] += 1;
+            row_ids[dst] = r as u32;
+        }
+        Some(NodeColIndex { offsets, row_ids })
+    }
+
+    #[inline]
+    pub fn probe(&self, v: i64) -> &[u32] {
+        if v < 0 {
+            return &[];
+        }
+        let n = v as usize;
+        if n + 1 >= self.offsets.len() {
+            return &[];
+        }
+        let s = self.offsets[n] as usize;
+        let e = self.offsets[n + 1] as usize;
+        &self.row_ids[s..e]
+    }
+}
+
 pub enum KeyIndexData {
     Dynamic(FxHashMap<SmallKey, RowBucket>),
     Packed(PackedKeyIndex),
+    NodeCol(NodeColIndex),
 }
 
 /// Hash index mapping a tuple of key columns to row indices in `RelStore::rows`.
@@ -328,10 +378,25 @@ impl KeyIndex {
         KeyIndex { cols, data: KeyIndexData::Packed(packed), upto: nrows }
     }
 
+    pub fn new_node_col(col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> Self {
+        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        if let Some(nc) = NodeColIndex::build(col, doc_nodes, rows, width) {
+            return KeyIndex { cols: vec![col], data: KeyIndexData::NodeCol(nc), upto: nrows };
+        }
+        let mut ix = KeyIndex::new(vec![col]);
+        ix.extend(rows, width);
+        ix
+    }
+
     pub fn extend(&mut self, rows: &[i64], width: usize) {
         let nrows = if width == 0 { 0 } else { rows.len() / width };
         if self.upto >= nrows {
             return;
+        }
+        if matches!(self.data, KeyIndexData::NodeCol(_)) {
+            // Recursive stratum grew after initial CSR build: promote once to incremental `Dynamic` map.
+            self.data = KeyIndexData::Dynamic(FxHashMap::default());
+            self.upto = 0;
         }
         let KeyIndexData::Dynamic(map) = &mut self.data else {
             return;
@@ -363,6 +428,10 @@ impl KeyIndex {
         match &self.data {
             KeyIndexData::Dynamic(map) => map.get(key).map_or(&[], RowBucket::as_slice),
             KeyIndexData::Packed(p) => p.probe(key, &self.cols, rows, width),
+            KeyIndexData::NodeCol(nc) => match key {
+                SmallKey::One(v) => nc.probe(*v),
+                _ => &[],
+            },
         }
     }
 }
@@ -923,12 +992,27 @@ impl RelStore {
 
     /// Ensures a `KeyIndex` exists and is caught up to `self.len()` for `cols`, returning its index in `self.indexes`.
     pub fn ensure_index(&mut self, cols: &[u8]) -> usize {
+        self.ensure_index_typed(cols, false)
+    }
+
+    /// Like `ensure_index`, using an O(1) flat CSR `NodeColIndex` when `is_single_node_col` holds on a per-doc store.
+    pub fn ensure_index_typed(&mut self, cols: &[u8], is_single_node_col: bool) -> usize {
         if let Some(pos) = self.indexes.iter().position(|ix| ix.cols.as_slice() == cols) {
             self.indexes[pos].extend(&self.rows, self.width);
             return pos;
         }
-        let mut ix = KeyIndex::new(cols.to_vec());
-        ix.extend(&self.rows, self.width);
+        let ix = if is_single_node_col
+            && cols.len() == 1
+            && self.doc_nodes > 0
+            && self.len() >= 16
+            && self.len() * 4 >= self.doc_nodes
+        {
+            KeyIndex::new_node_col(cols[0], self.doc_nodes, &self.rows, self.width)
+        } else {
+            let mut ix = KeyIndex::new(cols.to_vec());
+            ix.extend(&self.rows, self.width);
+            ix
+        };
         self.indexes.push(ix);
         self.indexes.len() - 1
     }
@@ -1097,5 +1181,27 @@ mod tests {
         let got4 = st.indexes[i4].probe(&SmallKey::Many(vec![30, 1, 100, 4000]), &st.rows, 4);
         assert_eq!(got4, &[4]);
         assert!(st.indexes[i4].probe(&SmallKey::Many(vec![30, 1, 100, 9999]), &st.rows, 4).is_empty());
+    }
+
+    #[test]
+    fn node_col_index_matches_dynamic_and_promotes_on_extend() {
+        let mut st = RelStore::new(2, StoreKind::NodeIndexed, 64);
+        for i in 0..32i64 {
+            assert!(st.insert(&[i, i % 8]));
+        }
+        let idx = st.ensure_index_typed(&[1], true);
+        assert!(matches!(st.indexes[idx].data, KeyIndexData::NodeCol(_)));
+        assert_eq!(st.indexes[idx].probe(&SmallKey::One(3), &st.rows, 2), &[3, 11, 19, 27]);
+        assert!(st.indexes[idx].probe(&SmallKey::One(60), &st.rows, 2).is_empty());
+        assert!(st.indexes[idx].probe(&SmallKey::One(999), &st.rows, 2).is_empty());
+        assert!(st.indexes[idx].probe(&SmallKey::One(-1), &st.rows, 2).is_empty());
+
+        // Simulate recursive growth after initial CSR index build: promotes cleanly without losing rows.
+        assert!(st.insert(&[40, 3]));
+        let idx2 = st.ensure_index_typed(&[1], true);
+        assert_eq!(idx2, idx);
+        let mut got = st.indexes[idx].probe(&SmallKey::One(3), &st.rows, 2).to_vec();
+        got.sort_unstable();
+        assert_eq!(got, vec![3, 11, 19, 27, 32]);
     }
 }

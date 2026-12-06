@@ -1083,7 +1083,7 @@ fn run_keyed_walk(
 
 /// Ensures every lazy `KeyIndex` and `AggIndex` referenced by `ops` is up-to-date BEFORE entering the inner loop,
 /// allowing `stores` to be borrowed immutably (`&[RelStore]`) during execution!
-fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
+fn prepare_indexes(cone: &CompiledCone, ops: &[Op], stores: &mut [RelStore]) {
     for op in ops {
         match op {
             Op::ProbeRel { rel_id, delta_only: false, key_cols, eq_checks, .. } => {
@@ -1101,7 +1101,9 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                 {
                     continue;
                 }
-                st.ensure_index(key_cols);
+                let is_node_col = key_cols.len() == 1
+                    && cone.rels[*rel_id].cols.get(key_cols[0] as usize) == Some(&ColType::Node);
+                st.ensure_index_typed(key_cols, is_node_col);
             }
             Op::AntiRel { rel_id, key_cols, .. } => {
                 let st = &mut stores[*rel_id];
@@ -1118,7 +1120,9 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                 {
                     continue;
                 }
-                st.ensure_index(key_cols);
+                let is_node_col = key_cols.len() == 1
+                    && cone.rels[*rel_id].cols.get(key_cols[0] as usize) == Some(&ColType::Node);
+                st.ensure_index_typed(key_cols, is_node_col);
             }
             Op::AggRel { rel_id, index_key, .. } => {
                 if stores[*rel_id].shared_global.is_none() {
@@ -1136,7 +1140,9 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                 {
                     continue;
                 }
-                st.ensure_index(key_cols);
+                let is_node_col = key_cols.len() == 1
+                    && cone.rels[*rel_id].cols.get(key_cols[0] as usize) == Some(&ColType::Node);
+                st.ensure_index_typed(key_cols, is_node_col);
             }
             _ => {}
         }
@@ -1238,12 +1244,18 @@ fn run_rule_ops(
                     reads_head = true;
                 }
             }
-            Op::ScanKind { kind_id, .. } => {
+            Op::ScanKind { kind_id, .. } | Op::CheckKind { kind_id, neg: false, .. } => {
                 if tape.nodes_of_kind(*kind_id).is_empty() {
                     return;
                 }
             }
-            Op::CheckInKs { ks, .. } => {
+            Op::CheckInKs { ks, .. }
+            | Op::NearestFromAnc { ks, .. }
+            | Op::ScanNearest { ks, .. }
+            | Op::ScanInsideKs { ks, .. }
+            | Op::ScanHasKs { ks, .. }
+            | Op::NearChildFromAnc { ks, .. }
+            | Op::InsideKsFromAnc { ks, .. } => {
                 if tape.ks_is_absent(*ks) {
                     return;
                 }
@@ -1262,7 +1274,7 @@ fn run_rule_ops(
         }
     }
 
-    prepare_indexes(ops, stores);
+    prepare_indexes(cone, ops, stores);
     if ws.regs.len() < rule.n_regs {
         ws.regs.resize(rule.n_regs, 0);
     }
@@ -3190,7 +3202,21 @@ impl Executor for CompiledCone {
         let cols = &self.rels[rid].cols;
         let w = cols.len();
         let has_sym = cols.contains(&ColType::Sym);
-        let mut buf = vec![0i64; w];
+        let total_cells: usize = val
+            .shards
+            .iter()
+            .flat_map(|s| s.docs.iter())
+            .map(|d| d.exits[exit].len())
+            .sum();
+        if total_cells == 0 {
+            return Ok(());
+        }
+        if w > 0 {
+            out.cells.reserve(total_cells);
+        }
+        let all_node_2 = cols.as_slice() == [ColType::Node, ColType::Node];
+        let all_node_1 = cols.as_slice() == [ColType::Node];
+        let mut buf = if all_node_1 || all_node_2 { Vec::new() } else { vec![0i64; w] };
 
         for shard in &val.shards {
             if !shard.docs.iter().any(|d| !d.exits[exit].is_empty()) {
@@ -3205,6 +3231,19 @@ impl Executor for CompiledCone {
                 let p = &batch.docs[doc.doc_idx];
                 if w == 0 {
                     out.push(&[]);
+                    continue;
+                }
+                if all_node_2 {
+                    for chunk in rows.chunks_exact(2) {
+                        out.cells.push(p.global(chunk[0] as u32));
+                        out.cells.push(p.global(chunk[1] as u32));
+                    }
+                    continue;
+                }
+                if all_node_1 {
+                    for &v in rows {
+                        out.cells.push(p.global(v as u32));
+                    }
                     continue;
                 }
                 for chunk in rows.chunks_exact(w) {
