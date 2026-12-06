@@ -145,9 +145,9 @@ unsafe impl Send for PreparedCone {}
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
         // Dense cell node IDs (`< 1 << 32`, decision 0724 §9) require `cells_of(db)` to map node -> doc;
-        // `rerail_jp_rowprog::doc_of(v)` computes `v >> 32`, which collides with doc 0 (`< HIDDEN_KEYS`) and
-        // would defeat guest-hiding guards (#923). Decline so `setfix` handles cell-aware `Doc`/`DocOf`.
-        if at.has_cells()
+        // GPU/hybrid kernels lower `Doc`/`DocOf` to `v >> 32`, so bypass GPU/hybrid for plans that use
+        // `Doc`/`DocOf` under dense cells and execute them soundly via cell-aware CPU `runner::run_cone_state`.
+        let cell_blocks_gpu = at.has_cells()
             && self.plan.pipelines.iter().any(|p| {
                 p.ops.iter().any(|op| {
                     matches!(
@@ -155,11 +155,9 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
                         rerail_exec::pipeline::OpPlan::Doc { .. } | rerail_exec::pipeline::OpPlan::DocOf { .. }
                     )
                 })
-            })
-        {
-            return Ok(Ran::Declined);
-        }
-        if (self.auto_hybrid || self.gpu_fraction > 0.0)
+            });
+        if !cell_blocks_gpu
+            && (self.auto_hybrid || self.gpu_fraction > 0.0)
             && self.state.stage_idx == 0
             && !self.state.seeded
             && self.plan.requests.is_empty()
