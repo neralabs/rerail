@@ -743,11 +743,51 @@ pub fn discover_per_file_cones(
             }
         }
     }
+    // Distinguish pure-global derived relations that depend on runtime inputs (`option`, `env`, phase inputs — e.g.
+    // `targets`, `py_version`, `py_platform`) from pure static-fact unions (e.g. `lscope(k) :- scope(k) ; comp_scope(k)`).
+    // Runtime-input globals stay outside `cone_vm` as `ExternalRead`s, while pure static-fact unions stay eligible for
+    // `cone_vm` (eliminating an outer stratum AND letting `kind(s, k), lscope(k)` fuse into `ScanInKs`!).
+    let mut reads_runtime_input: FxHashSet<RelId> = FxHashSet::default();
+    for scc in &strata.sccs {
+        for &r in scc {
+            let name = v.rel_name(r);
+            if inputs.contains(name)
+                || matches!(
+                    name,
+                    "env"
+                        | "option"
+                        | "builtin"
+                        | "references_given"
+                        | "references_include"
+                        | "references_exclude"
+                        | "references_sibling"
+                        | "references_field"
+                )
+            {
+                reads_runtime_input.insert(r);
+            }
+        }
+    }
+    let mut rri_changed = true;
+    while rri_changed {
+        rri_changed = false;
+        for (&r, rs) in &rules_by_head {
+            if reads_runtime_input.contains(&r) {
+                continue;
+            }
+            if rs.iter().any(|rule| rule.reads().any(|a| reads_runtime_input.contains(&a.rel()))) {
+                reads_runtime_input.insert(r);
+                rri_changed = true;
+            }
+        }
+    }
     let mut pure_global_derived: FxHashSet<String> = FxHashSet::default();
+    let mut pure_static_derived: FxHashSet<String> = FxHashSet::default();
     for scc in &strata.sccs {
         if scc.iter().any(|r| tape_or_doc_tainted.contains(r)) {
             continue;
         }
+        let scc_reads_runtime = scc.iter().any(|r| reads_runtime_input.contains(r));
         for &r in scc {
             let name = v.rel_name(r);
             if inputs.contains(name) || !rules_by_head.contains_key(&r) {
@@ -758,7 +798,11 @@ pub fn discover_per_file_cones(
                 if !cols.is_empty()
                     && cols.iter().all(|(_, ct)| matches!(v.text(*ct), "int" | "sym" | "number" | "symbol"))
                 {
-                    pure_global_derived.insert(name.to_owned());
+                    if scc_reads_runtime {
+                        pure_global_derived.insert(name.to_owned());
+                    } else {
+                        pure_static_derived.insert(name.to_owned());
+                    }
                 }
             }
         }
@@ -767,10 +811,12 @@ pub fn discover_per_file_cones(
     let is_global_const = |name: &str| -> bool {
         (has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
             || pure_global_derived.contains(name)
+            || pure_static_derived.contains(name)
             || name.starts_with("strtest_")
             || matches!(
                 name,
-                "builtin"
+                "env"
+                    | "builtin"
                     | "references_given"
                     | "references_include"
                     | "references_exclude"
@@ -1569,6 +1615,47 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         }
     }
 
+    // Fold 1-col `Sym` unions of `static_str_sets` (e.g., `lscope(k) :- scope(k) ; comp_scope(k)`) into
+    // `static_str_sets` so `kind(s, k), lscope(k)` fuses into O(1) `ScanInKs`/`CheckInKs`!
+    for scc in &cone_sccs {
+        if scc.len() != 1 {
+            continue;
+        }
+        let r = scc[0];
+        let rid = rel_id_of[v.rel_name(r)];
+        if rels[rid].cols.as_slice() != [ColType::Sym] {
+            continue;
+        }
+        let Some(rs) = rules_by_head.get(&r) else { continue };
+        if rs.is_empty() {
+            continue;
+        }
+        let mut merged: BTreeSet<String> = BTreeSet::new();
+        let mut all_ok = true;
+        for rule in rs {
+            let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+            let body: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+            if hargs.len() == 1
+                && let Some(hv) = hargs[0].var()
+                && body.len() == 1
+                && let Lit::Atom(a) = body[0]
+                && !a.neg()
+                && let Some(&src_rid) = rel_id_of.get(v.rel_name(a.rel()))
+                && let Some(src_strs) = static_str_sets.get(&src_rid)
+                && a.args().count() == 1
+                && a.args().next().and_then(|t| t.var()) == Some(hv)
+            {
+                merged.extend(src_strs.iter().cloned());
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+        if all_ok && !merged.is_empty() && merged.len() <= 64 {
+            static_str_sets.insert(rid, merged.into_iter().collect());
+        }
+    }
+
     // Re-order `cone_sccs` cleanly by Kahn's topological sort prioritizing strata that do NOT scan bare
     // `kind(_, "identifier")` before strata that do (e.g., ensures `tp_owner` runs before `tp_decl` and `tp_decl_id`,
     // allowing runtime upstream-relation skipping to bypass 3.8M rows of `tp_decl`/`tp_decl_id`!).
@@ -1801,15 +1888,19 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     continue;
                 }
                 let mut rmin = 95u32;
+                let mut has_within = false;
                 for l in rule.body() {
                     match l.view() {
                         Lit::Atom(a) if !a.neg() => {
                             let an = v.rel_name(a.rel());
+                            if an == "within" {
+                                has_within = true;
+                            }
                             let c = match an {
                                 "kind" => match a.args().nth(1) {
                                     Some(TermRef::Str(ka)) if v.text(ka) == "identifier" => 80,
                                     Some(TermRef::Str(_)) => 15,
-                                    _ => 60,
+                                    _ => 95,
                                 },
                                 "node" => 95,
                                 "field" | "child" => 55,
@@ -1823,6 +1914,9 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                         }
                         _ => {}
                     }
+                }
+                if has_within {
+                    rmin = (rmin * 2).min(95);
                 }
                 max_c = max_c.max(rmin);
             }
@@ -3543,13 +3637,12 @@ fn lit_cost(
             match name {
                 "kind" => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
-                    let k_const = matches!(args.get(1), Some(TermRef::Str(_)));
                     let k_var_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if n_b {
                         Some(2)
-                    } else if k_const {
-                        let is_ident = matches!(args.get(1), Some(TermRef::Str(ka)) if v.text(*ka) == "identifier");
-                        Some(40 + u32::from(is_ident) * 5 + cart_pen)
+                    } else if let Some(TermRef::Str(ka)) = args.get(1) {
+                        let base = if v.text(*ka) == "identifier" { 45 } else { 38 };
+                        Some(base + cart_pen)
                     } else if k_var_b {
                         Some(42)
                     } else {
@@ -3582,8 +3675,9 @@ fn lit_cost(
                     let k_var_b = args.get(2).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s)) {
                         Some(2)
-                    } else if matches!(args.get(2), Some(TermRef::Str(_))) {
-                        Some(40 + cart_pen)
+                    } else if let Some(TermRef::Str(ka)) = args.get(2) {
+                        let base = if v.text(*ka) == "identifier" { 45 } else { 38 };
+                        Some(base + cart_pen)
                     } else if k_var_b {
                         Some(42)
                     } else {
@@ -3674,7 +3768,7 @@ fn lit_cost(
                         Some(6)
                     } else if bound_keys > 0 {
                         Some(12)
-                    } else if matches!(name, "doc" | "pkg" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field") {
+                    } else if matches!(name, "doc" | "pkg" | "env" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field") {
                         Some(15)
                     } else if matches!(name, "str" | "value" | "node_text") {
                         Some(42 + cart_pen)
