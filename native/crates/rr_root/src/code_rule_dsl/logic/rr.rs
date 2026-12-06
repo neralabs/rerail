@@ -378,17 +378,17 @@ impl Text {
             return Ok(Some(own));
         }
         let _cone = crate::code_rule_dsl::logic::profile::span(|| "the library's cone copied".to_owned());
-        super::plan::corpus::cone_on_version(&own, &library.version, &asked, &declared).map(Some).map_err(Error::Syntax)
+        super::plan::corpus::cone_on_version(&own, &library.version, &asked, declared).map(Some).map_err(Error::Syntax)
     }
 
     /// The text's own program, lowered and linked in its libraries' scope, and what it asks of the library: the
     /// library relations it adds to (decision 0089 §3), and every relation the library's files declare.
     /// `library`, the scope's library linked, gives the guarantees of its relations to the value cycles' check.
-    fn lowered_own(self, scoped: &Scoped, library: Option<&Library>) -> Result<Option<Own>, Error> {
+    fn lowered_own<'a>(self, scoped: &'a Scoped, library: Option<&Library>) -> Result<Option<Own<'a>>, Error> {
         let Read::Modular { files, own, .. } = self.0 else { return Ok(None) };
         let checked: Statements = own.iter().filter(|s| !(matches!(s.what(), Some(S::Clause)) && !s.has_body())).collect();
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
-        check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
+        check_program_names(&checked, reads_core)?;
         scoped.check_closed(&files, &own)?;
         let own: Statements = own.into_iter().filter(|s| !is_include(s)).collect();
         // Its rules written as a version in the walk (decision 0377 step 3).
@@ -397,7 +397,7 @@ impl Text {
         // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
         // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
         // (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request.
-        let declared = scoped.declared(&files).clone();
+        let declared = scoped.declared(&files);
         // A fact adds as a rule does (`lit_repr_threshold(16384).`): left out, the library's readers read the library's
         // relation without it, and found nothing in a pack (PR #508's 363b91c0b, t47).
         let asked: BTreeSet<String> = version
@@ -476,7 +476,7 @@ impl Text {
         let checked: Statements = own.iter().filter(|s| !(matches!(s.what(), Some(S::Clause)) && !s.has_body())).collect();
         // `core.rerail`'s names, unless the text is in T's shape and reads no `core.rerail` (`resolve`).
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
-        check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
+        check_program_names(&checked, reads_core)?;
         closed_program(&files, &own)?;
         // Its library linked from its modules' images, and its own text lowered as one more module against them
         // (decision 0639): the walk over the library's clauses is each module's, made once.
@@ -572,6 +572,8 @@ pub struct Library {
     pub version: std::sync::Arc<super::program_image::Version>,
     /// Its columns' spans (`lower::span_columns`), made when a program lowered in its scope first reads them (`spans`).
     spans: std::sync::OnceLock<std::sync::Arc<lower::SpanColumns>>,
+    /// Its kind-set map and SHA-256 hash (`lowering_tail::KindSets`), computed once across all programs in its scope.
+    kindsets: std::sync::OnceLock<std::sync::Arc<(std::collections::BTreeMap<String, Vec<String>>, [u8; 32])>>,
 }
 
 impl Text {
@@ -641,7 +643,17 @@ impl Scoped {
 
 impl Library {
     fn of(modules: Vec<lower::Module>, files: Vec<Vec<PathBuf>>, keys: Vec<crate::content_store::HashKey>, version: std::sync::Arc<super::program_image::Version>) -> Self {
-        Library { modules, files, keys, version, spans: Default::default() }
+        Library { modules, files, keys, version, spans: Default::default(), kindsets: Default::default() }
+    }
+
+    /// Its kind-set map and SHA-256 hash, cached once for `lowering_tail::KindSets` across all programs in its scope.
+    pub fn kindsets(&self) -> std::sync::Arc<(std::collections::BTreeMap<String, Vec<String>>, [u8; 32])> {
+        std::sync::Arc::clone(self.kindsets.get_or_init(|| {
+            let map = self.version.kindset_map().unwrap_or_default();
+            let shown = format!("{map:?}");
+            let hash = crate::content_store::HashKey::sha256(shown.as_bytes()).sha256_bytes().unwrap_or_default();
+            std::sync::Arc::new((map, hash))
+        }))
     }
 
     /// Its columns' spans, which a program lowered in its scope reads of the library relations it does not derive
@@ -1549,10 +1561,10 @@ fn queue_renewal(store: &crate::content_store::ContentStore, id: crate::content_
 }
 
 /// A text's own program lowered (`Text::lowered_own`), and what it asks of the library.
-struct Own {
+struct Own<'a> {
     version: std::sync::Arc<super::program_image::Version>,
     asked: BTreeSet<String>,
-    declared: BTreeSet<String>,
+    declared: &'a BTreeSet<String>,
 }
 
 /// The relations of `library`'s cone for `asked` (`with_cone_version`'s): those reading what `asked` reaches, and the helpers
@@ -1683,14 +1695,13 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
 /// The module linked in `scoped` (`lower::link_seeded_parts`): the union of the scope's version and its own program
 /// (decision 0639 §4), through the lowering's tail.
 fn link_seeded_version(linked: lower::Linked, scoped: &Scoped, core: &BTreeSet<String>, library: Option<&Library>) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
-    use super::program_image::Builder;
     let seeds = &scoped.seeds;
     let (union, lowered) = linked.union(&scoped.version()?)?;
-    let v = lowering_tail_on(union, true, lowered, library)?;
+    // Keep tail steps as lightweight overlays over the ~600-decl scope header; `unseed_to_base` strips seeded
+    // declarations and folds into a single compact base image once at the end.
+    let v = tail_steps_with(union, true, lowered, library, &TAIL, None, true)?.version;
     let _unseeding = crate::code_rule_dsl::logic::profile::span(|| "the scope's seeds taken out".to_owned());
-    let mut b = Builder::on(&v);
-    lower::unseed(&mut b.fields(), seeds, core, library.map(|l| &*l.version));
-    b.finish().map(|(v, _)| v).map_err(Error::Syntax)
+    lower::unseed_to_base(&v, seeds, core, library.map(|l| &*l.version)).map_err(Error::Syntax)
 }
 
 
@@ -1844,6 +1855,10 @@ pub struct Tailed {
 /// library's modules having checked the others; and the steps after the downward ones run over what changed alone
 /// (E16): the link's modules' tails ran them, so their last run left the link as it was (`Pipeline::left_as_is`).
 pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, declared: bool, lowered: lower::Lowered, library: Option<&Library>, steps: &[TailStep], own: Option<&std::collections::BTreeSet<String>>) -> Result<Tailed, Error> {
+    tail_steps_with(start, declared, lowered, library, steps, own, false)
+}
+
+fn tail_steps_with(start: std::sync::Arc<super::program_image::Version>, declared: bool, lowered: lower::Lowered, library: Option<&Library>, steps: &[TailStep], own: Option<&std::collections::BTreeSet<String>>, keep_overlays: bool) -> Result<Tailed, Error> {
     use super::program_image::manager::Pipeline;
     use super::plan::corpus::preparation::{DropRepeated, lowering_tail, on_request::SourcesOnRequest};
     let lower::Lowered { sets, rewritten, docof_of_locs, findings, three, modal, .. } = lowered;
@@ -1857,6 +1872,9 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
     // whether its input was an edit of the link.
     let mut onto: Option<(Option<std::collections::BTreeSet<String>>, Vec<bool>)> = None;
     let mut p = Pipeline::new("the lowering's tail", start);
+    if keep_overlays {
+        p = p.keep_overlays();
+    }
     for (at, &step) in steps.iter().enumerate() {
         let _s = crate::code_rule_dsl::logic::profile::span(|| format!("the lowering's tail: {step:?}"));
         // A step of several passes (`SourcesOnRequest`'s rounds) has its changes read pass by pass: two passes' layers
@@ -1886,6 +1904,7 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                     p.program(&mut lowering_tail::Declared);
                 }
                 TailStep::Declared => {}
+                TailStep::ThreeValued if three.is_empty() && modal.is_empty() => {}
                 TailStep::ThreeValued => {
                     p.program(&mut lowering_tail::ThreeValued { three: three.clone(), modal: modal.clone() });
                 }
@@ -1905,7 +1924,12 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                     p.program(&mut lowering_tail::BuiltinsOut { rewritten: rewritten.clone() });
                 }
                 TailStep::KindSets => {
-                    p.program(&mut lowering_tail::KindSets { sets: sets.clone(), library: library.map(|l| std::sync::Arc::clone(&l.version)), rules: kind_set_rules });
+                    p.program(&mut lowering_tail::KindSets {
+                        sets: sets.clone(),
+                        library: library.map(|l| std::sync::Arc::clone(&l.version)),
+                        library_sets: library.map(|l| l.kindsets()),
+                        rules: kind_set_rules,
+                    });
                 }
                 TailStep::WithinRead => {
                     p.program(&mut lowering_tail::WithinRead);
@@ -2087,22 +2111,32 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
     // program's to make, where no module of it declares the relation (a reader may, `typing/calls.rerail`'s `docof`
     // and `env`), so the tail keeps it for its own steps and states none (`program_steps` runs `CoreDecls` first). One
     // `node` projects (`kind`, `docof`) the module derives, and states.
-    let inputs_now = ProgramFields::input_names(&*v);
-    let fallback = |rel: &str| lower::core::is_core(rel) && !ProgramFields::declares(&*lowered, rel) && inputs_now.iter().any(|i| i == rel);
+    let inputs_now_vec = ProgramFields::input_names(&*v);
+    let inputs_now: std::collections::HashSet<&str> = inputs_now_vec.iter().map(String::as_str).collect();
+    let fallback = |rel: &str| lower::core::is_core(rel) && !ProgramFields::declares(&*lowered, rel) && inputs_now.contains(rel);
     let union = if tails.is_empty() { super::program_image::Builder::base().base_version().map_err(Error::Syntax)? } else { lower::link_library(tails.to_vec())?.with(None)?.version };
     let helpers: BTreeSet<&str> = parts.helpers.iter().map(String::as_str).collect();
-    let held: std::collections::HashSet<String> = union.rules().map(|r| union.show_rule(r)).collect();
+    let held: std::collections::HashSet<(u64, &str)> = union.rules().map(|r| (r.hash(), union.rel_name(r.head().rel()))).collect();
     let mut b = super::program_image::Builder::base();
     for r in v.rules() {
-        if helpers.contains(v.rel_name(r.head().rel())) || !held.contains(&v.show_rule(r)) {
+        let head = v.rel_name(r.head().rel());
+        if helpers.contains(head) || !held.contains(&(r.hash(), head)) {
             b.copy(&v, r);
         }
     }
-    for rel in ProgramFields::declared_names(&*v).into_iter().filter(|r| !fallback(r)) {
-        let cols = ProgramFields::columns_of(&*v, &rel).unwrap_or_default();
-        if ProgramFields::declares(&*own, &rel) || ProgramFields::columns_of(&*union, &rel).as_ref() != Some(&cols) {
-            let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-            b.fields().declare(&rel, &pairs);
+    for d in v.decls() {
+        let rel = v.text(d.name());
+        if fallback(rel) {
+            continue;
+        }
+        let same_as_union = union.decl_of(rel).is_some_and(|ud| {
+            ud.cols()
+                .map(|(c, t)| (union.text(c), union.text(t)))
+                .eq(d.cols().map(|(c, t)| (v.text(c), v.text(t))))
+        });
+        if own.decl_of(rel).is_some() || !same_as_union {
+            let pairs: Vec<(&str, &str)> = d.cols().map(|(c, t)| (v.text(c), v.text(t))).collect();
+            b.fields().declare(rel, &pairs);
         }
     }
     for rel in ProgramFields::fact_names(&*v) {
@@ -2110,19 +2144,31 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
             b.fields().set_facts(&rel, &ProgramFields::fact_rows(&*v, &rel));
         }
     }
-    let (inputs, outputs) = (ProgramFields::input_names(&*union), ProgramFields::output_names(&*union));
-    for rel in ProgramFields::input_names(&*v).into_iter().filter(|r| !inputs.contains(r) && !fallback(r)) {
-        b.fields().add_input(&rel);
+    let inputs_u = ProgramFields::input_names(&*union);
+    let outputs_u = ProgramFields::output_names(&*union);
+    let inputs: std::collections::HashSet<&str> = inputs_u.iter().map(String::as_str).collect();
+    let outputs: std::collections::HashSet<&str> = outputs_u.iter().map(String::as_str).collect();
+    for rel in &inputs_now_vec {
+        if !inputs.contains(rel.as_str()) && !fallback(rel) {
+            b.fields().add_input(rel);
+        }
     }
-    for rel in ProgramFields::output_names(&*v).into_iter().filter(|r| !outputs.contains(r)) {
-        b.fields().add_output(&rel);
+    for rel in ProgramFields::output_names(&*v) {
+        if !outputs.contains(rel.as_str()) {
+            b.fields().add_output(&rel);
+        }
     }
     let program = |r: &str| !r.starts_with("module_");
     let held_about = union.about_kept(&program);
     let mut about = v.about_kept(&program);
     for (name, rows) in about.iter_mut() {
         if let Some(there) = held_about.get(name) {
-            rows.retain(|row| !there.contains(row));
+            if there.len() > 8 {
+                let set: std::collections::HashSet<_> = there.iter().collect();
+                rows.retain(|row| !set.contains(row));
+            } else {
+                rows.retain(|row| !there.contains(row));
+            }
         }
     }
     // Settings are a list, each row with its place in it (`setting(k, key, text)`), and the place depends on the
@@ -2132,15 +2178,18 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
     about.remove("setting");
     about.retain(|_, rows| !rows.is_empty());
     b.fields().set_about(&about);
-    let mut there = ProgramFields::settings(&*union);
+    let mut there: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+    for s in ProgramFields::settings(&*union) {
+        *there.entry(s).or_insert(0) += 1;
+    }
     let beyond: Vec<(String, String)> = ProgramFields::settings(&*v)
         .into_iter()
-        .filter(|s| match there.iter().position(|t| t == s) {
-            Some(i) => {
-                there.remove(i);
+        .filter(|s| match there.get_mut(s) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
                 false
             }
-            None => true,
+            _ => true,
         })
         .collect();
     if !beyond.is_empty() {
@@ -3096,6 +3145,34 @@ pub fn guest_asks(src: &str) -> Result<GuestAsks, Error> {
     }
     asking_files.sort();
     Ok(GuestAsks { settings, files: reads.then_some(asking_files), own: reads && own_asks })
+}
+
+/// Fast path of `check_names` for an in-memory `<program>` (never `core.rerail`, never in `ENGINE_FILES`):
+/// zero filesystem `canonical()` syscalls and zero `core_names()` `BTreeSet<String>` clones.
+fn check_program_names(statements: &Statements, core_unlisted: bool) -> Result<(), Error> {
+    let core = core_names();
+    for s in statements {
+        let check_one = |name: &str, check_core: bool| -> Result<(), Error> {
+            if check_core && core_unlisted && core.contains(name) && !LIBRARY_DERIVED.contains(&name) {
+                return Err(Error::Syntax(format!("<program>:{}: {name} is core.rerail's: a program reads it and cannot declare or derive it", s.line())));
+            }
+            if name.starts_with(super::front::RESERVED) {
+                return Err(Error::Syntax(format!("<program>:{}: {name}: names starting `{}` are the engine's", s.line(), super::front::RESERVED)));
+            }
+            Ok(())
+        };
+        match s.what() {
+            Some(S::Decl(name)) => check_one(name, true)?,
+            Some(S::Violation(name)) => check_one(name, false)?,
+            Some(S::Clause) => {
+                for name in s.heads() {
+                    check_one(name, true)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The names a program's files may not declare or derive: `core.rerail`'s, but in `core.rerail` (decision 0141), and names

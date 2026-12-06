@@ -148,6 +148,33 @@ impl<'p> Builder<'p> {
         b
     }
 
+    /// A base of `v`, under `v`'s atom and relation ids, keeping only declarations matching `keep_decl`.
+    /// Copies all facts, `.about` rows, inputs, outputs, and rules directly without building an intermediate
+    /// tombstone overlay or folding twice when stripping seeded scope declarations.
+    pub fn folding_keeping_decls(v: &'p Version, mut keep_decl: impl FnMut(&str) -> bool) -> Builder<'p> {
+        let mut b = Builder::under(v);
+        for d in v.decls() {
+            if keep_decl(v.text(d.name())) {
+                let cols: Vector<[u32; 2]> = d.cols().map(|(n, t)| [n.0, t.0]).collect();
+                b.parts.set_decl(d.name().0, &cols, d.hash());
+            }
+        }
+        for f in v.all_facts().into_iter().chain(v.about_facts()) {
+            let rows = Rows::of_cells(f.rows());
+            b.parts.set_fact(f.name().0 | if f.about() { ABOUT_BIT } else { 0 }, rows.as_ref(), f.hash());
+        }
+        b.parts.inputs = Some((v.inputs().map(|a| a.0).collect(), v.inputs_hash()));
+        b.parts.outputs = Some((v.outputs().map(|a| a.0).collect(), v.outputs_hash()));
+        b.parts.owns_about = true;
+        for r in v.rules() {
+            let id = b.copy(v, r);
+            if let Some(src) = r.source() {
+                b.enc.set_from(id.0 - b.enc.rule_base(), src);
+            }
+        }
+        b
+    }
+
     /// `v` with no stack (decision 0385): a view of one new base holding every rule `v`'s stack numbers, by its id,
     /// its own and those an overlay removed, under `v`'s atom and relation ids and with its parts, each rule's source
     /// kept; the view leaves out the removed. Its ids, size and digest are `v`'s, so an edit of it reads as an edit of

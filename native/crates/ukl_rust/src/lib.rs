@@ -12,19 +12,19 @@ pub mod label_parents_sve2_w8;
 pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
-/// (`delta_wasm`, decision 0753).
-#[cfg(target_arch = "aarch64")]
+/// (`delta_wasm`, decision 0753). Gated behind the `delta` feature so `rerail-engine` never compiles or links them.
+#[cfg(all(feature = "delta", target_arch = "aarch64"))]
 pub mod delta;
 /// Hardware SVE2 delta-executor kernels (8 lanes: predicated `ld1w`/`st1w` gathers/scatters, masked
 /// loads/stores, `cnt z.s`), compiled on Linux aarch64 where non-streaming SVE2 exists (zero macOS
 /// compile cost) and runtime-dispatched via `rerail_ukl_lanes::sve2::available()`.
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+#[cfg(all(feature = "delta", target_arch = "aarch64", target_os = "linux"))]
 pub mod delta_sve2;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 pub mod delta_avx2;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 pub mod delta_avx512;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "delta", target_arch = "wasm32"))]
 pub mod delta_wasm;
 /// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
 /// (`x86::avx2`, `x86::avx512`).
@@ -147,7 +147,7 @@ pub fn cpu_group() -> u32 {
 /// The delta programs' Rust this processor runs: their digests and their kernels by digest, of the set of its
 /// features (`cpu_group`'s), or none.
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(feature = "delta", target_arch = "aarch64"))]
 fn delta_set() -> Option<DeltaSet> {
     #[cfg(target_os = "linux")]
     if rerail_ukl_lanes::sve2::available() {
@@ -155,7 +155,7 @@ fn delta_set() -> Option<DeltaSet> {
     }
     Some((&delta::PROGRAMS, delta::kernels))
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 fn delta_set() -> Option<DeltaSet> {
     if x86::avx512() {
         Some((&delta_avx512::PROGRAMS, delta_avx512::kernels))
@@ -165,11 +165,11 @@ fn delta_set() -> Option<DeltaSet> {
         None
     }
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "delta", target_arch = "wasm32"))]
 fn delta_set() -> Option<DeltaSet> {
     Some((&delta_wasm::PROGRAMS, delta_wasm::kernels))
 }
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32")))]
+#[cfg(not(all(feature = "delta", any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))))]
 fn delta_set() -> Option<DeltaSet> {
     None
 }
@@ -258,7 +258,7 @@ mod tests {
 
     /// On wasm32, `delta_wasm` is wired into `delta_set` and executes a real delta kernel (`square_map_items` +
     /// `square_map`) using 128-bit WASM SIMD over the full `DeltaTab`/`UKL_BLOCKS` ABI.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(feature = "delta", target_arch = "wasm32"))]
     #[test]
     fn delta_wasm_programs_are_registered_and_run() {
         let (programs, lookup) = super::delta_set().expect("delta_wasm on wasm32");
