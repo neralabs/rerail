@@ -222,7 +222,7 @@ UKL_INLINE uint32_t k0_term(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 }
 
 // An argument list's arguments, as step `k`'s of clause `c`.
-UKL_INLINE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t list, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t list, UKL_PRIVATE uint32_t* bad) {
     int32_t i = 0;
     RR_CHILDREN(&w->r, list, a) {
         if (!rr_counted(&w->r, a)) continue;
@@ -243,7 +243,7 @@ UKL_INLINE uint32_t k0_relation(UKL_PRIVATE const Walk* w, uint32_t n, UKL_PRIVA
 // A regex relation's atom `a` of `rel`, step `k` of clause `c` (`k0::statement`'s `regex`): refused over a node or
 // span; else, positive, each named group of its pattern with a variable of its name in the clause an argument past
 // those written, the first such variable its term. O(variables × |p| + groups × the clause's nodes).
-UKL_INLINE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t a, int64_t rel, bool pos, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t a, int64_t rel, bool pos, UKL_PRIVATE uint32_t* bad) {
     UKL_PRIVATE const Rr* r = &w->r;
     uint32_t list = rr_child(r, a, FIELD_ARGUMENTS), n = 0u, first = NONE;
     if (list != NONE) RR_CHILDREN(r, list, x) if (rr_counted(r, x)) { if (n == 0u) first = x; n++; }
@@ -267,7 +267,7 @@ UKL_INLINE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint
 }
 
 // An atom's or a negated atom's step `i` of clause `c` (`kind`: its step kind's symbol), and its arguments.
-UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
+UKL_LARGE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
     int64_t rel;
     TRY(k0_relation(w, a, &rel, bad));
     PUT(1u, w->d, c, i, -1, kind, rel);
@@ -335,7 +335,9 @@ UKL_INLINE uint32_t k0_shape(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint
 }
 
 // Statement `c`'s rows (`k0::statement`): a hint's, else its head, then its body's literals in the order written.
-UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
+// A statement's walk and its atoms', arguments' and regexes' are calls (`UKL_LARGE`, decision 0731): inlined at each of
+// the module's kernels' sites they made it 2.6 MB of source after inlining, and NVRTC took 90 to 130 s a program.
+UKL_LARGE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
     UKL_PRIVATE const Rr* r = &w->r;
     if (k0_is_shape(w, c)) return k0_shape(w, o, c, bad);
     if (rr_kind(r, c) != KIND_CLAUSE) REFUSE(c, 4u);
