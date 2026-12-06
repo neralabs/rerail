@@ -10,18 +10,19 @@ fn main() {
         [_, src, out] => (src, out, "neon"),
         [_, src, out, t] => (src, out, t.as_str()),
         _ => {
-            eprintln!("usage: ukl-delta-rust SOURCES OUT [neon|avx2|avx512|wasm]");
+            eprintln!("usage: ukl-delta-rust SOURCES OUT [neon|sve2|avx2|avx512|wasm]");
             std::process::exit(2);
         }
     };
     use rerail_ukl_vec::rs::Target;
     let target = match target {
         "neon" => Target::Neon,
+        "sve2" => Target::Sve2,
         "avx2" => Target::Avx2,
         "avx512" => Target::Avx512,
         "wasm" => Target::Wasm,
         t => {
-            eprintln!("a target of neon, avx2, avx512 or wasm, not {t}");
+            eprintln!("a target of neon, sve2, avx2, avx512 or wasm, not {t}");
             std::process::exit(2);
         }
     };
