@@ -44,6 +44,7 @@
 use crate::chains::{self as ch, CHAIN_WORDS, COL_WORDS, FCOL_NONE, KFORM, NONE32, SRC_DOC, SRC_VALUE, STEP_WORDS, VIEW_DOC, VIEW_NODE_COL};
 use crate::functions::{self as fns, Out, Value};
 use crate::tape::Reads;
+use crate::window;
 use crate::{Ctx, Tile, TwinPhase};
 use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
 use rerail_blocks::gens::{BODY_AT, Table, set_word, word};
@@ -75,12 +76,18 @@ crate::params! {
 /// `seed`'s modes: the single-file chains over the documents; the cross-file wave's cold chains, its terms, or its
 /// recheck chains over the candidates (0328's, every candidate's outside a recursive component); or a round's check
 /// of its component's candidates (Δfix's removal: those of the level decided, capped below it; then the rows gone for
-/// now, uncapped). `gate` takes `MODE_LEVEL` for its round's start and `MODE_TERMS` for its terms' start.
+/// now, uncapped). `gate` takes `MODE_LEVEL` for its round's start and `MODE_TERMS` for its terms' start. A delta's
+/// rederive pass (R14, S4c): the seeded body chains over its rederive candidates (`CS_REDERIVE`, a `min` or `max`
+/// group whose window emptied while values lay past it), each group built again in a window twice its room. A delta's
+/// rebuild (`MODE_BUILD`), its first pass when its stage's cache was read as ∅: the windowed bodies' cold chains over
+/// the before states, the windows made again in the cache, no row written.
 pub const MODE_SINGLE: u32 = 0;
 pub const MODE_COLD: u32 = 1;
 pub const MODE_TERMS: u32 = 2;
 pub const MODE_RECHECK: u32 = 3;
 pub const MODE_LEVEL: u32 = 4;
+pub const MODE_REDERIVE: u32 = 5;
+pub const MODE_BUILD: u32 = 6;
 
 /// A frame's words: its tuples, its stride (u32s a tuple), then its tuples.
 pub const FR_N_AT: usize = BODY_AT;
@@ -246,6 +253,9 @@ pub const CS_PENDING: u32 = 1;
 pub const CS_KEPT: u32 = 2;
 pub const CS_GONE: u32 = 3;
 pub const CS_READDED: u32 = 4;
+/// A `min` or `max` group to rederive (R14, S4c): its row of the aggregate's `G` in the before state (`CW_ROW`), which
+/// the rederive pass's seeded body chain is given. No recheck or retraction reads it.
+pub const CS_REDERIVE: u32 = 8;
 
 pub const fn cands_bytes(n: usize) -> usize {
     CD_AT + 4 * CD_WORDS * n
@@ -287,6 +297,8 @@ pub const S_PICK: usize = 5;
 /// The run's value room (read-write): each pass's seed empties it, a pass's frames reading only its own values.
 pub const S_VALS: usize = 6;
 pub const S_TEXTS: usize = 7;
+/// The stage's cache (read): whether `cache_open` found it holding the run's before (`MODE_BUILD` seeds nothing then).
+pub const S_CACHE: usize = 8;
 /// The slots of a frame operator (the language's table: the device's tape reads).
 pub const F_CHAIN: usize = 0;
 pub const F_IN: usize = 1;
@@ -325,6 +337,8 @@ pub const F_TEXTS: usize = F_VALS + 1;
 pub const F_ATOMS: usize = F_TEXTS + 1;
 /// The value room, `head`'s after its map (read).
 pub const H_VALS: usize = H_MAP + 1;
+/// The stage's cache (read-write): its windowed heads' windows (R14, S4c; `window`).
+pub const H_CACHE: usize = H_VALS + 1;
 
 /// The value room's words: its entries' count and the entries `intern_made` has given their atoms; then each entry,
 /// `VL_WORDS` words: its value (a number; a text's atom once interned, `VL_NEW` before), its text's place in the
@@ -525,17 +539,22 @@ pub fn step_of(chb: &[u8], x: u32, p: u32) -> Option<Step> {
 /// Whether chain `x` is of the run's: of its stratum (`RL_STRATUM_AT`; every chain is when it names none) and its part
 /// (`RL_PART_AT`, R14 S4), and an aggregate's part's chain a cold one in a cold pass (`mode`), a term in a terms pass
 /// (its list holds both, its rules' own chains lists of their own).
+/// A seeded body chain (S4c) runs in the rederive pass alone; a rebuild (`MODE_BUILD`) runs the cold chains that end at
+/// a windowed head alone.
 pub fn of_run(chb: &[u8], rels: &[u8], x: u32, mode: u32) -> bool {
     let (s, at) = (word::<u32>(rels, RL_STRATUM_AT), ch::chain_at(chb, x as usize));
     let part = chain_part(chb, x);
-    (s == ch::NONE32 || word::<u32>(chb, at + 12) == s) && part == word::<u32>(rels, RL_PART_AT) && (part == ch::PART_RULE || (word::<u32>(chb, at + 16) == ch::NONE32) == (mode == MODE_COLD))
+    let cold = matches!(mode, MODE_COLD | MODE_BUILD);
+    let pass = if word::<u32>(chb, at + 20) == ch::WAVE_REDERIVE { mode == MODE_REDERIVE } else { (word::<u32>(chb, at + 16) == ch::NONE32) == cold };
+    let built = mode != MODE_BUILD || windowed_chain(chb, x);
+    (s == ch::NONE32 || word::<u32>(chb, at + 12) == s) && part == word::<u32>(rels, RL_PART_AT) && (part == ch::PART_RULE || pass) && built
 }
 
 /// Chain `x`'s part of its stratum (R14, S4): an aggregate's context's, its body's, or its rule's own.
 pub fn chain_part(chb: &[u8], x: u32) -> u32 {
     match wave_of(chb, x) {
         ch::WAVE_CONTEXT => ch::PART_CONTEXT,
-        ch::WAVE_BODY => ch::PART_BODY,
+        ch::WAVE_BODY | ch::WAVE_REDERIVE => ch::PART_BODY,
         _ => ch::PART_RULE,
     }
 }
@@ -1601,12 +1620,19 @@ fn add_work(cands: &mut [u8], at: usize, n: u64) {
 
 /// The tuples a seed of mode `mode` writes: none for a round past the rounds' end; a check's, its pick list's
 /// candidates' (none in the adds).
-fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], pick: &[u8], mode: u32) -> usize {
+fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], pick: &[u8], cache: &[u8], mode: u32) -> usize {
     let w = |at: usize| word::<u32>(chb, at) as usize;
-    if mode != MODE_RECHECK && word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) != 0 {
+    if mode != MODE_RECHECK && mode != MODE_REDERIVE && word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) != 0 {
         return 0;
     }
     match mode {
+        // The rederive pass (S4c): each seeded body chain against each candidate (its given step keeps a rederive
+        // candidate of its `G`).
+        MODE_REDERIVE => w(ch::CH_DERIVES_AT) * cands_len(cands),
+        // A rebuild: the aggregates' parts' chains (`of_run` keeps the cold ones that end at a windowed head), none when
+        // the cache held the run's before.
+        MODE_BUILD if crate::cache::held(cache) => 0,
+        MODE_BUILD => w(ch::CH_AGGS_AT),
         MODE_SINGLE => w(ch::CH_SINGLE_AT) * docs_len(docs),
         // A cold run's chains, then the aggregates' parts' (R14, S4: `of_run` keeps the run's part's cold ones).
         MODE_COLD => w(ch::CH_COLD_AT) + w(ch::CH_AGGS_AT),
@@ -1636,7 +1662,7 @@ fn terms_from(chb: &[u8], cands: &[u8]) -> usize {
 }
 
 fn seed_items(c: &Ctx<'_, '_, '_>) -> u32 {
-    seed_n(c.read(S_CHAIN), c.read(S_DOCS), c.read(S_CANDS), c.read(S_PICK), wave_p(c).mode) as u32
+    seed_n(c.read(S_CHAIN), c.read(S_DOCS), c.read(S_CANDS), c.read(S_PICK), c.read(S_CACHE), wave_p(c).mode) as u32
 }
 
 /// `open`: one item. The run's first seed (its `open` param) empties the candidates, starts the run's work and its
@@ -1649,8 +1675,11 @@ fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let ([], [cands]) = c.views([], [S_CANDS]);
         set_word::<u32>(cands, CD_N_AT, 0);
         set_word::<u32>(cands, CD_WHY_AT, 0);
-        for at in [CD_READ_AT, CD_PROBES_AT, CD_WRITTEN_AT, CD_SCANNED_AT] {
-            set_word::<u64>(cands, at, 0);
+        // `open` 2: a pass after the run's rebuild (`MODE_BUILD`), its work kept.
+        if w.open == 1 {
+            for at in [CD_READ_AT, CD_PROBES_AT, CD_WRITTEN_AT, CD_SCANNED_AT] {
+                set_word::<u64>(cands, at, 0);
+            }
         }
         // The group's: `seed`'s group param is 1 + the component's group when the run has one.
         set_word::<u32>(cands, CD_ROUND_AT, u32::from(w.group != 0));
@@ -1702,6 +1731,11 @@ fn seed(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 // A round past the first seeds its round chains alone (`seed_n`), all below the terms' count.
                 let n = word::<u32>(chb, ch::CH_TERMS_AT) as usize - terms_from(chb, cands);
                 (if i < n { list(ch::CH_TERMS_AT, terms_from(chb, cands) + i) } else { list(ch::CH_AGGS_AT, i - n) }, 0, 0)
+            }
+            MODE_BUILD => (list(ch::CH_AGGS_AT, i), 0, 0),
+            MODE_REDERIVE => {
+                let r = word::<u32>(chb, ch::CH_DERIVES_AT) as usize;
+                (list(ch::CH_DERIVES_AT, i % r), (i / r) as u32, cand(cands, i / r, CW_ROW))
             }
             _ => {
                 let r = word::<u32>(chb, ch::CH_RECHECKS_AT) as usize;
@@ -1926,6 +1960,7 @@ fn checked_here(fix: &Fix<'_>, cands: &[u8], k: usize) -> bool {
     match fix.pass {
         MODE_LEVEL if fix.phase == PH_REMOVE => state == CS_PENDING && cand(cands, k, CW_LEVEL) == fix.level,
         MODE_LEVEL => state == CS_GONE,
+        MODE_REDERIVE => state == CS_REDERIVE,
         _ => state == CS_NONE,
     }
 }
@@ -2329,6 +2364,12 @@ pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<
     if st.op == ch::OP_CHECK {
         return Some(End::Check);
     }
+    // A `min` or `max` body's head (S4c) writes its aggregate's `G` alone (its window the stage's cache's).
+    if windowed(&st) && wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
+        let Some(ge) = agg_entry(rels, st.rel, ch::AGG_G).filter(|&e| rel(rels, e, RL_OUT) != NONE32) else { return Some(End::Unbound) };
+        let out = rel(rels, ge, RL_OUT);
+        return (out / OUTS as u32 == group).then_some(End::Head { st, out: out % OUTS as u32, e: Some(ge), counts: None });
+    }
     let (out, e) = if wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
         (word::<u32>(chb, ch::chain_at(chb, t[T_CHAIN] as usize) + 44), None)
     } else {
@@ -2641,23 +2682,33 @@ pub const fn set_row_at(cap: usize, width: usize, e: usize) -> usize {
 }
 
 /// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied, and its rows as
-/// wide as the widest head row.
+/// wide as the widest head row; with windowed heads (S4c), its group table, twice their candidates, emptied, and the
+/// rows as wide as a group's or a value's slots past its key.
 fn head_size(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = wave_p(c).p;
-    let (cand, width) = {
+    let (cand, width, wins) = {
         let (fin, chb) = (c.read(H_IN), c.read(H_CHAIN));
         let heads = (0..frame_len(fin)).filter(|&i| tag(fin, i) >> TAG_SHIFT == K_HEAD);
-        heads.fold((0usize, 0usize), |(n, w), i| (n + 1, w.max(step_of(chb, tuple(fin, i)[T_CHAIN], p).map_or(0, |st| st.arity))))
+        heads.fold((0usize, 0usize, 0usize), |(n, w, g), i| match step_of(chb, tuple(fin, i)[T_CHAIN], p) {
+            Some(st) if windowed(&st) => (n + 1, w.max(st.arity + VR_SLOTS).max(st.arity - 1 + GR_SLOTS), g + 1),
+            st => (n + 1, w.max(st.map_or(0, |st| st.arity)), g),
+        })
     };
     let cap = (2 * cand).max(16).next_power_of_two();
-    if !c.reach(H_SET, set_row_at(cap, width, cap)) {
+    let gcap = if wins > 0 { (2 * wins).max(16).next_power_of_two() } else { 0 };
+    if !c.reach(H_SET, set_bytes(cap, width, gcap)) {
         return;
     }
     let ([], [set]) = c.views([], [H_SET]);
     set_word::<u32>(set, SET_CAP_AT, cap as u32);
     set_word::<u32>(set, SET_WIDTH_AT, width as u32);
+    set_word::<u32>(set, SET_GCAP_AT, gcap as u32);
     for e in 0..cap * SET_WORDS {
         set_word::<u32>(set, SET_TABLE_AT + 4 * e, 0);
+    }
+    let l = SetL::of(set);
+    for e in 0..gcap * SET_WORDS {
+        set_word::<u32>(set, l.gslot(0, 0) + 4 * e, 0);
     }
 }
 
@@ -2674,15 +2725,17 @@ struct Key {
     /// A `group`'s (`grouped`): its key is `X`, the row's columns but the last (`arity` theirs), its weight
     /// `sign · row[arity]`.
     grouped: bool,
+    /// A windowed head's (S4c): its signs summed by `(X, x)`, as a counted row's.
+    windowed: bool,
 }
 
 fn key_of(env: &Env<'_>, rels: &[u8], fin: &[u8], i: usize, p: u32, group: u32) -> Key {
     let t = tuple(fin, i);
     let Some(End::Head { st, out, e, counts }) = end_of(env.chb, rels, &t, p, group) else { unreachable!("a candidate ends its chain at a head") };
     let sign = t[T_SIGN] as i32;
-    let grouped = grouped(&st);
-    let neg = if counts.is_none() && !grouped { u32::from(sign < 0) << 31 } else { 0 };
-    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity - usize::from(grouped), e, counts, sign, grouped }
+    let (grouped, windowed) = (grouped(&st), windowed(&st));
+    let neg = if counts.is_none() && !grouped && !windowed { u32::from(sign < 0) << 31 } else { 0 };
+    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity - usize::from(grouped), e, counts, sign, grouped, windowed }
 }
 
 /// A `group`'s 64-bit sum at its entry `h`: words `SET_SUM` (low) and `SET_C0` (high), added to by its derivations
@@ -2777,13 +2830,33 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             h = (h + 1) & mask;
         };
+        // A windowed head's derivation (S4c) claims its group's entry too, by `X`.
+        if let Some(wn) = win_of(env.chb, rels, &tuple(fin, i), w.p, w.group) {
+            let (l, x) = (SetL::of(set), &row[..wn.nx]);
+            let mut g = row_hash(wn.gout, x) as usize & (l.gcap - 1);
+            loop {
+                let at = l.gslot(g, SET_CLAIM);
+                let o = word::<u32>(set, at);
+                if o == 0 {
+                    set_word::<u32>(set, at, i as u32 + 1);
+                    for (j, &v) in x.iter().enumerate() {
+                        set_word::<i64>(set, l.grow(g) + 8 * j, v);
+                    }
+                    break;
+                }
+                if group_key(&env, rels, fin, o as usize - 1, w.p, w.group).is_some_and(|(out, r)| out == wn.gout && r[..wn.nx] == *x) {
+                    break;
+                }
+                g = (g + 1) & (l.gcap - 1);
+            }
+        }
         let writes = if k.grouped {
             // A `group`'s derivation: its weight into its entry's 64-bit sum.
             let sum = group_sum(set, h).wrapping_add(i64::from(k.sign).wrapping_mul(k.row[k.arity]));
             set_word::<u32>(set, slot_at(h, SET_SUM), sum as u32);
             set_word::<u32>(set, slot_at(h, SET_C0), (sum >> 32) as u32);
             claimed
-        } else if k.counts.is_some() {
+        } else if k.counts.is_some() || k.windowed {
             let at = slot_at(h, SET_SUM);
             set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(k.sign as u32));
             claimed
@@ -2841,7 +2914,7 @@ fn head_settle(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let table = c.table;
     let mut refused = false;
     {
-        let (r, [fin, set]) = c.views(HEAD_READS, [H_IN, H_SET]);
+        let (r, [fin, set, cache]) = c.views(HEAD_READS, [H_IN, H_SET, H_CACHE]);
         let (env, rels) = (henv(table, &r, w.group), r[2]);
         for i in tile.items() {
             if tag(fin, i) != K_HEAD << TAG_SHIFT | 1 {
@@ -2862,6 +2935,10 @@ fn head_settle(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 if group_sum(set, h) == 0 {
                     set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | NOROW);
                 }
+                continue;
+            }
+            if let Some(wn) = win_of(env.chb, rels, &tuple(fin, i), w.p, w.group) {
+                refused |= !settle_windowed(&env, rels, fin, set, cache, i, &wn, &k, w.mode, w.p, w.group);
                 continue;
             }
             match k.counts {
@@ -2959,6 +3036,12 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 && let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group)
             {
                 n[(k.port & !(1 << 31)) as usize] += group_rows(v0, v1);
+            }
+            // A windowed group's claimant (S4c): its `G` rows, its rederive candidate.
+            if let Some((wn, g, _)) = group_claimant(&env, rels, fin, set, i, w.p, w.group) {
+                let rows = GroupRows::of(set, &wn, g, w.mode);
+                n[wn.gout as usize] += rows.rows();
+                lost += u32::from(rows.cand);
             }
         }
     }
@@ -3063,7 +3146,7 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let place = match writer(chb, rels, fin, i) {
             Some((_, true)) => {
                 cbase += 1;
-                cbase - 1
+                Some(cbase - 1)
             }
             Some((out, false)) => {
                 let b = &mut base[out as usize];
@@ -3072,11 +3155,18 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                     *b += 1;
                     written += 1;
                 }
-                place
+                Some(place)
             }
-            None => continue,
+            None => None,
         };
-        set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | place);
+        if let Some(place) = place {
+            set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | place);
+        }
+        // A windowed group's claimant: its group's places, after its value's.
+        if let Some((wn, g, _)) = group_claimant(&env, rels, fin, set, i, w.p, w.group) {
+            let rows = GroupRows::of(set, &wn, g, w.mode);
+            written += place_group(set, g, &wn, &rows, &mut base, &mut cbase);
+        }
     }
     set_word::<u32>(cands, CD_N_AT, cbase);
     add_work(cands, CD_WRITTEN_AT, written);
@@ -3093,6 +3183,7 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let table = c.table;
     for i in tile.items() {
+        write_group(c, i, w.p, w.group, w.mode);
         let (out, mut row, mut arity, place, sign, cand_row, counted, own, slot) = {
             let (r, []) = c.views(HEAD_READS_ENDS, []);
             let env = henv(table, &r, w.group);
@@ -3103,6 +3194,10 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             }
             let Some(End::Head { st, out, e, counts }) = end_of(chb, rels, &t, w.p, w.group) else { continue };
             let place = t[T_TAG] & TAG_MASK;
+            // A windowed head's value: no row of its own (its group's, `write_group`).
+            if windowed(&st) {
+                continue;
+            }
             if grouped(&st) {
                 // A `group`'s claimant: `−(X, v0)` then `+(X, v1)`, each where it is not 0, from its place.
                 let Some((k, _, v0, v1)) = group_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
@@ -3227,11 +3322,594 @@ fn map_set(c: &mut Ctx<'_, '_, '_>, map: usize, h: usize, x: u32) {
     set_word::<u32>(map, MAP_AT + 4 * h, x);
 }
 
+// ---- min and max: a group's window (R14, S4c) ----------------------------------------------------------------------
+
+/// A head step's aggregate's operator (`chains::AGG_*`; 0: none).
+pub fn head_op(st: &Step) -> u32 {
+    (st.wh & ch::HEAD_AGG_MASK) >> ch::HEAD_AGG_SHIFT
+}
+
+/// Whether a head step is a `min` or `max` body's (R14, S4c): `M(X, x)`, its derivations' signs summed by `(X, x)`
+/// into its group's window (the stage's cache's, `window`), its group's extreme written to the aggregate's `G`.
+pub fn windowed(st: &Step) -> bool {
+    st.op == ch::OP_HEAD && matches!(head_op(st), ch::AGG_MIN | ch::AGG_MAX)
+}
+
+/// Whether chain `x` ends at a windowed head.
+pub fn windowed_chain(chb: &[u8], x: u32) -> bool {
+    step_of(chb, x, u32::MAX).is_some_and(|st| windowed(&st))
+}
+
+/// Whether a pass of mode `mode` keeps its windowed heads' windows in the stage's cache: a delta's terms, its rederive,
+/// and a rebuild from the before states (`MODE_BUILD`). A cold run (the plain function) keeps none: each group's
+/// extreme is its values' nearest.
+pub const fn keeps(mode: u32) -> bool {
+    matches!(mode, MODE_TERMS | MODE_REDERIVE | MODE_BUILD)
+}
+
+/// The aggregate's relation `part` (`chains::AGG_*`) beside its `M`, `m`: its entry, when the run binds it.
+fn agg_entry(rels: &[u8], m: u32, part: u32) -> Option<usize> {
+    rel_find(rels, m - ch::AGG_M + part)
+}
+
+/// The set's group table (S4c): its entries (0: none), past the rows of the head's table. An entry a group of a
+/// windowed head, claimed by `X`: its claimant (a tuple, plus one); the window's change in values (`GW_DW`) and in the
+/// bindings past it (`GW_DN`), 32-bit sums (the device's atomic adds); its entering values' list (`GW_LIST`: a value
+/// entry plus one, 0 at its end; each value's next in its row, `VR_LINK`), linked by `settle` in any order and sorted
+/// by the group's lane (`window`), so its links are its values' alone.
+pub const SET_GCAP_AT: usize = BODY_AT + 8;
+pub const GW_DW: usize = SET_SUM;
+pub const GW_DN: usize = SET_C0;
+pub const GW_LIST: usize = SET_CPLACE;
+/// A group entry's row past its key `X` (8 bytes a slot): which of the cache's record and `G`'s row held the group
+/// before (`HAS_*`), its window's values and bindings past it before (`w0 | n0 << 32`; a rederive's: none), the
+/// window's room this step, its far end and its extreme before, its entering values (a 32-bit sum, `settle`'s); then
+/// the lane's: its values and bindings past them after, its extreme after, its fate (`FATE_*`); `scan`'s places: `G`'s
+/// rows' and its rederive candidate's.
+pub const GR_HAS: usize = 0;
+pub const GR_S0: usize = 1;
+pub const GR_CAP: usize = 2;
+pub const GR_FAR0: usize = 3;
+pub const GR_G0: usize = 4;
+pub const GR_NE: usize = 5;
+pub const GR_S1: usize = 6;
+pub const GR_G1: usize = 7;
+pub const GR_FATE: usize = 8;
+pub const GR_GP: usize = 9;
+pub const GR_CAND: usize = 10;
+pub const GR_SLOTS: usize = 11;
+pub const HAS_REC: i64 = 1;
+pub const HAS_G0: i64 = 2;
+/// A group's fate: its window kept, the group gone (no binding left), or to rederive (its window emptied while
+/// bindings lay past it: no `G` row this pass, a candidate for the rederive pass).
+pub const FATE_KEEP: u32 = 0;
+pub const FATE_GONE: u32 = 1;
+pub const FATE_REDERIVE: u32 = 2;
+/// A windowed value's entry's row past `(X, x)`: its next in its group's entering list (`GW_LIST`'s) and its group
+/// entry.
+pub const VR_LINK: usize = 0;
+pub const VR_GROUP: usize = 1;
+pub const VR_SLOTS: usize = 2;
+
+/// The set's layout: its table's entries, its rows' width (8 bytes a column), its group table's entries.
+#[derive(Clone, Copy)]
+struct SetL {
+    cap: usize,
+    width: usize,
+    gcap: usize,
+}
+
+impl SetL {
+    fn of(set: &[u8]) -> SetL {
+        SetL { cap: word::<u32>(set, SET_CAP_AT) as usize, width: word::<u32>(set, SET_WIDTH_AT) as usize, gcap: word::<u32>(set, SET_GCAP_AT) as usize }
+    }
+    fn row(&self, h: usize) -> usize {
+        set_row_at(self.cap, self.width, h)
+    }
+    fn gslot(&self, g: usize, w: usize) -> usize {
+        set_row_at(self.cap, self.width, self.cap) + 4 * (SET_WORDS * g + w)
+    }
+    fn grow(&self, g: usize) -> usize {
+        set_row_at(self.cap, self.width, self.cap) + 4 * SET_WORDS * self.gcap + 8 * self.width * g
+    }
+}
+
+/// The set's bytes past its header: the table and its rows, then the group table and its rows.
+pub const fn set_bytes(cap: usize, width: usize, gcap: usize) -> usize {
+    set_row_at(cap, width, cap) + gcap * (4 * SET_WORDS + 8 * width)
+}
+
+/// A windowed head's aggregate (S4c): its operator, its key's columns, its `M` (the cache's entries' name), `G`'s
+/// entry and output (in the group), and its window's first room (its record's `AR_CAP0`).
+#[derive(Clone, Copy)]
+struct Win {
+    op: u32,
+    nx: usize,
+    m: u32,
+    ge: usize,
+    gout: u32,
+    cap0: u32,
+}
+
+/// Tuple `t`'s windowed head's aggregate, when it ends at one in group `group` (`end_of` checked `G` bound there).
+fn win_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<Win> {
+    let Some(End::Head { st, out, e: Some(ge), .. }) = end_of(chb, rels, t, p, group) else { return None };
+    if !windowed(&st) {
+        return None;
+    }
+    let (item, a) = (word::<u32>(chb, ch::chain_at(chb, t[T_CHAIN] as usize) + 36) as usize, ((st.rel & 0xFF) / ch::AGG_PARTS) as usize);
+    Some(Win { op: head_op(&st), nx: st.arity - 1, m: st.rel, ge, gout: out, cap0: ch::agg_word(chb, item, a, ch::AR_CAP0) })
+}
+
+/// Tuple `j`'s group key, when it ends at a windowed head: its `G`'s output and its row (`X` its first columns).
+fn group_key(env: &Env<'_>, rels: &[u8], fin: &[u8], j: usize, p: u32, group: u32) -> Option<(u32, Row)> {
+    let t = tuple(fin, j);
+    let Some(End::Head { st, out, .. }) = end_of(env.chb, rels, &t, p, group) else { return None };
+    windowed(&st).then(|| (out, row_of(env, &t, &st)))
+}
+
+/// The group table's entry holding `G`'s output `gout`'s group `x`, probed from its hash: its entry, or `None` at the
+/// first empty one.
+#[allow(clippy::too_many_arguments)] // The head's reads, as `find` takes them, and the key.
+fn group_find(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], gout: u32, x: &[i64], p: u32, group: u32) -> Option<usize> {
+    let l = SetL::of(set);
+    let mask = l.gcap - 1;
+    let mut g = row_hash(gout, x) as usize & mask;
+    loop {
+        let k = word::<u32>(set, l.gslot(g, SET_CLAIM));
+        if k == 0 {
+            return None;
+        }
+        if group_key(env, rels, fin, k as usize - 1, p, group).is_some_and(|(o, r)| o == gout && r[..x.len()] == *x) {
+            return Some(g);
+        }
+        g = (g + 1) & mask;
+    }
+}
+
+/// Tuple `i`'s group entry when it claimed one (its head windowed), with its aggregate and its row.
+fn group_claimant(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p: u32, group: u32) -> Option<(Win, usize, Row)> {
+    let t = tuple(fin, i);
+    if t[T_TAG] >> TAG_SHIFT != K_HEAD {
+        return None;
+    }
+    let w = win_of(env.chb, rels, &t, p, group)?;
+    let (_, row) = group_key(env, rels, fin, i, p, group)?;
+    let g = group_find(env, rels, fin, set, w.gout, &row[..w.nx], p, group)?;
+    (word::<u32>(set, SetL::of(set).gslot(g, SET_CLAIM)) == i as u32 + 1).then_some((w, g, row))
+}
+
+/// Group entry `g`'s slot `slot` (`GR_*`), its key `nx` columns.
+fn gr(set: &[u8], g: usize, nx: usize, slot: usize) -> i64 {
+    word::<i64>(set, SetL::of(set).grow(g) + 8 * (nx + slot))
+}
+fn set_gr(set: &mut [u8], g: usize, nx: usize, slot: usize, v: i64) {
+    let at = SetL::of(set).grow(g) + 8 * (nx + slot);
+    set_word::<i64>(set, at, v);
+}
+/// Value entry `h`'s slot `slot` (`VR_*`), its row `(X, x)` of `nx + 1` columns.
+fn vr(set: &[u8], h: usize, nx: usize, slot: usize) -> i64 {
+    word::<i64>(set, SetL::of(set).row(h) + 8 * (nx + 1 + slot))
+}
+fn set_vr(set: &mut [u8], h: usize, nx: usize, slot: usize, v: i64) {
+    let at = SetL::of(set).row(h) + 8 * (nx + 1 + slot);
+    set_word::<i64>(set, at, v);
+}
+
+/// A claimed value's count after: its count before (`SET_C0`, `settle`'s) and its signs' sum.
+fn value_c1(set: &[u8], h: usize) -> i64 {
+    i64::from(word::<u32>(set, slot_at(h, SET_C0))) + i64::from(word::<u32>(set, slot_at(h, SET_SUM)) as i32)
+}
+
+/// `HEAD_READS`, then the stage's cache (a windowed head's windows).
+const HEAD_READS_CACHE: [usize; 7 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_VALS, H_CACHE];
+
+/// `groups`: a lane a tuple; a group's claimant (its head windowed): the group's state before, one probe of the
+/// cache's group table by `(M, X)` (none: a new group, its room `cap₀`), into its entry's row. A rederive pass's group is
+/// built fresh (nothing before) at twice its room; a cold run's keeps no window.
+fn head_groups(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let w = wave_p(c);
+    let table = c.table;
+    let (r, [fin, set]) = c.views(HEAD_READS_CACHE, [H_IN, H_SET]);
+    let (env, rels, cache) = (henv(table, &r, w.group), r[2], r[6 + OUTS]);
+    for i in tile.items() {
+        let Some((wn, g, row)) = group_claimant(&env, rels, fin, set, i, w.p, w.group) else { continue };
+        let rec = if keeps(w.mode) { window::gfind(cache, wn.m, &row[..wn.nx]) } else { None };
+        let (has, s0, cap, far, g0) = match rec {
+            Some(e) => {
+                let has = HAS_REC | if window::gf(cache, e, window::GE_FLAGS) & window::GF_G != 0 { HAS_G0 } else { 0 };
+                let (cap, g0) = (i64::from(window::gf(cache, e, window::GE_CAP)), window::gv(cache, e, window::GE_G));
+                if w.mode == MODE_REDERIVE {
+                    (has, 0, 2 * cap, 0, g0)
+                } else {
+                    let s0 = i64::from(window::gf(cache, e, window::GE_W)) | i64::from(window::gf(cache, e, window::GE_N)) << 32;
+                    (has, s0, cap, window::gv(cache, e, window::GE_FAR), g0)
+                }
+            }
+            None => (0, 0, i64::from(wn.cap0), 0, 0),
+        };
+        for (slot, v) in [(GR_HAS, has), (GR_S0, s0), (GR_CAP, cap), (GR_FAR0, far), (GR_G0, g0), (GR_NE, 0)] {
+            set_gr(set, g, wn.nx, slot, v);
+        }
+    }
+}
+
+/// `settle` of a windowed value's claimant (its count's sum done): in a group with bindings past its window, a value
+/// past its far end moves the group's `n` alone; any other its support before (one probe of the cache's value table;
+/// none in a rederive, whose group is fresh), its support after written where the window holds it (a value whose
+/// support reaches 0 stays in its heap, dead, its entry's support 0), and it enters the window (its support leaves 0:
+/// the group's `w` up one, the value linked into its entering list) or leaves it (`w` down one). No row of it is
+/// written: its group's lane writes `G`. Whether its count went below 0.
+#[allow(clippy::too_many_arguments)]
+fn settle_windowed(env: &Env<'_>, rels: &[u8], fin: &mut [u8], set: &mut [u8], cache: &mut [u8], i: usize, wn: &Win, k: &Key, mode: u32, p: u32, group: u32) -> bool {
+    let row = &k.row[..k.arity];
+    let h = find(env, rels, fin, set, k.port, row, p, group).expect("a claimant's entry");
+    let (x, v) = (&row[..wn.nx], row[wn.nx]);
+    let g = group_find(env, rels, fin, set, wn.gout, x, p, group).expect("a value's group");
+    set_vr(set, h, wn.nx, VR_GROUP, g as i64);
+    set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | NOROW);
+    let l = SetL::of(set);
+    let n0 = (gr(set, g, wn.nx, GR_S0) as u64 >> 32) as u32;
+    let sum = word::<u32>(set, slot_at(h, SET_SUM));
+    let add = |set: &mut [u8], at: usize, d: u32| set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(d));
+    if mode != MODE_REDERIVE && n0 > 0 && window::farther(wn.op, v, gr(set, g, wn.nx, GR_FAR0)) {
+        add(set, l.gslot(g, GW_DN), sum);
+        set_word::<u32>(set, slot_at(h, SET_C0), 0);
+        set_word::<u32>(set, slot_at(h, SET_SUM), 0);
+        return true;
+    }
+    let e = if keeps(mode) && mode != MODE_REDERIVE { window::vfind(cache, wn.m, x, v) } else { None };
+    let c0 = e.map_or(0, |e| i64::from(window::support(cache, e)));
+    let c1 = c0 + i64::from(sum as i32);
+    if c1 < 0 {
+        return false;
+    }
+    set_word::<u32>(set, slot_at(h, SET_C0), c0 as u32);
+    if let Some(e) = e.filter(|_| c0 > 0) {
+        window::set_support(cache, e, c1 as u32);
+    }
+    if c0 == 0 && c1 > 0 {
+        add(set, l.gslot(g, GW_DW), 1);
+        let at = l.gslot(g, GW_LIST);
+        let next = word::<u32>(set, at);
+        set_word::<u32>(set, at, h as u32 + 1);
+        set_vr(set, h, wn.nx, VR_LINK, i64::from(next));
+        let ne = l.grow(g) + 8 * (wn.nx + GR_NE);
+        add(set, ne, 1);
+    } else if c0 > 0 && c1 == 0 {
+        add(set, l.gslot(g, GW_DW), u32::MAX);
+    }
+    true
+}
+
+/// `room`: one item, in a pass that keeps windows. The step's need, from its groups' claimants: a group the cache does
+/// not hold (and a rederive's) a heap of `HEAP_ROOM` times its room, a new group entry, and a value entry an entering
+/// value at most. The window laid out again when it does not hold them (`window::needs`), the cache grown to it.
+fn head_room(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let w = wave_p(c);
+    if !keeps(w.mode) {
+        return;
+    }
+    let table = c.table;
+    let layout = {
+        let (r, []) = c.views(HEAD_READS_ENDS_CACHE, []);
+        let env = henv(table, &r, w.group);
+        let (rels, fin, set, cache) = (r[2], r[6 + OUTS], r[7 + OUTS], r[8 + OUTS]);
+        let (mut nx, mut ng, mut nv, mut need, mut any) = (0usize, 0usize, 0usize, 0usize, false);
+        for i in 0..frame_len(fin) {
+            let Some((wn, g, _)) = group_claimant(&env, rels, fin, set, i, w.p, w.group) else { continue };
+            any = true;
+            nx = nx.max(wn.nx);
+            let has = gr(set, g, wn.nx, GR_HAS);
+            nv += gr(set, g, wn.nx, GR_NE) as u32 as usize;
+            if has & HAS_REC == 0 || w.mode == MODE_REDERIVE {
+                ng += usize::from(has & HAS_REC == 0);
+                need += 8 * (window::HEAP_ROOM as usize) * gr(set, g, wn.nx, GR_CAP) as usize;
+            }
+        }
+        if any { window::needs(cache, nx, ng, nv, need).map(|l| (l, window::reach(cache, &l))) } else { None }
+    };
+    if let Some((l, reach)) = layout {
+        if !c.reach(H_CACHE, reach) {
+            return;
+        }
+        let ([], [cache]) = c.views([], [H_CACHE]);
+        window::relayout(cache, &l);
+    }
+}
+
+/// `HEAD_READS_ENDS`, then the stage's cache.
+const HEAD_READS_ENDS_CACHE: [usize; 9 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_VALS, H_IN, H_SET, H_CACHE];
+
+/// Value entry `at + 1`'s value, and its next in its group's entering list (0: its end).
+fn entering(set: &[u8], at: u32, nx: usize) -> (i64, u32) {
+    let h = at as usize - 1;
+    (word::<i64>(set, SetL::of(set).row(h) + 8 * nx), vr(set, h, nx, VR_LINK) as u32)
+}
+
+/// A group's entering list from `head` (a value entry plus one), sorted in place nearest first: a bottom-up merge sort
+/// of its links (O(m log m), no room past them; its order its values', distinct in a group, so any claim order sorts it
+/// to the same links). Its head after.
+fn sort_entering(set: &mut [u8], mut head: u32, nx: usize, op: u32) -> u32 {
+    let mut k = 1usize;
+    while head != 0 {
+        let (mut p, mut tail, mut first, mut merges) = (head, 0u32, 0u32, 0usize);
+        while p != 0 {
+            merges += 1;
+            let (mut q, mut ps) = (p, 0usize);
+            while ps < k && q != 0 {
+                ps += 1;
+                q = entering(set, q, nx).1;
+            }
+            let mut qs = k;
+            while ps > 0 || (qs > 0 && q != 0) {
+                let from_p = ps > 0 && (qs == 0 || q == 0 || !window::nearer(op, entering(set, q, nx).0, entering(set, p, nx).0));
+                let e = if from_p {
+                    ps -= 1;
+                    let e = p;
+                    p = entering(set, p, nx).1;
+                    e
+                } else {
+                    qs -= 1;
+                    let e = q;
+                    q = entering(set, q, nx).1;
+                    e
+                };
+                if tail == 0 {
+                    first = e;
+                } else {
+                    set_vr(set, tail as usize - 1, nx, VR_LINK, i64::from(e));
+                }
+                tail = e;
+            }
+            p = q;
+        }
+        set_vr(set, tail as usize - 1, nx, VR_LINK, 0);
+        head = first;
+        if merges <= 1 {
+            break;
+        }
+        k *= 2;
+    }
+    head
+}
+
+/// Group entry `g`'s heap's live end (`near`: its extreme; else its far end), its dead values there popped and their
+/// entries let go (each once): the value, and the heap's length after; `None` for a heap of no live value.
+fn live_end(cache: &mut [u8], g: usize, wn: &Win, x: &[i64], mut len: usize, near: bool) -> (Option<i64>, usize) {
+    let h = window::Heap::of(cache, g, wn.op);
+    while len > 0 {
+        let v = if near { h.near_end(cache) } else { h.far_end(cache, len) };
+        let e = window::vfind(cache, wn.m, x, v).expect("a heap's value has its entry");
+        if window::support(cache, e) > 0 {
+            return (Some(v), len);
+        }
+        window::vremove(cache, e);
+        len = if near { h.pop_near(cache, len).1 } else { h.pop_far(cache, len).1 };
+    }
+    (None, 0)
+}
+
+/// Group entry `g`'s heap emptied, each value's entry let go (a group gone, or to rederive: every value in it dead).
+fn empty_heap(cache: &mut [u8], g: usize, wn: &Win, x: &[i64]) {
+    let (h, len) = (window::Heap::of(cache, g, wn.op), window::gf(cache, g, window::GE_LEN) as usize);
+    let mut len = len;
+    while len > 0 {
+        let v = h.near_end(cache);
+        let e = window::vfind(cache, wn.m, x, v).expect("a heap's value has its entry");
+        window::vremove(cache, e);
+        len = h.pop_near(cache, len).1;
+    }
+    window::set_gf(cache, g, window::GE_LEN, 0);
+}
+
+/// `window`: a lane a tuple; a group's claimant (its head windowed), once its values settled: its entering list sorted
+/// in place, nearest first (`sort_entering`); then, in a pass that keeps windows, on its group's heap in the cache (a new
+/// group's added; a rederive's given its doubled room): rebuilt from its live values when its dead pass them; each
+/// entering value into the window while it has room, else past its far end's live value (that one dropped: its support
+/// into `n`), else itself past it (its support into `n`); its extreme its near end's live value. Gone with no value left
+/// and none past; to rederive with none left and bindings past it (its heap emptied). A cold run's group: its extreme
+/// the list's first. The work: the list's sort, O(log cap) an entering value, each dead or dropped value popped once.
+fn head_window(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let w = wave_p(c);
+    let table = c.table;
+    let (r, [fin, set, cache]) = c.views(HEAD_READS, [H_IN, H_SET, H_CACHE]);
+    let (env, rels) = (henv(table, &r, w.group), r[2]);
+    for i in tile.items() {
+        let Some((wn, g, row)) = group_claimant(&env, rels, fin, set, i, w.p, w.group) else { continue };
+        let (nx, op, x) = (wn.nx, wn.op, &row[..wn.nx]);
+        let l = SetL::of(set);
+        let s0 = gr(set, g, nx, GR_S0) as u64;
+        let (w0, n0) = (s0 as u32, (s0 >> 32) as u32);
+        let w1 = i64::from(w0) + i64::from(word::<u32>(set, l.gslot(g, GW_DW)) as i32);
+        let mut n = i64::from(n0) + i64::from(word::<u32>(set, l.gslot(g, GW_DN)) as i32);
+        let ne = i64::from(gr(set, g, nx, GR_NE) as u32);
+        assert!(w1 >= ne && n >= 0, "a window's values and the bindings past it");
+        let ents = sort_entering(set, word::<u32>(set, l.gslot(g, GW_LIST)), nx, op);
+        set_word::<u32>(set, l.gslot(g, GW_LIST), ents);
+        let cap = gr(set, g, nx, GR_CAP);
+        let (mut fate, mut g1) = (FATE_KEEP, 0i64);
+        let mut live: i64;
+        if !keeps(w.mode) {
+            // A cold run: its extreme the nearest value.
+            assert!(ents != 0, "a cold group's value");
+            (live, g1) = (w1, entering(set, ents, nx).0);
+        } else {
+            let e = match window::gfind(cache, wn.m, x) {
+                Some(e) if w.mode == MODE_REDERIVE => {
+                    window::regroup(cache, e, cap as u32);
+                    e
+                }
+                Some(e) => e,
+                None => window::gadd(cache, wn.m, x, cap as u32),
+            };
+            let heap = window::Heap::of(cache, e, op);
+            let mut len = window::gf(cache, e, window::GE_LEN) as usize;
+            // Its live values, the entering ones still out: those before, less those that left.
+            live = w1 - ne;
+            if len as i64 - live > live {
+                len = window::rebuild(cache, e, op, wn.m, x);
+            }
+            let mut at = ents;
+            while at != 0 {
+                let (v, next) = entering(set, at, nx);
+                let sup = value_c1(set, at as usize - 1);
+                at = next;
+                let room = live < cap || {
+                    let (far, l2) = live_end(cache, e, &wn, x, len, false);
+                    len = l2;
+                    let far = far.expect("a full window's far end");
+                    let nearer = window::nearer(op, v, far);
+                    if nearer {
+                        // Its far end dropped: its support past the window.
+                        let fe = window::vfind(cache, wn.m, x, far).expect("a live value's entry");
+                        n += i64::from(window::support(cache, fe));
+                        window::vremove(cache, fe);
+                        len = heap.pop_far(cache, len).1;
+                        live -= 1;
+                    }
+                    nearer
+                };
+                // Its entry looked up after the far end's dead values went (one may be its own).
+                let held = window::vfind(cache, wn.m, x, v);
+                match (room, held) {
+                    // Into the window: a value its heap holds dead takes its support again; another is pushed.
+                    (true, Some(ve)) => window::set_support(cache, ve, sup as u32),
+                    (true, None) => {
+                        len = heap.push(cache, len, v);
+                        window::vadd(cache, wn.m, x, v, sup as u32);
+                    }
+                    // Past it: its support into `n` (a dead value of the heap stays dead).
+                    (false, _) => n += sup,
+                }
+                live += i64::from(room);
+            }
+            window::set_gf(cache, e, window::GE_LEN, len as u32);
+            if live == 0 {
+                fate = if n == 0 { FATE_GONE } else { FATE_REDERIVE };
+                assert!(fate != FATE_REDERIVE || w.mode != MODE_REDERIVE, "a rederived group holds a value");
+                empty_heap(cache, e, &wn, x);
+                if fate == FATE_GONE {
+                    window::gremove(cache, e);
+                } else {
+                    window::set_gf(cache, e, window::GE_W, 0);
+                    window::set_gf(cache, e, window::GE_N, n as u32);
+                }
+            } else {
+                let (near, l2) = live_end(cache, e, &wn, x, len, true);
+                let (far, l3) = live_end(cache, e, &wn, x, l2, false);
+                g1 = near.expect("a window's extreme");
+                window::set_gf(cache, e, window::GE_LEN, l3 as u32);
+                window::set_gf(cache, e, window::GE_W, live as u32);
+                window::set_gf(cache, e, window::GE_N, n as u32);
+                window::set_gv(cache, e, window::GE_G, g1);
+                window::set_gv(cache, e, window::GE_FAR, far.expect("a window's far end"));
+                let flags = window::gf(cache, e, window::GE_FLAGS);
+                window::set_gf(cache, e, window::GE_FLAGS, flags | window::GF_G);
+            }
+        }
+        assert!(live <= i64::from(u32::MAX) && n <= i64::from(u32::MAX), "a window's counts in 32 bits");
+        for (slot, v) in [(GR_S1, live | n << 32), (GR_G1, g1), (GR_FATE, i64::from(fate))] {
+            set_gr(set, g, nx, slot, v);
+        }
+    }
+}
+
+/// A windowed group's rows (its fate's): `G`'s values before and after, each where it is written (none where equal);
+/// whether it is a rederive candidate. A rebuild (`MODE_BUILD`) writes none.
+#[derive(Clone, Copy)]
+struct GroupRows {
+    g: (Option<i64>, Option<i64>),
+    cand: bool,
+}
+
+impl GroupRows {
+    fn of(set: &[u8], wn: &Win, g: usize, mode: u32) -> GroupRows {
+        let nx = wn.nx;
+        if mode == MODE_BUILD {
+            return GroupRows { g: (None, None), cand: false };
+        }
+        let g0 = (gr(set, g, nx, GR_HAS) & HAS_G0 != 0).then(|| gr(set, g, nx, GR_G0));
+        match gr(set, g, nx, GR_FATE) as u32 {
+            FATE_GONE => GroupRows { g: (g0, None), cand: false },
+            FATE_REDERIVE => GroupRows { g: (None, None), cand: true },
+            _ => {
+                let g1 = gr(set, g, nx, GR_G1);
+                GroupRows { g: if g0 == Some(g1) { (None, None) } else { (g0, Some(g1)) }, cand: false }
+            }
+        }
+    }
+    fn rows(&self) -> u32 {
+        u32::from(self.g.0.is_some()) + u32::from(self.g.1.is_some())
+    }
+}
+
+/// A windowed group's places (`scan`'s, in the frame's order after its claimant's own): `G`'s rows' and its rederive
+/// candidate's (`UNPLACED`: none, or no room).
+fn place_group(set: &mut [u8], g: usize, wn: &Win, rows: &GroupRows, base: &mut [u32; OUTS], cbase: &mut u32) -> u64 {
+    let b = &mut base[wn.gout as usize];
+    let n = rows.rows();
+    let gp = if n == 0 { UNPLACED } else { *b };
+    let mut written = 0;
+    if n > 0 && *b != UNPLACED {
+        *b += n;
+        written = u64::from(n);
+    }
+    let cand = if rows.cand {
+        *cbase += 1;
+        *cbase - 1
+    } else {
+        UNPLACED
+    };
+    set_gr(set, g, wn.nx, GR_GP, i64::from(gp));
+    set_gr(set, g, wn.nx, GR_CAND, i64::from(cand));
+    written
+}
+
+/// `write` of a windowed group's claimant's group (its places `scan`'s): `G`'s rows, and its rederive candidate (`G`'s
+/// row before, by one probe of `G`'s before state: the seeded body chain's given step reads its key).
+fn write_group(c: &mut Ctx<'_, '_, '_>, i: usize, p: u32, group: u32, mode: u32) {
+    let table = c.table;
+    let (wn, row, rows, gp, cand) = {
+        let (r, []) = c.views(HEAD_READS_ENDS, []);
+        let env = henv(table, &r, group);
+        let (rels, fin, set) = (r[2], r[6 + OUTS], r[7 + OUTS]);
+        let Some((wn, g, row)) = group_claimant(&env, rels, fin, set, i, p, group) else { return };
+        let rows = GroupRows::of(set, &wn, g, mode);
+        let cand = rows.cand.then(|| {
+            let s = env.state(wn.ge, rel(rels, wn.ge, RL_BEFORE)).expect("G's before state");
+            (gr(set, g, wn.nx, GR_CAND) as u32, held_in(&s, &row[..wn.nx]).expect("a rederived group's G row"))
+        });
+        (wn, row, rows, gr(set, g, wn.nx, GR_GP) as u32, cand)
+    };
+    if gp != UNPLACED {
+        let mut out = row;
+        let ([], [runs]) = c.views([], [H_RUNS + wn.gout as usize]);
+        let mut at = gp;
+        for (v, diff) in [(rows.g.0, -1), (rows.g.1, 1)] {
+            if let Some(v) = v {
+                out[wn.nx] = v;
+                runs_set_in(runs, at, &out[..=wn.nx], diff);
+                at += 1;
+            }
+        }
+    }
+    if let Some((k, id)) = cand.filter(|&(k, _)| k != UNPLACED) {
+        let ([], [cands]) = c.views([], [H_CANDS]);
+        for (w, v) in [wn.ge as u32, id.get(), 0, UNPLACED, 0, CS_REDERIVE, 0, 0].into_iter().enumerate() {
+            set_cand(cands, k as usize, w, v);
+        }
+    }
+}
+
 pub const HEAD_PHASES: &[TwinPhase] = &[
     TwinPhase { name: "count", items: head_items, run: head_count, again: None },
     TwinPhase { name: "size", items: |_| 1, run: head_size, again: None },
     TwinPhase { name: "claim", items: head_items, run: head_claim, again: None },
+    TwinPhase { name: "groups", items: head_items, run: head_groups, again: None },
     TwinPhase { name: "settle", items: head_items, run: head_settle, again: None },
+    TwinPhase { name: "room", items: |_| 1, run: head_room, again: None },
+    TwinPhase { name: "window", items: head_items, run: head_window, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: head_scan, again: None },
     TwinPhase { name: "write", items: head_items, run: head_write, again: None },
 ];

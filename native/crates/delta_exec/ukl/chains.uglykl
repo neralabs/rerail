@@ -232,6 +232,8 @@ UKL_INLINE bool ch_is_agg(Kf k, CBlk ch, uint32_t id) { return state_get(k.t, k.
 
 // An aggregate's record's word, its shared variable `i`, its context's steps (a bit a key).
 UKL_INLINE uint32_t ch_ar(CBlk ch, uint32_t r, uint32_t at) { return U32(ch, r + at); }
+// Whether the planner plans a chain of wave `w`: a cross-file chain's but a seeded body chain's (S4c).
+UKL_INLINE bool ch_planned(uint32_t w) { return w != CH_WAVE_SINGLE && w != CH_WAVE_SINGLE_CONTEXT && w != CH_WAVE_SINGLE_BODY && w != CH_WAVE_REDERIVE; }
 UKL_INLINE int64_t ch_ar_x(CBlk ch, uint32_t r, uint32_t i) { return I64(ch, r + CH_AR_X + 8u * i); }
 UKL_INLINE uint64_t ch_ar_steps(CBlk ch, uint32_t r) { return U64(ch, r + CH_AR_STEPS); }
 UKL_INLINE int64_t ch_ar_k(CBlk ch, uint32_t r) { return (int64_t)(int32_t)U32(ch, r + CH_AR_K); }
@@ -324,6 +326,7 @@ UKL_LARGE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m, 
         U32(ch, r + CH_AR_TMASK) = 0u;
         U32(ch, r + CH_AR_CCHAINS) = 0u;
         U32(ch, r + CH_AR_BCHAINS) = 0u;
+        U32(ch, r + CH_AR_CAP0) = CH_AGG_CAP0;
         U64(ch, r + CH_AR_STEPS) = 0u;
         a++;
     }
@@ -415,6 +418,9 @@ UKL_LARGE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m, 
         if (!single)
             for (uint32_t id = probe_next(&p7); id != NONE; id = probe_next(&p7))
                 if (ch_sk(k, id) == ka && ch_sj(k, id) >= 0 && !ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) bchains++;
+        // A `min` or `max`'s body: its seeded chain too (S4c: its rederive).
+        uint32_t aop = ch_ar(ch, r, CH_AR_OP);
+        if (!single && (aop == CH_AGG_MIN || aop == CH_AGG_MAX)) bchains++;
         U32(ch, r + CH_AR_NX) = nx;
         U32(ch, r + CH_AR_CMASK) = cmask;
         U32(ch, r + CH_AR_TMASK) = tmask;
@@ -680,6 +686,13 @@ UKL_LARGE void ch_measure(Kf k, Blk ch, uint32_t item) {
             uint32_t w = ch_chain_words(ps, pc, ph);
             if (w > words) words = w;
             if (ps > most) most = ps;
+            // A `min` or `max` body's seeded chain: its given step more, of `G`'s columns (`X`, then its value).
+            uint32_t aop = ch_ar(ch, g, CH_AR_OP);
+            if (part == CH_PART_BODY && !single && (aop == CH_AGG_MIN || aop == CH_AGG_MAX)) {
+                uint32_t ws = ch_chain_words(ps + 1u, pc + ch_ar(ch, g, CH_AR_NX) + 1u, ph);
+                if (ws > words) words = ws;
+                if (ps + 1u > most) most = ps + 1u;
+            }
             if (pt > tr) tr = pt;
             chains += n;
         }
@@ -898,6 +911,11 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         }
     }
     bool recheck = v.part == CH_PART_RULE && !single && v.c == reads + 1u;
+    // A `min` or `max` body's last chain is its seeded chain (S4c): its group's key given, a rederive candidate's row of
+    // `G` before, then the body over the after side, its head the body's.
+    uint32_t aop = v.part == CH_PART_BODY ? ch_ar(ch, v.r, CH_AR_OP) : 0u;
+    bool rederive = (aop == CH_AGG_MIN || aop == CH_AGG_MAX) && !single && v.c == reads + 1u;
+    bool given = recheck || rederive;
     CW(0u) = (uint32_t)m;
     CW(1u) = (uint32_t)rule;
     CW(2u) = (uint32_t)head;
@@ -905,9 +923,9 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
     CW(4u) = term_at;
     uint32_t wave = single ? CH_WAVE_SINGLE : recheck ? CH_WAVE_RECHECK : CH_WAVE_CROSS;
     if (v.part == CH_PART_CONTEXT) wave = single ? CH_WAVE_SINGLE_CONTEXT : CH_WAVE_CONTEXT;
-    if (v.part == CH_PART_BODY) wave = single ? CH_WAVE_SINGLE_BODY : CH_WAVE_BODY;
+    if (v.part == CH_PART_BODY) wave = single ? CH_WAVE_SINGLE_BODY : rederive ? CH_WAVE_REDERIVE : CH_WAVE_BODY;
     CW(5u) = wave;
-    CW(6u) = n + (recheck ? 1u : 0u);
+    CW(6u) = n + (given ? 1u : 0u);
     CW(7u) = 0u;
     CW(8u) = head_arity;
     CW(9u) = item;
@@ -952,6 +970,30 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         width = 1u;
         first = false;
     }
+    if (rederive) {
+        // The given step: the candidate's row id in frame column 0, a row of `G`'s before state (the group's extreme
+        // before, which its window held): its key `X` bound there, its value read by none (`_`).
+        uint32_t nx = ch_ar(ch, v.r, CH_AR_NX);
+        CW(s) = CH_OP_GIVEN;
+        CW(s + 1u) = ch_agg_rel(item, ch_ar(ch, v.r, CH_AR_A), CH_AGG_G);
+        CW(s + 2u) = nx + 1u;
+        CW(s + 3u) = CH_WHERE_TRACE | CH_SIDE_BEFORE << 8u;
+        CW(s + 4u) = ch_ar(ch, v.r, CH_AR_K);
+        CW(s + 5u) = 0xFFFFFFFDu;
+        CW(s + 6u) = 0u;
+        CW(s + 7u) = 0u;
+        for (uint32_t i = 0u; i <= nx; i++) {
+            uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * i;
+            int64_t val = i < nx ? ch_ar_x(ch, v.r, i) : 0;
+            CW(e) = i < nx ? CH_TAG_BIND : CH_TAG_WILD;
+            CW(e + 1u) = i < nx ? ch_loc(0u, CH_SRC_TRACE, i) : 0u;
+            CW(e + 2u) = (uint32_t)val;
+            CW(e + 3u) = (uint32_t)((uint64_t)val >> 32u);
+        }
+        s += CH_STEP_WORDS + CH_COL_WORDS * (nx + 1u);
+        width = 1u;
+        first = false;
+    }
     for (uint32_t p = 0u; p < n; p++) {
         // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
         // variable (`ch_is_test`); else the first step left in key order (an aggregate's step that waits, after those
@@ -960,7 +1002,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         if (p == 0u && term_at != NONE) {
             q = term_at;
         } else {
-            bool lead = p > 0u || term_at != NONE || recheck;
+            bool lead = p > 0u || term_at != NONE || given;
             for (uint32_t x = 0u; x < n && q == NONE && lead; x++)
                 if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, v, o, s, x, single, recheck, head)) q = x;
             if (q == NONE) {
@@ -1187,6 +1229,7 @@ DELTA_ONE(chains_names)
     U32(ch, CH_AGGS_AT) = 0u;
     U32(ch, CH_NAGGS_AT) = 0u;
     U32(ch, CH_SAGGS_AT) = 0u;
+    U32(ch, CH_DERIVES_AT) = 0u;
 }
 
 // `count`: a lane a rule. Its aggregates (R14: its steps of kind `agg`), in its item.
@@ -1477,6 +1520,7 @@ UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
     if (wave == CH_WAVE_BODY) return 5u;
     if (wave == CH_WAVE_SINGLE_CONTEXT) return 6u;
     if (wave == CH_WAVE_SINGLE_BODY) return 7u;
+    if (wave == CH_WAVE_REDERIVE) return 8u;
     return U32(ch, o + 16u) == NONE ? 1u : 2u;
 }
 
@@ -1666,7 +1710,7 @@ DELTA_ONE(chains_finish)
     uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, fwhy = 0u, frule = 0u, widest = 0u, unported = 0u, maps = 0u;
     int32_t fm = 0;
     // Each list's count, then its place and the chains it holds so far (no private array: eight words each).
-    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u, n5 = 0u, n6 = 0u, n7 = 0u, rounds = 0u;
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u, n5 = 0u, n6 = 0u, n7 = 0u, n8 = 0u, rounds = 0u;
     // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, `scan`'s).
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
@@ -1702,16 +1746,16 @@ DELTA_ONE(chains_finish)
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), l = ch_list_of(ch, o);
             if (counted && l == 3u) continue;
-            if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else if (l == 3u) n3++; else if (l == 4u) n4++; else if (l == 5u) n5++; else if (l == 6u) n6++; else n7++;
+            if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else if (l == 3u) n3++; else if (l == 4u) n4++; else if (l == 5u) n5++; else if (l == 6u) n6++; else if (l == 7u) n7++; else n8++;
             if (l == 2u && ch_round_chain(ch, rules, dir, o)) rounds++;
         }
     }
     // The aggregates' contexts' chains, then their bodies' (R14), one list past the recheck chains; a single-file rule's
     // aggregates' the same, one list past it.
     uint32_t p0 = slist, p1 = p0 + 4u * n0, p2 = p1 + 4u * n1, p3 = p2 + 4u * n2, p4 = p3 + 4u * n3, p5 = p4 + 4u * n4;
-    uint32_t p6 = p5 + 4u * n5, p7 = p6 + 4u * n6;
+    uint32_t p6 = p5 + 4u * n5, p7 = p6 + 4u * n6, p8 = p7 + 4u * n7;
     // The terms past the round chains: from `rounds` on.
-    uint32_t f0 = 0u, f1 = 0u, f2 = rounds, f3 = 0u, f4 = 0u, f5 = 0u, f6 = 0u, f7 = 0u, fr = 0u;
+    uint32_t f0 = 0u, f1 = 0u, f2 = rounds, f3 = 0u, f4 = 0u, f5 = 0u, f6 = 0u, f7 = 0u, f8 = 0u, fr = 0u;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u), why = U32(ch, at + 12u);
         if (why != 0u) {
@@ -1742,7 +1786,8 @@ DELTA_ONE(chains_finish)
             else if (l == 4u) U32(ch, p4 + 4u * f4++) = chain + x;
             else if (l == 5u) U32(ch, p5 + 4u * f5++) = chain + x;
             else if (l == 6u) U32(ch, p6 + 4u * f6++) = chain + x;
-            else U32(ch, p7 + 4u * f7++) = chain + x;
+            else if (l == 7u) U32(ch, p7 + 4u * f7++) = chain + x;
+            else U32(ch, p8 + 4u * f8++) = chain + x;
             for (uint32_t q = 0u; q < steps; q++) s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
             // Past the steps, its head: counted when its relation is (an aggregate's context's, and `min` and `max`'s
             // values', always: they project).
@@ -1767,6 +1812,8 @@ DELTA_ONE(chains_finish)
     U32(ch, CH_ALIST_AT) = p4;
     U32(ch, CH_SAGGS_AT) = n6 + n7;
     U32(ch, CH_SALIST_AT) = p6;
+    U32(ch, CH_DERIVES_AT) = n8;
+    U32(ch, CH_DLIST_AT) = p8;
     if (fwhy != 0u) {
         U32(ch, CH_WHY_AT) = fwhy;
         I32(ch, CH_MODULE_AT) = fm;
@@ -2457,7 +2504,7 @@ UKL_INLINE void po_line(Kf k, Blk ch, Blk memo, CBlk rels, Blk sc, uint32_t x, u
     uint32_t term_at = U32(ch, o + 16u), wave = U32(ch, o + 20u), it = U32(ch, o + 36u), cn = U32(ch, o + 40u);
     uint32_t due = U32(memo, e + PO_ME_DUE);
     U32(memo, e + PO_ME_DUE) = PO_DUE_NONE;
-    if (wave == CH_WAVE_SINGLE || wave == CH_WAVE_SINGLE_CONTEXT || wave == CH_WAVE_SINGLE_BODY || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) {
+    if (!ch_planned(wave) || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) {
         U32(memo, e + PO_ME_STATE) = PO_PLANNED_NONE;
         return;
     }
@@ -2601,7 +2648,7 @@ UKL_INLINE void pl_fold(Kf k, CBlk ch, CBlk rels, Blk memo, uint32_t x) {
     uint32_t e = PO_MEMO_AT + PO_MEMO_ENTRY * x, o = U32(ch, U32(ch, CH_DIR_AT) + 4u * x);
     U32(memo, e + PO_ME_DUE) = PO_DUE_NONE;
     uint32_t term_at = U32(ch, o + 16u), wave = U32(ch, o + 20u), it = U32(ch, o + 36u), steps = U32(ch, o + 24u);
-    if (wave == CH_WAVE_SINGLE || wave == CH_WAVE_SINGLE_CONTEXT || wave == CH_WAVE_SINGLE_BODY || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) return;
+    if (!ch_planned(wave) || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) return;
     PoLine l = po_line_of(k, ch, rels, (CBlk)memo, x, o);
     if (l.ok == 0u) return;
     bool ran_now = pl_seen((CBlk)memo, e, 0u) != 0u;

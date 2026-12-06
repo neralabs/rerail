@@ -1,6 +1,7 @@
 //! The harness on the toy operators (`crate::toys`), each flawed copy failing the one law it breaks (B3).
 
 use super::*;
+use crate::cache::cache_facts;
 use crate::toys::*;
 
 fn chain(seed: u64) -> Chain {
