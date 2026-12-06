@@ -9127,6 +9127,16 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     }
     // Decision 0742 §2: the strata's ancestors, for their views of the chunk, bound before the jobs' ambient is taken.
     let _seen = rerail_prof::code_rule_dsl::logic::profile::bind(StrataSeen::of(&sccs, &deps));
+    // Scope `access::Observed` (decision 0706) per program/phase so one phase's view walks (e.g. `field` col 1)
+    // do not trigger wasted `FieldRows::new` / index builds ahead in other phases that never read that index.
+    let _obs_phase = {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        for out in f0.outputs() {
+            out.hash(&mut h);
+        }
+        rerail_prof::code_rule_dsl::logic::profile::bind(crate::code_rule_dsl::logic::access::ObservedPhase(h.finish()))
+    };
     let ambient = Ambient::here();
     // Requests are posted, not waited for (`RERAIL_ASK_ASYNC=off`: waited), where strata retire from the scoreboard,
     // and in the loop where strata are kept across runs (no scoreboard, decision 0077 §4): a stratum that asks is

@@ -125,10 +125,12 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
     if seen.is_empty() {
         return;
     }
+    let phase = access::current_phase();
     let o = crate::code_rule_dsl::logic::run::local::<Observed>();
-    let mut o = o.0.lock().unwrap();
+    let mut guard = o.0.lock().unwrap();
+    let map = guard.entry(phase).or_default();
     for (a, u) in seen {
-        o.entry(a).or_default().add(u);
+        map.entry(a).or_default().add(u);
     }
 }
 
@@ -224,19 +226,23 @@ pub(super) fn items(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<
     if !on() {
         return Vec::new();
     }
+    let phase = access::current_phase();
     let Some(o) = crate::code_rule_dsl::logic::run::local_if_any::<Observed>() else { return Vec::new() };
     if trace() {
-        let all = o.0.lock().unwrap();
-        for (a, u) in all.iter().filter(|(a, _)| reads.contains(&a.rel)) {
-            let held = held(&a.rel).map(|r| (r.n, r.view.is_some(), r.in_block().is_some()));
-            eprintln!("RERAIL_INDEX_TRACE level wants {a:?} {u:?} held {held:?} pays {:?}", held.map(|(n, _, _)| access::pays(&a.kind, n as u64, *u)));
+        let guard = o.0.lock().unwrap();
+        if let Some(all) = guard.get(&phase) {
+            for (a, u) in all.iter().filter(|(a, _)| reads.contains(&a.rel)) {
+                let held = held(&a.rel).map(|r| (r.n, r.view.is_some(), r.in_block().is_some()));
+                eprintln!("RERAIL_INDEX_TRACE level wants {a:?} {u:?} held {held:?} pays {:?}", held.map(|(n, _, _)| access::pays(&a.kind, n as u64, *u)));
+            }
         }
     }
-    // Each read relation's range of the run's accesses (ordered by relation, its least kind the empty order), in
-    // the map's order: every access of the run walked under the lock, the level's strata's scans (`observe`)
+    // Each read relation's range of this phase's accesses (ordered by relation, its least kind the empty order), in
+    // the map's order: every access of the phase walked under the lock, the level's strata's scans (`observe`)
     // waited on it (the 50-file data layer, 316 samples blocked).
     let wanted: Vec<(Access, Use)> = {
-        let all = o.0.lock().unwrap();
+        let guard = o.0.lock().unwrap();
+        let Some(all) = guard.get(&phase) else { return Vec::new() };
         reads
             .iter()
             .flat_map(|rel| all.range(Access { rel: rel.clone(), kind: Kind::Order(Vec::new()) }..).take_while(move |(a, _)| a.rel == *rel))
@@ -328,7 +334,7 @@ pub fn built() -> [u64; 5] {
 
 /// The run's observed use so far, by index (for tests and the profile).
 pub fn observed() -> BTreeMap<Access, Use> {
-    crate::code_rule_dsl::logic::run::local_if_any::<Observed>().map(|o| o.0.lock().unwrap().clone()).unwrap_or_default()
+    crate::code_rule_dsl::logic::run::local_if_any::<Observed>().map(|o| o.merged()).unwrap_or_default()
 }
 
 /// Whether the level's builds ahead run: `RERAIL_INDEX_AHEAD=off` builds none (a measurement aid: membership tests
@@ -341,7 +347,7 @@ pub(super) fn on() -> bool {
 /// Tests: adds `u` to the run's observed use of `a`.
 #[cfg(test)]
 pub(super) fn seed_observed(a: Access, u: Use) {
-    crate::code_rule_dsl::logic::run::local::<Observed>().0.lock().unwrap().entry(a).or_default().add(u);
+    crate::code_rule_dsl::logic::run::local::<Observed>().record(a, u);
 }
 
 /// Tests: plans `plans` probed `rel`'s order on `cols` (sorted), its relation holding `rows` rows, in the bound layer.
