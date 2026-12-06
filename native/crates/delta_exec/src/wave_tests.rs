@@ -13,9 +13,27 @@ use std::collections::BTreeSet;
 /// reads `boot` across files: J3).
 #[test]
 fn p2_reads_p2() {
+    p2_reads_as_k0_does(crate::L0, "bootstrap-l0.rerail");
+}
+
+/// P2 over a document of aggregates gives the K0 pass's rows of it (§11): l0's rules for an aggregate on either side of
+/// `=`, an implied `count`, a value, and a body of each literal's kind, keyed under it.
+#[test]
+fn p2_reads_aggregates_as_k0_does() {
+    p2_reads_as_k0_does(
+        "n(x, c) :- e(x, _), c = count : { f(x, y), y > 2, !g(y) }.\nm(x) :- e(x, _), min y : { f(x, y), z = y + 1, w = @add(z, 1) } = 3.\nk(x, s) :- e(x, _), s = sum y : { f(x, y) }.\n",
+        "aggs.rerail",
+    );
+}
+
+/// P2, the program L1 made from l0, run as a program over document `text`'s tape, gives the K0 pass's rows of it,
+/// each once.
+fn p2_reads_as_k0_does(text: &str, path: &str) {
     let mut fx = Fx::new();
-    let d = fx.doc(crate::L0, "bootstrap-l0.rerail");
-    let p2 = fx.rows(&d, 1).unwrap();
+    let l0 = fx.doc(crate::L0, "bootstrap-l0.rerail");
+    let p2 = fx.rows(&l0, 1).unwrap();
+    let d = if text == crate::L0 { l0 } else { fx.doc(text, path) };
+    let want = fx.rows(&d, 1).unwrap();
     let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in p2.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut t = Trace::new(&shape(k)).unwrap();
@@ -23,11 +41,11 @@ fn p2_reads_p2() {
         heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs).unwrap());
     }
     let ch = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).unwrap();
-    assert_eq!((ch.answer.single, ch.answer.unported), (20, 0), "l0's twenty single-file rules, each its chain");
+    assert_eq!((ch.answer.single, ch.answer.unported), (crate::L0_RULES as u32 - 1, 0), "l0's single-file rules, each its chain");
     let doc = crate::k0::K0Doc { module: 1, src: fx.place(&d.ids.source), tape: fx.place(&d.ids.tape), syms: fx.place(&d.syms).block };
     let docs = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, &[doc]).unwrap();
     let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
-    let runs: [BlockId; crate::kform::RELATIONS.len()] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, p2[k].len() + 64));
+    let runs: [BlockId; crate::kform::RELATIONS.len()] = core::array::from_fn(|k| Trace::new(&shape(k)).unwrap().open(&mut fx.dir, want[k].len() + 64));
     single_file(&fx.ops, &mut fx.dir, &ch, docs.first, lang, &runs).unwrap();
     for k in 0..7 {
         let l = fx.dir.read("t", &[runs[k]]).unwrap();
@@ -39,7 +57,7 @@ fn p2_reads_p2() {
             })
             .collect();
         assert_eq!(got.len(), r.len(), "{}: each row once", RELATIONS[k].0);
-        assert_eq!(got, p2[k], "{}: P2's rows", RELATIONS[k].0);
+        assert_eq!(got, want[k], "{}: the K0 pass's rows", RELATIONS[k].0);
     }
 }
 

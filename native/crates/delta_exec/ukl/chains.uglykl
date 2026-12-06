@@ -233,6 +233,7 @@ UKL_INLINE void ch_measure(Kf k, Blk ch, uint32_t item) {
         uint32_t arity = ch_arity(k, m, rule, ak, aj);
         steps++;
         if (arity > CH_MAX_ARITY && why == 0u) why = CH_WHY_TOO_WIDE;
+        if (state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_AGG) && why == 0u) why = CH_WHY_AGG;
         if (state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_FN)) {
             // A function's step takes the room of the most entries its function or an inverse of it reads.
             uint32_t x = ch_fn_of(ch, state_get(k.t, k.step, id, 5u), arity == 0u ? 0u : arity - 1u);

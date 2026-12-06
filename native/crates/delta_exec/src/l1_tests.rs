@@ -192,10 +192,10 @@ fn a_run_takes_and_returns_pins() {
 
 /// A construct outside K0, refused through L1 as a delta operator, naming its node; no row written.
 #[test]
-fn k0_pass_refuses_an_aggregate_through_l1() {
+fn k0_pass_refuses_a_nested_aggregate_through_l1() {
     let mut bench = Bench::new().unwrap();
     let mut disk = Disk::new(&mut bench, "b6-agg");
-    disk.edit("e(1, 2).\nn(c) :- c = count : { e(_, _) }.\n", 30);
+    disk.edit("e(1, 2).\nn(c) :- c = count : { e(x, _), 0 = count : { e(_, x) } }.\n", 30);
     let e = disk.run(&mut bench).unwrap_err();
     assert!(e.contains("not K0") && e.contains(" rule "), "{e}");
     assert!(disk.inst.heads().iter().all(Option::is_none), "a refused document writes no row");

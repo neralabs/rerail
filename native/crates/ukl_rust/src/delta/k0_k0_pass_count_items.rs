@@ -45,7 +45,7 @@ pub unsafe fn k0_pass_count_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i326e0b3b69d29ec8(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i44503f69fa0c3c60(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

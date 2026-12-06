@@ -40,10 +40,11 @@ crate::params! {
 /// tape's bytes alone: a kernel makes it from the tape's header where the tape lies (`<ukl/delta/rr.h>`'s `rr_of`).
 pub const VIEW_WORDS: usize = 34;
 
-/// K-form's step kinds, which a pass writes as symbols: an atom, a negated atom, a comparison, and a function's call
+/// K-form's step kinds, which a pass writes as symbols: an atom, a negated atom, a comparison, a function's call
 /// (`fn`: `v = @f(a, …)` or `v = a + b`, its arguments `0..`, its result argument −1; the *Incremental Primitives* page,
-/// §9).
-pub const STEP_KINDS: [&str; 4] = ["atom", "not", "cmp", "fn"];
+/// §9), and an aggregate (`agg`: named by its operator, its value argument 0, its result argument −1, its body's
+/// literals keyed under it; §11).
+pub const STEP_KINDS: [&str; 5] = ["atom", "not", "cmp", "fn", "agg"];
 
 /// The slots.
 const SOURCE: usize = 0;

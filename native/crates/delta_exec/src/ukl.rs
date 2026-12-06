@@ -82,7 +82,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
-    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
+    Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_fn_case, k0_four_case, k0_agg_case, k0_refused_case, k0_agg_refused_case, k0_shape_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case, consolidate_patterns_case, consolidate_indexes_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
@@ -825,7 +825,22 @@ fn k0_shape_refused_case(dir: &mut Directory) -> Case {
 
 /// A run with a document past K0 between two that are: refused, the first refusal by document and node order named.
 fn k0_refused_case(dir: &mut Directory) -> Case {
-    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\nn(c) :- c = count : { e(_, _) }.\n", "q(1).\n"])
+    k0_launch(dir, &["e(1, 2).\n", "p(x) :- e(x, _).\nn(c) :- c = count : { e(x, _), 0 = count : { e(_, x) } }.\n", "q(1).\n"])
+}
+
+/// Aggregates (§11): on either side of `=`, an implied `count`, a value, and a body of each literal's kind keyed under
+/// its step, beside a comparison and a call.
+fn k0_agg_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &[
+        "e(1, 2).\n",
+        "n(x, c) :- e(x, _), c = count : { f(x, y), y > 2, !g(y) }.\nm(x) :- e(x, _), min y : { f(x, y), z = y + 1, w = @add(z, 1) } = 3, x < 4.\n",
+        "k(x, s) :- e(x, _), s = sum y : { f(x, y) }.\n",
+    ])
+}
+
+/// An aggregate compared by `>`: refused, named (the twin's reason 20), after a document of aggregates K0 reads.
+fn k0_agg_refused_case(dir: &mut Directory) -> Case {
+    k0_launch(dir, &["n(x, c) :- e(x, _), c = count : { f(x, _) }.\n", "p(x) :- e(x, _), count : { f(x, _) } > 1.\n"])
 }
 
 /// Documents of many statements (more than a round of the scan's group in one): every K0 form, repeated.
@@ -909,7 +924,7 @@ fn chains_l0_case(dir: &mut Directory) -> Case {
 fn chains_refused_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[
         ("a.rerail", "p(d, x) :- kind(d, x, \"atom\"), field(d, x, \"head\", h).\nr(x) :- q(x), !s(x, y).\nt(x) :- q(x), x < y.\n"),
-        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\nz(v) :- q(x), v = x + 1.\n"),
+        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\nz(v) :- q(x), v = x + 1.\ny(c) :- q(x), c = count : { s(x, _) }.\n"),
     ])
 }
 
@@ -2741,6 +2756,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("KIND_COMPARISON", Kind::Comparison as usize),
         ("KIND_FUNCTOR_CALL", Kind::FunctorCall as usize),
         ("KIND_BINARY_EXPRESSION", Kind::BinaryExpression as usize),
+        ("KIND_AGGREGATE", Kind::Aggregate as usize),
+        ("KIND_COUNT", Kind::Count as usize),
         ("KIND_SETTING", Kind::Setting as usize),
         ("FIELD_NAME", field("name")),
         ("FIELD_ARGUMENT", field("argument")),
@@ -2755,6 +2772,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("FIELD_LEFT", field("left")),
         ("FIELD_RIGHT", field("right")),
         ("FIELD_FUNCTION", field("function")),
+        ("FIELD_VALUE", field("value")),
+        ("FIELD_KEY", field("key")),
+        ("FIELD_SEPARATOR", field("separator")),
         // `rerail_delta_twins::k0`'s slots and control.
         ("K0_DOCS", k0_twin::DOCS),
         ("K0_ATOMS", k0_twin::ATOMS),
@@ -2796,6 +2816,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_N_NOT", ch_twin::N_NOT),
         ("CH_N_CMP", ch_twin::N_CMP),
         ("CH_N_FN", ch_twin::N_FN),
+        ("CH_N_AGG", ch_twin::N_AGG),
         ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
@@ -2847,6 +2868,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
+        ("CH_WHY_AGG", ch_twin::WHY_AGG as usize),
         ("CH_WHY_FN_UNKNOWN", ch_twin::WHY_FN_UNKNOWN as usize),
         ("CH_WHY_FN_UNBOUND", ch_twin::WHY_FN_UNBOUND as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),

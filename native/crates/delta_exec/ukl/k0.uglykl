@@ -197,7 +197,7 @@ UKL_INLINE void k0_put(UKL_PRIVATE Put* o, uint32_t r, int64_t a, int64_t b, int
 // symbols; control and the statement's place in its list (a hint's rule is found back along it).
 typedef struct Walk {
     Rr r;
-    int64_t d, atom, not_, cmp, fun, eq, shape, after, bound;
+    int64_t d, atom, not_, cmp, fun, eq, shape, after, bound, agg, count;
     CBlk ctl;
     uint32_t nd, item, doc;
 } Walk;
@@ -220,12 +220,12 @@ UKL_INLINE uint32_t k0_term(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
     return OK;
 }
 
-// An argument list's arguments, as step `k`'s of clause `c`.
-UKL_INLINE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t list, UKL_PRIVATE uint32_t* bad) {
+// An argument list's arguments, as step `(k, j)`'s of clause `c`.
+UKL_INLINE uint32_t k0_args(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, int32_t j, uint32_t list, UKL_PRIVATE uint32_t* bad) {
     int32_t i = 0;
     RR_CHILDREN(&w->r, list, a) {
         if (!rr_counted(&w->r, a)) continue;
-        PUT(2u, w->d, c, k, -1, i++, a);
+        PUT(2u, w->d, c, k, j, i++, a);
         TRY(k0_term(w, o, a, bad));
     }
     return OK;
@@ -239,21 +239,22 @@ UKL_INLINE uint32_t k0_relation(UKL_PRIVATE const Walk* w, uint32_t n, UKL_PRIVA
     return OK;
 }
 
-// An atom's or a negated atom's step `i` of clause `c` (`kind`: its step kind's symbol), and its arguments.
-UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
+// An atom's or a negated atom's step `(i, j)` of clause `c` (`kind`: its step kind's symbol), and its arguments.
+UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int32_t j, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
     int64_t rel;
     TRY(k0_relation(w, a, &rel, bad));
-    PUT(1u, w->d, c, i, -1, kind, rel);
+    PUT(1u, w->d, c, i, j, kind, rel);
     uint32_t list = rr_child(&w->r, a, FIELD_ARGUMENTS);
-    return list == NONE ? OK : k0_args(w, o, c, i, list, bad);
+    return list == NONE ? OK : k0_args(w, o, c, i, j, list, bad);
 }
 
 // The UKL version's control, past the twin's header (its facts read only the refusal and what was placed): the step
-// kinds' symbols and a hint's setting's and waits' (6 words), `fn`'s and `=`'s (2 words), each document's statements (one word a
+// kinds' symbols and a hint's setting's and waits' (6 words), `fn`'s and `=`'s (2 words), `agg`'s and `count`'s (2
+// words), each document's statements (one word a
 // document) and their total, then each statement's places by relation (`R` words a statement), then each statement's
 // document and node (2 words).
 #define K0_KINDS_AT K0_PLACES_AT
-#define K0_DOCN_AT (K0_PLACES_AT + 32u)
+#define K0_DOCN_AT (K0_PLACES_AT + 40u)
 
 UKL_INLINE CBlk k0_docs(CBlk t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
 UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
@@ -305,6 +306,96 @@ UKL_INLINE uint32_t k0_shape(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint
     return OK;
 }
 
+// A literal of clause `c` at key `(i, j)` (`k0::statement`'s `literal`): an atom, a negated atom, a comparison or a
+// function's call. An aggregate compared by `=` writes nothing here: `*agg` is its comparison, for the caller.
+UKL_INLINE uint32_t k0_lit(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int32_t j, uint32_t l, UKL_PRIVATE uint32_t* agg, UKL_PRIVATE uint32_t* bad) {
+    UKL_PRIVATE const Rr* r = &w->r;
+    uint32_t lk = rr_kind(r, l);
+    *agg = NONE;
+    if (lk == KIND_ATOM) return k0_atom(w, o, c, i, j, w->atom, l, bad);
+    if (lk == KIND_NEGATION) {
+        uint32_t a = rr_child(r, l, FIELD_OPERAND);
+        if (a == NONE) REFUSE(l, 9u);
+        if (rr_kind(r, a) != KIND_ATOM) REFUSE(a, 10u);
+        return k0_atom(w, o, c, i, j, w->not_, a, bad);
+    }
+    if (lk != KIND_COMPARISON) REFUSE(l, 13u);
+    uint32_t op = rr_child(r, l, FIELD_OPERATOR);
+    if (op == NONE) REFUSE(l, 11u);
+    uint32_t lt = rr_child(r, l, FIELD_LEFT), rt = rr_child(r, l, FIELD_RIGHT);
+    uint32_t rk = rt == NONE ? 0u : rr_kind(r, rt), lkk = lt == NONE ? 0u : rr_kind(r, lt);
+    // An aggregate on either side: the caller's, compared by `=` alone.
+    if (rk == KIND_AGGREGATE || lkk == KIND_AGGREGATE) {
+        if (k0_text(w, op) != w->eq) REFUSE(rk == KIND_AGGREGATE ? rt : lt, 20u);
+        *agg = l;
+        return OK;
+    }
+    // `v = @f(a, …)` and `v = a + b`: a function's call (`fn`), named by the function or the operator, its arguments
+    // `0..` and its result `v` argument −1.
+    if ((rk == KIND_FUNCTOR_CALL || rk == KIND_BINARY_EXPRESSION) && k0_text(w, op) == w->eq) {
+        if (lt == NONE) REFUSE(l, 12u);
+        if (rk == KIND_FUNCTOR_CALL) {
+            uint32_t f = rr_child(r, rt, FIELD_FUNCTION);
+            if (f == NONE) REFUSE(rt, 16u);
+            PUT(1u, w->d, c, i, j, w->fun, k0_text(w, f));
+            uint32_t list = rr_child(r, rt, FIELD_ARGUMENTS);
+            if (list != NONE) TRY(k0_args(w, o, c, i, j, list, bad));
+        } else {
+            uint32_t bo = rr_child(r, rt, FIELD_OPERATOR);
+            if (bo == NONE) REFUSE(rt, 17u);
+            PUT(1u, w->d, c, i, j, w->fun, k0_text(w, bo));
+            for (uint32_t x = 0u; x < 2u; x++) {
+                uint32_t a = rr_child(r, rt, x == 0u ? FIELD_LEFT : FIELD_RIGHT);
+                if (a == NONE) REFUSE(rt, 18u);
+                PUT(2u, w->d, c, i, j, x, a);
+                TRY(k0_term(w, o, a, bad));
+            }
+        }
+        PUT(2u, w->d, c, i, j, -1, lt);
+        return k0_term(w, o, lt, bad);
+    }
+    PUT(1u, w->d, c, i, j, w->cmp, k0_text(w, op));
+    for (uint32_t x = 0u; x < 2u; x++) {
+        uint32_t a = x == 0u ? lt : rt;
+        if (a == NONE) REFUSE(l, 12u);
+        PUT(2u, w->d, c, i, j, x, a);
+        TRY(k0_term(w, o, a, bad));
+    }
+    return OK;
+}
+
+// `v = agg` or `agg = v` (comparison `l`), clause `c`'s step `i`: the aggregate's step at `(i, -1)`, named by its operator
+// (`count` where it is implied), its value argument 0 and `v` argument −1; its body's literals at `(i, 0..)`.
+UKL_INLINE uint32_t k0_agg(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, uint32_t l, UKL_PRIVATE uint32_t* bad) {
+    UKL_PRIVATE const Rr* r = &w->r;
+    uint32_t lt = rr_child(r, l, FIELD_LEFT), rt = rr_child(r, l, FIELD_RIGHT);
+    bool right = rt != NONE && rr_kind(r, rt) == KIND_AGGREGATE;
+    uint32_t a = right ? rt : lt, v = right ? lt : rt;
+    if (v == NONE) REFUSE(l, 12u);
+    if (rr_child(r, a, FIELD_KEY) != NONE || rr_child(r, a, FIELD_SEPARATOR) != NONE) REFUSE(a, 21u);
+    uint32_t op = rr_child(r, a, FIELD_OPERATOR);
+    PUT(1u, w->d, c, i, -1, w->agg, op == NONE ? w->count : k0_text(w, op));
+    uint32_t x = rr_child(r, a, FIELD_VALUE);
+    if (x != NONE) {
+        PUT(2u, w->d, c, i, -1, 0, x);
+        TRY(k0_term(w, o, x, bad));
+    }
+    PUT(2u, w->d, c, i, -1, -1, v);
+    TRY(k0_term(w, o, v, bad));
+    uint32_t ab = rr_child(r, a, FIELD_BODY);
+    if (ab == NONE) REFUSE(a, 22u);
+    if (rr_kind(r, ab) != KIND_CONJUNCTION) REFUSE(ab, 8u);
+    int32_t j = 0;
+    RR_CHILDREN(r, ab, bl) {
+        if (!rr_counted(r, bl)) continue;
+        uint32_t inner;
+        TRY(k0_lit(w, o, c, i, j, bl, &inner, bad));
+        if (inner != NONE) REFUSE(bl, 19u);
+        j++;
+    }
+    return OK;
+}
+
 // Statement `c`'s rows (`k0::statement`): a hint's, else its head, then its body's literals in the order written.
 UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, UKL_PRIVATE uint32_t* bad) {
     UKL_PRIVATE const Rr* r = &w->r;
@@ -319,60 +410,16 @@ UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
     TRY(k0_relation(w, h, &rel, bad));
     PUT(0u, w->d, c, rel);
     uint32_t list = rr_child(r, h, FIELD_ARGUMENTS);
-    if (list != NONE) TRY(k0_args(w, o, c, -1, list, bad));
+    if (list != NONE) TRY(k0_args(w, o, c, -1, -1, list, bad));
     uint32_t b = rr_child(r, c, FIELD_BODY);
     if (b == NONE) return OK;
     if (rr_kind(r, b) != KIND_CONJUNCTION) REFUSE(b, 8u);
     int32_t i = 0;
     RR_CHILDREN(r, b, l) {
         if (!rr_counted(r, l)) continue;
-        uint32_t lk = rr_kind(r, l);
-        if (lk == KIND_ATOM) TRY(k0_atom(w, o, c, i, w->atom, l, bad));
-        else if (lk == KIND_NEGATION) {
-            uint32_t a = rr_child(r, l, FIELD_OPERAND);
-            if (a == NONE) REFUSE(l, 9u);
-            if (rr_kind(r, a) != KIND_ATOM) REFUSE(a, 10u);
-            TRY(k0_atom(w, o, c, i, w->not_, a, bad));
-        } else if (lk == KIND_COMPARISON) {
-            uint32_t op = rr_child(r, l, FIELD_OPERATOR);
-            if (op == NONE) REFUSE(l, 11u);
-            // `v = @f(a, …)` and `v = a + b`: a function's call (`fn`), named by the function or the operator, its
-            // arguments `0..` and its result `v` argument −1 (`k0::statement`).
-            uint32_t rt = rr_child(r, l, FIELD_RIGHT);
-            uint32_t rk = rt == NONE ? 0u : rr_kind(r, rt);
-            if ((rk == KIND_FUNCTOR_CALL || rk == KIND_BINARY_EXPRESSION) && k0_text(w, op) == w->eq) {
-                uint32_t v = rr_child(r, l, FIELD_LEFT);
-                if (v == NONE) REFUSE(l, 12u);
-                if (rk == KIND_FUNCTOR_CALL) {
-                    uint32_t f = rr_child(r, rt, FIELD_FUNCTION);
-                    if (f == NONE) REFUSE(rt, 16u);
-                    PUT(1u, w->d, c, i, -1, w->fun, k0_text(w, f));
-                    uint32_t list = rr_child(r, rt, FIELD_ARGUMENTS);
-                    if (list != NONE) TRY(k0_args(w, o, c, i, list, bad));
-                } else {
-                    uint32_t bo = rr_child(r, rt, FIELD_OPERATOR);
-                    if (bo == NONE) REFUSE(rt, 17u);
-                    PUT(1u, w->d, c, i, -1, w->fun, k0_text(w, bo));
-                    for (uint32_t j = 0u; j < 2u; j++) {
-                        uint32_t a = rr_child(r, rt, j == 0u ? FIELD_LEFT : FIELD_RIGHT);
-                        if (a == NONE) REFUSE(rt, 18u);
-                        PUT(2u, w->d, c, i, -1, j, a);
-                        TRY(k0_term(w, o, a, bad));
-                    }
-                }
-                PUT(2u, w->d, c, i, -1, -1, v);
-                TRY(k0_term(w, o, v, bad));
-                i++;
-                continue;
-            }
-            PUT(1u, w->d, c, i, -1, w->cmp, k0_text(w, op));
-            for (uint32_t j = 0u; j < 2u; j++) {
-                uint32_t a = rr_child(r, l, j == 0u ? FIELD_LEFT : FIELD_RIGHT);
-                if (a == NONE) REFUSE(l, 12u);
-                PUT(2u, w->d, c, i, -1, j, a);
-                TRY(k0_term(w, o, a, bad));
-            }
-        } else REFUSE(l, 13u);
+        uint32_t agg;
+        TRY(k0_lit(w, o, c, i, -1, l, &agg, bad));
+        if (agg != NONE) TRY(k0_agg(w, o, c, i, agg, bad));
         i++;
     }
     return OK;
@@ -403,6 +450,8 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
     w->shape = (int64_t)U32(control, K0_KINDS_AT + 12u);
     w->after = (int64_t)U32(control, K0_KINDS_AT + 16u);
     w->bound = (int64_t)U32(control, K0_KINDS_AT + 20u);
+    w->agg = (int64_t)U32(control, K0_KINDS_AT + 32u);
+    w->count = (int64_t)U32(control, K0_KINDS_AT + 36u);
     w->ctl = (CBlk)control;
     w->nd = nd;
     w->item = item;
@@ -411,8 +460,9 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
 }
 
 // `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the step
-// kinds' symbols and a hint's setting's and waits' (the language's last seven names: `shape`, `after`, `bound`, then
-// `intern::STEP_KINDS`; 0 for none), the step kinds' first and `fn` past the waits; and `=`'s.
+// kinds' symbols and a hint's setting's and waits' (the language's last eight names: `shape`, `after`, `bound`, then
+// `intern::STEP_KINDS`; 0 for none), the step kinds' first, `fn` past the waits and `agg` past `=`; `=`'s; and
+// `count`'s, an implied aggregate's operator (the language's name for its token).
 DELTA_COUNT(k0_pass_docs_items) { return docs_len(k0_docs(t, p)); }
 DELTA_GROUPS(k0_pass_docs)
 {
@@ -421,11 +471,14 @@ DELTA_GROUPS(k0_pass_docs)
     if (!REACH(K0_CONTROL, k0_places(nd))) return;
     if (k == 0u && lid == 0u) {
         Atoms atoms = atoms_of(SLOT(K0_ATOMS));
-        for (uint32_t j = 0u; j < 7u; j++) {
-            Text x = rr_lang_name(lang, rr_lang_names(lang) - 7u + j);
+        for (uint32_t j = 0u; j < 8u; j++) {
+            Text x = rr_lang_name(lang, rr_lang_names(lang) - 8u + j);
             uint32_t id = atoms_find(atoms, x, atom_hash(x));
-            U32(control, K0_KINDS_AT + 4u * (j == 6u ? 6u : (j + 3u) % 6u)) = id == NONE ? 0u : id;
+            U32(control, K0_KINDS_AT + 4u * (j == 7u ? 8u : j == 6u ? 6u : (j + 3u) % 6u)) = id == NONE ? 0u : id;
         }
+        Text cn = rr_lang_name(lang, KIND_COUNT - 1u);
+        uint32_t cid = atoms_find(atoms, cn, atom_hash(cn));
+        U32(control, K0_KINDS_AT + 36u) = cid == NONE ? 0u : cid;
         // `=`, a function's call's comparison: the chain block's names' `CH_N_EQ`.
         Text eq = rr_lang_name(lang, rr_lang_names(lang) - CH_NAMES + CH_N_EQ);
         uint32_t eid = atoms_find(atoms, eq, atom_hash(eq));

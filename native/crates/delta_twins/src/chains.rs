@@ -89,7 +89,7 @@ pub const CHAIN_NAMES: [&str; 24] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
     "after", "bound",
 ];
-pub const NAMES: usize = CHAIN_NAMES.len() + 4;
+pub const NAMES: usize = CHAIN_NAMES.len() + crate::intern::STEP_KINDS.len();
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
@@ -102,6 +102,8 @@ pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
 /// A function's call (`fn`; R13, the *Incremental Primitives* page §9).
 pub const N_FN: usize = CHAIN_NAMES.len() + 3;
+/// An aggregate (`agg`; R14, the *Incremental Primitives* page §11).
+pub const N_AGG: usize = CHAIN_NAMES.len() + 4;
 /// The comparison `=`, which a function's call is read from (`v = @f(…)`).
 pub const N_EQ: usize = 7;
 const _: () = assert!(CHAIN_NAMES[N_EQ].len() == 1 && CHAIN_NAMES[N_EQ].as_bytes()[0] == b'=');
@@ -251,9 +253,11 @@ pub const WHY_NEG_RECURSIVE: u32 = 9;
 pub const WHY_FN_UNKNOWN: u32 = 10;
 /// A function's call whose arguments no earlier step binds, and that no inverse reads from its result.
 pub const WHY_FN_UNBOUND: u32 = 11;
+/// An aggregate, which the chains do not lower yet: R14's S3.
+pub const WHY_AGG: u32 = 12;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 12] = [
+pub const WHY: [&str; 13] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -266,6 +270,7 @@ pub const WHY: [&str; 12] = [
     "a negation of its own recursive part (recursion through negation: not stratified)",
     "a call of no function the table holds (the tape's are R15's, the world's R19's)",
     "a function's call whose arguments no earlier step binds",
+    "an aggregate (R14: its lowering is being built)",
 ];
 
 /// A location's word.
@@ -511,6 +516,9 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure 
         steps += 1;
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
+        }
+        if k.get(STEP, id, 4) == names[N_AGG] && why == 0 {
+            why = WHY_AGG;
         }
         if k.get(STEP, id, 4) == names[N_FN] {
             match fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)) {

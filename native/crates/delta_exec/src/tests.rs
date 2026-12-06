@@ -332,15 +332,53 @@ fn HAND(s: &dyn Fn(&str) -> i64) -> [Rows; 7] {
     ]
 }
 
-/// The K0 pass refuses what is not K0: an aggregate, a disjunction.
+/// The K0 pass refuses what is not K0: an aggregate inside an aggregate's body, an aggregate compared by other than `=`,
+/// a `join`'s `by` and `sep`, a disjunction; each naming why.
 #[test]
-fn k0_pass_refuses_an_aggregate() {
+fn k0_pass_refuses_what_is_not_k0() {
     let mut fx = Fx::new();
-    let doc = fx.doc("n(c) :- c = count : { e(_, _) }.\n", "agg.rerail");
-    let e = fx.rows(&doc, 1).expect_err("an aggregate is not K0");
-    assert!(e.contains("not K0"), "{e}");
+    for (text, why) in [
+        ("n(c) :- c = count : { e(x, _), 0 = count : { f(x, _) } }.\n", "an aggregate inside an aggregate's body"),
+        ("n(x) :- e(x, _), count : { f(x, _) } > 1.\n", "an aggregate compared by other than `=`"),
+        ("n(x, s) :- e(x, _), s = join y by y sep \",\" : { f(x, y) }.\n", "an aggregate's `by` or `sep`"),
+    ] {
+        let doc = fx.doc(text, "agg.rerail");
+        let e = fx.rows(&doc, 1).expect_err(why);
+        assert!(e.contains(why) && e.contains("not K0"), "{text}: {e}");
+    }
     let doc = fx.doc("n(x) :- e(x, _) ; e(_, x).\n", "or.rerail");
     assert!(fx.rows(&doc, 1).is_err());
+}
+
+/// An aggregate compared by `=` is read as a step of `agg` (the *Incremental Primitives* page §11): named by its
+/// operator (`count` where it is implied), its value argument 0 and its result argument −1, on either side of `=`; its
+/// body's literals steps of the same rule keyed under it, `(k, 0)`, `(k, 1)`, … in the order written; no comparison.
+#[test]
+fn k0_pass_reads_an_aggregate() {
+    let mut fx = Fx::new();
+    let text = "n(x, c) :- e(x, _), c = count : { f(x, y), y > 2 }.\nm(x, v) :- e(x, _), min y : { f(x, y), !g(y) } = v.\n";
+    let doc = fx.doc(text, "agg.rerail");
+    let rows = fx.rows(&doc, 1).expect("an aggregate compared by `=` is K0");
+    let s = |x: &str| fx.s(x);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    let aggs: Vec<&Vec<i64>> = rows[1].iter().filter(|r| r[4] == s("agg")).collect();
+    let mut ops: Vec<i64> = aggs.iter().map(|r| r[5]).collect();
+    ops.sort_unstable();
+    let mut want = vec![s("count"), s("min")];
+    want.sort_unstable();
+    assert_eq!(ops, want, "{aggs:?}");
+    for a in &aggs {
+        assert_eq!((a[2], a[3]), (1, -1), "the aggregate is the rule's step 1: {a:?}");
+        let args: std::collections::BTreeMap<i64, i64> = rows[2].iter().filter(|x| x[1] == a[1] && x[2] == 1 && x[3] == -1).map(|x| (x[4], x[5])).collect();
+        let (result, value) = if a[5] == s("count") { ("c", None) } else { ("v", Some(s("y"))) };
+        assert_eq!(var(args[&-1]), Some(s(result)), "{a:?}");
+        assert_eq!(args.get(&0).and_then(|&t| var(t)), value, "{a:?}");
+        // Its body: two literals at (1, 0) and (1, 1).
+        let body: Vec<(i64, i64)> = rows[1].iter().filter(|r| r[1] == a[1] && r[2] == 1 && r[3] >= 0).map(|r| (r[3], r[4])).collect();
+        let second = if a[5] == s("count") { s("cmp") } else { s("not") };
+        assert_eq!(body, vec![(0, s("atom")), (1, second)], "{a:?}");
+    }
+    assert!(rows[1].iter().all(|r| r[4] != s("cmp") || r[3] >= 0), "no comparison but the body's: {:?}", rows[1]);
 }
 
 
@@ -377,7 +415,7 @@ fn l0_is_k0() {
     let heads: BTreeSet<String> = rows[0].iter().map(|r| fx.atoms.name(&fx.dir, r[2])).collect();
     let kform: BTreeSet<String> = RELATIONS.iter().map(|(n, _)| n.to_string()).collect();
     assert!(heads.is_subset(&kform), "{heads:?}");
-    assert_eq!(rows[0].len(), crate::L0_RULES, "20 reader rules (7 for a function's call) and k_order's");
+    assert_eq!(rows[0].len(), crate::L0_RULES, "38 reader rules (7 for a function's call, 18 for an aggregate) and k_order's");
 }
 
 /// A document gone is retracted from the rows L1 kept, read in its output traces where they lie: its old tape is not

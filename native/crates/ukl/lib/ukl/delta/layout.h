@@ -272,6 +272,8 @@
 #define KIND_COMPARISON 27u
 #define KIND_FUNCTOR_CALL 31u
 #define KIND_BINARY_EXPRESSION 32u
+#define KIND_AGGREGATE 35u
+#define KIND_COUNT 105u
 #define KIND_SETTING 18u
 #define FIELD_NAME 2u
 #define FIELD_ARGUMENT 12u
@@ -286,6 +288,9 @@
 #define FIELD_LEFT 34u
 #define FIELD_RIGHT 36u
 #define FIELD_FUNCTION 39u
+#define FIELD_VALUE 11u
+#define FIELD_KEY 41u
+#define FIELD_SEPARATOR 42u
 #define K0_DOCS 0u
 #define K0_ATOMS 1u
 #define K0_CONTROL 2u
@@ -321,10 +326,11 @@
 #define CH_COL_WORDS 4u
 #define CH_MAX_STEPS 64u
 #define CH_MAX_ARITY 16u
-#define CH_NAMES 28u
+#define CH_NAMES 29u
 #define CH_N_NOT 25u
 #define CH_N_CMP 26u
 #define CH_N_FN 27u
+#define CH_N_AGG 28u
 #define CH_N_EQ 7u
 #define CH_N_AFTER 22u
 #define CH_N_BOUND 23u
@@ -376,6 +382,7 @@
 #define CH_WHY_BAD_OP 7u
 #define CH_WHY_BAD_TERM 8u
 #define CH_WHY_NEG_RECURSIVE 9u
+#define CH_WHY_AGG 12u
 #define CH_WHY_FN_UNKNOWN 10u
 #define CH_WHY_FN_UNBOUND 11u
 #define CH_WIDEST_AT 496u
