@@ -249,3 +249,13 @@
 {"id":"scala-lean-colon-arg-after-ascription","dialect":"scala","issue":"scala_lean wrapped ascription_expression in call_expression for trailing colon argument on 'ea: 2:\\n\\nd: /'","text":"ea: 2:\n\nd: /"}
 {"id":"scala-lean-constructor-annotation-newline","dialect":"scala","issue":"scala_lean kept '@' in constructor_annotation on 'class A @\\nfalsea' where tree-sitter-scala drops it","text":"class A @\nfalsea"}
 {"id":"scala-lean-def-decl-before-indented-line","dialect":"scala","issue":"scala_lean closed function_declaration before indented next line on 'def \\n<=\\n  ase9'","text":"def \n<=\n  ase9"}
+{"id":"swift-lean-minus-dot-keyword","dialect":"swift","issue":"swift_lean parsed '-.nil' as prefix_expression instead of refusing for navigation_expression","text":"-.nil"}
+{"id":"swift-lean-prefix-op-before-custom-op","dialect":"swift","issue":"swift_lean parsed '-.=a|zy' as nested prefix_expression instead of refusing for infix_expression","text":"-.=a|zy"}
+{"id":"swift-lean-hash-directive-prefix","dialect":"swift","issue":"swift_lean parsed '#ifinfix' as macro_invocation where tree-sitter-swift greedily scans '#if' directive","text":"\u000b#ifinfix"}
+{"id":"swift-lean-spaced-bracket-type-dot","dialect":"swift","issue":"swift_lean parsed '[u]\\x0c.tEnm' as collection_literal instead of array_type navigation","text":"[u]\f.tEnm"}
+{"id":"scala-lean-prefix-op-across-newline","dialect":"scala","issue":"scala_lean allowed prefix '+' across '\\r' in '+\\r/\\r\\r_'","text":"+\r/\r\r_"}
+{"id":"scala-lean-paren-bare-prefix-op","dialect":"scala","issue":"scala_lean parsed '(-)' in 'm>$<!-(-)' as parenthesized_expression instead of unit with error","text":"m>$<!-(-)"}
+{"id":"scala-lean-empty-splice-expression","dialect":"scala","issue":"scala_lean accepted empty '${}' in splice_expression on '   *= sx ${}\\n'","text":"   *= sx ${}\n"}
+{"id":"scala-lean-constructor-annotation-no-parens","dialect":"scala","issue":"scala_lean kept '@' on bare constructor_annotation 'class A @et0' without parens","text":"class A @et0"}
+{"id":"java-lean-requires-transitive-dot","dialect":"java","issue":"java_lean parsed 'requires transitive. ab.J ;' as scoped_identifier instead of refusing for requires_modifier","text":"module m.n { requires transitive. ab.J ; }\n"}
+{"id":"kotlin-lean-user-type-dot-after-newline","dialect":"kotlin","issue":"kotlin_lean continued user_type across newline before '.' on 'p is  Sik\\n.Aa.ereh\\n'","text":"p is  Sik\n.Aa.ereh\n"}

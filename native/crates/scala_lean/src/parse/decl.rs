@@ -401,6 +401,7 @@ impl P<'_> {
         }
         let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
+        let mut had_parens = false;
         if self.peek() == T::LParen && self.touching() {
             if self.kind_at(1) != T::RParen {
                 return self.refuse();
@@ -409,6 +410,10 @@ impl P<'_> {
                 let p = self.bump()?;
                 self.t.leaf(K::Arguments, f::NONE, p.start, p.end);
             }
+            had_parens = true;
+        }
+        if !had_parens && self.peek() != T::LParen {
+            return self.refuse();
         }
         self.close(a);
         Ok(())

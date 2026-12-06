@@ -395,10 +395,10 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
-            if nx.kind == T::Op && matches!(nx.code, op::EQ | op::COLON | op::MINUS | op::PLUS | op::BANG | op::TILDE) {
+            if nx.nl || nx.kind == T::RParen || (nx.kind == T::Op && matches!(nx.code, op::EQ | op::COLON | op::MINUS | op::PLUS | op::BANG | op::TILDE)) {
                 return self.refuse();
             }
-            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
+            if matches!(nx.kind, T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
                 if nx.kind == T::RBrace && nx.nl {
                     return self.refuse();
                 }
@@ -648,6 +648,9 @@ impl P<'_> {
         if b.kind == T::LBrace {
             self.t.token(K::TDollarLBrace, f::NONE, d.start, b.end);
             self.statements(Region::Brace, f::NONE)?;
+            if self.count == 0 {
+                return self.refuse();
+            }
             self.expect(T::RBrace)?;
         } else {
             self.t.token(K::TX24X5b, f::NONE, d.start, b.end);

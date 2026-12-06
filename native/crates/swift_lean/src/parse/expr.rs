@@ -509,7 +509,7 @@ impl<'a> P<'a> {
                 // Similarly, `_referenceable_operator` before `(` / `[` / `{` (call suffix) or `#`
                 // (`macro_invocation`) resolves via GLR dynamic precedence in tree-sitter-swift.
                 if t.kind != T::Dot {
-                    if matches!(self.peek(), T::DotDotDot | T::DotDotLt | T::Hash | T::LParen | T::LBracket)
+                    if matches!(self.peek(), T::DotDotDot | T::DotDotLt | T::Hash | T::LParen | T::LBracket | T::Custom)
                         || (self.peek() == T::LBrace && !self.no_lambda)
                     {
                         return self.refuse();
@@ -520,6 +520,7 @@ impl<'a> P<'a> {
                         }
                         let after = self.peek_at(2);
                         if self.kind_at(1) != T::Name
+                            || self.word_at(1) != 0
                             || (!after.nl && !matches!(after.kind, T::Eof | T::Semi | T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon))
                         {
                             return self.refuse();
@@ -718,7 +719,10 @@ impl<'a> P<'a> {
             T::Real => self.leaf(K::RealLiteral, f::NONE).map(|_| ()),
             T::Str => self.string_literal(),
             T::LParen => self.tuple_expression(),
-            T::LBracket if self.kind_at(1) == T::Name && self.kind_at(2) == T::RBracket && self.kind_at(3) == T::Dot && self.adjacent(2) => {
+            T::LBracket if self.kind_at(1) == T::Name && self.kind_at(2) == T::RBracket && self.kind_at(3) == T::Dot => {
+                if !self.adjacent(2) {
+                    return self.refuse();
+                }
                 // `[Name].member`: an array type, a navigation's target.
                 let n = self.open(K::ArrayType);
                 self.tk(K::TLBracket)?;
@@ -1157,6 +1161,11 @@ impl<'a> P<'a> {
             w::COLORLITERAL | w::FILELITERAL | w::IMAGELITERAL | w::AVAILABLE | w::UNAVAILABLE | w::IF | w::ELSE | w::ELSEIF | w::ENDIF
             | w::ERROR | w::WARNING | w::SOURCELOCATION => self.refuse(),
             _ => {
+                let name = self.peek_at(1);
+                let text = &self.src[name.start as usize..name.end as usize];
+                if text.starts_with(b"if") || text.starts_with(b"elseif") || text.starts_with(b"else") || text.starts_with(b"endif") {
+                    return self.refuse();
+                }
                 let n = self.open(K::MacroInvocation);
                 self.tk(K::THash)?;
                 self.simple_identifier()?;
