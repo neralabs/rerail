@@ -14620,10 +14620,10 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     if mode.as_deref() == Some("rules") {
         return Ok(None);
     }
-    if mode.as_deref() == Some("auto") {
+    let mut all = exec::executors();
+    if mode.as_deref() == Some("auto") || all.is_empty() {
         return swap_auto_only(v);
     }
-    let mut all = exec::executors();
     if all.is_empty() {
         return Ok(None);
     }
@@ -14647,9 +14647,9 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
             rel_readers[a.rel().index()].push(h);
         }
     }
-    // Fast skip: if no registered executor has any derived exit in `v`, skip About/strata/graph entirely.
+    // Fast skip: if no registered hand-written executor has any derived exit in `v`, fall through to generic `cone_vm`.
     if !all.iter().any(|e| e.exits().iter().any(|(n, _)| v.find(n).and_then(|a| v.rel_of(a)).is_some_and(|r| derived[r.index()]))) {
-        return Ok(None);
+        return swap_auto_only(v);
     }
     for rs in &mut rel_readers {
         rs.sort_unstable();
@@ -14831,7 +14831,7 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         matched.push((e, cone, reads));
     }
     if matched.is_empty() {
-        return Ok(None);
+        return swap_auto_only(v);
     }
     // What no rule makes now: every matched cone's relations but its exits.
     let gone: std::collections::BTreeSet<RelId> = matched.iter().flat_map(|(_, c, _)| c.relations.iter().copied().filter(|r| c.exits.binary_search(r).is_err())).collect();

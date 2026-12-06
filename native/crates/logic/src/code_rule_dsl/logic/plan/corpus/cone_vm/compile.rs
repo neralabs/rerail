@@ -602,7 +602,7 @@ pub fn discover_per_file_cones(
         exit_reads.insert(ex, ext.into_iter().collect());
     }
 
-    // Compute stable content digest of the cone's rules + exits + static facts.
+    // Compute stable content digest of the cone's rules + exits + ALL referenced static facts + kindsets!
     let digest = {
         use sha2::Digest as _;
         let mut h = sha2::Sha256::new();
@@ -621,6 +621,50 @@ pub fn discover_per_file_cones(
         for t in &rtexts {
             h.update(t.as_bytes());
             h.update(b"\n");
+        }
+        // Hash every stated fact table referenced by any rule in the cone (e.g. `references_given`,
+        // `references_sibling`, `references_field`, `references_include`, `references_exclude`, options, etc.)
+        // so two runs with different `.references` or fact tables NEVER share a cached `CompiledCone`!
+        h.update(b"--facts--\0");
+        let mut ref_fact_names: BTreeSet<String> = BTreeSet::new();
+        for &r in &live {
+            for rule in rules_by_head.get(&r).into_iter().flatten() {
+                for a in rule.reads() {
+                    let dep = a.rel();
+                    if !live.contains(&dep) {
+                        let dn = v.rel_name(dep);
+                        if has_facts(dn) {
+                            ref_fact_names.insert(dn.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        for fname in &ref_fact_names {
+            h.update(fname.as_bytes());
+            h.update(b"\0");
+            let mut frows: Vec<String> = Vec::new();
+            for f in v.all_facts() {
+                if v.text(f.name()) != fname {
+                    continue;
+                }
+                for row in f.rows() {
+                    let mut line = String::new();
+                    for cell in row {
+                        match cell {
+                            Cell::Int(i) => line.push_str(&format!("i{i}\t")),
+                            Cell::Str(a) => line.push_str(&format!("s{}\t", v.text(a))),
+                            Cell::Branded(b) => line.push_str(&format!("b{b:?}\t")),
+                        }
+                    }
+                    frows.push(line);
+                }
+            }
+            frows.sort();
+            for line in frows {
+                h.update(line.as_bytes());
+                h.update(b"\n");
+            }
         }
         h.finalize().into()
     };

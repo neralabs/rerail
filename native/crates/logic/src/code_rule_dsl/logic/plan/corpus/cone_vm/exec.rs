@@ -15,6 +15,9 @@ use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::Arc;
 
+/// Number of batch executions of compiled `cone_vm` executors (checked by oracle parity tests).
+pub static CONE_VM_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Output of one document inside a rayon shard (local node IDs, shard-local sym IDs).
 struct DocOut {
     doc_idx: usize,
@@ -1629,6 +1632,7 @@ impl Executor for CompiledCone {
         self.reads_static
     }
     fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        CONE_VM_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let batch = call.batch();
         let externals = load_batch_externals(self, call)?;
         let active: Vec<usize> = (0..batch.docs.len())
