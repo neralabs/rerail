@@ -622,6 +622,26 @@ fn set_keys(memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
     }
 }
 
+/// Where each of a line's key steps lies in its chain at byte `o` (`ME_KSTEP`; `NONE32` for a function's call, and for a
+/// step the chain does not hold).
+#[allow(clippy::too_many_arguments)]
+fn set_ksteps(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], o: usize, memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
+    let n = n.min(MAX_STEPS);
+    for y in 0..n {
+        set_word::<u32>(memo, e + ME_KSTEP + 4 * y, NONE32);
+    }
+    let mut s = o + 4 * CHAIN_WORDS;
+    for _ in 0..word::<u32>(ch, o + 24) as usize {
+        let key = (i64::from(word::<u32>(ch, s + 16) as i32), i64::from(word::<u32>(ch, s + 20) as i32));
+        if let Some(y) = (0..n).find(|&y| k.key(keys[y]) == key) {
+            if k.get(STEP, keys[y], 4) != names[N_FN] {
+                set_word::<u32>(memo, e + ME_KSTEP + 4 * y, s as u32);
+            }
+        }
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+}
+
 /// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
 /// the entries before `s` bound): a comparison, a negation or an atom that binds no variable and adds no row (`lower`'s
 /// filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the program derives,
@@ -1731,7 +1751,11 @@ pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
 /// Then the line's steps in key order (`key_steps`), a row id a word: written where the line is planned or folded, so
 /// a kernel's lane reads a step by its key place, not by walking the rule's steps again (O(x·n) a read).
 pub const ME_KEYS: usize = ME_OBS_MASK + 4 * MAX_STEPS;
-pub const MEMO_ENTRY: usize = ME_KEYS + 4 * MAX_STEPS;
+/// Then where each of those steps lies in the line's chain (a byte, `lower`'s words: its arity, then its columns' tags
+/// and values), `NONE32` for a function's call (its entries laid out apart): a kernel's lane reads a step's columns
+/// there, not by probing the rule's arguments and terms.
+pub const ME_KSTEP: usize = ME_KEYS + 4 * MAX_STEPS;
+pub const MEMO_ENTRY: usize = ME_KSTEP + 4 * MAX_STEPS;
 const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
 /// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
 /// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
@@ -2303,6 +2327,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         }
         let (keys, n) = key_steps(&k, m, rule);
         set_keys(memo, e, &keys, n);
+        set_ksteps(&k, &names, ch, o, memo, e, &keys, n);
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
             let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
@@ -2454,6 +2479,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         }
         let (keys, n) = key_steps(&k, m, rule);
         set_keys(memo, e, &keys, n);
+        set_ksteps(&k, &names, ch, o, memo, e, &keys, n);
         // The counts, folded: each run step's key place found by its key.
         let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
         // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's

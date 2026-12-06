@@ -29,6 +29,6 @@ pub unsafe fn plan_order_patterns_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(24).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6656 + lane * 8) as *mut u64).write_unaligned(p); } } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibaeb7c12f8f2d311(cx);
+		i2ae209fbc9bdf998(cx);
 	}
 }

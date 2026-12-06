@@ -580,8 +580,10 @@ UKL_LARGE int64_t wv_xvalue(Xt x, uint32_t l) {
 }
 UKL_INLINE int64_t wv_xval(Xt x, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
 
-// The proposing member's column that reads the join's column `c` (NONE: none, or no member proposed).
-UKL_INLINE uint32_t wv_pcol(Xt x, uint32_t c) {
+// The proposing member's column that reads the join's column `c` (NONE: none, or no member proposed). A call: inlined
+// twice into `wv_xprobe`'s loop (by `wv_xknown` and `wv_xv`), G13's back end crashed making `wave_source_count`'s
+// pipeline (XPC_ERROR_CONNECTION_INTERRUPTED, every time; found by stubbing each function it reaches in turn).
+UKL_LARGE uint32_t wv_pcol(Xt x, uint32_t c) {
     if (x.ps == NONE) return NONE;
     for (uint32_t q = 0u; q < st_arity(x.ch, x.ps); q++) {
         uint32_t en = st_col(x.ps, q), l = U32(x.ch, en + 4u);
