@@ -165,6 +165,38 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
   await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
 });
 
+test("activity tiles wait for their first read after Settings", async ({ page, rerail }) => {
+  const entered = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") !== "0", async route => {
+    entered.resolve();
+    await hold.promise;
+    await route.continue();
+  });
+
+  const tiles = ["Violations steered", "Sessions with violations logged", "Rules with violations logged"]
+    .map(name => content(page).getByRole("button", { name }));
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await expect(page.locator("#statusText")).toHaveText("Live");
+    await page.locator("#sidenav").getByRole("button", { name: "Overview" }).click();
+    await entered.promise;
+    await expect(content(page).getByRole("button", { name: "Rules on" })).toBeEnabled();
+    for (const tile of tiles) {
+      await expect(tile).toBeDisabled();
+      await expect(tile).toContainText("Loading…");
+      await expect(tile).not.toContainText(/\p{Decimal_Number}/u);
+    }
+  } finally {
+    hold.resolve();
+  }
+
+  for (const tile of tiles) {
+    await expect(tile).toBeEnabled();
+    await expect(tile).toContainText(/[1-9][\d,]* of [\d,]+/u);
+  }
+});
+
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
   await expect(tileValue(page, "steered")).toHaveText("30 of 53");
