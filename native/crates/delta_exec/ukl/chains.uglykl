@@ -393,7 +393,7 @@ UKL_LARGE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
 // not probed for each read (the rule's arguments twice, the terms up to four times): its steps in key order (words, the
 // first `CH_MAX_STEPS`), each one's arity (a byte at `CH_KEPT_AR`; `PO_ARGS_NONE`: not kept, past `PO_ARG_CELLS`
 // cells) and first cell (`CH_KEPT_AT`), each cell's term's tag (`CH_KEPT_TAG`; `CH_ARG_NONE`: no argument) and value
-// (`CH_KEPT_VAL`). Its steps' count.
+// (`CH_KEPT_VAL`); then the head's arguments (`CH_KEPT_HAR`..: `PO_ARGS_NONE` past `CH_MAX_ARITY`). Its steps' count.
 UKL_LARGE uint32_t ch_keep(Kf k, CBlk ch, int64_t m, int64_t rule, Blk b, uint32_t kat) {
     uint32_t n = 0u;
     for (uint32_t id = ch_next_step(k, m, rule, true, 0, 0); id != NONE; id = ch_next_step(k, m, rule, false, ch_sk(k, id), ch_sj(k, id))) {
@@ -417,6 +417,19 @@ UKL_LARGE uint32_t ch_keep(Kf k, CBlk ch, int64_t m, int64_t rule, Blk b, uint32
             I64(b, kat + CH_KEPT_VAL + 8u * at) = v;
             at++;
         }
+    }
+    uint32_t ha = ch_arity(k, m, rule, -1, -1);
+    if (ha > CH_MAX_ARITY) {
+        b[kat + CH_KEPT_HAR] = (uint8_t)PO_ARGS_NONE;
+        return n;
+    }
+    b[kat + CH_KEPT_HAR] = (uint8_t)ha;
+    for (uint32_t i = 0u; i < ha; i++) {
+        uint32_t a = ch_arg(k, m, rule, -1, -1, i);
+        int64_t v = 0;
+        uint32_t tag = a == NONE ? CH_ARG_NONE : ch_term(k, m, (int64_t)a, &v);
+        b[kat + CH_KEPT_HTAG + i] = (uint8_t)tag;
+        I64(b, kat + CH_KEPT_HVAL + 8u * i) = v;
     }
     return n;
 }
@@ -1297,7 +1310,12 @@ UKL_INLINE uint32_t po_term(Kf k, PoLine l, uint32_t x, uint32_t i, UKL_PRIVATE 
 }
 // Whether variable `v` is bound once the steps `placed` ran (the twin's `Line::bound`).
 UKL_INLINE bool po_bound(Kf k, PoLine l, int64_t v, uint64_t placed) {
-    if (l.recheck != 0u) {
+    if (l.recheck != 0u && l.memo[l.e + PO_ME_KEYS + CH_KEPT_HAR] != PO_ARGS_NONE) {
+        // The head's arguments where the memo entry keeps them (`ch_keep`'s).
+        uint32_t kh = l.e + PO_ME_KEYS;
+        for (uint32_t i = 0u, ha = l.memo[kh + CH_KEPT_HAR]; i < ha; i++)
+            if (l.memo[kh + CH_KEPT_HTAG + i] == CH_TAG_BIND && I64(l.memo, kh + CH_KEPT_HVAL + 8u * i) == v) return true;
+    } else if (l.recheck != 0u) {
         uint32_t ha = ch_arity(k, l.m, l.rule, -1, -1);
         for (uint32_t i = 0u; i < ha; i++) {
             uint32_t a = ch_arg(k, l.m, l.rule, -1, -1, i);

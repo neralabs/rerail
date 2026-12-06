@@ -623,7 +623,8 @@ fn set_keys(memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
 }
 
 /// A line's steps' arguments into its memo entry `e` (`ME_AR`..`ME_VAL`): `Line::term`'s tag and value of each, in key
-/// order then argument order (`ARG_NONE`: no argument), a step past `ARG_CELLS` cells marked `ARGS_NONE`.
+/// order then argument order (`ARG_NONE`: no argument), a step past `ARG_CELLS` cells marked `ARGS_NONE`; then the
+/// head's.
 #[allow(clippy::too_many_arguments)]
 fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
     let mut at = 0;
@@ -642,6 +643,17 @@ fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8]
             set_word::<i64>(memo, e + ME_VAL + 8 * at, v);
             at += 1;
         }
+    }
+    let ha = k.arity(m, rule, -1, -1);
+    if ha > MAX_ARITY {
+        memo[e + ME_KEYS + KEPT_HAR] = ARGS_NONE;
+        return;
+    }
+    memo[e + ME_KEYS + KEPT_HAR] = ha as u8;
+    for i in 0..ha {
+        let (tag, v) = k.arg(m, rule, -1, -1, i).map_or((ARG_NONE, 0), |t| { let (g, v) = k.term(m, t); (g as u8, v) });
+        memo[e + ME_KEYS + KEPT_HTAG + i] = tag;
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_HVAL + 8 * i, v);
     }
 }
 
@@ -1766,7 +1778,11 @@ pub const KEPT_AR: usize = 4 * MAX_STEPS;
 pub const KEPT_AT: usize = KEPT_AR + MAX_STEPS;
 pub const KEPT_TAG: usize = KEPT_AT + MAX_STEPS;
 pub const KEPT_VAL: usize = KEPT_TAG + ARG_CELLS;
-pub const KEPT_BYTES: usize = KEPT_VAL + 8 * ARG_CELLS;
+/// Then the head's arguments: its arity (a byte; `ARGS_NONE`: past `MAX_ARITY`), each one's tag and value.
+pub const KEPT_HAR: usize = KEPT_VAL + 8 * ARG_CELLS;
+pub const KEPT_HTAG: usize = KEPT_HAR + 8;
+pub const KEPT_HVAL: usize = KEPT_HTAG + MAX_ARITY;
+pub const KEPT_BYTES: usize = KEPT_HVAL + 8 * MAX_ARITY;
 pub const ME_AR: usize = ME_KEYS + KEPT_AR;
 pub const ME_AT: usize = ME_KEYS + KEPT_AT;
 pub const ME_TAG: usize = ME_KEYS + KEPT_TAG;
