@@ -62,8 +62,11 @@ pub struct ExternalRead {
     pub rel_id: usize,
     pub name: String,
     pub cols: Vec<ColType>,
-    /// Document column index if this input can be partitioned per-document (`doc`, `pkg`, `unpackaged`, `tape_error`, `guest_of`).
+    /// Document column index if this input can be partitioned per-document by `file_key`.
     pub doc_col: Option<usize>,
+    /// First `ColType::Node` column index (if any) so node-keyed external inputs (e.g. `proven_type`, `str`)
+    /// can be partitioned in O(rows) via `Batch::cell_at` into `ByDocIdx`!
+    pub node_col: Option<usize>,
 }
 
 /// Operand referencing either a register slot or a compile-time constant (`Int` or pre-interned `Sym` ID).
@@ -155,6 +158,10 @@ pub enum Op {
     NearestFromAnc { anc_reg: u8, ks: usize, node_reg: u8 },
     /// Scan all nodes `0..tape.n` with `near_ks[ks][l] != NONE`, binding `node_reg` and `anc_bind`.
     ScanNearest { ks: usize, node_reg: u8, anc_bind: ColBind },
+    /// Scan all nodes `0..tape.n` with `rr_inside_ks(n, a)` when neither `n` nor `a` is bound.
+    ScanInsideKs { ks: usize, node_reg: u8, anc_bind: ColBind },
+    /// Scan all nodes `0..tape.n` in `ks` for `rr_has_ks(n, a)` when neither `n` nor `a` is bound.
+    ScanHasKs { ks: usize, node_bind: ColBind, anc_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_near_child_ks(n, a, c, f)`.
     NearChildFromAnc { anc_reg: u8, ks: usize, node_reg: u8, child_bind: ColBind, field_id: Option<u16>, field_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_inside_ks(n, a)` (requires `in_ks(anc_reg, ks)`).
