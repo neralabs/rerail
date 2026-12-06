@@ -452,6 +452,10 @@ impl P<'_> {
                     && self.layout(AFTER_OPERAND | v::COLON_EOL)?.is_some() => {
                         break;
                     }
+                T::Id if t.code == w::UNDERSCORE && t.nl
+                    && self.layout(AFTER_OPERAND | v::COLON_EOL)?.is_some() => {
+                        break;
+                    }
                 _ => {}
             }
             match t.kind {
@@ -490,7 +494,7 @@ impl P<'_> {
                     self.type_arguments(f::TYPE_ARGUMENTS)?;
                     n = self.close(x);
                 }
-                T::Id if t.code == w::UNDERSCORE && !t.nl => {
+                T::Id if t.code == w::UNDERSCORE => {
                     // `f _`: a method value (the expression and a wildcard, unfielded).
                     self.t.refield(n, f::NONE);
                     let x = self.t.wrap(m, K::MethodValue, f::NONE);

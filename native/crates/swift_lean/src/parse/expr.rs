@@ -631,7 +631,7 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
+                        w::AS | w::IS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
                             return self.refuse();
                         }
                         w::UNSAFE if !self.peek_at(1).nl && matches!(self.kind_at(1), T::Name | T::LParen | T::Int | T::Str | T::LBracket) => {
@@ -1190,7 +1190,14 @@ impl<'a> P<'a> {
             _ => {
                 let name = self.peek_at(1);
                 let text = &self.src[name.start as usize..name.end as usize];
-                if text.starts_with(b"if") || text.starts_with(b"elseif") || text.starts_with(b"else") || text.starts_with(b"endif") {
+                if text.starts_with(b"if")
+                    || text.starts_with(b"elseif")
+                    || text.starts_with(b"else")
+                    || text.starts_with(b"endif")
+                    || text.starts_with(b"error")
+                    || text.starts_with(b"warning")
+                    || text.starts_with(b"sourceLocation")
+                {
                     return self.refuse();
                 }
                 let n = self.open(K::MacroInvocation);
