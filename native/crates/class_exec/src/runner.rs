@@ -162,6 +162,7 @@ type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 /// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
 /// index on any probe key column (e.g., cross-file export tables), turning O(N) per-probe scans into O(1) lookups.
 pub enum ViewHashMap {
+    Counting(usize),
     One(FastMap<i64, Vec<u32>>),
     Two(FastMap<[i64; 2], Vec<u32>>),
     Many(FastMap<Vec<i64>, Vec<u32>>),
@@ -173,6 +174,10 @@ pub struct ViewHashIndex {
 }
 
 impl ViewHashIndex {
+    #[inline]
+    fn is_built(&self) -> bool {
+        !matches!(self.map, ViewHashMap::Counting(_))
+    }
     /// Builds a hash index mapping `key_cols` values to **`src_row: u32`** (source row indices, already filtered by
     /// `is_dead` and `view.eqs`). Uses `for_rows` on whole/unindexed views so documents are walked once instead of
     /// point-read row by row, and avoids forcing `view.ids()` when `eqs` has no indexed column.
@@ -243,12 +248,45 @@ impl ViewHashIndex {
     #[inline]
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
         let hit: Option<&Vec<u32>> = match &self.map {
+            ViewHashMap::Counting(_) => None,
             ViewHashMap::One(m) => m.get(&key_vals[0]),
             ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
             ViewHashMap::Many(m) => m.get(key_vals),
         };
         if let Some(ids) = hit {
             matches.extend_from_slice(ids);
+        }
+    }
+}
+
+/// 2-competitive online switch: tracks rejected candidates from filtered index lookups and promotes to a
+/// `ViewHashIndex` once cumulative wasted reads exceed one pass over the view, eliminating O(N²) blowups.
+#[inline]
+fn note_rejected_view(
+    rel: &HeldRel,
+    view: &HeldView,
+    view_indexes: &mut Vec<ViewHashIndex>,
+    key_cols: &[usize],
+    rejected: usize,
+) {
+    if rejected < 64 {
+        return;
+    }
+    let view_len = view.src.len();
+    if view_len > 2_000_000 {
+        return;
+    }
+    let threshold = view_len.max(4096);
+    let pos = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
+        pos
+    } else {
+        view_indexes.push(ViewHashIndex { cols: key_cols.to_vec(), map: ViewHashMap::Counting(0) });
+        view_indexes.len() - 1
+    };
+    if let ViewHashMap::Counting(total) = &mut view_indexes[pos].map {
+        *total = total.saturating_add(rejected);
+        if *total >= threshold {
+            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
         }
     }
 }
@@ -1574,7 +1612,7 @@ fn probe_source<R: RunAt + ?Sized>(
                 let ni = ib.relation().node_index(ix);
                 let mut hint = 0u32;
                 matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                return false;
+                return;
             }
             // Fast path 2 (lock-free): existing in-block `Group` hash index on `key_cols` (reused across all strata/threads).
             // Probe the exact multi-column hash bucket directly via `group_of_tag` (NOT `own_matching`, which ignores
@@ -1669,7 +1707,7 @@ fn probe_source<R: RunAt + ?Sized>(
                     let ni = ib.relation().node_index(ix);
                     let mut hint = 0u32;
                     matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                    return false;
+                    return;
                 }
                 if can_block_hash
                     && let Some(ib) = &one_block
@@ -1683,7 +1721,7 @@ fn probe_source<R: RunAt + ?Sized>(
                                 matches.push(id);
                             }
                         });
-                        return false;
+                        return;
                     }
                 }
                 let mut cols = key_cols.to_vec();
@@ -1990,6 +2028,9 @@ fn lookup_view_hash<'a>(
     key_cols: &[usize],
 ) -> &'a ViewHashIndex {
     let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
+        if !view_indexes[pos].is_built() {
+            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+        }
         pos
     } else {
         view_indexes.push(ViewHashIndex::build(rel, view, key_cols));
