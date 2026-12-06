@@ -907,7 +907,7 @@ impl<'s> Lexer<'s> {
             }
             match self.src[i] {
                 b'\n' => return Ok(Some((s, i))),
-                b'\\' => i += if self.at(i + 1) == b'\r' && self.at(i + 2) == b'\n' { 3 } else { 2 },
+                b'\\' => i += if self.at(i + 1) == b'\r' && self.at(i + 2) == b'\n' { 3 } else if self.at(i + 1) == b'\n' { 2 } else { 1 },
                 _ => {
                     // `/`: the argument's unless a block comment starts.
                     if self.at(i + 1) == b'*' {
@@ -972,22 +972,30 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     } else {
         digits(src, s, dec).unwrap_or(s)
     };
+    let mut is_float = c0 == b'.';
     if at(i) == b'.' {
+        is_float = true;
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
     }
     // The longest match: a hex run's last `e`/`p` is the exponent's where a sign and a digit
     // follow it (`1.5E-3`, `0x1e+5`).
     if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && hexd(at(i + 1)) {
+        is_float = true;
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
     } else if matches!(at(i), b'e' | b'E' | b'p' | b'P') {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
         if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
+            is_float = true;
             i = e;
         }
     }
     let suffix_start = i;
     while if cpp {
-        matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'f' | b'F' | b'z' | b'Z')
+        if is_float {
+            matches!(at(i), b'f' | b'F' | b'l' | b'L')
+        } else {
+            matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'z' | b'Z')
+        }
     } else {
         matches!(at(i), b'u' | b'U' | b'l' | b'L' | b'w' | b'W' | b'f' | b'F' | b'b' | b'B' | b'd' | b'D')
     } {

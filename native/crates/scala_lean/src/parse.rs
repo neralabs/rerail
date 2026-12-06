@@ -552,9 +552,12 @@ impl<'a> P<'a> {
         let mut trailing = None;
         let r = self.with_fol(fol, |p| {
             loop {
-                // Leading `;`s.
+                // Leading `;`s (tree-sitter-scala rejects leading/repeated `;` in `compilation_unit`).
                 let mut after_semi = false;
                 while p.peek() == T::Semi {
+                    if region == Region::Top && (count == 0 || after_semi) {
+                        return p.refuse();
+                    }
                     let t = p.tk(K::TSemi)?;
                     after_semi = true;
                     trailing = Some(t.end);

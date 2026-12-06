@@ -239,6 +239,8 @@ mark trail      = tokens "," ")" | "]" | "}" | "="
 # An expression list's trailing comma, before a statement/clause terminator or a line break.
 mark trail_expr = tokens "," ";" | ":" | ")" | "]" | "}" | "=" | "from" | end
 mark trail_nl   = tokens "," ~bad with newline
+# Consecutive `;`s: Python has no empty simple statement (`i;;i`).
+mark double_semi = tokens ";" ";"
 # `from __future__`: a statement of its own.
 mark future     = tokens "from" "__future__"
 # A name before `[`: in a type, a generic type's (tree-sitter-python's `generic_type`).
@@ -268,7 +270,7 @@ mark kw_sep     = tokens "*" "," | ")"
 tree python {
   node module whole padded = statement*
   choice statement      = simple_statements | compound_statement
-  choice simple_statements nested = simple_statement (';' [simple_statement])* newline
+  choice simple_statements nested = simple_statement (double_semi refused | ';' [simple_statement])* newline
   choice compound_statement = if_statement | while_statement | for_statement | try_statement | with_statement
                         | function_definition | class_definition | decorated_definition | match_statement
   node if_statement     = 'if' condition: expression ':' consequence: suite (alternative: elif_clause)* [alternative: else_clause]
@@ -518,7 +520,7 @@ tree python {
   # A backslash that starts no escape is a leaf of its own (lean's `Backslash`); a raw string's
   # are its text.
   node string_content   = (str_text | escape_sequence | '\\' | escape_interpolation)+
-  hidden indent newline dedent trail trail_expr trail_nl future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
+  hidden indent newline dedent trail trail_expr trail_nl double_semi future generic kw_sep real w_paren target_paren l_many t_alias m_stmt kw_pat
   # The tokens tree-sitter's grammar implies: no leaf on the tape.
   implied pass_statement 'pass'
   implied string_content str_text

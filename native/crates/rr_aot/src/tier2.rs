@@ -2019,6 +2019,6 @@ impl<L: Layout> P<'_, L> {
 
     /// Whether token `j` starts what the code that asks this goes on to read: the test, written once.
     fn ahead_4(&self, j: usize) -> bool {
-        matches!(self.kind_at(j), t::STRING | t::CODE_LITERAL | t::IDENTIFIER | t::NUMBER | t::PUNCT | t::BAD | t::BAD_CHAR) || self.is_hash_word_at(j)
+        matches!(self.kind_at(j), t::STRING | t::CODE_LITERAL | t::IDENTIFIER | t::NUMBER | t::PUNCT | t::BAD | t::BAD_CHAR) || self.is_hash_word_at(j) || self.word_at(j) == w::HASH_INCLUDE_1
     }
 }

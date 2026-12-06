@@ -306,18 +306,18 @@ mark lattice_on  = tokens "." "lattice"
 mark pragma_on   = tokens "." "pragma"
 # A `{` whose JSON object is on one line: no line break before any of its tokens, its `}` too. The lean parser asks
 # whether a setting's word is on its line from the word before's first byte: a JSON object over lines ends the setting.
-mark json_flat   = tokens "{" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char without line)* nest ("{" to "}") "}" without line
+mark json_flat   = tokens "{" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char without line)* nest ("{" to "}") "}" without line
 # A `(` and what follows its `)`, as the lean parser's `literal` reads a group and goes back where its `)` has after it
 # an operator or a comparison (`paren_term`), or a `~` (`paren_tilde`); and a `)` (`paren_closes`): parentheses alone
 # in parentheses.
-mark paren_term  = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "=" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%"
-mark paren_tilde = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "~"
-mark paren_closes = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ")"
+mark paren_term  = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "=" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%"
+mark paren_tilde = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "~"
+mark paren_closes = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ")"
 # An aggregate at its word, as the lean parser's `primary`: `count` and a `:`; an aggregate's word, its `(…)` and a `:`
 # (`call_or_aggregate`, which reads the call and goes back); an aggregate's word and a token a term starts with, but a
 # `-` or a `(`.
 mark count_on    = tokens "count" ":"
-mark agg_call    = tokens "min" | "max" | "sum" | "product" | "mean" | "join" "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ":"
+mark agg_call    = tokens "min" | "max" | "sum" | "product" | "mean" | "join" "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ":"
 # The lean parser's peeks before a token it writes: a type's `<>` (`ty`), an I/O relation's `()` (`io_relation`), a
 # violation's `code` and a string, a fix's `safe` before its relation, a head's modal before its relation, a `-` and a
 # number (`primary`), a name and a `(` (a call) or a `:` (a named argument), and `by` and a `(` (an aggregate's keys).

@@ -988,7 +988,10 @@ impl<'a> P<'a> {
         }
         let t = self.ty(slot(f::TYPE, Ctx::Type), true)?;
         if self.is_word(w::FOR) {
-            // The type read was the trait.
+            // The type read was the trait (`_type_identifier | scoped_type_identifier | generic_type`).
+            if !matches!(t.kind, K::TypeIdentifier | K::ScopedTypeIdentifier | K::GenericType) {
+                return self.refuse();
+            }
             self.rekey(t.at, slot(f::TRAIT, Ctx::Bare));
             self.tk(K::ImplItem, K::TFor, f::NONE)?;
             self.ty(slot(f::TYPE, Ctx::Type), true)?;

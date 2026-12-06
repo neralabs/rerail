@@ -543,7 +543,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     };
                     let l = l.max(s);
                     if bcount_in(n, base, k_t100, s, l, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) }) >= 1 {
-                        hits |= 1 << 8;
+                        hits |= 1 << 9;
                     }
                     // a string prefix of three letters or more
                     if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
@@ -627,7 +627,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         last
                     };
                     let l = l.max(s);
-                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x200, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x400, 0)
                 }
 ,
                 6 => {
@@ -855,8 +855,8 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 }
                 // `dedent`: its carrier's bit (`DERIVED`)
                 // `real`
-                if (tested >> 8 & 1 == 1) {
-                    marks |= 1 << 8;
+                if (tested >> 9 & 1 == 1) {
+                    marks |= 1 << 9;
                 }
             from = s + 1;
             before = word;
@@ -1857,7 +1857,7 @@ pub(crate) fn word_at(src: &[u8], s: usize, len: usize) -> u32 {
 
 /// The marks tier 1's records leave to tier 2 (decisions 0623, 0655): those it asks of the bytes (`ASKED`), those whose
 /// token tests it asks (`TESTED`), and the token marks its code reads no bit of (it asks them of the tokens).
-pub const UNRECORDED: u32 = 0x7c;
+pub const UNRECORDED: u32 = 0xfc;
 
 /// The marks whose token tests tier 2 asks (decision 0655 step 6): none, the records hold them.
 pub const TESTED: u32 = 0;
@@ -2539,7 +2539,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     };
                     let l = l.max(s);
                     if bcount_in(n, base, k_t100, s, l, |p: isize, esc: &mut u64| unsafe { w_t100(src, n, p, esc) }) >= 1 {
-                        hits |= 1 << 8;
+                        hits |= 1 << 9;
                     }
                     // a string prefix of three letters or more
                     if bfirst_in(n, base, k_t72, s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t72(src, n, p, esc) }).is_some() {
@@ -2625,7 +2625,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         last
                     };
                     let l = l.max(s);
-                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x200, 0)
+                    (l, u32::from(KINDS[usize::from(src[s])]), true, 0x400, 0)
                 }
 ,
                 6 => {
@@ -2870,8 +2870,8 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 }
                 // `dedent`: its carrier's bit (`DERIVED`)
                 // `real`
-                if (tested >> 8 & 1 == 1) {
-                    marks |= 1 << 8;
+                if (tested >> 9 & 1 == 1) {
+                    marks |= 1 << 9;
                 }
             from = s + 1;
             before = word;
@@ -5955,7 +5955,7 @@ pub mod strata {
     /// Each byte's record kind, as a token's first byte.
     const FIRST_KIND: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 0, 1, 1, 17, 0, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 8, 7, 9, 10, 11, 12, 2, 3, 4, 15, 13, 16, 14];
     /// Each token statement's extra bits (none: a grammar token).
-    const EXTRA: [u32; TOKENS] = [0x0, 0x0, 0x0, 0x0, 0x0, 0x200, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
+    const EXTRA: [u32; TOKENS] = [0x0, 0x0, 0x0, 0x0, 0x0, 0x400, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
     /// Whether a token statement's token may be a word.
     const WORDED: [bool; TOKENS] = [true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true];
 
@@ -6051,7 +6051,7 @@ pub mod strata {
         let (mut pending, mut hits) = (0u32, 0u32);
         let _ = (m, &mut pending, &mut hits);
             if t.kind == "integer" && count(t.start, t.end, |q| ((m.b(q).dot & m.dw(34, q)) | ((m.b(q).exp_l & m.dw(34, q)) & (!m.dw(35, q) & m.lv(q))))) >= 1 {
-                hits |= 1 << 8;
+                hits |= 1 << 9;
             }
         (pending, hits)
     }
