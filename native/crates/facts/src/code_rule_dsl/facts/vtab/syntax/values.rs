@@ -233,6 +233,7 @@ impl<K: ShardKey> Keys<K> {
         })
     }
     /// Part `i` holds rows of key `k` (the one writer).
+    #[allow(dead_code)]
     fn add(&mut self, k: K, i: usize) {
         let key = k.bits();
         let log = Arc::clone(self.log.get_or_insert_with(Arc::default));
@@ -273,6 +274,52 @@ impl<K: ShardKey> Keys<K> {
         slot.last.store(link, Ordering::Relaxed);
         slot.first.store(link, Ordering::Release);
         counts.1 += 1;
+    }
+    /// Part `i` holds rows of every key in `keys` (the one writer): locks `counts`, loads `table`, and pre-grows once.
+    fn add_many(&mut self, keys: &[K], i: usize) {
+        if keys.is_empty() {
+            return;
+        }
+        let log = Arc::clone(self.log.get_or_insert_with(Arc::default));
+        let mut counts = log.counts.lock();
+        let mut table = log.table.load_full();
+        let need = (counts.1 + keys.len()) * 2;
+        if need > table.slots.len() {
+            let room = need.next_power_of_two().max(8);
+            let grown = KeyTable::with_room(room);
+            for slot in table.slots.iter().filter(|s| s.first.load(Ordering::Relaxed) != EMPTY) {
+                let to = grown.find(slot.key.load(Ordering::Relaxed)).expect("room");
+                to.key.store(slot.key.load(Ordering::Relaxed), Ordering::Relaxed);
+                to.last.store(slot.last.load(Ordering::Relaxed), Ordering::Relaxed);
+                to.first.store(slot.first.load(Ordering::Relaxed), Ordering::Release);
+            }
+            let grown = Arc::new(grown);
+            log.table.store(Arc::clone(&grown));
+            table = grown;
+        }
+        for &k in keys {
+            let key = k.bits();
+            if let Some(slot) = table.find(key)
+                && slot.first.load(Ordering::Relaxed) != EMPTY
+            {
+                let last = slot.last.load(Ordering::Relaxed);
+                let word = log.links.slot(last as usize - 1);
+                let held = word.load(Ordering::Relaxed);
+                if (held >> 32) as usize == i { // bits: a link's part and next
+                    continue;
+                }
+                let link = Self::link(&log, &mut counts.0, i);
+                word.store((held & !0xffff_ffff) | u64::from(link), Ordering::Release);
+                slot.last.store(link, Ordering::Relaxed);
+                continue;
+            }
+            let link = Self::link(&log, &mut counts.0, i);
+            let slot = table.find(key).expect("room");
+            slot.key.store(key, Ordering::Relaxed);
+            slot.last.store(link, Ordering::Relaxed);
+            slot.first.store(link, Ordering::Release);
+            counts.1 += 1;
+        }
     }
     /// A new last link of part `i`, written before any chain names it: its number.
     fn link(log: &KeyLog, links: &mut u32, i: usize) -> u32 {
@@ -439,6 +486,18 @@ impl Values {
         }
         docs.sort_unstable();
         docs.dedup();
+        let own_set: rustc_hash::FxHashSet<u32> = own.iter().copied().collect();
+        let chunk_cells = self.chunk.get();
+        let batches_guard = self.batches.read();
+        let key_of_fast = |n: i64| -> Option<u32> {
+            if !rerail_blocks::located::is_based_cell(n) {
+                return Self::located_key(n);
+            }
+            let doc = chunk_cells
+                .and_then(|c| c.document(n))
+                .or_else(|| batches_guard.iter().find_map(|b| crate::code_rule_dsl::facts::vtab::Cells::document(&**b, n)))?;
+            u32::try_from(doc).ok()
+        };
         for (name, src) in sources {
             // A relation made on lookup (containment, an axis) has its rows only once a lookup asks. The long-text
             // nodes' source holds the value's batch, which every node read of the value goes through
@@ -471,20 +530,14 @@ impl Values {
             p.whole = slice.filter(|_| p.sliced).map(|sl| Arc::clone(&sl.whole));
             p.list.push(Part { start: p.total, src: Arc::clone(&src) });
             p.total += src.len();
-            for &k in &docs {
-                p.by_doc.add(k, i);
-            }
-            for &k in keyed {
-                p.by_key.add(k, i);
-            }
+            p.by_doc.add_many(&docs, i);
+            p.by_key.add_many(keyed, i);
             if !general {
                 continue;
             }
             if src.made_on_lookup() {
                 // No rows yet: found by its hosts' keys too.
-                for &k in hosts {
-                    p.by_key.add(k, i);
-                }
+                p.by_key.add_many(hosts, i);
             } else {
                 // Each node of another document its rows name, read off its rows once, by the source's walk: a view
                 // read in place answers its `len` from its statistics before its rows are walked, and is not read a
@@ -492,13 +545,15 @@ impl Values {
                 let columns: Vec<usize> = (0..src.columns().len()).collect();
                 let mut named: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
                 src.for_rows(&columns, &mut |_, row| {
-                    named.extend(row.iter().copied().filter(|&v| self.key_of(v).is_some_and(|k| !own.contains(&k))));
+                    named.extend(row.iter().copied().filter(|&v| key_of_fast(v).is_some_and(|k| !own_set.contains(&k))));
                 });
-                for v in named {
-                    p.hosted.add(v, i);
+                if !named.is_empty() {
+                    let named_vec: Vec<i64> = named.into_iter().collect();
+                    p.hosted.add_many(&named_vec, i);
                 }
             }
         }
+        drop(batches_guard);
         self.parts.store(Arc::new(parts));
         // After the parts: a reader that counts a value admitted finds its parts (`has_parts`,
         // `Layered::lookup_read_at`).
