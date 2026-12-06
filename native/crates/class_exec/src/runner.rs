@@ -177,13 +177,44 @@ impl std::hash::BuildHasher for MixBuildHasher {
 type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 
 /// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
-/// index on any probe key column (e.g., cross-file export tables), turning O(N) per-probe scans into O(1) lookups.
+/// index on any probe key column (e.g., cross-file export tables), or promoted 2-competitively when filtered index
+/// probes reject more candidates than a full view pass (`Counting` -> `One`/`Two`/`Many`/`Shared`).
 pub enum ViewHashMap {
     /// Accumulating rejected candidate reads before promoting to a full hash index.
     Counting(usize),
     One(FastMap<i64, Vec<u32>>),
     Two(FastMap<[i64; 2], Vec<u32>>),
     Many(FastMap<Vec<i64>, Vec<u32>>),
+    Shared(Arc<ViewHashMap>),
+}
+
+impl ViewHashMap {
+    #[inline]
+    fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
+        let hit: Option<&Vec<u32>> = match self {
+            ViewHashMap::Counting(_) => None,
+            ViewHashMap::One(m) => m.get(&key_vals[0]),
+            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
+            ViewHashMap::Many(m) => m.get(key_vals),
+            ViewHashMap::Shared(inner) => {
+                inner.probe(key_vals, matches);
+                return;
+            }
+        };
+        if let Some(ids) = hit {
+            matches.extend_from_slice(ids);
+        }
+    }
+}
+
+pub(crate) struct SharedViewHashSlot {
+    src: std::sync::Weak<dyn VtabSource>,
+    rev: u64,
+    len: usize,
+    view_cols: Vec<usize>,
+    eqs: Vec<(usize, i64)>,
+    key_cols: Vec<usize>,
+    cell: Arc<std::sync::OnceLock<Arc<ViewHashMap>>>,
 }
 
 pub struct ViewHashIndex {
@@ -195,6 +226,52 @@ impl ViewHashIndex {
     #[inline]
     fn is_built(&self) -> bool {
         !matches!(self.map, ViewHashMap::Counting(_))
+    }
+    /// Returns a shared single-flight `ViewHashIndex` for large immutable cross-chunk `HeldView`s,
+    /// falling back to a cone-local build for tiny (< 1024 rows) or dead/custom-ids views.
+    fn get_or_build(rel: &HeldRel, view: &HeldView, key_cols: &[usize]) -> Self {
+        let len = view.src.len();
+        if rel.ndead != 0 || len < 1024 || (view.ids.is_some() && view.eqs.is_empty()) {
+            return Self::build(rel, view, key_cols);
+        }
+        let rev = view.src.revision().unwrap_or(0);
+        let weak_src = Arc::downgrade(&view.src);
+        let shared_cache = crate::ukl_cone::UklConeCache::shared();
+        let cell = {
+            let mut cache = shared_cache.view_hash.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|s| s.src.strong_count() > 0);
+            let hit = cache.iter().find(|s| {
+                s.len == len
+                    && s.view_cols.as_slice() == view.cols.as_slice()
+                    && s.eqs.as_slice() == view.eqs.as_slice()
+                    && s.key_cols.as_slice() == key_cols
+                    && if rev != 0 {
+                        s.rev == rev
+                    } else {
+                        s.rev == 0 && std::sync::Weak::ptr_eq(&s.src, &weak_src)
+                    }
+            });
+            if let Some(s) = hit {
+                Arc::clone(&s.cell)
+            } else {
+                if cache.len() >= 32 {
+                    cache.remove(0);
+                }
+                let cell = Arc::new(std::sync::OnceLock::new());
+                cache.push(SharedViewHashSlot {
+                    src: weak_src,
+                    rev,
+                    len,
+                    view_cols: view.cols.iter().copied().collect(),
+                    eqs: view.eqs.clone(),
+                    key_cols: key_cols.to_vec(),
+                    cell: Arc::clone(&cell),
+                });
+                cell
+            }
+        };
+        let shared = cell.get_or_init(|| Arc::new(Self::build(rel, view, key_cols).map));
+        ViewHashIndex { cols: key_cols.to_vec(), map: ViewHashMap::Shared(Arc::clone(shared)) }
     }
     /// Builds a hash index mapping `key_cols` values to **`src_row: u32`** (source row indices, already filtered by
     /// `is_dead` and `view.eqs`). Uses `for_rows` on whole/unindexed views so documents are walked once instead of
@@ -265,15 +342,7 @@ impl ViewHashIndex {
 
     #[inline]
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
-        let hit: Option<&Vec<u32>> = match &self.map {
-            ViewHashMap::Counting(_) => None,
-            ViewHashMap::One(m) => m.get(&key_vals[0]),
-            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
-            ViewHashMap::Many(m) => m.get(key_vals),
-        };
-        if let Some(ids) = hit {
-            matches.extend_from_slice(ids);
-        }
+        self.map.probe(key_vals, matches);
     }
 }
 
@@ -315,7 +384,7 @@ fn note_rejected_view(
     if let ViewHashMap::Counting(total) = &mut view_indexes[pos].map {
         *total = total.saturating_add(rejected);
         if *total >= threshold {
-            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+            view_indexes[pos] = ViewHashIndex::get_or_build(rel, view, key_cols);
         }
     }
 }
@@ -574,12 +643,13 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         let mut active_count = 0usize;
         let mut any_probe = false;
         let mut all_aot_friendly = true;
+        let allow_stream_aot = jit.min_rows() > 0;
         for p in &plan.pipelines {
             if p.ops.is_empty() {
                 continue;
             }
             active_count += 1;
-            if !matches!(p.sink, SinkPlan::Head { .. }) {
+            if !allow_stream_aot && !matches!(p.sink, SinkPlan::Head { .. }) {
                 all_aot_friendly = false;
                 continue;
             }
@@ -598,7 +668,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
             }
             if pipe_has_probe {
                 any_probe = true;
-            } else {
+            } else if !allow_stream_aot || !matches!(p.ops.first(), Some(OpPlan::Scan { src: ScanSrc::Streamed, .. })) {
                 all_aot_friendly = false;
             }
         }
@@ -2177,11 +2247,11 @@ fn lookup_view_hash<'a>(
 ) -> &'a ViewHashIndex {
     let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
         if !view_indexes[pos].is_built() {
-            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+            view_indexes[pos] = ViewHashIndex::get_or_build(rel, view, key_cols);
         }
         pos
     } else {
-        view_indexes.push(ViewHashIndex::build(rel, view, key_cols));
+        view_indexes.push(ViewHashIndex::get_or_build(rel, view, key_cols));
         view_indexes.len() - 1
     };
     &view_indexes[idx]

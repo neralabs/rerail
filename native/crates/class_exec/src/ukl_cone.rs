@@ -1508,6 +1508,7 @@ pub struct UklConeCache {
     programs: RwLock<HashMap<(u64, usize), Option<Arc<UklConeProgram>>>>,
     compiled_kernels: RwLock<std::collections::HashSet<(u64, usize)>>,
     orders: RwLock<HashMap<OrderCacheKey, (Weak<Facts>, LocalOrderBlock)>>,
+    pub(crate) view_hash: std::sync::Mutex<Vec<crate::runner::SharedViewHashSlot>>,
     program_hits: AtomicU64,
     order_hits: AtomicU64,
     order_builds: AtomicU64,
