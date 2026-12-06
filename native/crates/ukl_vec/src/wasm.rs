@@ -1655,7 +1655,8 @@ impl<'a> FnCg<'a> {
                         self.get_lane_reg(i.b, m, r);
                         self.get_lane_reg(i.c, m, r);
                         self.push_mask64(i.a, r);
-                        self.w.simd(82); // v128.bitselect(v1, v2, c)
+                        // A7: i64x2.relaxed_laneselect (268) in Relaxed-SIMD mode, else v128.bitselect (82).
+                        self.w.simd(if self.lay.relaxed { 268 } else { 82 });
                         self.w.set(dst[r]);
                     }
                 } else {
@@ -1663,7 +1664,8 @@ impl<'a> FnCg<'a> {
                         self.get_lane_reg(i.b, m, r);
                         self.get_lane_reg(i.c, m, r);
                         self.w.get(self.vals[i.a as usize][r]);
-                        self.w.simd(82);
+                        // A7: i32x4.relaxed_laneselect (267) in Relaxed-SIMD mode, else v128.bitselect (82).
+                        self.w.simd(if self.lay.relaxed { 267 } else { 82 });
                         self.w.set(dst[r]);
                     }
                 }
@@ -2730,8 +2732,20 @@ impl<'a> FnCg<'a> {
                     self.get_lane_reg(i.a, m, r);
                     self.get_lane_reg(i.b, m, r);
                     match m {
-                        M::F32 => self.w.simd(if is_min { 232 } else { 233 }),
-                        M::F64 => self.w.simd(if is_min { 244 } else { 245 }),
+                        M::F32 => self.w.simd(if self.lay.relaxed {
+                            if is_min { 269 } else { 270 } // f32x4.relaxed_min / relaxed_max
+                        } else if is_min {
+                            232
+                        } else {
+                            233
+                        }),
+                        M::F64 => self.w.simd(if self.lay.relaxed {
+                            if is_min { 271 } else { 272 } // f64x2.relaxed_min / relaxed_max
+                        } else if is_min {
+                            244
+                        } else {
+                            245
+                        }),
                         _ if !wide(m) => self.w.simd(match (is_min, m.signed()) {
                             (true, true) => 182,
                             (true, false) => 183,

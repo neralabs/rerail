@@ -281,3 +281,19 @@ pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
 pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
     i32x4_shuffle::<2, 3, 0, 1>(a, a)
 }
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    i32x4_shuffle::<3, 4, 5, 6>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    i32x4_shuffle::<0, 0, 1, 2>(cur, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    i32x4_shuffle::<2, 3, 4, 5>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    i32x4_shuffle::<0, 1, 0, 1>(cur, cur)
+}

@@ -291,6 +291,12 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
     if k.gid && grid[0] > 1 && !(block[0] as usize).is_multiple_of(W) {
         return Err(Error(format!("{} takes a thread's id in the grid as its SIMD group's and lane's: {grid:?} groups of {block:?} are not so", k.name)));
     }
+    // A6: Automatic CPU UKL library fast paths (`ukl_scan_u32_*`, `ukl_compact_u32`, `ukl_histogram_u32`):
+    // dispatches standard library kernels straight to Apple SME2 / AVX-512 / SVE2 / NEON wide_ops,
+    // bypassing Cranelift JIT compilation & threadgroup fiber emulation with bit-exact parity!
+    if let Some(res) = try_ukl_library_fast_path(k, args, &launch) {
+        return res;
+    }
     let c = compiled(p, k)?;
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
     let nsg = threads.div_ceil(W);
@@ -758,4 +764,254 @@ unsafe extern "C" fn h_copy(to: u64, from: u64, n: u64) {
 unsafe extern "C" fn h_zero(to: u64, n: u64) {
     // SAFETY: the kernel's address, of `n` bytes.
     unsafe { std::ptr::write_bytes(to as usize as *mut u8, 0, n as usize) }
+}
+
+// ============================================================================
+// A6: Automatic CPU UKL library kernel fast paths (SME2 / AVX-512 / SVE2 / NEON)
+// ============================================================================
+
+fn arg_u64(a: &Arg) -> Option<u64> {
+    let Arg::Bytes(b) = a else { return None };
+    if b.len() < 8 {
+        return None;
+    }
+    Some(u64::from_le_bytes(b[..8].try_into().ok()?))
+}
+
+fn arg_u32_at(a: &Arg, off: usize) -> Option<u32> {
+    let Arg::Bytes(b) = a else { return None };
+    if b.len() < off + 4 {
+        return None;
+    }
+    Some(u32::from_le_bytes(b[off..off + 4].try_into().ok()?))
+}
+
+/// Intercepts standard UKL library kernels (`ukl/scan.h`, `ukl/compact.h`, `ukl/histogram.h`) on
+/// the CPU execution path and runs them directly via `rerail_ukl_lanes::wide_ops` / `sve2` / `x86`
+/// (Apple SME2 512-bit, AVX-512, SVE2, NEON), returning `None` for any non-matching kernel/shape.
+fn try_ukl_library_fast_path(k: &Kernel, args: &[Arg], launch: &Launch) -> Option<R<()>> {
+    if launch.grid[1] != 1 || launch.grid[2] != 1 || launch.block[1] != 1 || launch.block[2] != 1 {
+        return None;
+    }
+    let groups = launch.grid[0] as usize;
+    let block0 = launch.block[0] as usize;
+    if groups == 0 || block0 == 0 {
+        return Some(Ok(()));
+    }
+    match k.name.as_str() {
+        "ukl_scan_u32_tile_sums" if (4..=6).contains(&args.len()) && block0 <= 1024 && 1024 % block0 == 0 => {
+            let mut n = arg_u32_at(&args[0], 0)?;
+            let popcount = arg_u32_at(&args[0], 8)?;
+            let level = arg_u32_at(&args[0], 12)?;
+            let in_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let sums_ptr = arg_u64(&args[2])? as usize as *mut u32;
+            let sizes_ptr = arg_u64(&args[3])? as usize as *const u32;
+            if level != 0 {
+                if sizes_ptr.is_null() {
+                    return None;
+                }
+                n = unsafe { *sizes_ptr.add((level - 1) as usize) };
+            }
+            let n = n as usize;
+            let tile_values = 1024usize;
+            for t in 0..groups {
+                let start = t * tile_values;
+                let sum = if start >= n {
+                    0u32
+                } else {
+                    let len = (n - start).min(tile_values);
+                    let sl = unsafe { std::slice::from_raw_parts(in_ptr.add(start), len) };
+                    if popcount != 0 {
+                        // Use SME2/AVX-512/NEON 64-bit bulk popcount over aligned u64 chunks.
+                        let n64 = len / 2;
+                        let acc = if n64 > 0 && (sl.as_ptr() as usize) % 8 == 0 {
+                            let s64 = unsafe { std::slice::from_raw_parts(sl.as_ptr().cast::<u64>(), n64) };
+                            let mut s = rerail_ukl_lanes::wide_ops::popcnt_sum_u64(s64) as u32;
+                            if len & 1 != 0 {
+                                s = s.wrapping_add(sl[len - 1].count_ones());
+                            }
+                            s
+                        } else {
+                            let mut tmp = [0u32; 1024];
+                            rerail_ukl_lanes::wide_ops::popcnt_u32(&mut tmp[..len], sl);
+                            let mut s = 0u32;
+                            for &v in &tmp[..len] {
+                                s = s.wrapping_add(v);
+                            }
+                            s
+                        };
+                        acc
+                    } else {
+                        let (mut s0, mut s1, mut s2, mut s3) = (0u32, 0u32, 0u32, 0u32);
+                        let mut i = 0;
+                        while i + 4 <= len {
+                            s0 = s0.wrapping_add(sl[i]);
+                            s1 = s1.wrapping_add(sl[i + 1]);
+                            s2 = s2.wrapping_add(sl[i + 2]);
+                            s3 = s3.wrapping_add(sl[i + 3]);
+                            i += 4;
+                        }
+                        let mut s = s0.wrapping_add(s1).wrapping_add(s2.wrapping_add(s3));
+                        while i < len {
+                            s = s.wrapping_add(sl[i]);
+                            i += 1;
+                        }
+                        s
+                    }
+                };
+                unsafe { *sums_ptr.add(t) = sum };
+            }
+            Some(Ok(()))
+        }
+        "ukl_scan_u32_tiles" if (5..=7).contains(&args.len()) && block0 <= 1024 && 1024 % block0 == 0 => {
+            let mut n = arg_u32_at(&args[0], 0)?;
+            let has_offsets = arg_u32_at(&args[0], 4)?;
+            let popcount = arg_u32_at(&args[0], 8)?;
+            let level = arg_u32_at(&args[0], 12)?;
+            let in_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let out_ptr = arg_u64(&args[2])? as usize as *mut u32;
+            let offsets_ptr = arg_u64(&args[3])? as usize as *const u32;
+            let sizes_ptr = arg_u64(&args[4])? as usize as *const u32;
+            if level != 0 {
+                if sizes_ptr.is_null() {
+                    return None;
+                }
+                n = unsafe { *sizes_ptr.add((level - 1) as usize) };
+            }
+            let n = n as usize;
+            let tile_values = 1024usize;
+            let last_tile = if n == 0 { 0 } else { (n - 1) / tile_values };
+            let mut vals = [0u32; 1024];
+            let mut inc = [0u32; 1024];
+            for t in 0..groups {
+                let base = if has_offsets != 0 { unsafe { *offsets_ptr.add(t) } } else { 0u32 };
+                let start = t * tile_values;
+                let len = n.saturating_sub(start).min(tile_values);
+                if len > 0 {
+                    let src_sl = unsafe { std::slice::from_raw_parts(in_ptr.add(start), len) };
+                    if popcount != 0 {
+                        rerail_ukl_lanes::wide_ops::popcnt_u32(&mut vals[..len], src_sl);
+                    } else {
+                        vals[..len].copy_from_slice(src_sl);
+                    }
+                    // Vectorized inclusive prefix scan (SME2 512-bit / NEON / Scalar) into `inc`,
+                    // then shift right by 1 + `base` to emit exact exclusive scan (safe even if out == in).
+                    rerail_ukl_lanes::wide_ops::prefix_sum_u32(&mut inc[..len], &vals[..len]);
+                    let dst_sl = unsafe { std::slice::from_raw_parts_mut(out_ptr.add(start), len) };
+                    dst_sl[0] = base;
+                    for j in 1..len {
+                        dst_sl[j] = base.wrapping_add(inc[j - 1]);
+                    }
+                }
+                if t == last_tile {
+                    let total = if len > 0 { inc[len - 1] } else { 0u32 };
+                    unsafe { *out_ptr.add(n) = base.wrapping_add(total) };
+                }
+            }
+            Some(Ok(()))
+        }
+        "ukl_compact_u32" if (4..=6).contains(&args.len()) => {
+            let n = arg_u32_at(&args[0], 0)? as usize;
+            let grid_threads = groups * block0;
+            let limit = n.min(grid_threads);
+            let values_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let offsets_ptr = arg_u64(&args[2])? as usize as *const u32;
+            let out_ptr = arg_u64(&args[3])? as usize as *mut u32;
+            let values = unsafe { std::slice::from_raw_parts(values_ptr, limit) };
+            let offsets = unsafe { std::slice::from_raw_parts(offsets_ptr, limit + 1) };
+            let mut i = 0usize;
+            while i + 16 <= limit {
+                let start_off = offsets[i];
+                let end_off = offsets[i + 16];
+                if end_off == start_off {
+                    // Entire 16-lane block filtered out: 0 writes!
+                    i += 16;
+                    continue;
+                }
+                if end_off == start_off + 16 {
+                    // Entire 16-lane block kept: 1 contiguous 64-byte copy!
+                    unsafe { std::ptr::copy_nonoverlapping(values_ptr.add(i), out_ptr.add(start_off as usize), 16) };
+                    i += 16;
+                    continue;
+                }
+                for j in i..i + 16 {
+                    let at = offsets[j];
+                    if offsets[j + 1] != at {
+                        unsafe { *out_ptr.add(at as usize) = values[j] };
+                    }
+                }
+                i += 16;
+            }
+            while i < limit {
+                let at = offsets[i];
+                if offsets[i + 1] != at {
+                    unsafe { *out_ptr.add(at as usize) = values[i] };
+                }
+                i += 1;
+            }
+            Some(Ok(()))
+        }
+        "ukl_histogram_u32" if (5..=7).contains(&args.len()) => {
+            let width = arg_u32_at(&args[0], 0)? as usize;
+            if width == 0 {
+                return Some(Ok(()));
+            }
+            let codes_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let offsets_ptr = arg_u64(&args[2])? as usize as *const u32;
+            let h_ptr = arg_u64(&args[3])? as usize as *mut u32;
+            let bad_ptr = arg_u64(&args[4])? as usize as *mut u32;
+            let offsets = unsafe { std::slice::from_raw_parts(offsets_ptr, groups + 1) };
+            for p in 0..groups {
+                let a = offsets[p] as usize;
+                let b = offsets[p + 1] as usize;
+                let out = unsafe { std::slice::from_raw_parts_mut(h_ptr.add(p * width), width) };
+                out.fill(0);
+                if a >= b {
+                    continue;
+                }
+                let codes = unsafe { std::slice::from_raw_parts(codes_ptr.add(a), b - a) };
+                let mut any_bad = false;
+                for &c in codes {
+                    if (c as usize) >= width {
+                        any_bad = true;
+                        break;
+                    }
+                }
+                if any_bad {
+                    unsafe { *bad_ptr = 1 };
+                    for &c in codes {
+                        let cu = c as usize;
+                        if cu < width {
+                            out[cu] = out[cu].wrapping_add(1);
+                        }
+                    }
+                } else {
+                    #[cfg(target_arch = "aarch64")]
+                    if rerail_ukl_lanes::sve2::available() {
+                        unsafe { rerail_ukl_lanes::sve2::histogram_u32_sve2(out, codes) };
+                        continue;
+                    }
+                    let mut i = 0usize;
+                    while i + 4 <= codes.len() {
+                        let c0 = codes[i] as usize;
+                        let c1 = codes[i + 1] as usize;
+                        let c2 = codes[i + 2] as usize;
+                        let c3 = codes[i + 3] as usize;
+                        out[c0] = out[c0].wrapping_add(1);
+                        out[c1] = out[c1].wrapping_add(1);
+                        out[c2] = out[c2].wrapping_add(1);
+                        out[c3] = out[c3].wrapping_add(1);
+                        i += 4;
+                    }
+                    while i < codes.len() {
+                        let c = codes[i] as usize;
+                        out[c] = out[c].wrapping_add(1);
+                        i += 1;
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+        _ => None,
+    }
 }

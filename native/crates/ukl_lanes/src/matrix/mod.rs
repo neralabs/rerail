@@ -27,6 +27,8 @@ pub mod sme2 {
         pub fn ukl_sme2_popcnt_sum_u64(src: *const u64, n: usize) -> u64;
         pub fn ukl_sme2_prefix_sum_u32(dst: *mut u32, src: *const u32, n: usize);
         pub fn ukl_sme2_count_eq_u8(src: *const u8, n: usize, needle: u8) -> usize;
+        pub fn ukl_sme2_find_eq_masks_u8(out_masks: *mut u64, src: *const u8, n: usize, needle: u8) -> usize;
+        pub fn ukl_sme2_find_crlf_masks_u8(out_masks: *mut u64, src: *const u8, n: usize) -> usize;
         pub fn ukl_sme2_fma_f32(dst: *mut f32, a: *const f32, b: *const f32, c: *const f32, n: usize);
         pub fn ukl_sme2_eor3_u32(dst: *mut u32, a: *const u32, b: *const u32, c: *const u32, n: usize);
 
@@ -47,6 +49,14 @@ pub mod sme2 {
         pub fn ukl_sme2_scan16_rows_u32_batch(dst: *mut u32, src: *const u32, num_tiles: usize);
         pub fn ukl_sme2_scan16_rows_f32(dst: *mut f32, dst_stride: u32, src: *const f32, src_stride: u32);
         pub fn ukl_sme2_scan16_rows_f32_batch(dst: *mut f32, src: *const f32, num_tiles: usize);
+        pub fn ukl_sme2_match_byteset256_masks_u8(
+            out_masks: *mut u64,
+            codes: *const u8,
+            n: usize,
+            mem256: *const u8,
+            has_hi: u32,
+        );
+        pub fn ukl_sme2_sort_u64_blocks_16x8(src: *const u64, dst: *mut u64, num_blocks: usize);
     }
 }
 

@@ -1043,3 +1043,85 @@ UKL_DEFINE_KERNEL(fma_test, t_fma,
         }
     }
 }
+
+/// Phase 2 (A7): Verify Relaxed-SIMD `relaxed_laneselect`, `relaxed_min`, `relaxed_max`, and `relaxed_madd`
+/// across Explorer kernels (`tile_mma`, `simd_scan`, `block_scan`, `ballot_compact`) + `wasmtime` parity.
+#[test]
+fn a7_wasm_relaxed_laneselect_min_max_and_bench() {
+    let src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+#include <ukl/lane.h>
+
+typedef struct ClampArgs { uint32_t n; float lo; float hi; } ClampArgs;
+
+UKL_DEFINE_KERNEL(clamp_fma, t_clamp_fma,
+                  ROBUFFER, float, a, "[64]",
+                  ROBUFFER, float, b, "[64]",
+                  ROBUFFER, float, c, "[64]",
+                  RWBUFFER, float, out, "[64]",
+                  ARGS,     ClampArgs, args, ,
+                  GID0,     uint32_t, gid, )
+{
+    if (gid < args.n) {
+        float v = fma(a[gid], b[gid], c[gid]);
+        float cl = __ukl_min(__ukl_max(v, args.lo), args.hi);
+        out[gid] = (gid & 1u) != 0u ? cl : v;
+    }
+}
+"#;
+    let (prog, k) = compile_ukl("/<kernels>/clamp_fma.uglykl", src, "t_clamp_fma");
+    let m_std = wasm::kernel(&prog, &k, 32).unwrap();
+    let m_rel = wasm::kernel_relaxed(&prog, &k, 32).unwrap();
+    let wat_rel = wasm::disassemble(&m_rel.bytes).unwrap();
+    assert!(wat_rel.contains("f32x4.relaxed_madd"), "expected f32x4.relaxed_madd");
+    assert!(wat_rel.contains("f32x4.relaxed_min"), "expected f32x4.relaxed_min");
+    assert!(wat_rel.contains("f32x4.relaxed_max"), "expected f32x4.relaxed_max");
+    assert!(wat_rel.contains("i32x4.relaxed_laneselect"), "expected i32x4.relaxed_laneselect");
+    assert!(!wat_rel.contains(";; 0xfd"), "all Relaxed-SIMD opcodes must decode cleanly");
+
+    let a: Vec<f32> = (0..64).map(|i| (i as f32) * 0.3 - 5.0).collect();
+    let b: Vec<f32> = (0..64).map(|i| (i as f32) * 0.25 + 0.5).collect();
+    let c: Vec<f32> = (0..64).map(|i| -2.0 + (i as f32) * 0.1).collect();
+    let mut abytes = Vec::new();
+    abytes.extend_from_slice(&59u32.to_le_bytes());
+    abytes.extend_from_slice(&(-1.5f32).to_le_bytes());
+    abytes.extend_from_slice(&4.5f32.to_le_bytes());
+    let args = vec![
+        WasmArg::Buf(f32_bytes(&a)),
+        WasmArg::Buf(f32_bytes(&b)),
+        WasmArg::Buf(f32_bytes(&c)),
+        WasmArg::Buf(vec![0u8; 64 * 4]),
+        WasmArg::Bytes(abytes),
+    ];
+    if let (Some((rc_s, out_s)), Some((rc_r, out_r))) = (
+        run_in_wasmtime("a7_std", &m_std, &args, [2, 1, 1], [32, 1, 1]),
+        run_in_wasmtime("a7_rel", &m_rel, &args, [2, 1, 1], [32, 1, 1]),
+    ) {
+        assert_eq!(rc_s, 0);
+        assert_eq!(rc_r, 0);
+        let WasmArg::Buf(bs) = &out_s[3] else { unreachable!() };
+        let WasmArg::Buf(br) = &out_r[3] else { unreachable!() };
+        for i in 0..64 {
+            let fs = f32::from_le_bytes(bs[i * 4..i * 4 + 4].try_into().unwrap());
+            let fr = f32::from_le_bytes(br[i * 4..i * 4 + 4].try_into().unwrap());
+            assert!((fs - fr).abs() <= 1e-4, "a7 [{i}]: std={fs} rel={fr}");
+        }
+    }
+
+    // Check Explorer's `tile_mma` standard vs relaxed `.wasm` size & Relaxed-SIMD op count!
+    let mma_src = include_str!("../examples/explorer/tile_mma.uglykl");
+    let (mp, mk) = compile_ukl("/<kernels>/tile_mma.uglykl", mma_src, "tile_mma");
+    let mma_std = wasm::kernel(&mp, &mk, 32).unwrap();
+    let mma_rel = wasm::kernel_relaxed(&mp, &mk, 32).unwrap();
+    validate_with_wasmtime("a7_tile_mma_relaxed", &mma_rel.bytes);
+    let mma_wat = wasm::disassemble(&mma_rel.bytes).unwrap();
+    eprintln!(
+        "A7 tile_mma.wasm: std={} B  relaxed={} B  (relaxed_madd={}, relaxed_laneselect={})",
+        mma_std.bytes.len(),
+        mma_rel.bytes.len(),
+        mma_wat.matches("f32x4.relaxed_madd").count(),
+        mma_wat.matches("relaxed_laneselect").count(),
+    );
+    assert!(mma_wat.contains("f32x4.relaxed_madd"), "tile_mma relaxed should use f32x4.relaxed_madd");
+}

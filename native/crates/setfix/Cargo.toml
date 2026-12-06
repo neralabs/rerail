@@ -43,6 +43,8 @@ test-hooks = ["rerail-join-classes/test-hooks", "rerail-sql-profile/test-hooks",
 [dependencies]
 # The SQL profiler and admission ledger (`sql_profile`, `sql_admission`).
 rerail-sql-profile = { path = "../sql_profile" }
+# Runtime-dispatched SME2/AMX/AVX-512/SVE2 sorting networks & bit-width LSD radix sort (`runs`, `keysort`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"
 libc = "0.2.189"

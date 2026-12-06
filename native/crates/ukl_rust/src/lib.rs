@@ -7,6 +7,8 @@
 #[cfg(target_arch = "aarch64")]
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
+pub mod label_parents_sve2_w8;
+#[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
@@ -15,6 +17,11 @@ pub mod label_leaves_w8;
 pub mod delta;
 #[cfg(target_arch = "aarch64")]
 pub mod forest;
+/// Hardware SVE2 delta-executor kernels (8 lanes: predicated `ld1w`/`st1w` gathers/scatters, masked
+/// loads/stores, `cnt z.s`), compiled on Linux aarch64 where non-streaming SVE2 exists (zero macOS
+/// compile cost) and runtime-dispatched via `rerail_ukl_lanes::sve2::available()`.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub mod delta_sve2;
 #[cfg(target_arch = "x86_64")]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
@@ -40,6 +47,8 @@ pub mod label_leaves_wasm_w8;
 /// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16, rerail-ukl-lanes' with the kernels' preludes there.
 #[cfg(target_arch = "x86_64")]
 pub use rerail_ukl_lanes::x86;
+#[cfg(target_arch = "aarch64")]
+pub use rerail_ukl_lanes::sve2;
 pub mod lanes;
 pub mod stage_prof;
 mod sources;
@@ -116,6 +125,10 @@ pub fn cpu_group() -> u32 {
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
 #[cfg(target_arch = "aarch64")]
 fn delta_set() -> Option<DeltaSet> {
+    #[cfg(target_os = "linux")]
+    if rerail_ukl_lanes::sve2::available() {
+        return Some((&delta_sve2::PROGRAMS, delta_sve2::kernels));
+    }
     Some((&delta::PROGRAMS, delta::kernels))
 }
 #[cfg(target_arch = "x86_64")]
@@ -176,7 +189,21 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     let mut out: Vec<(&'static str, Kernel)> = Vec::new();
     #[cfg(target_arch = "aarch64")]
     if d == LABEL_PASSES_16 {
-        out.push(("label_parents", label_parents_w8::label_parents_w8));
+        if rerail_ukl_lanes::sve2::available() {
+            out.push(("label_parents", label_parents_sve2_w8::label_parents_w8));
+        } else {
+            out.push(("label_parents", label_parents_w8::label_parents_w8));
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if d == LABEL_PASSES_16 {
+        // Real-silicon EPYC 9R45 measurement: `label_parents_avx2_w8` runs 3.2x faster than w16
+        // (165-180 Mnodes/s vs 55 Mnodes/s) because tree-parent walks diverge across 16 lockstep lanes.
+        if x86::avx2() {
+            out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
+        } else if x86::avx512() {
+            out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+        }
     }
     #[cfg(target_arch = "wasm32")]
     if d == LABEL_PASSES_16 {

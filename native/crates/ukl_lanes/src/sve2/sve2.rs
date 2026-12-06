@@ -534,3 +534,23 @@ pub unsafe fn vshuf_xor1_u32(x: Reg) -> Reg {
 pub unsafe fn vshuf_xor2_u32(x: Reg) -> Reg {
     unsafe { a::vextq_u32::<2>(x, x) }
 }
+/// Shift up by 1 lane across `(prev, cur)`: `[prev[3], cur[0], cur[1], cur[2]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<3>(prev, cur) }
+}
+/// Shift up by 1 lane in the first register (keeping lane 0): `[cur[0], cur[0], cur[1], cur[2]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<3>(a::vdupq_laneq_u32::<0>(cur), cur) }
+}
+/// Shift up by 2 lanes across `(prev, cur)`: `[prev[2], prev[3], cur[0], cur[1]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { a::vextq_u32::<2>(prev, cur) }
+}
+/// Shift up by 2 lanes in the first register (keeping lanes 0..2): `[cur[0], cur[1], cur[0], cur[1]]`.
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { a::vcombine_u32(a::vget_low_u32(cur), a::vget_low_u32(cur)) }
+}

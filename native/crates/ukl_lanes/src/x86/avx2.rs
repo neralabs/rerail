@@ -256,11 +256,26 @@ pub unsafe fn store_masked_u32(ptr: *mut u32, val: Reg, mask: Reg) {
     unsafe { _mm256_maskstore_epi32(ptr as *mut i32, mask, val) }
 }
 
-/// Hardware predicated 32-bit vector gather (`vpgatherdd`, scale = 4):
-/// reads `base[idx[j]]` for active lanes (`mask[j]` top bit set) and returns 0 for inactive lanes.
+/// Predicated 8-lane 32-bit gather (scale = 4, unsigned `u32` indices):
+/// uses `vmovmskps` + active-lane scalar loop to avoid microcoded `vpgatherdd` penalties on
+/// AMD Zen 4/5 and Downfall-mitigated Intel CPUs while preserving unsigned `u32` indexing.
 #[inline(always)]
 pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
-    unsafe { _mm256_mask_i32gather_epi32::<4>(_mm256_setzero_si256(), base as *const i32, idx, mask) }
+    unsafe {
+        let mut m = _mm256_movemask_ps(_mm256_castsi256_ps(mask)) as u32;
+        if m == 0 {
+            return _mm256_setzero_si256();
+        }
+        let mut ixs = [0u32; 8];
+        _mm256_storeu_si256(ixs.as_mut_ptr().cast(), idx);
+        let mut out = [0u32; 8];
+        while m != 0 {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            out[j] = *base.add(ixs[j] as usize);
+        }
+        _mm256_loadu_si256(out.as_ptr().cast())
+    }
 }
 
 // ============================================================================
@@ -319,4 +334,28 @@ pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
 #[inline(always)]
 pub unsafe fn vshuf_xor4_u32(a: Reg) -> Reg {
     unsafe { _mm256_permute2x128_si256::<0x01>(a, a) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<12>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<8>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x21>(prev, cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x00>(cur, cur) }
 }

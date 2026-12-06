@@ -256,20 +256,24 @@ fn sort_lanes(keys: &mut [u64]) {
     let (mut a, mut b) = ([u64::MAX; CHUNK], [u64::MAX; CHUNK]);
     a[..n].copy_from_slice(keys);
     // Each block: its sixteen vectors' lanes each sorted by the network, then each lane written out as a run.
-    for blk in (0..padded).step_by(BLOCK) {
-        let mut v = [u64x8::splat(0); ROWS];
-        for (r, x) in v.iter_mut().enumerate() {
-            *x = u64x8::from_slice(&a[blk + r * LANES..blk + (r + 1) * LANES]);
-        }
-        for &(i, j) in NET.iter() {
-            let (i, j) = (usize::from(i), usize::from(j));
-            let (x, y) = (v[i], v[j]);
-            v[i] = x.simd_min(y);
-            v[j] = x.simd_max(y);
-        }
-        for (r, x) in v.iter().enumerate() {
-            for (l, &k) in x.as_array().iter().enumerate() {
-                b[blk + l * ROWS + r] = k;
+    // On SME2 (512-bit svmin_u64/svmax_u64 + ZA 64-bit tile transpose) or AVX-512F (_mm512_min/max_epu64),
+    // dispatch directly to hardware 512-bit sorting networks.
+    if !rerail_ukl_lanes::wide_ops::try_sort_u64_blocks_16x8(&a[..padded], &mut b[..padded]) {
+        for blk in (0..padded).step_by(BLOCK) {
+            let mut v = [u64x8::splat(0); ROWS];
+            for (r, x) in v.iter_mut().enumerate() {
+                *x = u64x8::from_slice(&a[blk + r * LANES..blk + (r + 1) * LANES]);
+            }
+            for &(i, j) in NET.iter() {
+                let (i, j) = (usize::from(i), usize::from(j));
+                let (x, y) = (v[i], v[j]);
+                v[i] = x.simd_min(y);
+                v[j] = x.simd_max(y);
+            }
+            for (r, x) in v.iter().enumerate() {
+                for (l, &k) in x.as_array().iter().enumerate() {
+                    b[blk + l * ROWS + r] = k;
+                }
             }
         }
     }

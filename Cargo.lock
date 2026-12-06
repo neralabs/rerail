@@ -8205,6 +8205,7 @@ dependencies = [
  "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
@@ -8238,6 +8239,7 @@ name = "rerail-simd8"
 version = "0.1.0"
 dependencies = [
  "rerail-simd",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -10675,6 +10677,7 @@ dependencies = [
  "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
+ "rerail-ukl-lanes",
  "rerail-ukl-vec",
 ]
 

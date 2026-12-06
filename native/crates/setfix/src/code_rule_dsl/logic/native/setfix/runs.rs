@@ -766,8 +766,30 @@ impl Run {
         #[cfg(test)]
         probe_reads::add(0, 1);
         let (lo, hi) = {
-            let a = gallop(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), |&f| { #[cfg(test)] probe_reads::add(2, 1); f < lead });
-            let b = a + gallop(&self.fences[a..], 0, |&f| { #[cfg(test)] probe_reads::add(2, 1); f == lead });
+            #[cfg(test)]
+            let counted = probe_reads::ON.load(AtomicOrdering::Relaxed);
+            #[cfg(not(test))]
+            let counted = false;
+            let (a, b) = if counted {
+                #[cfg(test)]
+                {
+                    let a = gallop(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), |&f| { probe_reads::add(2, 1); f < lead });
+                    let b = a + gallop(&self.fences[a..], 0, |&f| { probe_reads::add(2, 1); f == lead });
+                    (a, b)
+                }
+                #[cfg(not(test))]
+                unreachable!()
+            } else {
+                let a = rerail_blocks::order::gallop_i64(&self.fences, (*hint as usize / FENCE).min(self.fences.len()), lead);
+                let b = if a >= self.fences.len() || self.fences[a] != lead {
+                    a
+                } else if a + 1 >= self.fences.len() || self.fences[a + 1] != lead {
+                    a + 1
+                } else {
+                    a + 2 + rerail_blocks::order::upper_bound_i64(&self.fences[a + 2..], lead)
+                };
+                (a, b)
+            };
             (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
         };
         // A leading value's span can hold thousands of ids (dead code's import_start by module), and a scan of its
@@ -1205,6 +1227,69 @@ fn merge_pieces_par<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut bounds:
     }
 }
 
+/// Sort a slice of packed unsigned `u64` keys with known active bit width (`total_bits <= 64`):
+/// uses `rerail_ukl_lanes::wide_ops::try_radix_sort_u64_bits` (O(n) presorted fast-exit +
+/// fused-histogram 11-bit LSD radix sort) for unsorted runs ≥ 2048, falling back to `sort_unstable`
+/// for short or nearly-sorted slices.
+#[inline]
+fn sort_u64_slice(slice: &mut [u64], total_bits: u32) {
+    if slice.len() >= 2048 {
+        let mut scratch: Vec<u64> = Vec::with_capacity(slice.len());
+        if rerail_ukl_lanes::wide_ops::try_radix_sort_u64_bits(slice, scratch.spare_capacity_mut(), total_bits) {
+            return;
+        }
+    }
+    slice.sort_unstable();
+}
+
+/// Parallel bit-width-aware packed `u64` sort (uses radix sort on each partition, then merges).
+fn sort_u64_par<V: Scratch<u64>>(v: &mut V, total_bits: u32) {
+    let n = v.len();
+    let threads = crate::threads::max();
+    if n < PAR_ROWS || !on_pool() {
+        sort_u64_slice(v, total_bits);
+        return;
+    }
+    let size = n.div_ceil(threads * PARTS_PER_THREAD).max(PAR_ROWS / PARTS_PER_THREAD);
+    crate::threads::scope(|jobs| {
+        for part in v.chunks_mut(size) {
+            jobs.spawn("a sort's part", move |_| sort_u64_slice(part, total_bits));
+        }
+    });
+    let bounds: Vector<usize> = (0..n).step_by(size).chain(std::iter::once(n)).collect();
+    merge_pieces(v, bounds, |a, b| a <= b);
+}
+
+/// Sort a slice of packed 128-bit keys `[hi, lo]` with known active bit width (`total_bits <= 128`).
+#[inline]
+fn sort_u128_slice(slice: &mut [[u64; 2]], total_bits: u32) {
+    if slice.len() >= 2048 {
+        let mut scratch: Vec<[u64; 2]> = Vec::with_capacity(slice.len());
+        if rerail_ukl_lanes::wide_ops::try_radix_sort_u128_bits(slice, scratch.spare_capacity_mut(), total_bits) {
+            return;
+        }
+    }
+    slice.sort_unstable();
+}
+
+/// Parallel bit-width-aware packed 128-bit `[u64; 2]` sort.
+fn sort_u128_par<V: Scratch<[u64; 2]>>(v: &mut V, total_bits: u32) {
+    let n = v.len();
+    let threads = crate::threads::max();
+    if n < PAR_ROWS || !on_pool() {
+        sort_u128_slice(v, total_bits);
+        return;
+    }
+    let size = n.div_ceil(threads * PARTS_PER_THREAD).max(PAR_ROWS / PARTS_PER_THREAD);
+    crate::threads::scope(|jobs| {
+        for part in v.chunks_mut(size) {
+            jobs.spawn("a sort's part", move |_| sort_u128_slice(part, total_bits));
+        }
+    });
+    let bounds: Vector<usize> = (0..n).step_by(size).chain(std::iter::once(n)).collect();
+    merge_pieces(v, bounds, |a, b| a <= b);
+}
+
 /// `v.sort_unstable()`, on the pool from `PAR_ROWS` items (decision 0294): parts sorted at once, then merged
 /// (`merge_pieces`). Distinct keys (the packed sorts' hold their id) come out as one thread sorts them.
 fn sort_unstable_par<T: Ord + Copy + Send + Sync, V: Scratch<T>>(v: &mut V) {
@@ -1325,13 +1410,14 @@ impl Held {
 fn sort_one_value(ids: &mut [u32], held: Held) -> bool {
     let (mut f, wid) = (held.f, held.wid);
     let (lo, hi) = f.iter().fold((u64::MAX, 0), |(l, h), &v| (l.min(v), h.max(v)));
-    if bits(hi - lo) + wid > 64 {
+    let total = bits(hi - lo) + wid;
+    if total > 64 {
         return false;
     }
     for (k, &id) in f.iter_mut().zip(ids.iter()) {
         *k = (*k - lo) << wid | u64::from(id);
     }
-    sort_unstable_par(&mut f);
+    sort_u64_par(&mut f, total);
     let mask = (1u64 << wid) - 1;
     for (slot, k) in ids.iter_mut().zip(&f) {
         *slot = (k & mask) as u32;
@@ -1453,7 +1539,7 @@ fn sort_by_keys(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: 
 fn sort_narrow(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: &Layout) -> rerail_blocks::vector::Vector<u64> {
     let mut narrow: rerail_blocks::vector::Vector<u64> = crate::code_rule_dsl::facts::rows::collect_in(None, f.chunks_exact(layout.nf).zip(ids.iter()).map(|(row, &id)| layout.pack(row, id) as u64));
     drop(f);
-    sort_unstable_par(&mut narrow);
+    sort_u64_par(&mut narrow, layout.total);
     let mask = layout.id_mask();
     for (slot, &k) in ids.iter_mut().zip(&narrow) {
         *slot = (u128::from(k) & mask) as u32;
@@ -1468,7 +1554,7 @@ fn sort_wide(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: &La
         [(k >> 64) as u64, k as u64]
     }));
     drop(f);
-    sort_unstable_par(&mut keys);
+    sort_u128_par(&mut keys, layout.total);
     let mask = layout.id_mask();
     for (slot, k) in ids.iter_mut().zip(keys.iter()) {
         *slot = (k.wide() & mask) as u32;
@@ -1910,38 +1996,84 @@ impl Index {
             }
             stretches.push(at as u32..id.len() as u32);
         }
-        // Element `a` before `b`: the columns, then id (`cmp_rows`).
-        let before = |a: u32, b: u32| {
-            let (a, b) = (a as usize, b as usize);
-            keys[a * w..a * w + w].cmp(&keys[b * w..b * w + w]).then_with(|| id[a].cmp(&id[b])).is_le()
-        };
-        // The runs as lists of elements, merged two smallest at a time.
-        let mut lists: Vec<Vec<u32>> = stretches.into_iter().map(|r| r.collect()).collect();
-        let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, usize)>> = lists.iter().enumerate().map(|(i, l)| std::cmp::Reverse((l.len(), i))).collect();
-        while heap.len() > 1 {
-            let std::cmp::Reverse((_, i)) = heap.pop().expect("a run");
-            let std::cmp::Reverse((_, j)) = heap.pop().expect("a run");
-            let (a, b) = (std::mem::take(&mut lists[i]), std::mem::take(&mut lists[j]));
-            let mut out = Vec::with_capacity(a.len() + b.len());
-            let (mut x, mut y) = (0, 0);
-            while x < a.len() && y < b.len() {
-                if before(a[x], b[y]) {
-                    out.push(a[x]);
-                    x += 1;
-                } else {
-                    out.push(b[y]);
-                    y += 1;
-                }
-            }
-            out.extend_from_slice(&a[x..]);
-            out.extend_from_slice(&b[y..]);
-            heap.push(std::cmp::Reverse((out.len(), i)));
-            lists[i] = out;
+        // Element `a` before `b`: inline `(lead_key, idx)` eliminates random L3 misses into `keys`
+        // during the O(n log k) merge passes; `keys` is only touched on leading-key ties.
+        #[derive(Clone, Copy)]
+        struct Entry {
+            lead: i64,
+            idx: u32,
         }
-        let order = std::mem::take(&mut lists[heap.pop().expect("a run").0 .1]);
+        let tie_le = |a: u32, b: u32| -> bool {
+            let (au, bu) = (a as usize, b as usize);
+            keys[au * w + 1..au * w + w].cmp(&keys[bu * w + 1..bu * w + w]).then_with(|| id[au].cmp(&id[bu])).is_le()
+        };
+        let mut cur: Vec<Entry> = Vec::with_capacity(n);
+        let mut bounds: Vec<usize> = Vec::with_capacity(stretches.len() + 1);
+        bounds.push(0);
+        for r in stretches {
+            for e in r {
+                cur.push(Entry { lead: keys[e as usize * w], idx: e });
+            }
+            bounds.push(cur.len());
+        }
+        // Ping-pong adjacent 2-way merge passes in a single reused buffer (zero per-merge allocs):
+        let mut next_buf: Vec<Entry> = Vec::with_capacity(n);
+        let mut next_bounds: Vec<usize> = Vec::with_capacity(bounds.len());
+        while bounds.len() > 2 {
+            next_buf.clear();
+            next_bounds.clear();
+            next_bounds.push(0);
+            let mut p = 0usize;
+            while p + 1 < bounds.len() {
+                let a0 = bounds[p];
+                let mid = bounds[p + 1];
+                let b1 = if p + 2 < bounds.len() { bounds[p + 2] } else { mid };
+                let (mut x, mut y) = (a0, mid);
+                let out_base = next_buf.len();
+                let dst_ptr = next_buf.as_mut_ptr();
+                let mut o = out_base;
+                if w == 1 {
+                    while x < mid && y < b1 {
+                        let ea = unsafe { *cur.get_unchecked(x) };
+                        let eb = unsafe { *cur.get_unchecked(y) };
+                        let take_a = if ea.lead != eb.lead { ea.lead < eb.lead } else { id[ea.idx as usize] <= id[eb.idx as usize] };
+                        unsafe { dst_ptr.add(o).write(if take_a { ea } else { eb }) };
+                        x += usize::from(take_a);
+                        y += usize::from(!take_a);
+                        o += 1;
+                    }
+                } else {
+                    while x < mid && y < b1 {
+                        let ea = unsafe { *cur.get_unchecked(x) };
+                        let eb = unsafe { *cur.get_unchecked(y) };
+                        let take_a = if ea.lead != eb.lead { ea.lead < eb.lead } else { tie_le(ea.idx, eb.idx) };
+                        unsafe { dst_ptr.add(o).write(if take_a { ea } else { eb }) };
+                        x += usize::from(take_a);
+                        y += usize::from(!take_a);
+                        o += 1;
+                    }
+                }
+                let rem_a = mid - x;
+                if rem_a > 0 {
+                    unsafe { core::ptr::copy_nonoverlapping(cur.as_ptr().add(x), dst_ptr.add(o), rem_a) };
+                    o += rem_a;
+                }
+                let rem_b = b1 - y;
+                if rem_b > 0 {
+                    unsafe { core::ptr::copy_nonoverlapping(cur.as_ptr().add(y), dst_ptr.add(o), rem_b) };
+                    o += rem_b;
+                }
+                // SAFETY: all `o` entries up to `b1 - a0` were just written.
+                unsafe { next_buf.set_len(o) };
+                next_bounds.push(o);
+                p += 2;
+            }
+            core::mem::swap(&mut cur, &mut next_buf);
+            core::mem::swap(&mut bounds, &mut next_bounds);
+        }
         let home = data.home();
-        let ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), order.iter().map(|&e| id[e as usize]));
-        let prints = if printed { crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), order.iter().map(|&e| prints[e as usize])) } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
+        let ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), cur.iter().map(|e| id[e.idx as usize]));
+        let prints = if printed { crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), cur.iter().map(|e| prints[e.idx as usize])) } else { crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
         Run { prints, ..Run::fenced(data, k, cols, Ids::List(ids)) }
     }
 

@@ -697,9 +697,10 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
         }
     }
     let mut e = Em { data: prog.data(), lib: prog.library().to_vec(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / t.lanes(), t, l: t.lanes(), bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), state_aliases: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, addressed: Default::default(), out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
-    // A call at `NARROW` lanes is NEON's two registers of a module of 32 lanes.
-    if sharing && w == 32 && t == Target::Neon {
-        e.narrow = narrow_calls(prog, &k.tape);
+    // A4/P12: Target-aware register pressure narrowing (`narrow_calls_for` respects each target's
+    // actual register file count & vector width: AVX-512 32x16, AVX2 16x8, NEON/SVE2 32x4).
+    if sharing && w == 32 && matches!(t, Target::Neon | Target::Sve2 | Target::Avx2 | Target::Avx512) {
+        e.narrow = narrow_calls_for(prog, &k.tape, t);
     }
     // Each tape function's source function's name (its body's `w1`): the tape numbers its functions its own way.
     let tape_names: HashMap<u32, String> = e.bodies.iter().filter_map(|(&id, &b)| Some((id, prog.funcs.get(e.v.w(b, 1) as usize)?.name.clone()))).collect();
@@ -1013,6 +1014,7 @@ pub fn narrow_calls_for(prog: &crate::lower::Program, tape: &crate::k::Tape, t: 
     out
 }
 
+#[allow(dead_code)]
 fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
     narrow_calls_for(prog, tape, Target::Neon)
 }
@@ -8981,6 +8983,10 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         ("vfmaxq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
         ("vshuf_xor1_u32", "a: uint32x4_t", "vrev64q_u32(a)"),
         ("vshuf_xor2_u32", "a: uint32x4_t", "vextq_u32::<2>(a, a)"),
+        ("vshuf_up1_u32", "prev: uint32x4_t, cur: uint32x4_t", "vextq_u32::<3>(prev, cur)"),
+        ("vshuf_up1_first_u32", "cur: uint32x4_t", "vextq_u32::<3>(vdupq_laneq_u32::<0>(cur), cur)"),
+        ("vshuf_up2_u32", "prev: uint32x4_t, cur: uint32x4_t", "vextq_u32::<2>(prev, cur)"),
+        ("vshuf_up2_first_u32", "cur: uint32x4_t", "vcombine_u32(vget_low_u32(cur), vget_low_u32(cur))"),
         ("vadcq_u32", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vsubq_u32(vaddq_u32(a, b), c)"),
         ("vsbcq_u32", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vaddq_u32(vsubq_u32(a, b), c)"),
         ("vlt64q_u32", "al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32x4_t", "vorrq_u32(vcltq_u32(ah, bh), vandq_u32(vceqq_u32(ah, bh), vcltq_u32(al, bl)))"),
@@ -9001,6 +9007,10 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
                     | "vfmaxq_f32_bits"
                     | "vshuf_xor1_u32"
                     | "vshuf_xor2_u32"
+                    | "vshuf_up1_u32"
+                    | "vshuf_up1_first_u32"
+                    | "vshuf_up2_u32"
+                    | "vshuf_up2_first_u32"
             )
         {
             continue;

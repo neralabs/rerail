@@ -13,6 +13,7 @@
 //! (Apple Silicon has no non-streaming SVE/SVE2; its matrix unit is SME2 in `crate::matrix::sme2`).
 
 pub mod sve2;
+pub use sve2::{compact_u32, gather_u32, histogram_u32_sve2, scan_delimiters_u8_sve2, scatter_u32};
 
 // The kernels' preludes at each width (rerail-ukl-vec's `rs::prelude`, checked in), as `neon::w{w}`.
 pub mod w16;
@@ -23,10 +24,17 @@ pub mod w8;
 #[cfg(test)]
 mod tests;
 
-/// Whether this CPU supports non-streaming AArch64 SVE + SVE2 at run time.
+/// Whether this CPU supports non-streaming AArch64 SVE + SVE2 at run time (cached atomically).
+#[inline(always)]
 pub fn available() -> bool {
     #[cfg(target_os = "linux")]
     {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static CACHED: AtomicU8 = AtomicU8::new(0);
+        let v = CACHED.load(Ordering::Relaxed);
+        if v != 0 {
+            return v == 2;
+        }
         const AT_HWCAP: usize = 16;
         const AT_HWCAP2: usize = 26;
         const HWCAP_SVE: usize = 1 << 22;
@@ -36,7 +44,9 @@ pub fn available() -> bool {
         }
         // SAFETY: `getauxval` is a standard Linux libc/auxv query with no pointers or side effects.
         let (h1, h2) = unsafe { (getauxval(AT_HWCAP), getauxval(AT_HWCAP2)) };
-        (h1 & HWCAP_SVE) != 0 && (h2 & HWCAP2_SVE2) != 0
+        let ok = (h1 & HWCAP_SVE) != 0 && (h2 & HWCAP2_SVE2) != 0;
+        CACHED.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+        ok
     }
     #[cfg(not(target_os = "linux"))]
     {
