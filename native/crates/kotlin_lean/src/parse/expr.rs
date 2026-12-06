@@ -76,6 +76,7 @@ impl<'a> P<'a> {
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
         self.unary(m, min)?;
+        let mut wrapped = false;
         loop {
             let t = self.tok();
             if t.nl && self.ends() {
@@ -85,6 +86,12 @@ impl<'a> P<'a> {
             // here: see `postfix`).
             if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m)? {
                 self.postfix(m, usize::MAX, true)?;
+                if wrapped && {
+                    let t = self.tok();
+                    !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
+                } {
+                    return self.refuse();
+                }
                 continue;
             }
             let (kind, p) = match t.kind {
@@ -108,6 +115,7 @@ impl<'a> P<'a> {
                 return Ok(());
             }
             let n = self.t.wrap(m, kind, f::NONE);
+            wrapped = true;
             match kind {
                 K::CheckExpression => {
                     if self.peek() == T::Bang {

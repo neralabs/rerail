@@ -309,6 +309,9 @@ impl<'a> P<'a> {
         self.list(K::TypeParameterList, T::RBracket, false, true, |p| {
             let d = p.open(K::TypeParameterDeclaration, f::NONE, C_NONE);
             loop {
+                if !p.is_ident() {
+                    return p.refuse();
+                }
                 p.leaf(K::Identifier, f::NAME, C_NONE)?;
                 // Names until one is followed by its constraint: `[K, V any]` is one declaration.
                 if p.peek() == T::Comma {

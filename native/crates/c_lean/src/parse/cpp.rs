@@ -576,7 +576,9 @@ impl<'a> P<'a> {
                 _ => break,
             }
         }
-        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Semi | T::Eq) || self.is_word_at(a, w::TRY)
+        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Eq)
+            || self.kind_at(a) == T::Semi && (level != Level::Block || self.top)
+            || self.is_word_at(a, w::TRY)
     }
 
     /// Whether `operator` at `k` names a conversion: `operator T(`, `operator T*(`.

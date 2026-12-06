@@ -989,7 +989,6 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
             i = e;
         }
     }
-    let suffix_start = i;
     while if cpp {
         if is_float {
             matches!(at(i), b'f' | b'F' | b'l' | b'L')
@@ -1001,14 +1000,11 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     } {
         i += 1;
     }
-    // A name's byte right after a number is no token tree-sitter reads apart: refused in C; in C++,
-    // the entire trailing identifier is a `literal_suffix` (`5fexplicit` is `5` + `fexplicit`).
-    if block::is_word(at(i)) || at(i) >= 0x80 {
-        if cpp {
-            i = suffix_start;
-        } else {
-            return Err(Refusal::Lex(i as u32));
-        }
+    // A name's byte right after a number is no token tree-sitter reads apart in C (refused);
+    // in C++, the remaining trailing identifier is a `literal_suffix` (`5fexplicit` -> `5` +
+    // `fexplicit`, `-0zc` -> `-0z` + `c`).
+    if !cpp && (block::is_word(at(i)) || at(i) >= 0x80) {
+        return Err(Refusal::Lex(i as u32));
     }
     Ok(i)
 }

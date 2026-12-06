@@ -393,6 +393,8 @@ impl<'s> Lexer<'s> {
             return Ok(None);
         }
         match self.at(at + 1) {
+            // `//*...` can be lexed as a `custom_operator` (`prefix_expression`) in tree-sitter-swift.
+            b'/' if self.at(at + 2) == b'*' => Err(Refusal::Lex(at as u32)),
             b'/' => Ok(Some((self.line_end(at + 2), false))),
             b'*' => match self.block_comment_end(at) {
                 Some(end) => Ok(Some((end, true))),
@@ -674,11 +676,14 @@ impl<'s> Lexer<'s> {
         let mut wide = false;
         loop {
             i = self.blocks.word_end(i);
-            // `*` and `#` are `\p{Emoji}` (keycap bases): the grammar's name goes on through them
-            // (`i*4` is one name).
-            if matches!(self.at(i), b'*' | b'#') {
+            // `*` is `\p{Emoji}` (keycap base): the grammar's name goes on through it (`i*4` is
+            // one name). `#` interacts with `macro_invocation` / `#if` in tree-sitter-swift; refuse.
+            if self.at(i) == b'*' {
                 i += 1;
                 continue;
+            }
+            if self.at(i) == b'#' {
+                return Err(Refusal::Lex(i as u32));
             }
             if self.at(i) < 0x80 || i >= self.src.len() {
                 return Ok((i, wide));

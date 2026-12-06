@@ -668,7 +668,17 @@ impl<'a> P<'a> {
                     w::WHILE => return self.while_statement(),
                     w::REPEAT if self.kind_at(1) == T::LBrace => return self.repeat_while_statement(),
                     w::DO if self.kind_at(1) == T::LBrace || self.is_word_at(1, w::THROWS) => return self.do_statement(),
-                    w::RETURN | w::BREAK | w::CONTINUE | w::YIELD | w::THROW => return self.control_transfer(top),
+                    w::RETURN | w::BREAK | w::CONTINUE | w::THROW => return self.control_transfer(top),
+                    w::YIELD => {
+                        let next = self.peek_at(1);
+                        if next.nl || matches!(next.kind, T::Semi | T::RBrace | T::Eof) || next.start == t.end {
+                            // Bare `yield` (`simple_identifier`) or touching (`yield(...)`, `yield=====p`).
+                        } else if next.kind == T::Custom {
+                            return self.refuse();
+                        } else {
+                            return self.control_transfer(top);
+                        }
+                    }
                     _ => {}
                 }
                 // A label before a loop: `name:` touching.

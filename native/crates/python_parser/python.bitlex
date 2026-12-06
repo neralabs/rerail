@@ -153,14 +153,16 @@ mask w          = code & word
 # exponent's sign is no number's first: the run before it takes it. A number with `0x`, `0o` or
 # `0b` is `based`, never a float; a decimal one with a `.` or an exponent is (`real`, below).
 mask num0       = w & digit & ~prev(w)
-mask e_sign0    = code & sign & prev(exp_l & fill(num0, ~w)) & next(digit)
+mask dec0       = num0 & ~(zero & next(x_any | o_any | b_any))
+mask w_dot      = code & (word | dot)
+mask e_sign0    = code & sign & prev(exp_l & fill(dec0, ~w_dot)) & next(digit)
 mask num_first  = num0 & ~prev(dot) & ~prev(e_sign0)
 mask based_at   = num_first & zero & next(x_any | o_any | b_any)
 mask int_start  = num_first & ~based_at
 mask dot_start  = code & dot & next(digit) & ~prev(w) & ~prev(dot)
 mask num_run    = word | dot | sign & prev(exp_l) & next(digit)
-mask number     = fill(based_at | int_start | dot_start, ~num_run)
 mask based_n    = fill(based_at, ~word)
+mask number     = fill(int_start | dot_start, ~num_run) | based_n
 
 mask word_start = w & alpha & ~prev(w) & ~p1 & ~p2 & ~number & ~prev(conv_at)
 
