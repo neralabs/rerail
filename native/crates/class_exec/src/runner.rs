@@ -1125,6 +1125,90 @@ fn scan_held_view<R: RunAt + ?Sized>(
     let mut lane = 0usize;
     buf.as_chunk_mut().clear();
 
+    // Indexed scan fast path when `consts` constrains an indexed source column on a whole or `eqs`-filtered view
+    // under a full window, avoiding an O(N) full scan over the source.
+    let direct_src = full_window && rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
+    if direct_src
+        && !consts.is_empty()
+        && let Some((_, &(vc, lead_val))) = consts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(c, _))| view.src.indexed(view.cols[c]))
+            .min_by_key(|&(_, &(c, _))| view.src.estimated_matches(view.cols[c], false))
+    {
+        let lead_col = view.cols[vc];
+        let mut row = vec![0i64; need_src.len()];
+        let mut memo = NO_MEMO;
+        let mut emit_src_row = |src_row: usize, check_eqs: bool| -> anyhow::Result<()> {
+            if check_eqs && !view.eqs.iter().all(|&(ec, ev)| view.src.value_memo(src_row, ec, &mut memo) == ev) {
+                return Ok(());
+            }
+            if !need_src.is_empty() {
+                view.src.row_at_memo(src_row, &need_src, &mut row, &mut memo);
+            }
+            if !const_pos.iter().all(|&(p, v)| row[p] == v) {
+                return Ok(());
+            }
+            if !test_pos.iter().all(|&(a, b)| row[a] == row[b]) {
+                return Ok(());
+            }
+            if let Some((rp, r)) = range_pos
+                && !range_match(row[rp], r, None)
+            {
+                return Ok(());
+            }
+            let chunk = buf.as_chunk_mut();
+            for &(p, slot) in &bind_pos {
+                chunk.set(slot, lane, row[p]);
+            }
+            chunk.set_live(lane);
+            lane += 1;
+            if lane == CHUNK {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+                buf.as_chunk_mut().clear();
+                lane = 0;
+            }
+            Ok(())
+        };
+        if !view.eqs.is_empty()
+            && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
+        {
+            for r in cands {
+                emit_src_row(r, false)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        let mut cb_err: Option<anyhow::Error> = None;
+        let ran = view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
+            if cb_err.is_none()
+                && let Err(e) = emit_src_row(r, !view.eqs.is_empty())
+            {
+                cb_err = Some(e);
+            }
+        });
+        if ran {
+            if let Some(e) = cb_err {
+                return Err(e);
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
+            for r in cands {
+                emit_src_row(r, !view.eqs.is_empty())?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+    }
+
     if direct_whole || direct_unindexed_eq {
         let total = view.src.len();
         let (start_idx, end_idx) = ctx.scan_window.clamp(0, total as u32);
