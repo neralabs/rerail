@@ -181,12 +181,15 @@ pub const CH_NAGGS_AT: usize = BODY_AT + 268;
 /// run a document at a time before the single-file chains (S4).
 pub const CH_SAGGS_AT: usize = BODY_AT + 272;
 pub const CH_SALIST_AT: usize = BODY_AT + 276;
+/// The seeded body chains (S4c, `WAVE_REDERIVE`): their list's length and place.
+pub const CH_DERIVES_AT: usize = BODY_AT + 280;
+pub const CH_DLIST_AT: usize = BODY_AT + 284;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
 pub const CH_LSYMS_AT: usize = BODY_AT + 288;
-const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT && CH_SALIST_AT < CH_LSYMS_AT);
+const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT && CH_DLIST_AT < CH_LSYMS_AT);
 /// The names a call of a function may use (`functions::names`, the language's): each one's symbol (0: an atom the
 /// atoms lack), then its words (`functions::name_words`), `CH_FN_BYTES` a name.
 pub const CH_FNS_AT: usize = CH_LSYMS_AT + 4 * (KINDS + FIELDS);
@@ -207,7 +210,9 @@ pub const ITEM_RECORD: usize = 20;
 /// its rule's aggregates (its relations' names: `agg_rel`), its shared variables' count; which of them its context
 /// binds (its relation `C`'s columns, a bit a variable) and which its body only tests (a bit a variable; none: no
 /// context); its context's steps (a bit a key `k` of its rule's: a step `(k, -1)`, two words); its context's chains
-/// and its body's; then its shared variables' names, `MAX_ARITY` of them, in the order its body first reads them.
+/// and its body's; a `min` or `max`'s window's first room (`cap₀`: S4c, the most extreme values a group's window holds
+/// before its first rederive); then its shared variables' names, `MAX_ARITY` of them, in the order its body first reads
+/// them.
 pub const AGG_BYTES: usize = AR_X + 8 * MAX_ARITY;
 pub const AR_K: usize = 0;
 pub const AR_OP: usize = 4;
@@ -218,7 +223,11 @@ pub const AR_TMASK: usize = 20;
 pub const AR_STEPS: usize = 24;
 pub const AR_CCHAINS: usize = 32;
 pub const AR_BCHAINS: usize = 36;
-pub const AR_X: usize = 40;
+pub const AR_CAP0: usize = 40;
+pub const AR_X: usize = 48;
+/// A `min` or `max`'s first window room until the planner chooses it (the *Incremental Primitives* page, §11 "S4, in
+/// detail": a constant in the chain block, in each aggregate's record; S6 measures the groups).
+pub const AGG_CAP0: u32 = 16;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
 /// step's place in key order; `NONE32`: the chain over every step); its wave (`WAVE_SINGLE`, `WAVE_CROSS`,
@@ -265,10 +274,20 @@ pub const WAVE_BODY: u32 = 4;
 /// the single-file chains (S4); their heads the document's `C`, `G` or `M`.
 pub const WAVE_SINGLE_CONTEXT: u32 = 5;
 pub const WAVE_SINGLE_BODY: u32 = 6;
+/// A `min` or `max` body's seeded chain (S4c): its group's key given (`R_a(X)`: a rederive candidate's row of the
+/// aggregate's `G` before, at key `(k, -3)`), then the body's steps over the after states, its head the body's `M`. Run in the
+/// rederive pass alone (`MODE_REDERIVE`), for the groups whose window emptied while values lay past it.
+pub const WAVE_REDERIVE: u32 = 7;
 
 /// Whether wave `w` is the single-file wave's: a rule's own chain, or its aggregates' (none of them planned).
 pub const fn single_wave(w: u32) -> bool {
     matches!(w, WAVE_SINGLE | WAVE_SINGLE_CONTEXT | WAVE_SINGLE_BODY)
+}
+
+/// Whether the planner plans a chain of wave `w`: a cross-file chain's but a seeded body chain's (its key given, its
+/// steps in key order: a pass that runs where a window emptied).
+pub const fn planned(w: u32) -> bool {
+    !single_wave(w) && w != WAVE_REDERIVE
 }
 
 pub const TAG_BIND: u32 = 1;
@@ -309,9 +328,9 @@ pub const HEAD_AGG_SHIFT: u32 = 25;
 pub const HEAD_AGG_MASK: u32 = 0x7 << HEAD_AGG_SHIFT;
 
 /// The aggregates' relations (R14, S3): named by the chain block, past every atom (atoms count up from 0, far below
-/// 2^31): `G` (a row a group, the aggregate's value its last column), `M` (`min` and `max`'s values, a group's in
-/// order), `C` (the context) and `S` (`min` and `max`'s groups' state: the window's, S4), by the rule's item and the
-/// aggregate's place among its rule's, four names a place.
+/// 2^31): `G` (a row a group, the aggregate's value its last column), `M` (`min` and `max`'s body's head, whose name
+/// keys its values' claims: a group's window is its stage's cache's, S4c), `C` (the context) and `S` (reserved: no
+/// relation), by the rule's item and the aggregate's place among its rule's, four names a place.
 pub const AGG_REL: u32 = 1 << 31;
 pub const AGG_G: u32 = 0;
 pub const AGG_M: u32 = 1;
@@ -678,7 +697,7 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
         }
         let Some(op) = (0..AGG_OPS.len()).find(|&o| names[N_COUNT + o] != 0 && names[N_COUNT + o] == k.get(STEP, id, 5)) else { return WHY_AGG_FORM };
         let r = r0 + AGG_BYTES * a;
-        for (at, v) in [(AR_K, sk as u32), (AR_OP, op as u32 + 1), (AR_A, a as u32), (AR_NX, 0), (AR_CMASK, 0), (AR_TMASK, 0), (AR_CCHAINS, 0), (AR_BCHAINS, 0)] {
+        for (at, v) in [(AR_K, sk as u32), (AR_OP, op as u32 + 1), (AR_A, a as u32), (AR_NX, 0), (AR_CMASK, 0), (AR_TMASK, 0), (AR_CCHAINS, 0), (AR_BCHAINS, 0), (AR_CAP0, AGG_CAP0)] {
             set_word::<u32>(ch, r + at, v);
         }
         set_word::<u64>(ch, r + AR_STEPS, 0);
@@ -763,7 +782,10 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
             }
             cchains = if single { 1 } else { 1 + keys.iter().filter(|&&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && !reads_none(names, k.get(STEP, id, 4))).count() as u32 };
         }
-        let bchains = if single { 1 } else { 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32 };
+        // A body's chains: its cold chain and a term a step that reads a relation; a `min` or `max`'s, its seeded chain
+        // too (S4c: its rederive).
+        let seeded = u32::from(matches!(ar(ch, r, AR_OP), AGG_MIN | AGG_MAX));
+        let bchains = if single { 1 } else { 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32 + seeded };
         for (at, v) in [(AR_NX, nx as u32), (AR_CMASK, cmask), (AR_TMASK, tmask), (AR_CCHAINS, cchains), (AR_BCHAINS, bchains)] {
             set_word::<u32>(ch, r + at, v);
         }
@@ -1084,6 +1106,11 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], item: usize) -> Meas
             let (s, cols, traces, _) = part_sizes(k, names, ch, m, rule, part, g, recs);
             r.words = r.words.max(chain_words(s, cols, head) as u32);
             r.steps = r.steps.max(s as u32);
+            // A `min` or `max` body's seeded chain: its given step more, of `G`'s columns (`X`, then its value).
+            if part == PART_BODY && !single && matches!(ar(ch, g, AR_OP), AGG_MIN | AGG_MAX) {
+                r.words = r.words.max(chain_words(s + 1, cols + ar(ch, g, AR_NX) as usize + 1, head) as u32);
+                r.steps = r.steps.max(s as u32 + 1);
+            }
             r.traces = r.traces.max(traces);
             r.chains += chains;
         }
@@ -1218,7 +1245,13 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     }
     // A cross-file rule's last chain rechecks its head's candidates: the head given, then the body over the after side.
     let recheck = rv.part == PART_RULE && !single && rv.c == reads + 1;
+    // A `min` or `max` body's last chain is its seeded chain (S4c): its group's key given, a rederive candidate's row
+    // of `G` before, then the body over the after side, its head the body's.
+    let minmax = rv.part == PART_BODY && matches!(ar(&w.b[..], rv.r, AR_OP), AGG_MIN | AGG_MAX);
+    let rederive = minmax && !single && rv.c == reads + 1;
+    let given = recheck || rederive;
     let wave = match rv.part {
+        PART_BODY if rederive => WAVE_REDERIVE,
         PART_CONTEXT if single => WAVE_SINGLE_CONTEXT,
         PART_BODY if single => WAVE_SINGLE_BODY,
         PART_CONTEXT => WAVE_CONTEXT,
@@ -1227,7 +1260,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         _ if recheck => WAVE_RECHECK,
         _ => WAVE_CROSS,
     };
-    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n as u32 + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
+    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n as u32 + u32::from(given), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
     let (mut s, mut width, mut first) = (CHAIN_WORDS, 0u32, true);
@@ -1263,6 +1296,24 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         s += STEP_WORDS + COL_WORDS * head_arity;
         (width, first) = (1, false);
     }
+    if rederive {
+        // The given step: the candidate's row id in frame column 0, a row of `G`'s before state (the group's extreme
+        // before, which its window held): its key `X` bound there, its value read by none (`_`).
+        let (nx, ka) = (ar(&w.b[..], rv.r, AR_NX) as usize, ar(&w.b[..], rv.r, AR_K));
+        let grel = agg_rel(item, ar(&w.b[..], rv.r, AR_A) as usize, AGG_G);
+        for (x, v) in [OP_GIVEN, grel, (nx + 1) as u32, WHERE_TRACE | SIDE_BEFORE << 8, ka, -3i32 as u32, 0, 0].into_iter().enumerate() {
+            w.set(s + x, v);
+        }
+        for i in 0..=nx {
+            let e = s + STEP_WORDS + COL_WORDS * i;
+            let (tag, l, val) = if i < nx { (TAG_BIND, loc(0, SRC_TRACE, i as u32), ar_x(&w.b[..], rv.r, i)) } else { (TAG_WILD, 0, 0) };
+            w.set(e, tag);
+            w.set(e + 1, l);
+            w.set64(e + 2, val);
+        }
+        s += STEP_WORDS + COL_WORDS * (nx + 1);
+        (width, first) = (1, false);
+    }
     for p in 0..n {
         // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
         // variable (`is_test`); else the first step left in key order (an aggregate's step that waits, after those that
@@ -1271,7 +1322,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let q = if let (0, Some(t)) = (p, term) {
             t
         } else {
-            let lead = p > 0 || term.is_some() || recheck;
+            let lead = p > 0 || term.is_some() || given;
             let test = (0..n).filter(left).find(|&x| lead && is_test(&rv, &w, s, x, single, recheck, head));
             test.or_else(|| {
                 let waits = |x: usize| rv.waits(&w.b[..], x, placed, |v| w.bound(s, v).is_some());
@@ -1552,7 +1603,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
         }
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT, CH_AGGS_AT, CH_NAGGS_AT, CH_SAGGS_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT, CH_AGGS_AT, CH_NAGGS_AT, CH_SAGGS_AT, CH_DERIVES_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -2015,8 +2066,8 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         // Each list's room, back to back in the single-file list's: its chains counted first; the round chains among
         // the terms, first in their list; the aggregates' contexts' chains, then their bodies' (R14), one list; and a
-        // single-file rule's aggregates' the same, one list.
-        let (mut counts, mut rounds) = ([0u32; 8], 0u32);
+        // single-file rule's aggregates' the same, one list; the seeded body chains (S4c).
+        let (mut counts, mut rounds) = ([0u32; LISTS], 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -2030,12 +2081,12 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 }
             }
         }
-        let mut places = [slist; 8];
-        for l in 1..8 {
+        let mut places = [slist; LISTS];
+        for l in 1..LISTS {
             places[l] = places[l - 1] + 4 * counts[l - 1] as usize;
         }
         // The terms past the round chains: from `rounds` on.
-        let mut filled = [0u32; 8];
+        let mut filled = [0u32; LISTS];
         let mut filled_rounds = 0u32;
         let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
         let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
@@ -2095,6 +2146,8 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u32>(ch, CH_ALIST_AT, places[4] as u32);
         set_word::<u32>(ch, CH_SAGGS_AT, counts[6] + counts[7]);
         set_word::<u32>(ch, CH_SALIST_AT, places[6] as u32);
+        set_word::<u32>(ch, CH_DERIVES_AT, counts[8]);
+        set_word::<u32>(ch, CH_DLIST_AT, places[8] as u32);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -2322,9 +2375,12 @@ fn round_chain(ch: &mut [u8], rules: usize, dir: usize, o: usize) -> bool {
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains,
-/// 4 and 5 the aggregates' contexts' and bodies' chains, 6 and 7 a single-file rule's aggregates' (R14).
+/// 4 and 5 the aggregates' contexts' and bodies' chains, 6 and 7 a single-file rule's aggregates' (R14), 8 the seeded
+/// body chains (S4c).
+const LISTS: usize = 9;
 fn list_of(ch: &[u8], o: usize) -> usize {
     match word::<u32>(ch, o + 20) {
+        WAVE_REDERIVE => 8,
         WAVE_SINGLE => 0,
         WAVE_RECHECK => 3,
         WAVE_CONTEXT => 4,
@@ -2367,6 +2423,8 @@ pub struct Answer {
     pub unported: u32,
     /// The map steps (`CH_MAPS_AT`).
     pub maps: u32,
+    /// The seeded body chains (`CH_DERIVES_AT`: a `min` or `max` group's rederive, R14 S4c).
+    pub derives: u32,
 }
 
 /// The answer a chain block holds.
@@ -2381,6 +2439,7 @@ pub fn answer(ch: &[u8]) -> Answer {
         single: word::<u32>(ch, CH_SINGLE_AT),
         unported: word::<u32>(ch, CH_UNPORTED_AT),
         maps: word::<u32>(ch, CH_MAPS_AT),
+        derives: word::<u32>(ch, CH_DERIVES_AT),
     }
 }
 
@@ -2404,6 +2463,17 @@ pub fn singles(ch: &[u8]) -> impl Iterator<Item = u32> + '_ {
 pub fn list(ch: &[u8], at: usize) -> impl Iterator<Item = u32> + '_ {
     let place = word::<u32>(ch, at + 4) as usize;
     (0..word::<u32>(ch, at) as usize).map(move |k| word::<u32>(ch, place + 4 * k))
+}
+
+/// Rule item `item`'s aggregate `a`'s record's word at `at` (R14: `AR_*`), read where it lies.
+pub fn agg_word(ch: &[u8], item: usize, a: usize, at: usize) -> u32 {
+    ar(ch, records(ch, item).0 + AGG_BYTES * a, at)
+}
+
+/// Its word at `at` set (a test's `cap₀`: `AR_CAP0`, before the planner chooses it).
+pub fn set_agg_word(ch: &mut [u8], item: usize, a: usize, at: usize, v: u32) {
+    let r = records(ch, item).0 + AGG_BYTES * a;
+    set_word::<u32>(ch, r + at, v);
 }
 
 /// Rule item `i`'s aggregates' records (R14), each its words to its shared variables' names, those written (two words
@@ -3139,7 +3209,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let e = MEMO_AT + MEMO_ENTRY * x;
         let due = word::<u32>(memo, e + ME_DUE);
         set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
-        if single_wave(wave) || item(ch, it).2 != 0 {
+        if !planned(wave) || item(ch, it).2 != 0 {
             set_word::<u32>(memo, e + ME_STATE, PLANNED_NONE);
             continue;
         }
@@ -3295,7 +3365,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let o = chain_at(ch, x);
         let w = |i: usize| word::<u32>(ch, o + 4 * i);
         let (m, term_at, wave, it, steps, cn) = (w(0) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize, w(10));
-        if single_wave(wave) || item(ch, it).2 != 0 {
+        if !planned(wave) || item(ch, it).2 != 0 {
             continue;
         }
         let Some(rv) = Rv::of(&k, &names, ch, it, cn) else { continue };

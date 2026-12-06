@@ -902,3 +902,107 @@ fn a_contexts_stages_give_its_rules_rows() {
         live[0].iter().map(|x| vec![x[0], x[1], live[0].iter().filter(|y| y[0] == x[0] && y[1] < x[1]).count() as i64]).collect()
     });
 }
+
+/// Every `min` or `max` aggregate's window room (`cap₀`) in the chain block set to `cap0` (R14, S4c's tests: a room of
+/// 2 crosses the window in a few rows), written into its record where the lowering put it.
+fn window_room(dir: &crate::dir::Directory, ch: &Chains, items: &[(usize, usize)], cap0: u32) {
+    let b = dir.block(ch.block).expect("the chain block");
+    let mut w = rerail_blocks::region::pin_block(&b, "the chain block", true).expect("a write pin");
+    let bytes = w.bytes_mut().expect("a write pin");
+    for &(item, a) in items {
+        rerail_delta_twins::chains::set_agg_word(bytes, item, a, rerail_delta_twins::chains::AR_CAP0, cap0);
+    }
+}
+
+/// Each group's extreme of `live`'s pairs `(x, y)`: `min` (`least`) or `max`.
+fn extremes(live: &BTreeSet<Vec<i64>>, least: bool) -> BTreeSet<Vec<i64>> {
+    let mut g = std::collections::BTreeMap::<i64, i64>::new();
+    for r in live {
+        let e = g.entry(r[0]).or_insert(r[1]);
+        *e = if least { (*e).min(r[1]) } else { (*e).max(r[1]) };
+    }
+    g.into_iter().map(|(x, v)| vec![x, v]).collect()
+}
+
+/// S4c's check of `group` for `min` and `max`: rule `src`'s bodies' stage, its window's room 2, over chains of edits
+/// of `b` (groups of up to five values: windows filled past their room, emptied with values past them, rederived at
+/// twice their room), every law kept (L1 to L5: the cache dropped at a step, rebuilt from the before states), its cold
+/// rows each group's extreme.
+fn windows_keep_the_laws(src: &str, least: bool) {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("agg.rerail", src)]);
+    assert_eq!((ch.answer.single, ch.answer.refused, ch.answer.derives), (0, 0, 1), "a cross-file rule, its seeded body chain");
+    window_room(&fx.dir, &ch, &[(0, 0)], 2);
+    let g = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G);
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    let op: Cross<AggBodies> = Cross { chains: ch, ins: vec![fx.s("b") as u32], outs: vec![g], docs: None, counts: vec![None], select, ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..6 {
+        let chain = fact_chain(seed, 1, 12);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair()], &chain).unwrap();
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| vec![extremes(&live[0], least)]);
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_min_windows_its_groups_and_keeps_the_laws() {
+    windows_keep_the_laws("p(x, m) :- a(x), m = min y : { b(x, y) }.\n", true);
+}
+
+#[test]
+fn a_max_windows_its_groups_and_keeps_the_laws() {
+    windows_keep_the_laws("p(x, m) :- a(x), m = max y : { b(x, y) }.\n", false);
+}
+
+/// S4c's named cases through the stages (bodies, then the rule's own), the window's room 2, for `min` (`least`) or
+/// `max` (the values mirrored): a cold build past the room (group 1's six values, group 2's three); the extreme removed
+/// and the next read; the extreme removed `cap + 1` times (the window emptied with values past it: a rederive at room
+/// 4, then the next read from it); a value past the window added and taken away (`n` alone moves); a group emptied and
+/// started again; a key of `a` taken away; then the identity.
+fn windows_through_stages(src: &str, least: bool) {
+    use crate::contract::Wire;
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("agg.rerail", src)]);
+    window_room(&fx.dir, &ch, &[(0, 0)], 2);
+    let (a, b, p) = (fx.s("a") as u32, fx.s("b") as u32, fx.s("p") as u32);
+    let g = rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G);
+    let bodies: Cross<AggBodies> = part_of(&ch, vec![b], vec![g], vec![None], rerail_delta_twins::chains::PART_BODY);
+    let own: Cross<AggOwn> = part_of(&ch, vec![a, g], vec![p], vec![None], rerail_delta_twins::chains::PART_RULE);
+    let v = |y: i64| if least { y } else { -y };
+    let row = |x: i64, y: Option<i64>, s: i32| (y.map_or(vec![x], |y| vec![x, v(y)]), s);
+    let chain: crate::contract::Chain = vec![
+        vec![vec![row(1, None, 1), row(2, None, 1)], (5..=10).map(|y| row(1, Some(y), 1)).chain((1..=3).map(|y| row(2, Some(y), 1))).collect()],
+        vec![vec![], vec![row(1, Some(5), -1)]],
+        vec![vec![], vec![row(1, Some(6), -1)]],
+        vec![vec![], vec![row(1, Some(7), -1)]],
+        vec![vec![], vec![row(2, Some(9), 1)]],
+        vec![vec![], vec![row(2, Some(9), -1)]],
+        vec![vec![], (1..=3).map(|y| row(2, Some(y), -1)).collect()],
+        vec![vec![], vec![row(2, Some(4), 1)]],
+        vec![vec![row(1, None, -1)], vec![]],
+        vec![vec![], vec![]],
+    ];
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    let mut stages: Vec<Box<dyn crate::contract::Stage + '_>> = vec![Box::new(crate::contract::Staged::new(&bodies, &mut bench.dir).unwrap()), Box::new(crate::contract::Staged::new(&own, &mut bench.dir).unwrap())];
+    let wires = vec![vec![Wire::Input(1)], vec![Wire::Input(0), Wire::Stage(0, 0)]];
+    stages_give(&mut bench, &mut stages, &wires, &[cols(1), pair()], &chain, &|live| {
+        let g = extremes(&live[1], least);
+        live[0].iter().filter_map(|x| g.iter().find(|r| r[0] == x[0]).cloned()).collect()
+    });
+}
+
+#[test]
+fn a_mins_stages_give_its_rules_rows() {
+    windows_through_stages("p(x, m) :- a(x), m = min y : { b(x, y) }.\n", true);
+}
+
+#[test]
+fn a_maxs_stages_give_its_rules_rows() {
+    windows_through_stages("p(x, m) :- a(x), m = max y : { b(x, y) }.\n", false);
+}

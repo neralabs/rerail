@@ -90,14 +90,14 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case, chains_aggs_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case, plan_agg_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case, lines_agg_case], shape: None },
-    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square, wave_seed_agg], shape: None },
-    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise, wave_source_agg, wave_source_contexts, wave_source_bodies], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned, wave_join_agg], shape: None },
+    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square, wave_seed_agg, wave_seed_build, wave_seed_rederive], shape: None },
+    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise, wave_source_agg, wave_source_contexts, wave_source_bodies, wave_source_rederive], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned, wave_join_agg, wave_join_rederive], shape: None },
     Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg, wave_semi_agg, wave_semi_agg_recheck], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
     Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
     Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls], shape: None },
-    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg, wave_head_groups], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg, wave_head_groups, wave_head_build, wave_head_window, wave_head_window_rederive, wave_head_rederive], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
     Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
@@ -1129,7 +1129,7 @@ fn wave_launch_of(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &
     let shapes: Vec<_> = (0..8).map(|k| crate::kform::shape(k).encode().expect("a K-form shape")).collect();
     let rels = crate::wave::rels_block(dir, &[], &shapes, crate::wave::Select::ALL).expect("the relations block");
     let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::MAP, wt::K_MAP), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
-    let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single, ch.answer.maps != 0).expect("the wave's program");
+    let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single, ch.answer.maps != 0, ch.answer.derives != 0).expect("the wave's program");
     let named = s.named(&ch, d.first, read.lang, rels, &runs);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
     let chains = ch.block;
@@ -1189,7 +1189,7 @@ fn waved(dir: &mut Directory, x: &Cross) -> crate::dir::BlockId {
     let docs = crate::k0::empty_docs(dir).expect("an empty docs block");
     let s = crate::wave::Scratch::new(dir);
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0).expect("the wave's program");
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0, x.chains.answer.derives != 0).expect("the wave's program");
     let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
     let named = s.named(&x.chains, docs, lang, rels, &all);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
@@ -1586,9 +1586,14 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     let s = crate::wave::Scratch::new(dir);
     let cands = s.cands;
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0).expect("the wave's program");
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0, x.chains.answer.derives != 0).expect("the wave's program");
     let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
-    let named = s.named(&x.chains, docs, lang, rels, &all);
+    let mut named = s.named(&x.chains, docs, lang, rels, &all);
+    // A delta that keeps windows (R14, S4c): its rebuild's relations; its cache the scratch's (never held: the rebuild
+    // makes the windows first).
+    if x.chains.answer.derives != 0 {
+        named.push(("rels0".to_string(), crate::wave::before_rels(dir, &x.binds, &x.shapes, x.select).expect("the rebuild's relations")));
+    }
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
     let chains = x.chains.block;
     let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
@@ -2162,6 +2167,75 @@ cross_cases! {
     wave_source_contexts, agg_contexts, crate::wave::SOURCE;
     wave_source_bodies, agg_bodies, crate::wave::SOURCE;
     wave_head_groups, group_rules, crate::wave::HEAD;
+    wave_seed_build, window_build, crate::wave::SEED;
+    wave_head_build, window_build, crate::wave::HEAD;
+    wave_head_window, window_terms, crate::wave::HEAD;
+    wave_head_window_rederive, window_lost, crate::wave::HEAD;
+    wave_seed_rederive, window_rederive, crate::wave::SEED;
+    wave_source_rederive, window_rederive, crate::wave::SOURCE;
+    wave_join_rederive, window_rederive, crate::wave::JOIN;
+    wave_head_rederive, window_rederive, crate::wave::HEAD;
+}
+
+/// A `min` and a `max` over `b`, their bodies' stage (R14, S4c), each window's room 2: `b` before holds group 1's
+/// values 5 to 8 (two past each window), group 2's 1 and 2 and group 3's 4; `edit` its change. The `G`s bound as
+/// outputs, their before states each group's extreme; the pass of mode `mode` the case's.
+fn window_rules(dir: &mut Directory, edit: &[(Vec<i64>, i32)], mode: u32) -> Cross {
+    let p = kform_of(dir, &[("window.rerail", "p(x, m) :- a(x), m = min y : { b(x, y) }.\nq(x, t) :- a(x), t = max y : { b(x, y) }.\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    {
+        use rerail_delta_twins::chains as ct;
+        let b = dir.block(chains.block).expect("the chain block");
+        let mut w = rerail_blocks::region::pin_block(&b, "the chain block", true).expect("a write pin");
+        let bytes = w.bytes_mut().expect("a write pin");
+        for item in 0..2 {
+            ct::set_agg_word(bytes, item, 0, ct::AR_CAP0, 2);
+        }
+    }
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let b = two_states(dir, &pair_shape(), &[vec![1, 5], vec![1, 6], vec![1, 7], vec![1, 8], vec![2, 1], vec![2, 2], vec![3, 4]], edit);
+    let (g0, _) = two_states(dir, &pair_shape(), &[vec![1, 5], vec![2, 1], vec![3, 4]], &[] as &[(Vec<i64>, i32)]);
+    let (g1, _) = two_states(dir, &pair_shape(), &[vec![1, 8], vec![2, 2], vec![3, 4]], &[] as &[(Vec<i64>, i32)]);
+    let agg = |item: usize| rerail_delta_twins::chains::agg_rel(item, 0, rerail_delta_twins::chains::AGG_G);
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "b"), arity: 2, before: b.0, after: b.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: agg(0), arity: 2, before: g0, after: None, out: Some(0), docs: None, counts: None },
+        crate::wave::Bind { sym: agg(1), arity: 2, before: g1, after: None, out: Some(1), docs: None, counts: None },
+    ];
+    let shapes = [pair_shape(), pair_shape()];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    let select = crate::wave::Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: Some(mode), phase: None, select }
+}
+
+/// `window_rules`' edit: group 1's extreme (`min`'s) taken away and a value past both windows added, group 3 emptied,
+/// group 2 given a new extreme (`min`'s; past `max`'s window), group 4 started.
+const WINDOW_EDIT: [(i64, i64, i32); 5] = [(1, 5, -1), (3, 4, -1), (2, 0, 1), (1, 9, 1), (4, 3, 1)];
+
+fn window_edit(e: &[(i64, i64, i32)]) -> Vec<(Vec<i64>, i32)> {
+    e.iter().map(|&(x, y, s)| (vec![x, y], s)).collect()
+}
+
+/// The rebuild (`MODE_BUILD`): the windows made from the before states in the cache, no row written.
+fn window_build(dir: &mut Directory) -> Cross {
+    window_rules(dir, &window_edit(&WINDOW_EDIT), rerail_delta_twins::wave::MODE_BUILD)
+}
+
+/// The delta's terms over the windows the rebuild made.
+fn window_terms(dir: &mut Directory) -> Cross {
+    window_rules(dir, &window_edit(&WINDOW_EDIT), rerail_delta_twins::wave::MODE_TERMS)
+}
+
+/// Group 1's `min` window emptied with two values past it (its 5 and 6 taken away): its terms make it a rederive
+/// candidate; `max`'s loses two values past its window.
+fn window_lost(dir: &mut Directory) -> Cross {
+    window_rules(dir, &window_edit(&[(1, 5, -1), (1, 6, -1)]), rerail_delta_twins::wave::MODE_TERMS)
+}
+
+/// `window_lost`'s rederive pass: the seeded body chain given group 1's `G` row before, its group built again at room 4.
+fn window_rederive(dir: &mut Directory) -> Cross {
+    window_rules(dir, &window_edit(&[(1, 5, -1), (1, 6, -1)]), rerail_delta_twins::wave::MODE_REDERIVE)
 }
 
 /// A `count` and a `sum` over `b`, their bodies' stage (R14, S4: `group`), both `G`s bound as outputs. `b`'s edit
@@ -3144,6 +3218,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_AR_CCHAINS", ch_twin::AR_CCHAINS),
         ("CH_AR_BCHAINS", ch_twin::AR_BCHAINS),
         ("CH_AR_X", ch_twin::AR_X),
+        ("CH_AR_CAP0", ch_twin::AR_CAP0),
+        ("CH_AGG_CAP0", ch_twin::AGG_CAP0 as usize),
         ("CH_ITEM_AGGS", ch_twin::ITEM_AGGS),
         ("CH_ITEM_RECORD", ch_twin::ITEM_RECORD),
         ("CH_ITEM_AGG_REC", ch_twin::ITEM_AGG_REC as usize),
@@ -3151,6 +3227,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_ALIST_AT", ch_twin::CH_ALIST_AT),
         ("CH_SAGGS_AT", ch_twin::CH_SAGGS_AT),
         ("CH_SALIST_AT", ch_twin::CH_SALIST_AT),
+        ("CH_DERIVES_AT", ch_twin::CH_DERIVES_AT),
+        ("CH_DLIST_AT", ch_twin::CH_DLIST_AT),
         ("CH_ADESC_AT", ch_twin::CH_ADESC_AT),
         ("CH_NAGGS_AT", ch_twin::CH_NAGGS_AT),
         ("CH_PART_RULE", ch_twin::PART_RULE as usize),
@@ -3158,6 +3236,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_PART_BODY", ch_twin::PART_BODY as usize),
         ("CH_WAVE_CONTEXT", ch_twin::WAVE_CONTEXT as usize),
         ("CH_WAVE_BODY", ch_twin::WAVE_BODY as usize),
+        ("CH_WAVE_REDERIVE", ch_twin::WAVE_REDERIVE as usize),
         ("CH_WAVE_SINGLE_CONTEXT", ch_twin::WAVE_SINGLE_CONTEXT as usize),
         ("CH_WAVE_SINGLE_BODY", ch_twin::WAVE_SINGLE_BODY as usize),
         ("CH_HEAD_AGG_SHIFT", ch_twin::HEAD_AGG_SHIFT as usize),
@@ -3317,6 +3396,57 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("SET_C0", wave_twin::SET_C0),
         ("SET_CPLACE", wave_twin::SET_CPLACE),
         ("SET_LEVEL", wave_twin::SET_LEVEL),
+        ("SET_GCAP_AT", wave_twin::SET_GCAP_AT),
+        ("GR_HAS", wave_twin::GR_HAS),
+        ("GR_S0", wave_twin::GR_S0),
+        ("GR_CAP", wave_twin::GR_CAP),
+        ("GR_FAR0", wave_twin::GR_FAR0),
+        ("GR_G0", wave_twin::GR_G0),
+        ("GR_NE", wave_twin::GR_NE),
+        ("GR_S1", wave_twin::GR_S1),
+        ("GR_G1", wave_twin::GR_G1),
+        ("GR_FATE", wave_twin::GR_FATE),
+        ("GR_GP", wave_twin::GR_GP),
+        ("GR_CAND", wave_twin::GR_CAND),
+        ("GR_SLOTS", wave_twin::GR_SLOTS),
+        ("HAS_REC", wave_twin::HAS_REC as usize),
+        ("HAS_G0", wave_twin::HAS_G0 as usize),
+        ("FATE_KEEP", wave_twin::FATE_KEEP as usize),
+        ("FATE_GONE", wave_twin::FATE_GONE as usize),
+        ("FATE_REDERIVE", wave_twin::FATE_REDERIVE as usize),
+        ("VR_LINK", wave_twin::VR_LINK),
+        ("VR_GROUP", wave_twin::VR_GROUP),
+        ("VR_SLOTS", wave_twin::VR_SLOTS),
+        ("WN_W", rerail_delta_twins::window::W),
+        ("WN_NX", rerail_delta_twins::window::WN_NX),
+        ("WN_GCAP", rerail_delta_twins::window::WN_GCAP),
+        ("WN_GFILL", rerail_delta_twins::window::WN_GFILL),
+        ("WN_GLIVE", rerail_delta_twins::window::WN_GLIVE),
+        ("WN_VCAP", rerail_delta_twins::window::WN_VCAP),
+        ("WN_VFILL", rerail_delta_twins::window::WN_VFILL),
+        ("WN_VLIVE", rerail_delta_twins::window::WN_VLIVE),
+        ("WN_GT", rerail_delta_twins::window::WN_GT),
+        ("WN_VT", rerail_delta_twins::window::WN_VT),
+        ("WN_ARENA", rerail_delta_twins::window::WN_ARENA),
+        ("WN_ROOM", rerail_delta_twins::window::WN_ROOM),
+        ("WN_BUMP", rerail_delta_twins::window::WN_BUMP),
+        ("WN_LIVE", rerail_delta_twins::window::WN_LIVE),
+        ("WN_BYTES", rerail_delta_twins::window::WN_BYTES),
+        ("WN_EMPTY", rerail_delta_twins::window::EMPTY as usize),
+        ("WN_LIVE_E", rerail_delta_twins::window::LIVE as usize),
+        ("WN_GONE", rerail_delta_twins::window::GONE as usize),
+        ("GE_W", rerail_delta_twins::window::GE_W),
+        ("GE_N", rerail_delta_twins::window::GE_N),
+        ("GE_CAP", rerail_delta_twins::window::GE_CAP),
+        ("GE_HEAP", rerail_delta_twins::window::GE_HEAP),
+        ("GE_ROOM", rerail_delta_twins::window::GE_ROOM),
+        ("GE_LEN", rerail_delta_twins::window::GE_LEN),
+        ("GE_FLAGS", rerail_delta_twins::window::GE_FLAGS),
+        ("GE_G", rerail_delta_twins::window::GE_G),
+        ("GE_FAR", rerail_delta_twins::window::GE_FAR),
+        ("GE_TAIL", rerail_delta_twins::window::GE_TAIL),
+        ("GF_G", rerail_delta_twins::window::GF_G as usize),
+        ("HEAP_ROOM", rerail_delta_twins::window::HEAP_ROOM as usize),
         ("LEVEL_TOP", wave_twin::LEVEL_TOP as usize),
         ("MAP_AT", wave_twin::MAP_AT),
         ("MAP_SHIFT", wave_twin::MAP_SHIFT as usize),
@@ -3360,11 +3490,13 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("H_CANDS", wave_twin::H_CANDS),
         ("H_MAP", wave_twin::H_MAP),
         ("H_VALS", wave_twin::H_VALS),
+        ("H_CACHE", wave_twin::H_CACHE),
         ("F_VALS", wave_twin::F_VALS),
         ("F_TEXTS", wave_twin::F_TEXTS),
         ("F_ATOMS", wave_twin::F_ATOMS),
         ("S_VALS", wave_twin::S_VALS),
         ("S_TEXTS", wave_twin::S_TEXTS),
+        ("S_CACHE", wave_twin::S_CACHE),
         ("VL_N_AT", wave_twin::VL_N_AT),
         ("VL_DONE_AT", wave_twin::VL_DONE_AT),
         ("VL_AT", wave_twin::VL_AT),
@@ -3394,6 +3526,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("MODE_TERMS", wave_twin::MODE_TERMS as usize),
         ("MODE_RECHECK", wave_twin::MODE_RECHECK as usize),
         ("MODE_LEVEL", wave_twin::MODE_LEVEL as usize),
+        ("MODE_REDERIVE", wave_twin::MODE_REDERIVE as usize),
+        ("MODE_BUILD", wave_twin::MODE_BUILD as usize),
         ("OUTS", wave_twin::OUTS),
         ("RL_N_AT", wave_twin::RL_N_AT),
         ("RL_SHAPES_AT", wave_twin::RL_SHAPES_AT),
@@ -3450,6 +3584,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CS_GOING", wave_twin::CS_GOING as usize),
         ("CS_COMING", wave_twin::CS_COMING as usize),
         ("CS_RISING", wave_twin::CS_RISING as usize),
+        ("CS_REDERIVE", wave_twin::CS_REDERIVE as usize),
         ("WHY_HEAD_UNBOUND", wave_twin::WHY_HEAD_UNBOUND as usize),
         ("WHY_NEG_TERM", wave_twin::WHY_NEG_TERM as usize),
         ("WHY_COUNT_BELOW", wave_twin::WHY_COUNT_BELOW as usize),
