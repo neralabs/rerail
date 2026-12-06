@@ -349,6 +349,9 @@ impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
 }
 
 impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
+    fn has_cells(&self) -> bool {
+        crate::code_rule_dsl::facts::vtab::cells_of(self.db).is_some()
+    }
     fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
         let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());

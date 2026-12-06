@@ -6196,9 +6196,7 @@ fn run_observed_within(
                 {
                     late_sources.lock().expect("the late sources").push(*source);
                 }
-                if tape.is_some() {
-                    file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
+                file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             held
         } else {
@@ -6217,9 +6215,7 @@ fn run_observed_within(
                     {
                         late_sources.lock().expect("the late sources").push(*source);
                     }
-                    if tape.is_some() {
-                        file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 held
             } else {
