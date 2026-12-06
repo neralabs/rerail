@@ -4670,7 +4670,7 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(ref ce) = class_exec {
             if let Some(res) = try_exec(self, ce)? {
-                if matches!(res, Native::Ran) {
+                if matches!(res, Native::Ran | Native::Asking(..)) {
                     if let Some(specd) = self.specd.take() {
                         for key in specd.keys.into_iter().flatten() {
                             Model::ran(key, 1.0);
@@ -8980,7 +8980,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         && native.contains("program")
         && run.fx().direct
     {
-        class_run::discover_cones(f0, &run_vs, &sccs, &by_stratum, &held_views, &stratum_of, &mut last, &pinned)
+        class_run::discover_cones(f0, &run_vs, &sccs, &by_stratum, &run.views, &held_views, &stratum_of, &mut last, &pinned)
     } else {
         (HashSet::new(), HashMap::new())
     };
@@ -9091,11 +9091,23 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unheld: BTreeSet<String> = BTreeSet::new();
     let mut evaluated: Vector<usize> = rerail_blocks::vector::Vector::new();
     let (mut clean_strata, mut held_again, mut held_rows) = (0usize, 0usize, 0usize);
+    // Deferred cone strata not yet executed (held back from `ReadsLeft::passed` and `Board::advance` until their exit
+    // stratum finishes running the cone, then retired together so downstream strata unlock in parallel on `Board`).
+    let mut pending_cone_strata: HashSet<usize> = cone_deferred.clone();
     // Decision 0113: native strata issued ahead, as components on the executor's host stream, retired here in order.
     // Under kept strata (a session's cross part), only the strata that certainly run are issued (`load_early`). Not
     // in a run in mode `here`: a nested run whose caller is already one of the pool's jobs (a rules pass, decision
     // 0701 §5.1) runs its strata on its own thread, paying no job, ambient or board a stratum.
-    let mut board = (!cone_exec_on && issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    // Enabled even with `RERAIL_CONE_EXEC=on`: cone members are marked ineligible on the board so cones execute intact
+    // at their exit stratum while all other strata run in parallel across worker threads.
+    let mut board = (issue::on() && native.contains("program") && !native.contains("here") && maintaining.is_none()).then(|| {
+        let mut b = issue::Board::new(&sccs, &deps);
+        if !cone_at_exit.is_empty() {
+            let members: HashSet<usize> = cone_deferred.iter().copied().chain(cone_at_exit.keys().copied()).collect();
+            b.set_cone_members(members);
+        }
+        b
+    });
     // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
     if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
         super::profile::timeline_mark(&format!(
@@ -9174,7 +9186,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         let held = if asked.is_empty() { HashSet::new() } else { held_by_asked(&asked) };
         if let Some(rl) = reads_left.as_mut() {
-            let mut gone = rl.passed(at, &|j| asked.iter().any(|a| a.at == j));
+            let mut gone = rl.passed(at, &|j| asked.iter().any(|a| a.at == j) || pending_cone_strata.contains(&j));
             if let Some(b) = board.as_mut() {
                 gone.extend(rl.finished(b.take_finished()));
             }
@@ -9192,7 +9204,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         issuer_cpu += trace_cpu() - i0;
         { let ip1 = phases(); for k in 0..PHASES { issuer_ph[k] += ip1[k] - ip0[k]; } }
         if let Some(b) = board.as_mut() {
-            b.advance(at, &waiting.iter().map(|w| w.0).chain(asked.iter().map(|a| a.at)).collect::<Vec<_>>());
+            let held_back: Vec<usize> = waiting
+                .iter()
+                .map(|w| w.0)
+                .chain(asked.iter().map(|a| a.at))
+                .chain(pending_cone_strata.iter().copied())
+                .collect();
+            b.advance(at, &held_back);
         } else {
             loop_open = Some((at, strata_t0.elapsed().as_secs_f64()));
         }
@@ -9291,9 +9309,33 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             continue;
         }
         if let Some(cone) = cone_at_exit.remove(&at) {
+            // Ensure any pending device wave or async requests read by deferred strata of `cone` have completed.
+            if !asked.is_empty() {
+                let cone_reads_asked = |asked: &[Asked<Run<'_, '_>>]| {
+                    let theirs: HashSet<&str> = asked.iter().flat_map(|a| sccs[a.at].iter()).collect();
+                    cone.strata
+                        .iter()
+                        .flat_map(|&m| sccs[m].iter())
+                        .flat_map(|r| deps.get(r).into_iter().flatten())
+                        .any(|(d, _)| theirs.contains(d.as_str()))
+                };
+                while cone_reads_asked(&asked) {
+                    if let Some(b) = board.as_mut() {
+                        b.collect(&mut run, stream, &ambient)?;
+                    }
+                    take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::from_millis(1))?;
+                }
+            }
+            if !waiting.is_empty() {
+                finish_wave(&mut run, &mut waiting, &mut outcome, &mut carry, &sccs, &last, &mut asked)?;
+            }
+            if let Some(b) = board.as_mut() {
+                b.collect(&mut run, stream, &ambient)?;
+            }
             let (ran, already_ended) = run.try_run_fused_cone(&sccs, &by_stratum, &cone)?;
             if ran {
                 for &m in &cone.strata {
+                    pending_cone_strata.remove(&m);
                     outcome.native.insert(stratum_key(&sccs[m]));
                 }
                 continue;
@@ -9305,16 +9347,19 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
                 let m_key = stratum_key(&sccs[m]);
                 if already_ended.contains(&m) {
+                    pending_cone_strata.remove(&m);
                     outcome.native.insert(m_key);
                     continue;
                 }
                 let m_rules = &by_stratum[m];
                 if run.native_stratum_now(&super::front::CompAt::of(&sccs, m), m_rules)? {
+                    pending_cone_strata.remove(&m);
                     outcome.native.insert(m_key);
                 } else {
                     return Err(Error::Plan(format!("cone fallback stratum {m_key} declined native execution")));
                 }
             }
+            pending_cone_strata.remove(&at);
             if already_ended.contains(&at) {
                 outcome.native.insert(stratum_key(scc));
                 continue;

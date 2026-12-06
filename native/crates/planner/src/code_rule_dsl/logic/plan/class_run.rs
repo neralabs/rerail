@@ -69,15 +69,17 @@ pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
     ce
 }
 
-/// Discovers non-specialized multi-stratum convex cones over `sccs` BEFORE `loads`/`unloads`/`after_last` are
-/// computed, extending `last` for every external relation (and any held-view base relation) read by deferred strata so
-/// inputs remain loaded and unreleased until the cone's exit stratum runs.
+/// Discovers non-specialized multi-stratum convex cones over `sccs` BEFORE `seal_only`/`loads`/`unloads`/`after_last`
+/// are computed, excluding both SQL `views` and in-place `held_views` from `fusable`, and extending `last` for every
+/// external relation (and any `held_view`'s base relations) read by deferred strata to `exit_at` so inputs stay loaded
+/// and live until the cone's exit stratum runs without leaking them into `pinned` for the rest of the run.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn discover_cones(
     f0: Fields<'_>,
     run_vs: &Versions,
     sccs: &super::super::front::Components,
     by_stratum: &[Vec<RuleKey>],
+    views: &HashSet<String>,
     held_views: &HashSet<String>,
     stratum_of: &HashMap<&str, usize>,
     last: &mut HashMap<String, usize>,
@@ -85,16 +87,32 @@ pub(super) fn discover_cones(
 ) -> (HashSet<usize>, HashMap<usize, FusedCone>) {
     let mut cone_deferred: HashSet<usize> = HashSet::new();
     let mut cone_at_exit: HashMap<usize, FusedCone> = HashMap::new();
+    let fuse_recursive = switch_on("RERAIL_CONE_RECURSIVE");
     let nodes: Vec<StratumNode> = sccs
         .iter()
         .enumerate()
         .map(|(i, scc)| {
             let rules = &by_stratum[i];
             let reads = stratum_reads(f0, run_vs, scc, rules);
+            // Recursive strata must materialize into a `LocalRel` (never `HeadRole::Streamed`) and have unpredictable
+            // cardinalities until fixpoint; keeping them as cone boundaries ensures every recursive stratum and its
+            // downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
+            let is_recursive = scc.len() > 1
+                || rules.iter().any(|&rk| {
+                    let (v, r) = run_vs.rule_at(rk);
+                    r.body().any(|l| {
+                        matches!(
+                            l.view(),
+                            super::super::program_image::Lit::Atom(a) if !a.neg() && scc.contains(v.rel_name(a.rel()))
+                        )
+                    })
+                });
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
+                && (fuse_recursive || !is_recursive)
                 && scc.iter().all(|r| {
-                    !held_views.contains(r)
+                    !views.contains(r)
+                        && !held_views.contains(r)
                         && !f0.produced(r)
                         && !f0.request(r)
                         && !f0.has_facts(r)
