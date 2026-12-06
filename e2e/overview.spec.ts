@@ -54,8 +54,7 @@ test.describe("mature", () => {
     await expect(page).toHaveURL(/#sessions\?filter=violations$/u);
     await expect(content(page).locator('.sess aside .chip[aria-pressed="true"]')).toHaveText("With violations");
     await page.goto(await rerail.dashboard("mature"));
-    // Two rules created by you: Rules on opens them, the first rule source in the sidebar. The tile links to the
-    // catalog until the rules are read, so wait for its link before following it.
+    // Two rules created by you: once the rules are read, Rules on opens Custom rules.
     await expect(content(page).locator('[data-tile="on"]')).toHaveAttribute("data-i", "created");
     await content(page).locator('[data-tile="on"]').click();
     await expect(page).toHaveURL(/#created$/u);
@@ -134,6 +133,49 @@ test.describe("mature", () => {
     await content(page).locator(`.ovrecent .sesrow[data-i="${newest}"]`).click();
     await expect(page).toHaveURL(new RegExp(`sessionId=${newest}.*#sessions$`, "u"));
   });
+});
+
+test("Rules on waits for the rules before opening Custom rules", async ({ page, rerail }) => {
+  const { promise: waiting, resolve: release } = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repository/rules", async route => {
+    await waiting;
+    await route.continue();
+  });
+
+  const on = content(page).locator('[data-tile="on"]');
+  try {
+    await page.goto(await rerail.dashboard("mature"));
+    // Send the click now rather than letting Playwright wait for the button to become enabled.
+    await on.click({ force: true });
+    await expect(page).toHaveURL(/#overview$/u);
+    for (const key of ["steered", "sessions", "fired", "on"]) {
+      await expect(content(page).locator(`[data-tile="${key}"]`)).toBeDisabled();
+      await expect(tileValue(page, key)).toBeEmpty();
+    }
+  } finally {
+    release();
+  }
+
+  await expect(tileValue(page, "on")).toHaveText(/^\d+ of \d+$/u);
+  await on.click();
+  await expect(page).toHaveURL(/#created$/u);
+  await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
+});
+
+test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("mature"));
+  await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+
+  // The range click queues a render before the browser dispatches hashchange.
+  await rangeButton(page, 9999).evaluate(button => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected a range button");
+    location.hash = "#history";
+    button.click();
+  });
+
+  await expect(page).toHaveURL(/#history$/u);
+  await expect(content(page)).toHaveAttribute("data-view", "history");
+  await expect(rangeButton(page, 9999)).toHaveAttribute("aria-pressed", "true");
 });
 
 test("packs-no-session: the welcome banner, dismissed for good, and rules waiting for a session", async ({ page, rerail }) => {
