@@ -598,7 +598,7 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::AS | w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
+                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
                             return self.refuse();
                         }
                         w::UNSAFE if !self.peek_at(1).nl && matches!(self.kind_at(1), T::Name | T::LParen | T::Int | T::Str | T::LBracket) => {
@@ -1129,7 +1129,7 @@ impl<'a> P<'a> {
                 let n = self.open(K::MacroInvocation);
                 self.tk(K::THash)?;
                 self.simple_identifier()?;
-                if self.peek() == T::Lt && self.touching() {
+                if matches!(self.peek(), T::Lt | T::LBracket) && self.touching() {
                     return self.refuse();
                 }
                 if matches!(self.peek(), T::LParen) && self.touching() || self.peek() == T::LBrace && !self.no_lambda {

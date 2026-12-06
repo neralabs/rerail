@@ -393,9 +393,17 @@ impl<'s> Lexer<'s> {
             return Ok(None);
         }
         match self.at(at + 1) {
-            // `//*...` can be lexed as a `custom_operator` (`prefix_expression`) in tree-sitter-swift.
-            b'/' if self.at(at + 2) == b'*' => Err(Refusal::Lex(at as u32)),
-            b'/' => Ok(Some((self.line_end(at + 2), false))),
+            // `//*...`, `///*...` can be lexed as a `custom_operator` (`prefix_expression`) in tree-sitter-swift.
+            b'/' => {
+                let mut k = at + 2;
+                while self.at(k) == b'/' {
+                    k += 1;
+                }
+                if self.at(k) == b'*' {
+                    return Err(Refusal::Lex(at as u32));
+                }
+                Ok(Some((self.line_end(k), false)))
+            }
             b'*' => match self.block_comment_end(at) {
                 Some(end) => Ok(Some((end, true))),
                 None => Err(Refusal::Lex(at as u32)),

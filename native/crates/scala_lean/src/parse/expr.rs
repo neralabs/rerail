@@ -39,7 +39,7 @@ impl P<'_> {
             return self.leaf(K::Identifier, field);
         }
         if t.kind == T::Op && !op::is_reserved(t.code) && t.code != op::ARROW {
-            return self.operator_identifier(field);
+            return self.leaf(K::OperatorIdentifier, field);
         }
         self.refuse()
     }
@@ -146,6 +146,9 @@ impl P<'_> {
         }
         let n = self.t.open(K::IndentedBlock, field, at);
         self.statements(Region::Indent, f::NONE)?;
+        if self.count == 0 && self.trailing.is_none() {
+            return self.refuse();
+        }
         self.outdent(n)
     }
 

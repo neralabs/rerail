@@ -192,3 +192,10 @@
 {"id":"scala-lean-prefix-if-generic","dialect":"scala","issue":"scala_lean atom() accepted keyword 'if' as identifier after '-', parsing '-if[Tf]' as generic_function","text":"-if[Tf]"}
 {"id":"aot-rr-policy-neg-zero-unclosed-tail","dialect":"aot-rr","issue":"aot-rr lexed ':-' in '.policy{\"a\":-0 }' as one punct token, failing json_member unlike serde_json/rr_syntax::lean","text":".policy{\"a\":-0 }y{\"a\n"}
 {"id":"aot-rr-policy-neg-space-zero","dialect":"aot-rr","issue":"aot-rr json_bad must still reject space between '-' and digit after ':-' in '.policy{\"a\":- 0}'","text":".policy{\"a\":- 0}\n"}
+{"id":"swift-lean-macro-bracket-touching","dialect":"swift","issue":"swift_lean parsed '#i[ e] ' as call_expression(macro_invocation, ...) instead of refusing touching '[' after '#ident'","text":"#i[ e] "}
+{"id":"swift-lean-prefix-async-keyword","dialect":"swift","issue":"swift_lean primary() accepted 'async' as simple_identifier in '~!async' instead of refusing","text":"~!async"}
+{"id":"swift-lean-triple-slash-star-op","dialect":"swift","issue":"swift_lean comment() treated '///*' as line comment instead of refusing custom_operator in 'l///*#e *cs'","text":"l///*#e *cs"}
+{"id":"scala-lean-field-star-leaf","dialect":"scala","issue":"scala_lean identifier() wrapped TStar inside OperatorIdentifier for '/.*' where _identifier uses leaf opName","text":"/.*"}
+{"id":"scala-lean-empty-indented-block-eof","dialect":"scala","issue":"scala_lean indented_block accepted empty indented block at EOF on 'e=>\\n'","text":"e=>\n"}
+{"id":"go-lean-empty-type-arguments","dialect":"go","issue":"go_lean type_arguments() accepted empty '[]' where tree-sitter-go requires commaSep1(type_elem)","text":"packa[](x)\n\tb = g.F[T](x)\n\t"}
+{"id":"go-lean-iota-labeled-statement","dialect":"go","issue":"go_lean accepted predeclared literal keywords (nil/true/false/iota) as label names in labeled_statement","text":"cag:\n\tiota:lectb:\n\tse\n\t"}
