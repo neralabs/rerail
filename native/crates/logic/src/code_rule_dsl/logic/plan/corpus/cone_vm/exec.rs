@@ -467,7 +467,11 @@ fn run_keyed_walk(
 
     // 3. Snapshot seed rows and chase parent chains in registers with zero semi-naive rounds!
     let walk_w = stores[kw.walk_rel].width;
-    let seeds = stores[kw.walk_rel].rows.clone();
+    let seeds: Vec<i64> = if matches!(stores[kw.walk_rel].kind, StoreKind::NodeBits) {
+        stores[kw.walk_rel].node_list.iter().map(|&n| i64::from(n)).collect()
+    } else {
+        stores[kw.walk_rel].rows.clone()
+    };
     let mut cur_row = vec![0i64; walk_w];
     let mut gbuf = [0i64; 16];
     let mut worklist: Vec<Vec<i64>> = Vec::new();

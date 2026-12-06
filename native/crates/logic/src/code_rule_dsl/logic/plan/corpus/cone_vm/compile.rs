@@ -291,7 +291,7 @@ fn infer_doc_pin_cols(v: &Version) -> FxHashMap<String, Vec<usize>> {
         }
     };
     // Seed tape predicates and declared node/place/doc columns.
-    for name in ["kind", "node_order", "text", "host_node"] {
+    for name in ["kind", "node_order", "text", "host_node", "op"] {
         add(&mut map, name, 0);
     }
     add(&mut map, "field", 0);
@@ -571,6 +571,7 @@ pub fn discover_per_file_cones(
             || name.starts_with("rr_token_")
             || name.starts_with("matchall_")
             || name.starts_with("matchgroup_")
+            || name.starts_with("done_")
             || matches!(
                 name,
                 "guest_of"
@@ -580,7 +581,6 @@ pub fn discover_per_file_cones(
                     | "prev_token"
                     | "comment"
                     | "name"
-                    | "op"
                     | "op_at"
                     | "str"
                     | "strprefix"
@@ -594,7 +594,9 @@ pub fn discover_per_file_cones(
                     | "fstring_piece"
                     | "fstring_template"
                     | "value"
+                    | "value_type"
                     | "static_value"
+                    | "static_value_type_of"
                     | "tape"
                     | "structural_before"
                     | "structural_after"
@@ -631,6 +633,7 @@ pub fn discover_per_file_cones(
             || matches!(
                 name,
                 "builtin"
+                    | "env"
                     | "references_given"
                     | "references_include"
                     | "references_exclude"
@@ -666,6 +669,7 @@ pub fn discover_per_file_cones(
                 | "syntax_error"
                 | "line_count"
                 | "doc_grammar"
+                | "op"
         )
     };
 
@@ -856,7 +860,7 @@ pub fn discover_per_file_cones(
         }
     }
 
-    if eligible_rel.len() < 4 {
+    if eligible_rel.len() < 3 {
         return Vec::new();
     }
 
@@ -940,7 +944,8 @@ pub fn discover_per_file_cones(
     }
     let exits: Vec<RelId> = read_by_outside.into_iter().filter(|r| live.contains(r)).collect();
     let keep_rules: BTreeSet<RelId> = outside_trivial.into_iter().filter(|r| live.contains(r)).collect();
-    if live.len().saturating_sub(exits.len()) < 6 || exits.is_empty() {
+    let multi_tape_exits = exits.iter().filter(|r| touches_tape.contains(r)).count() >= 2;
+    if (live.len().saturating_sub(exits.len()) < 6 && !(live.len() >= 3 && multi_tape_exits)) || exits.is_empty() {
         return Vec::new();
     }
 
