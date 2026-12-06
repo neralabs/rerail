@@ -1627,8 +1627,10 @@ impl<'a> P<'a> {
         if self.peek() == T::Tilde {
             return self.simple_name(Role::Expr, s);
         }
-        // `p->A::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
-        if self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde {
+        // `p->A::~A()`, `p->A.::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
+        if (self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde)
+            || (self.peek() == T::ColonColon && self.kind_at(1) == T::Tilde)
+        {
             return self.refuse();
         }
         if self.peek() == T::Name && { let c = self.tok().word; self.reserved(c) } && !self.is_word(w::OPERATOR) {

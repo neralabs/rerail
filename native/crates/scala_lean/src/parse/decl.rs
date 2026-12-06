@@ -412,7 +412,7 @@ impl P<'_> {
             }
             had_parens = true;
         }
-        if !had_parens && self.peek() != T::LParen {
+        if !had_parens {
             return self.refuse();
         }
         self.close(a);
@@ -814,13 +814,18 @@ impl P<'_> {
             }
             _ => return self.refuse(),
         }
+        let mut had_self = false;
         if self.self_type_ahead() {
             self.self_type()?;
+            had_self = true;
             if self.layout(v::SEMI | v::OUTDENT)? == Some(Ext::Semi) {
                 self.take();
             }
         }
         self.statements(Region::Indent, f::NONE)?;
+        if !had_self && self.count == 0 {
+            return self.refuse();
+        }
         match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
             Some(Ext::Outdent | Ext::CommaOutdent) => {
                 let at = self.take();

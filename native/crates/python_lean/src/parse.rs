@@ -908,9 +908,8 @@ impl<'a> P<'a> {
         }
         let from = self.i;
         let e = self.exprs(slot(field, Ctx::Expr))?;
-        if e.kind == K::ExpressionList && self.splat_in_collection(from) {
-            // `a, b = [], [c, *d]`: tree-sitter's parse of the list as a `pattern_list` lives on,
-            // and is taken where a statement follows; refused.
+        if e.kind == K::ListSplat || (e.kind == K::ExpressionList && self.splat_in_collection(from)) {
+            // `x = *e` (bare splat RHS) or `a, b = [], [c, *d]`: refuse for exact parity.
             self.no_join = true;
             return self.refuse();
         }

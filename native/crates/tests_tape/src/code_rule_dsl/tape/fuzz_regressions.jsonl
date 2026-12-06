@@ -259,3 +259,10 @@
 {"id":"scala-lean-constructor-annotation-no-parens","dialect":"scala","issue":"scala_lean kept '@' on bare constructor_annotation 'class A @et0' without parens","text":"class A @et0"}
 {"id":"java-lean-requires-transitive-dot","dialect":"java","issue":"java_lean parsed 'requires transitive. ab.J ;' as scoped_identifier instead of refusing for requires_modifier","text":"module m.n { requires transitive. ab.J ; }\n"}
 {"id":"kotlin-lean-user-type-dot-after-newline","dialect":"kotlin","issue":"kotlin_lean continued user_type across newline before '.' on 'p is  Sik\\n.Aa.ereh\\n'","text":"p is  Sik\n.Aa.ereh\n"}
+{"id":"scala-lean-unicode-op-trailing-slash","dialect":"scala","issue":"scala_lean lexed Unicode math op ending in '/' as one operator_identifier where tree-sitter-scala external scanner splits it","text":"\u2a40~^~!~~~/"}
+{"id":"scala-lean-unicode-op-trailing-slash-infix","dialect":"scala","issue":"scala_lean lexed Unicode math op ending in '/' inside infix expression","text":"A\u2a40~~/'a*~v"}
+{"id":"scala-lean-macro-body-call-args","dialect":"scala","issue":"scala_lean wrapped macro_body in call_expression for '(cy)' on 'macro QI_s (cy) ' instead of keeping call inside macro_body","text":"macro QI_s (cy) "}
+{"id":"scala-lean-constructor-annotation-no-parens-before-class-params","dialect":"scala","issue":"scala_lean kept '@' on constructor_annotation without '()' before class params ('class Age@ df (a: Aney)')","text":"class Age@ df (a: Aney)"}
+{"id":"scala-lean-empty-indented-template-body","dialect":"scala","issue":"scala_lean accepted empty indented template_body on 'trait dea: //a333334}\\n'","text":"trait dea: //a333334}\n"}
+{"id":"python-lean-bare-splat-rhs","dialect":"python","issue":"python_lean accepted bare list_splat RHS in 'x = *e' where tree-sitter-python rejects it","text":"a, \nx = *e\ny<= [*f]\nU\n(yield)\n"}
+{"id":"c-lean-cpp-field-leading-colon-colon-destructor","dialect":"cpp","issue":"c_lean accepted '.::~A()' in field_name() where tree-sitter-cpp rejects destructor after leading '::'","text":"void f() {& p->A$.::~A(); }\n"}

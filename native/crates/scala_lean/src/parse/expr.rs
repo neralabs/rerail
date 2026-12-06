@@ -193,7 +193,7 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
-                    if self.is_word(w::UNDERSCORE) && !self.tok().nl {
+                    if !self.tok().nl && (self.is_word(w::UNDERSCORE) || matches!(self.peek(), T::LParen | T::LBracket | T::LBrace)) {
                         return self.refuse();
                     }
                     let r = self.suffixes(m, n)?;

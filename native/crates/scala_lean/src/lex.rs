@@ -617,8 +617,11 @@ impl<'s> Lexer<'s> {
                     }
                     // Single-char Unicode operators are restricted to `OP_SINGLE_UNICODE`
                     // (`\u2190-\u2194`, `\u2200-\u22ff`); wider `SM_NONASCII` chars like `\u2a00`
-                    // are only valid in multi-character operators.
-                    if e == s + n && !matches!(ch as u32, 0x2190..=0x2194 | 0x2200..=0x22ff) {
+                    // are only valid in multi-character operators. Operators ending in `/` are
+                    // handled by tree-sitter-scala's external scanner, whose Unicode class differs.
+                    if (e == s + n && !matches!(ch as u32, 0x2190..=0x2194 | 0x2200..=0x22ff))
+                        || self.src[e - 1] == b'/'
+                    {
                         return Err(Refusal::Lex(s as u32));
                     }
                     (Op, op::NONE, e)
