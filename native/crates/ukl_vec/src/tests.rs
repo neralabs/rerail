@@ -2855,3 +2855,123 @@ fn a_choice_of_two_structures_is_each_fields() {
         assert!(own_code(&whole).contains("iota(0), 16)"), "{w} lanes: the choice passed whole not a row a lane:\n{whole}");
     }
 }
+
+/// Verifies P2 (SVE2 hardware gather/scatter, masked load/store, popcnt), P3 (AVX2/AVX-512 hardware
+/// gather/scatter, masked load/store, popcnt), P9 (native SIMD f32/FMA & vector XOR shuffles), and
+/// P12 (target-aware register pressure model `narrow_calls_for`).
+#[test]
+fn p2_p3_p9_p12_aot_rust_codegen_and_pressure() {
+    use super::rs::Target;
+
+    // 1. P2 & P3: Masked contiguous load/store, masked gather/scatter, and 32-bit popcnt.
+    let mem_src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+#include <ukl/lane.h>
+
+typedef struct MemArgs { uint32_t n; } MemArgs;
+
+UKL_DEFINE_KERNEL(hw_mem, t_hw_mem,
+                  ROBUFFER, uint32_t, src, "[64]",
+                  ROBUFFER, uint32_t, idx, "[64]",
+                  RWBUFFER, uint32_t, dst, "[64]",
+                  ARGS,     MemArgs,  args, ,
+                  GID0,     uint32_t, gid, )
+{
+    if (gid < args.n) {
+        uint32_t ix = idx[gid];
+        uint32_t v = src[ix];
+        dst[ix] = ukl_popcount(v);
+        dst[gid] = v;
+    }
+}
+"#;
+    let s = super::source("/<kernels>/hw_mem.uglykl", mem_src, &[]).unwrap();
+    let t = super::c_tape(&s).unwrap();
+    let p = super::lower::lower(&s, &t).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("t_hw_mem").unwrap()).unwrap();
+
+    for (tgt, want_scatter) in [(Target::Sve2, true), (Target::Avx2, false), (Target::Avx512, true)] {
+        let rust = super::rs::kernel_for(&p, &k, 32, tgt).unwrap();
+        assert!(rust.contains("load_masked_u32"), "{tgt:?}: missing load_masked_u32:\n{rust}");
+        assert!(rust.contains("store_masked_u32"), "{tgt:?}: missing store_masked_u32:\n{rust}");
+        assert!(rust.contains("gather_u32"), "{tgt:?}: missing gather_u32:\n{rust}");
+        assert!(rust.contains("vpopcntq_u32"), "{tgt:?}: missing vpopcntq_u32:\n{rust}");
+        if want_scatter {
+            assert!(rust.contains("scatter_u32"), "{tgt:?}: missing scatter_u32:\n{rust}");
+        }
+    }
+
+    // 2. P9: Native SIMD f32 arithmetic/FMA in `tile_mma` (zero scalar `mul_add` transmute loop)
+    //        and vector butterfly XOR shuffles in `simd_scan` (vshuf_xor1/2 + register swap).
+    let mma_text = include_str!("../examples/explorer/tile_mma.uglykl");
+    let ms = super::source("/<kernels>/tile_mma.uglykl", mma_text, &[]).unwrap();
+    let mt = super::c_tape(&ms).unwrap();
+    let mp = super::lower::lower(&ms, &mt).unwrap();
+    let mk = super::vector::vectorize(&mp, mp.kernel("tile_mma").unwrap()).unwrap();
+    for tgt in [Target::Neon, Target::Sve2, Target::Avx2, Target::Avx512, Target::Wasm] {
+        let rust = super::rs::kernel_for(&mp, &mk, 32, tgt).unwrap();
+        assert!(rust.contains("vfmaq_f32_bits"), "{tgt:?}: tile_mma should use native vfmaq_f32_bits");
+        assert!(!rust.contains(".mul_add("), "{tgt:?}: tile_mma should not fall back to scalar mul_add loop");
+    }
+
+    let xor_src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+#include <ukl/simd.h>
+
+UKL_DEFINE_KERNEL(xor_red, t_xor_red,
+                  ROBUFFER, uint32_t, src, "[32]",
+                  RWBUFFER, uint32_t, dst, "[32]",
+                  LID0,     uint32_t, lid, )
+{
+    uint32_t v = src[lid];
+    v += ukl_sg_shuffle_xor(v, 1u);
+    v += ukl_sg_shuffle_xor(v, 2u);
+    v += ukl_sg_shuffle_xor(v, 4u);
+    v += ukl_sg_shuffle_xor(v, 8u);
+    v += ukl_sg_shuffle_xor(v, 16u);
+    dst[lid] = v;
+}
+"#;
+    let xs = super::source("/<kernels>/xor_red.uglykl", xor_src, &[]).unwrap();
+    let xt = super::c_tape(&xs).unwrap();
+    let xp = super::lower::lower(&xs, &xt).unwrap();
+    let xk = super::vector::vectorize(&xp, xp.kernel("t_xor_red").unwrap()).unwrap();
+    let x_neon = super::rs::kernel_for(&xp, &xk, 32, Target::Neon).unwrap();
+    assert!(x_neon.contains("vshuf_xor1_u32"), "NEON xor shuffle delta=1 should use vshuf_xor1_u32:\n{x_neon}");
+    assert!(x_neon.contains("vshuf_xor2_u32"), "NEON xor shuffle delta=2 should use vshuf_xor2_u32:\n{x_neon}");
+    assert!(x_neon.contains("[r ^ 1]") && x_neon.contains("[r ^ 2]") && x_neon.contains("[r ^ 4]"), "NEON delta=4,8,16 should be zero-cost reg swaps:\n{x_neon}");
+    let x_avx512 = super::rs::kernel_for(&xp, &xk, 32, Target::Avx512).unwrap();
+    assert!(x_avx512.contains("vshuf_xor4_u32") && x_avx512.contains("vshuf_xor8_u32") && x_avx512.contains("[r ^ 1]"), "AVX-512 should use intra-ZMM shuffles + reg swap:\n{x_avx512}");
+
+    // 3. P12: Target-aware register pressure model (`reg_files`, `narrow_width`, `narrow_calls_for`).
+    assert_eq!(Target::Avx2.reg_files().vec, 14);
+    assert_eq!(Target::Avx512.reg_files().vec, 28);
+    assert_eq!(Target::Neon.reg_files().vec, 28);
+    assert_eq!(Target::Avx2.narrow_width(), 16);
+    assert_eq!(Target::Avx512.narrow_width(), 16);
+    assert_eq!(Target::Neon.narrow_width(), 8);
+
+    // Run `narrow_calls_for` on a multi-function kernel across all targets; AVX-512 (32 ZMM x 16 lanes)
+    // must narrow <= NEON/SVE2 (32 V x 4 lanes) and <= AVX2 (16 YMM x 8 lanes).
+    let lib_text = include_str!("../../../../gpu/src/library_tests.uglykl");
+    let ls = super::source("/<kernels>/library_tests.uglykl", lib_text, &[]).unwrap();
+    let lt = super::c_tape(&ls).unwrap();
+    let lp = super::lower::lower(&ls, &lt).unwrap();
+    let lk = super::vector::vectorize(&lp, lp.kernel("t_stage_sort").unwrap()).unwrap();
+    let n_neon = super::rs::narrow_calls_for(&lp, &lk.tape, Target::Neon);
+    let n_sve2 = super::rs::narrow_calls_for(&lp, &lk.tape, Target::Sve2);
+    let n_avx2 = super::rs::narrow_calls_for(&lp, &lk.tape, Target::Avx2);
+    let n_avx512 = super::rs::narrow_calls_for(&lp, &lk.tape, Target::Avx512);
+    assert_eq!(n_neon, n_sve2);
+    assert!(
+        n_avx512.len() <= n_neon.len() && n_avx512.len() <= n_avx2.len(),
+        "AVX-512 (32 ZMM x 16) should narrow <= NEON/AVX2: avx512={} avx2={} neon={}",
+        n_avx512.len(), n_avx2.len(), n_neon.len()
+    );
+    eprintln!(
+        "P12 narrow_calls_for(t_stage_sort): NEON={} SVE2={} AVX2={} AVX-512={}",
+        n_neon.len(), n_sve2.len(), n_avx2.len(), n_avx512.len()
+    );
+}

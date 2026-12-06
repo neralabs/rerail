@@ -959,3 +959,87 @@ fn wasm_disassemble_emits_real_wat() {
     assert!(!wat.contains(";; 0xfd"), "unexpected undecoded SIMD opcode in WAT");
     assert!(!wat.contains(";; 0xfc"), "unexpected undecoded 0xfc opcode in WAT");
 }
+
+#[test]
+fn p11_wasm_contiguous_v128_and_relaxed_madd() {
+    // 1. Verify contiguous v128.load / v128.store on Explorer kernels and report exact metrics.
+    for (name, src_text, entry) in [
+        ("fill", include_str!("../examples/explorer/fill.uglykl"), "fill"),
+        ("simd_scan", include_str!("../examples/explorer/simd_scan.uglykl"), "simd_scan"),
+        ("block_scan", include_str!("../examples/explorer/block_scan.uglykl"), "block_scan"),
+        ("tile_mma", include_str!("../examples/explorer/tile_mma.uglykl"), "tile_mma"),
+    ] {
+        let (prog, k) = compile_ukl(&format!("/<kernels>/{name}.uglykl"), src_text, entry);
+        let m = wasm::kernel(&prog, &k, 32).unwrap();
+        validate_with_wasmtime(&format!("p11_{name}"), &m.bytes);
+        let wat = wasm::disassemble(&m.bytes).expect("disassemble");
+        let vld = wat.matches("v128.load").count();
+        let vst = wat.matches("v128.store").count();
+        eprintln!("P11 {name:12}: size={:6} B  v128.load={:3}  v128.store={:3}", m.bytes.len(), vld, vst);
+        assert!(vld > 0 || vst > 0, "{name}: expected contiguous v128.load/v128.store");
+    }
+
+    // 2. Verify Relaxed-SIMD `f32x4.relaxed_madd` emits, disassembles cleanly, and matches interpreter in wasmtime!
+    let fma_src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+#include <ukl/lane.h>
+
+typedef struct FmaArgs { uint32_t n; } FmaArgs;
+
+UKL_DEFINE_KERNEL(fma_test, t_fma,
+                  ROBUFFER, float, a, "[64]",
+                  ROBUFFER, float, b, "[64]",
+                  ROBUFFER, float, c, "[64]",
+                  RWBUFFER, float, out, "[64]",
+                  ARGS,     FmaArgs, args, ,
+                  GID0,     uint32_t, gid, )
+{
+    if (gid < args.n) {
+        out[gid] = fma(a[gid], b[gid], c[gid]);
+    }
+}
+"#;
+    let (prog, k) = compile_ukl("/<kernels>/fma_test.uglykl", fma_src, "t_fma");
+    let m_std = wasm::kernel(&prog, &k, 32).unwrap();
+    let m_rel = wasm::kernel_relaxed(&prog, &k, 32).unwrap();
+    let wat_std = wasm::disassemble(&m_std.bytes).unwrap();
+    let wat_rel = wasm::disassemble(&m_rel.bytes).unwrap();
+    assert!(wat_std.contains("v128.load"), "contiguous masked load should emit v128.load fast path");
+    assert!(wat_std.contains("v128.store"), "contiguous masked store should emit v128.store fast path");
+    assert!(wat_rel.contains("f32x4.relaxed_madd"), "kernel_relaxed must emit f32x4.relaxed_madd");
+    assert!(!wat_rel.contains(";; 0xfd"), "WAT disassembler must decode relaxed_madd cleanly");
+    assert!(m_rel.bytes.len() < m_std.bytes.len(), "relaxed_madd should shrink .wasm ({} vs {})", m_rel.bytes.len(), m_std.bytes.len());
+    eprintln!(
+        "P11 fma_test: std={} B (v128.load={}, v128.store={})  relaxed={} B (relaxed_madd={})",
+        m_std.bytes.len(),
+        wat_std.matches("v128.load").count(),
+        wat_std.matches("v128.store").count(),
+        m_rel.bytes.len(),
+        wat_rel.matches("f32x4.relaxed_madd").count(),
+    );
+
+    // Run both standard & relaxed modules in wasmtime on partial tail (n = 53) and check exact parity!
+    let a: Vec<f32> = (0..64).map(|i| (i as f32) * 0.25 - 4.0).collect();
+    let b: Vec<f32> = (0..64).map(|i| (i as f32) * 0.5 + 1.0).collect();
+    let c: Vec<f32> = (0..64).map(|i| (i as f32) * -0.125 + 2.0).collect();
+    let args = vec![
+        WasmArg::Buf(f32_bytes(&a)),
+        WasmArg::Buf(f32_bytes(&b)),
+        WasmArg::Buf(f32_bytes(&c)),
+        WasmArg::Buf(vec![0u8; 64 * 4]),
+        WasmArg::Bytes(53u32.to_le_bytes().to_vec()),
+    ];
+    assert_parity("p11_fma_tail", fma_src, "t_fma", &args, [2, 1, 1], [32, 1, 1], &[4, 8, 16, 32]);
+
+    // Execute m_rel in wasmtime and verify exact output!
+    if let Some((rc, updated)) = run_in_wasmtime("p11_fma_relaxed", &m_rel, &args, [2, 1, 1], [32, 1, 1]) {
+        assert_eq!(rc, 0);
+        let WasmArg::Buf(out_bytes) = &updated[3] else { unreachable!() };
+        for i in 0..64usize {
+            let got = f32::from_le_bytes(out_bytes[i * 4..i * 4 + 4].try_into().unwrap());
+            let want = if i < 53 { a[i].mul_add(b[i], c[i]) } else { 0.0 };
+            assert!((got - want).abs() <= 1e-5, "relaxed_madd [{i}]: got={got} want={want}");
+        }
+    }
+}

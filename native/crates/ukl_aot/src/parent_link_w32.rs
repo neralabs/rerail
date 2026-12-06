@@ -266,7 +266,7 @@ unsafe fn b0_parent_link_p(cx: Cx, k: R<8>) {
 			v67 = add64(splat64(v2 as u64), v52);
 			v68 = v66;
 			v69 = bic_r(v48, v68);
-			{ let i = words8(v44); stj_u32(v48, bsl_r(v69, v62, splat(4294967295u32 as u32)), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v48, bsl_r(v69, v62, splat(4294967295u32 as u32)), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			v72 = and_r(v48, v68);
 			v73 = any(&v72);
 			if v73 {
@@ -414,7 +414,7 @@ unsafe fn b0_parent_link_f(cx: Cx) {
 			v66 = add64(splat64(v2 as u64), v51);
 			v67 = v65;
 			v68 = bic_r(v47, v67);
-			{ let i = words8(v44); stj_u32(v47, bsl_r(v68, v61, splat(4294967295u32 as u32)), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v47, bsl_r(v68, v61, splat(4294967295u32 as u32)), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			v71 = and_r(v47, v67);
 			v72 = any(&v71);
 			if v72 {

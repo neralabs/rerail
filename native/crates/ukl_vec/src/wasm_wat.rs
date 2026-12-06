@@ -401,6 +401,12 @@ fn simd_name(sub: u32) -> Option<(&'static str, SimdImm)> {
         253 => ("i32x4.trunc_sat_f64x2_u_zero", None),
         254 => ("f64x2.convert_low_i32x4_s", None),
         255 => ("f64x2.convert_low_i32x4_u", None),
+        // Relaxed-SIMD (P11)
+        256 => ("i8x16.relaxed_swizzle", None),
+        261 => ("f32x4.relaxed_madd", None),
+        262 => ("f32x4.relaxed_nmadd", None),
+        263 => ("f64x2.relaxed_madd", None),
+        264 => ("f64x2.relaxed_nmadd", None),
         _ => return Option::None,
     })
 }

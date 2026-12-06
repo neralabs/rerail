@@ -160,7 +160,6 @@ unsafe fn b0_slots_ret_p(cx: Cx, k: R<2>) {
 	let mut v70: R<2>;
 	let mut v71: bool;
 	let mut v76: u32;
-	let mut v77: R<2>;
 	let mut v82: R<2>;
 	let mut v85: R<2>;
 	let mut v86: R<2>;
@@ -229,8 +228,7 @@ unsafe fn b0_slots_ret_p(cx: Cx, k: R<2>) {
 			v71 = any(&v70);
 			if v71 {
 				v76 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v77 = add_r(splat(v76 as u32), v48);
-				{ let i = words2(v77); stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v76 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				v82 = orr_r(v51, v70);
 				v85 = v82;
 				break 'b17;
@@ -299,7 +297,6 @@ unsafe fn b0_slots_ret_f(cx: Cx) {
 	let mut v69: R<2>;
 	let mut v70: bool;
 	let mut v75: u32;
-	let mut v76: R<2>;
 	let mut v81: R<2>;
 	let mut v84: R<2>;
 	let mut v85: R<2>;
@@ -367,8 +364,7 @@ unsafe fn b0_slots_ret_f(cx: Cx) {
 			v70 = any(&v69);
 			if v70 {
 				v75 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v76 = add_r(splat(v75 as u32), v48);
-				{ let i = words2(v76); stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v75 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				v81 = orr_r(v50, v69);
 				v84 = v81;
 				break 'b17;

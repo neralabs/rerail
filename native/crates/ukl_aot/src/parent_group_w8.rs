@@ -1001,7 +1001,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<2>, st: *mut u8) -> u32 {
 					break 'b16;
 				}
 			}
-			{ let i = words2(v50); stj_u32(v75, v192, |j| ((0u64.wrapping_add((v7 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v75, v192, |j| ((0u64.wrapping_add((v7 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return 4294967295;
 		}
 	} else {
@@ -1506,7 +1506,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 					break 'b16;
 				}
 			}
-			{ let i = words2(v50); stj_u32(v73, v190, |j| ((0u64.wrapping_add((v7 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v73, v190, |j| ((0u64.wrapping_add((v7 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return 4294967295;
 		}
 	} else {

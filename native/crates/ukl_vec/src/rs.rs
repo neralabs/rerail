@@ -110,6 +110,27 @@ impl Target {
     fn reg(self) -> &'static str {
         if self == Target::Neon { "uint32x4_t" } else { "Reg" }
     }
+    /// Target-specific register file capacities for the pressure model (`narrow_calls_for`, P12).
+    pub fn reg_files(self) -> crate::pressure::Files {
+        match self {
+            // AArch64 NEON / SVE2: 32 vector regs (28 allocatable), 24 GPRs.
+            Target::Neon | Target::Sve2 => crate::pressure::Files { vec: 28, int: 24, float: 0 },
+            // x86-64 AVX2: only 16 YMM vector regs (14 allocatable) and 12 GPRs -> spills much earlier.
+            Target::Avx2 => crate::pressure::Files { vec: 14, int: 12, float: 0 },
+            // x86-64 AVX-512: 32 ZMM vector regs (28 allocatable, 16 lanes each) and 12 GPRs.
+            Target::Avx512 => crate::pressure::Files { vec: 28, int: 12, float: 0 },
+            // WASM SIMD128: virtual v128 locals lowered by host JIT (modelled as 28 vec / 24 int).
+            Target::Wasm => crate::pressure::Files { vec: 28, int: 24, float: 0 },
+        }
+    }
+    /// Narrowing chunk width for a 32-lane shared kernel on this target (`narrow_calls_for`, P12).
+    pub fn narrow_width(self) -> u32 {
+        match self {
+            Target::Neon | Target::Sve2 | Target::Wasm => 8,
+            // AVX2 (8 lanes/reg) & AVX-512 (16 lanes/reg): narrow to 16 lanes (2 YMM or 1 ZMM/val).
+            Target::Avx2 | Target::Avx512 => 16,
+        }
+    }
 }
 
 /// A strided read's index (`Em::strided`): its first lane's, the step between lanes and the scale it is multiplied by.
@@ -888,6 +909,8 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
         Target::Neon => ("core::mem::transmute::<uint32x4_t, u128>(x) != 0", "core::mem::transmute::<uint32x4_t, u128>(x) == u128::MAX"),
         // Wasm's own tests of a register (`v128.any_true`, `i32x4.all_true`).
         Target::Wasm => ("v128_any_true(x)", "i32x4_all_true(x)"),
+        // AVX-512 native k-mask tests (`vptestmd` / `vpmovd2m`, P10) avoiding horizontal reductions.
+        Target::Avx512 => ("vanyq_u32(x)", "vallq_u32(x)"),
         _ => ("vmaxvq_u32(x) != 0", "vminvq_u32(x) == u32::MAX"),
     };
     line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vorrq_u32(x, k[r]);\n    }}\n    {any}"));
@@ -902,7 +925,24 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
     line("/// Mask `k`'s lanes as bits, lane `j` bit `j`.".to_string());
     line("#[inline(always)]".to_string());
     line(format!("unsafe fn bits(k: &[uint32x4_t; {p}]) -> u32 {{"));
-    if t == Target::Neon {
+    if t == Target::Neon && p == 8 {
+        // P10: Fast 32-lane NEON ballot via vuzp1 narrowing + pairwise vpaddq_u8 bit-pack
+        // (eliminates 8 horizontal vaddvq_u32 stalls and 8 scalar shifts/ORs).
+        line(
+            "    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));\n\
+                 let u1 = vuzp1q_u16(vreinterpretq_u16_u32(k[2]), vreinterpretq_u16_u32(k[3]));\n\
+                 let u2 = vuzp1q_u16(vreinterpretq_u16_u32(k[4]), vreinterpretq_u16_u32(k[5]));\n\
+                 let u3 = vuzp1q_u16(vreinterpretq_u16_u32(k[6]), vreinterpretq_u16_u32(k[7]));\n\
+                 let b0 = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));\n\
+                 let b1 = vuzp1q_u8(vreinterpretq_u8_u16(u2), vreinterpretq_u8_u16(u3));\n\
+                 let w = vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());\n\
+                 let p0 = vpaddq_u8(vandq_u8(b0, w), vandq_u8(b1, w));\n\
+                 let p1 = vpaddq_u8(p0, p0);\n\
+                 let p2 = vpaddq_u8(p1, p1);\n\
+                 vgetq_lane_u32(vreinterpretq_u32_u8(p2), 0)"
+                .to_string(),
+        );
+    } else if t == Target::Neon {
         line(format!("    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());\n    let mut b = 0u32;\n    for r in 0..{p} {{\n        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);\n    }}\n    b"));
     } else {
         // The target's own: a register's lanes' top bits (`vmaskq_u32`, the module's).
@@ -925,17 +965,26 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
     o
 }
 
-/// The functions of kernel tape `tape` whose calls run their instances at `NARROW` lanes (`Em::narrow`): those of no
-/// cross-lane operation, nor an atomic once for the group, there or in a function they call (`ssa::Func::cross`),
-/// whose code (theirs and their callees') costs a lane less at `NARROW` lanes than at 32 (`pressure::lane_cost`, of a
-/// NEON core's registers): where 32 lanes' values spill.
-fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
+/// The functions of kernel tape `tape` whose calls run their instances at `t.narrow_width()` lanes
+/// (`Em::narrow`): those of no cross-lane operation, nor an atomic once for the group, there or in
+/// a function they call (`ssa::Func::cross`), whose code (theirs and their callees') costs a lane
+/// less at `t.narrow_width()` than at 32 (`pressure::lane_cost`, parameterized by `t.reg_files()`
+/// and `t.lanes()`, P12).
+pub fn narrow_calls_for(prog: &crate::lower::Program, tape: &crate::k::Tape, t: Target) -> HashSet<u32> {
     let names = |f: u32| prog.funcs.get(f as usize).map_or_else(|| "kernel".to_string(), |f| f.name.clone());
     let Ok(ssa) = crate::ssa::build(tape, prog.data(), &names, &|_| true) else { return HashSet::new() };
     let ps = crate::pressure::of(&ssa);
-    let files = crate::pressure::Files { vec: 28, int: 24, float: 0 };
-    let at = |w: u32| crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
-    let (k8, k32) = (at(NARROW), at(32));
+    let files = t.reg_files();
+    // Scale pressure widths to account for targets with wider vector registers (AVX2=8, AVX-512=16):
+    // `pressure::of` counts 4-lane (NEON) register chunks, so a 32-lane value on AVX-512 (16 lanes/reg)
+    // uses the same number of vector registers (2) as an 8-lane value on NEON (4 lanes/reg).
+    let lane_scale = (t.lanes() / 4).max(1);
+    let at = |w: u32| {
+        let eff = (w / lane_scale).max(4);
+        crate::pressure::WIDTHS.iter().position(|&x| x == eff).expect("a width")
+    };
+    let nw = t.narrow_width();
+    let (kn, k32) = (at(nw), at(32));
     let cost = |f: usize, k: usize| -> f64 {
         let (mut seen, mut stack, mut c) = (HashSet::new(), vec![f], 0.0);
         while let Some(g) = stack.pop() {
@@ -948,21 +997,24 @@ fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<
     };
     let mut out = HashSet::new();
     let why = std::env::var_os("RERAIL_RS_NARROW").is_some();
-    // The vector tape's functions (not their uniform-pointer or site versions, `Ssa::versions`), each its body's.
     for (f, func) in ssa.funcs.iter().enumerate().skip(1) {
         if ssa.versions[f] as usize != f {
             continue;
         }
-        let (at8, at32) = (cost(f, k8), cost(f, k32));
-        let narrow = !func.cross && at8 < at32;
+        let (at_n, at32) = (cost(f, kn), cost(f, k32));
+        let narrow = !func.cross && at_n < at32;
         if narrow {
             out.insert(func.tape_body);
         }
         if why {
-            eprintln!("NARROW {} cross {} at 8 {at8:.1} at 32 {at32:.1}{}", func.name, func.cross, if narrow { " narrow" } else { "" });
+            eprintln!("NARROW [{t:?}] {} cross {} at {nw} {at_n:.1} at 32 {at32:.1}{}", func.name, func.cross, if narrow { " narrow" } else { "" });
         }
     }
     out
+}
+
+fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
+    narrow_calls_for(prog, tape, Target::Neon)
 }
 
 /// The width of a call of a function of no cross-lane operation that runs its instance a chunk at a time (`Em::narrow`).
@@ -8918,13 +8970,39 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         ("vcneq_u32", "a: uint32x4_t, b: uint32x4_t", "vmvnq_u32(vceqq_u32(a, b))"),
         // NEON's of its widening products; another target's module has its own.
         ("vmulhiq_u32", "a: uint32x4_t, b: uint32x4_t", "vuzp2q_u32(vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a), vget_low_u32(b))), vreinterpretq_u32_u64(vmull_high_u32(a, b)))"),
+        // P2/P3/P9: NEON popcnt, f32 arithmetic/FMA, and intra-register shuffles (other targets export their own).
+        ("vpopcntq_u32", "a: uint32x4_t", "vpaddlq_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u32(a))))"),
+        ("vfaddq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vaddq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfsubq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vsubq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfmulq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfdivq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfmaq_f32_bits", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfminq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vminnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vfmaxq_f32_bits", "a: uint32x4_t, b: uint32x4_t", "vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))"),
+        ("vshuf_xor1_u32", "a: uint32x4_t", "vrev64q_u32(a)"),
+        ("vshuf_xor2_u32", "a: uint32x4_t", "vextq_u32::<2>(a, a)"),
         ("vadcq_u32", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vsubq_u32(vaddq_u32(a, b), c)"),
         ("vsbcq_u32", "a: uint32x4_t, b: uint32x4_t, c: uint32x4_t", "vaddq_u32(vsubq_u32(a, b), c)"),
         ("vlt64q_u32", "al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32x4_t", "vorrq_u32(vcltq_u32(ah, bh), vandq_u32(vceqq_u32(ah, bh), vcltq_u32(al, bl)))"),
         ("vlt64sq_u32", "al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32x4_t", "vorrq_u32(vcltq_s32(vreinterpretq_s32_u32(ah), vreinterpretq_s32_u32(bh)), vandq_u32(vceqq_u32(ah, bh), vcltq_u32(al, bl)))"),
         ("veq64q_u32", "al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32x4_t", "vandq_u32(vceqq_u32(al, bl), vceqq_u32(ah, bh))"),
     ] {
-        if t != Target::Neon && name == "vmulhiq_u32" {
+        if t != Target::Neon
+            && matches!(
+                name,
+                "vmulhiq_u32"
+                    | "vpopcntq_u32"
+                    | "vfaddq_f32_bits"
+                    | "vfsubq_f32_bits"
+                    | "vfmulq_f32_bits"
+                    | "vfdivq_f32_bits"
+                    | "vfmaq_f32_bits"
+                    | "vfminq_f32_bits"
+                    | "vfmaxq_f32_bits"
+                    | "vshuf_xor1_u32"
+                    | "vshuf_xor2_u32"
+            )
+        {
             continue;
         }
         o.push_str(&format!("#[inline(always)]\nunsafe fn {name}({args}) -> uint32x4_t {{\n\t{body}\n}}\n"));
@@ -8951,7 +9029,15 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         // own before inlining it. Inlined first, each of its loops was unrolled in the kernel's function, every unroll
         // walking that function's values (`ScalarEvolution::forgetLoop`): `join_run` did not compile in 15 minutes,
         // and compiles in 158 s so.
-        o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
+        if name == "u32" && matches!(t, Target::Sve2 | Target::Avx2 | Target::Avx512) {
+            // P2/P3: Hardware SIMD gather when stride == 4 (compile-time constant at every u32/f32 gather).
+            o.push_str(&format!(
+                "#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tif s == 4 {{\n\t\tlet all = vdupq_n_u32(u32::MAX);\n\t\treturn core::array::from_fn(|r| gather_u32(b as *const u32, ix[r], all));\n\t}}\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n",
+                l * p
+            ));
+        } else {
+            o.push_str(&format!("#[inline]\nunsafe fn ld_{name}(b: *const u8, ix: [uint32x4_t; {p}], s: usize) -> [uint32x4_t; {n}] {{\n\tlet a = words{p}(ix);\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (b.add(a[j] as usize * s) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
+        }
     }
     // Each lane's element at its address (`at(j)`, lane `j`'s), and stores there: in the lanes mask `k` has on (a
     // lane off writes a word of the stack's, no branch: its address opaque, so the select stays one), or in all.

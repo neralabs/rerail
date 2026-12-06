@@ -160,14 +160,12 @@ unsafe fn b0_slots_each_p(cx: Cx, k: R<2>) {
 	let mut v70: R<2>;
 	let mut v71: bool;
 	let mut v76: u32;
-	let mut v77: R<2>;
 	let mut v92: u32;
 	let mut v95: u32;
 	let mut v97: R<2>;
 	let mut v98: R<2>;
 	let mut v99: bool;
 	let mut v104: u32;
-	let mut v105: R<2>;
 	'b5: {
 		v0 = k;
 		v1 = (*cx.argv.add(0) as *const u64).read_unaligned();
@@ -224,8 +222,7 @@ unsafe fn b0_slots_each_p(cx: Cx, k: R<2>) {
 			v71 = any(&v70);
 			if v71 {
 				v76 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v77 = add_r(splat(v76 as u32), v48);
-				{ let i = words2(v77); stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v76 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				break 'b17;
 			} else {
 				break 'b17;
@@ -246,8 +243,7 @@ unsafe fn b0_slots_each_p(cx: Cx, k: R<2>) {
 		v99 = any(&v98);
 		if v99 {
 			v104 = (((v1.wrapping_add((((v17 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-			v105 = add_r(splat(v104 as u32), v48);
-			{ let i = words2(v105); stj_u32(v98, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v98, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v104 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return;
 		} else {
 			return;
@@ -284,14 +280,12 @@ unsafe fn b0_slots_each_f(cx: Cx) {
 	let mut v69: R<2>;
 	let mut v70: bool;
 	let mut v75: u32;
-	let mut v76: R<2>;
 	let mut v91: u32;
 	let mut v94: u32;
 	let mut v96: R<2>;
 	let mut v97: R<2>;
 	let mut v98: bool;
 	let mut v103: u32;
-	let mut v104: R<2>;
 	'b5: {
 		v0 = R([vdupq_n_u32(u32::MAX); 2]);
 		v1 = (*cx.argv.add(0) as *const u64).read_unaligned();
@@ -347,8 +341,7 @@ unsafe fn b0_slots_each_f(cx: Cx) {
 			v70 = any(&v69);
 			if v70 {
 				v75 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v76 = add_r(splat(v75 as u32), v48);
-				{ let i = words2(v76); stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v75 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				break 'b17;
 			} else {
 				break 'b17;
@@ -369,8 +362,7 @@ unsafe fn b0_slots_each_f(cx: Cx) {
 		v98 = any(&v97);
 		if v98 {
 			v103 = (((v1.wrapping_add((((v17 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-			v104 = add_r(splat(v103 as u32), v48);
-			{ let i = words2(v104); stj_u32(v97, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v97, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v103 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return;
 		} else {
 			return;

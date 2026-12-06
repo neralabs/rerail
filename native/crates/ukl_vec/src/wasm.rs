@@ -76,10 +76,23 @@ pub fn kernel(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -
     compile(&ssa, prog.data(), w)
 }
 
+/// Convenience: emit a WebAssembly (+ SIMD128 + Relaxed-SIMD) binary using hardware `relaxed_madd` (P11).
+pub fn kernel_relaxed(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -> R<Module> {
+    let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
+    let ssa = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called)?;
+    compile_with_options(&ssa, prog.data(), w, true)
+}
+
 /// Compile SSA `ssa` (with constant memory `data`) directly into a WebAssembly (+ SIMD128) binary at `w` lanes
 /// (`4`, `8`, `16`, or `32`). Cross-lane kernels (`ssa.funcs[0].cross`) require `w == 32` so the entire SIMD
 /// group executes in lockstep in one chunk.
 pub fn compile(ssa: &Ssa, data: &[u8], w: u32) -> R<Module> {
+    compile_with_options(ssa, data, w, false)
+}
+
+/// Compile SSA `ssa` into a WebAssembly (+ SIMD128) binary, optionally emitting Relaxed-SIMD instructions
+/// (`f32x4.relaxed_madd` / `f64x2.relaxed_madd`) when `relaxed` is true.
+pub fn compile_with_options(ssa: &Ssa, data: &[u8], w: u32, relaxed: bool) -> R<Module> {
     if !matches!(w, 4 | 8 | 16 | 32) {
         return err(format!("wasm: unsupported SIMD width {w} (expected 4, 8, 16 or 32)"));
     }
@@ -112,7 +125,7 @@ pub fn compile(ssa: &Ssa, data: &[u8], w: u32) -> R<Module> {
     let heap_base = off.next_multiple_of(16);
     let init_pages = heap_base.div_ceil(65536).max(1);
 
-    let layout = Layout { w, p, data_base, frame_base, tg_base, xchg_base, fail_addr };
+    let layout = Layout { w, p, data_base, frame_base, tg_base, xchg_base, fail_addr, relaxed };
 
     let mut m = WasmMod::default();
 
@@ -659,6 +672,7 @@ struct Layout {
     tg_base: u32,
     xchg_base: u32,
     fail_addr: u32,
+    relaxed: bool,
 }
 
 // Fixed context parameter indices in every internal function.
@@ -2740,9 +2754,15 @@ impl<'a> FnCg<'a> {
                 Builtin::Fma => {
                     self.get_lane_reg(i.a, m, r);
                     self.get_lane_reg(i.b, m, r);
-                    self.w.simd(if m == M::F64 { 242 } else { 230 });
-                    self.get_lane_reg(i.d, m, r);
-                    self.w.simd(if m == M::F64 { 240 } else { 228 });
+                    if self.lay.relaxed {
+                        self.get_lane_reg(i.d, m, r);
+                        // Relaxed-SIMD fused multiply-add: f32x4.relaxed_madd (261) / f64x2.relaxed_madd (263).
+                        self.w.simd(if m == M::F64 { 263 } else { 261 });
+                    } else {
+                        self.w.simd(if m == M::F64 { 242 } else { 230 });
+                        self.get_lane_reg(i.d, m, r);
+                        self.w.simd(if m == M::F64 { 240 } else { 228 });
+                    }
                 }
                 Builtin::Popcount | Builtin::Clz if wide(from) => {
                     let va = self.s_v128[0];
@@ -2897,17 +2917,32 @@ impl<'a> FnCg<'a> {
             return Ok(());
         }
 
-        // Fast path: contiguous `FrameAddr` with `stride == m.bytes()` and `m.bytes() == 4` or `8` and all lanes active.
-        if ai.op == O::FrameAddr && ai.b == m.bytes() && matches!(m.bytes(), 4 | 8) && i.b == NONE {
+        // P11 fast path 1: contiguous `FrameAddr` with `stride == m.bytes()` and `m.bytes() == 4 | 8`
+        // (both unmasked and masked: frame memory is always owned by all lanes, so `v128.load` + `v128.and`
+        // replaces 4x scalar load + replace_lane per v128 register).
+        if ai.op == O::FrameAddr && ai.b == m.bytes() && matches!(m.bytes(), 4 | 8) && m != M::B {
             for (r, &d) in dst.iter().enumerate() {
                 self.w.get(P_FP);
                 self.w.i32c((ai.a + 16 * r as u32) as i32);
                 self.w.op(0x6A);
                 self.w.simd_mem(0, 0, 0); // v128.load
+                if i.b != NONE {
+                    if wide(m) {
+                        self.push_mask64(i.b, r);
+                    } else {
+                        self.w.get(self.vals[i.b as usize][r]);
+                    }
+                    self.w.simd(78); // v128.and
+                }
                 self.w.set(d);
             }
             return Ok(());
         }
+
+        // P11 fast path 2: contiguous buffer address (`addr_step == m.bytes()`, e.g. `a[gid]`, `shared[lid]`).
+        // Emits `v128.load` directly when all lanes in the v128 register are active (unconditionally when
+        // unmasked, or guarded by `bits == full_bits` when masked so partial tail chunks never read OOB).
+        let contig = matches!(m.bytes(), 4 | 8) && m != M::B && self.addr_step(i.a, 0) == Some(u64::from(m.bytes()));
 
         // General masked per-lane load (supports arbitrary addresses, partial masks, all scalar widths).
         let bits = self.s_i32[0];
@@ -2915,6 +2950,14 @@ impl<'a> FnCg<'a> {
         if wide(m) {
             let addrs = self.vals[i.a as usize].clone();
             for r in 0..dst.len() {
+                if contig && i.b == NONE {
+                    self.w.get(addrs[r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.w.simd_mem(0, 0, 0); // v128.load
+                    self.w.set(dst[r]);
+                    continue;
+                }
                 if i.b != NONE {
                     self.push_mask64(i.b, r);
                     self.w.simd(196);
@@ -2922,6 +2965,17 @@ impl<'a> FnCg<'a> {
                     self.w.i32c(0x3);
                 }
                 self.w.set(bits);
+                if contig {
+                    self.w.get(bits);
+                    self.w.i32c(0x3);
+                    self.w.op(0x46); // i32.eq
+                    self.w.if_t(ValType::V128);
+                    self.w.get(addrs[r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.w.simd_mem(0, 0, 0); // v128.load
+                    self.w.else_();
+                }
                 self.w.v128c([0; 16]);
                 self.w.set(vr);
                 for lane in 0..2u8 {
@@ -2939,11 +2993,22 @@ impl<'a> FnCg<'a> {
                     self.w.end();
                 }
                 self.w.get(vr);
+                if contig {
+                    self.w.end();
+                }
                 self.w.set(dst[r]);
             }
         } else {
             let addrs = self.vals[i.a as usize].clone();
             for r in 0..dst.len() {
+                if contig && i.b == NONE {
+                    self.w.get(addrs[2 * r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.w.simd_mem(0, 0, 0); // v128.load
+                    self.w.set(dst[r]);
+                    continue;
+                }
                 if i.b != NONE {
                     self.w.get(self.vals[i.b as usize][r]);
                     self.w.simd(164);
@@ -2951,6 +3016,17 @@ impl<'a> FnCg<'a> {
                     self.w.i32c(0xF);
                 }
                 self.w.set(bits);
+                if contig {
+                    self.w.get(bits);
+                    self.w.i32c(0xF);
+                    self.w.op(0x46); // i32.eq
+                    self.w.if_t(ValType::V128);
+                    self.w.get(addrs[2 * r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.w.simd_mem(0, 0, 0); // v128.load
+                    self.w.else_();
+                }
                 self.w.v128c([0; 16]);
                 self.w.set(vr);
                 for lane in 0..4u8 {
@@ -2968,10 +3044,61 @@ impl<'a> FnCg<'a> {
                     self.w.end();
                 }
                 self.w.get(vr);
+                if contig {
+                    self.w.end();
+                }
                 self.w.set(dst[r]);
             }
         }
         Ok(())
+    }
+
+    /// Constant byte stride between consecutive SIMD lanes of address `x`, if provably linear (`addr[j] = addr[0] + j * step`).
+    fn addr_step(&self, x: V, depth: u32) -> Option<u64> {
+        if depth > 12 {
+            return None;
+        }
+        let i = self.f.inst(x);
+        if i.shape == Shape::Uniform {
+            return Some(0);
+        }
+        match i.op {
+            O::FrameAddr => Some(u64::from(i.b)),
+            O::Gid | O::Lid => {
+                let d = self.f.inst(i.a);
+                (d.op == O::Const && d.a == 0 && d.b == 0).then_some(1)
+            }
+            O::Lane => Some(1),
+            O::Cast => {
+                let from = M(i.b);
+                let int = |m: M| !m.float() && m != M::B && !m.is_agg();
+                if int(from) && int(i.m) && !from.signed() && i.m.bytes() >= from.bytes() {
+                    self.addr_step(i.a, depth + 1)
+                } else {
+                    None
+                }
+            }
+            O::Bin => {
+                let op = Op::of(u32::from(i.sub));
+                let ia = self.f.inst(i.a);
+                let ib = self.f.inst(i.b);
+                match op {
+                    Op::Add if ia.shape == Shape::Uniform => self.addr_step(i.b, depth + 1),
+                    Op::Add | Op::Sub if ib.shape == Shape::Uniform => self.addr_step(i.a, depth + 1),
+                    Op::Mul | Op::Shl if ib.op == O::Const && ib.shape == Shape::Uniform => {
+                        let c = u64::from(ib.a) | (u64::from(ib.b) << 32);
+                        let s = self.addr_step(i.a, depth + 1)?;
+                        if op == Op::Mul { s.checked_mul(c) } else if c < 32 { s.checked_shl(c as u32) } else { None }
+                    }
+                    Op::Mul if ia.op == O::Const && ia.shape == Shape::Uniform => {
+                        let c = u64::from(ia.a) | (u64::from(ia.b) << 32);
+                        self.addr_step(i.b, depth + 1)?.checked_mul(c)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn emit_store(&mut self, i: &Inst) -> R<()> {
@@ -3034,24 +3161,52 @@ impl<'a> FnCg<'a> {
             return Ok(());
         }
 
-        // Fast path: contiguous `FrameAddr` with `stride == m.bytes()` and `m.bytes() == 4` or `8` and no mask.
-        if ai.op == O::FrameAddr && ai.b == m.bytes() && matches!(m.bytes(), 4 | 8) && i.c == NONE {
+        // P11 fast path 1: contiguous `FrameAddr` with `stride == m.bytes()` and `m.bytes() == 4 | 8`
+        // (both unmasked `v128.store` and masked `v128.load` + `v128.bitselect` + `v128.store`).
+        if ai.op == O::FrameAddr && ai.b == m.bytes() && matches!(m.bytes(), 4 | 8) && m != M::B {
             let n = lane_regs(m, self.lay.p);
             for r in 0..n {
+                let addr_tmp = self.s_i32[0];
                 self.w.get(P_FP);
                 self.w.i32c((ai.a + 16 * r as u32) as i32);
                 self.w.op(0x6A);
-                self.get_lane_reg(i.b, m, r);
-                self.w.simd_mem(11, 0, 0); // v128.store
+                if i.c == NONE {
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                } else {
+                    self.w.tee(addr_tmp);
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.get(addr_tmp);
+                    self.w.simd_mem(0, 0, 0); // old v128.load
+                    if wide(m) {
+                        self.push_mask64(i.c, r);
+                    } else {
+                        self.w.get(self.vals[i.c as usize][r]);
+                    }
+                    self.w.simd(82); // v128.bitselect(new, old, mask)
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                }
             }
             return Ok(());
         }
+
+        // P11 fast path 2: contiguous buffer store (`addr_step == m.bytes()`):
+        // emits `v128.store` when all lanes in the v128 register are active (guarding masked tails).
+        let contig = matches!(m.bytes(), 4 | 8) && m != M::B && self.addr_step(i.a, 0) == Some(u64::from(m.bytes()));
 
         // General masked per-lane store in lane order.
         let bits = self.s_i32[0];
         let addrs = self.vals[i.a as usize].clone();
         if wide(m) {
             for r in 0..addrs.len() {
+                if contig && i.c == NONE {
+                    self.w.get(addrs[r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                    continue;
+                }
                 if i.c != NONE {
                     self.push_mask64(i.c, r);
                     self.w.simd(196);
@@ -3059,6 +3214,18 @@ impl<'a> FnCg<'a> {
                     self.w.i32c(0x3);
                 }
                 self.w.set(bits);
+                if contig {
+                    self.w.get(bits);
+                    self.w.i32c(0x3);
+                    self.w.op(0x46); // i32.eq
+                    self.w.if_();
+                    self.w.get(addrs[r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                    self.w.else_();
+                }
                 for lane in 0..2u8 {
                     self.w.get(bits);
                     self.w.i32c(1 << lane);
@@ -3076,10 +3243,21 @@ impl<'a> FnCg<'a> {
                     self.emit_scalar_store(m);
                     self.w.end();
                 }
+                if contig {
+                    self.w.end();
+                }
             }
         } else {
             let p = self.lay.p as usize;
             for r in 0..p {
+                if contig && i.c == NONE {
+                    self.w.get(addrs[2 * r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                    continue;
+                }
                 if i.c != NONE {
                     self.w.get(self.vals[i.c as usize][r]);
                     self.w.simd(164);
@@ -3087,6 +3265,18 @@ impl<'a> FnCg<'a> {
                     self.w.i32c(0xF);
                 }
                 self.w.set(bits);
+                if contig {
+                    self.w.get(bits);
+                    self.w.i32c(0xF);
+                    self.w.op(0x46); // i32.eq
+                    self.w.if_();
+                    self.w.get(addrs[2 * r]);
+                    self.w.simd_lane(29, 0);
+                    self.w.op(0xA7);
+                    self.get_lane_reg(i.b, m, r);
+                    self.w.simd_mem(11, 0, 0); // v128.store
+                    self.w.else_();
+                }
                 for lane in 0..4u8 {
                     self.w.get(bits);
                     self.w.i32c(1 << lane);
@@ -3102,6 +3292,9 @@ impl<'a> FnCg<'a> {
                         self.w.simd_lane(if m == M::F32 { 31 } else { 27 }, lane);
                     }
                     self.emit_scalar_store(m);
+                    self.w.end();
+                }
+                if contig {
                     self.w.end();
                 }
             }
