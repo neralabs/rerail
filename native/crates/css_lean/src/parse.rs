@@ -1045,6 +1045,10 @@ impl<'a> P<'a> {
         if self.peek()? != b')' {
             loop {
                 let a = self.skip()?;
+                if self.pending.iter().any(|p| p.2) {
+                    // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+                    return Err(Refusal::Parse(a as u32));
+                }
                 let c = self.byte(a);
                 // Both a selector's name and a value may start here: the lexer takes the longer
                 // token, a `plain_value` where it goes on past the name (`cr-button:hover`, `a.b`).

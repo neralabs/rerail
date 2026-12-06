@@ -134,3 +134,7 @@
 {"id":"scala-lean-underscore-before-comment-slashes","dialect":"scala","issue":"scala_lean stopped name_end at 'fA_' before '///' where tree-sitter-scala lexes 'fA_/' + '//'","text":"fA_///\rgn"}
 {"id":"aot-kotlin-spaced-unsigned-suffix","dialect":"aot-kotlin","issue":"kotlin.bitlex sfx required without apart, missing tree-sitter-kotlin's spaced unsigned_literal '0 u'","text":"package a.b\n\nimp{ it * 5 }\nn/ oniu * 0 u\nn/ on\nldLl\r\r\r\r\r\r\r\r\r"}
 {"id":"kotlin-lean-spaced-unsigned-suffix","dialect":"kotlin","issue":"kotlin_lean integer() required touching suffix, diverging from tree-sitter-kotlin on '0 u\\nn'","text":"0 u\nn\n"}
+{"id":"php-lean-nul-byte-in-comment","dialect":"php","issue":"php_lean did not refuse NUL bytes upfront, diverging from tree-sitter-php inside comments","text":"<?php\n// a\u0000b\n{\n    return 3;\n}\n"}
+{"id":"php-lean-trailing-bytes-after-close-tag","dialect":"php","issue":"php_lean accepted trailing blanked bytes after ?> at EOF instead of refusing","text":"<html><?parent; ?></h"}
+{"id":"csharp-lean-nul-byte-in-comment","dialect":"csharp","issue":"csharp_lean did not refuse NUL bytes upfront, diverging from tree-sitter-c-sharp inside comments","text":"// oom//ary>doc</\u0000\u0000\u0000\u0000\u0000\u0000\u0000!A {}\n"}
+{"id":"css-lean-js-comment-in-pseudo-arguments","dialect":"css","issue":"css_lean pseudo_arguments() did not refuse pending '//' js_comment where a plain_value can win","text":"::s1e+:teahs(//s:hover) {}\n.b) {}\n"}

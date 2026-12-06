@@ -252,6 +252,9 @@ pub fn parse(src: &[u8]) -> R<Tape> {
 /// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
 pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
+    if let Some(at) = lx.blocks.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
     let mut widths = Widths::guess(src.len());
     loop {
         let w = {
@@ -849,7 +852,7 @@ impl<'a> P<'a> {
         }
         if self.peek() == T::CloseTag {
             self.leaf(K::PhpEndTag, f::NONE, C_NONE)?;
-            if self.peek() != T::Eof {
+            if self.peek() != T::Eof || self.last_end as usize != self.src.len() {
                 return self.refuse();
             }
         }
