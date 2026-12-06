@@ -615,6 +615,9 @@ impl<'a> P<'a> {
         if self.definition_ahead()? {
             return self.definition(field);
         }
+        if self.is_word(w::EXTENSION) {
+            return self.refuse();
+        }
         self.expression_f(field)?;
         Ok(())
     }

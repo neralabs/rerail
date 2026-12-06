@@ -416,6 +416,9 @@ impl<'s> Lexer<'s> {
                 loop {
                     i = self.blocks.eol(i);
                     if i >= self.src.len() {
+                        if i > at + 2 && self.src[i - 1] == b'\\' {
+                            return Err(Refusal::Lex(at as u32));
+                        }
                         break;
                     }
                     // `(\\+(.|\r?\n)|[^\\\n])*`: a `\n` after a run of `\` (and a `\r`) is the comment's.

@@ -701,7 +701,13 @@ impl<'a> P<'a> {
     fn semi(&mut self, parent: K) -> R<()> {
         match self.peek() {
             T::Semi => self.tk(parent, K::TSemi),
-            T::CloseTag => Ok(()),
+            T::CloseTag => {
+                let s = self.tok().start;
+                if self.extras.get(self.e).is_some_and(|x| x.start < s) {
+                    return self.refuse();
+                }
+                Ok(())
+            }
             _ => self.refuse(),
         }
     }

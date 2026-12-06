@@ -266,3 +266,12 @@
 {"id":"scala-lean-empty-indented-template-body","dialect":"scala","issue":"scala_lean accepted empty indented template_body on 'trait dea: //a333334}\\n'","text":"trait dea: //a333334}\n"}
 {"id":"python-lean-bare-splat-rhs","dialect":"python","issue":"python_lean accepted bare list_splat RHS in 'x = *e' where tree-sitter-python rejects it","text":"a, \nx = *e\ny<= [*f]\nU\n(yield)\n"}
 {"id":"c-lean-cpp-field-leading-colon-colon-destructor","dialect":"cpp","issue":"c_lean accepted '.::~A()' in field_name() where tree-sitter-cpp rejects destructor after leading '::'","text":"void f() {& p->A$.::~A(); }\n"}
+{"id":"c-lean-line-comment-trailing-backslash-eof","dialect":"c","issue":"c_lean comment() consumed lone trailing '\\' at EOF inside '//' line comment where tree-sitter-c emits ERROR","text":"//\\"}
+{"id":"scala-lean-infix-type-caret-capturing","dialect":"scala","issue":"scala_lean parsed 'g^ec' as infix_type with operator_identifier('^') where tree-sitter-scala parses capturing_type","text":"ld:g^ec "}
+{"id":"scala-lean-bare-extension-statement","dialect":"scala","issue":"scala_lean parsed bare 'extension' statement as identifier where tree-sitter-scala parses extension_definition","text":"Bn\nextension\n"}
+{"id":"scala-lean-paren-single-trailing-comma","dialect":"scala","issue":"scala_lean dropped trailing comma in single-element parenthesized_expression '(0, )' where tree-sitter-scala keeps it","text":"va?ll st(0, )a\n"}
+{"id":"scala-lean-refinement-self-type","dialect":"scala","issue":"scala_lean parsed '{ x => x-_s }' inside refinement as lambda_expression instead of self_type","text":"val xs = List(1, 2):ma { x => x-_s  }\n"}
+{"id":"kotlin-lean-chained-prefix-annotations","dialect":"kotlin","issue":"kotlin_lean nested chained '@css @lcss l' inside one prefix_expression instead of refusing","text":"@css  @lcss   l"}
+{"id":"kotlin-lean-chained-prefix-annotations-after-stmt","dialect":"kotlin","issue":"kotlin_lean nested chained '@c @ah ld' inside one prefix_expression","text":"jb\n@c  @ah ld"}
+{"id":"kotlin-lean-super-unclosed-lt","dialect":"kotlin","issue":"kotlin_lean parsed 'super <wf' as comparison_expression where tree-sitter-kotlin expects super<Type>","text":"super <wf"}
+{"id":"php-lean-close-tag-after-comment","dialect":"php","issue":"php_lean flushed comment before '?>' outside expression_statement on '<?ph\\n// Grou<h?>'","text":"<?ph\n// Grou<h?>"}

@@ -848,6 +848,9 @@ impl P<'_> {
         let r = (|| {
             self.tk(K::TLBrace)?;
             let indent = self.braced_indent()?;
+            if self.self_type_ahead() {
+                return self.refuse();
+            }
             self.statements(if indent { Region::Indent } else { Region::Brace }, f::NONE)?;
             if indent {
                 match self.layout(v::OUTDENT)? {

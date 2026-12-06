@@ -680,6 +680,9 @@ impl P<'_> {
                 if p.peek() == T::Comma {
                     p.tk(K::TComma)?;
                     if p.peek() == T::RParen {
+                        if count == 1 {
+                            return p.refuse();
+                        }
                         break;
                     }
                 } else {

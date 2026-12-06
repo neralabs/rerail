@@ -312,6 +312,9 @@ impl<'a> P<'a> {
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
+                if self.peek() == T::At {
+                    return self.refuse();
+                }
                 self.expr(0)?;
                 self.close(n);
                 Ok(())
@@ -976,6 +979,8 @@ impl<'a> P<'a> {
                     self.tk(K::TAt)?;
                     self.leaf(K::TypeIdentifier, f::NONE)?;
                 }
+            } else if self.peek() == T::Lt {
+                return self.refuse();
             }
         }
         self.close(n);
