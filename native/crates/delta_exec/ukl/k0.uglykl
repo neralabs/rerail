@@ -460,8 +460,8 @@ UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL
 }
 
 // `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the step
-// kinds' symbols and a hint's setting's and waits' (the language's last eight names: `shape`, `after`, `bound`, then
-// `intern::STEP_KINDS`; 0 for none), the step kinds' first, `fn` past the waits and `agg` past `=`; `=`'s; and
+// kinds' symbols and a hint's setting's and waits' (the eight names before the aggregates' operators, the language's
+// last: `shape`, `after`, `bound`, then `intern::STEP_KINDS`; 0 for none), the step kinds' first, `fn` past the waits and `agg` past `=`; `=`'s; and
 // `count`'s, an implied aggregate's operator (the language's name for its token).
 DELTA_COUNT(k0_pass_docs_items) { return docs_len(k0_docs(t, p)); }
 DELTA_GROUPS(k0_pass_docs)
@@ -472,7 +472,7 @@ DELTA_GROUPS(k0_pass_docs)
     if (k == 0u && lid == 0u) {
         Atoms atoms = atoms_of(SLOT(K0_ATOMS));
         for (uint32_t j = 0u; j < 8u; j++) {
-            Text x = rr_lang_name(lang, rr_lang_names(lang) - 8u + j);
+            Text x = rr_lang_name(lang, rr_lang_names(lang) - CH_AGG_OPS - 8u + j);
             uint32_t id = atoms_find(atoms, x, atom_hash(x));
             U32(control, K0_KINDS_AT + 4u * (j == 7u ? 8u : j == 6u ? 6u : (j + 3u) % 6u)) = id == NONE ? 0u : id;
         }

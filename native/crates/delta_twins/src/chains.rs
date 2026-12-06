@@ -22,15 +22,24 @@
 //! `MAX_STEPS`; a step or head wider than `MAX_ARITY`; a cross-file rule that steps on a view of nodes (node ids never
 //! cross files; `doc` holds none); a `not` or `cmp` that reads a variable no earlier step bound; a head variable no
 //! step binds; a comparison of no known operator; an argument that is no term; a rule that negates its own recursive
-//! part (recursion through negation: no stratum order runs it). A refused program sets the launch's
-//! refusal (AD-002).
+//! part (recursion through negation: no stratum order runs it); an aggregate in a single-file rule, of no form R14
+//! maintains, whose context cannot bind a variable its body tests, or whose body or context reaches its rule's
+//! recursive part. A refused program sets the launch's refusal (AD-002).
 //!
 //! Slots: the eight K-form relations' heads (read; the layers below each by reference), the atoms (read: the names it
 //! compares), the language's table (read: their texts, for the UKL), and the chain block (write).
 //!
-//! Phases: `names` (one item: the names' symbols), `count` (an item a `k_rule` row: its chains' sizes),
-//! `scan` (one item: each rule's place, the directory, the patterns' table), `place` (an item a rule: its chains
-//! written), `finish` (one item: the patterns, the refusals, the longest chain).
+//! An aggregate (R14, S3; the *Incremental Primitives* page, §11) is a step `(k, -1)` named by its operator, its body
+//! the rule's steps `(k, 0..)`. Its rule is lowered in parts, each its own chains: the rule (its body left out, its step
+//! a probe of the aggregate's `G` by its shared variables, binding its result), the aggregate's context (where its
+//! body only tests a shared variable: the rule's other steps that bind it, into `C`, counted) and its body (with `C` a
+//! literal, into the rows `group` sums, or `min` and `max`'s values `M`, counted). Each aggregate's analysis is a record
+//! of the chain block (`analyse`), read where it lies by the lowering and the planner (`Rv`).
+//!
+//! Phases: `names` (one item: the names' symbols), `count` (an item a `k_rule` row: its aggregates), `aggs` (one item:
+//! the aggregates' records' room), `measure` (an item a rule: its aggregates analysed, its chains' sizes), `scan` (one
+//! item: each rule's place, the directory, the patterns' table), `place` (an item a rule: its chains written),
+//! `finish` (one item: the patterns, the refusals, the lists, the longest chain).
 
 use crate::{Ctx, Tile, TwinPhase};
 use rerail_blocks::atoms::find_in;
@@ -89,7 +98,18 @@ pub const CHAIN_NAMES: [&str; 24] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
     "after", "bound",
 ];
-pub const NAMES: usize = CHAIN_NAMES.len() + crate::intern::STEP_KINDS.len();
+pub const NAMES: usize = CHAIN_NAMES.len() + crate::intern::STEP_KINDS.len() + AGG_OPS.len();
+/// The aggregates' operators R14 maintains (the *Incremental Primitives* page, §11), named past the step kinds: an
+/// aggregate's step is named by its operator. Their codes are their places plus one (`AGG_COUNT` ..).
+pub const AGG_OPS: [&str; 4] = ["count", "sum", "min", "max"];
+pub const AGG_COUNT: u32 = 1;
+pub const AGG_SUM: u32 = 2;
+pub const AGG_MIN: u32 = 3;
+pub const AGG_MAX: u32 = 4;
+/// The first operator's name.
+pub const N_COUNT: usize = CHAIN_NAMES.len() + crate::intern::STEP_KINDS.len();
+/// An atom (a step kind).
+pub const N_ATOM: usize = CHAIN_NAMES.len();
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
@@ -113,49 +133,56 @@ pub const VIEW_DOC: u32 = 6;
 const VIEW_ARITY: [usize; VIEWS] = [5, 3, 4, 4, 3, 3, 3];
 pub const VIEW_NODE_COL: [u32; VIEWS] = [1, 1, 3, 2, 1, 1, NONE32];
 
-/// The chain block's words, at `BODY_AT` (u32s): the names' symbols (0: an atom the atoms lack); the rules (the
+/// The chain block's words, at `BODY_AT` (u32s): the names' symbols (0: an atom the atoms lack; room for 40); the rules (the
 /// `k_rule` rows counted), the chains, the longest chain's steps (P), the refused rules and the first refusal (why,
 /// module, rule), the patterns and their table's entries and place, the directory's place and the block's used end;
 /// the widest frame (the columns a chain adds, the most), the single-file chains and their list's place, and the
 /// chains whose head is no K-form relation; the language's symbols (each kind's, then each field's, by code: what a
 /// view's `kind` and `field` columns hold); then each rule's item.
 pub const CH_NAMES_AT: usize = BODY_AT;
-pub const CH_RULES_AT: usize = BODY_AT + 128;
-pub const CH_CHAINS_AT: usize = BODY_AT + 132;
-pub const CH_LONGEST_AT: usize = BODY_AT + 136;
-pub const CH_REFUSED_AT: usize = BODY_AT + 140;
-pub const CH_WHY_AT: usize = BODY_AT + 144;
-pub const CH_MODULE_AT: usize = BODY_AT + 148;
-pub const CH_RULE_AT: usize = BODY_AT + 152;
-pub const CH_PATTERNS_AT: usize = BODY_AT + 156;
-pub const CH_PCAP_AT: usize = BODY_AT + 160;
-pub const CH_PTABLE_AT: usize = BODY_AT + 164;
-pub const CH_DIR_AT: usize = BODY_AT + 168;
-pub const CH_END_AT: usize = BODY_AT + 172;
-pub const CH_WIDEST_AT: usize = BODY_AT + 176;
-pub const CH_SINGLE_AT: usize = BODY_AT + 180;
-pub const CH_SLIST_AT: usize = BODY_AT + 184;
-pub const CH_UNPORTED_AT: usize = BODY_AT + 188;
+pub const CH_RULES_AT: usize = BODY_AT + 160;
+pub const CH_CHAINS_AT: usize = BODY_AT + 164;
+pub const CH_LONGEST_AT: usize = BODY_AT + 168;
+pub const CH_REFUSED_AT: usize = BODY_AT + 172;
+pub const CH_WHY_AT: usize = BODY_AT + 176;
+pub const CH_MODULE_AT: usize = BODY_AT + 180;
+pub const CH_RULE_AT: usize = BODY_AT + 184;
+pub const CH_PATTERNS_AT: usize = BODY_AT + 188;
+pub const CH_PCAP_AT: usize = BODY_AT + 192;
+pub const CH_PTABLE_AT: usize = BODY_AT + 196;
+pub const CH_DIR_AT: usize = BODY_AT + 200;
+pub const CH_END_AT: usize = BODY_AT + 204;
+pub const CH_WIDEST_AT: usize = BODY_AT + 208;
+pub const CH_SINGLE_AT: usize = BODY_AT + 212;
+pub const CH_SLIST_AT: usize = BODY_AT + 216;
+pub const CH_UNPORTED_AT: usize = BODY_AT + 220;
 /// The cross-file wave's lists (their counts and places, in the single-file list's room after it): the cold chains
 /// (a rule's chain over every step's after side), the term chains and the recheck chains.
-pub const CH_COLD_AT: usize = BODY_AT + 192;
-pub const CH_CLIST_AT: usize = BODY_AT + 196;
-pub const CH_TERMS_AT: usize = BODY_AT + 200;
-pub const CH_TLIST_AT: usize = BODY_AT + 204;
-pub const CH_RECHECKS_AT: usize = BODY_AT + 208;
-pub const CH_RLIST_AT: usize = BODY_AT + 212;
+pub const CH_COLD_AT: usize = BODY_AT + 224;
+pub const CH_CLIST_AT: usize = BODY_AT + 228;
+pub const CH_TERMS_AT: usize = BODY_AT + 232;
+pub const CH_TLIST_AT: usize = BODY_AT + 236;
+pub const CH_RECHECKS_AT: usize = BODY_AT + 240;
+pub const CH_RLIST_AT: usize = BODY_AT + 244;
 /// The round chains (the *Δfix by Levels* page's §4): the terms whose source is their head's own relation, first in the
 /// terms' list, their count here. A round past the first that reads no input's change runs these alone.
-pub const CH_ROUNDS_AT: usize = BODY_AT + 216;
+pub const CH_ROUNDS_AT: usize = BODY_AT + 248;
 /// The map steps of the chains lowered (R13): a wave's program runs `map` and `intern_made` at each position only when
 /// there are some.
-pub const CH_MAPS_AT: usize = BODY_AT + 220;
+pub const CH_MAPS_AT: usize = BODY_AT + 252;
+/// The aggregates' chains (R14, S3): their list's length and place (the contexts' chains, then the bodies'); the
+/// aggregates' records' place (`AGG_BYTES` each, a rule's back to back from its item's first: `ITEM_RECORD`) and how
+/// many there are.
+pub const CH_AGGS_AT: usize = BODY_AT + 256;
+pub const CH_ALIST_AT: usize = BODY_AT + 260;
+pub const CH_ADESC_AT: usize = BODY_AT + 264;
+pub const CH_NAGGS_AT: usize = BODY_AT + 268;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
-pub const CH_LSYMS_AT: usize = BODY_AT + 256;
-const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT);
+pub const CH_LSYMS_AT: usize = BODY_AT + 288;
+const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT && CH_NAGGS_AT < CH_LSYMS_AT);
 /// The names a call of a function may use (`functions::names`, the language's): each one's symbol (0: an atom the
 /// atoms lack), then its words (`functions::name_words`), `CH_FN_BYTES` a name.
 pub const CH_FNS_AT: usize = CH_LSYMS_AT + 4 * (KINDS + FIELDS);
@@ -164,7 +191,30 @@ pub const CH_FN_BYTES: usize = 4 * (1 + crate::functions::NAME_WORDS);
 /// and high half), and why it is refused (0: not); `scan` its first chain's number in place of its words; `place`
 /// a refusal its walk found.
 pub const CH_ITEMS_AT: usize = (CH_FNS_AT + CH_FN_BYTES * crate::functions::NAMES).next_multiple_of(16);
-pub const ITEM_BYTES: usize = 16;
+/// An item's words: its chains' room (`measure`; `scan` makes it its first chain), its chains, its steps and trace steps
+/// (`measure`; `finish` makes it its flags), why it is refused, its aggregates (`count`, R14) and its first aggregate's
+/// record's number (`aggs`).
+pub const ITEM_BYTES: usize = 24;
+pub const ITEM_AGGS: usize = 16;
+pub const ITEM_RECORD: usize = 20;
+
+/// An aggregate's record (R14, S3; `measure` writes it, once a program, and `lower` and the planner read it where it
+/// lies): its key `k` (its step's `(k, -1)`, its body's `(k, 0..)`), its operator (`AGG_COUNT` ..), its place among
+/// its rule's aggregates (its relations' names: `agg_rel`), its shared variables' count; which of them its context
+/// binds (its relation `C`'s columns, a bit a variable) and which its body only tests (a bit a variable; none: no
+/// context); its context's steps (a bit a key `k` of its rule's: a step `(k, -1)`, two words); its context's chains
+/// and its body's; then its shared variables' names, `MAX_ARITY` of them, in the order its body first reads them.
+pub const AGG_BYTES: usize = AR_X + 8 * MAX_ARITY;
+pub const AR_K: usize = 0;
+pub const AR_OP: usize = 4;
+pub const AR_A: usize = 8;
+pub const AR_NX: usize = 12;
+pub const AR_CMASK: usize = 16;
+pub const AR_TMASK: usize = 20;
+pub const AR_STEPS: usize = 24;
+pub const AR_CCHAINS: usize = 32;
+pub const AR_BCHAINS: usize = 36;
+pub const AR_X: usize = 40;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
 /// step's place in key order; `NONE32`: the chain over every step); its wave (`WAVE_SINGLE`, `WAVE_CROSS`,
@@ -203,6 +253,10 @@ pub const OP_MAP: u32 = 9;
 pub const WAVE_SINGLE: u32 = 0;
 pub const WAVE_CROSS: u32 = 1;
 pub const WAVE_RECHECK: u32 = 2;
+/// An aggregate's context's chains and its body's (R14, S3): cross-file chains run before the stage's own (S4), whose
+/// heads are the aggregate's relations (`agg_rel`).
+pub const WAVE_CONTEXT: u32 = 3;
+pub const WAVE_BODY: u32 = 4;
 
 pub const TAG_BIND: u32 = 1;
 pub const TAG_READ: u32 = 2;
@@ -236,6 +290,25 @@ pub const SIDE_KEPT: u32 = 4;
 /// counted when one of its rules projects a body variable away ("Changes in their size" §A; 0678 step 9): its rows'
 /// derivation counts are kept in a relation of their own, and its rules have no recheck chain.
 pub const COUNTED: u32 = 1 << 24;
+/// A body's head's aggregate (R14, S3): its operator's code (`AGG_COUNT` ..) at these bits of its head's `where` word.
+/// `group` (S4) sums its rows into the aggregate's `G`; a `min` or `max` head is `M`, counted.
+pub const HEAD_AGG_SHIFT: u32 = 25;
+pub const HEAD_AGG_MASK: u32 = 0x7 << HEAD_AGG_SHIFT;
+
+/// The aggregates' relations (R14, S3): named by the chain block, past every atom (atoms count up from 0, far below
+/// 2^31): `G` (a row a group, the aggregate's value its last column), `M` (`min` and `max`'s values, a group's in
+/// order) and `C` (the context), by the rule's item and the aggregate's place among its rule's.
+pub const AGG_REL: u32 = 1 << 31;
+pub const AGG_G: u32 = 0;
+pub const AGG_M: u32 = 1;
+pub const AGG_C: u32 = 2;
+/// The most aggregates a rule holds (each a step and a literal of its body at least), and the most rules a chain block
+/// names aggregates' relations for.
+pub const MAX_AGGS: usize = MAX_STEPS / 2;
+pub const MAX_AGG_ITEMS: usize = 1 << 23;
+pub const fn agg_rel(item: usize, a: usize, part: u32) -> u32 {
+    AGG_REL | (item as u32) << 8 | (3 * a as u32 + part)
+}
 
 pub const WHY_TOO_LONG: u32 = 1;
 pub const WHY_TOO_WIDE: u32 = 2;
@@ -253,11 +326,17 @@ pub const WHY_NEG_RECURSIVE: u32 = 9;
 pub const WHY_FN_UNKNOWN: u32 = 10;
 /// A function's call whose arguments no earlier step binds, and that no inverse reads from its result.
 pub const WHY_FN_UNBOUND: u32 = 11;
-/// An aggregate, which the chains do not lower yet: R14's S3.
-pub const WHY_AGG: u32 = 12;
+/// An aggregate in a single-file rule: a single-file cone runs it whole (R16).
+pub const WHY_AGG_SINGLE: u32 = 12;
+/// An aggregate whose body or context reaches its rule's recursive part (not stratified, as `WHY_NEG_RECURSIVE`).
+pub const WHY_AGG_RECURSIVE: u32 = 13;
+/// An aggregate of no form R14 maintains (`join`, `product`, `mean`).
+pub const WHY_AGG_FORM: u32 = 14;
+/// An aggregate's shared variable that neither its body nor the rule's other literals bind.
+pub const WHY_AGG_UNBOUND: u32 = 15;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 13] = [
+pub const WHY: [&str; 16] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -270,7 +349,10 @@ pub const WHY: [&str; 13] = [
     "a negation of its own recursive part (recursion through negation: not stratified)",
     "a call of no function the table holds (the tape's are R15's, the world's R19's)",
     "a function's call whose arguments no earlier step binds",
-    "an aggregate (R14: its lowering is being built)",
+    "an aggregate in a single-file rule (R16: a single-file cone runs it whole)",
+    "an aggregate of its own recursive part (recursion through an aggregate: not stratified)",
+    "an aggregate of no form R14 maintains (join, product, mean)",
+    "an aggregate's shared variable that neither its body nor its rule's other literals bind",
 ];
 
 /// A location's word.
@@ -483,7 +565,8 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     let (mut any, mut doc, mut at) = (false, None, None);
     while let Some(id) = k.next_step(m, rule, at) {
         at = Some(k.key(id));
-        if reads_none(names, k.get(STEP, id, 4)) {
+        // An aggregate's step reads its `G`, no view: a rule is single-file by its other steps (R14 refuses it there).
+        if reads_none(names, k.get(STEP, id, 4)) || is_agg(k, names, id) {
             continue;
         }
         let (sk, sj) = k.key(id);
@@ -502,66 +585,496 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     any
 }
 
+/// Whether step `id` is an aggregate's (R14): its step `(k, -1)`, named by its operator.
+fn is_agg(k: &Kf<'_>, names: &[i64; NAMES], id: RowId) -> bool {
+    k.get(STEP, id, 4) == names[N_AGG]
+}
+
+/// Step `id`'s entry `i` as a term (`step_arg`'s; `(0, 0)`: none).
+fn step_term(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, i: usize) -> (u32, i64) {
+    k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t))
+}
+
+/// Whether step `id` binds variable `v` where it runs (R14's analysis): a positive atom among its columns, or a call
+/// whose result it is.
+fn binds_var(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, v: i64) -> bool {
+    let (sk, sj) = k.key(id);
+    let kind = k.get(STEP, id, 4);
+    if kind == names[N_FN] {
+        return k.arg_at(m, rule, sk, sj, -1).is_some_and(|t| k.term(m, t) == (TAG_BIND, v));
+    }
+    kind == names[N_ATOM] && (0..k.arity(m, rule, sk, sj)).any(|i| step_term(k, names, m, rule, id, i) == (TAG_BIND, v))
+}
+
+/// Whether step `id` reads variable `v` among its columns.
+fn has_var(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, v: i64) -> bool {
+    let (sk, sj) = k.key(id);
+    (0..k.arity(m, rule, sk, sj)).any(|i| step_term(k, names, m, rule, id, i) == (TAG_BIND, v))
+}
+
+/// An aggregate's record's word, and its shared variable `i`.
+fn ar(ch: &[u8], r: usize, at: usize) -> u32 {
+    word::<u32>(ch, r + at)
+}
+fn ar_x(ch: &[u8], r: usize, i: usize) -> i64 {
+    word::<i64>(ch, r + AR_X + 8 * i)
+}
+fn ar_steps(ch: &[u8], r: usize) -> u64 {
+    word::<u64>(ch, r + AR_STEPS)
+}
+
+/// The aggregate whose step is keyed `(k, -1)` among the `n` records from byte `r0`: its record's byte.
+fn record_of(ch: &[u8], r0: usize, n: usize, k: i64) -> Option<usize> {
+    (0..n).map(|a| r0 + AGG_BYTES * a).find(|&r| i64::from(ar(ch, r, AR_K) as i32) == k)
+}
+
+/// Rule item `item`'s aggregates' records: the first's byte, and how many.
+fn records(ch: &[u8], item: usize) -> (usize, usize) {
+    let at = CH_ITEMS_AT + ITEM_BYTES * item;
+    (word::<u32>(ch, CH_ADESC_AT) as usize + AGG_BYTES * word::<u32>(ch, at + ITEM_RECORD) as usize, word::<u32>(ch, at + ITEM_AGGS) as usize)
+}
+
+/// Rule `(m, rule)`'s aggregates analysed (R14, S3), their records written from byte `r0` of `ch` (`n` of them, as
+/// `count` found). Each one's key, operator and place; its shared variables `X`, the body's variables its rule reads
+/// outside it (in its head, or in a step neither its body's nor its own), in the order its body first reads them;
+/// those its body only tests (no atom of its body binds them, nor a call's result); and, where there are some, its
+/// context: the steps `(k, -1)` of its rule that are no aggregate's and read no aggregate's result, reached from those
+/// variables through shared variables, and which of `X` they bind. Its chains: a context's cold chain and a term a
+/// step that reads a relation; a body's the same, its context's literal `C` among them. Why it is refused (0: not).
+/// The work is the rule's size: its steps, each against its steps' columns a few times over (no data's).
+#[allow(clippy::too_many_lines)]
+fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize, m: i64, rule: i64) -> u32 {
+    if n > MAX_AGGS {
+        return WHY_TOO_LONG;
+    }
+    let (keys, len) = key_steps(k, m, rule);
+    if len > MAX_STEPS {
+        return WHY_TOO_LONG;
+    }
+    let keys = &keys[..len];
+    // The aggregates, in key order: each one's key, operator and place. A context is a set of keys `k` (a bit each).
+    let mut a = 0usize;
+    for &id in keys {
+        let (sk, sj) = k.key(id);
+        if !(0..MAX_STEPS as i64).contains(&sk) || sj >= MAX_STEPS as i64 {
+            return WHY_TOO_LONG;
+        }
+        if !is_agg(k, names, id) {
+            continue;
+        }
+        let Some(op) = (0..AGG_OPS.len()).find(|&o| names[N_COUNT + o] != 0 && names[N_COUNT + o] == k.get(STEP, id, 5)) else { return WHY_AGG_FORM };
+        let r = r0 + AGG_BYTES * a;
+        for (at, v) in [(AR_K, sk as u32), (AR_OP, op as u32 + 1), (AR_A, a as u32), (AR_NX, 0), (AR_CMASK, 0), (AR_TMASK, 0), (AR_CCHAINS, 0), (AR_BCHAINS, 0)] {
+            set_word::<u32>(ch, r + at, v);
+        }
+        set_word::<u64>(ch, r + AR_STEPS, 0);
+        a += 1;
+    }
+    // The aggregates' results: a step that reads one is none's context.
+    let result = |v: i64| keys.iter().any(|&id| is_agg(k, names, id) && k.arg_at(m, rule, k.key(id).0, -1, -1).is_some_and(|t| k.term(m, t) == (TAG_BIND, v)));
+    let mut eligible = 0u64;
+    for &id in keys {
+        let (sk, sj) = k.key(id);
+        if sj < 0 && !is_agg(k, names, id) && !(0..k.arity(m, rule, sk, sj)).any(|i| matches!(step_term(k, names, m, rule, id, i), (TAG_BIND, v) if result(v))) {
+            eligible |= 1 << sk;
+        }
+    }
+    for a in 0..n {
+        let r = r0 + AGG_BYTES * a;
+        let ka = i64::from(ar(ch, r, AR_K) as i32);
+        let body = |id: RowId| k.key(id).0 == ka && k.key(id).1 >= 0;
+        // Shared: read outside the body and the aggregate's own step (the head's, every other step's columns).
+        let shared = |v: i64| {
+            let mut found = false;
+            k.each2(ARG, m, rule, &mut |id| {
+                found |= k.get(ARG, id, 2) != ka && k.term(m, k.get(ARG, id, 5)) == (TAG_BIND, v);
+            });
+            found
+        };
+        let mut nx = 0usize;
+        for &id in keys.iter().filter(|&&id| body(id)) {
+            let (sk, sj) = k.key(id);
+            for i in 0..k.arity(m, rule, sk, sj) {
+                let (tag, v) = step_term(k, names, m, rule, id, i);
+                if tag != TAG_BIND || (0..nx).any(|x| ar_x(ch, r, x) == v) || !shared(v) {
+                    continue;
+                }
+                if nx + 1 >= MAX_ARITY {
+                    return WHY_TOO_WIDE;
+                }
+                set_word::<i64>(ch, r + AR_X + 8 * nx, v);
+                nx += 1;
+            }
+        }
+        let mut tmask = 0u32;
+        for x in 0..nx {
+            if !keys.iter().any(|&id| body(id) && binds_var(k, names, m, rule, id, ar_x(ch, r, x))) {
+                tmask |= 1 << x;
+            }
+        }
+        let (mut steps, mut cmask, mut cchains) = (0u64, 0u32, 0u32);
+        if tmask != 0 {
+            // The context: the eligible steps that read a tested variable, then those that share a variable with one
+            // reached, a step at a time (each step's columns against the rest's, once it is reached).
+            for &id in keys {
+                let sk = k.key(id).0;
+                if eligible >> sk & 1 != 0 && (0..nx).any(|x| tmask >> x & 1 != 0 && has_var(k, names, m, rule, id, ar_x(ch, r, x))) {
+                    steps |= 1 << sk;
+                }
+            }
+            let mut done = 0u64;
+            while steps & !done != 0 {
+                let q = (steps & !done).trailing_zeros() as i64;
+                done |= 1 << q;
+                let Some(&qid) = keys.iter().find(|&&id| k.key(id) == (q, -1)) else { continue };
+                let (qk, qj) = k.key(qid);
+                for i in 0..k.arity(m, rule, qk, qj) {
+                    if let (TAG_BIND, v) = step_term(k, names, m, rule, qid, i) {
+                        for &id in keys {
+                            let sk = k.key(id).0;
+                            if eligible >> sk & 1 != 0 && steps >> sk & 1 == 0 && has_var(k, names, m, rule, id, v) {
+                                steps |= 1 << sk;
+                            }
+                        }
+                    }
+                }
+            }
+            for x in 0..nx {
+                if keys.iter().any(|&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && binds_var(k, names, m, rule, id, ar_x(ch, r, x))) {
+                    cmask |= 1 << x;
+                }
+            }
+            if tmask & !cmask != 0 {
+                return WHY_AGG_UNBOUND;
+            }
+            cchains = 1 + keys.iter().filter(|&&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && !reads_none(names, k.get(STEP, id, 4))).count() as u32;
+        }
+        let bchains = 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32;
+        for (at, v) in [(AR_NX, nx as u32), (AR_CMASK, cmask), (AR_TMASK, tmask), (AR_CCHAINS, cchains), (AR_BCHAINS, bchains)] {
+            set_word::<u32>(ch, r + at, v);
+        }
+        set_word::<u64>(ch, r + AR_STEPS, steps);
+    }
+    0
+}
+
+/// A rule item's parts (R14, S3), each lowered into chains of its own: the rule (every step but its aggregates'
+/// bodies', an aggregate's step read as an atom of its `G`), an aggregate's context (its record's steps) and an
+/// aggregate's body (its steps `(k, 0..)`, its context's literal `C` first where it has one).
+pub const PART_RULE: u32 = 0;
+pub const PART_CONTEXT: u32 = 1;
+pub const PART_BODY: u32 = 2;
+
+/// Whether step `id` is in part `part` (its aggregate's record at byte `r`, the rule's none).
+fn in_part(k: &Kf<'_>, ch: &[u8], part: u32, r: usize, id: RowId) -> bool {
+    let (sk, sj) = k.key(id);
+    match part {
+        PART_RULE => sj < 0,
+        PART_CONTEXT => sj < 0 && (0..MAX_STEPS as i64).contains(&sk) && ar_steps(ch, r) >> sk & 1 != 0,
+        _ => sj >= 0 && sk == i64::from(ar(ch, r, AR_K) as i32),
+    }
+}
+
+/// Part `part`'s sizes (its aggregate's record at byte `r`): its steps, their columns, its trace steps and the steps that
+/// read a relation (a term each). An aggregate's step is an atom of `G` (its shared variables and its result); a
+/// body's context literal an atom of `C`.
+#[allow(clippy::too_many_arguments)]
+fn part_sizes(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], m: i64, rule: i64, part: u32, r: usize, (r0, n): (usize, usize)) -> (usize, usize, u32, u32) {
+    let (mut steps, mut cols, mut traces, mut terms) = (0usize, 0usize, 0u32, 0u32);
+    let mut at = None;
+    while let Some(id) = k.next_step(m, rule, at) {
+        at = Some(k.key(id));
+        if !in_part(k, ch, part, r, id) {
+            continue;
+        }
+        let (sk, sj) = k.key(id);
+        let (kind, arity) = (k.get(STEP, id, 4), k.arity(m, rule, sk, sj));
+        steps += 1;
+        if kind == names[N_AGG] {
+            cols += record_of(ch, r0, n, sk).map_or(0, |g| ar(ch, g, AR_NX) as usize) + 1;
+            (traces, terms) = (traces + 1, terms + 1);
+        } else if kind == names[N_FN] {
+            cols += fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)).map_or(arity, |(f, _)| crate::functions::entries(f).max(arity));
+        } else {
+            cols += arity;
+            if kind != names[N_CMP] {
+                terms += 1;
+                traces += u32::from(view_of(names, k.get(STEP, id, 5), arity).is_none());
+            }
+        }
+    }
+    if part == PART_BODY && ar(ch, r, AR_TMASK) != 0 {
+        steps += 1;
+        cols += ar(ch, r, AR_CMASK).count_ones() as usize;
+        (traces, terms) = (traces + 1, terms + 1);
+    }
+    (steps, cols, traces, terms)
+}
+
+/// A part's step: a K-form step, or a body's context literal (`C`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sx {
+    K(RowId),
+    C,
+}
+
+/// Chain `c` of a rule item as its part reads it (R14, S3; every rule's chains, a rule's alone where it has no
+/// aggregate): its steps in key order, each one's kind, relation, columns and key, and its head. The records it reads
+/// are read where they lie (`ch`, the chain block).
+struct Rv<'k, 't> {
+    k: &'k Kf<'t>,
+    names: &'k [i64; NAMES],
+    m: i64,
+    rule: i64,
+    item: usize,
+    /// The rule's head.
+    head: i64,
+    part: u32,
+    /// The part's aggregate's record (its byte; the rule's: 0), and the rule's records (the first's byte, how many).
+    r: usize,
+    recs: (usize, usize),
+    /// The chain's place among its part's: 0 its cold chain, then a term each (the rule's: then its recheck chain).
+    c: u32,
+    keys: [Sx; MAX_STEPS],
+    n: usize,
+}
+
+impl<'k, 't> Rv<'k, 't> {
+    /// Chain `c` of rule item `item`: its part, found from the chains each part has (the rule's first, then each
+    /// aggregate's context's and body's, in its records' order).
+    fn of(k: &'k Kf<'t>, names: &'k [i64; NAMES], ch: &[u8], item: usize, c: u32) -> Option<Self> {
+        let (m, rule, head) = rule_of(k, item)?;
+        let recs = records(ch, item);
+        let total = word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * item + 4);
+        let parts: u32 = (0..recs.1).map(|a| ar(ch, recs.0 + AGG_BYTES * a, AR_CCHAINS) + ar(ch, recs.0 + AGG_BYTES * a, AR_BCHAINS)).sum();
+        let (mut part, mut r, mut c) = (PART_RULE, 0usize, c);
+        if c >= total - parts {
+            c -= total - parts;
+            for a in 0..recs.1 {
+                let g = recs.0 + AGG_BYTES * a;
+                let (cc, bc) = (ar(ch, g, AR_CCHAINS), ar(ch, g, AR_BCHAINS));
+                if c < cc {
+                    (part, r) = (PART_CONTEXT, g);
+                    break;
+                }
+                if c < cc + bc {
+                    (part, r, c) = (PART_BODY, g, c - cc);
+                    break;
+                }
+                c -= cc + bc;
+            }
+        }
+        let mut rv = Rv { k, names, m, rule, item, head, part, r, recs, c, keys: [Sx::C; MAX_STEPS], n: 0 };
+        if part == PART_BODY && ar(ch, r, AR_TMASK) != 0 {
+            rv.n = 1;
+        }
+        let mut at = None;
+        while let Some(id) = k.next_step(m, rule, at) {
+            at = Some(k.key(id));
+            if in_part(k, ch, part, r, id) && rv.n < MAX_STEPS {
+                rv.keys[rv.n] = Sx::K(id);
+                rv.n += 1;
+            }
+        }
+        Some(rv)
+    }
+
+    /// Step `x`'s aggregate, where it is an aggregate's step (the rule's part): its record's byte.
+    fn agg(&self, ch: &[u8], x: usize) -> Option<usize> {
+        match self.keys[x] {
+            Sx::K(id) if is_agg(self.k, self.names, id) => record_of(ch, self.recs.0, self.recs.1, self.k.key(id).0),
+            _ => None,
+        }
+    }
+
+    /// Step `x`'s kind: an aggregate's step and a context literal are atoms.
+    fn kind(&self, x: usize) -> i64 {
+        match self.keys[x] {
+            Sx::K(id) if !is_agg(self.k, self.names, id) => self.k.get(STEP, id, 4),
+            _ => self.names[N_ATOM],
+        }
+    }
+
+    fn rel(&self, ch: &[u8], x: usize) -> i64 {
+        match (self.keys[x], self.agg(ch, x)) {
+            (Sx::C, _) => i64::from(agg_rel(self.item, ar(ch, self.r, AR_A) as usize, AGG_C)),
+            (_, Some(g)) => i64::from(agg_rel(self.item, ar(ch, g, AR_A) as usize, AGG_G)),
+            (Sx::K(id), None) => self.k.get(STEP, id, 5),
+        }
+    }
+
+    fn key(&self, ch: &[u8], x: usize) -> (i64, i64) {
+        match self.keys[x] {
+            Sx::C => (i64::from(ar(ch, self.r, AR_K) as i32), -2),
+            Sx::K(id) => self.k.key(id),
+        }
+    }
+
+    fn arity(&self, ch: &[u8], x: usize) -> usize {
+        match (self.keys[x], self.agg(ch, x)) {
+            (Sx::C, _) => ar(ch, self.r, AR_CMASK).count_ones() as usize,
+            (_, Some(g)) => ar(ch, g, AR_NX) as usize + 1,
+            (Sx::K(id), None) => {
+                let (sk, sj) = self.k.key(id);
+                self.k.arity(self.m, self.rule, sk, sj)
+            }
+        }
+    }
+
+    /// Step `x`'s column `i`: its tag and value (`(0, 0)`: none). An aggregate's step's: its shared variables, then its
+    /// result; a context literal's: the shared variables its context binds.
+    fn term(&self, ch: &[u8], x: usize, i: usize) -> (u32, i64) {
+        match (self.keys[x], self.agg(ch, x)) {
+            (Sx::C, _) => (TAG_BIND, ctx_var(ch, self.r, i)),
+            (Sx::K(_), Some(g)) if i < ar(ch, g, AR_NX) as usize => (TAG_BIND, ar_x(ch, g, i)),
+            (Sx::K(_), Some(g)) => self.k.arg_at(self.m, self.rule, i64::from(ar(ch, g, AR_K) as i32), -1, -1).map_or((0, 0), |t| self.k.term(self.m, t)),
+            (Sx::K(id), None) => step_term(self.k, self.names, self.m, self.rule, id, i),
+        }
+    }
+
+    /// Whether step `x` is an aggregate's step whose operator reads an empty group as one row of 0 (`count`, `sum`).
+    fn empty(&self, ch: &[u8], x: usize) -> bool {
+        self.agg(ch, x).is_some_and(|g| matches!(ar(ch, g, AR_OP), AGG_COUNT | AGG_SUM))
+    }
+
+    /// Whether step `x` waits (R14): an aggregate's step that reads an empty group as 0 waits for its shared variables
+    /// while another step left (not in `placed`) binds one it lacks (`bound`), so that it probes `G` by all of them.
+    fn waits(&self, ch: &[u8], x: usize, placed: u64, bound: impl Fn(i64) -> bool) -> bool {
+        let Some(g) = self.agg(ch, x).filter(|_| self.empty(ch, x)) else { return false };
+        (0..ar(ch, g, AR_NX) as usize).map(|i| ar_x(ch, g, i)).filter(|&v| !bound(v)).any(|v| (0..self.n).any(|y| y != x && placed >> y & 1 == 0 && self.binds(ch, y, v)))
+    }
+
+    /// Whether step `x` binds variable `v` where it runs: an atom (an aggregate's step, a context literal) among its
+    /// columns, or a call whose result it is.
+    fn binds(&self, ch: &[u8], x: usize, v: i64) -> bool {
+        match self.keys[x] {
+            Sx::K(id) if self.agg(ch, x).is_none() => binds_var(self.k, self.names, self.m, self.rule, id, v),
+            _ => (0..self.arity(ch, x)).any(|i| self.term(ch, x, i) == (TAG_BIND, v)),
+        }
+    }
+
+    /// Whether step `x`'s shared variables are bound (`bound`): an aggregate's step is then placed as a test is (its
+    /// `G` keyed by them: a row at most).
+    fn keyed(&self, ch: &[u8], x: usize, bound: impl Fn(i64) -> bool) -> Option<bool> {
+        let g = self.agg(ch, x)?;
+        Some((0..ar(ch, g, AR_NX) as usize).all(|i| bound(ar_x(ch, g, i))))
+    }
+
+    /// The part's head: its relation (the rule's head; `C`; a body's `G`, or `M` for `min` and `max`), its arity, its
+    /// column `i` (a body's: its shared variables, then 1 for `count`, the value for the rest), and its `where` word's
+    /// aggregate (a body's operator: `HEAD_AGG_SHIFT`).
+    fn head_rel(&self, ch: &[u8]) -> i64 {
+        let a = ar(ch, self.r, AR_A) as usize;
+        match self.part {
+            PART_RULE => self.head,
+            PART_CONTEXT => i64::from(agg_rel(self.item, a, AGG_C)),
+            _ => i64::from(agg_rel(self.item, a, if matches!(ar(ch, self.r, AR_OP), AGG_MIN | AGG_MAX) { AGG_M } else { AGG_G })),
+        }
+    }
+
+    fn head_arity(&self, ch: &[u8]) -> usize {
+        match self.part {
+            PART_RULE => self.k.arity(self.m, self.rule, -1, -1),
+            PART_CONTEXT => ar(ch, self.r, AR_CMASK).count_ones() as usize,
+            _ => ar(ch, self.r, AR_NX) as usize + 1,
+        }
+    }
+
+    fn head_term(&self, ch: &[u8], i: usize) -> (u32, i64) {
+        let nx = ar(ch, self.r, AR_NX) as usize;
+        match self.part {
+            PART_RULE => self.k.arg(self.m, self.rule, -1, -1, i).map_or((0, 0), |t| self.k.term(self.m, t)),
+            PART_CONTEXT => (TAG_BIND, ctx_var(ch, self.r, i)),
+            _ if i < nx => (TAG_BIND, ar_x(ch, self.r, i)),
+            _ if ar(ch, self.r, AR_OP) == AGG_COUNT => (TAG_NUM, 1),
+            _ => self.k.arg_at(self.m, self.rule, i64::from(ar(ch, self.r, AR_K) as i32), -1, 0).map_or((0, 0), |t| self.k.term(self.m, t)),
+        }
+    }
+
+    fn head_agg(&self, ch: &[u8]) -> u32 {
+        if self.part == PART_BODY { ar(ch, self.r, AR_OP) << HEAD_AGG_SHIFT } else { 0 }
+    }
+}
+
+/// The `i`-th shared variable of the aggregate at byte `r` that its context binds (`C`'s column `i`).
+fn ctx_var(ch: &[u8], r: usize, i: usize) -> i64 {
+    let mut cm = ar(ch, r, AR_CMASK);
+    for _ in 0..i {
+        cm &= cm - 1;
+    }
+    ar_x(ch, r, cm.trailing_zeros() as usize)
+}
+
 /// Rule item `item`'s sizes, and why it is refused where its sizes say so (a call of no function the chain block `ch`
 /// names among them: a function's step takes the room of the most entries its function or an inverse of it reads).
-fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure {
+/// A rule with aggregates (R14) has them analysed first, into their records (`analyse`), and its chains are its own
+/// part's, then each aggregate's context's and body's: each part's chains take the room of the widest.
+fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], item: usize) -> Measure {
     let Some((m, rule, _)) = rule_of(k, item) else { return Measure::default() };
     let single = single_file(k, names, m, rule);
-    let (mut steps, mut cols, mut traces, mut why) = (0usize, 0usize, 0u32, 0u32);
+    let (mut steps, mut why) = (0usize, 0u32);
     let mut at = None;
     while let Some(id) = k.next_step(m, rule, at) {
         at = Some(k.key(id));
         let (sk, sj) = k.key(id);
-        let arity = k.arity(m, rule, sk, sj);
+        let (kind, arity) = (k.get(STEP, id, 4), k.arity(m, rule, sk, sj));
         steps += 1;
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
         }
-        if k.get(STEP, id, 4) == names[N_AGG] && why == 0 {
-            why = WHY_AGG;
-        }
-        if k.get(STEP, id, 4) == names[N_FN] {
-            match fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)) {
-                Some((f, _)) => cols += crate::functions::entries(f).max(arity),
-                None if why == 0 => why = WHY_FN_UNKNOWN,
-                None => {}
+        if kind == names[N_FN] {
+            if fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)).is_none() && why == 0 {
+                why = WHY_FN_UNKNOWN;
             }
             continue;
         }
-        cols += arity;
-        if k.get(STEP, id, 4) == names[N_CMP] {
+        if kind == names[N_CMP] || kind == names[N_AGG] {
             continue;
         }
-        match view_of(names, k.get(STEP, id, 5), arity) {
-            Some(v) if !single && v != VIEW_DOC && why == 0 => why = WHY_CROSS_VIEW,
-            Some(_) => {}
-            None => traces += 1,
-        }
-    }
-    // A term a step that reads a relation (a trace, or `doc`), in the cross-file wave.
-    let mut terms = 0u32;
-    if !single {
-        let mut at = None;
-        while let Some(id) = k.next_step(m, rule, at) {
-            at = Some(k.key(id));
-            terms += u32::from(!reads_none(names, k.get(STEP, id, 4)));
+        if let Some(v) = view_of(names, k.get(STEP, id, 5), arity)
+            && !single
+            && v != VIEW_DOC
+            && why == 0
+        {
+            why = WHY_CROSS_VIEW;
         }
     }
     let head = k.arity(m, rule, -1, -1);
+    let recs = records(ch, item);
     if steps > MAX_STEPS {
         why = WHY_TOO_LONG;
     } else if head > MAX_ARITY && why == 0 {
         why = WHY_TOO_WIDE;
+    } else if recs.1 > 0 && single && why == 0 {
+        why = WHY_AGG_SINGLE;
+    }
+    if why == 0 && recs.1 > 0 {
+        why = analyse(k, names, ch, recs.0, recs.1, m, rule);
     }
     if why != 0 {
         return Measure { why, ..Measure::default() };
     }
+    let (s, cols, traces, terms) = part_sizes(k, names, ch, m, rule, PART_RULE, 0, recs);
     if single {
-        return Measure { words: chain_words(steps, cols, head) as u32, chains: 1, steps: steps as u32, traces, why: 0 };
+        return Measure { words: chain_words(s, cols, head) as u32, chains: 1, steps: s as u32, traces, why: 0 };
     }
     // The cold chain, a term each, and the recheck chain (its given step and its end one step more: every chain of the
-    // rule takes its room).
-    Measure { words: chain_words(steps + 1, cols, head) as u32, chains: 2 + terms, steps: steps as u32 + 1, traces, why: 0 }
+    // rule takes its room); then each aggregate's context's chains and its body's.
+    let mut r = Measure { words: chain_words(s + 1, cols, head) as u32, chains: 2 + terms, steps: s as u32 + 1, traces, why: 0 };
+    for a in 0..recs.1 {
+        let g = recs.0 + AGG_BYTES * a;
+        for (part, chains, head) in [(PART_CONTEXT, ar(ch, g, AR_CCHAINS), ar(ch, g, AR_CMASK).count_ones() as usize), (PART_BODY, ar(ch, g, AR_BCHAINS), ar(ch, g, AR_NX) as usize + 1)] {
+            if chains == 0 {
+                continue;
+            }
+            let (s, cols, traces, _) = part_sizes(k, names, ch, m, rule, part, g, recs);
+            r.words = r.words.max(chain_words(s, cols, head) as u32);
+            r.steps = r.steps.max(s as u32);
+            r.traces = r.traces.max(traces);
+            r.chains += chains;
+        }
+    }
+    r
 }
 
 /// A chain being written at byte `o` of `b`: its words.
@@ -618,22 +1131,24 @@ fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
     (out, n)
 }
 
-/// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
+/// Whether step `x` of part `rv` is a test where it would be written, at word `s` of the chain (its variables those
 /// the entries before `s` bound): a comparison, a negation or an atom that binds no variable and adds no row (`lower`'s
 /// filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the program derives,
-/// joins). A term that is no test, or refused, is not one.
-#[allow(clippy::too_many_arguments)]
-fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: i64, id: RowId, single: bool, recheck: bool, head: i64) -> bool {
-    let (sk, sj) = k.key(id);
-    let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
-    if kind == names[N_FN] {
+/// joins); an aggregate's step once its shared variables are (R14: its `G` probed by them, a row at most). A term that
+/// is no test, or refused, is not one.
+fn is_test(rv: &Rv<'_, '_>, w: &W<'_>, s: usize, x: usize, single: bool, recheck: bool, head: i64) -> bool {
+    let ch = &w.b[..];
+    if let Some(keyed) = rv.keyed(ch, x, |v| w.bound(s, v).is_some()) {
+        return keyed;
+    }
+    let (kind, rel, arity) = (rv.kind(x), rv.rel(ch, x), rv.arity(ch, x));
+    if kind == rv.names[N_FN] {
         // A function's call: placed as soon as its pattern's places are bound (it tests its result, or binds it).
-        let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
-        return fn_step(&w.b[..], rel, k.arity(m, rule, sk, sj), term, |v| w.bound(s, v).is_some()).is_some();
+        return fn_step(ch, rel, arity, |i| rv.term(ch, x, i), |v| w.bound(s, v).is_some()).is_some();
     }
     let (mut binds, mut wild) = (false, false);
-    for i in 0..k.arity(m, rule, sk, sj) {
-        let Some((tag, name)) = k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) else { return false };
+    for i in 0..arity {
+        let (tag, name) = rv.term(ch, x, i);
         if tag == 0 {
             return false;
         }
@@ -642,10 +1157,10 @@ fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: 
     }
     if binds {
         false
-    } else if kind == names[N_CMP] {
+    } else if kind == rv.names[N_CMP] {
         !wild
     } else {
-        kind == names[N_NOT] || !((wild && !single && !recheck) || (!single && (rel == head || derived(k, rel))))
+        kind == rv.names[N_NOT] || !((wild && !single && !recheck) || (!single && (rel == head || derived(rv.k, rel))))
     }
 }
 
@@ -664,45 +1179,42 @@ pub const fn key_order() -> Order {
     o
 }
 
-/// Chain `c` of rule item `item` written at byte `o` of `b` (its words `measure` counted): its steps, the term's first
-/// when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its variables are
-/// bound (`is_test`), each next join the first left in `ord` (`None`: key order). A comparison or negation first left
-/// in key order and no test is taken there, as key order takes it (its refusal). Why it is refused (0: not).
+/// Chain `c` of rule item `item` written at byte `o` of `b` (its words `measure` counted), its part's (`Rv`): its
+/// steps, the term's first when it is one (the part's chain `c > 0`: the `c`-th step in key order that reads a
+/// relation), each test as soon as its variables are bound (`is_test`), each next join the first left in `ord`
+/// (`None`: key order). An aggregate's step that reads an empty group as 0 waits for its shared variables while a step
+/// left binds them (`Rv::waits`). A comparison or negation first left in key order and no test is taken there, as key
+/// order takes it (its refusal). Why it is refused (0: not).
 #[allow(clippy::too_many_lines)]
 fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize, ord: Option<&Order>) -> u32 {
-    let Some((m, rule, head)) = rule_of(k, item) else { return 0 };
-    let single = single_file(k, names, m, rule);
+    let Some(rv) = Rv::of(k, names, b, item, c) else { return 0 };
+    let (m, rule, n) = (rv.m, rv.rule, rv.n);
+    let single = rv.part == PART_RULE && single_file(k, names, m, rule);
+    let (head, head_arity, head_agg) = (rv.head_rel(b), rv.head_arity(b), rv.head_agg(b));
     let mut w = W { b, o };
     // The term's step, and its place in key order.
-    let (mut term, mut term_at, mut n, mut reads) = (None, NONE32, 0u32, 0u32);
-    {
-        let mut at = None;
-        while let Some(id) = k.next_step(m, rule, at) {
-            at = Some(k.key(id));
-            if !reads_none(names, k.get(STEP, id, 4)) {
-                reads += 1;
-                if c > 0 && reads == c {
-                    (term, term_at) = (Some(id), n);
-                }
+    let (mut term, mut term_at, mut reads) = (None, NONE32, 0u32);
+    for x in 0..n {
+        if !reads_none(names, rv.kind(x)) {
+            reads += 1;
+            if rv.c > 0 && reads == rv.c {
+                (term, term_at) = (Some(x), x as u32);
             }
-            n += 1;
         }
     }
     // A cross-file rule's last chain rechecks its head's candidates: the head given, then the body over the after side.
-    let recheck = !single && c == reads + 1;
-    let wave = if single {
-        WAVE_SINGLE
-    } else if recheck {
-        WAVE_RECHECK
-    } else {
-        WAVE_CROSS
+    let recheck = rv.part == PART_RULE && !single && rv.c == reads + 1;
+    let wave = match rv.part {
+        PART_CONTEXT => WAVE_CONTEXT,
+        PART_BODY => WAVE_BODY,
+        _ if single => WAVE_SINGLE,
+        _ if recheck => WAVE_RECHECK,
+        _ => WAVE_CROSS,
     };
-    let head_arity = k.arity(m, rule, -1, -1);
-    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
+    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n as u32 + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
     let (mut s, mut width, mut first) = (CHAIN_WORDS, 0u32, true);
-    let (keys, _) = key_steps(k, m, rule);
     let mut placed = 0u64;
     if recheck {
         // The given step: the candidate's row id in frame column 0, each head column bound there (a repeat tested
@@ -712,8 +1224,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         }
         let mut mask = 0u32;
         for i in 0..head_arity {
-            let Some(t) = k.arg(m, rule, -1, -1, i) else { return WHY_BAD_TERM };
-            let (tag, val) = k.term(m, t);
+            let (tag, val) = rv.head_term(&w.b[..], i);
             let e = s + STEP_WORDS + COL_WORDS * i;
             w.set(e, 0);
             let (tag, l) = match tag {
@@ -738,30 +1249,33 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     }
     for p in 0..n {
         // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
-        // variable (`is_test`); else the first step left in key order.
+        // variable (`is_test`); else the first step left in key order (an aggregate's step that waits, after those that
+        // do not).
         let left = |x: &usize| placed >> x & 1 == 0;
-        let q = if let (0, Some(_)) = (p, term) {
-            term_at as usize
+        let q = if let (0, Some(t)) = (p, term) {
+            t
         } else {
             let lead = p > 0 || term.is_some() || recheck;
-            let test = (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head));
+            let test = (0..n).filter(left).find(|&x| lead && is_test(&rv, &w, s, x, single, recheck, head));
             test.or_else(|| {
-                let kq = (0..n as usize).find(left)?;
-                let joins = |x: usize| ![names[N_CMP], names[N_NOT], names[N_FN]].contains(&k.get(STEP, keys[x], 4));
+                let waits = |x: usize| rv.waits(&w.b[..], x, placed, |v| w.bound(s, v).is_some());
+                let kq = (0..n).filter(left).find(|&x| !waits(x)).or_else(|| (0..n).find(left))?;
+                let joins = |x: usize| ![names[N_CMP], names[N_NOT], names[N_FN]].contains(&rv.kind(x));
                 match ord {
-                    Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x)),
+                    Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n && left(&x) && joins(x) && !waits(x)).or(Some(kq)),
                     _ => Some(kq),
                 }
             })
             .expect("a step left")
         };
         placed |= 1 << q;
-        let id = keys[q];
+        let x = q;
         let q = q as u32;
-        let (sk, sj) = k.key(id);
-        let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
-        let arity = k.arity(m, rule, sk, sj);
+        let ch = &w.b[..];
+        let (sk, sj) = rv.key(ch, x);
+        let (kind, rel, arity) = (rv.kind(x), rv.rel(ch, x), rv.arity(ch, x));
         if kind == names[N_FN] {
+            let Sx::K(id) = rv.keys[x] else { return WHY_BAD_TERM };
             match lower_fn(k, names, &mut w, s, m, rule, id, width) {
                 Ok((next, wide)) => (s, width) = (next, wide),
                 Err(why) => return why,
@@ -781,8 +1295,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         // Its terms, and whether it binds a variable no earlier entry did.
         let (mut binds, mut wild) = (false, false);
         for i in 0..arity {
-            let Some(t) = k.arg(m, rule, sk, sj, i) else { return WHY_BAD_TERM };
-            let (tag, name) = k.term(m, t);
+            let (tag, name) = rv.term(ch, x, i);
             if tag == 0 {
                 return WHY_BAD_TERM;
             }
@@ -830,8 +1343,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             let held = if node_col == NONE32 {
                 None
             } else {
-                match k.arg(m, rule, sk, sj, node_col as usize).map(|t| k.term(m, t)) {
-                    Some((TAG_BIND, name)) => w.bound(s, name).map(|e| w.get(e + 1)).filter(|&l| loc_src(l) < VIEW_DOC && loc_col(l) == VIEW_NODE_COL[loc_src(l) as usize]),
+                match rv.term(ch, x, node_col as usize) {
+                    (TAG_BIND, name) => w.bound(s, name).map(|e| w.get(e + 1)).filter(|&l| loc_src(l) < VIEW_DOC && loc_col(l) == VIEW_NODE_COL[loc_src(l) as usize]),
                     _ => None,
                 }
             };
@@ -843,17 +1356,20 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
                 width += 1;
             }
         }
+        let empty = rv.empty(ch, x);
+        let nx = rv.agg(ch, x).map_or(0, |g| ar(ch, g, AR_NX));
+        let mut terms = [(0u32, 0i64); MAX_ARITY];
+        for (i, t) in terms.iter_mut().enumerate().take(arity) {
+            *t = rv.term(ch, x, i);
+        }
         w.set(s, op);
         w.set(s + 1, rel as u32);
         w.set(s + 2, arity as u32);
-        w.set(s + 3, wh | side << 8 | neg << 16);
         w.set(s + 4, sk as u32);
         w.set(s + 5, sj as u32);
         w.set(s + 6, adds);
         let mut mask = 0u32;
-        for i in 0..arity {
-            let t = k.arg(m, rule, sk, sj, i).expect("a term found");
-            let (tag, val) = k.term(m, t);
+        for (i, &(tag, val)) in terms.iter().enumerate().take(arity) {
             let e = s + STEP_WORDS + COL_WORDS * i;
             // Set before it is looked up past: an entry not yet written is no binding.
             w.set(e, 0);
@@ -879,6 +1395,10 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             w.set(e + 1, l);
             w.set64(e + 2, val);
         }
+        // An aggregate's step probed by all its shared variables reads an empty group as one row of 0 (`count`, `sum`).
+        let all = (1u32 << nx) - 1;
+        let wempty = if empty && mask & all == all { WH_EMPTY } else { 0 };
+        w.set(s + 3, wh | side << 8 | neg << 16 | wempty);
         w.set(s + 7, mask);
         s += STEP_WORDS + COL_WORDS * arity;
         if kind != names[N_CMP] {
@@ -893,18 +1413,17 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         w.set(7, width);
         return 0;
     }
-    // The head: each column a constant, or a variable a step bound.
+    // The head: each column a constant, or a variable a step bound; a body's, its aggregate's operator marked.
     w.set(s, OP_HEAD);
     w.set(s + 1, head as u32);
     w.set(s + 2, head_arity as u32);
-    w.set(s + 3, WHERE_TRACE);
+    w.set(s + 3, WHERE_TRACE | head_agg);
     w.set(s + 4, u32::MAX);
     w.set(s + 5, u32::MAX);
     w.set(s + 6, NONE32);
     let mut mask = 0u32;
     for i in 0..head_arity {
-        let Some(t) = k.arg(m, rule, -1, -1, i) else { return WHY_BAD_TERM };
-        let (tag, val) = k.term(m, t);
+        let (tag, val) = rv.head_term(&w.b[..], i);
         let e = s + STEP_WORDS + COL_WORDS * i;
         let (tag, l) = match tag {
             TAG_BIND => match w.bound(s, val) {
@@ -1003,7 +1522,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ([atoms], [ch]) = c.views([ATOMS], [CHAIN_BLOCK]);
     let kinds = crate::intern::STEP_KINDS;
     let find = |n: &str| if n.is_empty() { 0 } else { find_in(atoms, n, hash_bytes(n.as_bytes())).unwrap_or(0) };
-    for (k, n) in CHAIN_NAMES.iter().chain(kinds.iter()).enumerate() {
+    for (k, n) in CHAIN_NAMES.iter().chain(kinds.iter()).chain(AGG_OPS.iter()).enumerate() {
         set_word::<u32>(ch, CH_NAMES_AT + 4 * k, find(n));
     }
     for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
@@ -1016,17 +1535,57 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
         }
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT, CH_AGGS_AT, CH_NAGGS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
 
-/// `count`: an item a rule. Its chains' words, its chains, its steps and its trace steps, and why it is refused.
+/// `count`: an item a rule. Its aggregates (R14: its steps of kind `agg`), in its item.
 fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let (p, table) = launch(c);
     if !c.reach(CHAIN_BLOCK, CH_ITEMS_AT + ITEM_BYTES * tile.items().end) {
         return;
     }
+    let k = Kf::of(table, &p);
+    let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
+    let names = names_of(ch);
+    for item in tile.items() {
+        let mut n = 0u32;
+        if let Some((m, rule, _)) = rule_of(&k, item) {
+            let mut at = None;
+            while let Some(id) = k.next_step(m, rule, at) {
+                at = Some(k.key(id));
+                n += u32::from(is_agg(&k, &names, id));
+            }
+        }
+        set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * item + ITEM_AGGS, n);
+    }
+}
+
+/// `aggs`: one item. The aggregates' records' room (R14), past the items: each rule's first record's number in its
+/// item, their place and count.
+fn aggs(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let rules = rule_items(c) as usize;
+    let n: usize = (0..rules).map(|i| word::<u32>(c.read(CHAIN_BLOCK), CH_ITEMS_AT + ITEM_BYTES * i + ITEM_AGGS) as usize).sum();
+    let at = (CH_ITEMS_AT + ITEM_BYTES * rules).next_multiple_of(8);
+    if !c.reach(CHAIN_BLOCK, at + AGG_BYTES * n) {
+        return;
+    }
+    let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
+    let mut first = 0u32;
+    for i in 0..rules {
+        let it = CH_ITEMS_AT + ITEM_BYTES * i;
+        set_word::<u32>(ch, it + ITEM_RECORD, first);
+        first += word::<u32>(ch, it + ITEM_AGGS);
+    }
+    set_word::<u32>(ch, CH_ADESC_AT, at as u32);
+    set_word::<u32>(ch, CH_NAGGS_AT, n as u32);
+}
+
+/// `measure`: an item a rule. Its aggregates analysed into their records, then its chains' words, its chains, its steps
+/// and its trace steps, and why it is refused.
+fn measure_rules(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let (p, table) = launch(c);
     let k = Kf::of(table, &p);
     let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
     let names = names_of(ch);
@@ -1040,10 +1599,11 @@ fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     }
 }
 
-/// The block's layout for `rules` items, `chains` chains of `words` words in all and a patterns' table of `pcap`
-/// entries: the table's place, the directory's, the single-file chains' list's, the chains', the end.
-pub fn layout(rules: usize, chains: usize, words: usize, pcap: usize) -> (usize, usize, usize, usize, usize) {
-    let ptable = (CH_ITEMS_AT + ITEM_BYTES * rules).next_multiple_of(8);
+/// The block's layout for `rules` items, `aggs` aggregates' records, `chains` chains of `words` words in all and a
+/// patterns' table of `pcap` entries: the table's place, the directory's, the single-file chains' list's, the chains',
+/// the end.
+pub fn layout(rules: usize, aggs: usize, chains: usize, words: usize, pcap: usize) -> (usize, usize, usize, usize, usize) {
+    let ptable = (CH_ITEMS_AT + ITEM_BYTES * rules).next_multiple_of(8) + AGG_BYTES * aggs;
     let dir = ptable + 8 * pcap;
     let slist = dir + 4 * chains;
     let first = (slist + 4 * chains).next_multiple_of(8);
@@ -1072,7 +1632,8 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     // Twice the patterns a program can insert (a probe a step, and a negation's key a chain), so the table keeps a
     // free entry.
     let pcap = (2 * (probes + chains)).max(16).next_power_of_two();
-    let (ptable, dir, slist, first, end) = layout(rules, chains, words, pcap);
+    let aggs = word::<u32>(c.read(CHAIN_BLOCK), CH_NAGGS_AT) as usize;
+    let (ptable, dir, slist, first, end) = layout(rules, aggs, chains, words, pcap);
     if !c.reach(CHAIN_BLOCK, end) {
         return;
     }
@@ -1156,6 +1717,9 @@ pub const WH_RANGE_MASK: u32 = 0x7 << WH_RANGE_SHIFT;
 /// (`mark_ranges`): never ranged, as its probe in a removal round is capped by level (0364), and one probe narrows by one
 /// range. The planner reads the mark (`Line::own`), since `reaches` is a one-item phase's.
 pub const WH_OWN: u32 = 1 << 28;
+/// An aggregate's probe of its `G` (R14, S3) for `count` or `sum`: a group with no row reads as one row of 0, where the
+/// probe binds every shared variable.
+pub const WH_EMPTY: u32 = 1 << 29;
 
 /// Whether a comparison's code is one a range reads: `<`, `<=`, `>`, `>=` (`wave::compare`'s 2 to 5).
 pub const fn ranges(code: u32) -> bool {
@@ -1191,7 +1755,7 @@ fn range_read(ch: &[u8], s: usize, q: usize) -> Option<(u32, u32)> {
 /// column it binds (`range_candidate`).
 fn rangeable(ch: &[u8], s: usize) -> bool {
     let (op, _, wh, _) = step_words(ch, s);
-    matches!(op, OP_JOIN | OP_SOURCE) && wh & 0xFF == WHERE_TRACE && wh >> 8 & 0xFF != SIDE_CHANGE && wh >> 16 & 1 == 0 && word::<u32>(ch, s + 28).count_ones() <= 2
+    matches!(op, OP_JOIN | OP_SOURCE) && wh & 0xFF == WHERE_TRACE && wh >> 8 & 0xFF != SIDE_CHANGE && wh >> 16 & 1 == 0 && wh & WH_EMPTY == 0 && word::<u32>(ch, s + 28).count_ones() <= 2
 }
 
 /// Trace step `s`'s range, of the filters right after it (`left` steps follow it in its chain): the first whose
@@ -1413,21 +1977,27 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         // Each rule that negates its own recursive part, refused (not stratified): marked first, over the rules as
         // lowered, then each refusal written.
+        // So is each whose aggregate's body or context reaches its own recursive part (R14).
         for i in 0..rules {
+            let at = CH_ITEMS_AT + ITEM_BYTES * i;
             if live(ch, i) && negates_own(ch, rules, dir, i) {
-                let at = CH_ITEMS_AT + ITEM_BYTES * i;
                 set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_NEG);
+            }
+            if live(ch, i) && aggregates_own(ch, rules, dir, i) {
+                set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_AGG_REC);
             }
         }
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             if word::<u32>(ch, at + 8) & ITEM_NEG != 0 {
                 set_word::<u32>(ch, at + 12, WHY_NEG_RECURSIVE);
+            } else if word::<u32>(ch, at + 8) & ITEM_AGG_REC != 0 {
+                set_word::<u32>(ch, at + 12, WHY_AGG_RECURSIVE);
             }
         }
         // Each list's room, back to back in the single-file list's: its chains counted first; the round chains among
-        // the terms, first in their list.
-        let (mut counts, mut rounds) = ([0u32; 4], 0u32);
+        // the terms, first in their list; the aggregates' contexts' chains, then their bodies' (R14), one list.
+        let (mut counts, mut rounds) = ([0u32; 6], 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -1441,12 +2011,12 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 }
             }
         }
-        let mut places = [slist; 4];
-        for l in 1..4 {
+        let mut places = [slist; 6];
+        for l in 1..6 {
             places[l] = places[l - 1] + 4 * counts[l - 1] as usize;
         }
         // The terms past the round chains: from `rounds` on.
-        let mut filled = [0u32; 4];
+        let mut filled = [0u32; 6];
         let mut filled_rounds = 0u32;
         let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
         let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
@@ -1483,8 +2053,9 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                     set_word::<u32>(ch, places[l] + 4 * at as usize, (chain + x) as u32);
                     filled[l] += 1;
                 }
-                // Past the steps, its head: counted when its relation is.
-                if counted {
+                // Past the steps, its head: counted when its relation is (an aggregate's context's, and `min` and
+                // `max`'s values', always: they project).
+                if (l < 4 && counted) || (l >= 4 && part_counted(ch, o)) {
                     let s = head_of(ch, o);
                     set_word::<u32>(ch, s + 12, word::<u32>(ch, s + 12) | COUNTED);
                 }
@@ -1501,6 +2072,8 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         set_word::<u32>(ch, CH_ROUNDS_AT, rounds);
         set_word::<u32>(ch, CH_MAPS_AT, maps);
+        set_word::<u32>(ch, CH_AGGS_AT, counts[4] + counts[5]);
+        set_word::<u32>(ch, CH_ALIST_AT, places[4] as u32);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -1577,6 +2150,8 @@ pub const ITEM_RECURSIVE: u32 = 2;
 pub const ITEM_MARK: u32 = 4;
 /// A rule found to negate its own recursive part (`negates_own`), before its refusal is written.
 pub const ITEM_NEG: u32 = 8;
+/// A rule found to aggregate over its own recursive part (`aggregates_own`, R14), before its refusal is written.
+pub const ITEM_AGG_REC: u32 = 16;
 
 /// Rule item `j`'s head relation.
 fn item_head(ch: &[u8], dir: usize, j: usize) -> u32 {
@@ -1588,9 +2163,30 @@ fn live(ch: &[u8], j: usize) -> bool {
     word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 12) == 0 && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 4) > 0
 }
 
-/// Whether rule item `j`'s body reads relation `rel` (a trace step of its first chain).
-fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
-    let o = word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j) as usize) as usize;
+/// Rule item `j`'s parts' cold chains (R14: its own first chain, then each aggregate's context's and body's first):
+/// each one's byte, to `f` until it answers true; whether one did.
+fn any_cold(ch: &[u8], dir: usize, j: usize, mut f: impl FnMut(usize) -> bool) -> bool {
+    let at = CH_ITEMS_AT + ITEM_BYTES * j;
+    let (first, total) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4) as usize);
+    let (r0, n) = records(ch, j);
+    let parts: usize = (0..n).map(|a| (ar(ch, r0 + AGG_BYTES * a, AR_CCHAINS) + ar(ch, r0 + AGG_BYTES * a, AR_BCHAINS)) as usize).sum();
+    let mut c = total - parts;
+    if f(word::<u32>(ch, dir + 4 * first) as usize) {
+        return true;
+    }
+    for a in 0..n {
+        let g = r0 + AGG_BYTES * a;
+        let (cc, bc) = (ar(ch, g, AR_CCHAINS) as usize, ar(ch, g, AR_BCHAINS) as usize);
+        if (cc > 0 && f(word::<u32>(ch, dir + 4 * (first + c)) as usize)) || f(word::<u32>(ch, dir + 4 * (first + c + cc)) as usize) {
+            return true;
+        }
+        c += cc + bc;
+    }
+    false
+}
+
+/// Whether the chain at byte `o` reads relation `rel` (a trace step of it).
+fn chain_reads(ch: &[u8], o: usize, rel: u32) -> bool {
     let mut s = o + 4 * CHAIN_WORDS;
     for _ in 0..word::<u32>(ch, o + 24) {
         if word::<u32>(ch, s + 4) == rel && word::<u32>(ch, s + 12) & 0xFF == WHERE_TRACE {
@@ -1599,6 +2195,47 @@ fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
         s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
     }
     false
+}
+
+/// Whether rule item `j`'s body reads relation `rel` (a trace step of a part's cold chain: its aggregates' bodies and
+/// contexts read what it reads).
+fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
+    any_cold(ch, dir, j, |o| chain_reads(ch, o, rel))
+}
+
+/// Whether rule item `i` aggregates over its own recursive part (R14): a trace step of an aggregate's context's or
+/// body's cold chain whose relation is its head or reaches it.
+fn aggregates_own(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
+    let h = item_head(ch, dir, i);
+    let (r0, n) = records(ch, i);
+    let at = CH_ITEMS_AT + ITEM_BYTES * i;
+    let (first, total) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4) as usize);
+    let parts: usize = (0..n).map(|a| (ar(ch, r0 + AGG_BYTES * a, AR_CCHAINS) + ar(ch, r0 + AGG_BYTES * a, AR_BCHAINS)) as usize).sum();
+    let mut c = total - parts;
+    for a in 0..n {
+        let g = r0 + AGG_BYTES * a;
+        let (cc, bc) = (ar(ch, g, AR_CCHAINS) as usize, ar(ch, g, AR_BCHAINS) as usize);
+        // Its context's cold chain (where it has one), then its body's.
+        for x in [(cc > 0).then_some(c), Some(c + cc)].into_iter().flatten() {
+            let o = word::<u32>(ch, dir + 4 * (first + x)) as usize;
+            let mut s = o + 4 * CHAIN_WORDS;
+            for _ in 0..word::<u32>(ch, o + 24) {
+                let (rel, wh) = (word::<u32>(ch, s + 4), word::<u32>(ch, s + 12));
+                if wh & 0xFF == WHERE_TRACE && rel & AGG_REL == 0 && (rel == h || reaches(ch, rules, dir, rel, h)) {
+                    return true;
+                }
+                s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+            }
+        }
+        c += cc + bc;
+    }
+    false
+}
+
+/// Whether the chain at byte `o`, an aggregate's context's or body's, has a counted head (R14): a context's `C`, and
+/// `min` and `max`'s `M` (each projects its rows; `count` and `sum`'s rows are each a binding, which `group` sums).
+fn part_counted(ch: &[u8], o: usize) -> bool {
+    word::<u32>(ch, o + 20) == WAVE_CONTEXT || matches!((word::<u32>(ch, head_of(ch, o) + 12) & HEAD_AGG_MASK) >> HEAD_AGG_SHIFT, AGG_MIN | AGG_MAX)
 }
 
 /// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
@@ -1668,6 +2305,8 @@ fn list_of(ch: &[u8], o: usize) -> usize {
     match word::<u32>(ch, o + 20) {
         WAVE_SINGLE => 0,
         WAVE_RECHECK => 3,
+        WAVE_CONTEXT => 4,
+        WAVE_BODY => 5,
         _ if word::<u32>(ch, o + 16) == NONE32 => 1,
         _ => 2,
     }
@@ -1684,6 +2323,8 @@ fn rule_mr(table: &Table<'_>, p: ChainsP, i: usize) -> (i32, u32) {
 pub const CHAINS_PHASES: &[TwinPhase] = &[
     TwinPhase { name: "names", items: |_| 1, run: names, again: None },
     TwinPhase { name: "count", items: rule_items, run: count, again: None },
+    TwinPhase { name: "aggs", items: |_| 1, run: aggs, again: None },
+    TwinPhase { name: "measure", items: rule_items, run: measure_rules, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: scan, again: None },
     TwinPhase { name: "place", items: rule_items, run: place, again: None },
     TwinPhase { name: "finish", items: |_| 1, run: finish, again: None },
@@ -1739,6 +2380,16 @@ pub fn singles(ch: &[u8]) -> impl Iterator<Item = u32> + '_ {
 pub fn list(ch: &[u8], at: usize) -> impl Iterator<Item = u32> + '_ {
     let place = word::<u32>(ch, at + 4) as usize;
     (0..word::<u32>(ch, at) as usize).map(move |k| word::<u32>(ch, place + 4 * k))
+}
+
+/// Rule item `i`'s aggregates' records (R14), each its words to its shared variables' names, those written (two words
+/// each).
+pub fn records_of(ch: &[u8], i: usize) -> impl Iterator<Item = impl Iterator<Item = u32> + '_> + '_ {
+    let (r0, n) = records(ch, i);
+    (0..n).map(move |a| {
+        let r = r0 + AGG_BYTES * a;
+        (0..AR_X / 4 + 2 * ar(ch, r, AR_NX) as usize).map(move |w| word::<u32>(ch, r + 4 * w))
+    })
 }
 
 /// Chain `x`'s place in a chain block.
@@ -1956,10 +2607,10 @@ struct Line<'k, 't> {
     memo: &'k [u8],
     e: usize,
     m: i64,
-    rule: i64,
     head: i64,
     recheck: bool,
-    keys: [RowId; MAX_STEPS],
+    /// The chain's part (R14): its steps in key order, as `lower` reads them.
+    rv: Rv<'k, 't>,
     n: usize,
     /// The chain's place in the chain block, as lowered (its steps' marks: `own`).
     o: usize,
@@ -1987,30 +2638,26 @@ impl Priced {
 
 impl Line<'_, '_> {
     fn kind(&self, x: usize) -> i64 {
-        self.k.get(STEP, self.keys[x], 4)
+        self.rv.kind(x)
     }
     fn rel(&self, x: usize) -> i64 {
-        self.k.get(STEP, self.keys[x], 5)
+        self.rv.rel(self.ch, x)
     }
     fn joins(&self, x: usize) -> bool {
         ![self.names[N_CMP], self.names[N_NOT], self.names[N_FN]].contains(&self.kind(x))
     }
     fn arity(&self, x: usize) -> usize {
-        let (sk, sj) = self.k.key(self.keys[x]);
-        self.k.arity(self.m, self.rule, sk, sj)
+        self.rv.arity(self.ch, x)
     }
-    /// Step `x`'s column `i`: its tag and value (the UKL's `ch_term` of `ch_arg`).
+    /// Step `x`'s column `i`: its tag and value (the UKL's `ch_term` of `ch_arg`; an aggregate's step's, `Rv::term`).
     fn term(&self, x: usize, i: usize) -> (u32, i64) {
-        self.k.step_arg(self.names, self.m, self.rule, self.keys[x], i).map_or((0, 0), |t| self.k.term(self.m, t))
+        self.rv.term(self.ch, x, i)
     }
     /// Whether variable `v` is bound once the steps `placed` ran: a step that joins binds its variables; a recheck's
     /// head binds its own.
     fn bound(&self, v: i64, placed: u64) -> bool {
-        if self.recheck {
-            let ha = self.k.arity(self.m, self.rule, -1, -1);
-            if (0..ha).any(|i| self.k.arg(self.m, self.rule, -1, -1, i).is_some_and(|t| self.k.term(self.m, t) == (TAG_BIND, v))) {
-                return true;
-            }
+        if self.recheck && (0..self.rv.head_arity(self.ch)).any(|i| self.rv.head_term(self.ch, i) == (TAG_BIND, v)) {
+            return true;
         }
         // Every placed step's variables: a join binds its own; a test (a negation, a comparison) is placed only once
         // its variables are bound; a negated term, placed at the start, binds its change's (the lowering reads them
@@ -2023,6 +2670,10 @@ impl Line<'_, '_> {
     /// other atom binding that variable) is not this line's: the hint is its head's, and a rule of it may lack them.
     /// The term's source is placed at the walk's start, so the side that changed is never held back.
     fn admitted(&self, x: usize, placed: u64) -> bool {
+        // An aggregate's step that reads an empty group as 0 waits for its shared variables (R14; `lower`'s).
+        if self.rv.waits(self.ch, x, placed, |v| self.bound(v, placed)) {
+            return false;
+        }
         if !self.joins(x) || self.k.v[SHAPE].is_none() {
             return true;
         }
@@ -2069,12 +2720,13 @@ impl Line<'_, '_> {
                 _ => {}
             }
         }
-        (mask, all)
+        // An aggregate's step is placed as a test once its shared variables are bound (`is_test`'s).
+        (mask, self.rv.keyed(self.ch, x, |v| self.bound(v, placed)).unwrap_or(all))
     }
     /// Whether step `x` reads its rule's own recursive part, as the lowering marked it (`WH_OWN`, `mark_ranges`): its step
     /// in the chain as lowered, found by its key (the chain's steps, at most `MAX_STEPS`).
     fn own(&self, x: usize) -> bool {
-        let (sk, sj) = self.k.key(self.keys[x]);
+        let (sk, sj) = self.rv.key(self.ch, x);
         let mut s = self.o + 4 * CHAIN_WORDS;
         for _ in 0..word::<u32>(self.ch, self.o + 24) {
             let (_, _, wh, next) = step_words(self.ch, s);
@@ -2090,7 +2742,9 @@ impl Line<'_, '_> {
     /// `>=`, of a variable `x` binds against a constant or a variable bound already; `x` a trace atom keyed by at most two
     /// columns, not its rule's own recursive part (`own`). The first in key order, as the lowering places tests.
     fn range(&self, x: usize, placed: u64) -> Option<(usize, usize)> {
-        if !self.joins(x) || self.cols(x, placed).0.count_ones() > 2 || !matches!(self.head(x), Some((Some(_), _))) || self.own(x) {
+        // An aggregate's step that reads an empty group as 0 is never ranged (`rangeable`: its `WH_EMPTY`).
+        let empty = self.rv.empty(self.ch, x) && self.rv.keyed(self.ch, x, |v| self.bound(v, placed)) == Some(true);
+        if !self.joins(x) || empty || self.cols(x, placed).0.count_ones() > 2 || !matches!(self.head(x), Some((Some(_), _))) || self.own(x) {
             return None;
         }
         let new = |v: i64| (!self.bound(v, placed)).then(|| (0..self.arity(x)).find(|&i| self.term(x, i) == (TAG_BIND, v))).flatten();
@@ -2457,7 +3111,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let x = if p.listed != 0 { word::<u32>(memo, memo_list_at(chains) + 4 * i) as usize } else { i };
         let o = chain_at(ch, x);
         let w = |i: usize| word::<u32>(ch, o + 4 * i);
-        let (m, rule, term_at, wave, it, cn) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(10));
+        let (m, term_at, wave, it, cn) = (w(0) as i32 as i64, w(4), w(5), w(9) as usize, w(10));
         let e = MEMO_AT + MEMO_ENTRY * x;
         let due = word::<u32>(memo, e + ME_DUE);
         set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
@@ -2465,11 +3119,12 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u32>(memo, e + ME_STATE, PLANNED_NONE);
             continue;
         }
-        let (keys, n) = key_steps(&k, m, rule);
+        let Some(rv) = Rv::of(&k, &names, ch, it, cn) else { continue };
+        let n = rv.n;
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
-            let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n, o };
+            let head = rv.head_rel(ch);
+            let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, head, recheck: wave == WAVE_RECHECK, rv, n, o };
             let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
             if p.seed != 0 {
                 (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
@@ -2615,11 +3270,12 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
         let o = chain_at(ch, x);
         let w = |i: usize| word::<u32>(ch, o + 4 * i);
-        let (m, rule, term_at, wave, it, steps) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize);
+        let (m, term_at, wave, it, steps, cn) = (w(0) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize, w(10));
         if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
             continue;
         }
-        let (keys, n) = key_steps(&k, m, rule);
+        let Some(rv) = Rv::of(&k, &names, ch, it, cn) else { continue };
+        let n = rv.n;
         // The counts, folded: each run step's key place found by its key.
         let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
         // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's
@@ -2632,7 +3288,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 ran = ran.saturating_add(sn + fd);
                 let ranged = if word::<u32>(ch, s + 12) & WH_RANGE_MASK != 0 { OBS_RANGED } else { 0 };
                 let (sk, sj, pattern) = (word::<u32>(ch, s + 16), word::<u32>(ch, s + 20), word::<u32>(ch, s + 28) | ranged);
-                if let Some(kp) = (0..n).find(|&y| k.key(keys[y]) == (i64::from(sk as i32), i64::from(sj as i32))) {
+                if let Some(kp) = (0..n).find(|&y| rv.key(ch, y) == (i64::from(sk as i32), i64::from(sj as i32))) {
                     set_word::<u64>(memo, e + ME_OBS + 8 * kp, seen(memo, q + 1).saturating_mul(Q) / sn);
                     set_word::<u32>(memo, e + ME_OBS_MASK + 4 * kp, pattern);
                 }
@@ -2647,8 +3303,8 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u32>(memo, e + ME_FIRST, first as u32);
             set_word::<u64>(memo, e + ME_RAN, ran);
         }
-        let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
-        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n, o };
+        let head = rv.head_rel(ch);
+        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, head, recheck: wave == WAVE_RECHECK, rv, n, o };
         let state = word::<u32>(memo, e + ME_STATE);
         let due = if state == PLANNED_NONE {
             // Planned once its change has rows, or a relation it joins has: a plan runs at a step's end, for the next,

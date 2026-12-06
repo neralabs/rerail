@@ -2634,7 +2634,7 @@ unsafe fn b30_ss_p(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: u32) -> u3
 	let mut live = k;
 	let mut res: u32 = 0;
 	if !any(&live) { return res; }
-	res = (x0.wrapping_add(((x0.wrapping_add(488usize) as *const u32).read_unaligned().wrapping_add(4u32.wrapping_mul(x1)) as u64) as usize) as *const u32).read_unaligned();
+	res = (x0.wrapping_add(((x0.wrapping_add(520usize) as *const u32).read_unaligned().wrapping_add(4u32.wrapping_mul(x1)) as u64) as usize) as *const u32).read_unaligned();
 	return res;
 }
 
@@ -2643,7 +2643,7 @@ unsafe fn b30_ll_p(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>) -> R<2> {
 	let mut live = k;
 	let mut res = Z2;
 	if !any(&live) { return res; }
-	let t0 = x0 + splat64(488u64);
+	let t0 = x0 + splat64(520u64);
 	let t1 = lda_u32(t0, live);
 	let t2 = splat(4u32);
 	let t3 = t2 * x1;
@@ -13145,7 +13145,7 @@ unsafe fn b88_ssssss_p(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const
 		let t2 = b130_ss_p(l, lid0, live, x1, x4);
 		let t3 = splat(4u32);
 		let t4 = t3 * t2;
-		let t5 = splat(576u32);
+		let t5 = splat(608u32);
 		let t6 = t5 + t4;
 		let t7 = ix_on(live, t6);
 		let t8 = ld_u32(x0 as *const u8, t7, 1);
@@ -13206,7 +13206,7 @@ unsafe fn b88_ssssss_p(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: *const
 		let t25 = t24 + t23;
 		let t26 = splat(4u32);
 		let t27 = t26 * t25;
-		let t28 = splat(576u32);
+		let t28 = splat(608u32);
 		let t29 = t28 + t27;
 		let t30 = ix_on(live, t29);
 		let t31 = ld_u32(x0 as *const u8, t30, 1);
@@ -13374,7 +13374,7 @@ unsafe fn b88_slllll_p(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<4>, 
 				}
 				let t32 = splat(4u32);
 				let t33 = t32 * t25;
-				let t34 = splat(576u32);
+				let t34 = splat(608u32);
 				let t35 = t34 + t33;
 				let t36 = ix_on(t24, t35);
 				let t37 = ld_u32(x0 as *const u8, t36, 1);
@@ -13514,7 +13514,7 @@ unsafe fn b88_slllll_p(l: &Launch, lid0: u32, k: R<2>, x0: *const u8, x1: R<4>, 
 								let t104 = splat(111u32);
 								let t105 = t104 + t97;
 								let t106 = t57 * t105;
-								let t107 = splat(576u32);
+								let t107 = splat(608u32);
 								let t108 = t107 + t106;
 								let t109 = ix_on(t96, t108);
 								let t110 = ld_u32(x0 as *const u8, t109, 1);

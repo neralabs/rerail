@@ -47,12 +47,20 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards).
+/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M` and `C`, by their rule's
+/// item and the aggregate's place (`G3.0`); a probe that reads an empty group as 0 is `empty`; a body's head names its
+/// operator.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
-    let name = |s: u32| fx.atoms.name(&fx.dir, i64::from(s));
+    let name = |s: u32| {
+        if s & AGG_REL != 0 {
+            format!("{}{}.{}", ["G", "M", "C"][(s & 0xFF) as usize % 3], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 3)
+        } else {
+            fx.atoms.name(&fx.dir, i64::from(s))
+        }
+    };
     let cross = w[5] != 0;
-    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck"][w[5] as usize]);
+    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body"][w[5] as usize]);
     if w[4] != NONE32 {
         out += &format!(" term {}", w[4]);
     }
@@ -85,13 +93,17 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
             break;
         }
         if p == w[6] as usize {
-            out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
+            let agg = ["", " count", " sum", " min", " max"][((wh & HEAD_AGG_MASK) >> HEAD_AGG_SHIFT) as usize];
+            out += &format!(" -> {}({}){agg}{}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
             break;
         }
         let via = if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
         out += &format!("{} {} {}{via}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
         if cross && op != OP_FILTER && op != OP_MAP {
             out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
+        }
+        if wh & WH_EMPTY != 0 {
+            out += " empty";
         }
         if adds != NONE32 {
             out += &format!(" +{adds}");
@@ -265,6 +277,87 @@ fn calls_lower_to_map_steps() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     assert_eq!(answer(l.block(0)).refused, 0);
+}
+
+/// Aggregates lowered in parts (R14, S3; the *Incremental Primitives* page, §11). `count`, `sum` and `min` over a body
+/// that binds the shared variable `x`: the rule probes `G` by `x` once `p` binds it (a test's place: a row a group;
+/// `count` and `sum` read an empty group as 0), and the body's chains derive a row a binding (`group` sums them: not
+/// counted), or `M`'s values (`min`: counted). A rank: its body only tests `j`, so its context, the rule's `k(g, j)`,
+/// binds `g` and `j` into `C`, counted, which the body reads first (its `ΔC` term). No body has a recheck chain.
+#[test]
+fn aggregates_lower_in_parts() {
+    let mut fx = Fx::new();
+    let src = [
+        "c(x, n) :- p(x), n = count : { q(x, y) }.",
+        "s(x, t) :- p(x), t = sum y : { q(x, y) }.",
+        "m(x, v) :- p(x), v = min y : { q(x, y) }.",
+        "r(g, j, n) :- k(g, j), n = count : { k(g, i), i < j }.",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let want = [
+        "C3.0 context term 0: source k(g@0.0, j@0.1) change +0 -> C3.0(g, j) counted",
+        "C3.0 context: source k(g@0.0, j@0.1) after +0 -> C3.0(g, j) counted",
+        "G0.0 body term 0: source q(x@0.0, y@0.1) change +0 -> G0.0(x, 1) count",
+        "G0.0 body: source q(x@0.0, y@0.1) after +0 -> G0.0(x, 1) count",
+        "G1.0 body term 0: source q(x@0.0, y@0.1) change +0 -> G1.0(x, y) sum",
+        "G1.0 body: source q(x@0.0, y@0.1) after +0 -> G1.0(x, y) sum",
+        "G3.0 body term 0: source C3.0(g@0.0, j@0.1) change +0; join k(g, i@1.1) signed +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "G3.0 body term 1: source k(g@0.0, i@0.1) change +0; join C3.0(g, j@1.1) kept +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "G3.0 body: source C3.0(g@0.0, j@0.1) after +0; join k(g, i@1.1) after +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
+        "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
+        "c cross term 0: source p(x@0.0) change +0; join G0.0(x, n@1.1) signed empty +1 -> c(x, n)",
+        "c cross term 1: source G0.0(x@0.0, n@0.1) change +0; semi p(x) kept -> c(x, n)",
+        "c cross: source p(x@0.0) after +0; join G0.0(x, n@1.1) after empty +1 -> c(x, n)",
+        "c recheck: given c(x@0.0, n@0.1) before +0; semi p(x) after; semi G0.0(x, n) after empty -> check",
+        "m cross term 0: source p(x@0.0) change +0; join G2.0(x, v@1.1) signed +1 -> m(x, v)",
+        "m cross term 1: source G2.0(x@0.0, v@0.1) change +0; semi p(x) kept -> m(x, v)",
+        "m cross: source p(x@0.0) after +0; join G2.0(x, v@1.1) after +1 -> m(x, v)",
+        "m recheck: given m(x@0.0, v@0.1) before +0; semi p(x) after; semi G2.0(x, v) after -> check",
+        "r cross term 0: source k(g@0.0, j@0.1) change +0; join G3.0(g, j, n@1.2) signed empty +1 -> r(g, j, n)",
+        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change +0; semi k(g, j) kept -> r(g, j, n)",
+        "r cross: source k(g@0.0, j@0.1) after +0; join G3.0(g, j, n@1.2) after empty +1 -> r(g, j, n)",
+        "r recheck: given r(g@0.0, j@0.1, n@0.2) before +0; semi k(g, j) after; semi G3.0(g, j, n) after empty -> check",
+        "s cross term 0: source p(x@0.0) change +0; join G1.0(x, t@1.1) signed empty +1 -> s(x, t)",
+        "s cross term 1: source G1.0(x@0.0, t@0.1) change +0; semi p(x) kept -> s(x, t)",
+        "s cross: source p(x@0.0) after +0; join G1.0(x, t@1.1) after empty +1 -> s(x, t)",
+        "s recheck: given s(x@0.0, t@0.1) before +0; semi p(x) after; semi G1.0(x, t) after empty -> check",
+    ];
+    assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let a = answer(b);
+    assert_eq!((a.refused, a.chains), (0, 27));
+    // The aggregates' list: the contexts' chains, then the bodies'.
+    let aggs: Vec<u32> = list(b, CH_AGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
+    assert_eq!(aggs, [WAVE_CONTEXT, WAVE_CONTEXT].into_iter().chain([WAVE_BODY; 9]).collect::<Vec<_>>());
+    // The rank's record: its key, operator, place, shared variables (`g`, `j`), its context's columns (both) and what its
+    // body only tests (`j`), its context's step (key 0), its chains (2, 3).
+    let rec: Vec<u32> = records_of(b, 3).next().unwrap().take(10).collect();
+    assert_eq!(rec, vec![1, AGG_COUNT, 0, 2, 0b11, 0b10, 1, 0, 2, 3]);
+}
+
+/// An aggregate refused (R14): an operator R14 does not maintain, a variable its body tests that nothing outside binds,
+/// a body over its rule's own head, and a single-file rule's.
+#[test]
+fn aggregates_refuse_by_name() {
+    let mut fx = Fx::new();
+    let src = [
+        "ok(x, n) :- p(x), n = count : { q(x, _) }.",
+        "f(x, n) :- p(x), n = product y : { q(x, y) }.",
+        "u(z, n) :- n = count : { q(x, _), x < z }.",
+        "w(x, n) :- p(x), n = count : { w(x, _) }.",
+        "a(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
+    assert_eq!(whys, vec![0, WHY_AGG_FORM, WHY_AGG_UNBOUND, WHY_AGG_RECURSIVE, WHY_AGG_SINGLE]);
 }
 
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0

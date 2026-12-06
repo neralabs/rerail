@@ -87,9 +87,9 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case, merge_range_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case, chains_aggs_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case, plan_agg_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case, lines_agg_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned], shape: None },
@@ -920,7 +920,19 @@ fn chains_l0_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[("bootstrap-l0.rerail", crate::L0)])
 }
 
-/// Rules refused for each reason a walk finds, between rules that lower, single-file and across files.
+/// Aggregates (R14, S3), each rule's parts lowered into chains of their own: `count`, `sum` and `min` over a body that
+/// binds its shared variable, and a `count` whose body tests one its context binds; then a rule refused for each of
+/// R14's reasons (an operator no aggregate has, a shared variable no context binds, a body over its own head, a
+/// single-file rule's aggregate).
+fn chains_aggs_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "c(x, n) :- p(x), n = count : { q(x, y) }.\ns(x, t) :- p(x), t = sum y : { q(x, y) }.\nm(x, v) :- p(x), v = min y : { q(x, y) }.\nr(g, j, n) :- k(g, j), n = count : { k(g, i), i < j }.\n"),
+        ("b.rerail", "f(x, n) :- p(x), n = product y : { q(x, y) }.\nu(z, n) :- n = count : { q(x, _), x < z }.\nw(x, n) :- p(x), n = count : { w(x, _) }.\na(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.\n"),
+    ])
+}
+
+/// Rules refused for each reason a walk finds, between rules that lower (`y`'s aggregate among them, R14), single-file and
+/// across files.
 fn chains_refused_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[
         ("a.rerail", "p(d, x) :- kind(d, x, \"atom\"), field(d, x, \"head\", h).\nr(x) :- q(x), !s(x, y).\nt(x) :- q(x), x < y.\n"),
@@ -1247,6 +1259,27 @@ fn plan_call_case(dir: &mut Directory) -> Case {
     let b: Vec<Vec<i64>> = (1..=20).flat_map(|y| (0..3).map(move |z| vec![y, z])).collect();
     let x = rule_over(dir, "p(x, z) :- a(x), b(y, z), y = x + 1.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![5, 7], 1)])], 2);
     plan_launch(dir, x, 0)
+}
+
+/// Two rules with aggregates, priced (R14): `a`'s `count` over `b`, its `G` probed by `x` once `a` binds it (a test);
+/// and a `count` whose body tests `j`, its context `b(x, j)`. Each body's chains are lines of their own.
+fn agg_rules(dir: &mut Directory) -> Cross {
+    let a: Vec<Vec<i64>> = (1..=3).map(|x| vec![x]).collect();
+    let b: Vec<Vec<i64>> = (1..=3).flat_map(|x| (0..4).map(move |y| vec![x, y])).collect();
+    rule_over(dir, "p(x, n) :- a(x), n = count : { b(x, y) }.\np(x, n) :- b(x, j), n = count : { b(x, i), i < j }.\n", &[("a", a, vec![(vec![4], 1)]), ("b", b, vec![(vec![4, 1], 1)])], 2)
+}
+
+/// `agg_rules`' lines priced.
+fn plan_agg_case(dir: &mut Directory) -> Case {
+    let x = agg_rules(dir);
+    plan_launch(dir, x, 0)
+}
+
+/// `agg_rules`' lines before any has run: each part's due as its change has rows.
+fn lines_agg_case(dir: &mut Directory) -> Case {
+    let x = agg_rules(dir);
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).expect("the relations block");
+    lines_launch_over(dir, &x, rels, false)
 }
 
 /// An input relation of a test's rule: its name, its rows and its edit.
@@ -2066,7 +2099,7 @@ fn patterns_block(dir: &mut Directory, sym: u32, masks: &[u32]) -> crate::dir::B
 /// up: `chains::patterns`).
 fn patterns_block_of(dir: &mut Directory, sym: u32, words: &[u32]) -> crate::dir::BlockId {
     use rerail_delta_twins::chains::{CH_PCAP_AT, CH_PTABLE_AT};
-    let (pcap, ptable) = (8usize, BODY_AT + 256);
+    let (pcap, ptable) = (8usize, rerail_delta_twins::chains::CH_LSYMS_AT);
     let id = dir.make(kind::CONTROL, ptable + 8 * pcap - BODY_AT);
     let b = dir.block(id).expect("just made");
     let mut w = pin_block(&b, "a patterns' table", true).expect("a write pin");
@@ -2907,6 +2940,44 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_N_CMP", ch_twin::N_CMP),
         ("CH_N_FN", ch_twin::N_FN),
         ("CH_N_AGG", ch_twin::N_AGG),
+        ("CH_N_ATOM", ch_twin::N_ATOM),
+        ("CH_N_COUNT", ch_twin::N_COUNT),
+        ("CH_AGG_OPS", ch_twin::AGG_OPS.len()),
+        ("CH_AGG_COUNT", ch_twin::AGG_COUNT as usize),
+        ("CH_AGG_SUM", ch_twin::AGG_SUM as usize),
+        ("CH_AGG_MIN", ch_twin::AGG_MIN as usize),
+        ("CH_AGG_MAX", ch_twin::AGG_MAX as usize),
+        ("CH_AGG_REL", ch_twin::AGG_REL as usize),
+        ("CH_AGG_G", ch_twin::AGG_G as usize),
+        ("CH_AGG_M", ch_twin::AGG_M as usize),
+        ("CH_AGG_C", ch_twin::AGG_C as usize),
+        ("CH_MAX_AGGS", ch_twin::MAX_AGGS),
+        ("CH_AGG_BYTES", ch_twin::AGG_BYTES),
+        ("CH_AR_K", ch_twin::AR_K),
+        ("CH_AR_OP", ch_twin::AR_OP),
+        ("CH_AR_A", ch_twin::AR_A),
+        ("CH_AR_NX", ch_twin::AR_NX),
+        ("CH_AR_CMASK", ch_twin::AR_CMASK),
+        ("CH_AR_TMASK", ch_twin::AR_TMASK),
+        ("CH_AR_STEPS", ch_twin::AR_STEPS),
+        ("CH_AR_CCHAINS", ch_twin::AR_CCHAINS),
+        ("CH_AR_BCHAINS", ch_twin::AR_BCHAINS),
+        ("CH_AR_X", ch_twin::AR_X),
+        ("CH_ITEM_AGGS", ch_twin::ITEM_AGGS),
+        ("CH_ITEM_RECORD", ch_twin::ITEM_RECORD),
+        ("CH_ITEM_AGG_REC", ch_twin::ITEM_AGG_REC as usize),
+        ("CH_AGGS_AT", ch_twin::CH_AGGS_AT),
+        ("CH_ALIST_AT", ch_twin::CH_ALIST_AT),
+        ("CH_ADESC_AT", ch_twin::CH_ADESC_AT),
+        ("CH_NAGGS_AT", ch_twin::CH_NAGGS_AT),
+        ("CH_PART_RULE", ch_twin::PART_RULE as usize),
+        ("CH_PART_CONTEXT", ch_twin::PART_CONTEXT as usize),
+        ("CH_PART_BODY", ch_twin::PART_BODY as usize),
+        ("CH_WAVE_CONTEXT", ch_twin::WAVE_CONTEXT as usize),
+        ("CH_WAVE_BODY", ch_twin::WAVE_BODY as usize),
+        ("CH_HEAD_AGG_SHIFT", ch_twin::HEAD_AGG_SHIFT as usize),
+        ("CH_HEAD_AGG_MASK", ch_twin::HEAD_AGG_MASK as usize),
+        ("CH_WH_EMPTY", ch_twin::WH_EMPTY as usize),
         ("CH_N_EQ", ch_twin::N_EQ),
         ("CH_N_AFTER", ch_twin::N_AFTER),
         ("CH_N_BOUND", ch_twin::N_BOUND),
@@ -2961,7 +3032,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
-        ("CH_WHY_AGG", ch_twin::WHY_AGG as usize),
+        ("CH_WHY_AGG_SINGLE", ch_twin::WHY_AGG_SINGLE as usize),
+        ("CH_WHY_AGG_RECURSIVE", ch_twin::WHY_AGG_RECURSIVE as usize),
+        ("CH_WHY_AGG_FORM", ch_twin::WHY_AGG_FORM as usize),
+        ("CH_WHY_AGG_UNBOUND", ch_twin::WHY_AGG_UNBOUND as usize),
         ("CH_WHY_FN_UNKNOWN", ch_twin::WHY_FN_UNKNOWN as usize),
         ("CH_WHY_FN_UNBOUND", ch_twin::WHY_FN_UNBOUND as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),

@@ -53,6 +53,8 @@ mod shared_44;
 mod shared_45;
 mod shared_46;
 mod shared_47;
+mod shared_48;
+mod shared_49;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_delta_guard;
@@ -246,6 +248,10 @@ mod chains_chains_names_items;
 mod chains_chains_names;
 mod chains_chains_count_items;
 mod chains_chains_count;
+mod chains_chains_aggs_items;
+mod chains_chains_aggs;
+mod chains_chains_measure_items;
+mod chains_chains_measure;
 mod chains_chains_scan_items;
 mod chains_chains_scan;
 mod chains_chains_place_items;
@@ -349,11 +355,11 @@ pub const PROGRAMS: [u64; 13] = [
     0x4d61bb67a552bcf2, // cache
     0xb062cfbab9f67608, // drop
     0x3a4683405e3d1d00, // semi
-    0xde6f8d647d6d2a66, // k0
+    0x493f314bb9143816, // k0
     0x1dcc6ff22717f80d, // intern
     0x1fc9a259123fd982, // trace
     0xa3848c164fed91e9, // house
-    0x3a5121acc2968822, // chains
+    0xca2ae5b2272ba92f, // chains
     0xf18df1d4e013d30f, // wave
     0xbf70d5b9f39be92f, // program
     0x9bb81bfc476f15ea, // refs
@@ -414,7 +420,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("anti_rows_header_items", semi_anti_rows_header_items::anti_rows_header_items_w8 as Kernel),
             ("anti_rows_header", semi_anti_rows_header::anti_rows_header_w8 as Kernel),
         ],
-        0xde6f8d647d6d2a66 => vec![
+        0x493f314bb9143816 => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", k0_delta_guard::delta_guard_w8 as Kernel),
@@ -564,7 +570,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
         ],
-        0x3a5121acc2968822 => vec![
+        0xca2ae5b2272ba92f => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w8 as Kernel),
@@ -572,6 +578,10 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_names", chains_chains_names::chains_names_w8 as Kernel),
             ("chains_count_items", chains_chains_count_items::chains_count_items_w8 as Kernel),
             ("chains_count", chains_chains_count::chains_count_w8 as Kernel),
+            ("chains_aggs_items", chains_chains_aggs_items::chains_aggs_items_w8 as Kernel),
+            ("chains_aggs", chains_chains_aggs::chains_aggs_w8 as Kernel),
+            ("chains_measure_items", chains_chains_measure_items::chains_measure_items_w8 as Kernel),
+            ("chains_measure", chains_chains_measure::chains_measure_w8 as Kernel),
             ("chains_scan_items", chains_chains_scan_items::chains_scan_items_w8 as Kernel),
             ("chains_scan", chains_chains_scan::chains_scan_w8 as Kernel),
             ("chains_place_items", chains_chains_place_items::chains_place_items_w8 as Kernel),

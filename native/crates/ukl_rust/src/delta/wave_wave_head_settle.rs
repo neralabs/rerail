@@ -45,7 +45,7 @@ pub unsafe fn wave_head_settle_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i927c9550cc0ac9a7(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			ieb9f1665d32cec3b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

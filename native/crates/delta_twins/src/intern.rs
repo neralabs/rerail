@@ -83,9 +83,9 @@ pub const LANG_EXTRA: u32 = 1 << 31;
 
 /// The names the scan interns once, in order: the language's kinds and fields, the names a call of a function may use
 /// (`functions::names`), the names `chains` compares (the views and the comparisons' operators: `chains::CHAIN_NAMES`),
-/// and K-form's step kinds, last.
+/// K-form's step kinds, and the aggregates' operators R14 maintains (`chains::AGG_OPS`), last.
 pub fn language_names() -> impl DoubleEndedIterator<Item = &'static str> + Clone {
-    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::functions::names().map(|n| n.0)).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS)
+    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::functions::names().map(|n| n.0)).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS).chain(crate::chains::AGG_OPS)
 }
 
 /// The `.rerail` language's table, by code number: each code's kind and field (`entry_kind_field`'s) and whether it
