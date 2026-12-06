@@ -689,6 +689,8 @@ pub fn discover_per_file_cones(
                 || requests.contains(name)
                 || crate::code_rule_dsl::logic::rr::is_request(name)
                 || is_qual(name, "read_located")
+                || is_qual(name, "staged")
+                || name.contains("__")
                 || name.starts_with("staged_")
                 || name.starts_with("rr_embed_")
                 || name.contains("ann_host")
@@ -715,6 +717,7 @@ pub fn discover_per_file_cones(
                         let dn = v.rel_name(dep);
                         tape_or_doc_tainted.contains(&dep)
                             || is_tape_pred(dn)
+                            || dn.contains("__")
                             || answers.contains(dn)
                             || requests.contains(dn)
                             || existing_cone_forms.contains(dn)
