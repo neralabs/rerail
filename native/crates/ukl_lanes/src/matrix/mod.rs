@@ -57,6 +57,9 @@ pub mod sme2 {
             has_hi: u32,
         );
         pub fn ukl_sme2_sort_u64_blocks_16x8(src: *const u64, dst: *mut u64, num_blocks: usize);
+        pub fn ukl_sme2_key_mix_u64(h: *mut u64, v: *const u64, n: usize);
+        pub fn ukl_sme2_key_mix_const_u64(h: *mut u64, val: u64, n: usize);
+        pub fn ukl_sme2_bitmap_op_popcnt_u64(dst: *mut u64, src: *const u64, n: usize, op: u32) -> u64;
     }
 }
 
