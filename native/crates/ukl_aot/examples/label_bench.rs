@@ -33,6 +33,50 @@ fn text(kind: &str, size: u32) -> String {
     }
 }
 
+fn parents_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        #[cfg(target_os = "linux")]
+        if rerail_ukl_lanes::sve2::available() {
+            return ("label_parents_sve2_w8", rerail_ukl_rust::label_parents_sve2_w8::label_parents_w8);
+        }
+        return ("label_parents_w8", rerail_ukl_rust::label_parents_w8::label_parents_w8);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if rerail_ukl_lanes::x86::avx512() && std::env::var_os("LABEL_AVX2").is_none() {
+            return ("label_parents_avx512_w16", rerail_ukl_rust::label_parents_avx512_w16::label_parents_w16);
+        }
+        return ("label_parents_avx2_w8", rerail_ukl_rust::label_parents_avx2_w8::label_parents_w8);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        ("label_parents_wasm_w8", rerail_ukl_rust::label_parents_wasm_w8::label_parents_w8)
+    }
+}
+
+fn leaves_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        #[cfg(target_os = "linux")]
+        if rerail_ukl_lanes::sve2::available() {
+            return ("label_leaves_sve2_w8", rerail_ukl_rust::label_leaves_sve2_w8::label_leaves_w8);
+        }
+        return ("label_leaves_w8", rerail_ukl_rust::label_leaves_w8::label_leaves_w8);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if rerail_ukl_lanes::x86::avx512() && std::env::var_os("LABEL_AVX2").is_none() {
+            return ("label_leaves_avx512_w16", rerail_ukl_rust::label_leaves_avx512_w16::label_leaves_w16);
+        }
+        return ("label_leaves_avx2_w8", rerail_ukl_rust::label_leaves_avx2_w8::label_leaves_w8);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        ("label_leaves_wasm_w8", rerail_ukl_rust::label_leaves_wasm_w8::label_leaves_w8)
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let kind = a.first().map_or("records", String::as_str).to_owned();
@@ -49,10 +93,15 @@ fn main() {
     }
     match only.as_str() {
         "rust" => {
-            for _ in 0..runs() {
-                let got = unsafe { label::run_parents(rerail_ukl_aot::label_parents_w8::label_parents_w8, &b) };
+            let (kname, kfn) = parents_kernel();
+            let n = runs();
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                let got = unsafe { label::run_parents(kfn, &b) };
                 assert!(got[0] == want, "rust: not the host's parents");
             }
+            let dt = t0.elapsed().as_secs_f64();
+            println!("{kname}: {:.1} Mnodes/s ({n} runs in {:.3}s)", (d.nodes() as f64 * n as f64) / dt / 1e6, dt);
         }
         "cpu" => {
             use rerail_gpu::kernels::{buffer_of, launch, program_with, read};
@@ -90,13 +139,18 @@ fn leaves(only: &str, d: &Doc, b: &Batch) {
         Ok(op) if op.parse::<u32>().is_ok() => tests.retain(|t| t & 255 == op.parse::<u32>().unwrap()),
         _ => {}
     }
-    let want = unsafe { label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, b, &tests) };
+    let (kname, kfn) = leaves_kernel();
+    let want = unsafe { label::run_leaves(kfn, b, &tests) };
     match only {
         "rust" => {
-            for _ in 0..runs() {
-                let got = unsafe { label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, b, &tests) };
+            let n = runs();
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                let got = unsafe { label::run_leaves(kfn, b, &tests) };
                 assert!(got == want);
             }
+            let dt = t0.elapsed().as_secs_f64();
+            println!("{kname}: {:.1} Mnodes/s ({n} runs in {:.3}s)", (d.nodes() as f64 * n as f64) / dt / 1e6, dt);
         }
         "cpu" => {
             use rerail_gpu::kernels::{buffer_of, launch, program_with, read};

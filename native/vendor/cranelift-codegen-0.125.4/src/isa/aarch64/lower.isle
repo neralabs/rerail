@@ -3426,3 +3426,23 @@
 (rule (lower (sme_cnt_z32 zn))
       (if-let true (use_sme2))
       (a64_sme_cnt_z32 zn))
+
+(rule (lower (sme_mul_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_mul_z32 zn zm))
+
+(rule (lower (sme_fadd_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fadd_z32 zn zm))
+
+(rule (lower (sme_fsub_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fsub_z32 zn zm))
+
+(rule (lower (sme_fmul_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fmul_z32 zn zm))
+
+(rule (lower (sme_dup_z32 rn))
+      (if-let true (use_sme2))
+      (a64_sme_dup_z32 rn))

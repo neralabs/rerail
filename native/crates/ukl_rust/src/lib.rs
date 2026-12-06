@@ -193,6 +193,7 @@ fn delta_set() -> Option<DeltaSet> {
     None
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str, Kernel)> {
     if ks.is_empty() {
         return ks;

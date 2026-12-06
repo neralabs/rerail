@@ -28,6 +28,8 @@ use crate::Error;
 use crate::k::{Builtin, M, Op};
 use crate::ssa::{Func, Inst, NONE, O, Shape, Ssa, V};
 
+pub use crate::cl_tile as tile;
+
 type R<T> = Result<T, Error>;
 
 /// The values an `or` of loads is the bytes of, each with its bytes' places (`Cg::byte_src`, `or_bytes`).
@@ -198,6 +200,207 @@ pub(crate) fn wide_bits(w: u32) -> u32 {
     }
 }
 
+/// Returns the host's SME2 streaming vector length in bytes (64 on Apple M4/M5), or 0 when SME2 is unavailable.
+#[allow(dead_code)]
+pub(crate) fn sme2_svl_bytes() -> usize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        static SVL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *SVL.get_or_init(|| {
+            if !rerail_ukl_lanes::matrix::sme2_available() {
+                return 0;
+            }
+            let Ok(isa_obj) = isa(false, 128) else { return 0 };
+            let mut m = cranelift_jit::JITModule::new(cranelift_jit::JITBuilder::with_isa(isa_obj, cranelift_module::default_libcall_names()));
+            let mut sig = Signature::new(m.isa().default_call_conv());
+            sig.returns.push(AbiParam::new(I64));
+            let Ok(id) = m.declare_function("ukl_sme_rdsvl", Linkage::Local, &sig) else { return 0 };
+            let mut ctx = m.make_context();
+            ctx.func.signature = sig;
+            ctx.func.name = ir::UserFuncName::user(0, 0);
+            let mut fbc = FunctionBuilderContext::new();
+            {
+                let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                let e = b.create_block();
+                b.switch_to_block(e);
+                let svl = b.ins().sme_rdsvl();
+                b.ins().return_(&[svl]);
+                b.seal_all_blocks();
+                b.finalize();
+            }
+            if m.define_function(id, &mut ctx).is_err() || m.finalize_definitions().is_err() {
+                return 0;
+            }
+            let ptr = m.get_finalized_function(id);
+            // SAFETY: finalized function returns `i64` SVL in bytes.
+            let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i64>(ptr) };
+            f().max(0) as usize
+        })
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        0
+    }
+}
+
+/// Whether `ssa.full` can execute its full 16-lane chunks in ARM64 SME2 512-bit streaming-SVE2 mode
+/// (`smstart sm` -> `sme_ld1w`/`sme_*_z32`/`sme_st1w` -> `smstop sm`), with zero NEON instructions
+/// or vector register spills inside the streaming region.
+fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool {
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (ssa, w, chunked, waits);
+        false
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if w != 16
+            || chunked
+            || waits
+            || ssa.funcs.len() != 1
+            || std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_some()
+            || sme2_svl_bytes() != 64
+        {
+            return false;
+        }
+        let f = &ssa.full;
+        if f.cross || f.ret.1 != Shape::None {
+            return false;
+        }
+        // Propagate static per-lane stride so we know every lane Load/Store is contiguous 32-bit (`step == 4`).
+        let mut step: HashMap<V, i64> = HashMap::new();
+        let konst = |x: V| -> Option<u64> {
+            let i = f.inst(x);
+            (i.op == O::Const).then(|| crate::ops::norm(i.m, u64::from(i.a) | u64::from(i.b) << 32))
+        };
+        let entry_v = (0..f.insts.len() as V)
+            .find(|&x| f.inst(x).op == O::Entry)
+            .or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes))
+            .unwrap_or(NONE);
+
+        let mut saw_lane_mem = false;
+        let mut lane_vals = 0usize;
+        for blk in &f.blocks {
+            for &p in &blk.params {
+                if f.inst(p).shape != Shape::Uniform {
+                    return false;
+                }
+            }
+            for &x in &blk.insts {
+                let i = *f.inst(x);
+                match i.op {
+                    O::Const
+                    | O::Arg
+                    | O::Entry
+                    | O::AllLanes
+                    | O::NoLanes
+                    | O::Param
+                    | O::Global
+                    | O::Shared
+                    | O::GroupInfo
+                    | O::Jump
+                    | O::Br
+                    | O::Switch
+                    | O::Ret
+                    | O::Halt => {}
+                    O::Lid | O::Gid if i.shape == Shape::Lanes => {
+                        if konst(i.a) != Some(0) || i.m.bytes() != 4 {
+                            return false;
+                        }
+                        step.insert(x, 1);
+                        lane_vals += 1;
+                    }
+                    O::Lid | O::Gid if i.shape == Shape::Uniform => {}
+                    O::Cast if i.shape == Shape::Lanes => {
+                        let from = M(i.b);
+                        let Some(&st) = step.get(&i.a) else { return false };
+                        if !(wide(i.m) && !i.m.float() && !from.float() && from.bytes() == 4) {
+                            return false;
+                        }
+                        step.insert(x, st);
+                    }
+                    O::Cast if i.shape == Shape::Uniform => {
+                        if i.m.float() || M(i.b).float() {
+                            return false;
+                        }
+                    }
+                    O::Bin if i.shape == Shape::Lanes => {
+                        let op = Op::of(u32::from(i.sub));
+                        let om = M(i.d);
+                        let sa = step.get(&i.a).copied();
+                        let sb = step.get(&i.b).copied();
+                        let ua = f.inst(i.a).shape == Shape::Uniform;
+                        let ub = f.inst(i.b).shape == Shape::Uniform;
+                        let stepped_out = match op {
+                            Op::Add if sa.is_some() && ub => sa,
+                            Op::Add if sb.is_some() && ua => sb,
+                            Op::Sub if sa.is_some() && ub => sa,
+                            Op::Mul if sa.is_some() => konst(i.b).and_then(|k| sa.unwrap().checked_mul(k as i64)),
+                            Op::Mul if sb.is_some() => konst(i.a).and_then(|k| sb.unwrap().checked_mul(k as i64)),
+                            Op::Shl if sa.is_some() => konst(i.b).and_then(|k| (k < 63).then(|| sa.unwrap().wrapping_shl(k as u32))),
+                            _ => None,
+                        };
+                        if let Some(st) = stepped_out {
+                            step.insert(x, st);
+                        }
+                        if wide(om) && !om.float() && stepped_out.is_some() {
+                            // Pure Rp::At 64-bit pointer/offset step: emits zero vector instructions.
+                            continue;
+                        }
+                        let ok = match om {
+                            M::U32 | M::I32 => matches!(op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor),
+                            M::F32 => matches!(op, Op::Add | Op::Sub | Op::Mul),
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        lane_vals += 1;
+                    }
+                    O::Bin if i.shape == Shape::Uniform => {
+                        if M(i.d).float() {
+                            return false;
+                        }
+                    }
+                    O::LaneOp if i.shape == Shape::Lanes => {
+                        let bi = Builtin::of(u32::from(i.sub));
+                        if bi != Builtin::Popcount || !matches!(i.m, M::U32 | M::I32) {
+                            return false;
+                        }
+                        lane_vals += 1;
+                    }
+                    O::Load if i.shape == Shape::Lanes => {
+                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
+                            return false;
+                        }
+                        if i.b != NONE && i.b != entry_v {
+                            return false;
+                        }
+                        saw_lane_mem = true;
+                        lane_vals += 1;
+                    }
+                    O::Load if i.shape == Shape::Uniform => {
+                        if i.b != NONE && i.b != entry_v {
+                            return false;
+                        }
+                    }
+                    O::Store if f.inst(i.a).shape == Shape::Lanes || f.inst(i.b).shape == Shape::Lanes => {
+                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
+                            return false;
+                        }
+                        if i.c != NONE && i.c != entry_v {
+                            return false;
+                        }
+                        saw_lane_mem = true;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        saw_lane_mem && lane_vals <= 12
+    }
+}
+
 /// Whether 256-/512-bit registers are used where they can be (`wide_bits`).
 #[cfg(target_arch = "x86_64")]
 const WIDE: bool = true;
@@ -347,7 +550,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
             eprintln!("PRESSURE {name} (sg={sg_lanes}): {} -> w{w} ({})", row.join(", "), ops.join("; "));
         }
         // The chunks of a SIMD group take turns at the kernel's own exchanges, not at its callees'.
-        if ssa.funcs[1..].iter().any(|f| f.cross) { sg_lanes } else { w }
+        if ssa.funcs[1..].iter().any(|f| f.cross) {
+            sg_lanes
+        } else if sg_lanes >= 16 && sme_streaming_eligible(ssa, 16, false, false) {
+            16
+        } else {
+            w
+        }
     } else {
         w.min(sg_lanes)
     };
@@ -362,6 +571,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
     let needs_frame_params = ssa.funcs[0].insts.iter().any(|i| i.op == O::FrameAddr);
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
     let yields = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Yield)));
+    let sme_full = sme_streaming_eligible(ssa, w, chunked, waits);
     // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
     // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
     let mut can_fail: Vec<bool> = ssa
@@ -439,6 +649,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
                 let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
                 let mut g = Cg::new(b, ssa, f, *k == 0, r, sg_lanes, places, cc, Vec::new(), &can_fail);
                 g.full = *full;
+                g.sme = *full && sme_full;
                 if chunked && *k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -501,6 +712,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
                 let refs = Vec::new();
                 let mut g = Cg::new(b, ssa, f, k == 0, r, sg_lanes, places, cc, refs, &can_fail);
                 g.full = full;
+                g.sme = full && sme_full;
                 if chunked && k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -1132,6 +1344,8 @@ struct Cg<'a, 'b> {
     cur_block: usize,
     /// The kernel's function for a chunk whose lanes all run: its entry's mask all lanes, a constant.
     full: bool,
+    /// ARM64 SME2 512-bit streaming-SVE2 mode (`smstart sm` .. `smstop sm`, 16 × 32-bit lanes per Z register).
+    sme: bool,
     /// The masks known to have every lane of the chunk (`all`): the entry's, where the function is `full`, and the
     /// masks made of them.
     ones: std::collections::HashSet<V>,
@@ -1225,6 +1439,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             strided_off: false,
             cur_block: 0,
             full: false,
+            sme: false,
             ones: std::collections::HashSet::new(),
             all_k: Vec::new(),
             lab: Vec::new(),
@@ -1285,20 +1500,27 @@ impl<'a, 'b> Cg<'a, 'b> {
             // Every lane of the chunk: as `mask_of_bits` of all its lanes' bits.
             self.ones.insert(self.entry_v);
         }
-        self.all_k = self.all_mask();
         let mut dispatch = None;
-        let entry_mask: Vec<Value> = if self.chunked {
-            let (mask, d) = self.chunk_loop();
-            dispatch = Some(d);
-            mask
-        } else if self.full {
-            self.all_mask()
+        let entry_mask: Vec<Value> = if self.sme {
+            self.b.ins().sme_smstart(1); // smstart sm (512-bit streaming SVE2)
+            self.b.ins().sme_ptrue_s();
+            Vec::new()
         } else {
-            ps[3..3 + mp].to_vec()
+            self.all_k = self.all_mask();
+            let mask = if self.chunked {
+                let (mask, d) = self.chunk_loop();
+                dispatch = Some(d);
+                mask
+            } else if self.full {
+                self.all_mask()
+            } else {
+                ps[3..3 + mp].to_vec()
+            };
+            if !self.chunked {
+                self.entry_bits = self.mask_bits(&mask);
+            }
+            mask
         };
-        if !self.chunked {
-            self.entry_bits = self.mask_bits(&entry_mask);
-        }
         let mut at = 3 + mp;
         let mut args = Vec::new();
         if !self.kernel {
@@ -1534,6 +1756,16 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// Uniform `u` (of `m`) in every lane.
     fn splat(&mut self, u: Value, m: M) -> Vec<Value> {
+        if self.sme {
+            let s = if m == M::F32 {
+                self.b.ins().bitcast(I32, le(), u)
+            } else if self.b.func.dfg.value_type(u) == I64 {
+                self.b.ins().ireduce(I32, u)
+            } else {
+                u
+            };
+            return vec![self.b.ins().sme_dup_z32(s)];
+        }
         let (n, t) = self.r.parts(m);
         let s = self.lane_scalar(u, m);
         let v = if self.w == 1 { s } else { self.b.ins().splat(t, s) };
@@ -3838,6 +4070,23 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn bin_lanes(&mut self, op: Op, m: M, a: V, x: V, mask: V) -> (Vec<Value>, Option<Vec<Value>>) {
+        if self.sme {
+            let za = self.lanes(a, m)[0];
+            let zb = self.lanes(x, m)[0];
+            let r = match (m, op) {
+                (M::F32, Op::Add) => self.b.ins().sme_fadd_z32(za, zb),
+                (M::F32, Op::Sub) => self.b.ins().sme_fsub_z32(za, zb),
+                (M::F32, Op::Mul) => self.b.ins().sme_fmul_z32(za, zb),
+                (_, Op::Add) => self.b.ins().sme_add_z32(za, zb),
+                (_, Op::Sub) => self.b.ins().sme_sub_z32(za, zb),
+                (_, Op::Mul) => self.b.ins().sme_mul_z32(za, zb),
+                (_, Op::And) => self.b.ins().sme_and_z(za, zb),
+                (_, Op::Or) => self.b.ins().sme_orr_z(za, zb),
+                (_, Op::Xor) => self.b.ins().sme_eor_z(za, zb),
+                _ => unreachable!("sme_streaming_eligible filtered ({m:?}, {op:?})"),
+            };
+            return (vec![r], None);
+        }
         let pa = self.lanes(a, m);
         if matches!(op, Op::Div | Op::Rem) && !m.float() {
             return (self.div_lanes(op, m, pa, x, mask), None);
@@ -4183,6 +4432,10 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn load_lanes(&mut self, m: M, addr: V, mask: V) -> Vec<Value> {
+        if self.sme {
+            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte load");
+            return vec![self.b.ins().sme_ld1w(at)];
+        }
         let w = self.w;
         if let Some(&(base, stride)) = self.frame_of.get(&addr) {
             if stride == m.bytes() {
@@ -4235,7 +4488,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             return self.assemble(m, &xs);
         }
         let k = self.mask(mask);
-        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
+        let full = self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel);
         if full {
             // One lane's address of steps: the lane's load, its constant the load's offset.
             if let Some((at, off)) = self.one_lane_at(addr) {
@@ -4429,7 +4682,7 @@ impl<'a, 'b> Cg<'a, 'b> {
     /// a store that is not one of them lets the held ones go as they are.
     fn hold_bytes(&mut self, m: M, addr: V, x: V, mask: V) -> bool {
         let eb = i64::from(m.bytes());
-        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
+        let full = self.all(mask);
         if !matches!(eb, 1 | 2) || m.float() || m.is_agg() || m == M::B || self.w < 2 || !full {
             return false;
         }
@@ -4564,6 +4817,12 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn store_lanes(&mut self, m: M, addr: V, x: V, mask: V) {
+        if self.sme {
+            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte store");
+            let v = self.lanes(x, m)[0];
+            self.b.ins().sme_st1w(at, v);
+            return;
+        }
         if ((mask == self.entry_v && self.kernel) || self.all(mask)) && let Some((at, off)) = self.one_lane_at(addr) {
             let px = self.lanes(x, m);
             let v = self.uniform_of(px[0], m);
@@ -4615,7 +4874,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             return;
         }
-        if ((mask == self.entry_v && self.kernel) || self.all(mask)) && let Some(at) = self.consecutive(addr, m.bytes()) {
+        if (self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel)) && let Some(at) = self.consecutive(addr, m.bytes()) {
             let px = self.lanes(x, m);
             if w == 1 || w < self.r.lanes_of(m) {
                 for j in 0..w {
@@ -4632,7 +4891,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         // Each lane's address as written by hand: the first lane's plus the lane's place (consecutive), a uniform
         // base plus the lane's 32-bit index scaled (`str w, [x, w, uxtw #2]`), else the lane's of the addresses.
         let k = self.mask(mask);
-        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
+        let full = self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel);
         enum Each {
             Next(Value),
             Strided(Value, i64),
@@ -5006,10 +5265,10 @@ impl<'a, 'b> Cg<'a, 'b> {
                     if wide(om) && !om.float() && let Some(a) = self.at_bin(op, i.a, i.b) {
                         return Ok(Rp::At(a));
                     }
-                    if op == Op::Or && let Some(r) = self.or_bytes(om, x) {
+                    if !self.sme && op == Op::Or && let Some(r) = self.or_bytes(om, x) {
                         return Ok(Rp::L(r));
                     }
-                    if let Some(r) = self.group_bin(op, om, i.a, i.b, x) {
+                    if !self.sme && let Some(r) = self.group_bin(op, om, i.a, i.b, x) {
                         return Ok(Rp::L(r));
                     }
                     if matches!(op, Op::And | Op::Or) && om == M::B {
@@ -5291,6 +5550,19 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Lin::leaf(q, 0).times(32)
                     });
                     self.steps.insert(x, Steps { first: Lin::leaf(first, d), step: 1, exact: true, group });
+                    if self.sme {
+                        let lid_ptr = self.b.ins().iadd_imm(at, i64::from(self.pl.lid));
+                        let mut vz = self.b.ins().sme_ld1w(lid_ptr);
+                        if i.op == O::Gid {
+                            let g = self.b.ins().uload32(mf(), self.env, self.pl.group);
+                            let bl = self.b.ins().uload32(mf(), self.env, self.pl.block);
+                            let gb = self.b.ins().imul(g, bl);
+                            let gb32 = self.b.ins().ireduce(I32, gb);
+                            let vgb = self.b.ins().sme_dup_z32(gb32);
+                            vz = self.b.ins().sme_add_z32(vz, vgb);
+                        }
+                        return Ok(Rp::L(vec![vz]));
+                    }
                     return Ok(Rp::L(self.iota(first, m)));
                 }
                 let dim = self.u(i.a);
@@ -5409,6 +5681,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::U(self.u_laneop(bi, m, from, a, b))
                 } else {
                     let pa = self.lanes(i.a, from);
+                    if self.sme && bi == Builtin::Popcount && matches!(m, M::U32 | M::I32) {
+                        return Ok(Rp::L(vec![self.b.ins().sme_cnt_z32(pa[0])]));
+                    }
                     let native = matches!((bi, m), (Builtin::Min | Builtin::Max, M::I32 | M::U32)) && i.b != NONE && w > 1;
                     let same = |x: M| !x.is_agg() && (x.float() || x.bytes() >= 4) && x.bytes() == from.bytes();
                     if bi == Builtin::As && same(m) && same(from) && matches!(from.bytes(), 4 | 8) {
@@ -5848,10 +6123,16 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Shape::Lanes => self.lanes(i.a, rm),
                     _ => vec![],
                 };
+                if self.sme {
+                    self.b.ins().sme_smstop(1);
+                }
                 self.b.ins().return_(&vs);
                 Rp::None
             }
             O::Halt => {
+                if self.sme {
+                    self.b.ins().sme_smstop(1);
+                }
                 self.b.ins().return_(&[]);
                 Rp::None
             }

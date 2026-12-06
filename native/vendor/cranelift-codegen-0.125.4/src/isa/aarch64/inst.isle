@@ -1039,7 +1039,12 @@
        (SmeAndZ (zd WritableReg) (zn Reg) (zm Reg))
        (SmeOrrZ (zd WritableReg) (zn Reg) (zm Reg))
        (SmeEorZ (zd WritableReg) (zn Reg) (zm Reg))
-       (SmeCntZ32 (zd WritableReg) (zn Reg))))
+       (SmeCntZ32 (zd WritableReg) (zn Reg))
+       (SmeMulZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeFaddZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeFsubZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeFmulZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeDupZ32 (zd WritableReg) (rn Reg))))
 
 (model ALUOp (enum
       (Add #x00) ;; 0
@@ -5400,4 +5405,34 @@
 (rule (a64_sme_cnt_z32 zn)
       (let ((dst WritableReg (temp_writable_reg $I32X4))
             (_ Unit (emit (MInst.SmeCntZ32 dst zn))))
+        dst))
+
+(decl a64_sme_mul_z32 (Reg Reg) Reg)
+(rule (a64_sme_mul_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeMulZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_fadd_z32 (Reg Reg) Reg)
+(rule (a64_sme_fadd_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeFaddZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_fsub_z32 (Reg Reg) Reg)
+(rule (a64_sme_fsub_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeFsubZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_fmul_z32 (Reg Reg) Reg)
+(rule (a64_sme_fmul_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeFmulZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_dup_z32 (Reg) Reg)
+(rule (a64_sme_dup_z32 rn)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeDupZ32 dst rn))))
         dst))

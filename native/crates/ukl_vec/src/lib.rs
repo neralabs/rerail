@@ -12,6 +12,7 @@
 use rerail_c_lean::{Dialect, Tape};
 
 pub mod cl;
+pub mod cl_tile;
 pub mod code;
 pub mod copies;
 pub mod jit;
@@ -433,5 +434,5 @@ mod tape_reads_tests;
 mod wasm_tests;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod wide_tests;
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod accel_jit_tests;

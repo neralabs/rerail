@@ -708,9 +708,13 @@ fn define_accel(
     for (name, doc) in [
         ("sme_add_z32", "Streaming 32-bit integer vector add (`add zd.s, zn.s, zm.s`)."),
         ("sme_sub_z32", "Streaming 32-bit integer vector sub (`sub zd.s, zn.s, zm.s`)."),
+        ("sme_mul_z32", "Streaming 32-bit integer vector multiply (`mul zd.s, zn.s, zm.s`)."),
         ("sme_and_z", "Streaming bitwise AND (`and zd.d, zn.d, zm.d`)."),
         ("sme_orr_z", "Streaming bitwise OR (`orr zd.d, zn.d, zm.d`)."),
         ("sme_eor_z", "Streaming bitwise XOR (`eor zd.d, zn.d, zm.d`)."),
+        ("sme_fadd_z32", "Streaming 32-bit float vector add (`fadd zd.s, zn.s, zm.s`)."),
+        ("sme_fsub_z32", "Streaming 32-bit float vector sub (`fsub zd.s, zn.s, zm.s`)."),
+        ("sme_fmul_z32", "Streaming 32-bit float vector multiply (`fmul zd.s, zn.s, zm.s`)."),
     ] {
         ig.push(
             Inst::new(name, doc, &formats.binary)
@@ -726,6 +730,16 @@ fn define_accel(
             &formats.unary,
         )
         .operands_in(vec![Operand::new("zn", I32x4)])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_dup_z32",
+            "Streaming 32-bit broadcast from GPR (`dup zd.s, wn`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("rn", i32_)])
         .operands_out(vec![Operand::new("zd", I32x4)])
         .other_side_effects(),
     );
