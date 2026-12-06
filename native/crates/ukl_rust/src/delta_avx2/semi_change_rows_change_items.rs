@@ -29,6 +29,6 @@ pub unsafe fn change_rows_change_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i1419abdf3f828dd7(cx);
+		i9be6dba47d5c87eb(cx);
 	}
 }

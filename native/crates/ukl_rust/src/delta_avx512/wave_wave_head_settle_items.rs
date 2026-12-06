@@ -29,6 +29,6 @@ pub unsafe fn wave_head_settle_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i57f3b8b39472f43d(cx);
+		ia72173c5cf72712e(cx);
 	}
 }

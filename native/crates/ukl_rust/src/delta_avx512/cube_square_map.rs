@@ -29,6 +29,6 @@ pub unsafe fn square_map_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i9fa003f8be8ed9bb(cx);
+		i267f180106432f8b(cx);
 	}
 }

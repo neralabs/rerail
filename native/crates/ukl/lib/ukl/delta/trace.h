@@ -101,7 +101,12 @@ UKL_INLINE Layer layer_of(DT t, uint32_t id) {
 }
 
 // Own row `id`'s value in column `c`.
-UKL_INLINE int64_t layer_get(Layer l, uint32_t id, uint32_t c) {
+//
+// The trace's reads (`layer_get`, `state_get`: `UKL_SHARED`) and its walks (a probe's opening and stepping, a row's
+// liveness, a member's kills: `UKL_LARGE`) are reached from every site of a kernel's states (decisions 0576 §22, 0731).
+// Each inlined at each site, `semi`'s program (`semi_group`, `replace_group`) was 4 MB of source after inlining and
+// NVRTC did not finish it in 25 minutes; with them called, no function of it is over 220 KB.
+UKL_SHARED int64_t layer_get(Layer l, uint32_t id, uint32_t c) {
     delta_touch(l.work, 1u);
     if (l.delta) return runs_get(l.rows, id - l.start, c);
     if (l.enc == (CBlk)0) return rel_get(l.rows, id, c);
@@ -221,7 +226,7 @@ UKL_INLINE uint32_t state_owner(DT t, uint32_t head, uint32_t id) {
 UKL_INLINE int64_t layer_part_of(Layer l, uint32_t id) { return l.pcol == NONE ? 0 : layer_get(l, id, l.pcol); }
 
 // Row `id` in column `c`, of a row the state holds.
-UKL_INLINE int64_t state_get(DT t, uint32_t head, uint32_t id, uint32_t c) {
+UKL_SHARED int64_t state_get(DT t, uint32_t head, uint32_t id, uint32_t c) {
     return layer_get(layer_of(t, state_owner(t, head, id)), id, c);
 }
 
@@ -239,7 +244,7 @@ UKL_INLINE bool own_live(DT t, uint32_t head, uint32_t own, Layer l, uint32_t id
 }
 
 // Whether row `id` is live: an own row of a member, killed by no member above it.
-UKL_INLINE bool state_live(DT t, uint32_t head, uint32_t id) {
+UKL_LARGE bool state_live(DT t, uint32_t head, uint32_t id) {
     uint32_t own = state_owner(t, head, id);
     return own != NONE && own_live(t, head, own, layer_of(t, own), id);
 }
@@ -442,7 +447,7 @@ UKL_INLINE bool probe_past(UKL_PRIVATE const Probe* p, Layer l, uint32_t id) { r
 
 // The narrowed run of layer `l` (`Layer::below_prefix_range`, then `Layer::below_order_range`): `p->kind`, `p->i` and
 // `p->end` set, and true; false when no order of it sorts the key's rows by the probe's `lc` next.
-UKL_INLINE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
+UKL_LARGE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
     if (p->lc == NONE) return false;
     uint32_t n = p->n;
     // The canonical order: the key's range, by two bisections, then cut where `lc` reaches the bound.
@@ -522,7 +527,7 @@ UKL_INLINE bool probe_may(UKL_PRIVATE const Probe* p, uint32_t k) {
 }
 
 // The probe's layer `k` opened: its candidates.
-UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
+UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     Layer l = layer_of(p->t, k);
     p->l = l;
     p->own = k;
@@ -599,7 +604,7 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     p->i = lo;
 }
 
-UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
+UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
     for (;;) {
         while (p->kind == PROBE_KEYED && p->i != 0u) {
             uint32_t k = p->i - 1u, id = p->l.start + k;
@@ -638,7 +643,7 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
 // begins (two bisections), an order's, a packed layer's permutation's, a hashed index's group, or all its rows; a
 // delta's key bucket's places of the key (its links followed and its keys compared, as a hash index's lookup), or all
 // its pairs. Candidates not live are the bound's slack.
-UKL_INLINE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
+UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
     uint32_t total = 0u;
     for (uint32_t k = p->head; k != NONE;) {
         Layer l = layer_of(p->t, k);
@@ -706,7 +711,7 @@ UKL_INLINE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
 }
 
 // The first live row whose column `c` is `v` in the probe's order, or NONE: the row a key is taken once at.
-UKL_INLINE uint32_t state_first(DT t, uint32_t head, uint32_t c, int64_t v) {
+UKL_LARGE uint32_t state_first(DT t, uint32_t head, uint32_t c, int64_t v) {
     Probe p = probe_of(t, head, c, v);
     return probe_next(&p);
 }
@@ -718,7 +723,7 @@ UKL_INLINE uint32_t member_kills_n(Layer l) { return l.delta ? l.end - l.start :
 // The id member `l` kills as its candidate `i`, or NONE: a layer's `i`th kill; for a delta's pair `i` that is its
 // value's first with a negative net, the live row of the state below it that holds the value (a probe of its key,
 // each match compared on every column).
-UKL_INLINE uint32_t member_kill(DT t, Layer l, uint32_t i) {
+UKL_LARGE uint32_t member_kill(DT t, Layer l, uint32_t i) {
     if (!l.delta) return (uint32_t)rel_get(l.gone, rel_start(l.gone) + i, 1u);
     if (!runs_first(l.rows, i) || runs_net(l.rows, i) >= 0) return NONE;
     Probe p = probe_of_key(t, l.below, l.rows, i, l.arity);

@@ -29,6 +29,6 @@ pub unsafe fn k0_pass_clear_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5476bc3ce3e4c0eb(cx);
+		i9c654d96f7bfe97b(cx);
 	}
 }

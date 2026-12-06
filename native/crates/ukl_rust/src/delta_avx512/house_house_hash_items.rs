@@ -29,6 +29,6 @@ pub unsafe fn house_hash_items_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia2f2e0793db0ba1b(cx);
+		i0fda94892b0e6959(cx);
 	}
 }
