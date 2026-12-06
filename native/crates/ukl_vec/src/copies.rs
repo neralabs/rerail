@@ -25,7 +25,7 @@ pub fn forward(f: &mut Func) -> usize {
             if i.op == O::Copy {
                 if let Some((y, to, from)) = last {
                     let j = *f.inst(y);
-                    if i.b == to && j.m == i.m && j.c == i.c && f.inst(from).shape == f.inst(to).shape {
+                    if i.b == to && j.m == i.m && j.c == i.c && f.inst(from).shape == f.inst(to).shape && apart(f, to, from) {
                         f.insts[x as usize].b = from;
                         copy1.push(y);
                     }
@@ -81,4 +81,47 @@ pub fn forward(f: &mut Func) -> usize {
         blk.insts.retain(|x| !dropped.contains(x));
     }
     dropped.len()
+}
+
+/// The frame variable or result slot address `x` is in (`FrameAddr`'s `d`: its offset plus 1, 0 a call's slot, and its
+/// bytes a lane), through offsets added and casts; `None` where it is no frame place.
+fn frame_root(f: &Func, mut x: V) -> Option<(u32, u32)> {
+    for _ in 0..8 {
+        let i = f.inst(x);
+        match i.op {
+            O::FrameAddr => return Some((i.d, i.b.max(1))),
+            O::Bin | O::Cast => x = i.a,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether the first copy's write to `to` leaves `from` as it was: the frame gives a dead variable's bytes to a later
+/// one, so a temporary may lie over its own source (a structure copied into a smaller one's dead place). `from` a
+/// call's result slot (past the caller's variables), a variable whose bytes do not meet `to`'s, or a place no
+/// variable of `f` is (an argument's, a buffer's, a global's).
+fn apart(f: &Func, to: V, from: V) -> bool {
+    let Some((td, ts)) = frame_root(f, to).filter(|&(d, _)| d != 0) else { return false };
+    match frame_root(f, from) {
+        Some((0, _)) => true,
+        Some((fd, fs)) => {
+            let (t, s) = (td - 1, fd - 1);
+            t + ts <= s || s + fs <= t
+        }
+        None => matches!(f.inst(base_of(f, from)).op, O::Arg | O::Param | O::Global | O::Shared | O::Const),
+    }
+}
+
+/// The value address `x` is an offset of (through adds and casts).
+fn base_of(f: &Func, mut x: V) -> V {
+    for _ in 0..8 {
+        let i = f.inst(x);
+        if matches!(i.op, O::Bin | O::Cast) {
+            x = i.a;
+        } else {
+            break;
+        }
+    }
+    x
 }

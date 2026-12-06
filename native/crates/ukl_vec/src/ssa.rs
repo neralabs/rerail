@@ -1456,6 +1456,9 @@ pub fn build_with(
     let plan: Vec<(usize, usize)> = plan.into_iter().filter_map(|(k, at)| (new_idx[at] != u32::MAX).then_some((k, new_idx[at] as usize))).collect();
     for f in &mut funcs {
         crate::simplify::simplify(f);
+        // Copies through a temporary forwarded (`copies`): every backend's (the JIT's, the Rust's, wasm's), before
+        // `weave` reads the frame's variables.
+        crate::copies::forward(f);
     }
     let p = v.p(0);
     let params = (0..p[4] as usize).map(|a| (p[5 + 2 * a], M(p[6 + 2 * a]))).collect();

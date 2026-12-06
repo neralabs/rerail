@@ -449,12 +449,6 @@ pub fn kernel_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u3
             }
         }
     }
-    // Copies through a temporary forwarded (`copies`), before `weave` reads the frame's variables.
-    if let Ok(s) = &mut ssa {
-        for f in s.funcs.iter_mut().chain(std::iter::once(&mut s.full)) {
-            crate::copies::forward(f);
-        }
-    }
     ssa
 }
 
