@@ -184,7 +184,7 @@ pub mod gate;
 mod lower;
 mod program;
 
-pub use check::{binds, check, kebab, Checked, Kind, Named, Phase, Queue, Ref, ResetAt, Room, Site, Word, LIBRARY, QUEUE_FIELDS};
+pub use check::{binds, check, kebab, BufferDecl, Checked, Kind, Named, Phase, Queue, Ref, ResetAt, Room, Site, Word, LIBRARY, QUEUE_FIELDS};
 pub use lower::{run, run_kept, Arg, Gated, Launch, Launcher, Layout, Report, RoomLayout, Rooms, Runtime, BY_KIND_STRIDED, RERUNS, ROOM_MARGIN};
 pub use program::{link, parse, parse_programs, Call, Cond, Decl, Env, Expr, Form, Program, Reset, Stmt, LIBRARY_OPS};
 

@@ -68,6 +68,7 @@ pub use randomforest_kernels_metal::{declared, function, kernel, library};
 pub use randomforest_kernels_metal::SOURCE;
 
 pub mod cost_model;
+pub mod rt_forest;
 
 /// The process's device and queue (`rerail_gpu::shared`), where the engine takes them from (`rerail_accel`).
 pub mod gpu {

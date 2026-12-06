@@ -326,6 +326,7 @@ pub struct DeviceForest {
     leaves: crate::device::Buffer,
     subsets: crate::device::Buffer,
     forest_tree_start: crate::device::Buffer,
+    feature_bits_buf: crate::device::Buffer,
     num_forests: u32,
     /// The most trees a forest has (the lanes a prediction takes).
     max_trees: u32,
@@ -344,6 +345,8 @@ struct Scratch {
     out: Option<(crate::device::Buffer, usize)>,
     queue: Option<ComputeQueue>,
     plans: HashMap<(usize, u32, usize), crate::compute_kernel_grid::GridLaunchPlan>,
+    /// `predictValuesForestKernel` plans by `(items, lanes)`.
+    fused_plans: HashMap<(usize, u32), crate::compute_kernel_grid::GridLaunchPlan>,
     /// `predict_values`: rowBuckets' plans by (rows, stride), and the columns' descriptions, numbers, codes and
     /// code tables.
     row_plans: HashMap<(usize, usize), crate::compute_kernel_grid::GridLaunchPlan>,
@@ -553,6 +556,7 @@ impl DeviceForest {
             leaves: transfer_to_device_immutable(device, &all.leaf_preds),
             subsets: transfer_to_device_immutable(device, if all.subsets.is_empty() { &[0u32; 16][..] } else { &all.subsets }),
             forest_tree_start: transfer_to_device_immutable(device, &starts),
+            feature_bits_buf: transfer_to_device_immutable(device, if all.feature_bits.is_empty() { &[0u32][..] } else { &all.feature_bits }),
             num_forests: flats.len() as u32,
             max_trees: starts.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0),
             max_depth: all.max_depth,
@@ -635,7 +639,8 @@ impl DeviceForest {
             }
         };
         let words: Vec<usize> = b.columns.iter().map(|c| crate::bucket::WritableBucketList::words_required(num_rows, (1u32 << c.bits) - 1)).collect();
-        Self::write_columns(b, columns, &a.bufs, a.rows, &words);
+        let fused = self.use_fused();
+        Self::write_columns(b, columns, &a.bufs, a.rows, num_rows, &words, fused);
         let got = Self::fire(&scratch, &a).and_then(|()| {
             let items = num_rows * self.num_forests as usize;
             let out = unsafe { std::slice::from_raw_parts(a.bufs.out.contents().cast::<[f32; 2]>(), items) };
@@ -647,6 +652,77 @@ impl DeviceForest {
         let Armed { rows, categorical, tables, bufs, .. } = a;
         scratch.armed = self.arm(&mut scratch, b, rows, categorical, tables, true, Some(bufs)).ok();
         got
+    }
+
+    /// Zero-allocation direct prediction into the armed GPU buffers: `write(numbers, codes, col_stride)` writes
+    /// numeric columns (at `num_col * col_stride + r`) and pre-resolved bucket columns (at `cat_col * col_stride + r`)
+    /// directly into mapped device memory, then fires one fused bucketize+walk kernel (no intermediate `Vec`s, no
+    /// string hashing, no `rowBucketsKernel`).
+    pub fn predict_direct_timed(
+        &self,
+        b: &DeviceBucketizer,
+        categorical: &[bool],
+        num_rows: usize,
+        write: impl FnOnce(&mut [f64], &mut [u32], usize),
+    ) -> Result<(Vec<[f32; 2]>, f64), String> {
+        if categorical.len() != self.num_features || b.columns.len() != self.num_features {
+            return Err(format!("{} columns and a bucketizer of {} for a forest over {}", categorical.len(), b.columns.len(), self.num_features));
+        }
+        if num_rows == 0 {
+            return Ok((Vec::new(), 0.0));
+        }
+        crate::gpu::shared::get().ok_or("no Metal device")?;
+        let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
+        let a = match scratch.armed.take() {
+            Some(a) if a.identity && a.rows >= num_rows && a.categorical.as_slice() == categorical => a,
+            other => {
+                if let Some(a) = other {
+                    let _ = Self::fire(&scratch, &a);
+                }
+                let tables = Self::identity_words(b, categorical);
+                self.arm(&mut scratch, b, num_rows.next_power_of_two().max(64), categorical.to_vec(), tables, true, None)?
+            }
+        };
+        let ncat = categorical.iter().filter(|&&c| c).count();
+        let nnum = categorical.len() - ncat;
+        let fused = self.use_fused();
+        let desc = unsafe { std::slice::from_raw_parts_mut(a.bufs.columns.contents().cast::<u32>(), categorical.len() * ROW_BUCKET_WORDS) };
+        let numbers = unsafe { std::slice::from_raw_parts_mut(a.bufs.numbers.contents().cast::<f64>(), nnum.max(1) * a.rows) };
+        let codes = unsafe { std::slice::from_raw_parts_mut(a.bufs.codes.contents().cast::<u32>(), ncat.max(1) * a.rows) };
+        write(numbers, codes, a.rows);
+        let (mut num_at, mut code_at, mut at_table) = (0usize, 0usize, 0usize);
+        for (i, (&is_cat, bc)) in categorical.iter().zip(&b.columns).enumerate() {
+            let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
+            d[1] = bc.bits;
+            d[7] = if fused { num_rows as u32 } else { crate::bucket::WritableBucketList::words_required(num_rows, (1u32 << bc.bits) - 1) as u32 };
+            if is_cat {
+                let at = code_at * a.rows;
+                let n = 1u32 << bc.bits;
+                let kind = if fused { 2u32 } else { 1u32 };
+                (d[0], d[2], d[3], d[4], d[5], d[6]) = (kind, at as u32, n, at_table as u32, 0, bc.null_bucket);
+                code_at += 1;
+                at_table += n as usize + 1;
+            } else {
+                let at = num_at * a.rows;
+                (d[0], d[2], d[3], d[4], d[5], d[6]) = (0, at as u32, bc.num_splits, bc.split_start, bc.numeric_offset, bc.null_bucket);
+                num_at += 1;
+            }
+        }
+        let got = Self::fire(&scratch, &a).and_then(|()| {
+            let items = num_rows * self.num_forests as usize;
+            let out = unsafe { std::slice::from_raw_parts(a.bufs.out.contents().cast::<[f32; 2]>(), items) };
+            if out.iter().any(|v| v[0].is_nan()) {
+                return Err("a walk did not reach a leaf".to_owned());
+            }
+            Ok((out.to_vec(), a.pending.gpu_seconds()))
+        });
+        let Armed { rows, categorical, tables, bufs, .. } = a;
+        scratch.armed = self.arm(&mut scratch, b, rows, categorical, tables, true, Some(bufs)).ok();
+        got
+    }
+
+    fn use_fused(&self) -> bool {
+        self.num_features <= 16
     }
 
     /// Arms a prediction for `predict_columns` of up to `rows` rows of these kinds (true: buckets), so its first
@@ -669,7 +745,7 @@ impl DeviceForest {
     }
 
     /// Writes a call's columns into an armed prediction's buffers (`Armed::identity`'s tables, written when armed).
-    fn write_columns(b: &DeviceBucketizer, columns: &[PredictColumn<'_>], bufs: &ArmedBuffers, rows: usize, words: &[usize]) {
+    fn write_columns(b: &DeviceBucketizer, columns: &[PredictColumn<'_>], bufs: &ArmedBuffers, rows: usize, num_rows: usize, words: &[usize], fused: bool) {
         let ncat = columns.iter().filter(|c| matches!(c, PredictColumn::Buckets(_))).count();
         let nnum = columns.len() - ncat;
         let desc = unsafe { std::slice::from_raw_parts_mut(bufs.columns.contents().cast::<u32>(), columns.len() * ROW_BUCKET_WORDS) };
@@ -679,7 +755,7 @@ impl DeviceForest {
         for (i, (c, bc)) in columns.iter().zip(&b.columns).enumerate() {
             let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
             d[1] = bc.bits;
-            d[7] = words[i] as u32;
+            d[7] = if fused { num_rows as u32 } else { words[i] as u32 };
             match c {
                 PredictColumn::Numbers(v) => {
                     let at = num_at * rows;
@@ -691,7 +767,8 @@ impl DeviceForest {
                     let at = code_at * rows;
                     codes_out[at..at + v.len()].copy_from_slice(v);
                     let n = 1u32 << bc.bits;
-                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (1, at as u32, n, at_table as u32, 0, bc.null_bucket);
+                    let kind = if fused { 2u32 } else { 1u32 };
+                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (kind, at as u32, n, at_table as u32, 0, bc.null_bucket);
                     code_at += 1;
                     at_table += n as usize + 1;
                 }
@@ -735,7 +812,8 @@ impl DeviceForest {
         let table_words: usize = columns.iter().map(|c| if let ColumnData::Categorical { names, .. } = c { names.len() + 1 } else { 0 }).sum();
         if let Some(a) = scratch.armed.take() {
             if !a.identity && a.rows >= num_rows && a.categorical == categorical && a.tables >= table_words {
-                Self::write_values(b, columns, &a.bufs, a.rows, &words);
+                let fused = self.use_fused();
+                Self::write_values(b, columns, &a.bufs, a.rows, num_rows, &words, fused);
                 let fired = Self::fire(&scratch, &a);
                 let got = fired.and_then(|()| {
                     let items = num_rows * self.num_forests as usize;
@@ -762,7 +840,7 @@ impl DeviceForest {
 
     /// Writes a call's values into an armed prediction's buffers (`rows` a column), described to pack `words` words
     /// a column (its own rows').
-    fn write_values(b: &DeviceBucketizer, columns: &[ColumnData], bufs: &ArmedBuffers, rows: usize, words: &[usize]) {
+    fn write_values(b: &DeviceBucketizer, columns: &[ColumnData], bufs: &ArmedBuffers, rows: usize, num_rows: usize, words: &[usize], fused: bool) {
         let ncat = columns.iter().filter(|c| matches!(c, ColumnData::Categorical { .. })).count();
         let nnum = columns.len() - ncat;
         let desc = unsafe { std::slice::from_raw_parts_mut(bufs.columns.contents().cast::<u32>(), columns.len() * ROW_BUCKET_WORDS) };
@@ -773,7 +851,7 @@ impl DeviceForest {
         for (i, (c, bc)) in columns.iter().zip(&b.columns).enumerate() {
             let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
             d[1] = bc.bits;
-            d[7] = words[i] as u32;
+            d[7] = if fused { num_rows as u32 } else { words[i] as u32 };
             match c {
                 ColumnData::Numeric(v) => {
                     let at = num_at * rows;
@@ -822,11 +900,12 @@ impl DeviceForest {
         let numbers = unsafe { std::slice::from_raw_parts_mut(d_numbers.contents().cast::<f64>(), num_numbers) };
         let codes_out = view(&d_codes, num_codes);
         let tables = view(&d_tables, num_table);
+        let fused = self.use_fused();
         let (mut at_number, mut at_code, mut at_table) = (0usize, 0usize, 0usize);
         for (i, (c, bc)) in columns.iter().zip(&b.columns).enumerate() {
             let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
             d[1] = bc.bits;
-            d[7] = words[i] as u32;
+            d[7] = if fused { num_rows as u32 } else { words[i] as u32 };
             match c {
                 ColumnData::Numeric(v) => {
                     numbers[at_number..at_number + v.len()].copy_from_slice(v);
@@ -855,6 +934,20 @@ impl DeviceForest {
                     at_table += names.len() + 1;
                 }
             }
+        }
+        if fused {
+            let items = num_rows * self.num_forests as usize;
+            let Scratch { queue, fused_plans, out, .. } = scratch;
+            let d_out = kept::<f32>(device, out, items * 2);
+            let queue = queue.get_or_insert_with(|| ComputeQueue::new(&shared.queue));
+            self.encode_values_forest(fused_plans, queue, &d_columns, &d_numbers, &d_codes, &b.split_keys, &d_tables, &d_out, num_rows)?;
+            let event = queue.flush();
+            event.await_()?;
+            let out = unsafe { std::slice::from_raw_parts(d_out.contents().cast::<[f32; 2]>(), items) };
+            if out.iter().any(|v| v[0].is_nan()) {
+                return Err("a walk did not reach a leaf".into());
+            }
+            return Ok((out.to_vec(), event.gpu_seconds()));
         }
         let d_data = kept::<u32>(device, &mut scratch.data, stride * columns.len() + 1);
         let k = kernel("rowBucketsKernel")?;
@@ -912,8 +1005,9 @@ impl DeviceForest {
         let items = num_rows * self.num_forests as usize;
         let k = kernel("predictForestKernel")?;
         let lanes = lanes_per_row(items, self.max_trees as usize);
-        let buffers: [(&str, &crate::device::BufferRef); 8] = [
+        let buffers: [(&str, &crate::device::BufferRef); 9] = [
             ("bucketData", d_data),
+            ("featureBits", &self.feature_bits_buf),
             ("nodes", &self.nodes),
             ("subsets", &self.subsets),
             ("forestTreeStart", &self.forest_tree_start),
@@ -927,9 +1021,62 @@ impl DeviceForest {
             let mut named = vec![
                 ("numItems", Int(items as i64)),
                 ("numForests", Int(self.num_forests as i64)),
+                ("numFeatures", Int(self.num_features as i64)),
                 ("maxDepth", Int(self.max_depth as i64 + 1)),
                 ("lanesPerRow", Int(lanes as i64)),
                 ("columnStride", Int(stride as i64)),
+            ];
+            named.extend(buffers.iter().map(|&(n, b)| (n, B(b))));
+            if plans.len() >= 64 {
+                plans.clear();
+            }
+            plans.insert(key, k.plan(&named, &[items as u32])?);
+        }
+        let mut ctx = queue.new_bind_context(k.function);
+        k.launch_plan(&plans[&key], &buffers, &mut ctx)?;
+        Ok(())
+    }
+
+    /// Encodes the fused bucketize + forest walk (`predictValuesForestKernel`) for `num_features <= 16`.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_values_forest(
+        &self,
+        plans: &mut HashMap<(usize, u32), crate::compute_kernel_grid::GridLaunchPlan>,
+        queue: &mut ComputeQueue,
+        d_columns: &crate::device::BufferRef,
+        d_numbers: &crate::device::BufferRef,
+        d_codes: &crate::device::BufferRef,
+        d_split_keys: &crate::device::BufferRef,
+        d_tables: &crate::device::BufferRef,
+        d_out: &crate::device::BufferRef,
+        num_rows: usize,
+    ) -> Result<(), String> {
+        use ComputeKernelArgument::{Buffer as B, Int};
+        let items = num_rows * self.num_forests as usize;
+        let k = kernel("predictValuesForestKernel")?;
+        let lanes = lanes_per_row(items, self.max_trees as usize);
+        let buffers: [(&str, &crate::device::BufferRef); 12] = [
+            ("columns", d_columns),
+            ("numbers", d_numbers),
+            ("codes", d_codes),
+            ("splitKeys", d_split_keys),
+            ("codeTables", d_tables),
+            ("nodes", &self.nodes),
+            ("subsets", &self.subsets),
+            ("forestTreeStart", &self.forest_tree_start),
+            ("treeRoots", &self.roots),
+            ("treeWeights", &self.weights),
+            ("leafPreds", &self.leaves),
+            ("predictionsOut", d_out),
+        ];
+        let key = (items, lanes);
+        if !plans.contains_key(&key) {
+            let mut named = vec![
+                ("numItems", Int(items as i64)),
+                ("numForests", Int(self.num_forests as i64)),
+                ("numFeatures", Int(self.num_features as i64)),
+                ("maxDepth", Int(self.max_depth as i64 + 1)),
+                ("lanesPerRow", Int(lanes as i64)),
             ];
             named.extend(buffers.iter().map(|&(n, b)| (n, B(b))));
             if plans.len() >= 64 {
@@ -952,6 +1099,7 @@ impl DeviceForest {
         let ncat = categorical.iter().filter(|&&c| c).count();
         let nnum = categorical.len() - ncat;
         let stride = b.columns.iter().map(|c| crate::bucket::WritableBucketList::words_required(rows, (1u32 << c.bits) - 1)).max().unwrap_or(0) + 1;
+        let fused = self.use_fused();
         let bufs = match bufs {
             Some(bufs) => bufs,
             None => {
@@ -960,7 +1108,7 @@ impl DeviceForest {
                     numbers: alloc_uninitialized_array_sync::<u64>(device, nnum.max(1) * rows),
                     codes: alloc_uninitialized_array_sync::<u32>(device, ncat.max(1) * rows),
                     tables: alloc_uninitialized_array_sync::<u32>(device, tables.max(1)),
-                    data: alloc_uninitialized_array_sync::<u32>(device, stride * categorical.len() + 1),
+                    data: alloc_uninitialized_array_sync::<u32>(device, if fused { 4 } else { stride * categorical.len() + 1 }),
                     out: alloc_uninitialized_array_sync::<f32>(device, rows * self.num_forests as usize * 2),
                 };
                 // Described as packing nothing (each column's words 0): a prediction signalled before a call wrote
@@ -993,6 +1141,15 @@ impl DeviceForest {
             *v += 1;
             (e.clone(), *v)
         };
+        if fused {
+            let Scratch { armed_queue, fused_plans, .. } = scratch;
+            let queue = armed_queue.get_or_insert_with(|| ComputeQueue::new(&shared.waiting));
+            // First in the command buffer, before any encoder: the device waits here for the call's rows.
+            queue.wait_for_event(&event, value);
+            self.encode_values_forest(fused_plans, queue, &bufs.columns, &bufs.numbers, &bufs.codes, &b.split_keys, &bufs.tables, &bufs.out, rows)?;
+            let pending = queue.flush();
+            return Ok(Armed { rows, categorical, tables, identity, bufs, value, pending });
+        }
         let k = kernel("rowBucketsKernel")?;
         let buffers: [(&str, &crate::device::BufferRef); 6] =
             [("columns", &bufs.columns), ("numbers", &bufs.numbers), ("codes", &bufs.codes), ("splitKeys", &b.split_keys), ("codeTables", &bufs.tables), ("bucketDataOut", &bufs.data)];
@@ -1892,9 +2049,9 @@ mod tests {
             let mut ctx = queue.new_bind_context(k.function);
             phase(2, &mut t);
             k.enqueue(&[
-                ("numItems", Int(1)), ("numForests", Int(1)), ("maxDepth", Int(f.max_depth as i64 + 1)),
+                ("numItems", Int(1)), ("numForests", Int(1)), ("numFeatures", Int(f.num_features as i64)), ("maxDepth", Int(f.max_depth as i64 + 1)),
                 ("lanesPerRow", Int(lanes_per_row(1, f.max_trees as usize) as i64)), ("columnStride", Int(stride as i64)),
-                ("bucketData", B(&d_data)), ("nodes", B(&f.nodes)), ("subsets", B(&f.subsets)), ("forestTreeStart", B(&f.forest_tree_start)),
+                ("bucketData", B(&d_data)), ("featureBits", B(&f.feature_bits_buf)), ("nodes", B(&f.nodes)), ("subsets", B(&f.subsets)), ("forestTreeStart", B(&f.forest_tree_start)),
                 ("treeRoots", B(&f.roots)), ("treeWeights", B(&f.weights)), ("leafPreds", B(&f.leaves)), ("predictionsOut", B(&d_out)),
             ], &[1], &mut ctx).unwrap();
             phase(3, &mut t);

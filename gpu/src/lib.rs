@@ -11,7 +11,7 @@ pub use rerail_device::{compute_kernel, compute_kernel_cpu, compute_kernel_grid,
 /// The preprocessor and its targets (decision 0645), for a caller that names one.
 pub use rerail_ukl as ukl;
 #[cfg(not(target_os = "macos"))]
-pub use rerail_device::compute_kernel_cuda;
+pub use rerail_device::{compute_kernel_cuda, optix_rt};
 #[cfg(target_os = "macos")]
 pub use rerail_device::compute_kernel_metal;
 pub mod kernels;
