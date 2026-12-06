@@ -5148,39 +5148,34 @@ pub mod strata {
         const ZERO: C = C { depth0: 0 };
     }
 
-    type L = Simd<u8, 16>;
-    type D = Simd<i8, 16>;
+    type D = Simd<i8, 64>;
 
-    /// A block's mask as its 64 lanes, four registers of 16: -1 where the bit is set, else 0. Each byte of the mask is
-    /// spread over 8 lanes by one table lookup, and each lane keeps its own bit.
+    /// A block's mask as its 64 lanes: -1 where the bit is set, else 0 (`rerail_simd::Mask::from_bitmask`).
     #[inline(always)]
-    fn lanes(m: u64) -> [D; 4] {
-        let b = m.to_le_bytes();
-        let t = L::from_array([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 0, 0, 0, 0, 0, 0, 0, 0]);
-        let bit = L::from_array([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
-        let r = |k: u8| {
-            let ix = L::from_array([2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1]);
-            (t.swizzle_dyn(ix) & bit).simd_ne(L::splat(0)).to_int()
-        };
-        [r(0), r(1), r(2), r(3)]
+    fn lanes(m: u64) -> D {
+        Mask::<i8, 64>::from_bitmask(m).to_int()
     }
 
-    /// A register's inclusive prefix sum: four shifted adds.
+    /// A 64-lane inclusive prefix sum: six shifted adds (compiles to 1x AVX-512, 2x AVX2, or 4x NEON).
     #[inline(always)]
     fn prefix_sum(x: D) -> D {
         let x = x + x.shift_elements_right::<1>(0);
         let x = x + x.shift_elements_right::<2>(0);
         let x = x + x.shift_elements_right::<4>(0);
-        x + x.shift_elements_right::<8>(0)
+        let x = x + x.shift_elements_right::<8>(0);
+        let x = x + x.shift_elements_right::<16>(0);
+        x + x.shift_elements_right::<32>(0)
     }
 
-    /// A register's inclusive prefix minimum: four shifted minimums.
+    /// A 64-lane inclusive prefix minimum: six shifted minimums.
     #[inline(always)]
     fn prefix_min(x: D) -> D {
         let x = x.simd_min(x.shift_elements_right::<1>(i8::MAX));
         let x = x.simd_min(x.shift_elements_right::<2>(i8::MAX));
         let x = x.simd_min(x.shift_elements_right::<4>(i8::MAX));
-        x.simd_min(x.shift_elements_right::<8>(i8::MAX))
+        let x = x.simd_min(x.shift_elements_right::<8>(i8::MAX));
+        let x = x.simd_min(x.shift_elements_right::<16>(i8::MAX));
+        x.simd_min(x.shift_elements_right::<32>(i8::MAX))
     }
 
     /// One block of a count from `carry` (`up` adds one, else `down` takes one away, none below 0): the bits where it
@@ -5192,24 +5187,12 @@ pub mod strata {
             return (if carry == 0 { !0 } else { 0 }, carry, false);
         }
         let (u, d) = (lanes(up), lanes(down & !up));
-        let mut s = [D::splat(0); 4];
-        let mut c = D::splat(carry);
-        for k in 0..4 {
-            s[k] = prefix_sum(d[k] - u[k]) + c;
-            c = D::splat(s[k][15]);
+        let mut s = prefix_sum(d - u) + D::splat(carry);
+        if s.simd_lt(D::splat(0)).any() {
+            s -= prefix_min(s).simd_min(D::splat(0));
         }
-        let neg = (s[0].simd_min(s[1]).simd_min(s[2].simd_min(s[3]))).simd_lt(D::splat(0)).any();
-        if neg {
-            let mut m = D::splat(0);
-            for x in &mut s {
-                let pm = prefix_min(*x).simd_min(m);
-                m = D::splat(pm[15]);
-                *x -= pm;
-            }
-        }
-        let over = (s[0].simd_max(s[1]).simd_max(s[2].simd_max(s[3]))).simd_gt(D::splat(max)).any();
-        let z = |x: D| x.simd_eq(D::splat(0)).to_bitmask() as u64 & 0xffff;
-        (z(s[0]) | z(s[1]) << 16 | z(s[2]) << 32 | z(s[3]) << 48, s[3][15].min(max + 1), over)
+        let over = s.simd_gt(D::splat(max)).any();
+        (s.simd_eq(D::splat(0)).to_bitmask(), s[63].min(max + 1), over)
     }
 
     /// A count's run over a range of bytes (item 98), from the count `x` before it: `max(x, lo) + add` after it, and its
@@ -5247,23 +5230,9 @@ pub mod strata {
             return Run::NONE;
         }
         let (u, d) = (lanes(up), lanes(down & !up));
-        let mut s = [D::splat(0); 4];
-        let mut c = D::splat(0);
-        for k in 0..4 {
-            s[k] = prefix_sum(d[k] - u[k]) + c;
-            c = D::splat(s[k][15]);
-        }
-        let sum = i32::from(s[3][15]);
-        let (mut low, mut high, mut from0) = (0i32, i32::MIN / 2, i32::MIN / 2);
-        let mut m = D::splat(0);
-        for x in &s {
-            let pm = prefix_min(*x).simd_min(m);
-            m = D::splat(pm[15]);
-            low = low.min(i32::from(pm[15]));
-            high = high.max(i32::from(x.reduce_max()));
-            from0 = from0.max(i32::from((*x - pm).reduce_max()));
-        }
-        Run { lo: -low, add: sum, p: high, q: from0 }
+        let s = prefix_sum(d - u);
+        let pm = prefix_min(s).simd_min(D::splat(0));
+        Run { lo: -i32::from(pm[63]), add: i32::from(s[63]), p: i32::from(s.reduce_max()), q: i32::from((s - pm).reduce_max()) }
     }
 
     /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound

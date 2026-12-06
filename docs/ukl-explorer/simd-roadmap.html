@@ -80,6 +80,7 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
+    <button class="fbtn" data-filter="phase-8">Phase 8 · Rerail SIMD Rules (2)</button>
     <button class="fbtn" data-filter="phase-7">Phase 7 · E2E Hotspots (4)</button>
     <button class="fbtn" data-filter="phase-6">Phase 6 · Columns &amp; Varints (2)</button>
     <button class="fbtn" data-filter="phase-5">Phase 5 · Joins, 15 Lexers &amp; 64-bit (5)</button>
@@ -99,6 +100,24 @@
     <button class="fbtn" data-filter="x86">AVX2/AVX-512</button>
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
+
+  <section style="margin-top:12px" id="sec-phase8">
+    <h2>Phase 8 · Rerail Policies Enforcing Generic SIMD Shapes (Zero Raw NEON / 128-bit Overspecialization — 2 / 2 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Rerail Policy &amp; Generic SIMD Migration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Rerail Rule Findings (Before → After)</th>
+          <th style="width:130px">Tests &amp; Mode</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p8"></tbody>
+    </table>
+  </section>
 
   <section style="margin-top:12px" id="sec-phase7">
     <h2>Phase 7 · Profile-Guided End-to-End Engine Hotspots: TextNeedle, Stack-Chunked Run Prints, Prefetched RowSet/Counts &amp; SIMD Program-Image Lookup (4 / 4 Complete)</h2>
@@ -507,6 +526,33 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 7 (E16–E19) — End-to-End Profiling & Top Real-World Engine Hotspots (TextNeedle, Stack-Chunked Run Prints, Prefetched RowSet/Counts & SIMD Program-Image Lookup)",
       summary: "Built identical --profile profiling rerail-engine binaries for pre-SIMD baseline (632710c5d0) vs HEAD and profiled real multi-language corpus runs (Rust-33 450 files / 3.43M nodes, JS-123 122 rules, Python-546 544 rules) via macOS sample. Delivered 4 profile-guided fixes verified end-to-end with 100% byte-exact output parity: (E16) reusable lazy TextNeedle in doc_index/syntax/made eliminating the 11.3% JS-123 memmem::Finder::new hotspot (JS-123 wait 3.62s → 2.69s = 1.35×, user CPU −9.1%, PMC instructions −13.35 G / −6.3%, PMC cycles −6.2%); (E17) zero-alloc 2048-row stack-chunked RowData::values print reads + 2-element tie fast-swap in setfix::runs::Index::{run_of,run_led}; (E18) 8-ahead software-prefetched RowSet::{insert_tagged,reserve} + unchecked place_raw/find_hashed and 8-ahead prefetched Counts::{add_batch_ones,grow} eliminating Counts::add (1.2%) & RowSet::place (1.5%) from Rust-33 top 20 (Rust-33 PMC instructions −7.06 G); (E19) NEON/SSE2 7-slot simultaneous bucket tag compare in program_image::strings::find_in + single-pass Version::rel_name (Python-546 wall 12.00s → 10.62s = 1.13×, user CPU −4.4%, prepare 1.94s → 1.33s = 1.46×; rel_name 1.7% → 1.0% on JS, 1.3% → 0.9% on Python). Commit 3ac81ef33d."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 8 (R1–R2) — Rerail Steer Policies Eliminating All Raw NEON / ISA SIMD & 128-bit Lane Overspecialization",
+      summary: "Authored two .rerail policies with embedded .test fixtures (and zero comment opt-outs) in docs/rule-syntax/packs/rerail-engine/ and ran them over the entire checkout with rerail-engine: engine-no-raw-neon-or-arch-simd caught 421 raw NEON/SSE/AVX/CPUID sites across 9 files, and engine-no-128bit-simd-lanes caught 40 hardcoded 128-bit lane sites across 5 files. Promoted prefix_xor_u64, first_byte_eq_or_ne, and unpack_bits_i64 into rerail_ukl_lanes::wide_ops and added vectorized 64-lane Mask::from_bitmask, lookup_table16, and wide aliases (i8x64, u16x16) to rerail_simd. Migrated every flagged crate (delta_core, program_image, node_space, compiler/block, compiler/strata + python_aot/tier1, json_lean, reads, tape_format, tape_lab) to generic SIMD shapes, driving both rules to 0 findings, promoted both to .mode steer, and verified on ARM64 M5 Max, x86-64 Linux, and wasm32-wasip1."
+    }
+  ],
+  phase8: [
+    {
+      id: "R1", tier: 1, status: "done", archs: ["rust", "aot", "x86", "web"],
+      title: "Rerail steer rule engine-no-raw-neon-or-arch-simd + full migration of all 9 non-backend files",
+      desc: "Created engine-no-raw-neon-or-arch-simd.rerail flagging raw core/std::arch SIMD imports, NEON/SSE/AVX/WASM intrinsics, CPUID calls, and raw vector types outside the 6 SIMD backend crates (allowing scalar _rdtsc & _mm_prefetch). Promoted prefix_xor_u64, first_byte_eq_or_ne, and unpack_bits_i64 into rerail_ukl_lanes::wide_ops and replaced all raw arch code in delta_core/{col,order,flat/encode}, program_image/strings, node_space/chunked, compiler/block, json_lean/{stage1,stage2}, and tape_lab/access (also removing delta_core's AtomicU8 CPUID cache).",
+      targets: ["docs/rule-syntax", "delta_core", "program_image", "json_lean", "compiler", "node_space", "tape_lab"],
+      before: "421 RAW_ARCH_SIMD findings across 9 non-backend Rust files (delta_core 220, json_lean 142, program_image 37, tape_lab 9, compiler 7, node_space 6)",
+      after: "0 RAW_ARCH_SIMD findings across the entire checkout (.mode steer enforced in check_engine_rules.py)",
+      speedup: "421 → 0 findings · portable across NEON, SME2, AVX2, AVX-512, SVE2 & WASM",
+      tests: "ARM64 M5 Max (41/41 delta_core, 2/2 json_lean vs C++ simdjson) + x86-64 Linux + wasm32-wasip1", commit: "steer"
+    },
+    {
+      id: "R2", tier: 1, status: "done", archs: ["rust", "aot", "x86", "web"],
+      title: "Rerail steer rule engine-no-128bit-simd-lanes + full migration of all 5 files to wide/generic SIMD shapes",
+      desc: "Created engine-no-128bit-simd-lanes.rerail flagging Simd<u8,16>/Simd<i8,16>/Simd<u32,4>/Simd<i64,2>, u8x16/u16x8/u32x4/i64x2, and raw 128-bit ISA types outside backend crates. Upgraded compiler/strata (+ python_aot/tier1) from [Simd<i8,16>;4] to single-vector Simd<i8,64> (collapsing count_block & count_run), json_lean from [uint8x16_t;4] to u8x64/u8x32, reads::bytes to lane-count-generic Bytes<N> (+ 64-byte B64 line scan in reads::tape), tape_format::pass_window17 from u16x8/u32x8 to u16x16/u32x16, and program_image::match_tags_7 to u32x8.",
+      targets: ["docs/rule-syntax", "compiler::strata", "python_aot", "reads", "tape_format", "json_lean"],
+      before: "40 SIMD_128_LANES findings across 5 files (json_lean 20, reads 16, python_aot 2, program_image 1, tape_format 1)",
+      after: "0 SIMD_128_LANES findings across the entire checkout (.mode steer enforced in check_engine_rules.py)",
+      speedup: "40 → 0 findings · full 256/512-bit vectorization on AVX2/AVX-512 & cleaner 64-lane codegen",
+      tests: "python_parser (11/11 strata + rust_is_current) + 12/12 rerail-simd + 6/6 rerail-reads + wasm32-wasip1", commit: "steer"
     }
   ],
   phase7: [
@@ -722,11 +768,12 @@ function render(filter = "all") {
   const p5Done = ROADMAP.phase5.filter(x => x.status === "done").length;
   const p6Done = ROADMAP.phase6.filter(x => x.status === "done").length;
   const p7Done = ROADMAP.phase7.filter(x => x.status === "done").length;
+  const p8Done = ROADMAP.phase8.filter(x => x.status === "done").length;
   document.getElementById("kpis").innerHTML = `
+    <div class="kpi"><div class="lbl">Phase 8 · Rerail SIMD Rules</div><div class="val">${p8Done} / ${ROADMAP.phase8.length}</div><div class="hint">421→0 raw arch · 40→0 128b (.mode steer)</div></div>
     <div class="kpi"><div class="lbl">Phase 7 · E2E Hotspots</div><div class="val">${p7Done} / ${ROADMAP.phase7.length}</div><div class="hint">JS 1.35× eval (−9.1% CPU) · Py 1.13× wall</div></div>
     <div class="kpi"><div class="lbl">Phase 6 · Columns &amp; Varints</div><div class="val">${p6Done} / ${ROADMAP.phase6.length}</div><div class="hint">IntCol 37.5×/19.9× · Varints 5.17×</div></div>
-    <div class="kpi"><div class="lbl">Phase 5 · Joins, 15 Lexers &amp; 64b</div><div class="val">${p5Done} / ${ROADMAP.phase5.length}</div><div class="hint">18.5× key_mix · 15/15 lexers · 126 GB/s bitmaps</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done} / 38</div><div class="hint">5 silicon targets · E2E byte-exact parity</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done} / 40</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
   `;
 
   const match = (it, phase) => {
@@ -738,6 +785,7 @@ function render(filter = "all") {
     if (filter === "phase-5") return phase === 5;
     if (filter === "phase-6") return phase === 6;
     if (filter === "phase-7") return phase === 7;
+    if (filter === "phase-8") return phase === 8;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -765,6 +813,7 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p8Html = renderRows(ROADMAP.phase8, 8);
   const p7Html = renderRows(ROADMAP.phase7, 7);
   const p6Html = renderRows(ROADMAP.phase6, 6);
   const p5Html = renderRows(ROADMAP.phase5, 5);
@@ -772,6 +821,7 @@ function render(filter = "all") {
   const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p8").innerHTML = p8Html;
   document.getElementById("rows-p7").innerHTML = p7Html;
   document.getElementById("rows-p6").innerHTML = p6Html;
   document.getElementById("rows-p5").innerHTML = p5Html;
@@ -779,6 +829,7 @@ function render(filter = "all") {
   document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase8").style.display = p8Html ? "" : "none";
   document.getElementById("sec-phase7").style.display = p7Html ? "" : "none";
   document.getElementById("sec-phase6").style.display = p6Html ? "" : "none";
   document.getElementById("sec-phase5").style.display = p5Html ? "" : "none";

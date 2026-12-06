@@ -10,3 +10,5 @@ description = "The floor under the delta executor (decision 0736): the block for
 census = []
 
 [dependencies]
+rerail-simd = { path = "../simd" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }

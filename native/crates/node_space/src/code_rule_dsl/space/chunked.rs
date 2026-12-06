@@ -214,33 +214,10 @@ fn le_u64s(bytes: &[u8], out: &mut Vec<u64>) {
     }
 }
 
-/// Bit `i` of the result is the xor of `w`'s bits `0..=i`: a carry-less multiply by all ones.
+/// Bit `i` of the result is the xor of `w`'s bits `0..=i`: delegates to `rerail_ukl_lanes::wide_ops::prefix_xor_u64`.
 #[inline]
 fn prefix_xor(w: u64) -> u64 {
-    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-    {
-        // SAFETY: the `aes` target feature (PMULL) is enabled for this build.
-        return unsafe { std::arch::aarch64::vmull_p64(w, !0) as u64 };
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("pclmulqdq") {
-            #[target_feature(enable = "pclmulqdq")]
-            unsafe fn clmul(w: u64) -> u64 {
-                use std::arch::x86_64::*;
-                unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(w as i64), _mm_set1_epi8(-1))) as u64 }
-            }
-            return unsafe { clmul(w) };
-        }
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
-    {
-        let mut w = w;
-        for shift in [1, 2, 4, 8, 16, 32] {
-            w ^= w << shift;
-        }
-        w
-    }
+    rerail_ukl_lanes::wide_ops::prefix_xor_u64(w)
 }
 
 /// Clears bits `s..=l`, cut at the bitmap's end.

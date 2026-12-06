@@ -31,110 +31,11 @@ pub fn print_of_key(key: &[i64]) -> u8 {
     print_vals(key.iter().copied())
 }
 
-/// Each byte of `w` equal to `b`, as its top bit (the lowest set bit marks the first exactly).
-#[inline]
-fn bytes_eq(w: u64, b: u8) -> u64 {
-    let x = w ^ (b as u64 * 0x0101_0101_0101_0101);
-    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
-}
-
-/// The word of `prints` at `at` (bytes past `to` read as `pad`): eight prints a word.
-#[inline]
-fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
-    if at + 8 <= to {
-        return u64::from_le_bytes(prints[at..at + 8].try_into().expect("eight prints"));
-    }
-    let mut b = [pad; 8];
-    // Eight prints into a register.
-    b[..to - at].copy_from_slice(&prints[at..to]);
-    u64::from_le_bytes(b)
-}
-
 /// The first position in `from..to` whose print is `p` (`eq`) or is not (`!eq`); `to` if none.
-/// Uses NEON 16-byte `vceqq_u8` + `vshrn_n_u16`, AVX-512BW 64-byte `_mm512_cmpeq_epi8_mask`,
-/// or AVX2 32-byte `_mm256_cmpeq_epi8` when available, else SWAR 8 bytes/word.
+/// Delegates to `rerail_ukl_lanes::wide_ops::first_byte_eq_or_ne` (AVX-512BW, AVX2, NEON, or SWAR).
 #[inline]
 fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize {
-    let mut at = from;
-    #[cfg(target_arch = "aarch64")]
-    {
-        use core::arch::aarch64::*;
-        // SAFETY: NEON is mandatory on aarch64; `at + 16 <= to <= prints.len()`.
-        unsafe {
-            let needle = vdupq_n_u8(p);
-            while at + 16 <= to {
-                let v = vld1q_u8(prints.as_ptr().add(at));
-                let cmp = vceqq_u8(v, needle);
-                let res = if eq { cmp } else { vmvnq_u8(cmp) };
-                // Pack 16 byte masks (0xff/0x00) into 64 bits (4 bits per lane) in 1 instruction:
-                let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(res))));
-                if bits != 0 {
-                    return at + (bits.trailing_zeros() >> 2) as usize;
-                }
-                at += 16;
-            }
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if to - at >= 64 && crate::col::cpu::has_avx512() {
-            #[target_feature(enable = "avx512f,avx512bw")]
-            unsafe fn find_avx512(prints: &[u8], mut at: usize, to: usize, p: u8, eq: bool) -> (usize, bool) {
-                use core::arch::x86_64::*;
-                unsafe {
-                    let needle = _mm512_set1_epi8(p as i8);
-                    while at + 64 <= to {
-                        let v = _mm512_loadu_si512(prints.as_ptr().add(at).cast());
-                        let m = _mm512_cmpeq_epi8_mask(v, needle);
-                        let hit = if eq { m } else { !m };
-                        if hit != 0 {
-                            return (at + hit.trailing_zeros() as usize, true);
-                        }
-                        at += 64;
-                    }
-                    (at, false)
-                }
-            }
-            let (pos, found) = unsafe { find_avx512(prints, at, to, p, eq) };
-            if found {
-                return pos;
-            }
-            at = pos;
-        }
-        if to - at >= 32 && crate::col::cpu::has_avx2() {
-            #[target_feature(enable = "avx2")]
-            unsafe fn find_avx2(prints: &[u8], mut at: usize, to: usize, p: u8, eq: bool) -> (usize, bool) {
-                use core::arch::x86_64::*;
-                unsafe {
-                    let needle = _mm256_set1_epi8(p as i8);
-                    while at + 32 <= to {
-                        let v = _mm256_loadu_si256(prints.as_ptr().add(at).cast());
-                        let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, needle)) as u32;
-                        let hit = if eq { m } else { !m };
-                        if hit != 0 {
-                            return (at + hit.trailing_zeros() as usize, true);
-                        }
-                        at += 32;
-                    }
-                    (at, false)
-                }
-            }
-            let (pos, found) = unsafe { find_avx2(prints, at, to, p, eq) };
-            if found {
-                return pos;
-            }
-            at = pos;
-        }
-    }
-    while at < to {
-        let w = word(prints, at, to, if eq { !p } else { p });
-        let m = if eq { bytes_eq(w, p) } else { !bytes_eq(w, p) & 0x8080_8080_8080_8080 };
-        if m != 0 {
-            return (at + (m.trailing_zeros() / 8) as usize).min(to);
-        }
-        at += 8;
-    }
-    to
+    from + rerail_ukl_lanes::wide_ops::first_byte_eq_or_ne(&prints[from..to], p, eq)
 }
 
 /// The span of positions `lo..hi` whose ids hold the whole key printed `p` (`is_key` reads a position's row): the

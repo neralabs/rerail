@@ -437,6 +437,13 @@ where
         Simd(by_lane(|i| if (idxs.0[i] as usize) < N { self.0[idxs.0[i] as usize] } else { 0 }))
     }
 
+    /// Convenience wrapper over [`Self::lookup16`] taking a 16-byte nibble table slice/array directly
+    /// (works identically across any lane count `N`, without naming a 128-bit vector type at call sites).
+    #[inline(always)]
+    pub fn lookup_table16(self, table: &[u8; 16]) -> Self {
+        self.lookup16(Simd::<u8, 16>::from_array(*table))
+    }
+
     /// Lane `i` is `table[self[i]]`, or 0 where `self[i]` is 16 or more: simdjson's nibble table, one 16-lane table
     /// for every 16 lanes. On AArch64 a `tbl` of each 16 lanes; on x86-64 with SSSE3 a `pshufb` (an index past 15
     /// moved to one with its high bit set first, which `pshufb` reads as 0).
@@ -720,6 +727,30 @@ where
     }
     #[inline(always)]
     pub fn from_bitmask(bitmask: u64) -> Self {
+        if core::mem::size_of::<T>() == 1 && N == 64 {
+            // Vectorized 64-bit mask expansion: spread each of the 8 bytes across 8 lanes via `lookup16`
+            // and test each lane's bit (`u8x64` compiles to 4x NEON `tbl`+`tst`, 2x AVX2 `pshufb`, or AVX-512).
+            let b = bitmask.to_le_bytes();
+            let tbl = Simd::<u8, 16>::from_array([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 0, 0, 0, 0, 0, 0, 0, 0]);
+            const BYTE_IX: [u8; 64] = [
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+                4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+                6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7,
+            ];
+            const BIT_MASK: [u8; 64] = [
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+            ];
+            let m = cmp::SimdPartialEq::simd_ne(
+                u8x64::from_array(BYTE_IX).lookup16(tbl) & u8x64::from_array(BIT_MASK),
+                u8x64::splat(0),
+            );
+            // SAFETY: `size_of::<T>() == 1 && N == 64`, so `[T; N]` and `[i8; 64]` are both 64 bytes of 0x00/0xff.
+            return Mask(unsafe { core::mem::transmute_copy::<[i8; 64], [T; N]>(&m.0) });
+        }
         Mask(by_lane(|i| if bitmask >> i & 1 != 0 { T::TRUE } else { T::FALSE }))
     }
     /// The first lane set, if any.
@@ -1312,7 +1343,9 @@ pub mod prelude {
     pub use super::ptr::{SimdConstPtr, SimdMutPtr};
     pub use super::{Mask, Simd};
     pub use super::{
-        i8x16, i16x8, i32x4, i32x8, i32x16, i64x2, i64x4, i64x8, mask8x16, mask32x4, mask32x8, mask32x16, mask64x2, mask64x4, mask64x8, u8x16, u8x32, u8x64, u16x8, u32x4, u32x8, u32x16,
+        i8x16, i8x32, i8x64, i16x8, i16x16, i16x32, i32x4, i32x8, i32x16, i64x2, i64x4, i64x8,
+        mask8x16, mask8x32, mask8x64, mask32x4, mask32x8, mask32x16, mask64x2, mask64x4, mask64x8,
+        u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u32x4, u32x8, u32x16,
         u64x2, u64x4, u64x8, usizex4, usizex8,
     };
 }
@@ -1323,9 +1356,11 @@ macro_rules! aliases {
     )*};
 }
 aliases! {
-    u8x16 = u8, 16; u8x32 = u8, 32; u8x64 = u8, 64; u16x8 = u16, 8; u32x4 = u32, 4; u32x8 = u32, 8; u32x16 = u32, 16;
+    u8x16 = u8, 16; u8x32 = u8, 32; u8x64 = u8, 64; u16x8 = u16, 8; u16x16 = u16, 16; u16x32 = u16, 32;
+    u32x4 = u32, 4; u32x8 = u32, 8; u32x16 = u32, 16;
     u64x2 = u64, 2; u64x4 = u64, 4; u64x8 = u64, 8; usizex4 = usize, 4; usizex8 = usize, 8;
-    i8x16 = i8, 16; i16x8 = i16, 8; i32x4 = i32, 4; i32x8 = i32, 8; i32x16 = i32, 16;
+    i8x16 = i8, 16; i8x32 = i8, 32; i8x64 = i8, 64; i16x8 = i16, 8; i16x16 = i16, 16; i16x32 = i16, 32;
+    i32x4 = i32, 4; i32x8 = i32, 8; i32x16 = i32, 16;
     i64x2 = i64, 2; i64x4 = i64, 4; i64x8 = i64, 8;
 }
 macro_rules! mask_aliases {
@@ -1334,7 +1369,8 @@ macro_rules! mask_aliases {
     )*};
 }
 mask_aliases! {
-    mask8x16 = i8, 16; mask32x4 = i32, 4; mask32x8 = i32, 8; mask32x16 = i32, 16;
+    mask8x16 = i8, 16; mask8x32 = i8, 32; mask8x64 = i8, 64;
+    mask32x4 = i32, 4; mask32x8 = i32, 8; mask32x16 = i32, 16;
     mask64x2 = i64, 2; mask64x4 = i64, 4; mask64x8 = i64, 8;
 }
 

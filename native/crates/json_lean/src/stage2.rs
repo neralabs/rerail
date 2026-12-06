@@ -8,7 +8,6 @@
 
 use crate::Code;
 use crate::number::{is_not_structural_or_whitespace, number_end};
-use crate::stage1::Simd8x64;
 use crate::tables::{DIGIT_TO_VAL32, ESCAPE_MAP};
 
 // A node's kind, by slot, and its field: as `rerail_simdjson`'s writer numbers them.
@@ -122,19 +121,16 @@ unsafe fn is_valid_null_atom_len(src: *const u8, len: usize) -> bool {
     }
 }
 
-/// `backslash_quote<simd8<uint8_t>>`: the 32 bytes at `p`, a bit for each `\` (low half) and each
-/// `"` (high half), in two 16-byte vectors.
+/// `backslash_quote`: the 32 bytes at `p`, a bit for each `\` (low 32 bits) and each
+/// `"` (high 32 bits), via generic `rerail_simd::u8x32`.
 #[inline(always)]
 unsafe fn backslash_quote(p: *const u8) -> u64 {
-    use core::arch::aarch64::*;
+    use rerail_simd::prelude::*;
     // SAFETY: 32 bytes of the padded source.
-    unsafe {
-        let v0 = vld1q_u8(p);
-        let v1 = vld1q_u8(p.add(16));
-        let bs = vmovq_n_u8(b'\\');
-        let q = vmovq_n_u8(b'"');
-        Simd8x64::to_bitmask([vceqq_u8(v0, bs), vceqq_u8(v1, bs), vceqq_u8(v0, q), vceqq_u8(v1, q)])
-    }
+    let v = u8x32::from_slice(unsafe { core::slice::from_raw_parts(p, 32) });
+    let bs = v.simd_eq(u8x32::splat(b'\\')).to_bitmask();
+    let q = v.simd_eq(u8x32::splat(b'"')).to_bitmask();
+    bs | (q << 32)
 }
 
 /// `walk`'s locals that its lambdas share.
