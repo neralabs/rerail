@@ -107,20 +107,25 @@ pub fn split_negations(placed: &Placed, model: &super::Model) -> Option<(Vec<Str
     // A relation that depends on an answer whose rows are a part of the chunk's inputs (decision 0431 §8: a tape
     // value's `parse_of` or `parsed`, its nodes and text admitted with it) is not demanded: its readers' bodies less it
     // (`pre_<i>`) would read those inputs before the answer, and find nothing of the value (Q325).
-    let grown: BTreeSet<&str> = f.answers().iter().map(|&(_, p)| f.rel_name(p)).filter(|p| f.is_input(p)).collect();
+    let grown: std::collections::HashSet<&str> = f.answers().iter().map(|&(_, p)| f.rel_name(p)).filter(|p| f.is_input(p)).collect();
     if !grown.is_empty() {
         let v = &placed.v;
-        let mut above: BTreeSet<&str> = grown;
-        loop {
-            let before = above.len();
-            for r in v.rules() {
-                let head = v.rel_name(r.head().rel());
-                if !above.contains(head) && r.reads().any(|a| above.contains(v.rel_name(a.rel()))) {
-                    above.insert(head);
-                }
+        let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+        for r in v.rules() {
+            let head = v.rel_name(r.head().rel());
+            for a in r.reads() {
+                readers.entry(v.rel_name(a.rel())).or_default().push(head);
             }
-            if above.len() == before {
-                break;
+        }
+        let mut above: std::collections::HashSet<&str> = grown;
+        let mut work: Vec<&str> = above.iter().copied().collect();
+        while let Some(rel) = work.pop() {
+            if let Some(hs) = readers.get(rel) {
+                for &h in hs {
+                    if above.insert(h) {
+                        work.push(h);
+                    }
+                }
             }
         }
         candidates.retain(|c| !above.contains(*c));
@@ -129,8 +134,15 @@ pub fn split_negations(placed: &Placed, model: &super::Model) -> Option<(Vec<Str
     {
         use super::super::program_image::fields::ProgramFields;
         let v = &placed.v;
-        let forms: BTreeSet<String> = ProgramFields::setting_values(&**v, "form").iter().filter_map(|t| t.split_whitespace().next().map(|w| w.trim_matches('"').to_owned())).collect();
-        let read: BTreeSet<&str> = v.rules().filter(|r| forms.contains(v.rel_name(r.head().rel()))).flat_map(|r| r.reads().map(|a| v.rel_name(a.rel()))).collect();
+        let forms: std::collections::HashSet<String> = ProgramFields::setting_values(&**v, "form").iter().filter_map(|t| t.split_whitespace().next().map(|w| w.trim_matches('"').to_owned())).collect();
+        let mut read: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for r in v.rules() {
+            if forms.contains(v.rel_name(r.head().rel())) {
+                for a in r.reads() {
+                    read.insert(v.rel_name(a.rel()));
+                }
+            }
+        }
         candidates.retain(|c| !read.contains(*c));
     }
     if candidates.is_empty() {

@@ -226,8 +226,43 @@ pub struct DocTapeBuf {
     sparse_local: Vec<u32>,
     ks_masks: Vec<u64>,
     node_codes: Vec<u32>,
-    extra_ks_per_node: Vec<Vec<u64>>,
+    /// Flat per-node extra kind-set bitmasks (`n * extra_ks_stride` words) when `nks > 64` (zero per-node heap allocs).
+    extra_ks_words: Vec<u64>,
     open: Vec<(u32, u32, u32)>,
+}
+
+impl DocTapeBuf {
+    /// Releases outlier capacities grown by unusually large files when a worker is recycled into the pool.
+    pub fn shrink_if_huge(&mut self) {
+        const MAX_NODES: usize = 8_192;
+        fn trim<T>(v: &mut Vec<T>, max_cap: usize) {
+            if v.capacity() > max_cap {
+                *v = Vec::new();
+            }
+        }
+        trim(&mut self.sub_end, MAX_NODES);
+        trim(&mut self.start, MAX_NODES);
+        trim(&mut self.stop, MAX_NODES);
+        trim(&mut self.par, MAX_NODES);
+        trim(&mut self.idx, MAX_NODES);
+        trim(&mut self.counts_in_place, MAX_NODES);
+        trim(&mut self.kind_id, MAX_NODES);
+        trim(&mut self.field_id, MAX_NODES);
+        trim(&mut self.kind_name, MAX_NODES);
+        trim(&mut self.field_name, MAX_NODES);
+        trim(&mut self.deg, MAX_NODES);
+        trim(&mut self.child_off, MAX_NODES + 1);
+        trim(&mut self.child_buf, MAX_NODES);
+        trim(&mut self.cursor, MAX_NODES);
+        trim(&mut self.by_kind_buf, MAX_NODES);
+        trim(&mut self.kind_hits, MAX_NODES);
+        trim(&mut self.sparse_roots, MAX_NODES);
+        trim(&mut self.sparse_local, MAX_NODES);
+        trim(&mut self.ks_masks, MAX_NODES);
+        trim(&mut self.node_codes, MAX_NODES);
+        trim(&mut self.extra_ks_words, MAX_NODES * 4);
+        trim(&mut self.open, MAX_NODES);
+    }
 }
 
 /// One document's syntax tape materialized in a single preorder pass into dense `u32` arrays.
@@ -263,8 +298,9 @@ pub struct DocTape<'a> {
     pub ks_masks: &'a [u64],
     /// Union of `ks_masks` over all nodes in this document (bit `ks` == 0 means no node in this doc is in kind set `ks`).
     pub ks_present_mask: u64,
-    /// Per-node extra kind-set membership for `ks >= 64` (empty when `nks <= 64`).
-    pub extra_ks_per_node: &'a [Vec<u64>],
+    /// Flat per-node extra kind-set membership for `ks >= 64` (`extra_ks_stride` words per node; empty when `nks <= 64`).
+    pub extra_ks_words: &'a [u64],
+    pub extra_ks_stride: usize,
     /// Non-empty in sparse subtree mode: maps dense sparse node index `0..n` -> projected local node ID.
     pub sparse_local: &'a [u32],
 }
@@ -309,7 +345,7 @@ impl<'a> DocTape<'a> {
         buf.kind_cnt.clear();
         buf.kind_cnt.resize(nk, 0);
         buf.ks_masks.clear();
-        buf.extra_ks_per_node.clear();
+        buf.extra_ks_words.clear();
 
         if buf.sparse_codes.is_empty() {
             buf.child_off.clear();
@@ -343,7 +379,8 @@ impl<'a> DocTape<'a> {
                 by_kind_buf: &buf.by_kind_buf,
                 ks_masks: &buf.ks_masks,
                 ks_present_mask: 0,
-                extra_ks_per_node: &buf.extra_ks_per_node,
+                extra_ks_words: &buf.extra_ks_words,
+                extra_ks_stride: 0,
                 sparse_local: &buf.sparse_local,
             };
         }
@@ -496,7 +533,8 @@ impl<'a> DocTape<'a> {
             by_kind_buf: &buf.by_kind_buf,
             ks_masks: &buf.ks_masks,
             ks_present_mask: 0,
-            extra_ks_per_node: &buf.extra_ks_per_node,
+            extra_ks_words: &buf.extra_ks_words,
+            extra_ks_stride: 0,
             sparse_local: &buf.sparse_local,
         }
     }
@@ -649,11 +687,12 @@ impl<'a> DocTape<'a> {
             buf.kcur[kid as usize] = slot + 1;
         }
 
-        buf.extra_ks_per_node.clear();
-        if nks > 64 {
-            buf.extra_ks_per_node.reserve(n);
+        buf.extra_ks_words.clear();
+        let extra_ks_stride = if nks > 64 { (nks - 64).div_ceil(64) } else { 0 };
+        if extra_ks_stride > 0 {
+            buf.extra_ks_words.reserve(n * extra_ks_stride);
             for &c in &buf.node_codes {
-                buf.extra_ks_per_node.push(extra_ks[c as usize].clone());
+                buf.extra_ks_words.extend_from_slice(&extra_ks[c as usize]);
             }
         }
 
@@ -684,7 +723,8 @@ impl<'a> DocTape<'a> {
             by_kind_buf: &buf.by_kind_buf,
             ks_masks: &buf.ks_masks,
             ks_present_mask: any_ks_mask,
-            extra_ks_per_node: &buf.extra_ks_per_node,
+            extra_ks_words: &buf.extra_ks_words,
+            extra_ks_stride,
             sparse_local: &buf.sparse_local,
         }
     }
@@ -802,7 +842,7 @@ impl<'a> DocTape<'a> {
         } else {
             let w = (ks - 64) / 64;
             let b = (ks - 64) % 64;
-            (self.extra_ks_per_node[i][w] & (1u64 << b)) != 0
+            (self.extra_ks_words[i * self.extra_ks_stride + w] & (1u64 << b)) != 0
         }
     }
 

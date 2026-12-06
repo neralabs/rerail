@@ -93,10 +93,11 @@ impl<'a> P<'a> {
     /// A list of lines in parentheses under `parent` (its node open): `(`, items read by `item`,
     /// each ended by a terminator (the last one's optional), `)`.
     pub(super) fn line_list(&mut self, parent: K, mut item: impl FnMut(&mut Self) -> R<()>) -> R<()> {
-        // In a declaration's own node (`type (…)`), the `(` is no gap's shortest word: a
-        // declaration of one spec has none. The `)` after the last spec is implied.
-        let keep = parent == K::TypeDeclaration;
+        // In a declaration's own node (`type (…)`), the `(` is no gap's shortest word when specs
+        // follow (a declaration of one spec has none), but in an empty `type ()` the whole gap is
+        // implied. The `)` after the last spec is implied.
         self.lines(|p| {
+            let keep = parent == K::TypeDeclaration && p.kind_at(1) != T::RParen;
             p.punct_tk(parent, T::LParen, keep)?;
             while p.peek() != T::RParen {
                 item(p)?;
@@ -108,8 +109,8 @@ impl<'a> P<'a> {
 
     /// A list of specs in parentheses whose every spec takes a terminator (`const`'s, `var`'s).
     fn spec_list(&mut self, parent: K, mut item: impl FnMut(&mut Self) -> R<()>) -> R<()> {
-        let keep = parent == K::ConstDeclaration;
         self.lines(|p| {
+            let keep = parent == K::ConstDeclaration && p.kind_at(1) != T::RParen;
             p.punct_tk(parent, T::LParen, keep)?;
             while p.peek() != T::RParen {
                 item(p)?;
@@ -309,6 +310,9 @@ impl<'a> P<'a> {
         self.list(K::TypeParameterList, T::RBracket, false, true, |p| {
             let d = p.open(K::TypeParameterDeclaration, f::NONE, C_NONE);
             loop {
+                if !p.is_ident() {
+                    return p.refuse();
+                }
                 p.leaf(K::Identifier, f::NAME, C_NONE)?;
                 // Names until one is followed by its constraint: `[K, V any]` is one declaration.
                 if p.peek() == T::Comma {

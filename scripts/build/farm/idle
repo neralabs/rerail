@@ -14,7 +14,7 @@ what the host's other work leaves, from this checkout's commit on GitHub.
 
 The command runs from the job's own copy of the commit (`--follow`: the newest commit of this
 checkout's HEAD that GitHub has, at each start), in DIR of it, with a target directory of its own
-and the host's compile cache; RERAIL_FARM_IDLE_DIR names its work directory there, kept between
+(no compile cache: its compiles stay in the job's priority); RERAIL_FARM_IDLE_DIR names its work directory there, kept between
 runs: what it writes under `out/` comes back here every 5 minutes, what `push` sends is in `in/`,
 and a `shutdown` file appears there when the host is about to stop (with SIGTERM; nothing waits).
 """

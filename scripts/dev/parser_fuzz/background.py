@@ -735,6 +735,7 @@ def _spawn_slot(
         "-handle_int=1",
         "-handle_usr1=1",
         f"-timeout={input_timeout}",
+        f"-report_slow_units={0 if input_timeout == 0 else max(10, input_timeout * 2)}",
         f"-rss_limit_mb={rss_limit_mb}",
         f"-artifact_prefix={findings_dir.as_posix()}/",
         f"-seed={seed_val}",
@@ -859,8 +860,10 @@ def _finalize_slot(db, slot, *, preempted, json_events):
     rc = slot.proc.returncode
     elapsed_int = min(int(slot.active_elapsed), slot.budget_seconds)
 
-    has_artifact = any(
-        p.is_file() and campaign.LIBFUZZER_ARTIFACT.fullmatch(p.name)
+    has_fatal_artifact = any(
+        p.is_file()
+        and (m := campaign.LIBFUZZER_ARTIFACT.fullmatch(p.name))
+        and m.group(1) != "slow-unit"
         for p in (slot.findings_dir.iterdir() if slot.findings_dir.is_dir() else ())
     )
     if slot.fail_reason is not None:
@@ -883,7 +886,7 @@ def _finalize_slot(db, slot, *, preempted, json_events):
             130,
             143,
         }
-        if has_artifact or (rc not in clean_preempt_codes):
+        if has_fatal_artifact or (rc not in clean_preempt_codes):
             state = "failed"
             detail = json.dumps(list(slot.tail))
         else:
@@ -896,7 +899,7 @@ def _finalize_slot(db, slot, *, preempted, json_events):
             and slot.active_elapsed >= slot.budget_seconds
             and combined.get("callbacks", 0) > 0
             and "edges" in slot.coverage
-            and not has_artifact
+            and not has_fatal_artifact
         )
         state = "done" if ok else "failed"
         detail = None if ok else json.dumps(list(slot.tail))
@@ -1175,6 +1178,8 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                     # Poll active workers and advance active-only timers (SIGSTOP/SIGCONT safe).
                     finished_ids = []
                     for slot_idx, slot in list(slots.items()):
+                        if stop_event.is_set():
+                            break
                         tick_now = time.monotonic()
                         dt = min(max(0.0, tick_now - slot.last_tick), MAX_TICK_SECONDS)
                         slot.last_tick = tick_now
@@ -1186,6 +1191,8 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
 
                         exited = slot.proc.poll() is not None
                         if exited:
+                            if stop_event.is_set():
+                                break
                             finished_ids.append(slot_idx)
                             continue
 
@@ -1237,7 +1244,12 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                                 with contextlib.suppress(ProcessLookupError):
                                     slot.proc.kill()
                                 slot.proc.wait()
-                        state = _finalize_slot(db, slot, preempted=False, json_events=args.json_events)
+                        state = _finalize_slot(
+                            db,
+                            slot,
+                            preempted=stop_event.is_set(),
+                            json_events=args.json_events,
+                        )
                         _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
                         if state == "done":
                             turns_completed += 1
@@ -1720,7 +1732,12 @@ def build_parser():
     p_idle.add_argument("--allow-stale", action="store_true", help="reuse cached binary across commits")
     p_idle.add_argument("--no-diversify", action="store_true", help="disable per-host seed/target-order offset")
     p_idle.add_argument("--nice", type=int, default=19, help="process nice value (default 19)")
-    p_idle.add_argument("--input-timeout", type=int, default=INPUT_TIMEOUT_SECONDS, help="per-input timeout in seconds")
+    p_idle.add_argument(
+        "--input-timeout",
+        type=int,
+        default=0,
+        help="per-input libFuzzer wall-clock timeout (default 0: disabled so farm SIGSTOP/SIGCONT never causes false timeouts)",
+    )
     p_idle.add_argument("--rss-limit-mb", type=int, default=IDLE_RSS_LIMIT_MB, help="per-worker RSS limit in MB (default 1024)")
     p_idle.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
     p_idle.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")

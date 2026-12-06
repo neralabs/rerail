@@ -117,15 +117,18 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            w::BREAK | w::CONTINUE | w::U_LEAVE => {
-                let kind = match t.word {
-                    w::BREAK => K::BreakStatement,
-                    w::CONTINUE => K::ContinueStatement,
-                    _ => K::SehLeaveStatement,
-                };
+            w::BREAK | w::CONTINUE => {
+                let kind = if t.word == w::BREAK { K::BreakStatement } else { K::ContinueStatement };
                 let n = self.open_in(kind, s);
                 self.kw_any(kind)?;
                 self.punct_tk(kind, T::Semi, false)?;
+                self.close(n);
+                Ok(n)
+            }
+            w::U_LEAVE if !top => {
+                let n = self.open_in(K::SehLeaveStatement, s);
+                self.kw_any(K::SehLeaveStatement)?;
+                self.punct_tk(K::SehLeaveStatement, T::Semi, false)?;
                 self.close(n);
                 Ok(n)
             }
@@ -141,7 +144,7 @@ impl<'a> P<'a> {
                 Ok(n)
             }
             w::CASE | w::DEFAULT => self.case_statement(s),
-            w::U_TRY => {
+            w::U_TRY if !top => {
                 let n = self.open_in(K::SehTryStatement, s);
                 self.kw(K::SehTryStatement, w::U_TRY)?;
                 self.compound(slot(f::BODY, Ctx::Bare))?;

@@ -8869,8 +8869,9 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             // The keys are the layouts' (decision 0361): declared, or proved from the rules, of the version the pass reads.
             let latest = if corpus {
                 body::pass("plan.latest", "latest in a group", inlined.as_ref().unwrap_or(&normal_v), |p| {
-                    let layouts = super::program_image::manager::analysis::<super::program_image::layouts::Layouts>(&p.v).ok();
+                    let layouts = std::cell::OnceCell::new();
                     let keys = |rel: &str| -> Vec<Vec<usize>> {
+                        let layouts = layouts.get_or_init(|| super::program_image::manager::analysis::<super::program_image::layouts::Layouts>(&p.v).ok());
                         let (Some(l), Some(id)) = (layouts.as_deref(), p.v.rel(rel)) else { return Vec::new() };
                         l.of(id).filter_map(|f| match f {
                             crate::code_rule_dsl::logic::front::LayoutFact::Key(cols) => Some(cols.iter().copied().collect()),

@@ -2355,7 +2355,7 @@ pub fn with_options(digest: [u8; 32], options: &serde_json::Value) -> [u8; 32] {
 /// its text (a phase's exports). The rows' order is not part of it.
 /// Order-independent digest of one relation's rows, streaming values directly into SHA-256 without `format!("{r:?}")`
 /// string allocations (parallelized for large relations).
-fn rel_rows_digest(rows: &[Vec<crate::code_rule_dsl::logic::front::Value>]) -> [u8; 32] {
+pub fn rel_rows_digest(rows: &[Vec<crate::code_rule_dsl::logic::front::Value>]) -> [u8; 32] {
     use crate::code_rule_dsl::logic::front::Value;
     let hash_row = |row: &Vec<Value>| -> [u8; 32] {
         let mut h = Sha256::new();

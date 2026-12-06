@@ -5,6 +5,7 @@ once idle.
     guests                 each guest: its machine, state, size, and when it stops
     guests start NAME      start it (sized from its machine's memory now) and wait until it answers
     guests stop NAME       stop it, if nothing of the farm's runs there
+    guests adopt NAME      a guest started outside the farm made the farm's: stopped once idle, as its own
     guests watch           stop each guest once idle; run by this Mac's LaunchAgent (setup)
 """
 import os
@@ -43,6 +44,12 @@ def main(argv):
         return 0
     if argv[0] == "watch":
         return guest.watch()
+    if argv[0] == "adopt" and len(argv) == 2:
+        if not any(b["name"] == argv[1] for b in guest.guests()):
+            sys.exit(f"guests: no guest {argv[1]}")
+        guest.update(argv[1], ours=True, why=None, last_busy=time.time())
+        print(f"guests: {argv[1]} is the farm's: it stops once idle {guest.IDLE_MINUTES} min (or its entry's idle_minutes)")
+        return 0
     if argv[0] in ("start", "stop") and len(argv) == 2:
         why = guest.start(argv[1], "asked for") if argv[0] == "start" else guest.stop(argv[1], "asked for")
         if why:

@@ -40,10 +40,11 @@ crate::params! {
 /// tape's bytes alone: a kernel makes it from the tape's header where the tape lies (`<ukl/delta/rr.h>`'s `rr_of`).
 pub const VIEW_WORDS: usize = 34;
 
-/// K-form's step kinds, which a pass writes as symbols: an atom, a negated atom, a comparison, and a function's call
+/// K-form's step kinds, which a pass writes as symbols: an atom, a negated atom, a comparison, a function's call
 /// (`fn`: `v = @f(a, …)` or `v = a + b`, its arguments `0..`, its result argument −1; the *Incremental Primitives* page,
-/// §9).
-pub const STEP_KINDS: [&str; 4] = ["atom", "not", "cmp", "fn"];
+/// §9), and an aggregate (`agg`: named by its operator, its value argument 0, its result argument −1, its body's
+/// literals keyed under it; §11).
+pub const STEP_KINDS: [&str; 5] = ["atom", "not", "cmp", "fn", "agg"];
 
 /// The slots.
 const SOURCE: usize = 0;
@@ -82,9 +83,9 @@ pub const LANG_EXTRA: u32 = 1 << 31;
 
 /// The names the scan interns once, in order: the language's kinds and fields, the names a call of a function may use
 /// (`functions::names`), the names `chains` compares (the views and the comparisons' operators: `chains::CHAIN_NAMES`),
-/// and K-form's step kinds, last.
+/// K-form's step kinds, and the aggregates' operators R14 maintains (`chains::AGG_OPS`), last.
 pub fn language_names() -> impl DoubleEndedIterator<Item = &'static str> + Clone {
-    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::functions::names().map(|n| n.0)).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS)
+    KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).copied().filter(|n| !n.is_empty()).chain(crate::functions::names().map(|n| n.0)).chain(crate::chains::CHAIN_NAMES).chain(STEP_KINDS).chain(crate::chains::AGG_OPS)
 }
 
 /// The `.rerail` language's table, by code number: each code's kind and field (`entry_kind_field`'s) and whether it

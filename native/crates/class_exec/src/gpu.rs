@@ -69,11 +69,6 @@ pub struct GpuExecutionReport {
 }
 
 #[inline]
-fn trace_gpu() -> bool {
-    std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some()
-}
-
-#[inline]
 fn check_gpu() -> bool {
     std::env::var_os("RERAIL_CONE_GPU_CHECK").is_some()
 }
@@ -2315,8 +2310,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
 ) -> anyhow::Result<GpuExecutionReport> {
     const MIN_GPU_ROWS: u64 = 4_096;
     const MIN_GPU_WORK: u64 = 25_000;
-    const COLD_UKL_ROWS: u64 = 65_536;
-    const COLD_UKL_WORK: u64 = 250_000;
+    const REC_COLD_UKL_ROWS: u64 = 16_384;
+    const COLD_UKL_ROWS: u64 = 32_768;
+    const COLD_UKL_WORK: u64 = 150_000;
 
     let t0 = Instant::now();
     let shared_cache;
@@ -2328,10 +2324,27 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
     };
     let want_gpu = gpu_fraction_override.is_none_or(|f| f > 0.0);
-    let (wave_min, wave_cold) = if honor_work_floor && !force_general_ukl {
-        (MIN_GPU_ROWS, COLD_UKL_ROWS)
+    let (wave_min, wave_cold, rec_cold) = if honor_work_floor && !force_general_ukl {
+        (MIN_GPU_ROWS, COLD_UKL_ROWS, REC_COLD_UKL_ROWS)
     } else {
-        (0, 0)
+        (0, 0, 0)
+    };
+    let trace_gpu = |kind: &str, rep: &GpuExecutionReport| {
+        if rep.gpu_launches > 0
+            && std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some_and(|v| !v.is_empty() && v != "0")
+        {
+            eprintln!(
+                "[cone-gpu] kind={kind} cone={} target={} gpu_rows={} cpu_rows={} merged={} launches={} gpu_ms={:.2} wall_ms={:.2}",
+                plan.name,
+                rep.decision.target,
+                rep.gpu_rows,
+                rep.cpu_rows,
+                rep.merged_rows,
+                rep.gpu_launches,
+                rep.gpu_seconds * 1e3,
+                rep.wall_ns as f64 / 1e6,
+            );
+        }
     };
     // Recursive cones: stay GPU-resident across delta rounds via `join_classes::device` or general `ukl_cone`!
     // Check scan-row floor BEFORE calling `gpu_available()` so small strata never pay ~140ms Metal cold init!
@@ -2354,16 +2367,14 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if !force_general_ukl
                 && let Some(rep) = run_cone_recursive_gpu(plan, at)?
             {
-                if trace_gpu() {
-                    eprintln!("[cone_gpu] rec_built name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
-                }
+                trace_gpu("rec-built", &rep);
                 return Ok(rep);
             }
             let all_compiled = seeds
                 .iter()
                 .chain(steps.iter())
                 .all(|&pi| active_cache.is_kernel_compiled(plan.digest, pi));
-            let needed = if all_compiled { wave_min } else { wave_cold.max(wave_min) };
+            let needed = if all_compiled { wave_min } else { rec_cold.max(wave_min) };
             let mut seed_scan: u64 = 0;
             if needed > 0 {
                 for &pi in seeds {
@@ -2381,11 +2392,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
                     gpu_available()
                 };
                 if has_dev
-                    && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, wave_cold)?
+                    && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, rec_cold)?
                 {
-                    if trace_gpu() {
-                        eprintln!("[cone_gpu] rec_ukl name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
-                    }
+                    trace_gpu("rec-ukl", &rep);
                     return Ok(rep);
                 }
             }
@@ -2420,9 +2429,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if has_dev
                 && let Some(rep) = run_cone_wave_ukl_gated(plan, roots, at, active_cache, wave_min, wave_cold)?
             {
-                if trace_gpu() {
-                    eprintln!("[cone_gpu] wave_ukl name={} roots={} rows={} launches={}", plan.name, roots.len(), rep.merged_rows, rep.gpu_launches);
-                }
+                trace_gpu("wave-ukl", &rep);
                 return Ok(rep);
             }
         }
@@ -2450,9 +2457,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             t0,
         )?
     {
-        if trace_gpu() {
-            eprintln!("[cone_gpu] multi_wave name={} roots={} gpu={} cpu={} merged={}", plan.name, roots.len(), rep.gpu_rows, rep.cpu_rows, rep.merged_rows);
-        }
+        trace_gpu("multi-wave", &rep);
         return Ok(rep);
     }
 
@@ -2716,21 +2721,8 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
     }
     let wall_ns = t0.elapsed().as_nanos() as u64;
-    if trace_gpu() {
-        eprintln!(
-            "[cone_gpu] single_{} name={} target={} split={}/{} gpu={} cpu={} merged={}",
-            if used_general_ukl { "ukl" } else { "built" },
-            plan.name,
-            effective_target,
-            decision.split,
-            total_rows,
-            gpu_rows,
-            cpu_rows,
-            merged_rows
-        );
-    }
     at.count().exec(&plan.name, plan.pipelines.len() as u64, 1, u64::from(merged_rows), wall_ns);
-    Ok(GpuExecutionReport {
+    let rep = GpuExecutionReport {
         decision,
         gpu_rows,
         cpu_rows,
@@ -2738,5 +2730,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         gpu_launches: gout.launches,
         gpu_seconds: gout.seconds,
         wall_ns,
-    })
+    };
+    trace_gpu(if used_general_ukl { "single-ukl" } else { "single-built" }, &rep);
+    Ok(rep)
 }

@@ -23,12 +23,12 @@ pub unsafe fn wave_semi_count_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "wave_semi_count: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 425472);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 452608);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (7, 2304, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, false), (18, 5120, 8, true), (20, 5632, 8, true), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, false), (14, 4096, 8, true), (15, 4352, 8, true), (16, 4608, 8, true), (17, 4864, 8, true), (18, 5120, 8, true), (20, 5632, 8, true), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i36b3b4e6f6cd5a8e(cx);
+		i7a055fbff9813528(cx);
 	}
 }

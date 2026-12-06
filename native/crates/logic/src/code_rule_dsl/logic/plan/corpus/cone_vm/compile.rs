@@ -2285,6 +2285,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         tape_schema.sparse_root_kinds = sparse_kinds;
     }
 
+    let stratum_dead_rels = compute_stratum_dead_rels(rels.len(), &exit_rel_ids, &strata_plans, &stratum_req_rels);
+
     Ok(CompiledCone {
         name,
         digest: disc.digest,
@@ -2301,11 +2303,108 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         strata: strata_plans,
         stratum_req_kinds,
         stratum_req_rels,
+        stratum_dead_rels,
         dyn_matchers: std::sync::RwLock::new(FxHashMap::default()),
         global_cache: std::sync::Mutex::new(Vec::new()),
         worker_pool: std::sync::Mutex::new(Vec::new()),
         code_tables: std::sync::RwLock::new(Vec::new()),
     })
+}
+
+/// Computes, for each stratum `si`, the internal non-exit relations whose final read/write occurs at `si`.
+/// Releasing those stores immediately after `si` bounds per-worker peak memory to the cone's live cut width.
+fn compute_stratum_dead_rels(
+    nrels: usize,
+    exit_rel_ids: &[usize],
+    strata: &[StratumPlan],
+    stratum_req_rels: &[Vec<usize>],
+) -> Vec<Vec<usize>> {
+    let mut is_exit = vec![false; nrels];
+    for &r in exit_rel_ids {
+        if r < nrels {
+            is_exit[r] = true;
+        }
+    }
+    let mut last_use: Vec<Option<usize>> = vec![None; nrels];
+    let touch = |last_use: &mut [Option<usize>], r: usize, si: usize| {
+        if r < last_use.len() {
+            last_use[r] = Some(last_use[r].map_or(si, |prev| prev.max(si)));
+        }
+    };
+    let touch_ops = |last_use: &mut [Option<usize>], ops: &[Op], si: usize| {
+        for op in ops {
+            match op {
+                Op::ScanRel { rel_id, .. }
+                | Op::ProbeRel { rel_id, .. }
+                | Op::AntiRel { rel_id, .. }
+                | Op::AggRel { rel_id, .. }
+                | Op::AggStrJoin { rel_id, .. } => touch(last_use, *rel_id, si),
+                _ => {}
+            }
+        }
+    };
+    for (si, sp) in strata.iter().enumerate() {
+        for &r in &stratum_req_rels[si] {
+            touch(&mut last_use, r, si);
+        }
+        match sp {
+            StratumPlan::NonRecursive { heads, rules } => {
+                for &h in heads {
+                    touch(&mut last_use, h, si);
+                }
+                for rule in rules {
+                    touch(&mut last_use, rule.head_rel, si);
+                    touch_ops(&mut last_use, &rule.ops, si);
+                }
+            }
+            StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
+                for &h in heads {
+                    touch(&mut last_use, h, si);
+                }
+                for rule in seed_rules {
+                    touch(&mut last_use, rule.head_rel, si);
+                    touch_ops(&mut last_use, &rule.ops, si);
+                }
+                for rule in rec_rules {
+                    touch(&mut last_use, rule.head_rel, si);
+                    touch_ops(&mut last_use, &rule.ops, si);
+                    for (d_rel, d_ops) in &rule.delta_variants {
+                        touch(&mut last_use, *d_rel, si);
+                        touch_ops(&mut last_use, d_ops, si);
+                    }
+                }
+            }
+            StratumPlan::KeyedWalk(kw) => {
+                touch(&mut last_use, kw.walk_rel, si);
+                touch(&mut last_use, kw.step_rel, si);
+                for g in &kw.step_guards {
+                    for &(r, _) in &g.pos_guards {
+                        touch(&mut last_use, r, si);
+                    }
+                    for &(r, _) in &g.neg_guards {
+                        touch(&mut last_use, r, si);
+                    }
+                }
+                for rule in &kw.seed_rules {
+                    touch(&mut last_use, rule.head_rel, si);
+                    touch_ops(&mut last_use, &rule.ops, si);
+                }
+                for rule in &kw.post_rules {
+                    touch(&mut last_use, rule.head_rel, si);
+                    touch_ops(&mut last_use, &rule.ops, si);
+                }
+            }
+        }
+    }
+    let mut dead_after: Vec<Vec<usize>> = vec![Vec::new(); strata.len()];
+    for (r, slot) in last_use.into_iter().enumerate() {
+        if !is_exit[r]
+            && let Some(si) = slot
+        {
+            dead_after[si].push(r);
+        }
+    }
+    dead_after
 }
 
 /// Computes per-stratum upstream-relation guards: for a non-exit single-head stratum `si` producing `h`, if EVERY

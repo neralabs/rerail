@@ -91,16 +91,23 @@ impl FreeRoom {
 
 impl Room for FreeRoom {
     fn region(&self, bytes: usize, align: usize, name: &'static str) -> Region {
+        // Room for the chunk the free list takes for `bytes` (its class, a power of two), aligned to its size up to
+        // `ALIGN_MAX` past the block's first byte, and a page.
+        let size = crate::free::class_of(bytes).1;
+        let need = size + align.max(size.min(crate::free::ALIGN_MAX)) + 4096;
+        // Oversized regions (>= 8 MiB) get their own exact-sized block so they unmap cleanly back to the OS on drop
+        // (lowering both phys_footprint and macOS ru_maxrss) and never evict the thread's warm 64 MiB open block.
+        if size >= (8 << 20) {
+            let b = Arc::new(Block::anon(crate::block::kind::FACTS, need).with_free_list());
+            let r = Mutable::alloc_aligned(&b, bytes, align, name).unwrap_or_else(|| panic!("a new block holds no {bytes} bytes for {name}"));
+            return region_of(r, self.counted(name, bytes));
+        }
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = &*open
             && let Some(r) = Mutable::alloc_aligned(b, bytes, align, name)
         {
             return region_of(r, self.counted(name, bytes));
         }
-        // Room for the chunk the free list takes for `bytes` (its class, a power of two), aligned to its size up to
-        // `ALIGN_MAX` past the block's first byte, and a page.
-        let size = crate::free::class_of(bytes).1;
-        let need = size + align.max(size.min(crate::free::ALIGN_MAX)) + 4096;
         let b = Arc::new(Block::anon(crate::block::kind::FACTS, self.block.max(need)).with_free_list());
         let r = Mutable::alloc_aligned(&b, bytes, align, name).unwrap_or_else(|| panic!("a new block holds no {bytes} bytes for {name}"));
         *open = Some(b);

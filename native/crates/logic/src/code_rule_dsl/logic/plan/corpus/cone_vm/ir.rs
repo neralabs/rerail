@@ -463,6 +463,9 @@ pub struct CompiledCone {
     /// one earlier-computed relation in `stratum_req_rels[si]` is non-empty (e.g., `tp_decl` / `tp_decl_id` require
     /// `tp_owner`, which is empty on 99.9% of Python files!).
     pub stratum_req_rels: Vec<Vec<usize>>,
+    /// Internal non-exit relations whose last consumer finishes at stratum `si`, released immediately after `si`
+    /// so peak per-worker memory scales with live cross-stratum width rather than total cone relation count.
+    pub stratum_dead_rels: Vec<Vec<usize>>,
     /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!

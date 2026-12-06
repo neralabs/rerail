@@ -3151,50 +3151,34 @@ pub(super) fn handed_down_digest() -> Option<[u8; 32]> {
     crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| {
         let (name, facts, blocks) = h.0.last()?;
         let mut hasher = sha2::Sha256::new();
-        hasher.update(b"rerail.handed-down/v2\0");
+        // v3: hash every handed-down relation with the same order-independent row digest whether it arrives as
+        // `Vec<Vec<Value>>` (`rel_rows_digest`) or as a zero-copy `BlockExport` (`block_rows_digest`), so Cold
+        // Round 2 (`asks_blocks`) and Warm Round 1 (persisted `asks` rows) share the same run-frame key and reuse
+        // prior phase-export `.blk` layers without rewriting them.
+        hasher.update(b"rerail.handed-down/v3\0");
         hasher.update(name.as_bytes());
         hasher.update([0]);
-        for (rel, rows) in facts.iter() {
-            if blocks.contains_key(rel) {
-                continue;
-            }
-            hasher.update([b'f']);
-            hasher.update((rel.len() as u64).to_le_bytes());
-            hasher.update(rel.as_bytes());
-            hasher.update((rows.len() as u64).to_le_bytes());
-            for row in rows {
-                hasher.update((row.len() as u64).to_le_bytes());
-                for v in row {
-                    match v {
-                        Value::Str(s) => {
-                            hasher.update([b's']);
-                            hasher.update((s.len() as u64).to_le_bytes());
-                            hasher.update(s.as_bytes());
-                        }
-                        Value::Int(i) => {
-                            hasher.update([b'i']);
-                            hasher.update(i.to_le_bytes());
-                        }
-                        Value::Branded(a) => {
-                            hasher.update([b'b']);
-                            hasher.update(a.value().to_le_bytes());
-                        }
-                    }
-                }
-            }
-        }
-        if !blocks.is_empty() {
-            let store = reading_store();
-            let atoms = store.as_ref().map(|s| s.atoms_handle());
-            for (rel, block) in blocks.iter() {
-                hasher.update([b'k']);
-                hasher.update((rel.len() as u64).to_le_bytes());
-                hasher.update(rel.as_bytes());
+        let store = (!blocks.is_empty()).then(reading_store).flatten();
+        let atoms = store.as_ref().map(|s| s.atoms_handle());
+        let rels: BTreeSet<&str> = facts.keys().chain(blocks.keys()).map(String::as_str).collect();
+        for rel in rels {
+            if let Some(block) = blocks.get(rel) {
                 if let Some(a) = &atoms {
+                    hasher.update([b'r']);
+                    hasher.update((rel.len() as u64).to_le_bytes());
+                    hasher.update(rel.as_bytes());
                     hasher.update(super::memo::block_rows_digest(block, a));
                 } else {
+                    hasher.update([b'k']);
+                    hasher.update((rel.len() as u64).to_le_bytes());
+                    hasher.update(rel.as_bytes());
                     hasher.update((block.row_count() as u64).to_le_bytes());
                 }
+            } else if let Some(rows) = facts.get(rel) {
+                hasher.update([b'r']);
+                hasher.update((rel.len() as u64).to_le_bytes());
+                hasher.update(rel.as_bytes());
+                hasher.update(super::memo::rel_rows_digest(rows));
             }
         }
         Some(hasher.finalize().into())

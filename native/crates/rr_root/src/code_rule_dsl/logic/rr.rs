@@ -389,7 +389,7 @@ impl Text {
         let checked: Statements = own.iter().filter(|s| !(matches!(s.what(), Some(S::Clause)) && !s.has_body())).collect();
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
         check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
-        closed_program(&files, &own)?;
+        scoped.check_closed(&files, &own)?;
         let own: Statements = own.into_iter().filter(|s| !is_include(s)).collect();
         // Its rules written as a version in the walk (decision 0377 step 3).
         let linked = lower::link_seeded_parts(lower::lower_module_seeded_written(own, &scoped.seeds)?, &scoped.seeds)?;
@@ -397,10 +397,7 @@ impl Text {
         // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
         // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
         // (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request.
-        let declared: BTreeSet<String> = files.iter().flat_map(|(_, _, f)| f.iter()).filter_map(|s| match s.what()? {
-            S::Decl(name) | S::Violation(name) => Some(name.to_owned()),
-            _ => None,
-        }).collect();
+        let declared = scoped.declared(&files).clone();
         // A fact adds as a rule does (`lit_repr_threshold(16384).`): left out, the library's readers read the library's
         // relation without it, and found nothing in a pack (PR #508's 363b91c0b, t47).
         let asked: BTreeSet<String> = version
@@ -594,6 +591,10 @@ pub struct Scoped {
     /// The scope's program as a version (its seeds' header), made once: each program lowered in the scope starts from
     /// it (`link_seeded_version`).
     version: std::sync::OnceLock<std::sync::Arc<super::program_image::Version>>,
+    /// Precomputed closed-heads table over the scope's library files, made once across all programs in the scope.
+    open: std::sync::OnceLock<std::collections::HashMap<String, (PathBuf, bool)>>,
+    /// Precomputed set of all relations declared or violated in the scope's library files, made once per scope.
+    declared: std::sync::OnceLock<BTreeSet<String>>,
 }
 
 impl Scoped {
@@ -604,6 +605,32 @@ impl Scoped {
         }
         let v = self.seeds.version()?;
         Ok(std::sync::Arc::clone(self.version.get_or_init(|| v)))
+    }
+
+    fn check_closed(&self, files: &SharedFiles, own: &Statements) -> Result<(), Error> {
+        let open = self.open.get_or_init(|| {
+            let mut m = std::collections::HashMap::new();
+            for (path, _, file) in files {
+                for (rel, ext) in declared_in(file) {
+                    m.entry(rel).or_insert((path.clone(), ext));
+                }
+            }
+            m
+        });
+        closed_heads_owned("the program", own, open)
+    }
+
+    fn declared(&self, files: &SharedFiles) -> &BTreeSet<String> {
+        self.declared.get_or_init(|| {
+            files
+                .iter()
+                .flat_map(|(_, _, f)| f.iter())
+                .filter_map(|s| match s.what()? {
+                    S::Decl(name) | S::Violation(name) => Some(name.to_owned()),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     /// The alias a program of text `src` lowered in this scope is kept under as its image.
@@ -638,7 +665,7 @@ impl Library {
     /// The scope of a program whose library files are `files`, seeded.
     pub fn scoped(&self, files: &[PathBuf]) -> Scoped {
         let (scope, keys) = self.scope(files);
-        Scoped { keys, seeds: lower::seeds(&scope), version: Default::default() }
+        Scoped { keys, seeds: lower::seeds(&scope), version: Default::default(), open: Default::default(), declared: Default::default() }
     }
 
     /// The modules a program whose library files are `files` reads: those all of whose files it includes, in order,
@@ -765,6 +792,23 @@ fn closed_heads(file: &str, statements: &Statements, open: &std::collections::Ha
     // `python/references.rerail`'s `reference_edge`) is that file's to derive, as `check_names` allows it.
     // Such a relation is `extensible` too (its table stated empty where nothing states it, decision 0677), but only
     // the files DERIVED_BY names derive it.
+    let derives = |h: &str| DERIVED_BY.iter().any(|(rel, by)| *rel == h && library().join(by).canonical().is_ok_and(|by| by == Path::new(file)));
+    let derived_by = |h: &str| DERIVED_BY.iter().any(|(rel, _)| *rel == h);
+    for s in statements {
+        for h in s.heads().into_iter().filter(|h| !own.contains(*h) && !derives(h)) {
+            if let Some((home, extensible)) = open.get(h)
+                && (!extensible || derived_by(h))
+            {
+                let why = if *extensible { "and derived only by the files `rr::DERIVED_BY` names (decision 0483)" } else { "and not `extensible`: a file that includes it adds no rules or facts to it (decision 0263)" };
+                return Err(Error::Syntax(format!("{file}:{}: `{h}` is declared in {}, {why}", s.line(), home.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn closed_heads_owned(file: &str, statements: &Statements, open: &std::collections::HashMap<String, (PathBuf, bool)>) -> Result<(), Error> {
+    let own: BTreeSet<String> = declared_in(statements).map(|(n, _)| n).collect();
     let derives = |h: &str| DERIVED_BY.iter().any(|(rel, by)| *rel == h && library().join(by).canonical().is_ok_and(|by| by == Path::new(file)));
     let derived_by = |h: &str| DERIVED_BY.iter().any(|(rel, _)| *rel == h);
     for s in statements {

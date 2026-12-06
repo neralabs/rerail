@@ -228,6 +228,15 @@ impl<'a> P<'a> {
     pub(super) fn user_type_f(&mut self, field: u8) -> R<()> {
         let n = self.open_field(K::UserType, field);
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::BREAK | w::CONTINUE | w::THROW
+                )
+            {
+                return self.refuse();
+            }
             self.ident_as(K::TypeIdentifier, f::NONE)?;
             if self.peek() == T::Lt && self.touching() {
                 self.type_arguments()?;

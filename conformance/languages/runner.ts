@@ -1,11 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { isPackFixture, packFixtureAbsence, requirePackFixture, samplesTree } from "../../scripts/s3/pack-fixtures.mjs";
 import { LABELS_SUFFIX, SAMPLE_ID, sampleLabelsSchema } from "../../scripts/samples/format.js";
-import type { CodeRuleSourceLanguage, RrDescription } from "../../src/engine/index.js";
-import type { RrRunResult } from "../../src/engine/native/native.js";
+import type { CodeRuleSourceLanguage } from "../../src/engine/index.js";
 import {
   languageFor,
   encodeCodeRuleWorkspaceRequest,
@@ -21,7 +19,6 @@ import {
   UNREAD_FAILURE_HEAD,
 } from "../../src/engine/index.js";
 import { capabilitiesJson, INFORMATIONAL_FAILURE_CODES } from "../engine.js";
-import { inScope } from "../rerail-pack-rules.js";
 import {
   fixturesDirectory,
   fixturesExpectedPath,
@@ -251,13 +248,7 @@ interface CompiledRule {
   policyId: string;
   /** The code rule document's text, for its applicability probe (`applicabilityProbe`). */
   document: string;
-  /** A JSON port's code rule, compiled for the workspace path; none for a `.rerail` port. */
-  readonly compiled?: NativeCompiledCodeRuleDsl;
-  /**
-   * A port written in `.rerail` (R13 §7b: a rule whose logic no regular pattern says): its file and the scope it states
-   * (`describeRr`). It runs through `runRr`, as the product runs `.rerail` rules (`evaluateRr`).
-   */
-  readonly rr?: { path: string; include: readonly string[]; exclude: readonly string[] };
+  readonly compiled: NativeCompiledCodeRuleDsl;
 }
 
 const codeRuleDocumentSchema = z.object({
@@ -272,22 +263,10 @@ const codeRuleDocumentSchema = z.object({
 function compileRules(loaded: LoadedPack, rules: readonly PackRule[], errors: string[], compiles?: ReadonlySet<string>): CompiledRule[] {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   const seen = new Map<string, string>();
-  return rules.flatMap((rule): CompiledRule[] => {
+  return rules.flatMap(rule => {
     const path = join(loaded.directory, rule.policy);
     try {
       const text = readFileSync(path, "utf8");
-      if (path.endsWith(".rerail")) {
-        const [described] = JSON.parse(runtime.describeRr(JSON.stringify([path]))) as RrDescription[];
-        if (described === undefined) throw new Error("describeRr described nothing");
-        if (!described.ok) throw new Error(described.error);
-        const other = seen.get(described.id);
-        if (other !== undefined) throw new Error(`policy id ${described.id} is also ${other}'s`);
-        seen.set(described.id, rule.id);
-        const others = described.codes.filter(code => code !== rule.upstream.rule);
-        if (others.length > 0) throw new Error(`it reports codes ${others.join(", ")}, not the upstream rule ${rule.upstream.rule}`);
-        if (compiles !== undefined && !compiles.has(rule.id)) return [];
-        return [{ rule, policyId: described.id, document: text, rr: { path, include: described.scope.include, exclude: described.scope.exclude } }];
-      }
       const document = codeRuleDocumentSchema.parse(JSON.parse(text));
       const other = seen.get(document.id);
       if (other !== undefined) throw new Error(`policy id ${document.id} is also ${other}'s`);
@@ -457,8 +436,6 @@ function unitLanguageRules(oneLanguage: boolean): (rules: readonly CompiledRule[
     if (oneLanguage && key !== last) cache.clear();
     last = key;
     return rules.flatMap(entry => {
-      // A `.rerail` port states no ECMA languageOptions: it runs as written.
-      if (entry.rr !== undefined) return [entry];
       const cacheKey = `${entry.policyId}\0${key}`;
       let compiled = cache.get(cacheKey);
       if (compiled === undefined) {
@@ -595,11 +572,6 @@ export function applicabilityProbe(documentText: string): string | undefined {
 
 /** The paths of `files` the rule's applicability probe reports: where its scope and `file` conditions admit it. */
 async function admittedPaths(entry: CompiledRule, files: readonly SourceFile[], judged: readonly string[], errors: string[]): Promise<ReadonlySet<string>> {
-  // A `.rerail` port's run selects files by the scope it states, and nothing else: a clean sample counts where it admits it.
-  if (entry.rr !== undefined) {
-    const scope = entry.rr;
-    return new Set(judged.filter(path => inScope(scope, path)));
-  }
   const probe = applicabilityProbe(entry.document);
   if (probe === undefined) return new Set(judged);
   let compiled: NativeCompiledCodeRuleDsl;
@@ -694,57 +666,8 @@ function pinnedExpectedFindings(loaded: LoadedPack, tool: string, path: string):
 async function evaluateApart(rules: readonly CompiledRule[], files: readonly SourceFile[], root?: string): Promise<[CompiledRule[], Evaluation][]> {
   const groups = [rules.filter(entry => !isCandidate(entry.rule)), rules.filter(entry => isCandidate(entry.rule))].filter(group => group.length > 0);
   const evaluations: [CompiledRule[], Evaluation][] = [];
-  for (const group of groups) evaluations.push([group, await evaluateRules(group, files, root)]);
+  for (const group of groups) evaluations.push([group, await evaluateWorkspace(group.map(entry => entry.compiled), files, root)]);
   return evaluations;
-}
-
-/** `rules` over `files`: the JSON ports in one workspace (`evaluateWorkspace`), the `.rerail` ports in one run (`evaluateRr`). */
-async function evaluateRules(rules: readonly CompiledRule[], files: readonly SourceFile[], root?: string): Promise<Evaluation> {
-  const compiled = rules.flatMap(entry => (entry.compiled === undefined ? [] : [entry.compiled]));
-  const rr = rules.filter(entry => entry.rr !== undefined);
-  const parts: Evaluation[] = [];
-  if (compiled.length > 0) parts.push(await evaluateWorkspace(compiled, files, root));
-  if (rr.length > 0) parts.push(await evaluateRr(rr, files));
-  return { violations: parts.flatMap(part => part.violations), failures: parts.flatMap(part => part.failures), ms: parts.reduce((ms, part) => ms + part.ms, 0) };
-}
-
-/**
- * The `.rerail` ports of `rules` over `files`, through `runRr`, as the product runs `.rerail` rules: the files are
- * written at their paths under a root of the run's own (a fixture's text may come from the pulled test data, not
- * the fixtures directory), and each finding enters the evaluation as a workspace violation of its policy, each failed
- * policy's run as a failure of it.
- */
-async function evaluateRr(rules: readonly CompiledRule[], files: readonly SourceFile[]): Promise<Evaluation> {
-  const started = performance.now();
-  const directory = mkdtempSync(join(tmpdir(), "rerail-conformance-rr-"));
-  try {
-    const root = join(directory, "root");
-    const out = join(directory, "out");
-    mkdirSync(root, { mode: 0o700 });
-    mkdirSync(out, { mode: 0o700 });
-    for (const file of files) {
-      const to = join(root, file.path);
-      mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-      writeFileSync(to, file.source);
-    }
-    const policies = rules.flatMap(entry => (entry.rr === undefined ? [] : [entry.rr.path]));
-    const request = { root, policies, out, inputFiles: files.map(file => file.path) };
-    const result = JSON.parse(await loadNativeBinding().CodeRuleDslRuntime.runRr(JSON.stringify(request))) as RrRunResult;
-    const byPath = new Map(rules.flatMap(entry => (entry.rr === undefined ? [] : [[entry.rr.path, entry.policyId] as const])));
-    const violations: Page["violations"] = result.findings.map(finding => ({
-      ruleId: finding.policy,
-      code: finding.code,
-      path: finding.path,
-      ...(finding.span === null ? {} : { span: { startByte: finding.span.startByte, startLine: finding.span.startLine, startColumn: finding.span.startColumn } }),
-    }));
-    const failures: Page["failures"] = result.failures.map(failure => {
-      const ruleId = failure.policy === null ? undefined : byPath.get(failure.policy);
-      return { ...(ruleId === undefined ? {} : { ruleId }), code: "rr-run-failed", message: failure.message };
-    });
-    return { violations, failures, ms: performance.now() - started };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 }
 
 /**
@@ -989,7 +912,7 @@ function planSamples(
         group: "",
         run: async () => {
           const errors: string[] = [];
-          const evaluation = await evaluateRules([entry], all);
+          const evaluation = await evaluateWorkspace([entry.compiled], all);
           const syntaxErrors = await syntaxErrorLocations(loaded, evaluation, all);
           const admitted = clean.length > 0 ? await admittedPaths(entry, all, clean, errors) : undefined;
           return { errors, workspaces: [{ rules: [entry.rule.id], evaluation, syntaxErrors }], ...(admitted === undefined ? {} : { admitted }) };

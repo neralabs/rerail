@@ -1680,19 +1680,33 @@ impl UklConeCache {
             self.order_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(ob.clone());
         }
-        let mut cols = need_cols;
-        for c in 0..rel.k {
-            if !cols.contains(&c) {
-                cols.push(c);
+        // Share the exact same `LocalOrder` / `LocalOrderBlock` with CPU `runner`/`aot` via `rel.shared_orders`!
+        let (ob, built_new) = if let Some((ord, built)) = rel.get_or_build_order_exact(key_cols, range_col) {
+            let ob = ord
+                .order_block()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?;
+            (ob, built)
+        } else {
+            let mut cols = need_cols;
+            for c in 0..rel.k {
+                if !cols.contains(&c) {
+                    cols.push(c);
+                }
             }
+            let mut ord = LocalOrder::key_led_with_keys(cols, key_cols.len());
+            ord.sync(&rel.rows, rel.k, rel.n as u32);
+            let ob = ord
+                .order_block()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?;
+            (ob, true)
+        };
+        if built_new {
+            self.order_builds.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.order_hits.fetch_add(1, Ordering::Relaxed);
         }
-        let mut ord = LocalOrder::key_led_with_keys(cols, key_cols.len());
-        ord.sync(&rel.rows, rel.k, rel.n as u32);
-        let ob = ord
-            .order_block()
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?;
-        self.order_builds.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.orders.write() {
             // Opportunistically evict entries whose `Facts` block has already been dropped.
             if guard.len() > 1024 {

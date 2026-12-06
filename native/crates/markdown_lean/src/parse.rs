@@ -653,7 +653,7 @@ impl<'a> P<'a> {
                         // The destination ends; a title may follow on the next line. The state
                         // before the break: where the definition ends if it does not.
                         if part == 3 {
-                            if depth > 0 {
+                            if angle || depth > 0 {
                                 return Ok(None);
                             }
                             self.flush_gap(K::LinkDestination);
@@ -671,7 +671,11 @@ impl<'a> P<'a> {
                     _ => fail!(),
                 },
                 Some(t) if t.tok == LINE_ENDING || t.tok == TOKEN_EOF => match part {
-                    3 if depth > 0 => return Ok(None),
+                    3 if angle || depth > 0 => return Ok(None),
+                    // `tree-sitter-markdown`'s grammar has no optional trailing whitespace before `_eof`,
+                    // and its scanner checks EOF before skipping `[ \t]*`, so trailing spaces before EOF
+                    // cannot close a `link_reference_definition`.
+                    4 | 6 if t.tok == TOKEN_EOF && self.at > 0 && matches!(self.byte(self.at - 1), b' ' | b'\t') => fail!(),
                     3 | 4 | 6 => end!(t),
                     _ => fail!(),
                 },

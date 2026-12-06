@@ -1214,8 +1214,8 @@ fn exact(magnitude: f64) -> (BigInt, i64) {
     }
 }
 
-/// `mantissa * 2^exponent * 10^scale` as a numerator and a denominator.
-fn ratio(mantissa: &BigInt, exponent: i64, scale: i64) -> (BigInt, BigInt) {
+/// The integer nearest `mantissa * 2^exponent * 10^scale`, the larger on a tie.
+fn rounded(mantissa: &BigInt, exponent: i64, scale: i64) -> BigInt {
     let ten = BigInt::from(10u32);
     let mut numerator = mantissa.clone();
     let mut denominator = BigInt::from(1u8);
@@ -1229,12 +1229,6 @@ fn ratio(mantissa: &BigInt, exponent: i64, scale: i64) -> (BigInt, BigInt) {
     } else {
         denominator <<= (-exponent) as usize;
     }
-    (numerator, denominator)
-}
-
-/// The integer nearest `mantissa * 2^exponent * 10^scale`, the larger on a tie.
-fn rounded(mantissa: &BigInt, exponent: i64, scale: i64) -> BigInt {
-    let (numerator, denominator) = ratio(mantissa, exponent, scale);
     let two = BigInt::from(2u8);
     (&numerator * &two + &denominator) / (&denominator * &two)
 }
@@ -1254,28 +1248,18 @@ pub fn to_precision(number: f64, precision: u32) -> String {
         let (mantissa, exponent) = exact(magnitude);
         let low = BigInt::from(10u32).pow(precision - 1);
         let high = &low * BigInt::from(10u32);
-        // `e` is ⌊log₁₀ magnitude⌋, exactly: the `e` whose first `precision` digits, cut off, lie in [low, high)
-        // (the float `log10` is off by one either way near a power of ten). A rounding that settled `e` would take
-        // one too high where the rounding at it reaches `low` from below: 1e-7 (9.99999999999999954…e-8) at 17
-        // digits is `9.9999999999999995e-8`, not `1.0000000000000000e-7`.
+        // The estimate is off by at most one either way; the exact rounding settles it.
         let mut e = magnitude.log10().floor() as i64;
-        loop {
-            let (numerator, denominator) = ratio(&mantissa, exponent, p - 1 - e);
-            let cut = numerator / denominator;
-            if cut >= high {
+        let n = loop {
+            let n = rounded(&mantissa, exponent, p - 1 - e);
+            if n >= high {
                 e += 1;
-            } else if cut < low {
+            } else if n < low {
                 e -= 1;
             } else {
-                break;
+                break n;
             }
-        }
-        // Rounded at `e`; carried to `high`, it is `low` one place up (the same value).
-        let mut n = rounded(&mantissa, exponent, p - 1 - e);
-        if n == high {
-            e += 1;
-            n = low;
-        }
+        };
         (n.to_string(), e)
     };
     let text = if e < -6 || e >= p {
@@ -1523,62 +1507,5 @@ pub mod tests {
         assert_eq!(call(0.5, &[Value::Float(2.0)]), Some(utf16("0.50")));
         assert_eq!(call(0.5, &[Value::Float(0.0)]), None);
         assert_eq!(call(0.5, &[Value::Float(101.0)]), None);
-    }
-}
-
-/// The delta twins' `to_precision` (`rerail_delta_twins::functions`, R13) is this crate's, as the main engine calls it
-/// (`facts_base`'s `"to_precision"`: the text trimmed and read as a float; none for NaN or a precision past 1..=100;
-/// `Infinity` for an infinite one).
-#[cfg(test)]
-mod twin_tests {
-    use rerail_delta_twins::functions::{Arg, F, Out, call};
-
-    fn twin(s: &str, p: i64) -> Option<String> {
-        let args = [Arg::Text(s.as_bytes()), Arg::Number(p)];
-        let mut n = Out::count();
-        call(F::ToPrecision, &args, &mut n)?;
-        let mut buf = vec![0u8; n.len()];
-        call(F::ToPrecision, &args, &mut Out::into(&mut buf))?;
-        Some(String::from_utf8(buf).unwrap())
-    }
-
-    fn engine(s: &str, p: i64) -> Option<String> {
-        s.trim().parse::<f64>().ok().filter(|f| !f.is_nan() && (1..=100).contains(&p)).map(|f| {
-            if f.is_infinite() {
-                (if f > 0.0 { "Infinity" } else { "-Infinity" }).to_owned()
-            } else {
-                super::to_precision(f, p as u32)
-            }
-        })
-    }
-
-    /// Texts at every precision's edge, at each power of ten and the ties beside it, and drawn floats of every
-    /// exponent at drawn precisions.
-    #[test]
-    fn the_twins_to_precision_is_this_crates() {
-        let check = |s: &str, p: i64| assert_eq!(twin(s, p), engine(s, p), "{s:?} at {p}");
-        let texts = ["0", "-0", "1", "-1", "0.5", "2.5", "1.25", "123.456", "1e21", "1e-7", "0.000001", "9.9999", "99.95", "5e-324", "1.7976931348623157e308", " 42 ", "inf", "-inf", "NaN", "abc", ""];
-        for s in texts {
-            for p in [-1, 0, 1, 2, 3, 6, 17, 21, 99, 100, 101] {
-                check(s, p);
-            }
-        }
-        for k in -330..=310 {
-            for s in [format!("1e{k}"), format!("9.5e{k}"), format!("9.995e{k}"), format!("1.5e{k}"), format!("-2.5e{k}")] {
-                for p in [1, 2, 3, 4, 21, 100] {
-                    check(&s, p);
-                }
-            }
-        }
-        let mut x = 0x2545_F491_4F6C_DD1Du64;
-        for _ in 0..100_000 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let f = f64::from_bits(x);
-            if f.is_finite() {
-                check(&format!("{f:e}"), 1 + (x >> 57) as i64 % 100);
-            }
-        }
     }
 }

@@ -694,19 +694,20 @@ impl<'a> State<'a> {
 
     /// Its rows whose `cols` equal `key`, by each layer's indexes (`ProbeIter`).
     pub fn matching(&self, cols: &[ColumnIndex], key: &[i64]) -> ProbeIter<'a> {
-        self.matching_below(cols, key, None)
+        self.matching_within(cols, key, None)
     }
 
-    /// `matching`, where `below` (a column and a bound: a removal check's level cap, 0364) narrows each layer whose
-    /// canonical order or an order sorts the key's rows by that column next to those below the bound
-    /// (`Layer::below_prefix_range`, `Layer::below_order_range`; the joins design pass's §4.8). Its other members' rows
-    /// at or past the bound are still given: the reader's test drops them.
-    pub fn matching_below(&self, cols: &[ColumnIndex], key: &[i64], below: Option<(ColumnIndex, i64)>) -> ProbeIter<'a> {
+    /// `matching`, where `within` (a column and an inclusive range of it: a removal check's level cap, 0364, `MIN..=`
+    /// the level; a range probe's comparison, R14) narrows each layer whose canonical order or an order sorts the key's
+    /// rows by that column next to those in the range (`Layer::range_prefix_range`, `Layer::range_order_range`; the
+    /// joins design pass's §4.8): O(log + the rows in range) a layer. Its other members' rows outside the range are
+    /// still given: the reader's test drops them.
+    pub fn matching_within(&self, cols: &[ColumnIndex], key: &[i64], within: Option<(ColumnIndex, i64, i64)>) -> ProbeIter<'a> {
         assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
         let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
         let k: [i64; MAX_COLS] = core::array::from_fn(|i| key.get(i).copied().unwrap_or(0));
-        let below = below.map(|(c, v)| (c.get() as u16, v));
-        ProbeIter { chain: *self, cs, k, n: cols.len(), below, inner: None, layer: self.head }
+        let within = within.map(|(c, lo, hi)| (c.get() as u16, lo, hi));
+        ProbeIter { chain: *self, cs, k, n: cols.len(), within, inner: None, layer: self.head }
     }
 
     /// Column `c`'s reading (`stats`' rows, ndv and sq; `ukl/delta/price.h`'s `state_reading`): its newest layer's
@@ -759,13 +760,13 @@ impl<'a> State<'a> {
     /// a read, as a hash index's lookup) or all its pairs. Candidates not live, or not of the key past what the index
     /// keys on, are the bound's slack.
     pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
-        self.matching_bound_below(cols, key, None)
+        self.matching_bound_within(cols, key, None)
     }
 
-    /// `matching_bound` of `matching_below`: a layer it narrows, its narrowed run's length.
-    pub fn matching_bound_below(&self, cols: &[ColumnIndex], key: &[i64], below: Option<(ColumnIndex, i64)>) -> u32 {
+    /// `matching_bound` of `matching_within`: a layer it narrows, its narrowed run's length.
+    pub fn matching_bound_within(&self, cols: &[ColumnIndex], key: &[i64], within: Option<(ColumnIndex, i64, i64)>) -> u32 {
         assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
-        let below = below.map(|(c, v)| (c.get() as u16, v));
+        let within = within.map(|(c, lo, hi)| (c.get() as u16, lo, hi));
         let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
         let (cs, ks) = (&cs[..cols.len()], key);
         let mut total = 0usize;
@@ -776,12 +777,12 @@ impl<'a> State<'a> {
             total += match m {
                 Member::Delta(d) => match (!cs.is_empty()).then(|| d.runs.key_first(cs[0] as usize, ks[0])).flatten() {
                     // The bucket's places of the key: its keys compared, as a hash index's lookup compares them, and
-                    // under the cap (`below`), on the row the compare reads.
+                    // within the range (`within`), on the row the compare reads.
                     Some(mut next) => {
                         let mut n = 0;
                         while let Some(i) = next.checked_sub(1) {
                             self.touch(1);
-                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal && below.is_none_or(|(c, v)| m.get(d.start + i, c as usize) < v));
+                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal && within.is_none_or(|(c, lo, hi)| (lo..=hi).contains(&m.get(d.start + i, c as usize))));
                             next = d.runs.key_next(cs[0] as usize, i);
                         }
                         n
@@ -790,9 +791,9 @@ impl<'a> State<'a> {
                 },
                 Member::Layer(l) if !l.may_hold(cs, ks) => 0,
                 Member::Layer(l) => {
-                    if let Some(r) = below.and_then(|(c, v)| l.below_prefix_range(cs, ks, c, v, self.span(&m), &|| self.touch(1))) {
+                    if let Some(r) = within.and_then(|(c, lo, hi)| l.range_prefix_range(cs, ks, c, (lo, hi), self.span(&m), &|| self.touch(1))) {
                         r.len()
-                    } else if let Some(p) = below.and_then(|(c, v)| l.below_order_range(cs, ks, c, v)) {
+                    } else if let Some(p) = within.and_then(|(c, lo, hi)| l.range_order_range(cs, ks, c, (lo, hi))) {
                         p.len()
                     } else if let Some(r) = l.prefix_range_counted(cs, ks, self.span(&m), &|| self.touch(1)) {
                         r.len()
@@ -1014,8 +1015,8 @@ pub struct ProbeIter<'a> {
     cs: [u16; MAX_COLS],
     k: [i64; MAX_COLS],
     n: usize,
-    /// A column and a bound a layer's run is narrowed below (`State::matching_below`).
-    below: Option<(u16, i64)>,
+    /// A column and an inclusive range a layer's run is narrowed to (`State::matching_within`).
+    within: Option<(u16, i64, i64)>,
     inner: Option<(Member<'a>, Candidates<'a>)>,
     layer: Option<Id>,
 }
@@ -1060,16 +1061,16 @@ impl Iterator for ProbeIter<'_> {
                 // index excludes), and each live row of it. A delta's key bucket holds other keys too (its table's load,
                 // not the state's rows): its key's alone. A row of the key killed above is a version no fold has removed
                 // yet: read (`touch`), not walked, and counted as the trace's log-structured work (`unfold`), which the
-                // run's total amortizes. A row of the key at or past the cap (`below`) is none of the probe's key, as a
-                // layer that narrows the cap never gives it: a scan's row, walked; a key bucket's, read alone.
+                // run's total amortizes. A row of the key outside the range (`within`) is none of the probe's key, as
+                // a layer that narrows to the range never gives it: a scan's row, walked; a key bucket's, read alone.
                 let keyed = matches!(ids, Candidates::Keyed { .. });
-                let below = self.below;
+                let within = self.within;
                 for id in ids.by_ref() {
                     self.chain.touch(1);
                     if !span.contains(&id) {
                         continue;
                     }
-                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal && below.is_none_or(|(c, v)| l.get(id, c as usize) < v);
+                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal && within.is_none_or(|(c, lo, hi)| (lo..=hi).contains(&l.get(id, c as usize)));
                     let live = hit && self.chain.holds(l, id) && !self.chain.killed_above(l, id);
                     if live || (!hit && !keyed) {
                         self.chain.walk(1);
@@ -1102,10 +1103,10 @@ impl Iterator for ProbeIter<'_> {
                 continue;
             }
             let chain = self.chain;
-            let below = self.below;
-            let ids = if let Some(r) = below.and_then(|(c, v)| l.below_prefix_range(cs, ks, c, v, chain.span(&m), &|| chain.touch(1))) {
+            let within = self.within;
+            let ids = if let Some(r) = within.and_then(|(c, lo, hi)| l.range_prefix_range(cs, ks, c, (lo, hi), chain.span(&m), &|| chain.touch(1))) {
                 Candidates::Range(r)
-            } else if let Some(p) = below.and_then(|(c, v)| l.below_order_range(cs, ks, c, v)) {
+            } else if let Some(p) = within.and_then(|(c, lo, hi)| l.range_order_range(cs, ks, c, (lo, hi))) {
                 Candidates::Listed(p.iter())
             } else if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
                 Candidates::Range(r)

@@ -13,7 +13,7 @@
 #include <ukl/delta/runs.h>
 #include <ukl/delta/atoms.h>
 #include <ukl/delta/fns.h>
-#include <ukl/delta/rx_fns.h>
+#include <ukl/delta/range.h>
 
 // A frame's tuples and stride, and the byte of tuple `i`'s word `w`.
 UKL_INLINE uint32_t fr_len(CBlk fr) { return U32(fr, FR_N_AT); }
@@ -68,13 +68,21 @@ UKL_INLINE bool wv_scans(CBlk ch, uint32_t s) {
 UKL_INLINE int64_t col_val(CBlk ch, uint32_t e) { return (int64_t)((uint64_t)U32(ch, e + 8u) | (uint64_t)U32(ch, e + 12u) << 32u); }
 
 // The kernel that runs a step of operator `op`: `semi` runs `not` too, `source` the given step, `head` the check.
-UKL_INLINE uint32_t wv_kernel(uint32_t op) { return op == CH_OP_ANTI ? CH_OP_SEMI : op == CH_OP_GIVEN ? CH_OP_SOURCE : op == CH_OP_CHECK ? CH_OP_HEAD : op == CH_OP_ROWS ? CH_OP_MAP : op; }
+UKL_INLINE uint32_t wv_kernel(uint32_t op) { return op == CH_OP_ANTI ? CH_OP_SEMI : op == CH_OP_GIVEN ? CH_OP_SOURCE : op == CH_OP_CHECK ? CH_OP_HEAD : op; }
 UKL_INLINE bool wv_is_end(uint32_t op) { return op == CH_OP_HEAD || op == CH_OP_CHECK; }
 // The kernel that owns a tuple whose step is `s`: its step's, but a chain's end is `filter`'s, which moves it into the
 // ends frame (so `head` runs once a run, over the ends frame, its set the run's).
 UKL_INLINE uint32_t wv_owner(CBlk ch, uint32_t s) { return wv_is_end(st_op(ch, s)) ? CH_OP_FILTER : wv_kernel(st_op(ch, s)); }
 // Whether a head step's relation is counted.
 UKL_INLINE bool st_counted(CBlk ch, uint32_t s) { return (U32(ch, s + 12u) & CH_COUNTED) != 0u; }
+// Whether head step `s` is an aggregate's `group` (R14, S4; the twin's `grouped`): a `count` or `sum` body's head
+// `G(X, w)`, its key `X` (its columns but the last), each derivation's weight `sign · w`.
+UKL_INLINE bool st_grouped(CBlk ch, uint32_t s) {
+    uint32_t op = (U32(ch, s + 12u) & CH_HEAD_AGG_MASK) >> CH_HEAD_AGG_SHIFT;
+    return st_op(ch, s) == CH_OP_HEAD && (op == CH_AGG_COUNT || op == CH_AGG_SUM);
+}
+// A head's key's columns in the set: its row's, a `group`'s `X` (all but the last).
+UKL_INLINE uint32_t st_key_ar(CBlk ch, uint32_t s) { return st_arity(ch, s) - (st_grouped(ch, s) ? 1u : 0u); }
 
 // Node `n`'s parent (NONE: the root), and its place among parent `p`'s counted children.
 UKL_INLINE uint32_t wv_parent(UKL_PRIVATE const Rr* r, uint32_t n) {
@@ -134,7 +142,7 @@ UKL_INLINE int64_t wv_cell(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, uin
 UKL_INLINE int64_t wv_value(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t l) {
     uint32_t f = l & 0xFFu, src = l >> 8u & 0xFFu, c = l >> 16u & 0xFFu;
     if (src == CH_SRC_DOC) return module;
-    if (src == CH_SRC_VALUE) return wv_room_value(r->vals, FT(fin, i, T_COLS + f) + c);
+    if (src == CH_SRC_VALUE) return wv_room_value(r->vals, FT(fin, i, T_COLS + f));
     uint32_t n = (src == CH_VIEW_DOC || f == CH_FCOL_NONE) ? 0u : FT(fin, i, T_COLS + f);
     return wv_cell(ch, r, module, src, n, c);
 }
@@ -228,10 +236,21 @@ UKL_INLINE bool wv_holds(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk 
     return a >= b;
 }
 
-// Whether chain `x` is of the run's stratum (`RL_STRATUM_AT`; every chain is when it names none).
-UKL_INLINE bool wv_of_stratum(CBlk ch, CBlk rels, uint32_t x) {
-    uint32_t s = U32(rels, RL_STRATUM_AT);
-    return s == NONE || U32(ch, wv_chain_at(ch, x) + 12u) == s;
+// Chain `x`'s part of its stratum (R14, S4; the twin's `chain_part`): an aggregate's context's, its body's, or its
+// rule's own.
+UKL_INLINE uint32_t wv_chain_part(CBlk ch, uint32_t x) {
+    uint32_t w = wv_wave(ch, x);
+    return w == CH_WAVE_CONTEXT ? CH_PART_CONTEXT : w == CH_WAVE_BODY ? CH_PART_BODY : CH_PART_RULE;
+}
+
+// Whether chain `x` is of the run's (the twin's `of_run`): of its stratum (`RL_STRATUM_AT`; every chain is when it names
+// none) and its part (`RL_PART_AT`, R14 S4), an aggregate's part's chain a cold one in a cold pass, a term in a terms
+// pass (`mode`).
+UKL_INLINE bool wv_of_run(CBlk ch, CBlk rels, uint32_t x, uint32_t mode) {
+    uint32_t s = U32(rels, RL_STRATUM_AT), at = wv_chain_at(ch, x), part = wv_chain_part(ch, x);
+    if (s != NONE && U32(ch, at + 12u) != s) return false;
+    if (part != U32(rels, RL_PART_AT)) return false;
+    return part == CH_PART_RULE || (U32(ch, at + 16u) == NONE) == (mode == MODE_COLD);
 }
 
 // A frame's hole's chain (`wv_hole`): no chain's, no kernel's.
@@ -239,10 +258,10 @@ UKL_INLINE bool wv_of_stratum(CBlk ch, CBlk rels, uint32_t x) {
 
 // Tuple `i`'s step at the launch's position if kernel `k` owns it (NONE: not its; `head` owns no frame operator's; a
 // chain of a stratum other than the run's, nobody's; a hole, nobody's).
-UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t k) {
+UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t k, uint32_t mode) {
     if (FT(fin, i, T_CHAIN) == WV_HOLE) return NONE;
     uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
-    if (k == CH_OP_HEAD || wv_owner(ch, s) != k || !wv_of_stratum(ch, rels, FT(fin, i, T_CHAIN))) return NONE;
+    if (k == CH_OP_HEAD || wv_owner(ch, s) != k || !wv_of_run(ch, rels, FT(fin, i, T_CHAIN), mode)) return NONE;
     return s;
 }
 
@@ -565,7 +584,7 @@ UKL_INLINE int64_t wv_run_get(DT t, Fx f, uint32_t k, uint32_t place, uint32_t c
 // other).
 UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
     uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu;
-    if ((l >> 8u & 0xFFu) == CH_SRC_VALUE) return wv_room_value(x.f.vals, FT(x.fin, x.i, T_COLS + f) + c);
+    if ((l >> 8u & 0xFFu) == CH_SRC_VALUE) return wv_room_value(x.f.vals, FT(x.fin, x.i, T_COLS + f));
     uint32_t s = wv_adder(x.ch, FT(x.fin, x.i, T_CHAIN), f);
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
     // A round's source row: a place in its output's runs.
@@ -576,6 +595,14 @@ UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
     // A row the run added, found by a pattern index: a place in its output's runs.
     uint32_t id = FT(x.fin, x.i, T_COLS + f), mine = fx_rounds_own(x.rels, x.f, e);
     if ((id & RUN_ROW) != 0u && mine != NONE) return wv_run_get(x.t, x.f, mine, id, c);
+    // The empty cell (R14, S4): its value 0; its key, its change's row's, in the state that holds that row (the cell's
+    // change has the row's opposite sign). A key its probe bound is read where it was bound, never here (0 if it were).
+    // One state read either way (an inlined read more is loop exits more: decision 0672).
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) != 0u && (id & EMPTY_ROW) != 0u) {
+        if (c == st_arity(x.ch, s) - 1u || id == EMPTY_NONE) return 0;
+        sign = -sign;
+        id &= EMPTY_ROW - 1u;
+    }
     uint32_t head = wv_rhead(x, e, st_side(x.ch, s), sign);
     return rl_cell(x.t, x.rels, e, head, id, c);
 }
@@ -609,17 +636,18 @@ UKL_INLINE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
 
 // Whether row `id` of relation `e`'s state at `h` agrees with step `s`'s known columns and its columns tested against
 // its own row.
-UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) {
+UKL_INLINE bool wv_xfits_but(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id, uint32_t skip) {
     for (uint32_t c = 0u; c < st_arity(x.ch, s); c++) {
         uint32_t en = st_col(s, c);
         if (U32(x.ch, en) == CH_TAG_SAME) {
             if (rl_cell(x.t, x.rels, e, h, id, c) != rl_cell(x.t, x.rels, e, h, id, U32(x.ch, en + 4u) >> 16u & 0xFFu)) return false;
-        } else if (wv_xknown(x, s, c) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xv(x, s, c)) {
+        } else if (c != skip && wv_xknown(x, s, c) && rl_cell(x.t, x.rels, e, h, id, c) != wv_xv(x, s, c)) {
             return false;
         }
     }
     return true;
 }
+UKL_INLINE bool wv_xfits(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t id) { return wv_xfits_but(x, s, e, h, id, NONE); }
 
 // Whether place `id` of runs `r` (a round's source) agrees with step `s`'s known columns and its columns tested against
 // its own row.
@@ -779,10 +807,66 @@ UKL_INLINE uint32_t wv_run_walk(Xt x, uint32_t s, uint32_t k, bool first, Blk ou
     return n;
 }
 
-// A probe of the component's relation `e` (its rounds' output `own`) narrowed, in a removal round's check, to its level
-// column (its last) at most the level decided (`probe_below`, below the next; the twin's `below`).
-UKL_INLINE void wv_below(Xt x, UKL_PRIVATE Probe* p, uint32_t e, uint32_t own) {
-    if (own != NONE && fx_capped(x.f)) probe_below(p, rl(x.rels, e, RL_ARITY) - 1u, (int64_t)x.f.level + 1);
+// Step `s`'s probe of relation `e` narrowed to an inclusive range of a column (`probe_within`; the twin's `within`): in a
+// removal round's check, the component's relation (its rounds' output `own`) to its level column (its last) at most the
+// level decided; else a range probe's (R14, `rg_of`), the range its filter's comparison leaves the column it binds, the
+// filter's other term read for the tuple. Neither: no narrowing.
+UKL_INLINE void wv_within(Xt x, UKL_PRIVATE Probe* p, uint32_t s, uint32_t e, uint32_t own) {
+    if (own != NONE && fx_capped(x.f)) {
+        probe_within(p, rl(x.rels, e, RL_ARITY) - 1u, (int64_t)0x8000000000000000ull, (int64_t)x.f.level);
+        return;
+    }
+    uint32_t q, j, c;
+    if (!rg_of(x.ch, s, &q, &j, &c)) return;
+    uint32_t tc = rl_col(x.rels, e, c);
+    if (tc == NONE) return;
+    int64_t lo, hi;
+    rg_bounds(U32(x.ch, q + 12u) & 0xFFu, j == 0u, wv_xval(x, st_col(q, 1u - j)), &lo, &hi);
+    probe_within(p, tc, lo, hi);
+}
+
+// ---- an aggregate's empty cell (R14, S4) -------------------------------------------------------------------------
+
+// Column `c` of the key the empty cell's test reads: step `s`'s known column (`kid` NONE: a probe's key), or row `kid`
+// of relation `e`'s state at `kh` (a change row's).
+UKL_INLINE int64_t wv_ekey(Xt x, uint32_t s, uint32_t e, uint32_t kh, uint32_t kid, uint32_t c) {
+    return kid == NONE ? wv_xv(x, s, c) : rl_cell(x.t, x.rels, e, kh, kid, c);
+}
+
+// Whether relation `e`'s state at `h` holds a row of the key (`wv_ekey`: its first arity − 1 columns; the twin's
+// `holds_key`): one probe by its first two columns, the rest compared.
+UKL_LARGE bool wv_holds_key(Xt x, uint32_t s, uint32_t e, uint32_t h, uint32_t kh, uint32_t kid) {
+    if (h == NONE) return false;
+    uint32_t n = st_arity(x.ch, s) - 1u;
+    Probe p = probe_none(x.t, h);
+    p.n = n < 2u ? n : 2u;
+    p.cols = (uint64_t)rl_col(x.rels, e, 0u) | (uint64_t)(n > 1u ? rl_col(x.rels, e, 1u) : 0u) << 4u;
+    p.v = n > 0u ? wv_ekey(x, s, e, kh, kid, 0u) : 0;
+    p.v1 = n > 1u ? wv_ekey(x, s, e, kh, kid, 1u) : 0;
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        bool all = true;
+        for (uint32_t c = 2u; c < n && all; c++) all = rl_cell(x.t, x.rels, e, h, id, c) == wv_ekey(x, s, e, kh, kid, c);
+        if (all) return true;
+    }
+    return false;
+}
+
+// Whether 0 fits the empty cell's value: the step's value column unknown, or known as 0.
+UKL_INLINE bool wv_ezero(Xt x, uint32_t s) {
+    uint32_t vc = st_arity(x.ch, s) - 1u;
+    return !wv_xknown(x, s, vc) || wv_xv(x, s, vc) == 0;
+}
+
+// A change row `id` of sign `sign` (its state's head `h`) whose key fits (`ev`: an aggregate's probe of its `G`, its
+// value left unknown by the walk): itself where its value fits, and the empty cell's change beside it where the other
+// state holds no row of its key and 0 fits (`id | EMPTY_ROW`, the opposite sign; the twin's `each_ematch`). Without
+// `ev`, the row. The count after them.
+UKL_INLINE uint32_t wv_cemit(Xt x, uint32_t s, uint32_t e, bool ev, uint32_t id, int32_t sign, uint32_t h, Blk out, uint32_t at, uint32_t n) {
+    if (!ev) return wv_xemit(x, s, id, sign, out, at, n);
+    uint32_t vc = st_arity(x.ch, s) - 1u;
+    if (!wv_xknown(x, s, vc) || rl_cell(x.t, x.rels, e, h, id, vc) == wv_xv(x, s, vc)) n = wv_xemit(x, s, id, sign, out, at, n);
+    if (wv_ezero(x, s) && !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_CHANGE, -sign), h, id)) n = wv_xemit(x, s, id | EMPTY_ROW, -sign, out, at, n);
+    return n;
 }
 
 // Trace step `s`'s matches for the tuple (`first`: the first alone), each counted or written: on its side, a probe of
@@ -790,8 +874,8 @@ UKL_INLINE void wv_below(Xt x, UKL_PRIVATE Probe* p, uint32_t e, uint32_t own) {
 // after state's ids past the before state's) then each gone (−1: each id a member above the before state kills, at the
 // lowest that does, or, when the after state's members do not reach the before state's head, the before state's ids
 // walked), an input's in the passes its sign and its chain's head take (`fx_wants`).
-UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
-    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u;
+UKL_LARGE uint32_t wv_rwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at, bool ev) {
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u, skip = ev ? st_arity(x.ch, s) - 1u : NONE;
     if (e == NONE) return 0u;
     if (st_side(x.ch, s) != CH_SIDE_CHANGE) {
         uint32_t h = wv_rhead(x, e, st_side(x.ch, s), (int32_t)FT(x.fin, x.i, T_SIGN)), own = fx_rounds_own(x.rels, x.f, e);
@@ -805,7 +889,7 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
         // A step past a gone row's source joins the before state: a component's rows this round's source holds gone too.
         bool gone = st_side(x.ch, s) == CH_SIDE_SIGNED && (int32_t)FT(x.fin, x.i, T_SIGN) < 0;
         Probe p = wv_xprobe(x, s, e, h);
-        wv_below(x, &p, e, mine);
+        wv_within(x, &p, s, e, mine);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
             if (kept && (id >= bend || !state_live(x.t, b, id))) continue;
             if (!wv_xfits(x, s, e, h, id)) continue;
@@ -840,9 +924,9 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
         if (b == NONE || !goes) return 0u;
         Probe p = probe_none(x.t, b);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-            if (!wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-            n = wv_xemit(x, s, id, -up, out, at, n);
-            if (first) return n;
+            if (!wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+            n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+            if (first && n > 0u) return n;
         }
         return n;
     }
@@ -850,9 +934,9 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
     CLIF_BLOCK_SPACE uint32_t* work = delta_work(x.t);
     for (uint32_t id = bend, end = adds ? state_end(x.t, a) : bend; id < end; id++) {
         delta_walk(work, 1u);
-        if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id) || !wv_flips(x, s, e, id, 1)) continue;
-        n = wv_xemit(x, s, id, up, out, at, n);
-        if (first) return n;
+        if (!state_live(x.t, a, id) || !wv_xfits_but(x, s, e, a, id, skip) || !wv_flips(x, s, e, id, 1)) continue;
+        n = wv_cemit(x, s, e, ev, id, up, a, out, at, n);
+        if (first && n > 0u) return n;
     }
     if (b == NONE || !goes) return n;
     uint32_t k = a;
@@ -863,9 +947,9 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
             for (uint32_t j = 0u, nk = member_kills_n(l); j < nk; j++) {
                 delta_walk(work, 1u);
                 uint32_t id = member_kill(x.t, l, j);
-                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-                n = wv_xemit(x, s, id, -up, out, at, n);
-                if (first) return n;
+                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+                n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+                if (first && n > 0u) return n;
             }
             k = l.below;
         }
@@ -873,11 +957,28 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
     }
     for (uint32_t id = 0u; id < bend; id++) {
         delta_walk(work, 1u);
-        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
-        n = wv_xemit(x, s, id, -up, out, at, n);
-        if (first) return n;
+        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits_but(x, s, e, b, id, skip) || !wv_flips(x, s, e, id, -1)) continue;
+        n = wv_cemit(x, s, e, ev, id, -up, b, out, at, n);
+        if (first && n > 0u) return n;
     }
     return n;
+}
+
+// Trace step `s`'s matches (`wv_rwalk`), and an aggregate's probe of its `G` with its empty cell (R14, S4: `WH_EMPTY`;
+// the twin's `each_ematch`): on a side, the rows that fit, then the empty cell (`EMPTY_NONE`) when the state holds no row
+// of the key (the kept side: neither state) and 0 fits its value; on the change, each row whose key fits, with its
+// empty cell's change beside it (`wv_cemit`).
+UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) == 0u) return wv_rwalk(x, s, first, out, at, false);
+    uint32_t side = st_side(x.ch, s), e = rl_find(x.rels, st_rel(x.ch, s));
+    if (e == NONE) return 0u;
+    if (side == CH_SIDE_CHANGE) return wv_rwalk(x, s, first, out, at, true);
+    uint32_t n = wv_rwalk(x, s, first, out, at, false);
+    if ((first && n > 0u) || !wv_ezero(x, s)) return n;
+    bool empty = side == CH_SIDE_KEPT
+        ? !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_BEFORE, 1), NONE, NONE) && !wv_holds_key(x, s, e, wv_rhead(x, e, CH_SIDE_AFTER, 1), NONE, NONE)
+        : !wv_holds_key(x, s, e, wv_rhead(x, e, side, (int32_t)FT(x.fin, x.i, T_SIGN)), NONE, NONE);
+    return empty ? wv_xemit(x, s, EMPTY_NONE, 1, out, at, n) : n;
 }
 
 // An upper bound on `wv_xwalk`'s matches for the tuple, from the indexes and the change's extents alone (the twin's
@@ -885,7 +986,7 @@ UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) 
 // row): a component's round's rows; a probe's runs (`probe_bound`) and the component's bucket; the change's new ids
 // and the members' kills or pairs above the before state (or its ids). A candidate the walk turns down is the bound's
 // slack: a hole of the frame.
-UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
+UKL_INLINE uint32_t wv_rbound(Xt x, uint32_t s) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), side = st_side(x.ch, s);
     if (e == NONE) return 0u;
     if (side == CH_SIDE_CHANGE) {
@@ -901,7 +1002,7 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
         if (h == NONE) return run;
         if (side == CH_SIDE_KEPT && rl(x.rels, e, RL_BEFORE) == NONE) return 0u;
         Probe p = wv_xprobe(x, s, e, h);
-        wv_below(x, &p, e, own);
+        wv_within(x, &p, s, e, own);
         return probe_bound(&p) + run;
     }
     uint32_t b = rl(x.rels, e, RL_BEFORE), a = rl(x.rels, e, RL_AFTER), bend = state_end(x.t, b);
@@ -925,11 +1026,20 @@ UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
     return bound;
 }
 
-// Whether step `s` reads the run's own relation, or a change (a join's group's atom that never proposes, §5a: a row
-// the run added is found by its pattern index, which holds its terms' patterns, not a member's before the group).
+// `wv_rbound`, and an aggregate's probe of its `G` (R14, S4: `WH_EMPTY`; the twin's `xmatch_bound_kv`): one more on a
+// side (its empty cell), twice on the change (each row's empty cell beside it).
+UKL_INLINE uint32_t wv_xbound(Xt x, uint32_t s) {
+    uint32_t n = wv_rbound(x, s);
+    if ((U32(x.ch, s + 12u) & CH_WH_EMPTY) == 0u) return n;
+    return st_side(x.ch, s) == CH_SIDE_CHANGE ? 2u * n : n + 1u;
+}
+
+// Whether step `s` reads the run's own relation, or a change, or is an aggregate's probe of its `G` (its empty cell no
+// row a member gives): a join's group's atom that never proposes (§5a: a row the run added is found by its pattern
+// index, which holds its terms' patterns, not a member's before the group).
 UKL_INLINE bool wv_xown(Xt x, uint32_t s) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
-    return e == NONE || st_side(x.ch, s) == CH_SIDE_CHANGE || fx_own(x.rels, x.f, e) != NONE;
+    return e == NONE || st_side(x.ch, s) == CH_SIDE_CHANGE || (U32(x.ch, s + 12u) & CH_WH_EMPTY) != 0u || fx_own(x.rels, x.f, e) != NONE;
 }
 
 // Join `s` and its group (§5a; the twin's `proposer`): the member that proposes for the tuple, of fewest matches by
@@ -1113,6 +1223,13 @@ UKL_INLINE void wv_add64(Blk b, uint32_t at, uint32_t n) {
     uint32_t old = ukl_atomic_add((UKL_GLOBAL uint32_t*)(b + at), n);
     if (old + n < old) ukl_atomic_add((UKL_GLOBAL uint32_t*)(b + at + 4u), 1u);
 }
+// `w` added to the 64-bit sum at byte `at` of `b` (two's complement) by lanes at once: its low word's add, then its high
+// word's with the low's carry (a sum of modular adds: any order gives the same bytes).
+UKL_INLINE void wv_add64s(Blk b, uint32_t at, int64_t w) {
+    uint32_t lo = (uint32_t)(uint64_t)w, old = ukl_atomic_add((UKL_GLOBAL uint32_t*)(b + at), lo);
+    uint32_t hi = (uint32_t)((uint64_t)w >> 32u) + (old + lo < old ? 1u : 0u);
+    if (hi != 0u) ukl_atomic_add((UKL_GLOBAL uint32_t*)(b + at + 4u), hi);
+}
 
 // ---- seed -----------------------------------------------------------------------------------------------------------
 
@@ -1165,9 +1282,11 @@ UKL_INLINE uint32_t wv_seeds(CBlk ch, CBlk docs, CBlk cands, CBlk pick, uint32_t
     uint32_t round = U32(cands, CD_ROUND_AT);
     if (mode != MODE_RECHECK && round != 0u && U32(cands, CD_DONE_AT) != 0u) return 0u;
     if (mode == MODE_SINGLE) return U32(ch, CH_SINGLE_AT) * docs_len(docs);
-    if (mode == MODE_COLD) return U32(ch, CH_COLD_AT);
+    // A cold run's chains, then the aggregates' parts' (R14, S4: `wv_of_run` keeps the run's part's cold ones).
+    if (mode == MODE_COLD) return U32(ch, CH_COLD_AT) + U32(ch, CH_AGGS_AT);
     if (mode == MODE_TERMS && round >= 2u && U32(cands, CD_PHASE_AT) != PH_READD) return U32(ch, CH_ROUNDS_AT) - wv_terms_from(ch, cands);
-    if (mode == MODE_TERMS) return U32(ch, CH_TERMS_AT) - wv_terms_from(ch, cands);
+    // The first round's terms, then the aggregates' parts' (`wv_of_run` keeps the run's part's terms).
+    if (mode == MODE_TERMS) return U32(ch, CH_TERMS_AT) - wv_terms_from(ch, cands) + U32(ch, CH_AGGS_AT);
     if (mode == MODE_LEVEL && U32(cands, CD_PHASE_AT) == PH_ADDS) return 0u;
     if (round != 0u) return U32(ch, CH_RECHECKS_AT) * U32(pick, PK_N_AT);
     return U32(ch, CH_RECHECKS_AT) * cd_n(cands);
@@ -1227,9 +1346,12 @@ DELTA_LANES(wave_seed_seed)
         x = wv_list(ch, CH_SINGLE_AT, i % single);
         doc = i / single;
     } else if (mode == MODE_COLD) {
-        x = wv_list(ch, CH_COLD_AT, i);
+        uint32_t n = U32(ch, CH_COLD_AT);
+        x = i < n ? wv_list(ch, CH_COLD_AT, i) : wv_list(ch, CH_AGGS_AT, i - n);
     } else if (mode == MODE_TERMS) {
-        x = wv_list(ch, CH_TERMS_AT, wv_terms_from(ch, cands) + i);
+        // A round past the first seeds its round chains alone (`wv_seeds`), all below the terms' count.
+        uint32_t from = wv_terms_from(ch, cands), n = U32(ch, CH_TERMS_AT) - from;
+        x = i < n ? wv_list(ch, CH_TERMS_AT, from + i) : wv_list(ch, CH_AGGS_AT, i - n);
     } else {
         uint32_t r = U32(ch, CH_RECHECKS_AT);
         x = wv_list(ch, CH_RECHECKS_AT, i % r);
@@ -1277,7 +1399,7 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         DELTA_ITEM(i);                                                                                                \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K);                                           \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K, PARAMS(WaveP).mode);                                           \
         if (s == NONE) return;                                                                                        \
         Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS)); \
         uint32_t n = wv_bound(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), f, fin, i, s, K);         \
@@ -1326,7 +1448,7 @@ UKL_INLINE void wv_memo_counts(CBlk ch, Blk fin, Blk memo, uint32_t n, uint32_t 
         CBlk fin = SLOT(F_IN);                                                                                        \
         uint32_t g = FT(fin, i, T_TAG), at = PARAMS(WaveP).p;                                                         \
         if (g >> TAG_SHIFT != (K)) return;                                                                            \
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K);                                                         \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K, PARAMS(WaveP).mode);                                                         \
         if (s == NONE) return;                                                                                        \
         Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS)); \
         bool end = wv_ends_here(ch, fin, i, at);                                                                      \
@@ -1382,151 +1504,10 @@ UKL_INLINE int64_t wv_fw_at(UKL_PRIVATE const Fw* w, CBlk ch, CBlk fin, uint32_t
     return w->single ? wv_value(ch, &w->r, w->module, fin, i, l) : wv_xvalue(w->x, l);
 }
 
-// ---- regex steps (R13 T10) ------------------------------------------------------------------------------------------
-
-// The programs block (`F_PROGS`, the twin's `PG_*`): each regex pattern's program by its atom and how it is compiled,
-// compiled once by `prepare`; its table from PG_TABLE_AT, PG_ENTRY bytes an entry (the atom, 0 empty; how; its
-// program's first word in the arena, NONE refused; its words), the arena after it.
-UKL_INLINE uint32_t pg_arena_at(uint32_t cap) { return PG_TABLE_AT + PG_ENTRY * cap; }
-
-// The table slot of `(atom, how)` in a table of capacity `cap` (the twin's `pg_slot`): its own (`*found` 1), or the
-// empty one it would take.
-UKL_INLINE uint32_t pg_slot(CBlk progs, uint32_t cap, uint32_t atom, uint32_t how, UKL_PRIVATE uint32_t* found) {
-    uint32_t h = (atom * 0x9E3779B1u ^ how * 0x85EBCA6Bu) & (cap - 1u);
-    for (;;) {
-        uint32_t e = PG_TABLE_AT + PG_ENTRY * h, k = U32(progs, e);
-        if (k == 0u) { *found = 0u; return h; }
-        if (k == atom && U32(progs, e + 4u) == how) { *found = 1u; return h; }
-        h = (h + 1u) & (cap - 1u);
-    }
-}
-
-// The program of pattern value `v` compiled as `how` (the twin's `prog_of`): its first byte in the block; PG_NOT_YET
-// where it is not compiled yet; PG_REFUSED where regex refuses it, or `v` is no atom.
-#define PG_NOT_YET 0xFFFFFFFFu
-#define PG_REFUSED 0xFFFFFFFEu
-UKL_INLINE uint32_t pg_prog(CBlk progs, int64_t v, uint32_t how) {
-    if (v <= 0 || v > (int64_t)0xFFFFFFFFll) return PG_REFUSED;
-    uint32_t cap = U32(progs, PG_CAP_AT), found = 0u, h = pg_slot(progs, cap, (uint32_t)v, how, &found);
-    if (found == 0u) return PG_NOT_YET;
-    uint32_t at = U32(progs, PG_TABLE_AT + PG_ENTRY * h + 8u);
-    return at == NONE ? PG_REFUSED : pg_arena_at(cap) + 4u * at;
-}
-
-// Entry `(atom, how)` put into slot `h`: its program at arena word `at` (NONE: refused), `n` words.
-UKL_INLINE void pg_put(Blk progs, uint32_t h, uint32_t atom, uint32_t how, uint32_t at, uint32_t n) {
-    uint32_t e = PG_TABLE_AT + PG_ENTRY * h;
-    U32(progs, e) = atom;
-    U32(progs, e + 4u) = how;
-    U32(progs, e + 8u) = at;
-    U32(progs, e + 12u) = n;
-}
-
-// The programs block's table doubled within `room` bytes (the twin's `pg_grow`): its entries copied past the arena's
-// new end, the arena moved past the new table, every slot emptied, each entry put back. The bytes it needs (0: done).
-UKL_INLINE uint32_t pg_grow(Blk progs, uint32_t room) {
-    uint32_t cap = U32(progs, PG_CAP_AT), used = U32(progs, PG_USED_AT);
-    uint32_t old = pg_arena_at(cap), neu = pg_arena_at(2u * cap), temp = neu + 4u * used;
-    if (temp + PG_ENTRY * cap > room) return temp + PG_ENTRY * cap;
-    for (uint32_t k = 0u; k < PG_ENTRY * cap; k += 4u) U32(progs, temp + k) = U32(progs, PG_TABLE_AT + k);
-    for (uint32_t k = 4u * used; k > 0u; k -= 4u) U32(progs, neu + k - 4u) = U32(progs, old + k - 4u);
-    for (uint32_t h = 0u; h < 2u * cap; h++) U32(progs, PG_TABLE_AT + PG_ENTRY * h) = 0u;
-    for (uint32_t x = 0u; x < cap; x++) {
-        uint32_t e = temp + PG_ENTRY * x, atom = U32(progs, e);
-        if (atom == 0u) continue;
-        uint32_t how = U32(progs, e + 4u), found = 0u, h = pg_slot(progs, 2u * cap, atom, how, &found);
-        pg_put(progs, h, atom, how, U32(progs, e + 8u), U32(progs, e + 12u));
-    }
-    U32(progs, PG_CAP_AT) = 2u * cap;
-    return 0u;
-}
-
-// Pattern `pat` (atom `atom`) compiled as `how` into the programs block within `room` bytes (the twin's
-// `pg_compile`): its entry put (a refusal's too), the table grown first when it would pass half full; a short compile
-// asks twice the room and runs again. The bytes it needs (0: done).
-UKL_INLINE uint32_t pg_compile(Blk progs, uint32_t room, Ft pat, uint32_t atom, uint32_t how) {
-    if (2u * (U32(progs, PG_N_AT) + 1u) > U32(progs, PG_CAP_AT)) {
-        uint32_t need = pg_grow(progs, room);
-        if (need != 0u) return need;
-    }
-    uint32_t cap = U32(progs, PG_CAP_AT), used = U32(progs, PG_USED_AT), out = pg_arena_at(cap) + 4u * used, at = NONE, n = 0u;
-    for (;;) {
-        uint32_t ask = U32(progs, PG_ASK_AT), floor = rx_scratch_floor(pat.len);
-        uint64_t need = (uint64_t)out + 4u * (uint64_t)ask + 4u * ((uint64_t)floor + ask);
-        if (need > (uint64_t)room) return need > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)need;
-        uint32_t r = rx_compile(pat.b, pat.at, pat.len, how, progs, out, ask, progs, out + 4u * ask, floor + ask);
-        if (r == RXC_SHORT) {
-            U32(progs, PG_ASK_AT) = 2u * ask;
-            continue;
-        }
-        if (r != RXC_REFUSED) {
-            at = used;
-            n = r;
-        }
-        break;
-    }
-    if (at != NONE) {
-        uint32_t words = rx_scratch_words(progs, out);
-        U32(progs, PG_USED_AT) = used + n;
-        if (words > U32(progs, PG_SCRATCH_AT)) U32(progs, PG_SCRATCH_AT) = words;
-    }
-    uint32_t found = 0u, h = pg_slot(progs, cap, atom, how, &found);
-    pg_put(progs, h, atom, how, at, n);
-    U32(progs, PG_N_AT) = U32(progs, PG_N_AT) + 1u;
-    return 0u;
-}
-
-// The VM's scratch room (`F_RXSC`, the twin's `rx_at`): each tuple's offset in words, a word a tuple of the frame from
-// BODY_AT, then each tuple's scratch from `wv_rx_at(n)`.
-UKL_INLINE uint32_t wv_rx_at(uint32_t n) { return (BODY_AT + 4u * n + 63u) & ~63u; }
-// Tuple `i`'s scratch's first byte (`prepare`'s; read only at a regex step).
-UKL_INLINE uint64_t wv_rx_sa(CBlk rxsc, uint32_t n, uint32_t i) { return (uint64_t)wv_rx_at(n) + 4u * (uint64_t)U32(rxsc, BODY_AT + 4u * i); }
-
-// Where step `s` reads a pattern (the twin's `rx_of`): a match's (its entry 0, `match`'s compiled whole) or a regex
-// function's (`F::pattern`), and how it is compiled; false: no regex step.
-UKL_INLINE bool wv_rx_of(CBlk ch, uint32_t s, UKL_PRIVATE uint32_t* e, UKL_PRIVATE uint32_t* how) {
-    uint32_t op = st_op(ch, s);
-    if (op == CH_OP_ROWS) {
-        *e = 0u;
-        *how = (U32(ch, s + 12u) & CH_WH_ALL) != 0u ? 0u : RX_C_WHOLE;
-        return true;
-    }
-    uint32_t f = U32(ch, s + 12u) & 0xFFu;
-    bool rx = f == FN_RX || f == FN_IRX || f == FN_RX_GROUP || f == FN_RX_EXTRACT || f == FN_RX_REPLACE || f == FN_REPLACE_ALL || f == FN_COUNT_MATCHES;
-    if (op != CH_OP_MAP || !rx) return false;
-    *e = f == FN_COUNT_MATCHES ? 0u : 1u;
-    *how = f == FN_IRX ? RX_C_FOLD : 0u;
-    return true;
-}
-
-// Step `s`'s entry `k`'s value for tuple `i` (the twin's `located`): read, or a constant's own (0: none).
-UKL_INLINE int64_t wv_located(UKL_PRIVATE const Fw* w, CBlk ch, CBlk fin, uint32_t i, uint32_t s, uint32_t k) {
-    uint32_t e = st_col(s, k), tag = U32(ch, e);
-    if (tag == CH_TAG_READ) return wv_fw_at(w, ch, fin, i, U32(ch, e + 4u));
-    if (tag == CH_TAG_SYM || tag == CH_TAG_NUM) return col_val(ch, e);
-    return 0;
-}
-
-// The program step `s` runs for tuple `i` (the twin's `pattern_prog`): its first byte in the programs block; `*has` 0
-// where it has none (no regex step, a pattern value that names no text, or one regex refuses).
-UKL_INLINE uint32_t wv_prog(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk progs, CBlk fin, uint32_t i, uint32_t s, UKL_PRIVATE uint32_t* has) {
-    uint32_t e = 0u, how = 0u;
-    *has = 0u;
-    if (!wv_rx_of(ch, s, &e, &how)) return 0u;
-    int64_t v = wv_located(w, ch, fin, i, s, e);
-    Ft pt;
-    if (!wv_atom_text(atoms, v, &pt)) return 0u;
-    uint32_t at = pg_prog(progs, v, how);
-    if (at == PG_NOT_YET || at == PG_REFUSED) return 0u;
-    *has = 1u;
-    return at;
-}
-
 // Map step `s`'s call for tuple `i` (the twin's `fn_call`): its function (its `where`'s low byte) of its arguments,
 // each entry but its last of the function's kinds (a text a symbol, read in the atoms): its answer (`FN_*`), a text
-// made into `o`; FN_NONE where an argument is of the other kind or no atom. A regex function runs its pattern's program
-// in the programs block (`prepare` compiled it), the VM's scratch the tuple's in `rxsc` (from `sa`).
-UKL_INLINE uint32_t wv_fn_call(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, UKL_PRIVATE Fo* o, UKL_PRIVATE int64_t* num, CBlk progs, Blk rxsc, uint64_t sa, UKL_PRIVATE uint64_t* work) {
+// made into `o`; FN_NONE where an argument is of the other kind or no atom.
+UKL_INLINE uint32_t wv_fn_call(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, UKL_PRIVATE Fo* o, UKL_PRIVATE int64_t* num) {
     uint32_t f = U32(ch, s + 12u) & 0xFFu;
     Fa a[3];
     for (uint32_t k = 0u; k < 3u; k++) {
@@ -1545,16 +1526,13 @@ UKL_INLINE uint32_t wv_fn_call(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBl
             return FN_NONE;
         }
     }
-    uint32_t re = 0u, how = 0u;
-    if (!wv_rx_of(ch, s, &re, &how)) return fn_call(f, a, o, num);
-    uint32_t has = 0u, pa = wv_prog(w, ch, atoms, progs, fin, i, s, &has);
-    return fn_call_rx(f, a, has != 0u, progs, pa, rxsc, sa, work, o, num);
+    return fn_call(f, a, o, num);
 }
 
 // Whether map step `s`'s call holds for tuple `i` (the twin's `fn_holds_at`), and the length of the text it binds
 // (`*len`; NONE: a number, or no value bound): its result bound by it (a value), tested (the value bound: a number
 // equal, a text the same as the symbol's), or `_` (a value).
-UKL_INLINE bool wv_fn_holds(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, UKL_PRIVATE uint32_t* len, CBlk progs, Blk rxsc, uint64_t sa, UKL_PRIVATE uint64_t* work) {
+UKL_INLINE bool wv_fn_holds(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, UKL_PRIVATE uint32_t* len) {
     uint32_t f = U32(ch, s + 12u) & 0xFFu, e = st_col(s, st_arity(ch, s) - 1u), tag = U32(ch, e);
     bool text = fn_ret_text(f);
     int64_t num = 0;
@@ -1562,7 +1540,7 @@ UKL_INLINE bool wv_fn_holds(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk f
     if ((tag == CH_TAG_SYM && !text) || (tag == CH_TAG_NUM && text)) return false;
     if (tag != CH_TAG_READ && tag != CH_TAG_SYM && tag != CH_TAG_NUM) {
         Fo o = fo_make(FO_COUNT, 0, atoms, 0u, 0u);
-        uint32_t r = wv_fn_call(w, ch, atoms, fin, i, s, &o, &num, progs, rxsc, sa, work);
+        uint32_t r = wv_fn_call(w, ch, atoms, fin, i, s, &o, &num);
         if (r == FN_NONE) return false;
         if (r == FN_TEXT && tag == CH_TAG_BIND) *len = o.n;
         return true;
@@ -1570,232 +1548,61 @@ UKL_INLINE bool wv_fn_holds(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk f
     int64_t want = tag == CH_TAG_READ ? wv_fw_at(w, ch, fin, i, U32(ch, e + 4u)) : col_val(ch, e);
     if (!text) {
         Fo o = fo_make(FO_COUNT, 0, atoms, 0u, 0u);
-        return wv_fn_call(w, ch, atoms, fin, i, s, &o, &num, progs, rxsc, sa, work) == FN_NUM && num == want;
+        return wv_fn_call(w, ch, atoms, fin, i, s, &o, &num) == FN_NUM && num == want;
     }
     Ft wt;
     if (!wv_atom_text(atoms, want, &wt)) return false;
     Fo o = fo_make(FO_COMPARE, 0, wt.b, wt.at, wt.len);
-    return wv_fn_call(w, ch, atoms, fin, i, s, &o, &num, progs, rxsc, sa, work) != FN_NONE && fo_matches(o);
+    return wv_fn_call(w, ch, atoms, fin, i, s, &o, &num) != FN_NONE && fo_matches(o);
 }
 
-// Match step `s`'s bound entries: each row's values in the value room (the twin's `rows_binds`).
-UKL_INLINE uint32_t wv_rows_binds(CBlk ch, uint32_t s) {
-    uint32_t n = 0u;
-    for (uint32_t c = 2u, ar = st_arity(ch, s); c < ar; c++) n += U32(ch, st_col(s, c)) == CH_TAG_BIND ? 1u : 0u;
-    return n;
-}
-
-// Whether a match's value (`kind` 0 a number `val`; 1 a group's text, bytes `val & 0xFFFFFFFF .. val >> 32` of `x`) is
-// value `w` (a number equal; a text an atom's of the same bytes).
-UKL_INLINE bool wv_row_same(CBlk atoms, Ft x, uint32_t kind, int64_t val, int64_t w) {
-    if (kind == 0u) return val == w;
-    Ft t;
-    uint32_t a = (uint32_t)((uint64_t)val & 0xFFFFFFFFu), b = (uint32_t)((uint64_t)val >> 32u);
-    if (!wv_atom_text(atoms, w, &t) || t.len != b - a) return false;
-    for (uint32_t k = 0u; k < t.len; k++)
-        if (ft_byte(t, k) != ft_byte(x, a + k)) return false;
-    return true;
-}
-
-// Match step `s`'s rows for tuple `i` (the twin's `rows_walk` and `row_holds`), its program at `pa` of `progs` (`has`
-// 0: regex refuses the pattern, which matches nothing) and the VM's scratch (`sc` from `sa`): `match`'s one whole match
-// (its program compiled whole, searched anchored at the text's start) or each of `match_all`'s in order, each that holds
-// (each entry past the text not `_` present: `match_all`'s ordinal, start and end, a group the match took part in; and
-// equal to what it reads or repeats or the constant it holds). How many held; with `first`, the first alone. Counted
-// (`out` 0): their texts' bytes added to `*bytes`. Written: each its tuple at `place` on of `out` with the column the
-// step adds its first room entry (from `x0`), its values in its entries (a text's bytes at `cursor` on of `texts`,
-// VL_NEW until `intern_made`). A text that is none (a number) matches nothing.
-UKL_INLINE uint32_t wv_rows_walk(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, uint32_t has, CBlk progs, uint32_t pa, Blk sc, uint64_t sa, UKL_PRIVATE uint64_t* work, bool first, UKL_PRIVATE uint32_t* bytes, bool write, Blk out, uint32_t place, Blk vals, uint32_t x0, Blk texts, uint32_t cursor) {
-    uint32_t tt = U32(ch, st_col(s, 1u));
-    Ft x;
-    if (has == 0u || (tt != CH_TAG_READ && tt != CH_TAG_SYM) || !wv_atom_text(atoms, wv_located(w, ch, fin, i, s, 1u), &x)) return 0u;
-    bool all = (U32(ch, s + 12u) & CH_WH_ALL) != 0u;
-    uint32_t base = all ? 5u : 2u, arity = st_arity(ch, s), held = 0u, byte = 0u, entry = 0u;
-    int64_t ordinal = 0, chars = 0;
-    uint32_t walk = NONE;
-    for (;;) {
-        bool hit = false;
-        if (all) {
-            walk = rx_next_match(progs, pa, x.b, x.at, x.len, walk, sc, sa, work);
-            hit = walk != NONE;
-        } else {
-            hit = rx_search(progs, pa, x.b, x.at, x.len, 0u, true, sc, sa, work);
-        }
-        if (!hit) break;
-        uint32_t ma = 0u, mb = 0u;
-        rx_group_span(progs, pa, sc, sa, 0u, &ma, &mb);
-        int64_t start = chars + (int64_t)rx_scalars(x.b, x.at, byte, ma), end = start + (int64_t)rx_scalars(x.b, x.at, ma, mb);
-        byte = mb;
-        chars = end;
-        // The row's values: each it binds, in order (a number, or a group's span), for the entries that repeat one.
-        uint32_t vk[CH_MAX_ARITY];
-        int64_t vv[CH_MAX_ARITY];
-        uint32_t j = 0u;
-        bool ok = true;
-        for (uint32_t c = 2u; c < arity && ok; c++) {
-            uint32_t e = st_col(s, c), tag = U32(ch, e), kind = 0u, ga = 0u, gb = 0u;
-            if (tag == CH_TAG_WILD) continue;
-            int64_t val = 0;
-            if (c < base) {
-                val = c == 2u ? ordinal : c == 3u ? start : end;
-            } else {
-                uint32_t g = rx_named(progs, pa, c - base);
-                if (g == NONE || !rx_group_span(progs, pa, sc, sa, g, &ga, &gb)) { ok = false; break; }
-                kind = 1u;
-                val = (int64_t)((uint64_t)ga | (uint64_t)gb << 32u);
-            }
-            if (tag == CH_TAG_BIND) {
-                vk[j] = kind;
-                vv[j] = val;
-                j++;
-            } else if (tag == CH_TAG_READ) {
-                ok = wv_row_same(atoms, x, kind, val, wv_fw_at(w, ch, fin, i, U32(ch, e + 4u)));
-            } else if (tag == CH_TAG_SAME) {
-                uint32_t q = U32(ch, e + 4u) >> 16u & 0xFFu;
-                ok = vk[q] == kind && vv[q] == val;
-            } else if (tag == CH_TAG_SYM) {
-                ok = kind == 1u && wv_row_same(atoms, x, kind, val, col_val(ch, e));
-            } else if (tag == CH_TAG_NUM) {
-                ok = kind == 0u && val == col_val(ch, e);
-            } else {
-                ok = false;
-            }
-        }
-        if (ok) {
-            if (!write) {
-                for (uint32_t q = 0u; q < j; q++)
-                    if (vk[q] == 1u) *bytes += (uint32_t)((uint64_t)vv[q] >> 32u) - (uint32_t)((uint64_t)vv[q] & 0xFFFFFFFFu);
-            } else {
-                wv_put(fin, i, out, place + held, 1, st_adds(ch, s), x0 + entry);
-                for (uint32_t q = 0u; q < j; q++) {
-                    uint32_t ve = VL_AT + 4u * VL_WORDS * (x0 + entry);
-                    if (vk[q] == 0u) {
-                        U64(vals, ve) = (uint64_t)vv[q];
-                        U32(vals, ve + 8u) = NONE;
-                        U32(vals, ve + 12u) = 0u;
-                    } else {
-                        uint32_t a = (uint32_t)((uint64_t)vv[q] & 0xFFFFFFFFu), b = (uint32_t)((uint64_t)vv[q] >> 32u);
-                        for (uint32_t k = a; k < b; k++) texts[VT_AT + cursor + k - a] = (uint8_t)ft_byte(x, k);
-                        U64(vals, ve) = VL_NEW;
-                        U32(vals, ve + 8u) = cursor;
-                        U32(vals, ve + 12u) = b - a;
-                        cursor += b - a;
-                    }
-                    entry++;
-                }
-            }
-            held++;
-            if (first) break;
-        }
-        ordinal++;
-        if (!all) break;
-    }
-    return held;
-}
-
-// Match step `s`'s count for tuple `i` (the twin's `rows_count`), its rows' texts' bytes in `*bytes`: a positive one
-// that binds, its rows; one that binds nothing, whether one holds; a negated one, whether none does.
-UKL_INLINE uint32_t wv_rows_count(UKL_PRIVATE const Fw* w, CBlk ch, CBlk atoms, CBlk fin, uint32_t i, uint32_t s, uint32_t has, CBlk progs, uint32_t pa, Blk sc, uint64_t sa, UKL_PRIVATE uint64_t* work, UKL_PRIVATE uint32_t* bytes, Blk out, Blk vals, Blk texts) {
-    bool neg = st_neg(ch, s), test = neg || st_adds(ch, s) == NONE;
-    *bytes = 0u;
-    uint32_t held = wv_rows_walk(w, ch, atoms, fin, i, s, has, progs, pa, sc, sa, work, test, bytes, false, out, 0u, vals, 0u, texts, 0u);
-    if (neg) return held == 0u ? 1u : 0u;
-    return test ? (held > 0u ? 1u : 0u) : held;
-}
-
-// Tuple `i`'s room entries at position `p` (the twin's `room_entry`), where its step binds values and holds: the frame
-// column the step adds (`*col`), its entries (`*k`: a map's one; a match's, its rows' bound entries) and its count's
-// word there (`*len`: its texts' bytes, NONE a map's number).
-UKL_INLINE bool wv_room_entry(CBlk ch, CBlk fin, uint32_t i, uint32_t p, UKL_PRIVATE uint32_t* col, UKL_PRIVATE uint32_t* k, UKL_PRIVATE uint32_t* len) {
+// Tuple `i`'s room entry at position `p` (the twin's `room_entry`), where its map step binds a value and holds: the
+// frame column the step adds (`*col`) and its count's word there (`*len`: its text's length, NONE a number).
+UKL_INLINE bool wv_room_entry(CBlk ch, CBlk fin, uint32_t i, uint32_t p, UKL_PRIVATE uint32_t* col, UKL_PRIVATE uint32_t* len) {
     uint32_t g = FT(fin, i, T_TAG);
     if (g >> TAG_SHIFT != CH_OP_MAP || (g & TAG_MASK) == 0u) return false;
-    uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p), op = st_op(ch, s);
-    if ((op != CH_OP_MAP && op != CH_OP_ROWS) || st_adds(ch, s) == NONE || st_neg(ch, s)) return false;
+    uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
+    if (st_op(ch, s) != CH_OP_MAP || st_adds(ch, s) == NONE) return false;
     *col = st_adds(ch, s);
-    *k = op == CH_OP_ROWS ? (g & TAG_MASK) * wv_rows_binds(ch, s) : 1u;
     *len = FT(fin, i, T_COLS + *col);
     return true;
 }
 
-// `map` (a frame operator of its own: the twin's `map_prepare`, `map_count`, `op_scan`'s map and `map_write`):
-// `prepare` (one item: each regex step's program found in the programs block or compiled into it, the block grown
-// and the phase run again when short; each such tuple's VM scratch placed after those before it), `count` (a lane a
-// tuple: whether its call holds, its count one or none, or a match's rows; where it binds values, its text's length or
-// its rows' texts' bytes, NONE a number, in the column it adds: scratch, no step has read it), `scan` (one item: each
-// owned tuple's place, and entries in the value room for each that binds values, their texts' bytes placed after the
-// texts so far, the first entry's index in the column it adds; the frames and the room grown to them), `write` (a lane
-// a tuple: where its call holds, the tuple at its place, its value into its entry: a number, or the text's bytes and
-// VL_NEW until `intern_made`; a match's rows each its tuple and its values; the run's work: a row a tuple kept).
-DELTA_ONE(wave_map_prepare)
-{
-    DELTA_ITEM(one);
-    CBlk ch = SLOT(F_CHAIN), atoms = SLOT(F_ATOMS);
-    Blk fin = SLOT(F_IN), progs = SLOT(F_PROGS), rxsc = SLOT(F_RXSC);
-    uint32_t n = fr_len(fin), at = PARAMS(WaveP).p, room = meter[F_PROGS], running = 0u;
-    if (!REACH(F_RXSC, wv_rx_at(n))) return;
-    Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS));
-    for (uint32_t i = 0u; i < n; i++) {
-        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, CH_OP_MAP), e = 0u, how = 0u;
-        if (s == NONE || !wv_rx_of(ch, s, &e, &how)) continue;
-        // The pattern's value, read as `wv_fw_at` reads it (a frame's struct is not made at one lane).
-        uint32_t ce = st_col(s, e), tag = U32(ch, ce), l = U32(ch, ce + 4u);
-        int64_t v = tag == CH_TAG_SYM || tag == CH_TAG_NUM ? col_val(ch, ce) : 0;
-        if (tag == CH_TAG_READ && wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) {
-            uint32_t d = FT(fin, i, T_DOC);
-            Rr r = wv_doc(t, SLOT(F_DOCS), d, SLOT(F_LANG), f.vals);
-            v = wv_value(ch, &r, docs_module(SLOT(F_DOCS), d), fin, i, l);
-        } else if (tag == CH_TAG_READ) {
-            v = wv_xvalue(xt_of(t, ch, SLOT(F_RELS), fin, i, f), l);
-        }
-        Ft pat;
-        if (!wv_atom_text(atoms, v, &pat)) continue;
-        if (pg_prog(progs, v, how) == PG_NOT_YET) {
-            uint32_t need = pg_compile(progs, room, pat, (uint32_t)v, how);
-            if (need != 0u) {
-                REACH(F_PROGS, need);
-                return;
-            }
-        }
-        U32(rxsc, BODY_AT + 4u * i) = running;
-        uint32_t pa = pg_prog(progs, v, how);
-        if (pa != PG_REFUSED && pa != PG_NOT_YET) running += rx_scratch_words(progs, pa);
-    }
-    REACH(F_RXSC, (uint64_t)wv_rx_at(n) + 4u * (uint64_t)running);
-}
+// `map` (a frame operator of its own: the twin's `map_count`, `op_scan`'s map and `map_write`): `count` (a lane a
+// tuple: whether its call holds, its count one or none; where it binds a value, its text's length, NONE a number, in
+// the column it adds: scratch, no step has read it), `scan` (one item: each owned tuple's place, and an entry in the
+// value room for each that binds a value, its text's bytes placed after the texts so far, the entry's index in the
+// column it adds; the frames and the room grown to them), `write` (a lane a tuple: where its call holds, the tuple at
+// its place, its value into its entry: a number, or the text's bytes and VL_NEW until `intern_made`; the run's work:
+// a row a tuple kept).
 DELTA_COUNT(wave_map_count_items) { return fr_len(SLOT(F_IN)); }
 DELTA_LANES(wave_map_count)
 {
     DELTA_ITEM(i);
-    CBlk ch = SLOT(F_CHAIN), atoms = SLOT(F_ATOMS), progs = SLOT(F_PROGS);
-    Blk fin = SLOT(F_IN), rxsc = SLOT(F_RXSC);
-    uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, CH_OP_MAP);
+    CBlk ch = SLOT(F_CHAIN);
+    Blk fin = SLOT(F_IN);
+    uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, CH_OP_MAP, PARAMS(WaveP).mode);
     if (s == NONE) return;
     Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS));
     Fw w = wv_fw(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), f, fin, i);
-    uint32_t e = 0u, how = 0u, len = NONE, k = 0u;
-    uint64_t work = 0u, sa = wv_rx_of(ch, s, &e, &how) ? wv_rx_sa(rxsc, fr_len(fin), i) : 0u;
-    if (st_op(ch, s) == CH_OP_ROWS) {
-        uint32_t has = 0u, pa = wv_prog(&w, ch, atoms, progs, fin, i, s, &has);
-        k = wv_rows_count(&w, ch, atoms, fin, i, s, has, progs, pa, rxsc, sa, &work, &len, SLOT(F_OUT), SLOT(F_VALS), SLOT(F_TEXTS));
-    } else {
-        k = wv_fn_holds(&w, ch, atoms, fin, i, s, &len, progs, rxsc, sa, &work) ? 1u : 0u;
-    }
-    FT(fin, i, T_TAG) = CH_OP_MAP << TAG_SHIFT | k;
-    if (k > 0u && st_adds(ch, s) != NONE && !st_neg(ch, s)) FT(fin, i, T_COLS + st_adds(ch, s)) = len;
+    uint32_t len = NONE;
+    bool held = wv_fn_holds(&w, ch, SLOT(F_ATOMS), fin, i, s, &len);
+    FT(fin, i, T_TAG) = CH_OP_MAP << TAG_SHIFT | (held ? 1u : 0u);
+    if (held && st_adds(ch, s) != NONE) FT(fin, i, T_COLS + st_adds(ch, s)) = len;
 }
 DELTA_ONE(wave_map_scan)
 {
     DELTA_ONE_ITEM(one);
     CBlk ch = SLOT(F_CHAIN);
     Blk fin = SLOT(F_IN);
-    uint32_t n = fr_len(fin), total = 0u, ends = 0u, stride = wv_stride(ch), at = PARAMS(WaveP).p, rooms = 0u, bytes = 0u, col = 0u, k = 0u, len = 0u;
+    uint32_t n = fr_len(fin), total = 0u, ends = 0u, stride = wv_stride(ch), at = PARAMS(WaveP).p, rooms = 0u, bytes = 0u, col = 0u, len = 0u;
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t g = FT(fin, i, T_TAG);
         if (g >> TAG_SHIFT != CH_OP_MAP) continue;
         if (wv_ends_here(ch, fin, i, at)) ends += g & TAG_MASK;
         else total += g & TAG_MASK;
-        if (wv_room_entry(ch, fin, i, at, &col, &k, &len)) {
-            rooms += k;
+        if (wv_room_entry(ch, fin, i, at, &col, &len)) {
+            rooms++;
             bytes += len == NONE ? 0u : len;
         }
     }
@@ -1809,14 +1616,12 @@ DELTA_ONE(wave_map_scan)
     Blk vals = SLOT(F_VALS), texts = SLOT(F_TEXTS), out = SLOT(F_OUT), endf = SLOT(F_ENDS);
     uint32_t x = vbase, tat = tbase;
     for (uint32_t i = 0u; i < n; i++) {
-        // A map's entry its text's place and length; a match's first entry its texts' first place (`write` places
-        // each).
-        if (!wv_room_entry(ch, fin, i, at, &col, &k, &len)) continue;
+        if (!wv_room_entry(ch, fin, i, at, &col, &len)) continue;
         uint32_t e = VL_AT + 4u * VL_WORDS * x;
         U32(vals, e + 8u) = len == NONE ? NONE : tat;
         U32(vals, e + 12u) = len == NONE ? 0u : len;
         FT(fin, i, T_COLS + col) = x;
-        x += k;
+        x++;
         tat += len == NONE ? 0u : len;
     }
     U32(vals, VL_N_AT) = x;
@@ -1842,43 +1647,25 @@ DELTA_COUNT(wave_map_write_items) { return fr_len(SLOT(F_IN)); }
 DELTA_LANES(wave_map_write)
 {
     DELTA_ITEM(i);
-    CBlk ch = SLOT(F_CHAIN), fin = SLOT(F_IN), atoms = SLOT(F_ATOMS), progs = SLOT(F_PROGS);
-    Blk rxsc = SLOT(F_RXSC);
+    CBlk ch = SLOT(F_CHAIN), fin = SLOT(F_IN), atoms = SLOT(F_ATOMS);
     uint32_t g = FT(fin, i, T_TAG), at = PARAMS(WaveP).p;
     if (g >> TAG_SHIFT != CH_OP_MAP) return;
-    uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), at), place = g & TAG_MASK, e = 0u, how = 0u, len = NONE;
+    uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), at);
     Fx f = fx_of(slots, SLOT(F_CANDS), SLOT(F_MAP), F_RUNS, PARAMS(WaveP).group, PARAMS(WaveP).mode, SLOT(F_VALS));
     Fw w = wv_fw(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), f, fin, i);
-    uint64_t work = 0u, sa = wv_rx_of(ch, s, &e, &how) ? wv_rx_sa(rxsc, fr_len(fin), i) : 0u;
-    if (st_op(ch, s) == CH_OP_ROWS) {
-        uint32_t has = 0u, pa = wv_prog(&w, ch, atoms, progs, fin, i, s, &has);
-        if (st_adds(ch, s) == NONE || st_neg(ch, s)) {
-            // A test: the tuple as it came, where it holds.
-            if (wv_rows_count(&w, ch, atoms, fin, i, s, has, progs, pa, rxsc, sa, &work, &len, SLOT(F_OUT), SLOT(F_VALS), SLOT(F_TEXTS)) > 0u) {
-                wv_put(fin, i, SLOT(F_OUT), place, 1, NONE, 0u);
-                wv_add64(SLOT(F_CANDS), CD_READ_AT, 1u);
-            }
-            return;
-        }
-        // Each row: its tuple, its values in its entries from the room's first, its texts from the first's place.
-        Blk vals = SLOT(F_VALS);
-        uint32_t x0 = FT(fin, i, T_COLS + st_adds(ch, s)), cursor = U32(vals, VL_AT + 4u * VL_WORDS * x0 + 8u), bytes = 0u;
-        uint32_t r = wv_rows_walk(&w, ch, atoms, fin, i, s, has, progs, pa, rxsc, sa, &work, false, &bytes, true, SLOT(F_OUT), place, vals, x0, SLOT(F_TEXTS), cursor);
-        if (r > 0u) wv_add64(SLOT(F_CANDS), CD_READ_AT, r);
-        return;
-    }
-    if (!wv_fn_holds(&w, ch, atoms, fin, i, s, &len, progs, rxsc, sa, &work)) return;
+    uint32_t len = NONE;
+    if (!wv_fn_holds(&w, ch, atoms, fin, i, s, &len)) return;
     // Its call again (its count's): a text written where `scan` placed it.
     if (st_adds(ch, s) != NONE) {
         Blk vals = SLOT(F_VALS);
-        uint32_t ve = VL_AT + 4u * VL_WORDS * FT(fin, i, T_COLS + st_adds(ch, s)), tp = U32(vals, ve + 8u), tl = U32(vals, ve + 12u);
+        uint32_t e = VL_AT + 4u * VL_WORDS * FT(fin, i, T_COLS + st_adds(ch, s)), tp = U32(vals, e + 8u), tl = U32(vals, e + 12u);
         bool number = tp == NONE;
         Fo o = fo_make(number ? FO_COUNT : FO_WRITE, SLOT(F_TEXTS), atoms, number ? 0u : VT_AT + tp, number ? 0u : tl);
         int64_t num = 0;
-        uint32_t r = wv_fn_call(&w, ch, atoms, fin, i, s, &o, &num, progs, rxsc, sa, &work);
-        U64(vals, ve) = r == FN_NUM ? (uint64_t)num : VL_NEW;
+        uint32_t r = wv_fn_call(&w, ch, atoms, fin, i, s, &o, &num);
+        U64(vals, e) = r == FN_NUM ? (uint64_t)num : VL_NEW;
     }
-    wv_put(fin, i, SLOT(F_OUT), place, 1, NONE, 0u);
+    wv_put(fin, i, SLOT(F_OUT), g & TAG_MASK, 1, NONE, 0u);
     wv_add64(SLOT(F_CANDS), CD_READ_AT, 1u);
 }
 
@@ -1936,7 +1723,7 @@ UKL_INLINE int64_t wv_head_col(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, F
 // A head row's place in the set's table: its output and sign, and its columns mixed (the twin's `row_hash`).
 UKL_INLINE uint32_t wv_row_hash(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t port) {
     uint32_t h = 0x9E3779B9u ^ port;
-    for (uint32_t c = 0u; c < st_arity(ch, s); c++) {
+    for (uint32_t c = 0u; c < st_key_ar(ch, s); c++) {
         uint64_t v = (uint64_t)wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c);
         h = (h ^ (uint32_t)v) * 0x85EBCA77u;
         h = (h ^ (uint32_t)(v >> 32u)) * 0xC2B2AE3Du;
@@ -1969,18 +1756,23 @@ UKL_INLINE int64_t wv_count_before(DT t, CBlk rels, CBlk set, uint32_t h, uint32
 // The set's entry `e`'s word `w`.
 #define SW(set, e, w) U32(set, SET_TABLE_AT + 4u * (SET_WORDS * (e) + (w)))
 
+// A `group`'s 64-bit sum at its entry `h` (the twin's `group_sum`): words SET_SUM (low) and SET_C0 (high).
+UKL_INLINE int64_t wv_gsum(CBlk set, uint32_t h) { return (int64_t)((uint64_t)SW(set, h, SET_SUM) | (uint64_t)SW(set, h, SET_C0) << 32u); }
+// The rows a `group` writes (the twin's `group_rows`): −(X, v0) where v0 is not 0, +(X, v1) where v1 is not 0.
+UKL_INLINE uint32_t wv_grows(int64_t v0, int64_t v1) { return v0 == v1 ? 0u : (v0 != 0 ? 1u : 0u) + (v1 != 0 ? 1u : 0u); }
+
 // Tuple `i`'s key's port: its output, with its sign (bit 31 for −1) unless its row is counted.
 UKL_INLINE uint32_t wv_port(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t group) {
     uint32_t out = wv_end(ch, rels, fin, i, p, group);
-    bool neg = (int32_t)FT(fin, i, T_SIGN) < 0 && wv_counts(ch, rels, fin, i, p) == NONE;
+    bool neg = (int32_t)FT(fin, i, T_SIGN) < 0 && wv_counts(ch, rels, fin, i, p) == NONE && !st_grouped(ch, wv_step(ch, FT(fin, i, T_CHAIN), p));
     return out | (neg ? 0x80000000u : 0u);
 }
 
 // Whether claimant `j` (a tuple ending at step `os`) holds key `port` and tuple `i`'s row (at step `s`).
 UKL_INLINE bool wv_same(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t port, uint32_t j, uint32_t p, uint32_t group) {
     uint32_t os = wv_step(ch, FT(fin, j, T_CHAIN), p);
-    bool same = wv_port(ch, rels, fin, j, p, group) == port && st_arity(ch, os) == st_arity(ch, s);
-    for (uint32_t c = 0u; c < st_arity(ch, s) && same; c++)
+    bool same = wv_port(ch, rels, fin, j, p, group) == port && st_key_ar(ch, os) == st_key_ar(ch, s);
+    for (uint32_t c = 0u; c < st_key_ar(ch, s) && same; c++)
         same = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c) == wv_head_col(t, ch, docs, lang, rels, f, fin, j, os, c);
     return same;
 }
@@ -2102,7 +1894,7 @@ DELTA_LANES(wave_head_claim)
             claimed = true;
             // Its row, the key its probes take whole (`wv_set_row`).
             uint32_t r = wv_set_row(set, h);
-            for (uint32_t c = 0u; c < st_arity(ch, s); c++) I64(set, r + 8u * c) = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c);
+            for (uint32_t c = 0u; c < st_key_ar(ch, s); c++) I64(set, r + 8u * c) = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c);
             break;
         }
         // Another candidate's row: the same key, a duplicate (it writes nothing).
@@ -2110,7 +1902,11 @@ DELTA_LANES(wave_head_claim)
         h = (h + 1u) & mask;
     }
     bool writes;
-    if (counted) {
+    if (st_grouped(ch, s)) {
+        // A `group`'s derivation: its weight into its entry's 64-bit sum (words SET_SUM, SET_C0).
+        wv_add64s(set, SET_TABLE_AT + 4u * (SET_WORDS * h + SET_SUM), (int64_t)sign * wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, st_key_ar(ch, s)));
+        writes = claimed;
+    } else if (counted) {
         ukl_atomic_add((UKL_GLOBAL uint32_t*)(set + SET_TABLE_AT + 4u * (SET_WORDS * h + SET_SUM)), (uint32_t)sign);
         writes = claimed;
     } else {
@@ -2152,7 +1948,14 @@ DELTA_LANES(wave_head_settle)
     uint32_t at = PARAMS(WaveP).p, group = PARAMS(WaveP).group, s = wv_step(ch, FT(fin, i, T_CHAIN), at);
     uint32_t ce = wv_counts(ch, rels, fin, i, at), port = wv_port(ch, rels, fin, i, at, group);
     Fx f = fx_of(slots, SLOT(H_CANDS), SLOT(H_MAP), H_RUNS, group, MODE_TERMS, SLOT(H_VALS));
-    if (ce != NONE) {
+    if (st_grouped(ch, s)) {
+        // A `group`: its value before, one probe of its relation's before state by `X` (0: none), into its set row's
+        // last column; no row written where its sum is 0.
+        uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group), nx = st_key_ar(ch, s);
+        uint32_t e = wv_end_rel(ch, rels, fin, i, at), b = e == NONE ? NONE : rl(rels, e, RL_BEFORE), id = wv_held_in(t, set, h, nx, b);
+        I64(set, wv_set_row(set, h) + 8u * nx) = id == NONE ? 0 : state_get(t, b, id, nx);
+        if (wv_gsum(set, h) == 0) FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | NOROW;
+    } else if (ce != NONE) {
         uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group);
         int64_t c0 = wv_count_before(t, rels, set, h, st_arity(ch, s), ce), c1 = c0 + (int64_t)(int32_t)SW(set, h, SET_SUM);
         if (c1 < 0) {
@@ -2173,9 +1976,11 @@ DELTA_LANES(wave_head_settle)
     }
 }
 
-// A writer: tuple `i` claimed (tag HEAD, count 1) and ending here in the group; its output, or NONE.
+// A writer: tuple `i` claimed (tag HEAD, count 1) and ending here in the group; its output, or NONE. A `group`'s
+// claimant writes its rows apart (`wv_gclaim`).
 UKL_INLINE uint32_t wv_writer(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t group) {
     if (FT(fin, i, T_TAG) != (CH_OP_HEAD << TAG_SHIFT | 1u)) return NONE;
+    if (st_grouped(ch, wv_step(ch, FT(fin, i, T_CHAIN), p))) return NONE;
     uint32_t end = wv_end(ch, rels, fin, i, p, group);
     return wv_writes(end) ? end : NONE;
 }
@@ -2187,6 +1992,21 @@ UKL_INLINE uint32_t wv_claimant(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, 
     if (FT(fin, i, T_TAG) >> TAG_SHIFT != CH_OP_HEAD || wv_counts(ch, rels, fin, i, p) == NONE) return NONE;
     uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p), h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, wv_port(ch, rels, fin, i, p, group), p, group);
     return h != NONE && SW(set, h, SET_CLAIM) == i + 1u ? h : NONE;
+}
+// Tuple `i`'s entry when it is a `group`'s claimant (its tag HEAD, its head a group's, its entry claimed by it), else
+// NONE (the twin's `group_claim`). A call: the scan asks it in two loops.
+UKL_LARGE uint32_t wv_gclaim(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, CBlk set, uint32_t i, uint32_t p, uint32_t group) {
+    if (FT(fin, i, T_TAG) >> TAG_SHIFT != CH_OP_HEAD) return NONE;
+    uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
+    if (!st_grouped(ch, s) || !wv_writes(wv_end(ch, rels, fin, i, p, group))) return NONE;
+    uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, wv_port(ch, rels, fin, i, p, group), p, group);
+    return h != NONE && SW(set, h, SET_CLAIM) == i + 1u ? h : NONE;
+}
+// A `group`'s claimant's rows to write, when its tag is still a claimant's (HEAD, count 1: `settle` left it a row).
+UKL_INLINE uint32_t wv_gscan(CBlk set, CBlk fin, uint32_t i, uint32_t h, uint32_t nx) {
+    if (h == NONE || FT(fin, i, T_TAG) != (CH_OP_HEAD << TAG_SHIFT | 1u)) return 0u;
+    int64_t v0 = I64(set, wv_set_row(set, h) + 8u * nx);
+    return wv_grows(v0, v0 + wv_gsum(set, h));
 }
 // A claimed entry's counts' output in the group, and its counts' rows: its count before (above 0) and after (above 0)
 // when they differ.
@@ -2307,13 +2127,25 @@ DELTA_ONE(wave_head_scan)
     }
     U32(cands, CD_N_AT) = cbase;
     for (uint32_t k = 0u; k < OUTS; k++) {
+        // Its writers' rows: a row each, a `group`'s claimant its own (`wv_gscan`), in the frame's order.
         uint32_t writers = 0u;
-        for (uint32_t i = 0u; i < n; i++)
+        for (uint32_t i = 0u; i < n; i++) {
             if (wv_writer(ch, rels, fin, i, at, group) == k && !wv_lost(ch, rels, fin, i, at)) writers++;
+            else if (wv_end(ch, rels, fin, i, at, group) == k) writers += wv_gscan(set, fin, i, wv_gclaim(t, ch, docs, lang, rels, f, fin, set, i, at, group), st_key_ar(ch, wv_step(ch, FT(fin, i, T_CHAIN), at)));
+        }
         if (writers == 0u) continue;
         uint32_t base = runs_claim(SLOT(H_RUNS + k), writers);
         uint32_t place = base == NONE ? UNPLACED : base;
         for (uint32_t i = 0u; i < n; i++) {
+            uint32_t rows = wv_end(ch, rels, fin, i, at, group) == k ? wv_gscan(set, fin, i, wv_gclaim(t, ch, docs, lang, rels, f, fin, set, i, at, group), st_key_ar(ch, wv_step(ch, FT(fin, i, T_CHAIN), at))) : 0u;
+            if (rows > 0u) {
+                FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | place;
+                if (place != UNPLACED) {
+                    place += rows;
+                    written += (uint64_t)rows;
+                }
+                continue;
+            }
             if (wv_writer(ch, rels, fin, i, at, group) != k || wv_lost(ch, rels, fin, i, at)) continue;
             FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | place;
             if (place != UNPLACED) {
@@ -2343,6 +2175,23 @@ DELTA_LANES(wave_head_write)
     // A recursive relation's row carries its level, its last column (0364); in a run of rounds it is kept in the map,
     // so no later round writes it again.
     bool lv = wv_levelled(rels, group * OUTS + out);
+    if (st_grouped(ch, s)) {
+        // A `group`'s claimant: −(X, v0) then +(X, v1), each where it is not 0, from its place; X its set row's.
+        uint32_t h = wv_gclaim(t, ch, docs, lang, rels, f, fin, set, i, at, group), nx = ar - 1u;
+        if (h == NONE || place == UNPLACED || place == NOROW) return;
+        uint32_t r = wv_set_row(set, h);
+        int64_t v0 = I64(set, r + 8u * nx), v1 = v0 + wv_gsum(set, h);
+        Blk runs = SLOT(H_RUNS + out);
+        for (uint32_t q = 0u; q < 2u; q++) {
+            int64_t v = q == 0u ? v0 : v1;
+            if (v == 0) continue;
+            for (uint32_t c = 0u; c < nx; c++) runs_set(runs, place, c, I64(set, r + 8u * c));
+            runs_set(runs, place, nx, v);
+            runs_diff(runs, place, q == 0u ? -1 : 1);
+            place++;
+        }
+        return;
+    }
     if (wv_counts(ch, rels, fin, i, at) != NONE) {
         uint32_t h = wv_claimant(t, ch, docs, lang, rels, f, fin, set, i, at, group);
         if (h == NONE) return;

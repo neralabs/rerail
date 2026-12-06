@@ -439,6 +439,9 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
+    // Release any open relation blocks opened during constant folding (e.g. `rr_interface_req`'s kept block)
+    // so they unmap before the outer run's phases and chunks allocate.
+    crate::code_rule_dsl::facts::rows::release_open_blocks();
     Ok((consulted, plans, frame, native))
 }
 

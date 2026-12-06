@@ -47,7 +47,7 @@ impl<'a> P<'a> {
         let n = self.open_in(K::ExpressionList, s);
         loop {
             self.expr(EXPR)?;
-            if self.peek() != T::Comma {
+            if self.peek() != T::Comma || self.at_nl() {
                 break;
             }
             self.tk(K::ExpressionList, K::TComma)?;

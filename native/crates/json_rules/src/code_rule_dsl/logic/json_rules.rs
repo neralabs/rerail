@@ -77,12 +77,6 @@ impl Translator {
     /// A JSON tool-call rule is a `.scope tool_calls` policy (`tool_calls`).
     pub fn translate_text(&self, json: &str, id: &str) -> Result<String, String> {
         let doc = value::parse(json).map_err(|e| format!("{id}: not JSON: {e}"))?;
-        if let Some(p) = backreference(&doc) {
-            return Err(format!(
-                "{id}: the pattern {p:?} has a back-reference, which no engine runs (it is not regular): say that logic in \
-                 Datalog, in a .rerail rule (the R13 page, §7b)"
-            ));
-        }
         if tool_calls::is_tool_call_rule(&doc) {
             return tool_calls::translate(&doc).map_err(|e| format!("{id}: {e}"));
         }
@@ -113,53 +107,6 @@ impl Translator {
 impl Default for Translator {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// The first pattern under a `regex` key of `doc` (at any depth; a `regex` with cases holds several) that has a
-/// back-reference: `\1` to `\9` (a backslash not itself escaped), Python's `(?P=name)`, or `\k<name>`. K0 refuses
-/// these, so the translator does too.
-fn backreference(doc: &value::Value) -> Option<String> {
-    fn has(p: &str) -> bool {
-        let b = p.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'\\' {
-                match b.get(i + 1) {
-                    Some(c) if (b'1'..=b'9').contains(c) => return true,
-                    Some(b'k') if b.get(i + 2) == Some(&b'<') => return true,
-                    _ => i += 2,
-                }
-                continue;
-            }
-            if b[i..].starts_with(b"(?P=") {
-                return true;
-            }
-            i += 1;
-        }
-        false
-    }
-    fn strings<'a>(v: &'a value::Value, out: &mut Vec<&'a str>) {
-        match v {
-            value::Value::Str(s) => out.push(s),
-            value::Value::List(l) => l.iter().for_each(|x| strings(x, out)),
-            value::Value::Obj(o) => o.iter().for_each(|(_, x)| strings(x, out)),
-            _ => {}
-        }
-    }
-    match doc {
-        value::Value::List(l) => l.iter().find_map(backreference),
-        value::Value::Obj(o) => o.iter().find_map(|(k, v)| {
-            if k == "regex" {
-                let mut ps = Vec::new();
-                strings(v, &mut ps);
-                if let Some(p) = ps.into_iter().find(|p| has(p)) {
-                    return Some(p.to_owned());
-                }
-            }
-            backreference(v)
-        }),
-        _ => None,
     }
 }
 

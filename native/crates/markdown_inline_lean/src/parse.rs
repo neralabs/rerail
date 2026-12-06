@@ -383,6 +383,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.is_empty() {
         return Err(Refusal::Parse(0));
     }
+    if src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(0));
+    }
     let b = Blocks::of(src);
     if let Some(at) = b.first_nul() {
         return Err(Refusal::Lex(at as u32));
@@ -444,7 +447,7 @@ impl<'a> P<'a> {
                 }
                 if let Some(tok) = tok {
                     if ext & (x::LTW | x::LTP) != 0 {
-                        self.relex_risk(&now[a..z], &tok)?;
+                        self.relex_risk(&now[a..z], &tok, ext, now.len() > 1)?;
                     }
                     for v in &now[a..z] {
                         out.clear();
@@ -515,15 +518,29 @@ impl<'a> P<'a> {
     /// and an emphasis delimiter the scanner opened may close instead. Which readings it reduces
     /// apart depends on how its stacks merged, which this parser does not keep: a text where some
     /// version's emphasis would close on such a lexing is refused.
-    fn relex_risk(&self, vs: &[V], tok: &Tok) -> R<()> {
+    fn relex_risk(&self, vs: &[V], tok: &Tok, ext: u16, multi: bool) -> R<()> {
         let at = tok.s;
         if !matches!(self.src.get(at), Some(b'*' | b'_' | b'~')) {
             return Ok(());
         }
-        // After an image's merge with its reading as `!` and a link, the stack holds both
-        // readings, and a reduction across them lexes again: an opener that needs the last
-        // token's white space or punctuation (`*(`, `*.`) is then lone text.
-        if self.merges > 0 && matches!(tok.t, T::X(Ext::Open(_))) {
+        // If versions in the same group disagree on LTW/LTP and an emphasis opener's scan depends
+        // on those flags (e.g. `[_<` where literal `[` sets LTP but `link_text`'s `[` does not),
+        // tree-sitter's per-version lexing diverges from the group union; refuse.
+        if vs.len() > 1 && matches!(tok.t, T::X(Ext::Open(_))) {
+            for v in vs {
+                let (_, vext) = valid(v);
+                if vext & (x::LTW | x::LTP) != ext & (x::LTW | x::LTP) {
+                    let mut sc = v.sc;
+                    if scan(self.src, &self.b, at, vext, &mut sc).ok().flatten().map(|(e, _)| T::X(e)) != Some(tok.t) {
+                        return Err(Refusal::Parse(at as u32));
+                    }
+                }
+            }
+        }
+        // When multiple live versions or a prior merge exist, a GLR reduction across them lexes
+        // again without LTW/LTP: an opener that needs the last token's white space or punctuation
+        // (`*(`, `*.`, `>_[`, ` _!`) is then lone text.
+        if (self.merges > 0 || multi) && matches!(tok.t, T::X(Ext::Open(_))) {
             for v in vs {
                 let (_, ext) = valid(v);
                 let mut sc = v.sc;
@@ -1005,16 +1022,24 @@ impl<'a> P<'a> {
                 if matches!(self.src.get(e), Some(b'(' | b'[')) {
                     *Self::top(&mut w) = F::After { image };
                     out.push(w);
+                } else if image && !any {
+                    // `_image_description_non_empty` uses `_inline`, which can absorb a leading `]`.
+                    let mut keep = Self::next(v, t);
+                    self.elem(&mut keep, s);
+                    self.leaf(&mut keep, K::TRBracket, s, e);
+                    keep.last = x::LTP;
+                    out.push(keep);
                 }
             }
-            T::P(b']')
-                if !no_link => {
+            T::P(b']') => {
+                if !no_link {
                     let mut w = Self::next(v, t);
                     self.elem(&mut w, s);
                     self.leaf(&mut w, K::TRBracket, s, e);
                     w.last = x::LTP;
                     out.push(w);
                 }
+            }
             T::P(c @ (b'!' | b'<')) => {
                 // Text, or an image's or a tag's start.
                 let mut w = Self::next(v, t);
