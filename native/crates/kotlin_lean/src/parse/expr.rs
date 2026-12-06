@@ -143,6 +143,11 @@ impl<'a> P<'a> {
                     let k = punct(t.kind).expect("an operator");
                     self.tk(k)?;
                     self.expr(p)?;
+                    // Chained `<` comparisons (`a > b < c`, `a < b < c`) trigger tree-sitter-kotlin's
+                    // GLR `<` conflict and associate right-to-left there; refuse and fall back.
+                    if kind == K::ComparisonExpression && self.peek() == T::Lt && !(self.tok().nl && self.ends()) {
+                        return self.refuse();
+                    }
                 }
             }
             self.close(n);

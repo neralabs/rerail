@@ -105,3 +105,8 @@
 {"id":"aot-python-format-spec-nul","dialect":"aot-python","issue":"python.bitlex format_specifier did not refuse NUL/CR bytes inside spec_text","text":"f\"{x:\u0000}\"\n"}
 {"id":"aot-kotlin-empty-backtick-name","dialect":"aot-kotlin","issue":"kotlin.bitlex accepted empty backtick name `` instead of refusing like kotlin_lean","text":"``"}
 {"id":"aot-kotlin-asi-before-real-literal","dialect":"aot-kotlin","issue":"kotlin.bitlex semi/ann_lf checked '.' but not real_literal (.1), emitting spurious semicolon on 1\\r.1\\r","text":"1\r.1\r"}
+{"id":"aot-kotlin-p-start-after-high-dot-digit","dialect":"aot-kotlin","issue":"kotlin.bitlex assume p_start checked ~prev(word) instead of ~prev(word | high), panicking on U+04D0.5","text":"Ӑ.5"}
+{"id":"aot-kotlin-non-ascii-multichar-literal","dialect":"aot-kotlin","issue":"kotlin.bitlex skipped length check on non-ASCII char literal like '\\u{beff}A'","text":"'뻿A'"}
+{"id":"aot-kotlin-gt-lt-comparison-chain","dialect":"aot-kotlin","issue":"kotlin.bitlex lt_chain only checked after '<', missing a > b < c GLR right-association","text":"EE>EUAtailr2c<2"}
+{"id":"kotlin-lean-gt-lt-comparison-chain","dialect":"kotlin","issue":"kotlin_lean did not refuse chained '<' after comparison operators (a > b < c, a < b < c)","text":"a > b < c"}
+{"id":"aot-python-unindented-after-header-colon","dialect":"aot-python","issue":"bitlex_lex_rust layout::levels pushed open indent on header colon even when column <= current indent","text":"if a:\n    b\nelif c:\n \ne:els\n    e\n"}

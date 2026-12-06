@@ -187,6 +187,7 @@ error "a backtick name open at the end of the file" by tokens when f_tick & last
 escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
 escape "an empty character literal" when o_chr & next(sq)
 escape "an empty backtick name" when o_tick & next(bt)
+escape "a non-ASCII character literal" when o_chr & next(high)
 escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
 
 # --- Strings -----------------------------------------------------------------------------------
@@ -332,7 +333,7 @@ assume "a number starts at a digit not after one `.`: a start is never in a word
 assume "a `0x` and a hex digit start a hex number at a start" at starts hex_at = zero & next(x_letter) & next(hex_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `0b` and a binary digit start a binary number at a start" at starts bin_at = zero & next(b_letter) & next(bin_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `.` starts a real number before a digit, not after a word or a `.`" at starts dot_at = dot & next(digit) & ~prev(word | high) & ~prev(dot)
-assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(dot & next(digit) & ~prev(word) & ~prev(dot))
+assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(dot & next(digit) & ~prev(word | high) & ~prev(dot))
 # A token's bytes after its start are code: the regions open only at a token's start.
 assume "a name runs over its word's bytes" in simple_identifier name_more = word | high
 assume "a name's bytes are code" in simple_identifier code = ~empty
@@ -566,7 +567,7 @@ mark use_site   = tokens after "@" "field" | "property" | "get" | "set" | "recei
 mark file_at    = tokens "@" "file" ":"
 # Chained `<` comparisons (not valid Kotlin) and 5+ stacked prefix operators hit tree-sitter-kotlin's
 # GLR version cap (`MAX_VERSION_COUNT`) on `<` conflicts; refuse them so they fall back to tree-sitter.
-mark lt_chain    = tokens after "<" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<"
+mark lt_chain    = tokens simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<"
 mark deep_prefix = tokens "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--"
 # A list's trailing comma, before its closer.
 mark trail      = tokens "," ")" | ">" | "]" | "}" | "->"
@@ -861,7 +862,7 @@ tree kotlin {
   choice check_op       = is_split is_head (wrap navigation_expression _ navigation_suffix)+
                         | wrap check_expression _ ['!'] ('in' check_operand | 'is' type)
   choice is_head        = wrap check_expression _ ['!'] 'is' as_name
-  choice cmp_op         = wrap comparison_expression _ ('<' (lt_chain refused | cmp_operand) | (ge '>' merge '>=' '=' | '<=') cmp_operand | '>' (as_open split_operand | cmp_operand))
+  choice cmp_op         = wrap comparison_expression _ ('<' (lt_chain refused | cmp_operand) | (ge '>' merge '>=' '=' | '<=') (lt_chain refused | cmp_operand) | '>' (as_open split_operand | lt_chain refused | cmp_operand))
   choice eq_op          = wrap equality_expression _ ('==' | '!=' | '===' | '!==') eq_operand
   choice conj_op        = wrap conjunction_expression _ '&&' conj_operand
   choice disj_op        = wrap disjunction_expression _ '||' disj_operand

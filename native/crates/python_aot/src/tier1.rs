@@ -6797,21 +6797,31 @@ pub mod strata {
     pub struct LevelRun {
         pub least: u32,
         pub open: Vec<u32>,
+        pub checks: Vec<(u32, u32)>,
+        pub bad: bool,
     }
 
     /// The levels open after a chunk whose entry's are `entry` and whose run is `run`: the entry's within its least
-    /// column, then its own.
-    pub fn level_then(entry: &[u32], run: &LevelRun) -> Vec<u32> {
+    /// column, then its own. `None` where a header was followed by a line no deeper than the open indent.
+    pub fn level_then(entry: &[u32], run: &LevelRun) -> Option<Vec<u32>> {
+        if run.bad {
+            return None;
+        }
+        for &(least, c) in &run.checks {
+            if c <= entry[..super::within(entry, least)].last().copied().unwrap_or(0) {
+                return None;
+            }
+        }
         let mut e = entry[..super::within(entry, run.least)].to_vec();
         e.extend_from_slice(&run.open);
-        e
+        Some(e)
     }
 
     /// Pass 1 of a chunk's levels: its records `recs` and extras `xs` on their own, the token before them of word
     /// `before`; each one's level as the least column it closes the entry's levels to and its own levels open (`at`,
     /// `xat`), and the chunk's run.
     pub fn level_run(src: &[u8], recs: &[super::Rec], xs: &[super::Rec], mut before: u32, at: &mut Vec<(u32, u32)>, xat: &mut Vec<(u32, u32)>) -> LevelRun {
-        let mut run = LevelRun { least: u32::MAX, open: Vec::new() };
+        let mut run = LevelRun { least: u32::MAX, open: Vec::new(), checks: Vec::new(), bad: false };
         let mut x = 0;
         // An extra's level: the chunk's own within its column, else the entry's within the least of the two.
         let extra = |run: &LevelRun, c: u32| match super::within(&run.open, c) {
@@ -6826,6 +6836,15 @@ pub mod strata {
             if r.code >> (16 + super::LINE) & 1 == 1 {
                 let c = super::column(src, r.start);
                 if super::header(before) {
+                    if let Some(&o) = run.open.last() {
+                        if c <= o {
+                            run.bad = true;
+                        }
+                    } else if c == 0 {
+                        run.bad = true;
+                    } else {
+                        run.checks.push((run.least, c));
+                    }
                     run.open.push(c);
                 } else {
                     let k = super::within(&run.open, c);
@@ -6846,7 +6865,7 @@ pub mod strata {
 
     /// `out`'s levels by its chunks (blocks `from..to` each): each chunk's run on its own (pass 1, `level_run`), each
     /// one's entry by look-back from the runs (pass 2, `level_then`), its levels from its entry (pass 3). Refused past
-    /// 255 levels.
+    /// 255 levels or where a header opens no deeper level.
     pub fn levels_by_chunks(src: &[u8], chunks: &[(usize, usize)], out: &mut super::Lexed) {
         let (recs, xs) = (&out.recs, &out.extras);
         let (mut at, mut xat) = (Vec::with_capacity(recs.len()), Vec::with_capacity(xs.len()));
@@ -6870,7 +6889,11 @@ pub mod strata {
             for &a in &xat[*x0..*x1] {
                 xlevels.push(level(&entry, a));
             }
-            entry = level_then(&entry, run);
+            let Some(next) = level_then(&entry, run) else {
+                out.refused = true;
+                return;
+            };
+            entry = next;
         }
         match (levels.into_iter().collect::<Option<Vec<u8>>>(), xlevels.into_iter().collect::<Option<Vec<u8>>>()) {
             (Some(l), Some(x)) => (out.levels, out.xlevels) = (l, x),
@@ -6915,6 +6938,9 @@ pub fn levels(src: &[u8], recs: &[Rec], extras: &[Rec]) -> Option<(Vec<u8>, Vec<
         if r.code >> (16 + LINE) & 1 == 1 {
             let c = column(src, r.start);
             if header(before) {
+                if c <= open.last().copied().unwrap_or(0) {
+                    return None;
+                }
                 open.push(c);
             } else {
                 open.truncate(within(&open, c));
