@@ -1270,6 +1270,22 @@ fn a_kept_calls_structure_result_is_written_where_its_caller_wants_it() {
     jit_runs_equal(&p, &k, &want);
 }
 
+/// The JIT's frame woven (`weave`, `rsa::jit_ssa`): a structure of 64-bit fields, written through its pointer by a
+/// call (a woven argument), zeroed, copied whole where some lanes run and read by another call, each lane's as
+/// interpreted at every width (its 64-bit fields two words' runs, `weave::split_wide`; its copies and clearing by
+/// word, `cl`'s `woven_copy`).
+#[test]
+fn a_woven_frame_runs_on_the_jit_as_interpreted() {
+    let prelude = "typedef struct P { uint64_t a; uint32_t b, c; int64_t e; uint32_t f, g; } P;\nstatic __attribute__((noinline)) void bump(UKL_PRIVATE P* p, uint32_t x) { p->a += (uint64_t)x << 31; p->c = x * 3u; p->e -= (int64_t)x * 5; p->g = x ^ 9u; }\nstatic __attribute__((noinline)) uint32_t mix(UKL_PRIVATE const P* q) { return (uint32_t)q->a ^ (uint32_t)(q->a >> 32) ^ q->b ^ (q->c << 8) ^ (uint32_t)q->e ^ (uint32_t)(q->e >> 32) ^ (q->f << 3) ^ (q->g << 16); }\n";
+    let body = "    P p;\n    p.a = ((uint64_t)lid << 33) | lid;\n    p.b = lid;\n    p.c = 0u;\n    p.e = -(int64_t)lid;\n    p.f = lid * 7u;\n    p.g = 1u;\n    if (lid % 3u != 0u) bump(&p, lid);\n    P q = {0};\n    if (lid % 2u == 0u) q = p;\n    if (lid % 5u == 4u) q.b = 9u;\n    out[lid] = mix(&q) + mix(&p);";
+    let (p, k) = kernel_of_with(prelude, body);
+    let want = run_on(&p, &k, super::run::Exec::Interpret);
+    let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
+    let woven = |op: super::ssa::O| ssa.funcs.iter().flat_map(|f| &f.insts).filter(|i| i.op == op && i.d == super::weave::WOVEN).count();
+    assert!(woven(super::ssa::O::Load) > 0 && woven(super::ssa::O::Store) > 0 && woven(super::ssa::O::Copy) > 0, "woven loads, stores and copies:\n{}", ssa.listing());
+    jit_runs_equal(&p, &k, &want);
+}
+
 /// A group scan's exclusive sum is each lane's own (its total the group's): a function kept a call, given it, takes it
 /// in lanes, as `drop_parts_drop`'s writing call of `drop_part` gives `at + run + e.exclusive` (it took each lane's
 /// place as the first's).

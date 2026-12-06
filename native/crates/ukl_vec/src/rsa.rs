@@ -307,6 +307,16 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
 /// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
 /// `library` does) and returning the built SSA directly instead of discarding it and rebuilding.
 pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
+    let mut ssa = jit_ssa_built(prog, k, budget)?;
+    // Its frame variables woven (`weave`), as the AOT's Rust has them, a woven 64-bit value's two words two loads or
+    // stores (`weave::split_wide`): a field of every lane one run of words, a vector's load or store.
+    crate::weave::weave(&mut ssa, &Default::default());
+    crate::weave::split_wide(&mut ssa);
+    Ok(ssa)
+}
+
+/// The JIT's SSA of kernel `k` as built, before its weaving.
+fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
     type Key = (String, usize);
     type Calls = HashMap<Key, usize>;
     let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
