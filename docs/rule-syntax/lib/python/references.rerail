@@ -139,28 +139,30 @@ rf_annot(a) :- kind(f, "function_definition"), field(f, "return_type", a).
 .decl rf_future(d: doc)
 rf_future(d) :- kind(i, "future_import_statement"), within(n, i), kind(n, "dotted_name"), text(n, "annotations"), docof(i, d).
 rf_future(d) :- doc(d, p, _), @rx_matches(p, "[.]pyi$") = 1.
-// rf_head(i): an identifier whose binding a reference reads: a name expression, or the object of an attribute.
+// rf_head(i): an identifier whose binding a reference reads: a name expression, or a non-self/cls attribute's object.
 .decl rf_head(i: node)
 rf_head(i) :- rf_expr(_, i, _), kind(i, "identifier").
-rf_head(o) :- rf_expr(_, a, _), kind(a, "attribute"), field(a, "object", o), kind(o, "identifier").
-// rf_param_of(i, f): i reads parameter x of function f, which binds x in its own scope.
-.decl rf_param_of(i: node, f: node)
-rf_param_of(i, f) :- rf_bind(i, x, f), param(f, x, _).
+rf_head(o) :- rf_plain_attr(_, _, o, _).
+// rf_expr_ident(i, t): bare identifier expression i belonging to t (not a call's callee or attribute).
+.decl rf_expr_ident(i: node, t: node)
+rf_expr_ident(i, t) :- rf_expr(i, i, t), kind(i, "identifier").
+// rf_param_asg(s, x, a): parameter x of non-module scope s is rebound by assignment a in s.
+.decl rf_param_asg(s: node, x: symbol, a: node)
+rf_param_asg(s, x, a) :- !kind(s, "module"), param(s, x, _), asg(s, x, _, a).
 // rf_local(i, t): name read i, in t's body, is a value of a function's scope (a local variable): no name of
 // another file's. A nested definition and another function's parameter are not. As W's (`parameter_owner`), a
 // parameter is the function's whose definition is the nearest around it: a lambda's, the def holding the lambda.
 .decl rf_local(i: node, t: node)
-rf_local(i, t) :- rf_expr(i, i, t), rf_bind(i, x, s), !kind(s, "module"), !defn(s, x, _), !param(s, x, _).
-rf_local(i, t) :- rf_expr(i, i, t), rf_param_of(i, t).
+rf_local(i, t) :- rf_expr_ident(i, t), rf_bind(i, x, s), !kind(s, "module"), !defn(s, x, _), !param(s, x, _).
+rf_local(i, t) :- rf_expr_ident(i, t), rf_bind(i, x, t), param(t, x, _).
 // A parameter its function rebinds before the read: the read is of the assignment, a local (W's walk finds the
 // latest binding before the read; a read in the assignment's own value is before it).
-rf_local(i, t) :- rf_expr(i, i, t), rf_bind(i, x, s), !kind(s, "module"), param(s, x, _), asg(s, x, _, a), a < i,
-    !within(i, a).
-rf_local(i, t) :- rf_expr(i, i, t), rf_bind(i, x, s), kind(s, "lambda"), param(s, x, _), nearest(s, t, fdef).
+rf_local(i, t) :- rf_expr_ident(i, t), rf_bind(i, x, s), rf_param_asg(s, x, a), a < i, !within(i, a).
+rf_local(i, t) :- rf_expr_ident(i, t), rf_bind(i, x, s), kind(s, "lambda"), param(s, x, _), nearest(s, t, fdef).
 // A type parameter's read (tp_ref): W's walk finds it in the definition's type-parameter scope, a local. Not a forward
 // read (rf_forward): under `from __future__ import annotations`, `y: T` in a generic function's body names the
 // module's T where the module binds one (`T = TypeVar("T")` beside `def f[T]`), as W's `forward_module` reads it.
-rf_local(i, t) :- rf_expr(i, i, t), tp_ref(i, _), !rf_forward(i, _, _).
+rf_local(i, t) :- rf_expr_ident(i, t), tp_ref(i, _), !rf_forward(i, _, _).
 
 // ---- the module's bindings of a name, as a function's body reads them --------------------------------------------
 // rf_mbind(m, x, site, form): module or class scope m binds x at site, in form ("def", "class", "assign", "import",
@@ -217,17 +219,18 @@ rf_mlatest_at(m, x, s) :- rf_mbind(m, x, _, _), s = max t : { rf_mbind(m, x, b, 
 rf_mlatest(m, x, site, form) :- rf_mlatest_at(m, x, s), rf_mbind(m, x, site, form), rf_start(site, s).
 
 // ---- what a head name denotes -------------------------------------------------------------------------------------
+// rf_mname(m, x, q): module scope m's name x denotes qualified name q (computed once per module binding, not per read).
+.decl rf_mname(m: node, x: symbol, q: symbol)
+rf_mname(m, x, q) :- kind(m, "module"), rf_mlive_n(m, x, 1), rf_mlatest(m, x, site, "import"),
+    rf_import_target(site, q).
+rf_mname(m, x, q) :- kind(m, "module"), rf_mlive_n(m, x, k), k >= 1, rf_mlatest(m, x, f, form),
+    (form = "def" ; form = "class"), !rf_mlive_other(m, x), rf_qn(f, q).
+rf_mname(m, x, q) :- kind(m, "module"), rf_mlive_n(m, x, k), k > 1, rf_mlive_other(m, x),
+    rf_mlatest(m, x, _, form), form != "assign", docof(m, d), rf_module(d, md), md != "", q = @dot(md, x).
 // rf_names(i, q): head name i, read from a function's body, denotes the qualified name q: an import's target, a
 // definition's qualified name, or, where the module binds it several ways, the module's member.
 .decl rf_names(i: node, q: symbol)
-// Bound in the module, once: an import, or a definition.
-rf_names(i, q) :- rf_bind(i, x, m), kind(m, "module"), rf_mlive_n(m, x, 1), rf_mlatest(m, x, site, "import"),
-    rf_import_target(site, q).
-rf_names(i, q) :- rf_bind(i, x, m), kind(m, "module"), rf_mlive_n(m, x, k), k >= 1, rf_mlatest(m, x, f, form),
-    (form = "def" ; form = "class"), !rf_mlive_other(m, x), rf_qn(f, q).
-// Several ways, not all definitions: the module's member.
-rf_names(i, q) :- rf_bind(i, x, m), kind(m, "module"), rf_mlive_n(m, x, k), k > 1, rf_mlive_other(m, x),
-    rf_mlatest(m, x, _, form), form != "assign", docof(m, d), rf_module(d, md), md != "", q = @dot(md, x).
+rf_names(i, q) :- rf_bind(i, x, m), rf_mname(m, x, q).
 // Bound in a function: a nested definition, or an import.
 rf_names(i, q) :- rf_fn_seen(i, s, x, f), defn(s, x, f), !rf_rebound(s, x, f), rf_qn(f, q).
 // rf_rebound(s, x, f): function or class scope s binds x again after definition f (a `del` included): W's walk then
@@ -238,13 +241,18 @@ rf_rebound(s, x, f) :- defn(s, x, f), !kind(s, "module"), rf_start(f, a), del_si
     u > a.
 rf_names(i, q) :- rf_fn_seen(i, s, x, site), binding(s, x, site, "import"), rf_fn_follows(i, s, x, site),
     rf_import_target(site, q).
+// rf_fn_interesting(s, x): non-module scope s binds x by a nested def/class or a local import (the only non-module
+// bindings rf_names ever resolves; skips ~99% of local variables/parameters).
+.decl rf_fn_interesting(s: node, x: symbol)
+rf_fn_interesting(s, x) :- defn(s, x, _), !kind(s, "module").
+rf_fn_interesting(s, x) :- binding(s, x, _, "import"), !kind(s, "module").
 // rf_fn_seen(i, s, x, site): read i of x, bound in function or class scope s, sees binding site: the latest before it in s's own
 // body, or, read from a function nested in s (which runs after s's body), s's last.
 .decl rf_fn_at(s: node, x: symbol, site: node, u: number)
-rf_fn_at(s, x, site, u) :- binding(s, x, site, _), !kind(s, "module"), rf_start(site, u).
-rf_fn_at(s, x, st, u) :- del_site(s, n, st), !kind(s, "module"), text(n, x), rf_start(st, u).
+rf_fn_at(s, x, site, u) :- rf_fn_interesting(s, x), binding(s, x, site, _), rf_start(site, u).
+rf_fn_at(s, x, st, u) :- rf_fn_interesting(s, x), del_site(s, n, st), text(n, x), rf_start(st, u).
 .decl rf_fn_read(i: node, s: node, x: symbol, r: number)
-rf_fn_read(i, s, x, r) :- rf_bind(i, x, s), !kind(s, "module"), rf_start(i, r).
+rf_fn_read(i, s, x, r) :- rf_bind(i, x, s), rf_fn_interesting(s, x), rf_start(i, r).
 // rf_crossing(i, s): read i is in a function or lambda nested in s.
 .decl rf_crossing(i: node, s: node)
 rf_crossing(i, s) :- rf_fn_read(i, s, _, _), nearest(i, f, rf_fnl), f != s, within(f, s).
@@ -304,7 +312,7 @@ rf_import_target(a, q) :- import_alias(i, a, m, "", _), kind(i, "import_statemen
 // A name expression: bare, or unqualified in a method.
 .decl rf_named(e: node, t: node)
 rf_named(e, t) :- rf_expr(n, e, t), kind(e, "identifier"), kind(n, "call").
-rf_named(e, t) :- rf_expr(e, e, t), kind(e, "identifier"), !rf_local(e, t), text(e, x), !rf_builtin(e, x).
+rf_named(e, t) :- rf_expr_ident(e, t), !rf_local(e, t), text(e, x), !rf_builtin(e, x).
 .decl rf_builtin(e: node, x: symbol)
 // From the builtins' names, by nameref's name key: a builtin read is a read of the name (its identifier is no attribute's
 // name), so only the reads of a builtin's name are asked about, not every identifier's text.
@@ -317,16 +325,19 @@ rf_after_310("BaseExceptionGroup"). rf_after_310("ExceptionGroup"). rf_after_310
 rf_resolved(e, q) :- rf_named(e, _), rf_names(e, q).
 .decl rf_has_resolved(e: node)
 rf_has_resolved(e) :- rf_resolved(e, _).
-rf_ref(t, "bare", m, x, q) :- rf_named(e, t), text(e, x), docof(e, d), rf_module(d, m), m != "", rf_resolved(e, q),
+.decl rf_ref_name_n(t: node, q: symbol)
+rf_ref_name_n(t, q) :- rf_named(e, t), docof(e, d), rf_module(d, ""), !rf_owner_class(t, _, _), rf_resolved(e, q).
+.decl rf_ref_bare_n(t: node, m: symbol, x: symbol, q: symbol)
+rf_ref_bare_n(t, m, x, q) :- rf_named(e, t), text(e, x), docof(e, d), rf_module(d, m), m != "", rf_resolved(e, q),
     !rf_owner_class(t, _, _).
-rf_ref(t, "bare", m, x, "") :- rf_named(e, t), text(e, x), docof(e, d), rf_module(d, m), m != "", !rf_has_resolved(e),
+rf_ref_bare_n(t, m, x, "") :- rf_named(e, t), text(e, x), docof(e, d), rf_module(d, m), m != "", !rf_has_resolved(e),
     !rf_owner_class(t, _, _).
-rf_ref(t, "unq", c, x, q) :- rf_named(e, t), text(e, x), rf_owner_class(t, _, c), rf_resolved(e, q).
-rf_ref(t, "unq", c, x, "") :- rf_named(e, t), text(e, x), rf_owner_class(t, _, c), !rf_has_resolved(e).
-rf_ref(t, "name", q, "", "") :- rf_named(e, t), docof(e, d), rf_module(d, ""), !rf_owner_class(t, _, _), rf_resolved(e, q).
-// The bare name the unqualified one falls back to.
+.decl rf_ref_unq_n(t: node, c: symbol, x: symbol, q: symbol, m: symbol)
+rf_ref_unq_n(t, c, x, q, m) :- rf_named(e, t), text(e, x), rf_owner_class(t, _, c), docof(e, d), rf_module(d, m), rf_resolved(e, q).
+rf_ref_unq_n(t, c, x, "", m) :- rf_named(e, t), text(e, x), rf_owner_class(t, _, c), docof(e, d), rf_module(d, m), !rf_has_resolved(e).
+// The bare name the unqualified one falls back to (kept for stage tests; dead when unused).
 .decl rf_unq_bare(t: node, c: symbol, x: symbol, m: symbol)
-rf_unq_bare(t, c, x, m) :- rf_named(e, t), text(e, x), rf_owner_class(t, _, c), docof(e, d), rf_module(d, m).
+rf_unq_bare(t, c, x, m) :- rf_ref_unq_n(t, c, x, _, m).
 // An attribute expression o.f.
 .decl rf_attr(e: node, t: node, o: node, f: symbol)
 rf_attr(e, t, o, f) :- rf_expr(_, e, t), kind(e, "attribute"), field(e, "object", o), field(e, "attribute", fa), text(fa, f).
@@ -334,10 +345,13 @@ rf_attr(e, t, o, f) :- rf_expr(_, e, t), kind(e, "attribute"), field(e, "object"
 // Each one an attribute's object, a read: nameref's rows of the two names, by its name key, not every identifier's text.
 rf_selfish(o) :- nameref(o, "self").
 rf_selfish(o) :- nameref(o, "cls").
-rf_ref(t, "self", c, f, "") :- rf_attr(_, t, o, f), rf_selfish(o), rf_owner_class(t, _, c).
-rf_ref(t, "field", c, x, f) :- rf_attr(_, t, o, f), kind(o, "attribute"), field(o, "object", s), rf_selfish(s),
+.decl rf_ref_self_n(t: node, c: symbol, f: symbol)
+rf_ref_self_n(t, c, f) :- rf_attr(_, t, o, f), rf_selfish(o), rf_owner_class(t, _, c).
+.decl rf_ref_field_n(t: node, c: symbol, x: symbol, f: symbol)
+rf_ref_field_n(t, c, x, f) :- rf_attr(_, t, o, f), kind(o, "attribute"), field(o, "object", s), rf_selfish(s),
     field(o, "attribute", xa), text(xa, x), rf_owner_class(t, _, c).
-rf_ref(t, "super", c, f, "") :- rf_attr(_, t, o, f), kind(o, "call"), field(o, "function", s), kind(s, "identifier"),
+.decl rf_ref_super_n(t: node, c: symbol, f: symbol)
+rf_ref_super_n(t, c, f) :- rf_attr(_, t, o, f), kind(o, "call"), field(o, "function", s), kind(s, "identifier"),
     text(s, "super"), rf_owner_class(t, _, c).
 // o.f for an identifier o that is no self or cls.
 .decl rf_plain_attr(e: node, t: node, o: node, f: symbol)
@@ -346,7 +360,8 @@ rf_plain_attr(e, t, o, f) :- rf_attr(e, t, o, f), kind(o, "identifier"), !rf_sel
 .decl rf_param_site(o: node, p: node)
 rf_param_site(o, p) :- rf_plain_attr(_, _, o, _), rf_bind(o, x, s), param(s, x, i), field(s, "parameters", ps),
     child(ps, p, i).
-rf_ref(t, "type", m, ty, f) :- rf_plain_attr(_, t, o, f), rf_param_site(o, p), nearest(p, t, fdef),
+.decl rf_ref_type_n(t: node, m: symbol, ty: symbol, f: symbol)
+rf_ref_type_n(t, m, ty, f) :- rf_plain_attr(_, t, o, f), rf_param_site(o, p), nearest(p, t, fdef),
     kind(p, k), (k = "typed_parameter" ; k = "typed_default_parameter"), field(p, "type", an), text(an, at),
     ty = @trim(@rx_replace(at, "(?s)\\s*[\\[|].*$", "")), @instr(ty, ".") = 0, docof(o, d), rf_module(d, m), m != "",
     !rf_param_splat(p).
@@ -356,16 +371,41 @@ rf_param_splat(p) :- field(f, "parameters", ps), child(ps, p, i), child(ps, s, j
 .decl rf_is_param_head(o: node)
 rf_is_param_head(o) :- rf_param_site(o, _).
 // Anything else: what o names, and f in it.
-rf_ref(t, "name", q, "", "") :- rf_plain_attr(_, t, o, f), !rf_is_param_head(o), rf_names(o, qo), q = @concat(qo, ".", f).
-// The references as the cross-file part reads them: by their definition's symbol, never its node (decision 0677).
-// rf_ref_sym(d, s, form, a, b, c): rf_ref's row of the definition of symbol s, in document d: its rows name their
-// document, so each file makes its own (decision 0652).
-.decl rf_ref_sym(d: doc, s: symbol, form: symbol, a: symbol, b: symbol, c: symbol)
-rf_ref_sym(d, s, form, a, b, c) :- rf_ref(t, form, a, b, c), rf_sym(t, s), docof(t, d).
-// rf_unq_sym(s, c, x, q, m): an "unq" row of rf_ref's with the bare name it falls back to (rf_unq_bare's module
-// m): one relation, so the cross-file part joins no two of a definition's rows by its symbol.
+rf_ref_name_n(t, q) :- rf_plain_attr(_, t, o, f), !rf_is_param_head(o), rf_names(o, qo), q = @concat(qo, ".", f).
+// Unified rf_ref (kept for stage/cost tests; dead when unused).
+rf_ref(t, "name", q, "", "") :- rf_ref_name_n(t, q).
+rf_ref(t, "bare", m, x, q) :- rf_ref_bare_n(t, m, x, q).
+rf_ref(t, "unq", c, x, q) :- rf_ref_unq_n(t, c, x, q, _).
+rf_ref(t, "self", c, f, "") :- rf_ref_self_n(t, c, f).
+rf_ref(t, "field", c, x, f) :- rf_ref_field_n(t, c, x, f).
+rf_ref(t, "super", c, f, "") :- rf_ref_super_n(t, c, f).
+rf_ref(t, "type", m, ty, f) :- rf_ref_type_n(t, m, ty, f).
+// The references as the cross-file part reads them: narrow form-specific per-file exits by definition symbol
+// (decision 0677), avoiding a wide 6-column union and redundant projections.
+.decl rf_ref_name(d: doc, s: symbol, q: symbol)
+rf_ref_name(d, s, q) :- rf_ref_name_n(t, q), rf_sym(t, s), docof(t, d).
+.decl rf_ref_bare(d: doc, s: symbol, m: symbol, x: symbol, q: symbol)
+rf_ref_bare(d, s, m, x, q) :- rf_ref_bare_n(t, m, x, q), rf_sym(t, s), docof(t, d).
+.decl rf_ref_self(d: doc, s: symbol, c: symbol, f: symbol)
+rf_ref_self(d, s, c, f) :- rf_ref_self_n(t, c, f), rf_sym(t, s), docof(t, d).
+.decl rf_ref_super(d: doc, s: symbol, c: symbol, f: symbol)
+rf_ref_super(d, s, c, f) :- rf_ref_super_n(t, c, f), rf_sym(t, s), docof(t, d).
+.decl rf_ref_field(d: doc, s: symbol, c: symbol, x: symbol, f: symbol)
+rf_ref_field(d, s, c, x, f) :- rf_ref_field_n(t, c, x, f), rf_sym(t, s), docof(t, d).
+.decl rf_ref_type(d: doc, s: symbol, m: symbol, ty: symbol, f: symbol)
+rf_ref_type(d, s, m, ty, f) :- rf_ref_type_n(t, m, ty, f), rf_sym(t, s), docof(t, d).
+// rf_unq_sym(d, s, c, x, q, m): an "unq" reference with the bare name's module m it falls back to.
 .decl rf_unq_sym(d: doc, s: symbol, c: symbol, x: symbol, q: symbol, m: symbol)
-rf_unq_sym(d, s, c, x, q, m) :- rf_ref(t, "unq", c, x, q), rf_unq_bare(t, c, x, m), rf_sym(t, s), docof(t, d).
+rf_unq_sym(d, s, c, x, q, m) :- rf_ref_unq_n(t, c, x, q, m), rf_sym(t, s), docof(t, d).
+// Unified rf_ref_sym (kept for cone-exit parity tests; dead when unused).
+.decl rf_ref_sym(d: doc, s: symbol, form: symbol, a: symbol, b: symbol, c: symbol)
+rf_ref_sym(d, s, "name", q, "", "") :- rf_ref_name(d, s, q).
+rf_ref_sym(d, s, "bare", m, x, q) :- rf_ref_bare(d, s, m, x, q).
+rf_ref_sym(d, s, "unq", c, x, q) :- rf_unq_sym(d, s, c, x, q, _).
+rf_ref_sym(d, s, "self", c, f, "") :- rf_ref_self(d, s, c, f).
+rf_ref_sym(d, s, "super", c, f, "") :- rf_ref_super(d, s, c, f).
+rf_ref_sym(d, s, "field", c, x, f) :- rf_ref_field(d, s, c, x, f).
+rf_ref_sym(d, s, "type", m, ty, f) :- rf_ref_type(d, s, m, ty, f).
 
 // ---- what the file binds for other files ---------------------------------------------------------------------------
 // rf_alias(k, q): the name k (with W's markers) stands for q. Keyed by the module's names.
@@ -487,15 +527,21 @@ rf_base_class(c, i, q) :- rf_base_spelled(c, i, b), rf_class_own(_, b, q).
 .decl rf_order(c: symbol, b: symbol, route: rf_shortlex<>) cross_file widen 64
 rf_order(c, c, "") :- rf_class_name(_, c).
 rf_order(c, b, r) :- rf_order(c, x, r0), rf_base_class(x, i, b), r = @concat(r0, @printf("%06d.", i)).
+// rf_named_fn_split(b, f, d): function definition q split at its last dot into owner b and short name f (symbol d).
+.decl rf_named_fn_split(b: symbol, f: symbol, d: symbol) cross_file
+rf_named_fn_split(b, f, d) :- rf_named_fn(_, q, d), split_dot(q, b, f).
 // rf_member_fn(b, f, d): class b directly defines function f (symbol d).
 .decl rf_member_fn(b: symbol, f: symbol, d: symbol) cross_file
-rf_member_fn(b, f, d) :- rf_named_fn(_, q, d), split_dot(q, b, f), rf_class_name(_, b).
+rf_member_fn(b, f, d) :- rf_named_fn_split(b, f, d), rf_class_name(_, b).
+// rf_self_want(c, f): deduplicated (class, method) pairs referenced by self/cls.
+.decl rf_self_want(c: symbol, f: symbol) cross_file
+rf_self_want(c, f) :- rf_ref_self(_, _, c, f).
 // rf_method_want(c, f): class c's method f is queried by a reference or link.
 .decl rf_method_want(c: symbol, f: symbol) cross_file
-rf_method_want(c, f) :- rf_ref_sym(_, _, "self", c, f, _).
-rf_method_want(b, f) :- rf_ref_sym(_, _, "self", c, f, _), rf_base_class(k, _, c), rf_base_class(k, _, b), b != c.
-rf_method_want(k, f) :- rf_ref_sym(_, _, "field", c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k).
-rf_method_want(k, f) :- rf_ref_sym(_, _, "type", m, ty, f), rf_type_class(m, ty, k).
+rf_method_want(c, f) :- rf_self_want(c, f).
+rf_method_want(b, f) :- rf_self_want(c, f), rf_base_class(k, _, c), rf_base_class(k, _, b), b != c.
+rf_method_want(k, f) :- rf_ref_field(_, _, c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k).
+rf_method_want(k, f) :- rf_ref_type(_, _, m, ty, f), rf_type_class(m, ty, k).
 rf_method_want(k, f) :- rf_hit(_, c, f, _), !rf_aliased(_, c), rf_only_classes(_, c), @instr(f, ".") = 0, rf_class_own(_, c, k).
 rf_method_want(k, f) :- rf_class_field(_, c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k).
 // rf_method_first(c, f, route): shortlex least route in c's order that defines f (O(N) lattice, demand-gated).
@@ -506,7 +552,7 @@ rf_method_first(c, f, r) :- rf_method_want(c, f), rf_order(c, b, r), rf_member_f
 rf_method(c, f, d) :- rf_method_first(c, f, r), rf_order(c, b, r), rf_member_fn(b, f, d).
 // rf_super_method(c, f, d): the same past c itself (demand-gated to super references).
 .decl rf_super_want(c: symbol, f: symbol) cross_file
-rf_super_want(c, f) :- rf_ref_sym(_, _, "super", c, f, _).
+rf_super_want(c, f) :- rf_ref_super(_, _, c, f).
 .decl rf_super_first(c: symbol, f: symbol, route: rf_shortlex<>) cross_file
 rf_super_first(c, f, r) :- rf_super_want(c, f), rf_order(c, b, r), r != "", rf_member_fn(b, f, _).
 .decl rf_super_method(c: symbol, f: symbol, d: symbol) cross_file
@@ -517,9 +563,9 @@ rf_super_method(c, f, d) :- rf_super_first(c, f, r), rf_order(c, b, r), rf_membe
 // through links (an alias's target linked in turn) is positive.
 // rf_want(q, h): a name some reference links, h aliases in. As W's, a chain of aliases ends after 16.
 .decl rf_want(q: symbol, h: number) cross_file
-rf_want(q, 0) :- rf_ref_sym(_, _, "name", q, _, _).
-rf_want(q, 0) :- rf_ref_sym(_, _, "bare", _, _, q), q != "".
-rf_want(q, 0) :- rf_ref_sym(_, _, "unq", _, _, q), q != "".
+rf_want(q, 0) :- rf_ref_name(_, _, q).
+rf_want(q, 0) :- rf_ref_bare(_, _, m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x).
+rf_want(q, 0) :- rf_unq_sym(_, _, c, x, q, m), q != "", !rf_own_fn(c, x), !rf_bare_declared(_, m, x), !rf_bare_imported(m, x).
 rf_want(q, 0) :- rf_sib_sym(_, _, q).
 rf_want(t, h + 1) :- rf_link_via(q, t, h), h < 16.
 // rf_link(q, d): name q links to definition d (its symbol).
@@ -543,8 +589,8 @@ rf_via_member(q, t, h) :- rf_want(q, h), !rf_any_named(_, q), split_dot(q, m, x)
 // dot at a time and stops at the first prefix bound.
 // The walk carries the prefix only, so it makes no name: the rest is q's text after it.
 .decl rf_walk(q: symbol, p: symbol, h: number) cross_file
-rf_walk(q, p, h) :- rf_want(q, h), !rf_any_named(_, q), split_dot(q, m, x), !rf_bare_imported(m, x), !rf_member_key(_, q),
-    !rf_opaque(_, q), split_dot(q, p, _).
+rf_walk(q, m, h) :- rf_want(q, h), !rf_any_named(_, q), split_dot(q, m, x), !rf_bare_imported(m, x), !rf_member_key(_, q),
+    !rf_opaque(_, q).
 rf_walk(q, p2, h) :- rf_walk(q, p, h), !rf_binder(_, p), split_dot(p, p2, _).
 .decl rf_hit(q: symbol, p: symbol, r: symbol, h: number) cross_file
 rf_hit(q, p, r, h) :- rf_walk(q, p, h), rf_binder(_, p), r = substr(q, strlen(p) + 1, strlen(q) - strlen(p) - 1).
@@ -590,44 +636,52 @@ rf_link(q, d) :- rf_link_via(q, t, _), rf_link(t, d).
 // ---- each reference's definitions ----------------------------------------------------------------------------------
 // rf_target(t, d, via): t's body refers to d, both by their symbols.
 .decl rf_target(t: symbol, d: symbol, via: symbol) cross_file
-rf_target(t, d, "name") :- rf_ref_sym(_, t, "name", q, _, _), rf_link(q, d).
+rf_target(t, d, "name") :- rf_ref_name(_, t, q), rf_link(q, d).
 rf_target(t, d, "sibling") :- rf_sib_sym(_, t, q), rf_link(q, d).
-// bare: the module's declared name, else its import, else what the name resolves to.
-.decl rf_bare_declared(d: doc, m: symbol, x: symbol)
-rf_bare_declared(d, m, x) :- rf_declared(d, m, x, _).
-rf_want(q, 1) :- rf_declared(_, m, x, q), rf_ref_sym(_, _, "bare", m, x, _).
-rf_want(q, 1) :- rf_imported(_, m, x, q), rf_ref_sym(_, _, "bare", m, x, _), !rf_bare_declared(_, m, x).
-rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, _), rf_declared(_, m, x, q), rf_link(q, d).
-rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, _), !rf_bare_declared(_, m, x), rf_imported(_, m, x, q), rf_link(q, d).
-rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x), rf_link(q, d).
 // unqualified: the class's own function of that name, else the module's bare name.
 // Cross-file: a class's own function, by qualified name, wherever the class is defined (decision 0652).
-.decl rf_own_fn(d: doc, c: symbol, x: symbol) cross_file
-rf_own_fn(d, c, x) :- rf_ref_sym(d, _, "unq", c, x, _), rf_named_fn(_, q, _), q = @concat(c, ".", x).
-rf_target(t, d, "unqualified") :- rf_ref_sym(_, t, "unq", c, x, _), rf_own_fn(_, c, x), rf_named_sym(_, q, d), q = @concat(c, ".", x).
-rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(_, c, x), rf_declared(_, m, x, q), rf_link(q, d).
-rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(_, c, x), !rf_bare_declared(_, m, x), rf_imported(_, m, x, q),
-    rf_link(q, d).
-rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own_fn(_, c, x), !rf_bare_declared(_, m, x),
+.decl rf_own_fn(c: symbol, x: symbol) cross_file
+rf_own_fn(c, x) :- rf_named_fn_split(c, x, _).
+.decl rf_own_fn_sym(c: symbol, x: symbol, d: symbol) cross_file
+rf_own_fn_sym(c, x, d) :- rf_named_fn_split(c, x, d).
+rf_own_fn_sym(c, x, d) :- rf_named_fn(_, q, _), rf_class_name(_, q), rf_named_sym(_, q, d), split_dot(q, c, x).
+// bare: the module's declared name, else its import, else what the name resolves to.
+// Factored by (m, x) so bare and unqualified refs share one lookup per (module, short name) instead of per site.
+.decl rf_bare_declared(d: doc, m: symbol, x: symbol)
+rf_bare_declared(d, m, x) :- rf_declared(d, m, x, _).
+.decl rf_bare_want(m: symbol, x: symbol) cross_file
+rf_bare_want(m, x) :- rf_ref_bare(_, _, m, x, _).
+rf_bare_want(m, x) :- rf_unq_sym(_, _, c, x, _, m), !rf_own_fn(c, x).
+.decl rf_bare_q(m: symbol, x: symbol, q: symbol) cross_file
+rf_bare_q(m, x, q) :- rf_bare_want(m, x), rf_declared(_, m, x, q).
+rf_bare_q(m, x, q) :- rf_bare_want(m, x), !rf_bare_declared(_, m, x), rf_imported(_, m, x, q).
+rf_want(q, 1) :- rf_bare_q(_, _, q).
+.decl rf_bare_link(m: symbol, x: symbol, d: symbol) cross_file
+rf_bare_link(m, x, d) :- rf_bare_q(m, x, q), rf_link(q, d).
+rf_target(t, d, "bare") :- rf_ref_bare(_, t, m, x, _), rf_bare_link(m, x, d).
+rf_target(t, d, "bare") :- rf_ref_bare(_, t, m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x), rf_link(q, d).
+rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, _, _), rf_own_fn_sym(c, x, d).
+rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(c, x), rf_bare_link(m, x, d).
+rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own_fn(c, x), !rf_bare_declared(_, m, x),
     !rf_bare_imported(m, x), rf_link(q, d).
-rf_want(q, 1) :- rf_unq_sym(_, _, _, x, _, m), rf_declared(_, m, x, q).
-rf_want(q, 1) :- rf_unq_sym(_, _, _, x, _, m), rf_imported(_, m, x, q).
 // self, super: the class's order.
-rf_target(t, d, "self") :- rf_ref_sym(_, t, "self", c, f, _), rf_method(c, f, d).
+rf_target(t, d, "self") :- rf_ref_self(_, t, c, f), rf_method(c, f, d).
 // Else a method a subclass's other base supplies (a mixin's): the first subclass by name, its first such base, as
 // W's order of subclasses (by their names' text) and of a class's bases.
 .decl rf_has_method(c: symbol, f: symbol) cross_file
 rf_has_method(c, f) :- rf_method(c, f, _).
 .decl rf_compose_at(c: symbol, f: symbol, key: symbol, b: symbol) cross_file
-rf_compose_at(c, f, key, b) :- rf_ref_sym(_, _, "self", c, f, _), !rf_has_method(c, f), rf_base_class(k, _, c), rf_base_class(k, i, b),
+rf_compose_at(c, f, key, b) :- rf_self_want(c, f), !rf_has_method(c, f), rf_base_class(k, _, c), rf_base_class(k, i, b),
     b != c, rf_has_method(b, f), key = @concat(k, "\t", @printf("%06d", i)).
 .decl rf_compose(c: symbol, f: symbol, key: symbol) cross_file
 // W tries the subclasses by their names' text, then each one's bases in order: the least key by its text.
 rf_compose(c, f, key) :- rf_compose_at(c, f, key, _), !rf_compose_later(c, f, key).
 .decl rf_compose_later(c: symbol, f: symbol, key: symbol) cross_file
 rf_compose_later(c, f, key) :- rf_compose_at(c, f, key, _), rf_compose_at(c, f, s, _), s < key.
-rf_target(t, d, "self") :- rf_ref_sym(_, t, "self", c, f, _), rf_compose(c, f, key), rf_compose_at(c, f, key, b), rf_method(b, f, d).
-rf_target(t, d, "super") :- rf_ref_sym(_, t, "super", c, f, _), rf_super_method(c, f, d).
+.decl rf_compose_method(c: symbol, f: symbol, d: symbol) cross_file
+rf_compose_method(c, f, d) :- rf_compose(c, f, key), rf_compose_at(c, f, key, b), rf_method(b, f, d).
+rf_target(t, d, "self") :- rf_ref_self(_, t, c, f), rf_compose_method(c, f, d).
+rf_target(t, d, "super") :- rf_ref_super(_, t, c, f), rf_super_method(c, f, d).
 // field: the field's declared type in the class's order, then the member in it. With the setting's constructor fields,
 // a base's `__init__` parameter of the field's name comes first, then the parameter of its renamed name, then the
 // field's declaration (W's `reference_field`): a parameter with no annotation skips to the declaration.
@@ -640,7 +694,7 @@ rf_field_cand(c, x, @concat(r, "b"), ty) :- rf_field_want(c, x), references_fiel
     x1 != x, rf_order(c, b, r), !rf_init_named(_, b, x), rf_init_param(_, b, x1, ty), ty != "<unannotated>".
 // rf_field_want(c, x): a reference reads field x of class c.
 .decl rf_field_want(c: symbol, x: symbol) cross_file
-rf_field_want(c, x) :- rf_ref_sym(_, _, "field", c, x, _).
+rf_field_want(c, x) :- rf_ref_field(_, _, c, x, _).
 rf_field_want(c, x) :- rf_class_field(_, c, x, _).
 .decl rf_field_first(c: symbol, x: symbol, key: rf_shortlex<>) cross_file
 rf_field_first(c, x, k) :- rf_field_cand(c, x, k, _).
@@ -735,13 +789,13 @@ rf_dec_callee(u, c) :- rf_dec_fn(u, fn), rf_unparen(fn, c).
 rf_dec_last(c, x) :- kind(c, "identifier"), text(c, x), rf_dec_callee(_, c).
 rf_dec_last(c, x) :- kind(c, "attribute"), field(c, "attribute", a), kind(a, "identifier"), text(a, x),
     rf_dec_callee(_, c).
-rf_target(t, d, "field") :- rf_ref_sym(_, t, "field", c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k), rf_method(k, f, d).
+rf_target(t, d, "field") :- rf_ref_field(_, t, c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k), rf_method(k, f, d).
 // param_type: the type's class, then the member in it.
-rf_target(t, d, "param_type") :- rf_ref_sym(_, t, "type", m, ty, f), rf_type_class(m, ty, k), rf_method(k, f, d).
+rf_target(t, d, "param_type") :- rf_ref_type(_, t, m, ty, f), rf_type_class(m, ty, k), rf_method(k, f, d).
 // rf_type_class(m, ty, k): type ty, written in module m, is workspace class k: through the module's import of it,
 // then its class of that name.
 .decl rf_type_want(m: symbol, ty: symbol) cross_file
-rf_type_want(m, ty) :- rf_ref_sym(_, _, "type", m, ty, _).
+rf_type_want(m, ty) :- rf_ref_type(_, _, m, ty, _).
 rf_type_want(m, ty) :- rf_field_type(_, _, ty, m).
 .decl rf_type_by_import(m: symbol, ty: symbol, k: symbol) cross_file
 rf_type_by_import(m, ty, k) :- rf_type_want(m, ty), rf_imported(_, m, ty, q), rf_fq_class(q, k).
@@ -789,9 +843,14 @@ rf_seen_at(h, u) :- rf_value_last(_, h), kind(h, "identifier"), look(h, x, s), r
     u = max t : { binding(s, x, b, _), rf_start(b, t), t < r }.
 .decl rf_seen_bind(h: node, b: node, form: symbol)
 rf_seen_bind(h, b, form) :- rf_seen_at(h, u), look(h, x, s), binding(s, x, b, form), rf_start(b, u).
+// rf_open_scope(s): a scope whose assignments can affect module/class-level rf_opaque_site (module/class scopes,
+// plus any function enclosing a class definition). Skips ~99% of function-local assignments.
+.decl rf_open_scope(s: node)
+rf_open_scope(s) :- rf_bscope(s).
+rf_open_scope(s) :- kind(c, "class_definition"), within(c, s), kind(s, "function_definition").
 // rf_value_head(r, h): value r less its attributes and parentheses.
 .decl rf_value_head(r: node, h: node)
-rf_value_head(r, r) :- asg(_, _, r, _).
+rf_value_head(r, r) :- asg(s, _, r, _), rf_open_scope(s).
 rf_value_head(r, h) :- rf_value_head(r, a), kind(a, "attribute"), field(a, "object", h).
 rf_value_head(r, h) :- rf_value_head(r, a), kind(a, "parenthesized_expression"), child(a, h, _), !kind(h, "("), !kind(h, ")").
 .decl rf_value_last(r: node, h: node)
@@ -827,16 +886,16 @@ rf_open_name(q) :- rf_link_via(q, _, 16).
 // cross part reads no base relation, decision 0727).
 .decl rf_sym_open(d: doc, s: symbol)
 rf_sym_open(d, s) :- rf_sym(t, s), docof(t, d), rf_file_open(d).
+.decl rf_bare_open(m: symbol, x: symbol) cross_file
+rf_bare_open(m, x) :- rf_bare_q(m, x, q), rf_open_name(q).
 // rf_open(t): definition t (its symbol) is open: its file has an error, or one of its references names something
 // open.
 .decl rf_open(t: symbol) cross_file
 rf_open(s) :- rf_sym_open(_, s).
-rf_open(t) :- rf_ref_sym(_, t, "name", q, _, _), rf_open_name(q).
+rf_open(t) :- rf_ref_name(_, t, q), rf_open_name(q).
 rf_open(t) :- rf_sib_sym(_, t, q), rf_open_name(q).
-rf_open(t) :- rf_ref_sym(_, t, "bare", m, x, _), rf_declared(_, m, x, q), rf_open_name(q).
-rf_open(t) :- rf_ref_sym(_, t, "bare", m, x, _), !rf_bare_declared(_, m, x), rf_imported(_, m, x, q), rf_open_name(q).
-rf_open(t) :- rf_ref_sym(_, t, "bare", m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x), rf_open_name(q).
-rf_open(t) :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(_, c, x), rf_declared(_, m, x, q), rf_open_name(q).
-rf_open(t) :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(_, c, x), !rf_bare_declared(_, m, x), rf_imported(_, m, x, q), rf_open_name(q).
-rf_open(t) :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own_fn(_, c, x), !rf_bare_declared(_, m, x), !rf_bare_imported(m, x),
+rf_open(t) :- rf_ref_bare(_, t, m, x, _), rf_bare_open(m, x).
+rf_open(t) :- rf_ref_bare(_, t, m, x, q), q != "", !rf_bare_declared(_, m, x), !rf_bare_imported(m, x), rf_open_name(q).
+rf_open(t) :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(c, x), rf_bare_open(m, x).
+rf_open(t) :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own_fn(c, x), !rf_bare_declared(_, m, x), !rf_bare_imported(m, x),
     rf_open_name(q).
