@@ -144,3 +144,9 @@
 {"id":"swift-lean-equality-before-assignment","dialect":"swift","issue":"swift_lean wrapped equality_expression as assignment target in '2==l*=c'","text":"2==l*=c"}
 {"id":"swift-lean-import-kind-without-name","dialect":"swift","issue":"swift_lean parsed 'import let  ' as importing identifier 'let' instead of refusing missing module name","text":"import let  "}
 {"id":"python-lean-triple-backtick-string","dialect":"python","issue":"python_lean lexed Python 2 backtick quotes as triple-quoted strings (```async```)","text":"```async``````````l`````` a `.p```````````````````````````\n"}
+{"id":"js-lean-if-non-lparen-condition","dialect":"javascript","issue":"ecma_lean parenthesized() called bump() instead of expect(T::LParen), accepting 'if [a)' as parenthesized_expression","text":"debugger;\nif [a) dgeegubr\n"}
+{"id":"go-lean-comma-across-newline-asi","dialect":"go","issue":"go_lean simple() and expression_list() allowed ',' across newline where Go inserts automatic semicolon","text":"ap\n\t,x +cg&= 2\n\tx++\n\tc <- x\n\t"}
+{"id":"c-lean-labeled-empty-declaration","dialect":"c","issue":"c_lean allowed _empty_declaration directly under labeled_statement ('v:int64_t;') where tree-sitter-c only allows declaration or statement","text":"v:int64_t;"}
+{"id":"markdown-inline-lean-leading-bom","dialect":"markdown-inline","issue":"markdown_inline_lean did not refuse leading UTF-8 BOM, diverging from tree-sitter-markdown-inline on lone BOM","text":"\ufeff"}
+{"id":"aot-rr-policy-form-feed-before-json","dialect":"aot-rr","issue":"bitlex_rust leaf_refuses checked self.leaf_from instead of self.leaf_from + 1, wrongly refusing form feed between .policy and {","text":".:&num (?{w..policy\f{}w.sysy// \n\"\\\n\"\"\"/"}
+{"id":"aot-rr-policy-comment-before-json","dialect":"aot-rr","issue":"bitlex_rust leaf_refuses checked self.leaf_from instead of self.leaf_from + 1, wrongly refusing comment between .policy and {","text":".policy /* c */ {\"a\": 1}\n"}

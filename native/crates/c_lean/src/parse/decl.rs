@@ -342,10 +342,16 @@ impl<'a> P<'a> {
     pub(super) fn declaration_item(&mut self, level: Level, parent: K) -> R<()> {
         let t = self.tok();
         if t.word == w::TYPEDEF || t.word == w::U_EXTENSION_U && self.is_word_at(1, w::TYPEDEF) {
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
             self.type_definition()?;
             return Ok(());
         }
         if t.word == w::EXTERN && self.kind_at(1) == T::Str {
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
             return self.linkage();
         }
         let _ = level;
@@ -354,6 +360,9 @@ impl<'a> P<'a> {
         let first = self.w.len();
         let spec = self.specifiers_ex(K::Declaration)?;
         if self.peek() == T::Semi {
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
             let Some((ty, has_mods)) = spec else { return self.refuse() };
             // `_empty_declaration`: strictly `type_specifier ';'` (no modifiers before or after).
             if has_mods {
@@ -367,7 +376,7 @@ impl<'a> P<'a> {
             return self.refuse();
         }
         let n = self.insert_at(first, start, K::Declaration, BARE);
-        self.declarators(n, true)?;
+        self.declarators(n, parent != K::LabeledStatement)?;
         self.close(n);
         Ok(())
     }

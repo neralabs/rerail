@@ -1333,7 +1333,7 @@ impl<'a> P<'a> {
 
     fn parenthesized(&mut self, s: Slot) -> R<N> {
         let n = self.open_in(K::ParenthesizedExpression, s);
-        self.bump()?;
+        self.expect(T::LParen)?;
         let saved = self.asi;
         self.asi = false;
         self.expressions(EXPR)?;

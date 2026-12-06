@@ -383,6 +383,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     if src.is_empty() {
         return Err(Refusal::Parse(0));
     }
+    if src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(0));
+    }
     let b = Blocks::of(src);
     if let Some(at) = b.first_nul() {
         return Err(Refusal::Lex(at as u32));

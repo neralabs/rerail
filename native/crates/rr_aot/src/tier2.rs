@@ -1895,10 +1895,10 @@ impl<L: Layout> P<'_, L> {
         Ok(())
     }
 
-    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at any of the tokens it read: its text checked, as the
-    /// lean parser checks a policy document is JSON.
+    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at the tokens after its first: a mark at its first token
+    /// is the caller's (`grammar::refusing`), as the lean parser checks a policy document's text alone.
     fn leaf_refuses(&self, marks: u32) -> R {
-        if (self.leaf_from..self.i).any(|j| self.marks_hold(j, marks)) {
+        if (self.leaf_from + 1..self.i).any(|j| self.marks_hold(j, marks)) {
             return self.refuse();
         }
         Ok(())

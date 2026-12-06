@@ -186,14 +186,17 @@ impl<'a> P<'a> {
         let first = self.expr(EXPR)?;
         let t = self.tok();
         let nl = self.at_nl();
-        if t.kind == T::Comma || (!nl && (t.kind == T::ColonEq || assignment(t.kind).is_some())) {
+        if !nl && (t.kind == T::Comma || t.kind == T::ColonEq || assignment(t.kind).is_some()) {
             // A list, and what follows it.
             let list = self.wrap(first, K::ExpressionList, slot(f::LEFT, Ctx::Bare), EXPR);
-            while self.peek() == T::Comma {
+            while self.peek() == T::Comma && !self.at_nl() {
                 self.tk(K::ExpressionList, K::TComma)?;
                 self.expr(EXPR)?;
             }
             self.close(list);
+            if self.at_nl() {
+                return self.refuse();
+            }
             let t = self.tok();
             if range && matches!(t.kind, T::ColonEq | T::Eq) && self.is_word_at(1, w::RANGE) {
                 let n = self.wrap(list, K::RangeClause, BARE, slot(f::LEFT, Ctx::Bare));
