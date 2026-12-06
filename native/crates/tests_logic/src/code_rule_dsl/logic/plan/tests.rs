@@ -1448,12 +1448,16 @@ late(f, k) :- r(f, k), v = max x : { l(f, x) }, k >= v.
 #[test]
 fn a_documents_key_compared_with_a_bound_runs_natively() {
     use crate::code_rule_dsl::logic::profile;
-    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans.
+    // `named` reads `total`, a count over every file: a cross-file stratum, which the native set engine plans. It
+    // counts the identifiers' texts, not `ids`: a per-file relation with a node column read by the cross-file part
+    // hands its nodes on (decision 0677), and the run refuses it.
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
+.decl id_text(x: symbol)
+id_text(x) :- ids(n), text(n, x).
 .decl total(c: number) cross_file staged
-total(c) :- c = count : { ids(_) }.
+total(c) :- c = count : { id_text(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.
 .output named
@@ -3668,6 +3672,90 @@ fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
     assert!(rows > 75_000.0 * (25.0 + 0.99 * (2_000.0 - 25.0)) * 0.99, "rows {rows}");
 }
 
+/// A per-file relation's document column bound beside one of its nodes is no second key: the node fixes its document,
+/// so the probe reads the node's rows, not a share of them by the documents. Look's `wstart_rr_dk($rr_dk, $n, $s0)`
+/// by `$rr_dk` and `$s0` was priced at a scope's reads over the chunk's 58 documents (1.5 for 22 to 95 a scope), and
+/// the order from the bindings out at a 58th of what it ran. Bound by its document alone, a probe reads the
+/// document's rows as before; a relation with no document column is priced as before.
+/// AD-018 P5 (superseding AD-019's `Orders::Derived`): a probe of a derived input whose shape is filed is priced by
+/// the form its open would make (`serving::read_price`). `p(x, y)` (50,000 rows, lying on `x`) and `q(y, z)` (900
+/// rows, lying on `y`) are joined with `u(x)` (1,000 rows). Unpriced, the join starts from the smaller `q` (900) and
+/// probes `p` on `y` (not its lying lead, forcing a block index over 50,000 rows); priced with both derived shapes
+/// filed, the join starts from `u` (1,000) and probes both `p` and `q` in place.
+#[test]
+fn a_derived_inputs_probe_is_priced_by_the_form_that_serves_its_key() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let p = parse_version(
+        ".decl u(x: number)\n.decl p(x: number, y: number)\n.decl q(y: number, z: number)\n.decl h(x: number, z: number)\nh(x, z) :- u(x), p(x, y), q(y, z).\n.output h\n",
+    )
+    .unwrap();
+    let lead = |priced: bool| {
+        let mut model = bare_model(&p);
+        model.derived = model.derived.with(["p", "q"]);
+        for (r, rows, cols) in [("u", 1_000.0, 1usize), ("p", 50_000.0, 2), ("q", 900.0, 2)] {
+            model.stats.card.insert(r, rows);
+            for c in 0..cols {
+                model.ndv.insert((r, c), rows);
+                model.stats.fan.insert((r, c), 1.0);
+            }
+        }
+        if priced {
+            crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("p", 2, 50_000, &[0], true);
+            crate::code_rule_dsl::logic::native::setfix::serving::shape_for_tests("q", 2, 900, &[0], true);
+        }
+        let (order, work, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).expect("planned");
+        let b = body::nth(&p, 0);
+        (b.rel(b.atom(order[0].at).expect("an atom")).to_owned(), work)
+    };
+    let (unpriced, work) = lead(false);
+    assert_eq!(unpriced, "q", "unpriced, the fewer rows lead ({work:.0})");
+    let (priced, work) = lead(true);
+    assert_eq!(priced, "u", "priced, the order that probes p and q in place leads ({work:.0})");
+}
+
+#[test]
+fn a_document_column_bound_beside_its_node_does_not_divide_a_probe() {
+    let priced_as = |rel: &str, by: &str, scopes_measured: bool| {
+        let src = format!(".decl sc(d: number, s: node)\n.decl sd(d: number)\n.decl {rel}(d: number, n: node, s: node)\n.decl h(n: node)\nh(n) :- {by}, {rel}(d, n, s).\n.output h\n");
+        let p = parse_version(&src).unwrap();
+        let mut model = bare_model(&p);
+        // 50 documents, 1,000 scopes, 20 reads a scope; the scope column left unmeasured where asked.
+        for (r, rows, cols) in [("sc", 1_000.0, vec![(50.0, 20.0), (1_000.0, 1.0)]), ("sd", 50.0, vec![(50.0, 1.0)]), (rel, 20_000.0, vec![(50.0, 400.0), (20_000.0, 1.0), (1_000.0, 20.0)])] {
+            model.stats.card.insert(r, rows);
+            for (c, (ndv, fan)) in cols.into_iter().enumerate() {
+                if r == rel && c == 2 && !scopes_measured {
+                    continue;
+                }
+                model.ndv.insert((r, c), ndv);
+                model.stats.fan.insert((r, c), fan);
+            }
+        }
+        model.stats.nodes = 20_000.0;
+        let placed = body::Placed::whole(p.clone());
+        let pf = placed.fields().unwrap();
+        let b = body::nth(&p, 0);
+        let order: Vec<Step> = (0..2).map(|at| Step { at, mode: None }).collect();
+        let explain = explaining(true);
+        let x = model.explain_order(pf, &b, None, &order).expect("the order is priced");
+        drop(explain);
+        (x.steps[1].rows, x.steps[1].basis.clone())
+    };
+    let priced = |rel: &str, by: &str| priced_as(rel, by, true);
+    // By document and scope: the scope's 20 reads each, 20,000 in all.
+    let (rows, basis) = priced("ws_rr_dk", "sc(d, s)");
+    assert!((rows - 20_000.0).abs() < 1.0, "a scope's reads: {rows} ({basis})");
+    // No document column: the columns taken as independent, floored at a combination's row (decision 0299).
+    let (rows, basis) = priced("ws", "sc(d, s)");
+    assert!(rows < 2_000.0, "priced as before: {rows} ({basis})");
+    // By its document alone: the document's rows, as before.
+    let (rows, basis) = priced("ws_rr_dk", "sd(d)");
+    assert!((rows - 50.0 * 400.0).abs() < 1.0, "a document's rows: {rows} ({basis})");
+    // The scope column unmeasured (one value, every row a binding, by default): at most a document's rows a binding,
+    // 400 each, not all 20,000.
+    let (rows, basis) = priced_as("ws_rr_dk", "sc(d, s)", false);
+    assert!(rows <= 1_000.0 * 400.0 + 1.0, "a node's rows are among its document's: {rows} ({basis})");
+}
+
 /// Decision 0299's combination floor is for columns one reached from another: two columns bound by a cross
 /// product's atoms are independent pairs, and most are none of the relation's. `open_tuple(t) :- kind(t, tuple),
 /// child(t, c, _), unparen(c, m), …` was planned `kind`, a scan of `unparen`, then `child` by (t, c), priced a row a
@@ -5279,4 +5367,153 @@ fn a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing() {
     assert_eq!((by_order.0 - alone.0, indexes(by_order) - indexes(alone)), (0, 0), "a reader of p's arrival order: rows put in order, indexes built");
     assert_eq!(indexes(by_other) - indexes(alone), 1, "a reader of another key: one index built");
     assert_eq!(indexes(twice) - indexes(alone), 1, "two readers of another key in two strata: one index built, kept");
+}
+
+/// End-to-end planner benchmark comparing Setfix baseline vs `RERAIL_CLASS_EXEC=on` (per-stratum ClassExecutor + AOT
+/// BUILT) vs `RERAIL_CLASS_EXEC=on RERAIL_CONE_EXEC=on` (automatic multi-stratum ConeGraph discovery + `Streamed`/
+/// `Local` fusion + AOT BUILT) on two multi-stratum `.rerail` programs, asserting exact output parity.
+#[test]
+#[ignore]
+fn bench_setfix_vs_class_exec_vs_fused_cone() {
+    use std::time::Instant;
+
+    fn median_ms(mut samples: Vec<f64>) -> f64 {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        samples[samples.len() / 2]
+    }
+
+    // Program A: 5-stratum chain + anti-join + filter over 4,000 facts (parsed & lowered once before timing).
+    let mut prog_a = String::from(
+        r#"
+.decl p0(x: number, y: number)
+.decl p1(y: number, z: number)
+.decl p2(z: number, w: number)
+.decl bad(x: number)
+"#,
+    );
+    for i in 0..4_000i64 {
+        prog_a.push_str(&format!("p0({}, {}).\n", i, i % 1_000));
+        if i % 3 == 0 {
+            prog_a.push_str(&format!("bad({}).\n", i));
+        }
+    }
+    for i in 0..1_000i64 {
+        prog_a.push_str(&format!("p1({}, {}).\n", i, (i * 7) % 2_000));
+    }
+    for i in 0..1_000i64 {
+        prog_a.push_str(&format!("p2({}, {}).\n", i * 2, i));
+    }
+    prog_a.push_str(
+        r#"
+.decl m1(x: number, y: number)
+m1(x, y) :- p0(x, y), x < 3600.
+
+.decl m2(x: number, z: number)
+m2(x, z) :- m1(x, y), p1(y, z).
+
+.decl m3(x: number, z: number)
+m3(x, z) :- m2(x, z), !bad(x).
+
+.decl m4(x: number, z: number)
+m4(x, z) :- m3(x, z), p2(z, _).
+
+.decl out(x: number, z: number)
+out(x, z) :- m4(x, z), z < 1800.
+.output out
+"#,
+    );
+
+    // Program B: 4-stratum mixed acyclic + recursive transitive closure + post-filter (~2,100 edges).
+    let mut prog_b = String::from(
+        r#"
+.decl seed_in(x: number)
+.decl edge(x: number, y: number)
+.decl skip(x: number)
+"#,
+    );
+    for g in 0..300i64 {
+        let base = g * 10;
+        prog_b.push_str(&format!("seed_in({}).\n", base));
+        for k in 0..6i64 {
+            prog_b.push_str(&format!("edge({}, {}).\n", base + k, base + k + 1));
+        }
+        prog_b.push_str(&format!("edge({}, {}).\n", base + 1, base + 4));
+        if g % 5 == 0 {
+            prog_b.push_str(&format!("skip({}).\n", base + 3));
+        }
+    }
+    prog_b.push_str(
+        r#"
+.decl start_n(x: number)
+start_n(x) :- seed_in(x), !skip(x).
+
+.decl reach(x: number, y: number)
+reach(x, y) :- start_n(x), edge(x, y).
+reach(x, z) :- reach(x, y), edge(y, z).
+
+.decl filtered(x: number, y: number)
+filtered(x, y) :- reach(x, y), !skip(y).
+
+.decl out(x: number, y: number)
+out(x, y) :- filtered(x, y), x < y.
+.output out
+"#,
+    );
+
+    let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
+    let modes_list: &[(&str, &str, &str)] = &[
+        ("setfix", "off", "off"),
+        ("class_exec", "on", "off"),
+        ("fused_cone", "on", "on"),
+    ];
+
+    for (label, src) in [
+        ("ProgA_5stratum_chain_4k", prog_a.as_str()),
+        ("ProgB_4stratum_rec_closure", prog_b.as_str()),
+    ] {
+        let p = parse_version(src).unwrap();
+        let mut ref_out: Option<Vec<Vec<String>>> = None;
+        let mut results: Vec<(&str, f64, usize)> = Vec::new();
+        for &(mname, ce, cone) in modes_list {
+            let _sw = super::corpus::switches::set(&[
+                ("RERAIL_CLASS_EXEC", ce),
+                ("RERAIL_CONE_EXEC", cone),
+            ]);
+            let mut times = Vec::new();
+            let mut nrows = 0usize;
+            for iter in 0..4 {
+                let _one = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+                let path = crate::code_rule_dsl::fixtures::temp();
+                let store = ContentStore::open(&path).unwrap();
+                let lowered = lower::lowered(p.clone(), python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
+                let db = Connection::open(&path).unwrap();
+                super::super::native::register(&db).unwrap();
+                super::super::native::register_symbols(&db).unwrap();
+                let stats = Stats::empty_of_lowered(&lowered).unwrap();
+                let t0 = Instant::now();
+                let out = run_atoms_native_over(&lowered, &db, "main", stats, BTreeSet::new(), "program").unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let mut rows = out.shown()["out"].clone();
+                rows.sort();
+                nrows = rows.len();
+                if let Some(ref want) = ref_out {
+                    assert_eq!(&rows, want, "{label} parity mismatch on mode {mname}");
+                } else {
+                    ref_out = Some(rows);
+                }
+                drop(db);
+                drop(store);
+                let _ = std::fs::remove_file(&path);
+                if iter > 0 {
+                    times.push(ms);
+                }
+            }
+            results.push((mname, median_ms(times), nrows));
+        }
+        let base_ms = results[0].1;
+        eprintln!("=== {label} (rows={}, 100% parity verified) ===", results[0].2);
+        for (mname, ms, _) in &results {
+            eprintln!("  {mname:<12}: {ms:7.2} ms  ({:.2}x vs setfix)", base_ms / ms);
+        }
+    }
 }

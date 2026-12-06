@@ -8,3 +8,6 @@ description = "UglyKL's vector values for the CPU: V<T, S, N>, a value of elemen
 [dependencies]
 # std::simd's interface on stable: the lanes' operations as vector instructions (`vector`).
 rerail-simd = { path = "../simd" }
+
+[build-dependencies]
+cc = "=1.11.2"

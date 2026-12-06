@@ -52,7 +52,7 @@ UKL_INLINE void sk_clear(Sk w) {
     for (uint32_t b = 0u; b < SKETCH_BUCKETS; b++) w->counters[b] = 0;
 }
 
-UKL_INLINE void sk_count(Sk w, uint64_t h, int64_t n) {
+UKL_INLINE void sk_counter_add(Sk w, uint64_t h, int64_t n) {
     uint32_t b = sk_bucket(h);
     w->counters[b] = (int32_t)((uint32_t)w->counters[b] + (uint32_t)sk_sign(h) * (uint32_t)n);
 }
@@ -240,7 +240,7 @@ UKL_INLINE void sk_add(Sk w, int64_t v, uint64_t n) {
     uint32_t r = sk_reg(h), rho = sk_rho(h);
     if (rho > w->registers[r]) w->registers[r] = (uint8_t)rho;
     if (w->form == SK_RANKS_FORM) w->ranks[sk_cell(r, rho)] += (uint32_t)n;
-    sk_count(w, h, (int64_t)n);
+    sk_counter_add(w, h, (int64_t)n);
     w->rows += n;
     if (w->form == SK_LABELS_FORM) {
         if (sk_label_add(w, v, n)) return;
@@ -271,7 +271,7 @@ UKL_INLINE void sk_remove(Sk w, int64_t v, uint64_t n) {
     if (n == 0u) return;
     uint64_t h = sk_hash(v);
     uint32_t r = sk_reg(h), rho = sk_rho(h);
-    sk_count(w, h, -(int64_t)n);
+    sk_counter_add(w, h, -(int64_t)n);
     w->rows -= n;
     if (w->form == SK_LABELS_FORM) sk_label_remove(w, v, n);
     else if (w->form == SK_PAGE_FORM) sk_page_remove(w, v, n);
@@ -317,6 +317,176 @@ UKL_INLINE uint64_t sk_varint(UKL_PRIVATE SkIn* in) {
 }
 UKL_INLINE int64_t sk_unzigzag(uint64_t v) { return (int64_t)(v >> 1) ^ -(int64_t)(v & 1u); }
 UKL_INLINE uint64_t sk_zigzag(int64_t v) { return (uint64_t)((v << 1) ^ (v >> 63)); }
+
+// ---- its reading, from its kept bytes ------------------------------------------------------------------------------
+
+// What a kept sketch reads (`sketch::Reading`): its rows, distinct values and sum of squared rows a value.
+typedef struct SkReading {
+    uint64_t rows, ndv, sq;
+} SkReading;
+
+// A register of rank `rank`'s share of the registers' sum, in units of `2^-SKETCH_HLL_UNIT` (`sketch::register_share`).
+UKL_INLINE uint64_t sk_share(uint32_t rank) { return rank > SKETCH_HLL_UNIT ? 0u : (uint64_t)1u << (SKETCH_HLL_UNIT - rank); }
+
+// `log2 z` for `1 <= z < 2^32`, in units of `2^-30` (`sketch::log2_q30`).
+UKL_INLINE uint64_t sk_log2_q30(uint64_t z) {
+    uint64_t ip = 63u - (uint64_t)ukl_clz64(z);
+    uint64_t y = (z << 30u) >> ip, f = 0u;
+    for (uint32_t i = 0u; i < 30u; i++) {
+        y = (y * y) >> 30u;
+        f <<= 1u;
+        if (y >= ((uint64_t)1u << 31u)) {
+            y >>= 1u;
+            f |= 1u;
+        }
+    }
+    return ip << 30u | f;
+}
+
+// Distinct values from the registers' sum and zeros (`sketch::estimate_of`): HyperLogLog in integers, its small-range
+// correction `m ln (m / zeros)`; at least 1 and at most `rows`.
+UKL_INLINE uint64_t sk_estimate(uint64_t sum, uint32_t zeros, uint64_t rows) {
+    if (rows == 0u) return 0u;
+    uint64_t m = SKETCH_REGISTERS, est;
+    if (sum == 0u) {
+        est = rows;
+    } else if (zeros > 0u && 2u * (uint64_t)SKETCH_HLL_A <= 5u * m * sum) {
+        uint64_t lm = (uint64_t)ukl_ctz64(m) << 30u;
+        est = ((lm - sk_log2_q30((uint64_t)zeros)) * (uint64_t)SKETCH_HLL_M_LN2 + ((uint64_t)1u << 45u)) >> 46u;
+    } else {
+        est = ((uint64_t)SKETCH_HLL_A + sum / 2u) / sum;
+    }
+    return est < 1u ? 1u : est > rows ? rows : est;
+}
+
+UKL_INLINE uint64_t sk_sat_add(uint64_t a, uint64_t b) { return a + b < a ? 0xFFFFFFFFFFFFFFFFull : a + b; }
+// `a * b`, saturating, by 32-bit halves: no division. The M5's Metal back end (AGXMetalG17X) crashed compiling
+// `plan_order_order` and `plan_lines_fold` with the overflow test `b > MAX / a` of two run-time operands (AD-028).
+UKL_INLINE uint64_t sk_sat_mul(uint64_t a, uint64_t b) {
+    uint64_t ah = a >> 32, al = a & 0xFFFFFFFFull, bh = b >> 32, bl = b & 0xFFFFFFFFull;
+    if (ah != 0u && bh != 0u) return 0xFFFFFFFFFFFFFFFFull;
+    // One of `ah` and `bh` is 0: the middle term is one product of two 32-bit halves.
+    uint64_t mid = ah * bl + al * bh;
+    if (mid > 0xFFFFFFFFull) return 0xFFFFFFFFFFFFFFFFull;
+    uint64_t lo = al * bl, r = lo + (mid << 32);
+    return r < lo ? 0xFFFFFFFFFFFFFFFFull : r;
+}
+
+// The rows of value `v` the kept bytes `b[at..end]` count exactly (`sketch::count`): its few values', a page's or a
+// label set's (0 a value it does not hold); false when they keep rank counts alone, or are not a sketch's.
+UKL_INLINE bool sk_count_in(CBlk b, uint32_t at, uint32_t end, int64_t v, UKL_PRIVATE uint64_t* out) {
+    SkIn in;
+    in.b = b;
+    in.at = at;
+    in.end = end;
+    in.ok = true;
+    if (sk_byte(&in) != SKETCH_FORMAT) return false;
+    uint32_t form = sk_byte(&in);
+    sk_varint(&in);
+    for (uint32_t x = 0u; x < SKETCH_REGISTERS; x++) sk_byte(&in);
+    for (uint32_t x = 0u; x < SKETCH_BUCKETS; x++) sk_varint(&in);
+    uint64_t n = sk_varint(&in), found = 0u;
+    if (!in.ok) return false;
+    if (form == SK_FEW_FORM) {
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            int64_t x = sk_unzigzag(sk_varint(&in));
+            uint64_t k = sk_varint(&in);
+            if (x == v) found = k;
+        }
+    } else if (form == SK_PAGE_FORM) {
+        int64_t base = sk_unzigzag(sk_varint(&in));
+        uint64_t i = 0u;
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            i += sk_varint(&in);
+            uint64_t k = sk_varint(&in);
+            if ((int64_t)((uint64_t)base + i) == v) found = k;
+        }
+    } else if (form == SK_LABELS_FORM) {
+        for (uint64_t e = 0u; e < n && in.ok; e++) {
+            uint64_t x = sk_varint(&in), k = sk_varint(&in);
+            if ((int64_t)x == v) found = k;
+        }
+    } else {
+        return false;
+    }
+    if (!in.ok) return false;
+    *out = found;
+    return true;
+}
+
+// The reading of the kept bytes `b[at..end]` (`sketch::reading`), as they stream: false when they are not a sketch's of
+// this format.
+UKL_INLINE bool sk_reading(CBlk b, uint32_t at, uint32_t end, UKL_PRIVATE SkReading* r) {
+    SkIn in;
+    in.b = b;
+    in.at = at;
+    in.end = end;
+    in.ok = true;
+    if (sk_byte(&in) != SKETCH_FORMAT) return false;
+    uint32_t form = sk_byte(&in);
+    uint64_t rows = sk_varint(&in), sum = 0u, squares = 0u;
+    uint32_t zeros = 0u;
+    for (uint32_t x = 0u; x < SKETCH_REGISTERS; x++) {
+        uint32_t rank = sk_byte(&in);
+        sum += sk_share(rank);
+        zeros += rank == 0u ? 1u : 0u;
+    }
+    for (uint32_t x = 0u; x < SKETCH_BUCKETS; x++) {
+        int64_t c = (int64_t)(int32_t)sk_unzigzag(sk_varint(&in));
+        uint64_t a = (uint64_t)(c < 0 ? -c : c);
+        squares = sk_sat_add(squares, a * a);
+    }
+    uint64_t count = sk_varint(&in), ndv = 0u, sq = 0u;
+    if (!in.ok) return false;
+    if (form == SK_FEW_FORM) {
+        if (count > SKETCH_FEW) return false;
+        for (uint64_t e = 0u; e < count && in.ok; e++) {
+            sk_varint(&in);
+            uint64_t k = sk_varint(&in);
+            ndv += (int64_t)k > 0 ? 1u : 0u;
+            sq += k * k;
+        }
+    } else if (form == SK_PAGE_FORM) {
+        sk_varint(&in);
+        uint64_t i = 0u;
+        for (uint64_t e = 0u; e < count && in.ok; e++) {
+            uint64_t step = sk_varint(&in);
+            i += step;
+            if ((e > 0u && step == 0u) || i >= SKETCH_DENSE_WIDTH) return false;
+            uint64_t k = sk_varint(&in);
+            sq += k * k;
+        }
+        ndv = count;
+    } else if (form == SK_LABELS_FORM) {
+        for (uint64_t e = 0u; e < count && in.ok; e++) {
+            uint64_t v = sk_varint(&in), n = sk_varint(&in);
+            if (v >= SKETCH_LABEL_LIMIT) return false;
+            if (n > 0u) {
+                ndv++;
+                sq += n * n;
+            }
+        }
+        if (count > SKETCH_SPARSE_LIMIT) return false;
+    } else if (form == SK_RANKS_FORM) {
+        uint64_t i = 0u;
+        for (uint64_t e = 0u; e < count && in.ok; e++) {
+            uint64_t step = sk_varint(&in);
+            i += step;
+            if ((e > 0u && step == 0u) || i >= (uint64_t)SKETCH_REGISTERS * SKETCH_RANKS) return false;
+            sk_varint(&in);
+        }
+        ndv = sk_estimate(sum, zeros, rows);
+        uint64_t top = sk_sat_mul(rows, rows);
+        sq = squares < rows ? rows : squares > top ? top : squares;
+    } else {
+        return false;
+    }
+    if (!in.ok || in.at != end) return false;
+    r->rows = rows;
+    r->ndv = ndv;
+    r->sq = sq;
+    return true;
+}
 
 // The sketch whose kept bytes are `b[at..end]` (`SketchW::decode`): false, and cleared, when they are not a sketch's of
 // this format. With `cleared`, its form's page or rank counts are already 0 (a group cleared them, `sk_clear_form`).

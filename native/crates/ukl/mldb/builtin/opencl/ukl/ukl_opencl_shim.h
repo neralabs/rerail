@@ -84,8 +84,7 @@ static inline uint __ukl_cl_lid(void)
 // A threadgroup's own storage, declared in a kernel's entry (a `SHARED` row, the SIMD group's scratch): `__local`.
 #define __UKL_LOCAL_STORAGE __local
 
-// NVIDIA's warps (`UKL_OPENCL_NVIDIA`, ukl/backend.h) are not emulated, and take no scratch.
-#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS) && !defined(UKL_OPENCL_NVIDIA)
+#if UKL_SIMD_WIDTH > 1 && !defined(UKL_OPENCL_SUBGROUPS)
 #define UKL_OPENCL_EMULATED_SG 1
 #define __UKL_PARAMS , __local uint* __ukl_sg
 #define __UKL_ARGS , __ukl_sg
@@ -325,33 +324,6 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define __UKL_GROUPS_DECL
 #define __UKL_OUT_PARAM __global ulong * __ukl_out
 #define __UKL_OUT_DECL
-// A device whose kernels follow the host's addresses in place (`UKL_OPENCL_HOST_ADDRESSES`: NVIDIA's on a GB10,
-// whose GPU translates the host's addresses, as CUDA's kernels there read the host's memory): each buffer is its
-// host address, an integer, which the kernel takes as its pointer. The driver's own image of a buffer over host
-// pages is then never used, nor made current (`compute_kernel_opencl`'s `host`).
-#if defined(UKL_OPENCL_HOST_ADDRESSES)
-#undef GEN_OUTER_PARAMETER_RWBUFFER
-#undef GEN_OUTER_PARAMETER_ROBUFFER
-#undef GEN_OUTER_PARAMETER_CONSTBUFFER
-#undef GEN_OUTER_PARAMETER_GROUPS
-#undef PASS_INNER_ARG_RWBUFFER
-#undef PASS_INNER_ARG_ROBUFFER
-#undef PASS_INNER_ARG_CONSTBUFFER
-#undef __UKL_GROUPS_DECL
-#undef __UKL_OUT_PARAM
-#undef __UKL_OUT_DECL
-#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
-#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
-#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
-#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at, ulong __ukl_order__at
-#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)(Name##__ukl_b + Name##__ukl_o))
-#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
-#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
-#define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at; \
-    __global uint * __ukl_order = (__global uint *)__ukl_order__at;
-#define __UKL_OUT_PARAM ulong __ukl_out__at
-#define __UKL_OUT_DECL __global ulong * __ukl_out = (__global ulong *)__ukl_out__at;
-#endif
 #define GEN_SHARED_DECL_SHARED(Type, Name, Bounds) __UKL_LOCAL_STORAGE Type Name[Bounds];
 // The launch's write of the order word (`GEN_OUTER_PARAMETER_GROUPS`): its first work-item's.
 #define __UKL_ORDER_MARK \

@@ -212,6 +212,14 @@ pub struct Pipe {
     name: String,
 }
 
+impl Pipe {
+    /// Whether the device re-dispatches its indirect launches (`ComputeFunction::redispatches`): an empty one costs
+    /// a launch of every group the device holds, so a chain's dispatches past its end are not free.
+    pub fn redispatches(&self) -> bool {
+        self.function.redispatches()
+    }
+}
+
 /// The join kernels made, by variant and name: the machine's device's (decision 0442: the machine's).
 #[derive(Default)]
 struct Pipes(Mutex<HashMap<String, Arc<Pipe>>>);
@@ -598,14 +606,37 @@ enum Grid<'a> {
     Indirect { grid: &'a Buffer, offset: u64, most: usize },
 }
 
-/// How a buffer made resident on a pass is reached (`Pass::residents`): read, read and written, or read where no block
-/// or lease holds it (the binary's own memory, `Pass::use_read_fixed`).
+/// How a buffer made resident on a pass is reached (`Pass::residents`): read, read and written, read where no block
+/// or lease holds it (the binary's own memory, `Pass::use_read_fixed`), or read and written as a rolling cache at
+/// that offset (`Pass::use_cache`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Reach {
     Read,
     Write,
     Fixed,
+    Cache(u64),
 }
+
+/// The rolling cache's turn (`<ukl/reads/tape_f16z.h>`'s `clif_tc_turn`), one group: what the system runs after a
+/// launch that reads a cache, where the device does not share plain data within a dispatch (`Pass::use_cache`).
+const CACHE_TURN: &str = r#"
+#include <ukl/reads/tape_z.h>
+
+typedef struct CacheTurn {
+    uint32_t at;
+} CacheTurn;
+UKL_REFLECT_STRUCT(CacheTurn, at)
+
+UKL_DEFINE_KERNEL(join, cache_turn,
+                  ARGS,     CacheTurn, a,     ,
+                  RWBUFFER, uint8_t,   cache, "[n]",
+                  LID0,     uint32_t,  lid,   ,
+                  LSZ0,     uint32_t,  lsz,   )
+{
+    clif_tc_turn(cache + a.at, lid, lsz);
+}
+"#;
+
 
 /// A launch's tail (`Pass::launch_with`): its kernel, buffers and parameter block, and the counts the launch before it
 /// writes for it, at most `most`.
@@ -632,6 +663,12 @@ pub struct Pass {
     /// Buffers the launches after reach by address (`use_read`, `use_read_write`), bound by none, each with whether
     /// the launches write it.
     resident: RefCell<Vec<(Buffer, Reach)>>,
+    /// The rolling caches the launches after read (`use_cache`), each a buffer and the cache's offset in it, where the
+    /// device does not share plain data within a dispatch: each turned after each launch.
+    caches: RefCell<Vec<(Buffer, u64)>>,
+    /// Whether its layer's device shares plain data within a dispatch (`shared::join_shares_within_dispatch`): where
+    /// it does, no cache is turned.
+    shares: bool,
     /// The queue's residency span (`ComputeQueue::residency_span`) its last launch was in, and how many of
     /// `resident` were made resident in it: a chain's thousands of dispatches make them resident once (decision 0641).
     applied: Cell<(u64, usize)>,
@@ -643,7 +680,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), caches: RefCell::new(Vec::new()), shares: shared::join_shares_within_dispatch(), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -761,7 +798,7 @@ impl Pass {
             let (was, done) = self.applied.get();
             let resident = self.resident.borrow();
             for (b, reach) in &resident[if was == span { done } else { 0 }..] {
-                l = if *reach == Reach::Write { l.uses(b) } else { l.uses_read(b) };
+                l = if matches!(reach, Reach::Write | Reach::Cache(_)) { l.uses(b) } else { l.uses_read(b) };
             }
             self.applied.set((span, resident.len()));
             match (grid, tail) {
@@ -788,10 +825,31 @@ impl Pass {
             }
             .map_err(|e| format!("the kernel {}: {e}", pipe.name))
         })();
+        let made = made.and_then(|()| self.turn_caches());
         if let Err(e) = made {
             *self.error.borrow_mut() = Some(e);
         }
         self.dispatches.set(self.dispatches.get() + launches);
+    }
+
+    /// Each rolling cache the launches read (`use_cache`) turned, after a launch, where the device does not share plain
+    /// data within a dispatch: the entries the launch filled published for the next, and the cache turned where the
+    /// launch asked to or its head is half full (`clif_tc_turn`). The system's step: not the work's, so not charged to
+    /// the budget (the same work charges the same on every device). None where the device shares (`caches` is empty).
+    fn turn_caches(&self) -> Result<(), String> {
+        let caches = self.caches.borrow();
+        if caches.is_empty() {
+            return Ok(());
+        }
+        // A join pipe, as every launch of the pass is: made for the join layer's device, whose queue the pass is on
+        // (a kernel of the process's device's program kept its own image of the cache on a synced OpenCL device, and
+        // its copy back lost a launch's writes before it).
+        let turn = pipeline("cache turn", "cache_turn", || CACHE_TURN.to_owned())?;
+        for (cache, at) in caches.iter() {
+            let at = u32::try_from(*at).map_err(|_| format!("a rolling cache at byte {at} of its buffer"))?;
+            rerail_gpu::kernels::launch(&self.queue, &turn.function).buffer("cache", cache).bytes("a", &at.to_ne_bytes()).run(&[1, 1, 1], &[group(), 1, 1])?;
+        }
+        Ok(())
     }
 
     /// `groups` threadgroups of 256 threads over `buffers`, `bytes` its parameter block (the kernel's `ARGS`
@@ -899,6 +957,22 @@ impl Pass {
             Reach::Read => self.use_read(&[buffer]),
             Reach::Write => self.use_read_write(buffer),
             Reach::Fixed => self.use_read_fixed(&[buffer]),
+            Reach::Cache(at) => self.use_cache(buffer, at),
+        }
+    }
+
+    /// Makes `buffer` resident for the launches after it, to be read and written, as a rolling cache at byte `at` of it
+    /// (`view::cache`: a batch's 16z cache, the store's kept texts and verdicts). Where the device does not share
+    /// plain data within a dispatch (its layer's: `shared::join_shares_within_dispatch`), the cache is turned after
+    /// each launch (`turn_caches`).
+    pub fn use_cache(&self, buffer: &Buffer, at: u64) {
+        self.holds(buffer, "a rolling cache", 0, true);
+        let mut resident = self.resident.borrow_mut();
+        if !resident.iter().any(|(b, r)| *r == Reach::Cache(at) && b.contents() == buffer.contents()) {
+            resident.push((buffer.clone(), Reach::Cache(at)));
+            if !self.shares {
+                self.caches.borrow_mut().push((buffer.clone(), at));
+            }
         }
     }
 
@@ -2171,6 +2245,99 @@ mod tests {
         unsafe { std::slice::from_raw_parts(b.buffer.contents().cast::<u32>(), n) }.to_vec()
     }
 
+    /// Verdicts put by one launch, each got by another invocation in the next (the CLIF builder's rolling cache reads,
+    /// `<ukl/reads/relation.h>`).
+    const KEPT: &str = r#"
+#include <ukl/reads/relation.h>
+
+typedef struct KeptPut {
+    uint32_t v;
+} KeptPut;
+UKL_REFLECT_STRUCT(KeptPut, v)
+
+UKL_DEFINE_KERNEL(kept_tests, kept_put,
+                  ARGS,     KeptPut,  a,     ,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        clif_verdict_put(cache, 0ul, 7u, i * 64u, a.v);
+}
+
+UKL_DEFINE_KERNEL(kept_tests, kept_put_one,
+                  ARGS,     KeptPut,  a,     ,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        clif_verdict_put(cache, 0ul, 7u, i, a.v);
+}
+
+UKL_DEFINE_KERNEL(kept_tests, kept_get,
+                  RWBUFFER, uint8_t,  cache, "[n]",
+                  RWBUFFER, uint32_t, out,   "[64]",
+                  GID0,     uint32_t, i,     )
+{
+    if (i < 64u)
+        out[i] = clif_verdict_get(cache, 0ul, 7u, ((i + 1u) % 64u) * 64u);
+}
+"#;
+
+    /// A rolling cache a pass declares (`Pass::use_cache`) is read by its next launch as the last left it, on every
+    /// device: where plain data is shared within a dispatch, as it is; where it is not (WebGPU; `RERAIL_UKL_SHARE=0`
+    /// on OpenCL or CUDA), because the pass turns it after each launch (`turn_caches`), publishing what the launch
+    /// filled. Without the turn, each verdict there is its putter's alone, and every get is unknown.
+    #[test]
+    fn a_pass_turns_the_rolling_caches_it_declares_between_launches() {
+        use rerail_reads::view::cache::{PASSES, Spec};
+        if device().is_err() {
+            return;
+        }
+        let _evaluation = launch::LaunchScope::enter();
+        let spec = Spec::new(3, 256, 32);
+        let cache = Held::zeroed(spec.bytes()).unwrap();
+        // SAFETY: the cache's bytes, in its lease, read by no one yet.
+        spec.init(unsafe { std::slice::from_raw_parts_mut(cache.buffer.contents().cast::<u8>(), spec.bytes()) }).unwrap();
+        let out = Held::zeroed(4 * 64).unwrap();
+        let put = pipeline("kept tests", "kept_put", || KEPT.to_owned()).unwrap();
+        let get = pipeline("kept tests", "kept_get", || KEPT.to_owned()).unwrap();
+        let pass = Pass::new().unwrap();
+        pass.use_cache(&cache.buffer, 0);
+        let groups = 64usize.div_ceil(group() as usize);
+        pass.run_bytes(&put, &[&cache.buffer], &PASSES.to_ne_bytes(), groups);
+        pass.run_bytes(&get, &[&cache.buffer, &out.buffer], &[], groups);
+        pass.commit_wait().unwrap();
+        let got = read(&out, 64);
+        eprintln!("{}, sharing {}: {got:?}", rerail_gpu::device::backend(), rerail_device::device::shares_within_dispatch());
+        assert!(got.iter().all(|&v| v == PASSES), "every verdict put is got by another invocation in the next launch: {got:?}");
+    }
+
+    /// Verdicts that 64 invocations of one launch put into one entry (symbols 0 to 63 of a test) are all kept, on every
+    /// device: where plain data is not shared within a dispatch, all but the entry's filler put theirs into entries
+    /// of their own, and the turn merges those into it (`clif_tc_merge`, the cache marked as holding verdicts).
+    #[test]
+    fn a_turn_keeps_every_verdict_put_into_one_entry() {
+        use rerail_reads::view::cache::{PASSES, Spec, holds_verdicts, verdict_get};
+        if device().is_err() {
+            return;
+        }
+        let _evaluation = launch::LaunchScope::enter();
+        let spec = Spec::new(3, 256, 32);
+        let cache = Held::zeroed(spec.bytes()).unwrap();
+        // SAFETY: the cache's bytes, in its lease, read by no one yet.
+        let buf = unsafe { std::slice::from_raw_parts_mut(cache.buffer.contents().cast::<u8>(), spec.bytes()) };
+        spec.init(buf).unwrap();
+        holds_verdicts(buf);
+        let put = pipeline("kept tests", "kept_put_one", || KEPT.to_owned()).unwrap();
+        let pass = Pass::new().unwrap();
+        pass.use_cache(&cache.buffer, 0);
+        pass.run_bytes(&put, &[&cache.buffer], &PASSES.to_ne_bytes(), 64usize.div_ceil(group() as usize));
+        pass.commit_wait().unwrap();
+        // SAFETY: the cache, its launches done.
+        let got: Vec<u32> = (0..64).map(|sym| unsafe { verdict_get(cache.buffer.contents().cast::<u8>(), 7, sym) }).collect();
+        assert!(got.iter().all(|&v| v == PASSES), "sharing {}: every verdict put is kept: {got:?}", rerail_device::device::shares_within_dispatch());
+    }
+
     /// A pass's launches are the evaluation's (`launch`): charged as they are made, so passes share one budget and
     /// none has a count of its own. A launch past it, or outside an evaluation, is the hard failure (decision 0601):
     /// it raises `exec::OverBudget` before it is made.
@@ -2211,7 +2378,10 @@ mod tests {
     /// host wrote, and each phase's finisher sizes the next: 1 group, 2,000 (past `CHAIN_GROUPS`: a GPU with no
     /// indirect dispatch re-dispatches them), 7, then 0, which ends the chain. Each phase's groups run once each, with
     /// the phase and the group the dispatch gives them, and the 205 dispatches are one launch in the ledger (the
-    /// user's), past `KERNEL_LAUNCH_LIMIT` dispatches.
+    /// user's), past `KERNEL_LAUNCH_LIMIT` dispatches. Where plain data is not shared within a dispatch, a phase's last
+    /// group is told to finish later (`UKL_CHAIN_LATER`): the next dispatch, one group, sizes the phase after it, so the
+    /// dispatches are counted apart from the phases (`ctl[2]`, `ctl[1]` the finisher's mark). A phase of one group (phase
+    /// 1) is alone in its dispatch and finishes there: no dispatch more (`ctl[3]`, the later finishers, 3 there, not 4).
     #[test]
     fn a_chains_phases_size_each_other_and_are_one_launch() {
         if device().is_err() {
@@ -2223,21 +2393,26 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     RWBUFFER, uint32_t, done, \"[256]\",\n\
     RWBUFFER, uint32_t, seen, \"[5 * 2048]\",\n\
     ROBUFFER, uint32_t, plan, \"[8]\",\n\
-    SHARED, uint32_t, fin, 2,\n\
+    SHARED, uint32_t, fin, 4,\n\
     GID0, uint32_t, gid, ,\n\
     GSZ0, uint32_t, gsz, ,\n\
     LID0, uint32_t, l, ,\n\
     LSZ0, uint32_t, lsz, )\n\
 {\n\
     uint32_t g = gid / lsz, groups = gsz / lsz;\n\
-    if (l == 0u) fin[0] = ukl_atomic_poll(&ctl[0]);\n\
+    if (l == 0u) { fin[0] = ukl_atomic_poll(&ctl[0]); fin[2] = ukl_atomic_poll(&ctl[1]); fin[3] = ukl_atomic_poll(&ctl[2]); }\n\
     ukl_tg_barrier();\n\
-    uint32_t p = fin[0];\n\
+    uint32_t p = fin[0], d = fin[3];\n\
+    if (fin[2] != 0u) {\n\
+        if (l == 0u) { ukl_atomic_store(&ctl[1], 0u); ukl_atomic_store(&ctl[2], d + 1u); ukl_chain_set(&ctl[4u + 4u * (d + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
+        return;\n\
+    }\n\
     if (l == 0u && p < 5u && g < 2048u) ukl_atomic_add(&seen[p * 2048u + g], g + 1u);\n\
     ukl_tg_barrier_device();\n\
-    if (l == 0u) fin[1] = ukl_chain_finish(&done[p], groups) ? 1u : 0u;\n\
+    if (l == 0u) fin[1] = ukl_chain_count(&done[p], groups, &ctl[4u + 4u * (d + 1u)], groups == 1u);\n\
     ukl_tg_barrier();\n\
-    if (l == 0u && fin[1] != 0u) { ukl_chain_set(&ctl[4u + 4u * (p + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); ukl_fence_device(); }\n\
+    if (l == 0u && fin[1] == UKL_CHAIN_LAST) { ukl_atomic_store(&ctl[2], d + 1u); ukl_chain_set(&ctl[4u + 4u * (d + 1u)], p < 5u ? plan[p] : 0u); ukl_atomic_store(&ctl[0], p + 1u); }\n\
+    if (l == 0u && fin[1] == UKL_CHAIN_LATER) { ukl_atomic_store(&ctl[2], d + 1u); ukl_atomic_store(&ctl[1], 1u); ukl_atomic_add(&ctl[3], 1u); }\n\
 }\n";
         let pipe = pipeline("chain", "chain_test", || SRC.to_owned()).unwrap();
         let (ctl, done, seen, plan) = (Held::zeroed(4 * (4 + 4 * 256)).unwrap(), Held::zeroed(4 * 256).unwrap(), Held::zeroed(4 * 5 * 2048).unwrap(), Held::zeroed(4 * 8).unwrap());
@@ -2268,9 +2443,14 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         let seen = read(&seen, 5 * 2048);
         for (p, n) in [3usize, 1, 2000, 7, 0].into_iter().enumerate() {
             let want: Vec<u32> = (0..2048u32).map(|g| if (g as usize) < n { g + 1 } else { 0 }).collect();
-            assert!(seen[p * 2048..(p + 1) * 2048] == want[..], "phase {p}: its {n} groups, each once");
+            let got = &seen[p * 2048..(p + 1) * 2048];
+            let wrong: Vec<(usize, u32)> = got.iter().copied().enumerate().filter(|&(g, v)| v != want[g]).take(8).collect();
+            assert!(got == &want[..], "phase {p}: its {n} groups, each once; (group, seen) wrong: {wrong:?}; ctl {:?}", read(&ctl, 24));
         }
-        assert_eq!(read(&ctl, 1)[0], 4, "the chain ended at the phase of no groups");
+        let ctl = read(&ctl, 4);
+        assert_eq!(ctl[0], 4, "the chain ended at the phase of no groups");
+        let later = if rerail_device::device::shares_within_dispatch() { 0 } else { 3 };
+        assert_eq!(ctl[3], later, "the phases finished a dispatch later: none where shared, else those of more than one group");
     }
 
     /// Pairs sorted on the device come out in (first, second) order: keys of 32 bits and of 64.

@@ -369,7 +369,11 @@ impl AtomsW {
         let root: *mut AtomsRoot = block.alloc_t(1);
         let ends: *mut u64 = block.alloc_t(cap64 as usize);
         let hashes: *mut u64 = block.alloc_t(cap64 as usize);
-        let table: *mut AtomicU64 = block.alloc_t(n as usize);
+        let (table_at, table_fresh) = block.try_alloc_fresh(n as usize * size_of::<AtomicU64>(), 8).expect("an atoms table within its block's reservation");
+        let table: *mut AtomicU64 = block.ptr(table_at);
+        // Its slots empty: cleared where the block's memory may hold earlier bytes (fresh memory reads zero).
+        // SAFETY: the table's bytes, just taken, this open block's alone.
+        unsafe { block.zero_where_used(table_at, n as usize * size_of::<AtomicU64>(), table_fresh) };
         // The strings last, page-aligned: a frozen block truncates their unwritten tail.
         let strings: *mut u8 = block.ptr(block.alloc(bytes_cap as usize, PAGE));
         // SAFETY: every pointer is into this block, which is open and has no other writer.
@@ -380,6 +384,10 @@ impl AtomsW {
             r.cap = cap64;
             r.bytes_cap = bytes_cap;
             r.mask = n - 1;
+            // Nothing held, nothing placed: written, never read from the memory as it was handed over.
+            r.count = AtomicU64::new(0);
+            r.bytes_len = AtomicU64::new(0);
+            r.placed = AtomicU64::new(0);
             block.span(&r.ends, ends, cap64 as usize);
             block.span(&r.hashes, hashes, cap64 as usize);
             block.span(&r.table, table, n as usize);
@@ -887,6 +895,14 @@ pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
         }
         Some(str_of(run_root(e), id))
     }
+}
+
+/// The atoms' hash of a text (the store's tables' key, `rerail_atoms::hash_str`): what `find_through` finds a text's
+/// atom by. A text that is not UTF-8 hashes to 0 (no atom is one).
+#[inline]
+pub fn text_hash(s: &[u8]) -> u64 {
+    use core::hash::BuildHasher;
+    core::str::from_utf8(s).map_or(0, |s| foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s))
 }
 
 /// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, in the directory at `dir` (its runs resolved

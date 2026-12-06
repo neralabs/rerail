@@ -1,6 +1,7 @@
 #!/bin/zsh
 # add-join-classes: the CPU join classes of the chains a profiled engine run walked for want of a class, generated
-# into native/crates/join_classes/src/classes.rs and classes.uglykl beside the chains they build already.
+# into native/crates/join_classes/src/classes.rs, classes.uglykl and the class crates (native/crates/jc) beside the
+# chains they build already.
 #
 #   scripts/dev/add-join-classes [--min-ms MS] [--min-runs N] [--dry-run] REPORT...
 #
@@ -34,12 +35,13 @@ tmp=$(mktemp -d /tmp/add-join-classes.XXXXXX)
 # The shape catalogue: none (the classes come from the chains kept and the reports' alone).
 : > $tmp/shapes-none.yaml
 unfit=(); for r in $reports; do unfit+=(--unfit $r); done
-nice -n 19 cargo build -q -p rerail-join-lab --bin join-lab
+# With the tests' features, as the worktree's every build (AGENTS.md): no second variant of the crates below it.
+nice -n 19 cargo build -q -p rerail-join-lab --bin join-lab --features test-hooks
 lab=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/debug/join-lab
-out=$tmp/classes.rs; (( dry )) || out=$src/classes.rs
+out=$tmp/classes.rs jc=$tmp/jc; (( dry )) || { out=$src/classes.rs; jc=crates/jc; }
 # Its list: each chain counted, with its runs and ms, and whether it is taken.
-nice -n 19 $lab gen-classes $tmp/shapes-none.yaml --top 0 --keep $src/classes.rs $unfit --unfit-min $min_runs --unfit-min-ms $min_ms -o $out > $tmp/list
+nice -n 19 $lab gen-classes $tmp/shapes-none.yaml --top 0 --keep $src/classes.rs $unfit --unfit-min $min_runs --unfit-min-ms $min_ms -o $out --crates $jc > $tmp/list
 grep '^unfit: ' $tmp/list || true
 taken=$(grep '^unfit: ' $tmp/list | grep -vc ': not taken$' || true)
 echo "add-join-classes: $taken chains taken (at least $min_ms ms and $min_runs runs)$( (( dry )) && echo '; --dry-run: nothing written')"
-(( dry )) || git -C $root diff --stat -- native/$src/classes.rs native/$src/classes.uglykl
+(( dry )) || git -C $root diff --stat -- native/$src/classes.rs native/$src/classes.uglykl native/crates/jc

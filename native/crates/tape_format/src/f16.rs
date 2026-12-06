@@ -836,6 +836,66 @@ UKL_DEFINE_KERNEL(tests, t_random,
 }
 "#;
 
+/// The reads of `t_random` from a seed (each dispatch's threads reading another's nodes), and the rolling cache's turn
+/// (`clif_tc_turn`), appended to the 16z reads' program by the test of the cache where plain data is not shared
+/// within a dispatch (`UKL_SHARE_OFF`).
+#[cfg(test)]
+const TURNED_KERNELS: &str = r#"
+typedef struct SeededArgs {
+    uint32_t n;
+    uint32_t threads;
+    uint32_t rounds;
+    uint32_t cache;
+    uint32_t seed;
+} SeededArgs;
+UKL_REFLECT_STRUCT(SeededArgs, n, threads, rounds, cache, seed)
+
+UKL_DEFINE_KERNEL(tests, t_random_seeded,
+                  ARGS,     SeededArgs, args,  ,
+                  RWBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   want,  "[n * 4]",
+                  RWBUFFER, uint32_t,   out,   "[threads * 2]",
+                  GID0,     uint32_t,   i,     )
+{
+    if (i >= args.threads)
+        return;
+    UKL_GLOBAL const uint8_t* zc = tape + args.cache;
+    uint32_t x = ((i + args.seed) % args.threads) * 0x9E3779B9u + 1u, wrong = 0u, silent = 0u;
+    for (uint32_t r = 0u; r < args.rounds; r++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        uint32_t node = x % args.n;
+        ROBUFFER(uint32_t) w = want + node * 4u;
+        uint32_t bad = 0u;
+        bad += clif_tape_number(tape, view, zc, node) != w[0] ? 1u : 0u;
+        bad += clif_tape_start(tape, view, zc, node) != w[1] ? 1u : 0u;
+        bad += clif_tape_end(tape, view, zc, node) != w[2] ? 1u : 0u;
+        bad += clif_tape_parent(tape, view, zc, node) != w[3] ? 1u : 0u;
+        wrong += bad;
+        if (bad != 0u && ukl_atomic_load_at(zc, CLIF_T_C_FAILED) == 0u)
+            silent += bad;
+    }
+    out[2u * i] = wrong;
+    out[2u * i + 1u] = silent;
+}
+
+typedef struct TurnArgs {
+    uint32_t cache;
+} TurnArgs;
+UKL_REFLECT_STRUCT(TurnArgs, cache)
+
+UKL_DEFINE_KERNEL(tests, t_turn,
+                  ARGS,     TurnArgs, args, ,
+                  RWBUFFER, uint8_t,  tape, "[bytes]",
+                  LID0,     uint32_t, lid,  ,
+                  LSZ0,     uint32_t, lsz,  )
+{
+    clif_tc_turn(tape + args.cache, lid, lsz);
+}
+"#;
+
 /// The reads' program over `header` (`tape.h`, or `tape_z.h`): its name and its text, as the device layer compiles it
 /// (`rerail_gpu::kernels::program`; this crate is below the device layer, so its callers compile it).
 #[cfg(any(test, feature = "test-hooks"))]
@@ -3727,6 +3787,24 @@ mod tests {
     }
     rerail_gpu::pod_struct!(RandomArgs { n, threads, rounds, cache });
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SeededArgs {
+        n: u32,
+        threads: u32,
+        rounds: u32,
+        cache: u32,
+        seed: u32,
+    }
+    rerail_gpu::pod_struct!(SeededArgs { n, threads, rounds, cache, seed });
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TurnArgs {
+        cache: u32,
+    }
+    rerail_gpu::pod_struct!(TurnArgs { cache });
+
     /// `t`'s every read of every node, as the kernel lays them out; `parent_end` each node's parent's subtree's end.
     fn reads_of<T: Tape>(t: &T) -> (Vec<u32>, Vec<u32>) {
         const NONE: u32 = u32::MAX;
@@ -3975,6 +4053,94 @@ mod tests {
         assert_eq!(silent, 0, "reads wrong with no failure counted yet: {:?}", counts.named());
         assert!(counts.rotated > 0, "the cache turned: {:?}", counts.named());
         assert!(wrong <= u64::from(counts.failed), "{wrong} reads wrong, {} failures", counts.failed);
+    }
+
+    /// The rolling cache's protocol where plain data is not shared within a dispatch (WebGPU's: `<ukl/msg.h>`'s
+    /// `UKL_SHARE` 0), run on a backend that shares (`UKL_SHARE_OFF`, a test's switch) and gives any function its
+    /// invocation (OpenCL, CUDA; Metal gives none): the reads of `the_device_reads_16z_through_a_cache_that_turns`
+    /// over several dispatches, each thread's nodes another's each dispatch, the cache's turn (`clif_tc_turn`, one
+    /// group) between two. Within a dispatch a lookup reads only entries a turn published or its own; the turn
+    /// publishes and turns. No read is wrong before a failure is counted, the cache turned, and the later dispatches
+    /// hit what the earlier ones filled.
+    #[test]
+    fn the_device_reads_16z_through_a_cache_turned_between_dispatches() {
+        use rerail_clif::view::cache;
+        use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
+        let Some(shared) = rerail_gpu::shared::get() else {
+            eprintln!("no device: the reads as UKL did not run");
+            return;
+        };
+        let backend = rerail_gpu::device::backend();
+        if !matches!(backend, "OpenCL" | "CUDA") {
+            eprintln!("{backend} gives no function its invocation: the protocol runs on OpenCL (RERAIL_GPU=opencl) or CUDA");
+            return;
+        }
+        let (name, text) = device_reads_kernel("tape_z.h");
+        let text = format!("{text}{TURNED_KERNELS}");
+        let program = rerail_gpu::kernels::program_with(&format!("{name}_unshared"), &text, &[("UKL_SHARE_OFF", "1")]).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let plain = Plain(&nodes, &table);
+        let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
+        let own = ZCache::host(z.block_count(), z.entry_size());
+        let t = z.reader(&lang, Some(&own)).unwrap();
+        let n = t.len();
+        let want: Vec<u32> = (0..n).flat_map(|i| [t.code(i), t.start(i) as u32, t.end(i) as u32, t.parent(i).map_or(u32::MAX, |p| p as u32)]).collect();
+        let mut view = z.view(&lang).unwrap();
+        let blocks = z.p.block_count() as u32;
+        // A generation's entries: room for a dispatch's own fills (each thread's blocks, once each).
+        let (threads, rounds, dispatches) = (64u32, 8u32, 6u32);
+        let spec = cache::Spec::new(3, threads * rounds, view.columns[3] as usize);
+        let at = z.as_bytes().len().next_multiple_of(64);
+        let mut bytes = z.as_bytes().to_vec();
+        bytes.resize(at + spec.bytes(), 0);
+        spec.init(&mut bytes[at..]).unwrap();
+        bytes.resize(bytes.len().next_multiple_of(8) + 8, 0);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+        // SAFETY: the view is plain u32s.
+        let words = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(&view).cast::<u32>(), size_of::<TapeView>() / 4) };
+        let (tb, vb, wb) = (buffer_of(&bytes).unwrap(), buffer_of(words).unwrap(), buffer_of(&want).unwrap());
+        let out = alloc::<u32>(2 * threads as usize).unwrap();
+        let (mut wrong, mut silent) = (0u64, 0u64);
+        // The blocks decoded by the end of each dispatch, and the lookups failed and the turns.
+        let (mut misses, mut trail) = (Vec::new(), Vec::new());
+        for d in 0..dispatches {
+            let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+            launch(&q, program.function("t_random_seeded").unwrap())
+                .value("args", &SeededArgs { n: n as u32, threads, rounds, cache: at as u32, seed: d * 7919 % threads })
+                .buffer("tape", &tb)
+                .buffer("view", &vb)
+                .buffer("want", &wb)
+                .buffer("out", &out)
+                .run(&[threads.div_ceil(64) as u64], &[64])
+                .unwrap();
+            q.flush().await_().unwrap();
+            let words: Vec<u32> = read(&out, 2 * threads as usize);
+            wrong += words.iter().step_by(2).map(|&w| u64::from(w)).sum::<u64>();
+            silent += words.iter().skip(1).step_by(2).map(|&w| u64::from(w)).sum::<u64>();
+            // SAFETY: the cache `Spec::init` made at its offset, in the bytes read back.
+            let back: Vec<u8> = read(&tb, bytes.len());
+            let k = unsafe { cache::Counts::read(back.as_ptr().add(at)) };
+            misses.push(k.misses);
+            trail.push((k.misses, k.failed, k.rotated));
+            // The system's step between dispatches: the turn, one group.
+            let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+            launch(&q, program.function("t_turn").unwrap()).value("args", &TurnArgs { cache: at as u32 }).buffer("tape", &tb).run(&[1], &[64]).unwrap();
+            q.flush().await_().unwrap();
+        }
+        let back: Vec<u8> = read(&tb, bytes.len());
+        // SAFETY: as above.
+        let counts = unsafe { cache::Counts::read(back.as_ptr().add(at)) };
+        eprintln!("{backend}: {dispatches} dispatches of {} reads, wrong {wrong} (before any failure {silent}), (decoded, failed, turned) by each's end {trail:?}: {:?}", threads * rounds * 4, counts.named());
+        assert_eq!(silent, 0, "reads wrong with no failure counted yet: {:?}", counts.named());
+        assert_eq!(counts.failed, 0, "a dispatch's own fills fit its head: {:?}", counts.named());
+        assert_eq!(wrong, 0);
+        assert!(counts.rotated > 0, "the cache turned between dispatches: {:?}", counts.named());
+        // Later dispatches read what earlier ones filled and a turn published: the last decodes fewer than the first.
+        let last = misses[misses.len() - 1] - misses[misses.len() - 2];
+        assert!(last < misses[0], "the last dispatch decoded as many blocks as the first: {misses:?} ({blocks} blocks)");
     }
 
     /// A read through the entry the last read found (`Hint`) answers as a lookup does while the cache turns under

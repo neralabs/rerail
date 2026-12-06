@@ -20,6 +20,9 @@ case $SHAPE in
 esac
 R=${OUT:-$PWD/tmp/bench}/run-$SHAPE  # run outputs: the caller's ./tmp, never the shared inputs
 mkdir -p "$R"
+# The engine maps files only in a folder that is the user's alone (decision 0574): a run folder made before, or
+# under a umask that lets the group search it, refuses every step.
+chmod 700 "$R"
 # The "rule" step edits main's copy of B101, and main's CLI writes its home: both run on copies here, never on
 # the shared inputs (a home's pack link is relative: ../../../../pack-X, so the two stay side by side).
 rm -rf "$R/$(basename $PACK)" "$R/$(basename $HOME_)"; cp -R "$PACK" "$HOME_" "$R/"

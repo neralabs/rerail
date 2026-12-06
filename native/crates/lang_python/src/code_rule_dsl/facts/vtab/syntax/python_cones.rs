@@ -1995,17 +1995,35 @@ fn short_base_name(raw: &str) -> &str {
     tail.trim_matches(' ')
 }
 
-/// The rule language's regex functions (`strings::functions`' `with_regex`): a pattern compiled once, none where it
-/// does not compile.
+/// Run-local compiled regex cache shared across all chunks and Rayon workers in a run (decision 0442: no
+/// process-global state). Avoids re-compiling and determinizing DFAs once per chunk × worker.
 #[derive(Default)]
-pub(super) struct Regexes(FxHashMap<String, Option<regex::Regex>>);
+struct SharedRegexes(std::sync::Mutex<FxHashMap<String, Option<Arc<regex::Regex>>>>);
+
+/// The rule language's regex functions (`strings::functions`' `with_regex`): lock-free per-worker front-cache backed by
+/// the run's `SharedRegexes`, so each pattern is compiled at most once per run.
+#[derive(Default)]
+pub(super) struct Regexes(FxHashMap<String, Option<Arc<regex::Regex>>>);
 
 impl Regexes {
     fn get(&mut self, re: &str) -> Option<&regex::Regex> {
         if !self.0.contains_key(re) {
-            self.0.insert(re.to_owned(), regex::Regex::new(re).ok());
+            let shared = crate::code_rule_dsl::logic::profile::shared::<SharedRegexes>();
+            let compiled = {
+                let guard = shared.0.lock().unwrap_or_else(|p| p.into_inner());
+                guard.get(re).cloned()
+            };
+            let compiled = match compiled {
+                Some(hit) => hit,
+                None => {
+                    let built = regex::Regex::new(re).ok().map(Arc::new);
+                    let mut guard = shared.0.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.entry(re.to_owned()).or_insert_with(|| built.clone()).clone()
+                }
+            };
+            self.0.insert(re.to_owned(), compiled);
         }
-        self.0.get(re).and_then(Option::as_ref)
+        self.0.get(re).and_then(|o| o.as_deref())
     }
     /// `@rx_matches(s, re) = 1`.
     fn matches(&mut self, s: &str, re: &str) -> bool {

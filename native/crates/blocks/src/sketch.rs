@@ -899,26 +899,15 @@ impl Sketch {
         (left.saturating_add(right).saturating_sub(union).min(left.min(right)) as f64) / left.max(1) as f64
     }
 
+    /// Distinct values from the registers: the floor's integer estimate (`rerail_delta_core::sketch::estimate`), the one
+    /// a device reads too.
     fn estimate(registers: impl Iterator<Item = u8>, rows: u64) -> usize {
-        if rows == 0 {
-            return 0;
-        }
-        let m = REGISTERS as f64;
-        let mut sum = 0.0;
-        let mut zeros = 0;
-        for rank in registers {
-            sum += 2f64.powi(-i32::from(rank));
-            zeros += usize::from(rank == 0);
-        }
-        let raw = 0.7213 / (1.0 + 1.079 / m) * m * m / sum;
-        let est = if raw <= 2.5 * m && zeros > 0 { m * (m / zeros as f64).ln() } else { raw };
-        (est.round() as usize).clamp(1, usize::try_from(rows).unwrap_or(usize::MAX))
+        usize::try_from(rerail_delta_core::sketch::estimate(registers, rows)).unwrap_or(usize::MAX)
     }
 
-    /// The sum of squares from join counters, at least a row a value and at most every row one value.
+    /// The sum of squares from join counters (`rerail_delta_core::sketch::sq_of`).
     fn sq_of(counters: impl Iterator<Item = i64>, rows: u64) -> u64 {
-        let est: f64 = counters.map(|c| (c as f64) * (c as f64)).sum();
-        (est.round() as u64).clamp(rows, rows.saturating_mul(rows))
+        rerail_delta_core::sketch::sq_of(counters, rows)
     }
 
     /// The sum over values of each value's rows squared.

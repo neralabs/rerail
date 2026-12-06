@@ -527,6 +527,19 @@ pub trait DeltaOp {
     /// `FileGrain` of its reader), which names itself.
     const NAME: Option<&'static str> = None;
 
+    /// Its ports: its port set's, unless its program asks more of their shapes (a join program's traces indexed by the
+    /// patterns its chains probe, `wave::Cross`). Its input and output traces are made with these shapes.
+    fn ports(&self) -> Ports {
+        Self::Ports::ports()
+    }
+
+    /// The patterns' table its traces' folds read their sorted orders from, and each port's relation in it: a
+    /// program's wave's (the *Priced Chain Orders* page, §5). Its output traces are made reading it (`Instance::new`),
+    /// and a driver makes its input traces so (`in_patterns`). `None`: each trace folds to its own shape.
+    fn patterns(&self) -> Option<Patterns> {
+        None
+    }
+
     /// L1: equal to `run` on both sides, diffed. P1: its work follows the deltas. `want` is the demand on its outputs
     /// (`None`: all of them); `asks` its demand on its inputs.
     fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, Self::Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Self::Cache>, out: &mut Out<Self::Ports>, asks: &mut Asks<Self::Ports>) -> Result<Work, String>;
@@ -535,9 +548,22 @@ pub trait DeltaOp {
     fn run(&self, cx: &mut Cx<'_>, ins: &At<'_, Self::Ports>, out: &mut Out<Self::Ports>) -> Result<(), String>;
 }
 
+/// An operator's patterns' table (a chain block) and each port's relation in it (`DeltaOp::patterns`; `None`, a port
+/// whose trace folds to its own shape).
+pub struct Patterns {
+    pub table: BlockId,
+    pub ins: Vec<Option<u32>>,
+    pub outs: Vec<Option<u32>>,
+}
+
+/// Operator `op`'s input ports' patterns, a port each (`None`: its own shape): what its input traces are made reading.
+pub fn in_patterns<O: DeltaOp>(op: &O) -> Vec<Option<(BlockId, u32)>> {
+    op.patterns().map_or_else(|| vec![None; O::Ports::INS], |p| p.ins.iter().map(|s| s.map(|s| (p.table, s))).collect())
+}
+
 /// Operator `O`'s ports, declared, checked against its port set's counts.
-fn ports_of<O: DeltaOp>() -> Result<Ports, String> {
-    let p = O::Ports::ports();
+fn ports_of<O: DeltaOp>(op: &O) -> Result<Ports, String> {
+    let p = op.ports();
     if (p.ins.len(), p.globals.len(), p.outs.len()) != (O::Ports::INS, O::Ports::GLOBALS, O::Ports::OUTS) {
         return Err("a port set's ports are not its counts".into());
     }
@@ -577,6 +603,9 @@ fn inputs_key(ports: &[Option<BlockId>], globals: &[Global], want: Option<Option
 /// The room a port's runs block is first opened with; a run past it runs again at the size it needed.
 const FIRST_RUNS: usize = 256;
 
+/// The excess of a run whose steps read a relation's state by no key: those rows (`wave::CD_SCANNED_AT`; C8's no growth).
+pub const SCANNED: &str = "rows read by no key";
+
 /// The excess of a run that outgrew its runs: its attempts past the first.
 pub const OUTGROWN: &str = "attempts past the first, the runs outgrown";
 
@@ -601,9 +630,16 @@ type WantGiven = (Option<BlockId>, Vec<(usize, i64)>);
 pub type WantIn = Option<(Option<BlockId>, Option<BlockId>)>;
 
 impl Instance {
-    pub fn new<O: DeltaOp>(_: &O, dir: &mut Directory) -> Result<Instance, String> {
-        let ports = ports_of::<O>()?;
-        let outs = ports.outs.iter().map(|p| Trace::new(&p.shape)).collect::<Result<_, _>>()?;
+    pub fn new<O: DeltaOp>(op: &O, dir: &mut Directory) -> Result<Instance, String> {
+        let ports = ports_of(op)?;
+        let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape)).collect::<Result<_, _>>()?;
+        if let Some(p) = op.patterns() {
+            for (t, s) in outs.iter_mut().zip(&p.outs) {
+                if let Some(s) = *s {
+                    t.set_patterns(p.table, s);
+                }
+            }
+        }
         // A requests trace is read as a chain, as the want is: the document set reads its change since it last let
         // documents go (`DocSet::forget_unasked`); rolled up at a run's end (`roll_up_asks`).
         let asks = (0..ports.ins.len()).map(|p| O::Ports::ASKED.contains(&p).then(|| Trace::new(&asks_shape()).map(|t| t.with_roll_up(RollUp::Never))).transpose()).collect::<Result<_, _>>()?;
@@ -740,6 +776,15 @@ impl Instance {
         dir.release(old.0);
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// A run over `ins` that opened its cache for their before and stopped before its commit: the cache left open
+    /// (L5, P§11.3), read as ∅ by the next run.
+    pub fn leave_cache_open(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<(), String> {
+        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect();
+        let gb: Vec<Global> = globals.iter().map(|g| g.side(false)).collect();
+        self.cache.begin(cx.ops, cx.dir, &inputs_key(&befores, &gb, want.map(|w| w.0)))
+    }
+
     /// One run of `op` over `ins`, each input port's trace between two heads, under `want` (its want trace between two
     /// heads; `None`: every output wanted): its outputs' change pushed into a runs block a port and its asks' change a
     /// runs block an asked port, each then pushed as its trace's delta (one holding no pair is not: the trace stays
@@ -808,7 +853,7 @@ impl Instance {
                 }
             };
             if validating {
-                cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed));
+                cx.dir.account(op_name::<O>(), "host", crate::dir::Turn { first: again == 0, items: 1, reads: host_reads.load(std::sync::atomic::Ordering::Relaxed), ..Default::default() });
             }
             // The rows its launches' checks counted once they were done (AD-002). An attempt run again counts none of
             // its own.
@@ -866,8 +911,12 @@ impl Instance {
 
 /// An operator's name in the validation mode's ledger: its type's, without its path.
 fn op_name<O: DeltaOp>() -> &'static str {
+    // The type's own name: its path and its generic arguments cut (`L1<rerail::…::Schema>` is `L1`, not `Schema>`).
     let n = std::any::type_name::<O>();
-    O::NAME.unwrap_or_else(|| n.rsplit("::").next().unwrap_or(n))
+    O::NAME.unwrap_or_else(|| {
+        let n = n.split('<').next().unwrap_or(n);
+        n.rsplit("::").next().unwrap_or(n)
+    })
 }
 
 impl Instance {
@@ -962,7 +1011,7 @@ type ReadRows = fn(&Directory, &Trace, Option<BlockId>) -> Result<BTreeSet<Vec<i
 
 #[cfg(any(test, feature = "test-hooks"))]
 fn apply_read<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global], read: ReadRows) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
-    let ports = ports_of::<O>()?;
+    let ports = ports_of(op)?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
@@ -1040,7 +1089,7 @@ pub fn harness<O: DeltaOp>(op: &O, chain: &Chain, drop_at: usize) -> Result<(), 
 pub fn harness_under<O: DeltaOp>(op: &O, chain: &Chain, drop_at: usize, wants: Option<&Wants>) -> Result<(), Broken> {
     let setup = |e: String| Broken { law: "setup", step: 0, what: e };
     let mut bench = Bench::new().map_err(setup)?;
-    let (mut ins, heads) = inputs::<O>(&mut bench, chain).map_err(setup)?;
+    let (mut ins, heads) = inputs(op, &mut bench, chain).map_err(setup)?;
     let globals = vec![Vec::new(); heads.len()];
     harness_on(op, &mut bench, &mut ins, &heads, &globals, drop_at, wants)
 }
@@ -1060,7 +1109,7 @@ pub fn partition_work_on<O: DeltaOp>(bench: &mut Bench, op: &O, parts: i64, rows
     if !<O::Ports as PortSet>::PER_PARTITION {
         return Err("L7's work is of an operator declared per partition".into());
     }
-    let shapes: Vec<Shape> = ports_of::<O>()?.ins.into_iter().map(|p| p.shape).collect();
+    let shapes: Vec<Shape> = ports_of(op)?.ins.into_iter().map(|p| p.shape).collect();
     let cold: Vec<Vec<(Vec<i64>, i32)>> = (0..shapes.len()).map(|p| (0..parts).flat_map(|q| (0..rows).map(move |i| (row(p, q, i), 1))).collect()).collect();
     let edit: Vec<Vec<(Vec<i64>, i32)>> = (0..shapes.len()).map(|p| vec![(row(p, 0, 0), -1), (row(p, 0, rows), 1)]).collect();
     let (ins, heads) = inputs_of(bench, &shapes, &vec![cold, edit])?;
@@ -1113,7 +1162,7 @@ impl<'o, O: DeltaOp> Staged<'o, O> {
 #[cfg(any(test, feature = "test-hooks"))]
 impl<O: DeltaOp> Stage for Staged<'_, O> {
     fn ports(&self) -> Result<Ports, String> {
-        ports_of::<O>()
+        ports_of(self.op)
     }
 
     fn step(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn]) -> Result<Work, String> {
@@ -1143,20 +1192,26 @@ pub struct Piped {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// L6 over any wiring of operators: `stages`, in an order where each reads only the pipeline's inputs `ins` and
+/// L6 over any wiring of operators: `stages`, in an order where each reads only the pipeline's inputs `feed` and
 /// earlier stages (its ports wired by `wires`) and the pipeline's globals `gwires` names (at each state, `globals`'),
-/// stepped state by state of `heads` (the first state ∅), each stage's step over its sources' change. At every state
+/// stepped state by state of `feed` (the first state ∅, each next one's change fed as its step runs), each stage's
+/// step over its sources' change. At every state
 /// each stage's output is the composed function's: its plain function on its sources' composed outputs, the pipeline
 /// run cold from the inputs. A stage whose every input and global is the identity cuts off (L4 of the next): checks
 /// only, no launch, its output where it was. The first breach is returned.
 #[allow(clippy::too_many_arguments)]
-pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
-    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()))
+pub fn pipeline_laws(bench: &mut Bench, feed: &mut Feed<'_>, globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
+    pipeline_laws_with(bench, feed, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()), &mut |_, _, _| Ok(()))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// A stage's step at a state: its work, its launches, and in the validation mode its phases' ledger (`take_work`).
-pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>);
+/// A stage's step at a state: its work, its launches, in the validation mode its phases' ledger (`take_work`), and
+/// where the turn log is on its turns (`dir::take_turns`).
+pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>, Vec<crate::dir::TurnWork>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A pipeline's work at each step's end (`pipeline_laws_with`), over its inputs and its stages.
+pub type StepEnd<'c, 's> = dyn FnMut(&mut Cx<'_>, &mut Feed<'_>, &mut [Box<dyn Stage + 's>]) -> Result<(), String> + 'c;
 
 #[cfg(any(test, feature = "test-hooks"))]
 /// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step,
@@ -1166,20 +1221,23 @@ pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageSt
 #[cfg(any(test, feature = "test-hooks"))]
 /// `pipeline_laws`, and at each state `check` given the state, each stage's composed outputs (the cold reference) and
 /// each stage's step: a caller's own laws over them (the delta join ladder's oracle, its work over a doubled state).
+/// Then, at each step's end (every stage's reader done, its folds due made), `end` over the inputs and the stages: a
+/// program's planning for the next step (the *Priced Chain Orders* page: its lines planned, the traces they are to
+/// probe by a new pattern folded whole).
 #[allow(clippy::too_many_arguments)]
-pub fn pipeline_laws_with(
+pub fn pipeline_laws_with<'s>(
     bench: &mut Bench,
-    ins: &[Trace],
-    heads: &[Vec<Option<BlockId>>],
+    feed: &mut Feed<'_>,
     globals: &[Vec<Global>],
-    stages: &mut [Box<dyn Stage + '_>],
+    stages: &mut [Box<dyn Stage + 's>],
     wires: &[Vec<Wire>],
     gwires: &[Vec<usize>],
     check: &mut StateCheck<'_>,
+    end: &mut StepEnd<'_, 's>,
 ) -> Result<Piped, Broken> {
     let fail = |law, step, what: String| Broken { law, step, what };
     let ports: Vec<Ports> = stages.iter().map(|s| s.ports()).collect::<Result<_, _>>().map_err(|e| fail("setup", 0, e))?;
-    if gwires.len() != stages.len() || globals.len() != heads.len() {
+    if gwires.len() != stages.len() || globals.len() != feed.states() {
         return Err(fail("setup", 0, "a global wiring a stage, and the globals at each state".into()));
     }
     for (s, g) in gwires.iter().enumerate() {
@@ -1190,7 +1248,7 @@ pub fn pipeline_laws_with(
     for (s, w) in wires.iter().enumerate() {
         let wrong = w.len() != ports[s].ins.len()
             || w.iter().any(|w| match *w {
-                Wire::Input(p) => p >= ins.len(),
+                Wire::Input(p) => p >= feed.ins().len(),
                 Wire::Stage(t, o) => t >= s || o >= ports[t].outs.len(),
             });
         if wrong {
@@ -1204,8 +1262,12 @@ pub fn pipeline_laws_with(
         c.iter().for_each(|&o| st.instance_mut().read_as_chain(o));
     }
     let mut seen = Piped::default();
-    for k in 0..heads.len() {
+    for k in 0..feed.states() {
         let mut cx = bench.cx();
+        // The step's change fed: the inputs' heads before it, and after.
+        let before_in = if k == 0 { feed.heads.clone() } else { feed.push(cx.ops, cx.dir, k - 1).map_err(|e| fail("setup", k, e))? };
+        let after_in = feed.heads.clone();
+        let ins = feed.ins();
         // The composed reference: each stage's plain function on its sources' composed outputs, in traces of its own.
         let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new();
         let mut built: Vec<(Vec<Trace>, Vec<Option<BlockId>>)> = Vec::new();
@@ -1214,7 +1276,7 @@ pub fn pipeline_laws_with(
                 let srcs: Vec<(&Trace, Option<BlockId>)> = wires[s]
                     .iter()
                     .map(|w| match *w {
-                        Wire::Input(p) => (&ins[p], heads[k][p]),
+                        Wire::Input(p) => (&ins[p], after_in[p]),
                         Wire::Stage(t, o) => (&built[t].0[o], built[t].1[o]),
                     })
                     .collect();
@@ -1252,7 +1314,7 @@ pub fn pipeline_laws_with(
             let src: Vec<InPort<'_>> = wires[s]
                 .iter()
                 .map(|w| match *w {
-                    Wire::Input(p) => (&ins[p], if k == 0 { None } else { heads[k - 1][p] }, heads[k][p]),
+                    Wire::Input(p) => (&ins[p], if k == 0 { None } else { before_in[p] }, after_in[p]),
                     Wire::Stage(t, o) => (&done[t].instance().outs[o], befores[t][o], done[t].instance().heads()[o]),
                 })
                 .collect();
@@ -1260,8 +1322,9 @@ pub fn pipeline_laws_with(
             let identity = k > 0 && src.iter().all(|p| p.1 == p.2) && gs.iter().all(GlobalIn::is_identity);
             let launched = cx.ops.launches();
             cx.dir.take_work();
+            crate::dir::take_turns();
             let work = st.step(&mut cx, &src, &gs).map_err(|e| fail("L6", k, format!("stage {s}: {e}")))?;
-            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work()));
+            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work(), crate::dir::take_turns()));
             if identity {
                 seen.cutoffs += 1;
                 if !work.is_checks_only() || cx.ops.launches() != launched {
@@ -1285,6 +1348,7 @@ pub fn pipeline_laws_with(
         for (s, st) in stages.iter_mut().enumerate() {
             st.instance_mut().roll_up_outs(&mut cx, &chained[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
         }
+        end(&mut cx, feed, stages).map_err(|e| fail("L6", k, format!("the step's end: {e}")))?;
         seen.steps += 1;
     }
     Ok(seen)
@@ -1365,9 +1429,9 @@ impl Bench {
 /// The input traces of a chain of row changes, a trace a port, every state kept (a layer a step, none rolled up), and
 /// each step's heads.
 #[allow(clippy::type_complexity)]
-fn inputs<O: DeltaOp>(bench: &mut Bench, chain: &Chain) -> Result<Inputs, String> {
-    let shapes: Vec<Shape> = ports_of::<O>()?.ins.into_iter().map(|p| p.shape).collect();
-    inputs_of(bench, &shapes, chain)
+fn inputs<O: DeltaOp>(op: &O, bench: &mut Bench, chain: &Chain) -> Result<Inputs, String> {
+    let shapes: Vec<Shape> = ports_of(op)?.ins.into_iter().map(|p| p.shape).collect();
+    inputs_with(bench, &shapes, &in_patterns(op), chain)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1378,8 +1442,31 @@ pub type Inputs = (Vec<Trace>, Vec<Vec<Option<BlockId>>>);
 /// A trace a shape of `shapes`, each state of `chain` a layer on it: the traces, and their heads at each state (the
 /// first, ∅).
 pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<Inputs, String> {
+    inputs_with(bench, shapes, &[], chain)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// The input traces of `shapes`, each reading its patterns of `patterns` (`Trace::set_patterns`; none past its end):
+/// unrolled, as a harness's inputs are.
+fn input_traces(shapes: &[Shape], patterns: &[Option<(BlockId, u32)>]) -> Result<Vec<Trace>, String> {
+    shapes
+        .iter()
+        .enumerate()
+        .map(|(p, s)| {
+            let mut t = Trace::new(s)?.with_roll_up(RollUp::Never);
+            if let Some(&Some((table, sym))) = patterns.get(p) {
+                t.set_patterns(table, sym);
+            }
+            Ok(t)
+        })
+        .collect()
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `inputs_of`, each trace reading its patterns of `patterns` (`in_patterns`).
+pub fn inputs_with(bench: &mut Bench, shapes: &[Shape], patterns: &[Option<(BlockId, u32)>], chain: &Chain) -> Result<Inputs, String> {
     let Bench { ops, dir, .. } = &mut *bench;
-    let mut ins: Vec<Trace> = shapes.iter().map(|s| Trace::new(s).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
+    let mut ins = input_traces(shapes, patterns)?;
     let mut heads: Vec<Vec<Option<BlockId>>> = vec![vec![None; ins.len()]];
     for step in chain {
         let mut now = heads.last().cloned().expect("a state");
@@ -1392,6 +1479,86 @@ pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<I
         heads.push(now);
     }
     Ok((ins, heads))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Input traces fed a step at a time, as a driver feeds them: each step's change pushed on its trace when the step
+/// runs, so a trace folded whole between steps (`Feed::fold_whole`) carries the next change on its fold.
+pub struct Feed<'c> {
+    ins: FeedIns<'c>,
+    steps: FeedSteps<'c>,
+    /// Each trace's head now.
+    pub heads: Vec<Option<BlockId>>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A feed's traces: its own, or a caller's whose states are already made (`Feed::kept`).
+enum FeedIns<'c> {
+    Own(Vec<Trace>),
+    Lent(&'c [Trace]),
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A feed's steps: a chain's changes, pushed as they run, or heads already made, the first state's first.
+#[derive(Clone, Copy)]
+enum FeedSteps<'c> {
+    Chain(&'c Chain),
+    Kept(&'c [Vec<Option<BlockId>>]),
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl<'c> Feed<'c> {
+    /// A trace a shape of `shapes`, each reading its patterns of `patterns`, at ∅; `chain`'s steps to feed.
+    pub fn new(shapes: &[Shape], patterns: &[Option<(BlockId, u32)>], chain: &'c Chain) -> Result<Feed<'c>, String> {
+        Ok(Feed { ins: FeedIns::Own(input_traces(shapes, patterns)?), steps: FeedSteps::Chain(chain), heads: vec![None; shapes.len()] })
+    }
+
+    /// Traces `ins` whose states are made, `heads` at each (the first state's first): each step moves to the next.
+    pub fn kept(ins: &'c [Trace], heads: &'c [Vec<Option<BlockId>>]) -> Feed<'c> {
+        Feed { ins: FeedIns::Lent(ins), steps: FeedSteps::Kept(heads), heads: heads.first().cloned().unwrap_or_else(|| vec![None; ins.len()]) }
+    }
+
+    /// Its traces.
+    pub fn ins(&self) -> &[Trace] {
+        match &self.ins {
+            FeedIns::Own(t) => t,
+            FeedIns::Lent(t) => t,
+        }
+    }
+
+    /// Its states: the first, then one a step.
+    pub fn states(&self) -> usize {
+        match self.steps {
+            FeedSteps::Chain(c) => c.len() + 1,
+            FeedSteps::Kept(h) => h.len(),
+        }
+    }
+
+    /// Step `k`'s change pushed, a layer on each trace it changes (or its made state taken): the heads before it.
+    pub fn push(&mut self, ops: &Runner, dir: &mut Directory, k: usize) -> Result<Vec<Option<BlockId>>, String> {
+        let before = self.heads.clone();
+        match (&mut self.ins, self.steps) {
+            (FeedIns::Own(ins), FeedSteps::Chain(chain)) => {
+                for (p, pairs) in chain[k].iter().enumerate() {
+                    if !pairs.is_empty() {
+                        self.heads[p] = Some(push_layer(ops, dir, &mut ins[p], pairs)?);
+                    }
+                }
+            }
+            (_, FeedSteps::Kept(heads)) => self.heads.clone_from(&heads[k + 1]),
+            (FeedIns::Lent(_), FeedSteps::Chain(_)) => return Err("a chain fed on lent traces".into()),
+        }
+        Ok(before)
+    }
+
+    /// Input `p` folded whole (`Trace::fold_whole`): the same state, its head the fold's. Its own traces' alone.
+    pub fn fold_whole(&mut self, ops: &Runner, dir: &mut Directory, p: usize) -> Result<(), String> {
+        let FeedIns::Own(ins) = &mut self.ins else { return Err("a lent trace folded".into()) };
+        if let Some(h) = ins[p].fold_whole(ops, dir, Tiling::WHOLE)? {
+            self.heads[p] = Some(h);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1424,6 +1591,31 @@ pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fil
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
+/// Where the harness takes a run's cache away (L5): dropped at one step; or at each step, and left open at each.
+#[derive(Clone, Copy, Debug)]
+pub enum Drops {
+    At(usize),
+    Each,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl From<usize> for Drops {
+    fn from(k: usize) -> Drops {
+        Drops::At(k)
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Whether a trace's state at `head` is a set: no key live twice, a recursive relation's at one level at most (S2,
+/// 0364); the first key that is not.
+pub fn live_twice(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<Option<Vec<i64>>, String> {
+    let key = t.shape().arity() - usize::from(t.shape().level_col().is_some());
+    let rows: Vec<Vec<i64>> = t.reading(dir, head, |s| s.live_ids().map(|id| ColumnIndex::all(Read::arity(s)).take(key).map(|c| Read::get(s, id, c)).collect()).collect())?;
+    let mut seen = BTreeSet::new();
+    Ok(rows.into_iter().find(|r| !seen.insert(r.clone())))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 /// A chain's wants: the want at each state of the chain (`(port, key)`), the first the state before it (its inputs ∅, so
 /// its output is ∅ under any want).
 pub type Wants = [BTreeSet<(usize, i64)>];
@@ -1440,10 +1632,11 @@ pub type Wants = [BTreeSet<(usize, i64)>];
 /// - over-demand is sound: an instance under no want (every output) gives the same rows where the want asks;
 /// - the asks suffice: the plain function on the inputs restricted to what the operator asks of each asked port gives
 ///   the same wanted output.
-pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], drop_at: usize, wants: Option<&Wants>) -> Result<(), Broken> {
+pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], drops: impl Into<Drops>, wants: Option<&Wants>) -> Result<(), Broken> {
+    let drops = drops.into();
     let fail = |law, step, what: String| Broken { law, step, what };
     let setup = |e: String| fail("setup", 0, e);
-    let ports = ports_of::<O>().map_err(|e| fail("setup", 0, e))?;
+    let ports = ports_of(op).map_err(|e| fail("setup", 0, e))?;
     let ins: &[Trace] = ins;
     let mut cx = bench.cx();
     let at = |k: usize| -> Vec<(&Trace, Option<BlockId>)> { ins.iter().zip(&heads[k]).map(|(t, &h)| (t, h)).collect() };
@@ -1460,7 +1653,11 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
     let outs_of = |cx: &Cx<'_>, inst: &Instance| -> Result<Vec<BTreeSet<Vec<i64>>>, String> { inst.outs.iter().map(|t| oracle_rows(cx.dir, t, t.head())).collect() };
     let mut full = vec![apply(op, &mut cx, &at(0), &globals[0]).map_err(setup)?];
     let mut threaded = Instance::new(op, cx.dir).map_err(setup)?;
+    // L5's: dropped at `Drops::At`'s step, or at each odd step; at each even step; left open before each step.
     let mut dropped = Instance::new(op, cx.dir).map_err(setup)?;
+    let mut dropped_even = Instance::new(op, cx.dir).map_err(setup)?;
+    let mut opened = Instance::new(op, cx.dir).map_err(setup)?;
+    let each = matches!(drops, Drops::Each);
     let mut over = Instance::new(op, cx.dir).map_err(setup)?;
     // Each instance's want moved to state `k`'s: the heads its run is between.
     let move_want = |cx: &mut Cx<'_>, inst: &mut Instance, k: usize| -> Result<WantIn, String> { wants.map(|w| inst.set_want(cx, &w[k])).transpose() };
@@ -1494,6 +1691,12 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         let w = move_want(&mut cx, &mut threaded, k).map_err(|e| fail("L1", k, e))?;
         let work = threaded.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L1", k, e))?;
         let rows_after = outs_of(&cx, &threaded).map_err(|e| fail("L1", k, e))?;
+        // S2: every output's state a set, each key live once (a layer that is no set change leaves a key live twice).
+        for (p, t) in threaded.outs.iter().enumerate() {
+            if let Some(r) = live_twice(cx.dir, t, t.head()).map_err(|e| fail("S2", k, e))? {
+                return Err(fail("S2", k, format!("port {}: row {r:?} is live twice", ports.outs[p].name)));
+            }
+        }
         let reference: Vec<Change> = if wants.is_none() {
             reference(op, &mut cx, &step, &gstep).map_err(|e| fail("reference", k, e))?
         } else {
@@ -1536,7 +1739,13 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         }
         // L4: identity is free.
         let want_same = wants.is_none_or(|w| w[k] == w[k - 1]);
-        if want_same && (0..ins.len()).all(|p| heads[k][p] == heads[k - 1][p]) && gstep.iter().all(GlobalIn::is_identity) {
+        // Every input the identity by value: its head unchanged, or its layers between the heads cancel (a module read
+        // again whole, its rows equal by value).
+        let mut same = true;
+        for (p, t) in ins.iter().enumerate() {
+            same &= heads[k][p] == heads[k - 1][p] || levelled_rows(cx.dir, t, heads[k][p]).map_err(setup)? == levelled_rows(cx.dir, t, heads[k - 1][p]).map_err(setup)?;
+        }
+        if want_same && same && gstep.iter().all(GlobalIn::is_identity) {
             if !work.is_checks_only() {
                 return Err(fail("L4", k, format!("every input the identity, and its work is {work:?}")));
             }
@@ -1551,15 +1760,30 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
                 return Err(fail("L4", k, "every input the identity, and its cache changed".into()));
             }
         }
-        // L5: a run whose cache was dropped gives the same output.
-        if k == drop_at {
-            dropped.drop_cache(cx.dir);
-        }
-        let w = move_want(&mut cx, &mut dropped, k).map_err(|e| fail("L5", k, e))?;
-        dropped.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
-        let rows_dropped = outs_of(&cx, &dropped).map_err(|e| fail("L5", k, e))?;
-        if narrow(&rows_dropped, k) != na {
-            return Err(fail("L5", k, format!("with its cache dropped at step {drop_at}, the output differs")));
+        // L5: a run whose cache was dropped, or left open, gives the same output. Under `Drops::Each`, one instance
+        // drops it at the odd steps and one at the even, so every step runs after a drop, and warm on the cache a drop
+        // rebuilt; and one is left open before every step.
+        let at = match drops {
+            Drops::At(d) => d == k,
+            Drops::Each => k % 2 == 1,
+        };
+        let label = [if each { "dropped at the odd steps".to_string() } else { format!("dropped at step {drops:?}") }, "dropped at the even steps".into(), "left open before each step".into()];
+        for ((inst, used, drop, open), how) in [(&mut dropped, true, at, false), (&mut dropped_even, each, k % 2 == 0, false), (&mut opened, each, false, true)].into_iter().zip(&label) {
+            if !used {
+                continue;
+            }
+            if drop {
+                inst.drop_cache(cx.dir);
+            }
+            let w = move_want(&mut cx, inst, k).map_err(|e| fail("L5", k, e))?;
+            if open {
+                inst.leave_cache_open(&mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
+            }
+            inst.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
+            let rows = outs_of(&cx, inst).map_err(|e| fail("L5", k, e))?;
+            if narrow(&rows, k) != na {
+                return Err(fail("L5", k, format!("with its cache {how}, step {k}'s output differs")));
+            }
         }
         // L3: the chain's output is a cold run's.
         let nc = narrow(&cold_rows, k);

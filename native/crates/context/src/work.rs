@@ -148,8 +148,16 @@ pub fn doing(kind: u8) -> Doing {
 
 #[cfg(target_vendor = "apple")]
 fn this_thread() -> Option<u64> {
-    // SAFETY: the calling thread's port, named by its pthread: no reference taken, the thread holds it while it lives.
-    Some(u64::from(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }))
+    unsafe extern "C" {
+        fn mach_thread_self() -> libc::mach_port_t;
+    }
+    // A send right of the slot's own, never given back (the slot is kept for the process): once the thread ends its
+    // name is a dead name, and the sampler's reads of it fail. The pthread's name, with no right taken, was free for
+    // the kernel to give another right once the thread ended: the sampler then read that one (`thread_info` on a
+    // guarded port, EXC_GUARD, killed a Django pack run 12-03), and `in_user_code` could stop another thread.
+    // SAFETY: no arguments; a send right to the calling thread.
+    let port = unsafe { mach_thread_self() };
+    (port != 0).then_some(u64::from(port))
 }
 
 #[cfg(target_vendor = "apple")]
@@ -238,4 +246,36 @@ fn this_thread() -> Option<u64> {
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 fn thread_cpu_ns(_os: u64) -> Option<(u64, Option<bool>)> {
     None
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+mod tests {
+    /// A slot's thread port outlives its thread as a dead name (the slot's own send right): the sampler's reads of an
+    /// ended thread fail, and never reach a right the kernel gave the name after (12-03: EXC_GUARD in `thread_info`).
+    #[test]
+    #[allow(deprecated)]
+    fn an_ended_threads_slot_is_a_dead_name_and_reads_nothing() {
+        unsafe extern "C" {
+            fn mach_port_type(task: libc::mach_port_t, name: libc::mach_port_t, ptype: *mut u32) -> libc::kern_return_t;
+        }
+        // `MACH_PORT_TYPE(MACH_PORT_RIGHT_DEAD_NAME)`.
+        const DEAD_NAME: u32 = 1 << (4 + 16);
+        super::enable();
+        let slot = std::thread::spawn(|| super::mine().expect("a slot")).join().expect("the thread");
+        let kind = || {
+            let mut ty = 0u32;
+            // SAFETY: this task's port space; `ty` written by the call.
+            let r = unsafe { mach_port_type(libc::mach_task_self(), slot.os as libc::mach_port_t, &mut ty) };
+            (r, ty)
+        };
+        // The kernel tears the thread down just after its join returns.
+        let t = std::time::Instant::now();
+        while kind().1 & DEAD_NAME == 0 && t.elapsed() < std::time::Duration::from_secs(1) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (r, ty) = kind();
+        assert_eq!(r, 0, "the name is still this task's");
+        assert_eq!(ty & DEAD_NAME, DEAD_NAME, "a dead name, not another right ({ty:#x})");
+        assert!(slot.look().is_none(), "its clock fails");
+    }
 }

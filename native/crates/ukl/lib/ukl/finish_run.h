@@ -23,6 +23,8 @@
 
 #pragma once
 #include <ukl/writer_mid.h>
+// Its trees' nodes are messages (`<ukl/msg.h>`).
+#include <ukl/msg.h>
 #include <ukl/z16_pieces.h>
 #define UKL_PH_GROUP
 #define UKL_PH_FIELDS UKL_GLOBAL uint32_t* arrays; UKL_GLOBAL const uint8_t* t; UKL_GLOBAL uint8_t* z; UKL_LOCAL uint32_t* table; \
@@ -102,19 +104,17 @@ UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
         return t == UKL_FIN_TB ? m[UKL_FIN_NB] : m[UKL_FIN_NP];
     return UKL_PH_OP_ADD;
 }
-UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) {}
-UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out) {}
+UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_PRIVATE const uint32_t* a, UKL_PRIVATE const uint32_t* b, UKL_PRIVATE uint32_t* out) {}
+UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_PRIVATE uint32_t* out) {}
 
 // The first failure kept.
 UKL_INLINE void ukl_fin_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(r, code); }
 
-// A counter's arrival: whether it brought it to `target`.
+// A counter's arrival: whether it brought it to `target`. Nothing in the launch reads what the arrivals wrote before
+// it: the last sets `UKL_FIN_DONE`, which a later phase reads (`ukl_finz_items`), a launch after: no fence.
 UKL_INLINE bool ukl_fin_arrive(UKL_PRIVATE UklPh* r, uint32_t at, uint32_t target)
 {
-    ukl_fence_device();
-    bool last = ukl_atomic_add(&r->m[at], 1u) + 1u == target;
-    ukl_fence_device();
-    return last;
+    return ukl_atomic_add(&r->m[at], 1u) + 1u == target;
 }
 
 UKL_INLINE uint32_t ukl_fin_nodes_blocks(uint32_t n)
@@ -241,11 +241,11 @@ UKL_ONCE void ukl_fin_fin(UKL_PRIVATE UklPh* r, uint32_t b)
     // Its side area given back, in block order (`finalize`'s free list).
     uint64_t free0 = ukl_w_len(t, 0u, CLIF_W_PART_FREE);
     ukl_w_st32(t, ukl_w_part(t, 0u, CLIF_W_PART_FREE) + free0 + 4u * (uint64_t)b, ukl_w_ld32(t, e + 4u));
-    UklPhPool v = ukl_ph_leaf(r, UKL_FIN_TB, b);
+    uint32_t v[5];
     for (uint32_t q = 0u; q < 4u; q++)
         v[q] = ukl_fin_laid_len(t, area, q, rows);
     v[4] = faults;
-    ukl_ph_up(r, UKL_FIN_TB, b);
+    ukl_ph_up(r, UKL_FIN_TB, b, v);
 }
 
 // F2 + Z1, from the blocks' tree's root (`finish_tail`'s): the state's lengths, the last block's columns down to its
@@ -255,7 +255,8 @@ UKL_ONCE bool ukl_fin_tail(UKL_PRIVATE UklPh* r)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
     UklPhPool m = r->m;
-    UklPhPool tot = ukl_ph_total(r, UKL_FIN_TB);
+    uint32_t tot[5];
+    ukl_ph_total(r, UKL_FIN_TB, tot);
     uint32_t n = m[UKL_FIN_NODES], count = m[UKL_FIN_NB], f = UKL_FIN_F;
     uint64_t laid = (uint64_t)tot[0] + tot[1] + tot[2] + tot[3];
     uint64_t errors0 = ukl_w_len(t, 0u, CLIF_W_PART_ERRORS), nfaults = tot[4];
@@ -343,12 +344,14 @@ UKL_INLINE void ukl_fin_finished(UKL_PRIVATE UklPh* r)
 
 // Z2's block `b`, from its sum on the blocks' tree: its side lists laid where they go in the tape (`lay`'s bytes, a byte a store), their part
 // starts, its faults in the ERRORS part and the presence, its own presence words.
-UKL_ONCE void ukl_fin_fin2(UKL_PRIVATE UklPh* r, uint32_t b, UklPhPool before)
+UKL_ONCE void ukl_fin_fin2(UKL_PRIVATE UklPh* r, uint32_t b, UKL_PRIVATE const uint32_t* before)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
     UklPhPool m = r->m;
     uint32_t f = UKL_FIN_F, count = m[UKL_FIN_NB];
-    UklPhPool mine = ukl_ph_leaf(r, UKL_FIN_TB, b);
+    // Its own record, its leaf's (F1's), read as the message it is.
+    uint32_t mine[5];
+    ukl_ph_read(r, UKL_FIN_TB, b, mine);
     uint32_t rows = ukl_fin_rows(r, b);
     uint64_t out = ukl_w_part(t, 0u, CLIF_W_PART_OUT), area = ukl_w_area_of(t, 0u, b), room = ukl_w_room_of(t, 0u, b);
     uint64_t laid_before = (uint64_t)before[0] + before[1] + before[2] + before[3];
@@ -476,7 +479,9 @@ UKL_INLINE void ukl_fin_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
             ukl_atomic_store(&m[UKL_FIN_TAILED], 1u);
     } else if (ph == UKL_FIN_PH_Z2) {
         if (c < nb) {
-            ukl_fin_fin2(r, c, ukl_ph_sum(r, UKL_FIN_TB, c));
+            uint32_t before[5];
+            ukl_ph_sum(r, UKL_FIN_TB, c, before);
+            ukl_fin_fin2(r, c, before);
             // Its slots of 16z's table emptied (the keys `NONE`).
             UKL_GLOBAL uint32_t* tab = r->arrays + ukl_fin_at(m, UKL_FIN_O_ZTABLE);
             for (uint32_t k = 2u * UKL_FIN_Z_SLOTS * c; k < 2u * UKL_FIN_Z_SLOTS * (c + 1u); k++)
@@ -636,8 +641,7 @@ UKL_INLINE void ukl_finz_store(UKL_PRIVATE UklPh* r, uint32_t j, uint32_t lane _
         a[ukl_fin_at(m, UKL_FIN_O_ZREP) + j] = e;
         a[ukl_fin_at(m, UKL_FIN_O_ZKIND) + j] = k;
         a[ukl_fin_at(m, UKL_FIN_O_ZSTORED) + j] = n;
-        ukl_ph_leaf(r, UKL_FIN_TZ, j)[0] = n;
-        ukl_ph_up(r, UKL_FIN_TZ, j);
+        ukl_ph_up(r, UKL_FIN_TZ, j, &n);
     }
 }
 
@@ -651,7 +655,9 @@ UKL_INLINE void ukl_finz_place(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane _
     UKL_GLOBAL uint8_t* z = r->z;
     UklZ16P p = ukl_z16_placement(t);
     uint32_t np = m[UKL_FIN_NP], f[7];
-    ukl_finz_fields(&p, ukl_ph_total(r, UKL_FIN_TZ)[0], f);
+    uint32_t stored_all;
+    ukl_ph_total(r, UKL_FIN_TZ, &stored_all);
+    ukl_finz_fields(&p, stored_all, f);
     if (f[6] > m[UKL_FIN_ZROOM]) {
         if (lane == 0u)
             ukl_fin_fail(r, 31u);
@@ -662,7 +668,7 @@ UKL_INLINE void ukl_finz_place(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane _
     if (i < np) {
         uint32_t raw = 0u, at = 0u;
         if (lane == 0u) {
-            at = ukl_ph_sum(r, UKL_FIN_TZ, i)[0];
+            ukl_ph_sum(r, UKL_FIN_TZ, i, &at);
             ukl_z16_put32(z + f[3] + 4u * i, at);
             ukl_z16_put32(z + f[4] + 4u * i, stored[i]);
             z[f[5] + i] = (uint8_t)kind[i];
@@ -686,7 +692,7 @@ UKL_INLINE void ukl_finz_place(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane _
             ukl_z16_copy1(t + ukl_z16_column(&p, b, 4u), n, z + f[1] + b * (UKL_Z16_Z / UKL_Z16_K) * p.cw, lane);
         }
     } else if (i == np) {
-        uint32_t at = UKL_Z16_HEAD + ukl_ph_total(r, UKL_FIN_TZ)[0], lines = p.end - 8u - p.lines;
+        uint32_t at = UKL_Z16_HEAD + stored_all, lines = p.end - 8u - p.lines;
         for (uint32_t k = lane; k < UKL_Z16_HEAD; k += UKL_SIMD_WIDTH) {
             uint32_t w = (k - UKL_Z16_HZ) / 4u;
             z[k] = k == 7u ? (uint8_t)'Z' : k < UKL_Z16_HZ ? t[k] : w < 7u ? (uint8_t)(f[w] >> (8u * ((k - UKL_Z16_HZ) % 4u))) : 0u;

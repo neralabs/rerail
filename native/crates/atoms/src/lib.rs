@@ -32,7 +32,6 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, ffi};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -60,7 +59,7 @@ const READ_RUN: usize = 256;
 /// The fixed hash every string key uses: the interner's table, and the dependency keys of
 /// probes (`Engine::probe`), which must agree for strings that are not (yet) interned.
 pub fn hash_str(s: &str) -> u64 {
-    foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(s)
+    rerail_blocks::atoms::text_hash(s.as_bytes())
 }
 
 /// The atoms a process holds: the store's, read where they lie in its mapped blocks (decision 0401, `Stored`), and
@@ -459,7 +458,11 @@ impl Kept {
         let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::SCRATCH, spec.bytes() + 2 * 4096);
         let at = block.alloc(spec.bytes(), 256);
         // SAFETY: the cache's bytes, in the block, which no reader has yet: zero, as a fresh mapping gives them.
-        spec.init_zeroed(unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) }).expect("a cache of its size");
+        // SAFETY: as above; nothing else holds the bytes yet.
+        let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
+        spec.init_zeroed(buf).expect("a cache of its size");
+        // Its verdicts merged at a turn where nothing is shared within a dispatch (`view::cache::VERDICTS`).
+        rerail_clif::view::cache::holds_verdicts(buf);
         Kept { block, at }
     }
 

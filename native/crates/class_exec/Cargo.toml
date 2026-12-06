@@ -1,0 +1,18 @@
+[package]
+name = "rerail-class-exec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The class and cone executor behind rerail-exec: computes signatures over CompPlan, dispatches monomorphic BUILT join classes or JIT-compatible chunk pipelines over RunAt and LocalRels, with zero dependency on rerail-setfix."
+
+[dependencies]
+anyhow = "1"
+rerail-blocks = { path = "../blocks" }
+rerail-exec = { path = "../exec" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-join-classes = { path = "../join_classes" }
+rerail-join-forms = { path = "../join_forms" }
+rerail-join-gen = { path = "../join_gen" }
+rerail-join-site = { path = "../join_site" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-logic-core = { path = "../logic_core", default-features = false }

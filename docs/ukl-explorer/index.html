@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UglyKL and UglyCL</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a reference manual. A sticky bar with two tabs (Guide, Explorer); the guide is a
+   narrow reading column with a section index at the side; the explorer is a full-width
+   two-pane workbench, source on the left and the chosen stage on the right. */
+:root {
+  --bg: #f6f7f4;        /* paper, a slight green bias */
+  --panel: #ffffff;
+  --sunk: #eceee8;
+  --fg: #1c211d;
+  --muted: #5c655e;
+  --rule: #d6d9d1;
+  --accent: #2f6b4f;    /* solder-mask green */
+  --accent-soft: #dcebe2;
+  --warm: #9a5a12;      /* copper, for the CPU path */
+  --warm-soft: #f4e6d2;
+  --web: #1d5686;       /* blueprint blue, for WebGPU/WASM live validation */
+  --web-soft: #dceaf7;
+  --code-bg: #f0f2ec;
+  --kw: #2f6b4f; --ty: #7a3f8f; --num: #9a5a12; --str: #8b3a2b; --com: #7c857d; --mac: #1f5d8c;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121512; --panel: #191d19; --sunk: #202520; --fg: #e3e8e2; --muted: #98a299; --rule: #2e352f;
+  --accent: #7cc49c; --accent-soft: #1f3529; --warm: #e0a35a; --warm-soft: #3a2a16; --web: #79b4e0; --web-soft: #1a2d3d; --code-bg: #171b17;
+  --kw: #7cc49c; --ty: #c59ad6; --num: #e0a35a; --str: #e08f7c; --com: #7d877e; --mac: #79b4e0;
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121512; --panel: #191d19; --sunk: #202520; --fg: #e3e8e2; --muted: #98a299; --rule: #2e352f;
+  --accent: #7cc49c; --accent-soft: #1f3529; --warm: #e0a35a; --warm-soft: #3a2a16; --web: #79b4e0; --web-soft: #1a2d3d; --code-bg: #171b17;
+  --kw: #7cc49c; --ty: #c59ad6; --num: #e0a35a; --str: #e08f7c; --com: #7d877e; --mac: #79b4e0;
+  color-scheme: dark }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 var(--body); }
+a { color: var(--accent); }
+code, pre, kbd { font-family: var(--mono); font-size: 0.86em; }
+:not(pre) > code { background: var(--sunk); padding: 0.08em 0.35em; border-radius: 3px; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; text-wrap: balance; line-height: 1.2; }
+h1 { font-size: 2.1rem; margin: 0 0 0.4rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.55rem; margin: 2.8rem 0 0.8rem; padding-top: 0.6rem; border-top: 2px solid var(--fg); }
+h3 { font-size: 1.12rem; margin: 1.8rem 0 0.5rem; }
+p, li { max-width: 70ch; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--rule); padding: 0 16px; }
+.bar-in { display: flex; align-items: center; gap: 1.2rem; max-width: 1440px; margin: 0 auto; min-height: 52px; flex-wrap: wrap; }
+.mark { font-family: var(--display); font-weight: 600; font-size: 1.05rem; letter-spacing: 0.02em; }
+.mark span { color: var(--muted); font-weight: 500; }
+.tabs { display: flex; gap: 0.25rem; }
+.tab { font: 500 0.92rem var(--body); border: 1px solid transparent; background: none; color: var(--muted); padding: 0.35rem 0.8rem; border-radius: 4px; cursor: pointer; }
+.tab[aria-selected="true"] { color: var(--fg); background: var(--sunk); border-color: var(--rule); }
+.tab:hover { color: var(--fg); }
+
+.wrap { padding: 2rem 16px 4rem; }
+.guide { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 3rem; max-width: 1120px; margin: 0 auto; }
+.toc { position: sticky; top: 70px; align-self: start; font-size: 0.86rem; }
+.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; counter-reset: s; }
+.toc li { counter-increment: s; }
+.toc a { color: var(--muted); text-decoration: none; display: block; padding: 0.15rem 0 0.15rem 0.6rem; border-left: 2px solid var(--rule); }
+.toc a::before { content: counter(s) "  "; font-family: var(--mono); font-size: 0.8em; color: var(--muted); }
+.toc a:hover { color: var(--fg); border-left-color: var(--accent); }
+article { min-width: 0; }
+.lede { font-size: 1.08rem; color: var(--fg); }
+.eyebrow { font: 600 0.72rem var(--body); letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
+
+pre { background: var(--code-bg); border: 1px solid var(--rule); border-radius: 4px; padding: 0.9rem 1rem; overflow-x: auto; line-height: 1.5; margin: 1rem 0; }
+.tw { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; font-size: 0.9rem; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.7rem; border-bottom: 1px solid var(--rule); }
+th { font: 600 0.75rem var(--body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-bottom: 1.5px solid var(--fg); }
+td code { white-space: nowrap; }
+.note { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 0.7rem 1rem; margin: 1.2rem 0; max-width: 70ch; }
+.note.cpu { border-left-color: var(--warm); background: var(--warm-soft); }
+.note.web { border-left-color: var(--web); background: var(--web-soft); }
+.note p { margin: 0.3rem 0; }
+figure { margin: 1.5rem 0; }
+figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; max-width: 70ch; }
+.diagram { overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 1rem; }
+.diagram svg { display: block; min-width: 760px; width: 100%; height: auto; }
+.diagram text { font-family: var(--body); fill: var(--fg); }
+.diagram .m { font-family: var(--mono); }
+.diagram .mut { fill: var(--muted); }
+.tok-k { color: var(--kw); font-weight: 600; } .tok-t { color: var(--ty); } .tok-n { color: var(--num); }
+.tok-s { color: var(--str); } .tok-c { color: var(--com); font-style: italic; } .tok-m { color: var(--mac); }
+.tok-p { color: var(--mac); font-weight: 600; }
+
+/* Explorer */
+.ex { max-width: 1440px; margin: 0 auto; display: grid; gap: 0.9rem; }
+.ex-head { display: flex; flex-wrap: wrap; gap: 0.6rem 1.2rem; align-items: center; justify-content: space-between; }
+.ex-head-left { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; align-items: baseline; }
+.ex-head h1 { font-size: 1.5rem; margin: 0; }
+.ex-head p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+.val-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.val-btn { font: 600 0.84rem var(--body); padding: 0.38rem 0.85rem; border: 1px solid var(--web); border-radius: 4px; background: var(--web-soft); color: var(--fg); cursor: pointer; }
+.val-btn:hover { filter: brightness(0.96); }
+.val-btn:disabled { opacity: 0.6; cursor: wait; }
+
+.val-panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 0.75rem 0.95rem; }
+.val-panel h2 { font-size: 1.05rem; margin: 0 0 0.45rem; padding: 0; border: 0; }
+.val-panel .sub { font-size: 0.82rem; color: var(--muted); margin: 0 0 0.6rem; max-width: none; }
+.val-panel table { font-size: 0.83rem; }
+.val-panel td, .val-panel th { padding: 0.35rem 0.6rem; }
+.badge { display: inline-block; font: 600 0.74rem var(--mono); padding: 0.1rem 0.42rem; border-radius: 3px; border: 1px solid transparent; }
+.badge.ok { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.badge.warn { background: var(--warm-soft); color: var(--warm); border-color: var(--warm); }
+.badge.fail { background: #f8dfdf; color: var(--str); border-color: var(--str); }
+.badge.skip { background: var(--sunk); color: var(--muted); border-color: var(--rule); }
+
+.picker { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.chip { font: 500 0.85rem var(--mono); border: 1px solid var(--rule); background: var(--panel); color: var(--fg); padding: 0.3rem 0.65rem; border-radius: 4px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.about { color: var(--muted); font-size: 0.92rem; margin: 0; max-width: 100ch; }
+.panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; min-height: 60vh; }
+.pane { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane-h { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; border-bottom: 1px solid var(--rule); padding: 0.4rem 0.5rem; }
+.pane-h .label { font: 600 0.72rem var(--body); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); padding: 0 0.4rem; }
+.stage { font: 500 0.8rem var(--body); border: 1px solid transparent; background: none; color: var(--muted); padding: 0.25rem 0.55rem; border-radius: 3px; cursor: pointer; }
+.stage[aria-selected="true"] { background: var(--sunk); color: var(--fg); border-color: var(--rule); }
+.stage.gpu[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
+.stage.cpu[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--warm); }
+.stage.web[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--web); }
+.sep { width: 1px; height: 1.2rem; background: var(--rule); margin: 0 0.3rem; }
+.pane pre { margin: 0; border: 0; border-radius: 0; flex: 1; max-height: 75vh; overflow: auto; font-size: 0.8rem; background: var(--code-bg); }
+.meta { font-size: 0.8rem; color: var(--muted); padding: 0.45rem 0.8rem; border-bottom: 1px solid var(--rule); }
+.meta b { color: var(--fg); font-weight: 600; }
+.show, .run { font: 500 0.78rem var(--body); margin-left: 0.4rem; padding: 0.14rem 0.58rem; border: 1px solid var(--accent); border-radius: 3px; background: var(--accent-soft); color: var(--fg); cursor: pointer; }
+.run.web { border-color: var(--web); background: var(--web-soft); }
+.show:hover, .run:hover { background: var(--panel); }
+.inspector { font-size: 0.78rem; font-family: var(--mono); background: var(--sunk); border-bottom: 1px solid var(--rule); padding: 0.5rem 0.8rem; max-height: 200px; overflow: auto; }
+.inspector .row { margin: 0.25rem 0; }
+.err { color: var(--str); }
+.loading { color: var(--muted); padding: 2rem; }
+
+@media (max-width: 880px) {
+  .guide { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .toc { position: static; }
+  .toc ol { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .panes { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: no-preference) { .tab, .chip, .stage { transition: background .12s, color .12s; } }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="bar-in">
+    <div class="mark">UglyKL <span>&amp; UglyCL</span></div>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button class="tab" role="tab" id="tab-guide" aria-controls="view-guide" aria-selected="true">Guide</button>
+      <button class="tab" role="tab" id="tab-explorer" aria-controls="view-explorer" aria-selected="false">Explorer</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+<section id="view-guide" role="tabpanel" aria-labelledby="tab-guide">
+<div class="guide">
+<nav class="toc" aria-label="Sections">
+  <ol>
+    <li><a href="#intro">Intro</a></li>
+    <li><a href="#design">The design</a></li>
+    <li><a href="#ukl">UglyKL, the kernels</a></li>
+    <li><a href="#uglycl">UglyCL, the programs</a></li>
+    <li><a href="#library">The library</a></li>
+    <li><a href="#compile">Compiling and linking</a></li>
+    <li><a href="#host">The host side</a></li>
+    <li><a href="#backends">Backends and GPUs</a></li>
+    <li><a href="#memory">Memory model</a></li>
+    <li><a href="#cpu">CPU &amp; WASM SIMD</a></li>
+  </ol>
+</nav>
+<article>
+
+<div class="eyebrow">A guide and a live validator</div>
+<h1 id="intro">UglyKL and UglyCL</h1>
+<p class="lede">The engine runs the same kernels on Apple's GPUs, NVIDIA's, AMD's, OpenCL,
+WebGPU (WGSL), native CPUs (NEON, AVX2, AVX-512), and WebAssembly SIMD128. Each kernel is written
+once. This guide explains how, and the <a href="#explorer" data-go="explorer">Explorer</a> compiles
+real kernels to every target and runs their WebGPU and WASM SIMD outputs live in your browser
+against the interpreter oracle.</p>
+
+<p><strong>The problem.</strong> Each GPU has its own language: Metal Shading Language on Apple,
+CUDA C++ on NVIDIA, HIP on AMD, OpenCL C elsewhere, and WGSL on WebGPU. Writing every kernel five
+times, and keeping the copies in step, is not viable for an engine with hundreds of kernels, many
+of them generated.</p>
+
+<p><strong>The answer has two languages.</strong></p>
+<ul>
+  <li><strong>UglyKL</strong> (the Ugly Kernel Language) is C with macros for the parts that
+    differ. A short header per backend, a <em>shim</em>, turns those macros into that backend's
+    language. The engine's own C preprocessor applies the shim at run time, in process. For WebGPU,
+    a source-to-source printer (<code>ukl_vec::wgsl</code>) turns the C tape directly into clean,
+    idiomatic WGSL.</li>
+  <li><strong>UglyCL</strong> is a small Scheme-shaped language for <em>programs</em> of UglyKL
+    kernels: which kernels run, in what order, how many times, on what sizes.</li>
+</ul>
+
+<p>On the CPU and WebAssembly there is a vector path: each GPU SIMD group becomes a run of NEON,
+AVX2, AVX-512, or WASM SIMD128 (<code>v128</code>) registers — emitted either as checked-in Rust,
+JIT-compiled via Cranelift, or emitted directly as standalone <code>.wasm</code> binaries with
+zero external dependencies (<code>ukl_vec::wasm</code>).</p>
+
+<figure>
+<div class="diagram" role="img" aria-label="Pipeline: a UglyKL kernel is preprocessed with one shim per backend (Metal, CUDA, HIP, OpenCL, WebGPU WGSL, CPU debug, and Vec C -> tapes -> SSA -> Cranelift JIT, AOT Rust NEON/AVX/WASM, or Direct .wasm SIMD128).">
+<svg viewBox="0 0 980 390" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" style="fill: var(--muted)"/></marker>
+  </defs>
+  <g style="stroke: var(--rule); stroke-width: 1.2">
+    <rect x="10" y="150" width="145" height="70" rx="4" style="fill: var(--sunk)"/>
+    <rect x="205" y="150" width="155" height="70" rx="4" style="fill: var(--accent-soft)"/>
+  </g>
+  <text x="82" y="180" text-anchor="middle" font-weight="600">kernel.uglykl</text>
+  <text x="82" y="200" text-anchor="middle" class="mut" font-size="12">C + UglyKL macros</text>
+  <text x="282" y="180" text-anchor="middle" font-weight="600">C preprocessor</text>
+  <text x="282" y="200" text-anchor="middle" class="mut" font-size="12">+ backend shim</text>
+  <path d="M155,185 H203" style="stroke: var(--muted); fill: none" marker-end="url(#ar)"/>
+  <g font-size="13">
+    <g style="stroke: var(--rule)">
+      <rect x="420" y="12" width="205" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="420" y="52" width="205" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="420" y="92" width="205" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="420" y="132" width="205" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="420" y="172" width="205" height="32" rx="3" style="fill: var(--web-soft)"/>
+      <rect x="420" y="212" width="205" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="420" y="274" width="205" height="32" rx="3" style="fill: var(--warm-soft)"/>
+    </g>
+    <text x="432" y="33">MSL</text><text x="615" y="33" text-anchor="end" class="mut">Metal front end</text>
+    <text x="432" y="73">CUDA C++</text><text x="615" y="73" text-anchor="end" class="mut">NVRTC → cubin</text>
+    <text x="432" y="113">HIP C++</text><text x="615" y="113" text-anchor="end" class="mut">hiprtc</text>
+    <text x="432" y="153">OpenCL C 1.2</text><text x="615" y="153" text-anchor="end" class="mut">driver</text>
+    <text x="432" y="193" font-weight="600">WebGPU C</text><text x="615" y="193" text-anchor="end" class="mut">C tape → WGSL</text>
+    <text x="432" y="233">C++ (coroutines)</text><text x="615" y="233" text-anchor="end" class="mut">host cc, debug</text>
+    <text x="432" y="295">C (Vec shim)</text><text x="615" y="295" text-anchor="end" class="mut">vector path</text>
+  </g>
+  <g style="stroke: var(--muted); fill: none">
+    <path d="M360,185 C390,185 395,28 418,28" marker-end="url(#ar)"/>
+    <path d="M360,185 C390,185 395,68 418,68" marker-end="url(#ar)"/>
+    <path d="M360,185 C390,185 395,108 418,108" marker-end="url(#ar)"/>
+    <path d="M360,185 C390,185 395,148 418,148" marker-end="url(#ar)"/>
+    <path d="M360,185 H418" marker-end="url(#ar)"/>
+    <path d="M360,185 C390,185 395,228 418,228" marker-end="url(#ar)"/>
+    <path d="M360,185 C390,185 395,290 418,290" marker-end="url(#ar)"/>
+  </g>
+  <g font-size="12">
+    <g style="stroke: var(--rule)">
+      <rect x="665" y="172" width="300" height="32" rx="3" style="fill: var(--web-soft)"/>
+      <rect x="665" y="274" width="68" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="742" y="274" width="76" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="827" y="274" width="76" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="912" y="274" width="53" height="32" rx="3" style="fill: var(--panel)"/>
+      <rect x="665" y="330" width="96" height="44" rx="3" style="fill: var(--panel)"/>
+      <rect x="769" y="330" width="102" height="44" rx="3" style="fill: var(--warm-soft)"/>
+      <rect x="879" y="330" width="86" height="44" rx="3" style="fill: var(--web-soft)"/>
+    </g>
+    <text x="815" y="193" text-anchor="middle" font-weight="600">WGSL (naga / Chrome WebGPU)</text>
+    <text x="699" y="294" text-anchor="middle">C tape</text>
+    <text x="780" y="294" text-anchor="middle">kernel tape</text>
+    <text x="865" y="294" text-anchor="middle">vector tape</text>
+    <text x="938" y="294" text-anchor="middle" font-weight="600">SSA</text>
+    <text x="713" y="349" text-anchor="middle">Cranelift JIT</text>
+    <text x="713" y="365" text-anchor="middle" class="mut" font-size="10.5">NEON / AVX2</text>
+    <text x="820" y="349" text-anchor="middle" font-weight="600">AOT Rust SIMD</text>
+    <text x="820" y="365" text-anchor="middle" class="mut" font-size="10.5">NEON/AVX/wasm</text>
+    <text x="922" y="349" text-anchor="middle" font-weight="600">Direct .wasm</text>
+    <text x="922" y="365" text-anchor="middle" class="mut" font-size="10.5">v128 binary</text>
+  </g>
+  <g style="stroke: var(--muted); fill: none">
+    <path d="M625,188 H663" marker-end="url(#ar)"/>
+    <path d="M625,290 H663" marker-end="url(#ar)"/>
+    <path d="M733,290 H740" marker-end="url(#ar)"/>
+    <path d="M818,290 H825" marker-end="url(#ar)"/>
+    <path d="M903,290 H910" marker-end="url(#ar)"/>
+    <path d="M938,306 V318 H713 V328" marker-end="url(#ar)"/>
+    <path d="M938,306 V318 H820 V328" marker-end="url(#ar)"/>
+    <path d="M938,306 V318 H922 V328" marker-end="url(#ar)"/>
+  </g>
+  <text x="665" y="88" class="mut" font-size="12">GPU compilers, at run time or ahead of time per target</text>
+</svg>
+</div>
+<figcaption>One source, seven preprocessed texts. Metal, CUDA, HIP and OpenCL go to their native
+compilers; WebGPU goes source-to-source from C tape to WGSL; the vector path lowers through tapes
+and SSA to Cranelift JIT, AOT SIMD Rust (NEON, AVX2, AVX-512, WASM SIMD128), or directly emitted
+<code>.wasm</code> SIMD128 binaries.</figcaption>
+</figure>
+
+<p>The <a href="#explorer" data-go="explorer">Explorer</a> tab takes ten kernels through every one
+of these stages, and runs their <strong>WebGPU WGSL</strong>, <strong>AOT Rust WASM SIMD128</strong>,
+and <strong>Direct <code>.wasm</code> SIMD128</strong> outputs live in the browser against the
+interpreter oracle.</p>
+
+<h2 id="design">The design</h2>
+<p>Three layers, each written once:</p>
+<ol>
+  <li><strong>Kernels in UglyKL.</strong> Every kernel, hand-written or generated, is UglyKL.</li>
+  <li><strong>A device layer</strong> under the executor's GPU lane: devices, buffers, compiled
+    libraries, queues and timing, with Metal, CUDA, HIP, OpenCL, WebGPU and CPU implementations.</li>
+  <li><strong>Memory by class.</strong> On a unified device (Apple, GB10) the GPU reads host memory
+    in place. On a partitioned device, blocks are copied between memory domains coherently.</li>
+</ol>
+
+<h2 id="ukl">UglyKL, the kernels</h2>
+<p>An UglyKL file is plain C: no templates, no references, no classes. A kernel is declared by
+<code>UKL_DEFINE_KERNEL</code>: a library name, the kernel's name, then its parameters as
+<em>rows</em> of four fields each: access, type, name and bounds.</p>
+<pre><code class="hl-c">#include &lt;ukl/backend.h&gt;
+
+typedef struct FillArgs {
+    uint32_t n;
+    uint32_t v;
+} FillArgs;
+UKL_REFLECT_STRUCT(FillArgs, n, v)
+
+UKL_DEFINE_KERNEL(explorer, fill,
+                  ARGS,     FillArgs, args,    ,
+                  RWBUFFER, uint32_t, out,     "[n]",
+                  GID0,     uint32_t, i,       ,
+                  DOMAIN,   uint32_t, item,    "[n]",
+                  GRID,     uint32_t, groups,  "[ceilDiv(n, 64)]",
+                  GRID,     uint32_t, threads, "[64]")
+{
+    if (i &lt; args.n)
+        out[i] = args.v;
+}</code></pre>
+
+<h2 id="uglycl">UglyCL, the programs</h2>
+<p>UglyCL is a small Scheme-shaped language for orchestrating chains of UglyKL kernels: counts,
+scans, compactions, work queues, retries when a room overflows, and device-side decisions.</p>
+<pre><code class="hl-scm">(define (tree nodes workers visits start)
+  (queue work #:capacity (* 2 nodes))
+  (seed work #:from start #:count 1)
+  (drain work #:most nodes
+    (visit #:slots work.slots #:control work.control #:visits visits
+           #:nodes nodes #:capacity work.capacity #:workers workers)))</code></pre>
+
+<h2 id="library">The library</h2>
+<p>Every library header (<code>simd.h</code>, <code>group.h</code>, <code>scan.h</code>,
+<code>compact.h</code>, <code>radix.h</code>, <code>histogram.h</code>, <code>hash.h</code>,
+<code>matrix.h</code>, <code>lz4.h</code>, <code>blocks.h</code>, <code>msg.h</code>) is written
+once over <code>&lt;ukl/backend.h&gt;</code>.</p>
+
+<h2 id="compile">Compiling and linking</h2>
+<p><code>Preprocess</code> runs the engine's own in-process C preprocessor with each backend's
+predefines and carried headers, so no external C compiler is needed at run time.</p>
+
+<h2 id="host">The host side</h2>
+<p>Launches bind arguments by name from the kernel's declared rows, identically on every backend.</p>
+
+<h2 id="backends">Backends and GPUs</h2>
+<div class="tw"><table>
+<thead><tr><th>Backend</th><th>Output</th><th>SIMD width</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>Metal</td><td>MSL</td><td>32</td><td>Apple Silicon tiers; <code>simdgroup_matrix</code> / <code>matmul2d</code></td></tr>
+<tr><td>CUDA</td><td>CUDA C++ → cubin</td><td>32</td><td>NVRTC + nvJitLink; warp ops with member masks; <code>mma.sync</code></td></tr>
+<tr><td>HIP</td><td>HIP C++</td><td>32 / 64</td><td>hiprtc via the CUDA shim with <code>UKL_HIP</code></td></tr>
+<tr><td>OpenCL</td><td>OpenCL C 1.2</td><td>device or 32</td><td>Strictest C dialect; emulated subgroups when absent</td></tr>
+<tr><td><strong>WebGPU</strong></td><td><strong>WGSL</strong></td><td><strong>32 (subgroups)</strong></td><td><strong>Source-to-source from C tape (<code>ukl_vec::wgsl</code>); typed bindings, workgroup &amp; storage atomics, <code>enable subgroups;</code>; runnable live in Explorer</strong></td></tr>
+<tr><td>CPU (debug)</td><td>C++ coroutines</td><td>32</td><td>Exact stackful coroutine per thread for debugging</td></tr>
+<tr><td>CPU (vector)</td><td>Rust or Cranelift JIT</td><td>4, 8, 16, 32</td><td>NEON, <strong>AArch64 SVE2</strong> (<code>umulh</code>/<code>smulh</code>, <code>cnt z.s</code>, <code>eor3</code>, predicated <code>ld1w</code>/<code>st1w</code>, <code>compact</code>), AVX2, AVX-512</td></tr>
+<tr><td><strong>CPU (matrix)</strong></td><td><strong>SME2 &amp; Apple AMX</strong></td><td><strong>16×16 / 64×64 tiles</strong></td><td><strong>Apple M4/M5 SME2 (<code>FMOPA</code>, <code>BFMOPA</code>, <code>SMOPA</code>, <code>BMOPA</code>), Apple M1–M3 AMX (<code>FMA32</code>, <code>MAC16</code>), scalar fallback (<code>rerail_ukl_lanes::matrix</code>)</strong></td></tr>
+<tr><td><strong>WASM SIMD128</strong></td><td><strong>AOT Rust &amp; Direct <code>.wasm</code></strong></td><td><strong>4, 8, 16, 32</strong></td><td><strong><code>v128</code> SIMD128 via <code>rerail-ukl-lanes::wasm</code> (AOT Rust) or zero-dep <code>ukl_vec::wasm</code> binary emitter; both runnable live in Explorer</strong></td></tr>
+</tbody></table></div>
+
+<h2 id="memory">Memory model</h2>
+<p>No pointer or device address is ever stored in device memory on any backend. Cross-block
+references are 64-bit <code>(descriptor, offset)</code> pairs resolved in registers against the
+launch's bound blocks.</p>
+
+<h2 id="cpu">CPU &amp; WASM SIMD</h2>
+<p>The vector path treats a GPU SIMD group of 32 threads as vector lanes, lowering C → Kernel tape
+→ Vector tape → SSA, then targeting:</p>
+<ul>
+  <li><strong>Cranelift JIT</strong> for runtime native execution (NEON / AVX2).</li>
+  <li><strong>AOT SIMD Rust</strong> for NEON, <strong>AArch64 SVE2</strong>
+    (<code>rerail_ukl_lanes::sve2</code>), AVX2, AVX-512, and <strong>WASM SIMD128</strong>
+    (<code>rerail_ukl_lanes::wasm::simd128</code> over <code>core::arch::wasm32</code>).</li>
+  <li><strong>Hardware CPU matrix tiles</strong> (<code>rerail_ukl_lanes::matrix</code>): runtime
+    dispatch across <strong>Apple / ARM SME2</strong> (M4/M5 512-bit ZA outer products:
+    <code>FMOPA</code> <code>f32</code>/<code>f16</code>, <code>BFMOPA</code> <code>bf16</code>,
+    <code>SMOPA</code> <code>i8</code>, <code>BMOPA</code> <code>b1</code>),
+    <strong>Apple AMX</strong> (M1–M3 coprocessor <code>FMA32</code> &amp; <code>MAC16</code>),
+    and a portable scalar reference.</li>
+  <li><strong>Direct <code>.wasm</code> binary emitter</strong> (<code>ukl_vec::wasm</code>):
+    lowers SSA straight into a standalone, zero-import WebAssembly 2.0 + SIMD128 binary with
+    Ramsey CFG structuring, <code>v128</code> lane registers, bulk-memory <code>memory.copy</code>/<code>fill</code>,
+    and exported <code>memory</code>, <code>__heap_base</code>, <code>&lt;kernel&gt;</code>, and
+    <code>launch</code>.</li>
+</ul>
+<div class="note web"><p>Open the <a href="#explorer" data-go="explorer">Explorer</a> and click
+<strong>Validate all 9 kernels</strong> to run every runnable kernel on <strong>AOT Rust WASM SIMD</strong>,
+<strong>Direct <code>.wasm</code> SIMD</strong>, and <strong>WebGPU WGSL</strong> side-by-side
+against the interpreter oracle right in your browser.</p></div>
+
+</article>
+</div>
+</section>
+
+<section id="view-explorer" role="tabpanel" aria-labelledby="tab-explorer" hidden>
+<div class="ex">
+  <div class="ex-head">
+    <div class="ex-head-left">
+      <h1>Explorer</h1>
+      <p>Every stage produced by the engine's own compilers; WebGPU and WASM SIMD run live here.</p>
+    </div>
+    <div class="val-actions">
+      <button class="val-btn" type="button" id="btn-validate-all">Validate all 9 kernels (WASM + WebGPU)</button>
+      <span id="gpu-cap" style="font-size:0.8rem;color:var(--muted)"></span>
+    </div>
+  </div>
+
+  <div class="val-panel" id="val-panel" hidden>
+    <h2>Live Validation Matrix (vs. Interpreter Oracle)</h2>
+    <p class="sub" id="val-summary">Running…</p>
+    <div class="tw">
+      <table>
+        <thead>
+          <tr>
+            <th>Kernel</th>
+            <th>Grid</th>
+            <th>AOT Rust WASM SIMD</th>
+            <th>Direct <code>.wasm</code> SIMD</th>
+            <th>WebGPU (WGSL)</th>
+          </tr>
+        </thead>
+        <tbody id="val-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="picker" id="picker" role="group" aria-label="Examples"></div>
+  <p class="about" id="about"></p>
+  <div class="panes">
+    <div class="pane">
+      <div class="pane-h"><span class="label">Source</span><span id="src-name" class="label" style="text-transform:none;letter-spacing:0"></span></div>
+      <pre id="src"><code></code></pre>
+    </div>
+    <div class="pane">
+      <div class="pane-h" id="stages" role="tablist" aria-label="Stages"></div>
+      <div class="meta" id="meta"></div>
+      <div class="inspector" id="inspector" hidden></div>
+      <pre id="out"><code></code></pre>
+    </div>
+  </div>
+</div>
+</section>
+</main>
+
+<script>
+(function () {
+  const views = { guide: document.getElementById('view-guide'), explorer: document.getElementById('view-explorer') };
+  const tabs = { guide: document.getElementById('tab-guide'), explorer: document.getElementById('tab-explorer') };
+  function show(v) {
+    for (const k in views) { views[k].hidden = k !== v; tabs[k].setAttribute('aria-selected', String(k === v)); }
+    if (v === 'explorer') Explorer.start();
+  }
+  tabs.guide.addEventListener('click', () => { show('guide'); history.replaceState(null, '', '#intro'); });
+  tabs.explorer.addEventListener('click', () => { show('explorer'); history.replaceState(null, '', '#explorer'); });
+  document.querySelectorAll('[data-go="explorer"]').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault(); show('explorer'); history.replaceState(null, '', '#explorer'); window.scrollTo(0, 0);
+  }));
+  function route() { show(location.hash === '#explorer' ? 'explorer' : 'guide'); }
+  window.addEventListener('hashchange', route);
+
+  const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const C_KW = new Set('if else for while do return break continue switch case default struct typedef const static inline void sizeof unsigned signed enum union'.split(' '));
+  const RS_KW = new Set('fn let mut pub unsafe impl for in if else match return loop while break continue as use mod const static struct enum where self Self true false crate super move ref'.split(' '));
+  const WGSL_KW = new Set('fn let var const override struct if else for while loop return break continue switch case default enable diagnostic select storage read read_write workgroup uniform function private ptr array atomic'.split(' '));
+  const TY = /^(u?int(8|16|32|64)_t|u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|bool|float|double|char|uint|ulong|ushort|uchar|size_t|Reg2?|RegI|f32|f64|uint32x4_t|vec[234][uif]|v128)$/;
+  function hl(text, lang) {
+    if (lang === 'plain') return esc(text);
+    let re;
+    if (lang === 'scm') re = /(;[^\n]*)|("(?:[^"\\]|\\.)*")|(#:[\w-]+)|(\b\d+\b)|(\((?:define|word|room|queue|when|unless|if|do|loop|seed|drain|by-kind|call|phase|begin|break)\b)/g;
+    else if (lang === 'wat') re = /(;;[^\n]*|\(;[\s\S]*?;\))|("(?:[^"\\\n]|\\.)*")|(\$[A-Za-z0-9_.\-]+)|(\b0x[0-9a-fA-F]+\b|-?\b\d+(?:\.\d+)?\b)|(\b(?:v128|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2|i32|i64|f32|f64|local|global|memory)\.[a-z0-9_]+|\b(?:module|type|func|param|result|local|global|memory|export|data|block|loop|if|else|end|br|br_if|br_table|return|call|select|drop|nop|unreachable|mut|i32|i64|f32|f64|v128)\b)/gm;
+    else if (lang === 'wgsl') re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*")|(@[A-Za-z_]\w*)|(\b0x[0-9a-fA-F]+[ui]?\b|\b\d+(?:\.\d+)?[uif]?\b)|(\b[A-Za-z_]\w*)/gm;
+    else re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)')|(^\s*#\s*\w+)|(\b0x[0-9a-fA-F]+\w*\b|\b\d+\w*\b)|(\b[A-Za-z_]\w*!?)/gm;
+    let out = '', last = 0, m;
+    while ((m = re.exec(text))) {
+      out += esc(text.slice(last, m.index));
+      const t = m[0];
+      let cls = '';
+      if (m[1]) cls = 'c';
+      else if (m[2]) cls = 's';
+      else if (m[3]) cls = lang === 'scm' ? 'm' : 'p';
+      else if (m[4]) cls = 'n';
+      else if (m[5]) {
+        if (lang === 'scm') cls = 'k';
+        else if (lang === 'wat') {
+          if (/^(v128|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)\./.test(t)) cls = 'm';
+          else if (/^(i32|i64|f32|f64|v128)$/.test(t)) cls = 't';
+          else if (/^(local|global|memory)\./.test(t)) cls = 'p';
+          else cls = 'k';
+        } else if (lang === 'wgsl') {
+          if (WGSL_KW.has(t)) cls = 'k';
+          else if (TY.test(t)) cls = 't';
+          else if (/^(subgroup|workgroup|storage|atomic|count)/.test(t)) cls = 'm';
+        } else if ((lang === 'rust' ? RS_KW : C_KW).has(t)) cls = 'k';
+        else if (TY.test(t)) cls = 't';
+        else if (/^[A-Z][A-Z0-9_]{2,}$/.test(t) || /^__/.test(t) || t.endsWith('!')) cls = 'm';
+      }
+      out += cls ? '<span class="tok-' + cls + '">' + esc(t) + '</span>' : esc(t);
+      last = m.index + t.length;
+    }
+    return out + esc(text.slice(last));
+  }
+  document.querySelectorAll('pre code[class^="hl-"]').forEach(el => {
+    const lang = el.className.slice(3);
+    el.innerHTML = hl(el.textContent, lang === 'rust' ? 'rust' : lang === 'scm' ? 'scm' : 'c');
+  });
+
+  const ABOUT = {
+    'count_kinds.uglykl': 'The smallest useful kernel: one read and one relaxed atomic. Compare Metal, CUDA, OpenCL, WebGPU WGSL, and WASM SIMD.',
+    'fill.uglykl': 'Launch facts in rows. DOMAIN and GRID never become parameters: compare the rows with WGSL bindings and WASM signatures.',
+    'simd_scan.uglykl': 'SIMD-group operations: Metal simd_*, CUDA __shfl_*_sync, WebGPU subgroupExclusiveAdd/subgroupAdd, and WASM v128 lanes.',
+    'group_sum.uglykl': 'A threadgroup reduction across a barrier: workgroupBarrier() in WGSL; lockstep 32-lane SIMD in WASM.',
+    'follow.uglykl': 'No address in device memory: a reference is a descriptor and an offset resolved against bound blocks in a register.',
+    'cold.uglykl': 'A cold path: slow_hash runs scalar per lane on CPU/WASM and as a helper fn in WGSL.',
+    'ballot_compact.uglykl': 'A ballot: each SIMD group votes (subgroupBallot in WGSL, i32x4.bitmask in WASM), reserves room with one atomic, and broadcasts the base.',
+    'block_scan.uglykl': 'A barrier written in the kernel: subgroup scans publish totals into workgroup memory, then every thread adds prior totals.',
+    'tg_histogram.uglykl': 'Two barriers and workgroup atomics: bins cleared, counted in workgroup memory, then flushed with one device atomic per bin.',
+    'tile_mma.uglykl': 'Matrix fragments: 16×16 C = A·B per SIMD group. Refused by AOT Rust today; compiles to native GPU MMA or emulated shuffles.',
+  };
+
+  const STAGES = [
+    { key: 'metal', label: 'Metal', kind: 'gpu', lang: 'c' },
+    { key: 'cuda', label: 'CUDA', kind: 'gpu', lang: 'c' },
+    { key: 'hip', label: 'HIP', kind: 'gpu', lang: 'c' },
+    { key: 'opencl', label: 'OpenCL', kind: 'gpu', lang: 'c' },
+    { key: 'webgpu', label: 'WebGPU (WGSL)', kind: 'web', lang: 'wgsl' },
+    { key: 'cpu', label: 'CPU debug', kind: 'gpu', lang: 'c' },
+    { sep: true },
+    { key: 'vec', label: 'Vec C', kind: 'cpu', lang: 'c' },
+    { key: 'ktape', label: 'Kernel tape', kind: 'cpu', lang: 'plain' },
+    { key: 'vtape', label: 'Vector tape', kind: 'cpu', lang: 'plain' },
+    { key: 'ssa', label: 'SSA', kind: 'cpu', lang: 'plain' },
+    { key: 'jit', label: 'JIT', kind: 'cpu', lang: 'plain' },
+    { key: 'rs8', label: 'Rust ×8', kind: 'cpu', lang: 'rust' },
+    { key: 'rsgroup', label: 'Rust NEON', kind: 'cpu', lang: 'rust' },
+    { key: 'sve2', label: 'Rust SVE2', kind: 'cpu', lang: 'rust' },
+    { key: 'avx2', label: 'Rust AVX2', kind: 'cpu', lang: 'rust' },
+    { key: 'avx512', label: 'Rust AVX-512', kind: 'cpu', lang: 'rust' },
+    { key: 'wasm', label: 'Rust wasm', kind: 'web', lang: 'rust' },
+    { key: 'wasm_direct', label: 'Direct .wasm', kind: 'web', lang: 'wat' },
+  ];
+
+  const STAGE_NOTE = {
+    metal: 'MSL for the Metal front end (Metal 3.1).',
+    cuda: 'CUDA C++ for NVRTC (sm_121).',
+    hip: 'HIP C++ for hiprtc, through the CUDA shim (wave 32).',
+    opencl: 'OpenCL C 1.2 for the device’s driver.',
+    webgpu: 'WGSL printed source-to-source from the C tape (ukl_vec::wgsl, browser mode with enable subgroups; where used). Runs live on navigator.gpu.',
+    cpu: 'C++ for the host compiler: each GPU thread a coroutine (debugging only).',
+    vec: 'C for the vector path: every UglyKL operation one __ukl_* intrinsic.',
+    ktape: 'The kernel tape: C lowered, one machine type a node.',
+    vtape: 'The vector tape: calls inlined, uniformity inferred, barriers cut.',
+    ssa: 'The SSA read by Cranelift JIT, AOT Rust, and the Direct .wasm binary emitter.',
+    jit: 'Cranelift JIT machine code at the width chosen by register pressure.',
+    rs8: 'AOT Rust for 8 lanes on NEON (two 128-bit registers per value).',
+    rsgroup: 'AOT Rust for one 32-lane SIMD group on NEON.',
+    sve2: 'AOT Rust for one 32-lane SIMD group on AArch64 SVE2 (umulh/smulh, cnt z.s, eor3, predicated ld1w/st1w gather/scatter, compact+cntp).',
+    avx2: 'AOT Rust for one 32-lane SIMD group on x86-64 AVX2 (4 ymm registers per value).',
+    avx512: 'AOT Rust for one 32-lane SIMD group on x86-64 AVX-512 (2 zmm registers per value).',
+    wasm: 'AOT Rust compiled to wasm32 +simd128 (explorer-aot.wasm) over rerail_ukl_lanes::wasm::simd128. Runs live here and checks against the interpreter.',
+    wasm_direct: 'Direct WebAssembly 2.0 + SIMD128 binary emitted from SSA by ukl_vec::wasm (zero imports, no rustc/clang). Runs live here and checks against the interpreter.',
+  };
+
+  let data = null, cur = 0, stage = 'webgpu', started = false;
+  let whole = false, wholeData = null, wholeLoading = false;
+  const $ = id => document.getElementById(id);
+
+  // Embedded gzip-compressed static assets (`standalone.html`), falling back to `fetch(...)` when served over HTTP.
+  async function loadAssetBytes(name) {
+    if (window.__UKL_GZ && window.__UKL_GZ[name]) {
+      const gz = Uint8Array.from(atob(window.__UKL_GZ[name]), c => c.charCodeAt(0));
+      const ds = new DecompressionStream('gzip');
+      return new Response(new Blob([gz]).stream().pipeThrough(ds)).arrayBuffer();
+    }
+    const r = await fetch(name);
+    if (!r.ok) throw new Error('Could not load ' + name + ' (' + r.status + ')');
+    return r.arrayBuffer();
+  }
+  async function loadAssetJson(name) {
+    if (window.__UKL_GZ && window.__UKL_GZ[name]) {
+      const buf = await loadAssetBytes(name);
+      return JSON.parse(new TextDecoder().decode(buf));
+    }
+    const r = await fetch(name);
+    if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+    return r.json();
+  }
+
+  // ---- Output comparison & inspector ----
+
+  function compareOutputs(kernelName, got, want) {
+    let exact = true;
+    let multiset = false;
+    const details = [];
+    for (let j = 0; j < want.length; j++) {
+      if (!want[j]) continue;
+      const g = got[j] || [];
+      const w = want[j];
+      let firstDiff = -1;
+      const len = Math.min(g.length, w.length);
+      for (let i = 0; i < len; i++) {
+        if (g[i] !== w[i]) { firstDiff = i; break; }
+      }
+      if (firstDiff === -1 && g.length !== w.length) firstDiff = len;
+      if (firstDiff !== -1) exact = false;
+      details.push({ arg: j, len: w.length, exact: firstDiff === -1, firstDiff, got: g, want: w });
+    }
+    // On real GPUs, ballot_compact's concurrent workgroups may append to `out` in any group order:
+    // verify `count[0]` matches exact and `out[0..count]` is the exact same multiset.
+    if (!exact && kernelName === 'ballot_compact' && want[3] && got[3] && got[3][0] === want[3][0]) {
+      const n = want[3][0];
+      const gs = got[2].slice(0, n).sort((a, b) => a - b);
+      const ws = want[2].slice(0, n).sort((a, b) => a - b);
+      if (gs.length === ws.length && gs.every((v, i) => v === ws[i])) {
+        multiset = true;
+      }
+    }
+    return { ok: exact || multiset, exact, multiset, details };
+  }
+
+  function renderInspector(label, cmp) {
+    const box = $('inspector');
+    if (!cmp || !cmp.details.length) { box.hidden = true; return; }
+    const rows = cmp.details.map(d => {
+      const n = Math.min(12, d.want.length);
+      const wPrev = d.want.slice(0, n).join(', ') + (d.want.length > n ? ', …' : '');
+      const gPrev = d.got.slice(0, n).join(', ') + (d.got.length > n ? ', …' : '');
+      const status = d.exact
+        ? '<span class="badge ok">EXACT</span>'
+        : (cmp.multiset ? '<span class="badge ok">MULTISET EXACT</span>'
+                        : '<span class="badge fail">DIFF @[' + d.firstDiff + '] got=' + d.got[d.firstDiff] + ' want=' + d.want[d.firstDiff] + '</span>');
+      return '<div class="row"><b>' + esc(label) + ' arg[' + d.arg + ']</b> (' + d.len + ' u32s) ' + status +
+        '<br>want: [' + esc(wPrev) + ']<br>got : [' + esc(gPrev) + ']</div>';
+    });
+    box.innerHTML = rows.join('');
+    box.hidden = false;
+  }
+
+  // ---- 1. AOT Rust WASM SIMD128 runner (explorer-aot.wasm) ----
+
+  let aotWasmPromise = null;
+  async function loadAotWasm() {
+    if (!aotWasmPromise) {
+      aotWasmPromise = (async () => {
+        const bytes = await loadAssetBytes('explorer-aot.wasm');
+        let mem = null;
+        const wasi = {
+          environ_get: () => 0,
+          environ_sizes_get: (c, s) => { const v = new DataView(mem.buffer); v.setUint32(c, 0, true); v.setUint32(s, 0, true); return 0; },
+          fd_write: () => 52,
+          proc_exit: c => { throw new Error('the module exited: ' + c); },
+        };
+        const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasi });
+        mem = instance.exports.memory;
+        if (instance.exports._initialize) instance.exports._initialize();
+        return instance.exports;
+      })();
+    }
+    return aotWasmPromise;
+  }
+
+  function runAotWasmKernel(x, kIdx, kernelName, run, reps) {
+    const words = (p, n) => new Uint32Array(x.memory.buffer, p, n);
+    const n = run.args.length + 2, argv = x.ukl_alloc(4 * n), bufs = [];
+    run.args.forEach((a, j) => {
+      let cell;
+      if (a.words) { cell = x.ukl_alloc(4 * a.words.length); words(cell, a.words.length).set(a.words); bufs.push(null); }
+      else {
+        const len = a.in ? a.in.length : a.out, p = x.ukl_alloc(4 * Math.max(len, 1));
+        bufs.push([p, len, a.in || null]);
+        cell = x.ukl_alloc(4); words(cell, 1)[0] = p;
+      }
+      words(argv + 4 * j, 1)[0] = cell;
+    });
+    const counts = x.ukl_alloc(4), first = x.ukl_alloc(4);
+    words(argv + 4 * run.args.length, 2).set([counts, first]);
+    let ms = Infinity;
+    for (let r = 0; r < reps; r++) {
+      for (const b of bufs) if (b) { const w = words(b[0], b[1]); if (b[2]) w.set(b[2]); else w.fill(0); }
+      const t = performance.now();
+      x.ukl_run(kIdx, argv, run.groups, run.block);
+      ms = Math.min(ms, performance.now() - t);
+    }
+    const got = bufs.map((b, j) => run.want[j] ? Array.from(words(b[0], b[1])) : null);
+    return { ...compareOutputs(kernelName, got, run.want), ms, got };
+  }
+
+  // ---- 2. Direct `.wasm` SIMD128 binary runner (ukl_vec::wasm, zero imports) ----
+
+  const directCache = new Map();
+  async function runDirectWasmKernel(v, reps) {
+    let inst = directCache.get(v.kernel);
+    if (!inst) {
+      const bin = Uint8Array.from(atob(v.wasm_bin), c => c.charCodeAt(0));
+      const res = await WebAssembly.instantiate(bin, {});
+      inst = res.instance;
+      directCache.set(v.kernel, inst);
+    }
+    const ex = inst.exports;
+    const mem = ex.memory;
+    const align16 = x => (x + 15) & ~15;
+    let curOff = align16(ex.__heap_base.value);
+    const plan = v.run.args.map(a => {
+      if (a.words) {
+        const slotPtr = curOff; curOff = align16(curOff + Math.max(a.words.length * 4, 16));
+        return { kind: 'words', words: a.words, slotPtr };
+      } else {
+        const len = a.in ? a.in.length : a.out;
+        const bufPtr = curOff; curOff = align16(curOff + Math.max(len * 4, 16));
+        const slotPtr = curOff; curOff = align16(curOff + 16);
+        return { kind: 'buf', len, init: a.in || null, bufPtr, slotPtr };
+      }
+    });
+    const countsPtr = curOff; curOff = align16(curOff + 16);
+    const firstPtr = curOff; curOff = align16(curOff + 16);
+    const argvPtr = curOff; curOff = align16(curOff + Math.max((plan.length + 2) * 4, 16));
+    if (curOff > mem.buffer.byteLength) {
+      mem.grow(Math.ceil((curOff - mem.buffer.byteLength) / 65536));
+    }
+    const u32 = () => new Uint32Array(mem.buffer);
+    const dv = new DataView(mem.buffer);
+    plan.forEach((p, j) => {
+      if (p.kind === 'words') {
+        u32().set(p.words, p.slotPtr >>> 2);
+      } else {
+        dv.setUint32(p.slotPtr, p.bufPtr, true);
+        dv.setUint32(p.slotPtr + 4, 0, true);
+      }
+      dv.setUint32(argvPtr + j * 4, p.slotPtr, true);
+    });
+    dv.setUint32(countsPtr, 0, true); dv.setUint32(countsPtr + 4, 0, true);
+    dv.setUint32(firstPtr, 0, true);
+    dv.setUint32(argvPtr + plan.length * 4, countsPtr, true);
+    dv.setUint32(argvPtr + (plan.length + 1) * 4, firstPtr, true);
+
+    let ms = Infinity, rc = 0;
+    for (let r = 0; r < reps; r++) {
+      const arr = u32();
+      for (const p of plan) {
+        if (p.kind === 'buf') {
+          if (p.init) arr.set(p.init, p.bufPtr >>> 2);
+          else arr.fill(0, p.bufPtr >>> 2, (p.bufPtr >>> 2) + p.len);
+        }
+      }
+      const t = performance.now();
+      rc = ex.launch(argvPtr, v.run.groups, 1, 1, v.run.block, 1, 1);
+      ms = Math.min(ms, performance.now() - t);
+      if (rc !== 0) break;
+    }
+    const arr = u32();
+    const got = plan.map((p, j) => v.run.want[j] ? Array.from(arr.subarray(p.bufPtr >>> 2, (p.bufPtr >>> 2) + p.len)) : null);
+    const cmp = compareOutputs(v.kernel, got, v.run.want);
+    if (rc !== 0) cmp.ok = false;
+    return { ...cmp, rc, ms, got };
+  }
+
+  // ---- 3. Live WebGPU (WGSL) runner (navigator.gpu) ----
+
+  let gpuStatePromise = null;
+  async function getWebGpu() {
+    if (!gpuStatePromise) {
+      gpuStatePromise = (async () => {
+        if (!navigator.gpu) return { ok: false, reason: 'navigator.gpu unavailable (use Chrome/Edge/Safari TP over localhost or HTTPS)' };
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) return { ok: false, reason: 'No WebGPU adapter found' };
+        const hasSubgroups = adapter.features.has('subgroups');
+        const device = await adapter.requestDevice(hasSubgroups ? { requiredFeatures: ['subgroups'] } : {});
+        const info = adapter.info ? (adapter.info.description || adapter.info.architecture || adapter.info.vendor || 'WebGPU') : 'WebGPU';
+        return { ok: true, adapter, device, hasSubgroups, info };
+      })();
+    }
+    return gpuStatePromise;
+  }
+
+  async function runWebGpuKernel(be, v) {
+    const gpu = await getWebGpu();
+    if (!gpu.ok) return { skipped: true, reason: gpu.reason };
+    if (be.subgroups && !gpu.hasSubgroups) {
+      return { skipped: true, reason: 'adapter lacks WebGPU subgroups feature' };
+    }
+    const device = gpu.device;
+    const run = v.run;
+    const mod = device.createShaderModule({ code: be.text });
+    const cinfo = await mod.getCompilationInfo();
+    const errs = cinfo.messages.filter(m => m.type === 'error');
+    if (errs.length) {
+      throw new Error('WGSL compile error: ' + errs.map(e => 'L' + e.lineNum + ': ' + e.message).join('; '));
+    }
+    const pipeline = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module: mod, entryPoint: be.entry || v.kernel, constants: { group_x: run.block } },
+    });
+
+    const entries = [];
+    const readbacks = [];
+    const gpuBufs = [];
+    for (let j = 0; j < be.bindings.length; j++) {
+      const b = be.bindings[j];
+      const a = run.args[j];
+      if (!a) throw new Error('missing run arg ' + j + ' for binding ' + b.name);
+      if (b.kind === 'uniform') {
+        const words = a.words || [];
+        const byteLen = Math.max(words.length * 4, 16);
+        const buf = device.createBuffer({ size: byteLen, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const init = new Uint32Array(byteLen / 4);
+        init.set(words);
+        device.queue.writeBuffer(buf, 0, init);
+        entries.push({ binding: b.binding, resource: { buffer: buf } });
+        gpuBufs.push(buf);
+      } else if (b.kind === 'read') {
+        const src = new Uint32Array(a.in || []);
+        const byteLen = Math.max(src.byteLength, 4);
+        const buf = device.createBuffer({ size: byteLen, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+        if (src.length) device.queue.writeBuffer(buf, 0, src);
+        entries.push({ binding: b.binding, resource: { buffer: buf } });
+        gpuBufs.push(buf);
+      } else {
+        const len = a.in ? a.in.length : a.out;
+        const byteLen = Math.max(len * 4, 4);
+        const buf = device.createBuffer({ size: byteLen, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+        const init = new Uint32Array(byteLen / 4);
+        if (a.in) init.set(a.in);
+        device.queue.writeBuffer(buf, 0, init);
+        entries.push({ binding: b.binding, resource: { buffer: buf } });
+        gpuBufs.push(buf);
+        if (run.want[j]) {
+          const staging = device.createBuffer({ size: byteLen, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+          readbacks.push({ argIdx: j, len, src: buf, staging, byteLen });
+          gpuBufs.push(staging);
+        }
+      }
+    }
+
+    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });
+    const t0 = performance.now();
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(run.groups);
+    pass.end();
+    for (const rb of readbacks) enc.copyBufferToBuffer(rb.src, 0, rb.staging, 0, rb.byteLen);
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    const ms = performance.now() - t0;
+
+    const got = run.want.map(() => null);
+    for (const rb of readbacks) {
+      await rb.staging.mapAsync(GPUMapMode.READ);
+      got[rb.argIdx] = Array.from(new Uint32Array(rb.staging.getMappedRange()).subarray(0, rb.len));
+      rb.staging.unmap();
+    }
+    for (const buf of gpuBufs) buf.destroy();
+    return { ...compareOutputs(v.kernel, got, run.want), ms, got };
+  }
+
+  // ---- Explorer UI ----
+
+  const Explorer = {
+    start() {
+      if (started) return; started = true;
+      $('out').firstChild.innerHTML = '<span class="loading">Loading explorer.json…</span>';
+      getWebGpu().then(g => {
+        $('gpu-cap').textContent = g.ok
+          ? ('WebGPU: ' + g.info + (g.hasSubgroups ? ' (subgroups ✓)' : ' (no subgroups)'))
+          : ('WebGPU: ' + g.reason);
+      });
+      loadAssetJson('explorer.json')
+        .then(d => { data = d; build(); })
+        .catch(e => { $('out').firstChild.innerHTML = '<span class="err">Could not load explorer.json: ' + esc(String(e.message || e)) + '</span>'; });
+    }
+  };
+
+  function runnableOrder() {
+    const order = [];
+    for (const e of data) for (const v of e.vector || []) if (v.run && !v.run.error) order.push(v);
+    return order;
+  }
+
+  function build() {
+    const picker = $('picker');
+    data.forEach((ex, i) => {
+      const b = document.createElement('button');
+      b.className = 'chip'; b.textContent = ex.file.replace('.uglykl', ''); b.id = 'ex-' + i;
+      b.addEventListener('click', () => { cur = i; whole = false; $('inspector').hidden = true; render(); });
+      picker.appendChild(b);
+    });
+    const bar = $('stages');
+    for (const s of STAGES) {
+      if (s.sep) { const d = document.createElement('span'); d.className = 'sep'; bar.appendChild(d); continue; }
+      const b = document.createElement('button');
+      b.className = 'stage ' + s.kind; b.textContent = s.label; b.setAttribute('role', 'tab'); b.dataset.key = s.key; b.id = 'st-' + s.key;
+      b.addEventListener('click', () => { stage = s.key; whole = false; $('inspector').hidden = true; render(); });
+      bar.appendChild(b);
+    }
+    $('btn-validate-all').addEventListener('click', validateAll);
+    render();
+  }
+
+  function loadWhole() {
+    if (wholeData || wholeLoading) return;
+    wholeLoading = true;
+    loadAssetJson('explorer-whole.json')
+      .then(d => { wholeData = d; render(); })
+      .catch(e => { wholeLoading = false; whole = false; render(); $('meta').insertAdjacentHTML('beforeend', ' <span class="err">Could not load whole text: ' + esc(String(e.message || e)) + '</span>'); });
+  }
+
+  function fmtUs(ms) {
+    if (!isFinite(ms)) return '—';
+    return ms < 1 ? (ms * 1000).toFixed(ms < 0.01 ? 1 : 0) + ' µs' : ms.toFixed(2) + ' ms';
+  }
+
+  function render() {
+    const ex = data[cur];
+    document.querySelectorAll('.chip').forEach((b, i) => b.setAttribute('aria-pressed', String(i === cur)));
+    document.querySelectorAll('.stage').forEach(b => b.setAttribute('aria-selected', String(b.dataset.key === stage)));
+    $('about').textContent = ABOUT[ex.file] || '';
+    $('src-name').textContent = ex.file;
+    $('src').firstChild.innerHTML = hl(ex.source, 'c');
+    const s = STAGES.find(x => x.key === stage);
+    let text = '', meta = STAGE_NOTE[stage] || '', err = false;
+    const be = ex.backends.find(b => b.key === stage);
+    const ks = ex.vector || [];
+    const runnable = ks.filter(k => k.run && !k.run.error);
+
+    if (be) {
+      if (be.error) { text = be.error; err = true; }
+      else if (stage === 'webgpu') {
+        text = be.text;
+        const bindList = (be.bindings || []).map(b => '@' + b.binding + ' ' + b.name + ':' + b.kind).join(', ');
+        meta += ' <b>' + be.lines + '</b> lines' + (be.subgroups ? ', <b>subgroups</b>' : '') + (bindList ? ' (' + esc(bindList) + ')' : '') + '.';
+        if (runnable.length) {
+          meta += ' <button class="run web" type="button" data-run="webgpu">Run on WebGPU</button> <span id="runres"></span>';
+        }
+      } else {
+        const size = '<b>' + be.lines.toLocaleString() + '</b> lines (' + Math.round(be.bytes / 1024).toLocaleString() + ' KB)';
+        const w = whole && wholeData && wholeData[ex.file] && wholeData[ex.file][stage];
+        if (whole && !wholeData) {
+          text = 'Loading the whole text…';
+          meta += ' Loading the whole text the compiler gets, library included…';
+        } else if (w) {
+          text = w;
+          meta += ' Shown: the whole text (' + size + '). <button class="show" type="button" data-show="0">Show kernel’s lines only</button>';
+        } else {
+          text = be.text;
+          meta += ' Shown: kernel’s own lines (whole: ' + size + '). <button class="show" type="button" data-show="1">Show whole text</button>';
+        }
+      }
+    } else {
+      const parts = ks.map(k => {
+        const v = k[stage] !== undefined ? k[stage] : (k.error ? 'refused: ' + k.error : '(none)');
+        return (ks.length > 1 ? '// kernel ' + k.kernel + '\n' : '') + v;
+      });
+      text = parts.join('\n\n');
+      err = ks.some(k => k.error) || /^refused:/.test(text);
+      if (s.lang === 'rust' && !err) {
+        const lines = t => '<b>' + t.split('\n').length.toLocaleString() + '</b> lines';
+        const w = whole && wholeData && wholeData[ex.file] && wholeData[ex.file][stage];
+        if (whole && !wholeData) meta += ' Loading whole text…';
+        else if (w) {
+          meta += ' Shown: whole text, ' + lines(w) + '. <button class="show" type="button" data-show="0">Show kernel’s Rust only</button>';
+          text = w;
+        } else {
+          meta += ' Shown: kernel’s own Rust, ' + lines(text) + '. <button class="show" type="button" data-show="1">Show whole text</button>';
+        }
+      } else if (s.lang === 'rust') {
+        meta += ' <b>' + text.split('\n').length.toLocaleString() + '</b> lines.';
+      }
+      if (stage === 'wasm') {
+        meta += runnable.length
+          ? ' <button class="run web" type="button" data-run="aot-wasm">Run AOT Rust wasm</button> <span id="runres"></span>'
+          : ' No browser run for this kernel.';
+      }
+      if (stage === 'wasm_direct') {
+        const hasBin = runnable.length && runnable.every(k => k.wasm_bin);
+        if (ks[0] && ks[0].wasm_bytes) meta += ' Binary size: <b>' + ks[0].wasm_bytes.toLocaleString() + ' B</b>.';
+        meta += hasBin
+          ? ' <button class="run web" type="button" data-run="direct-wasm">Run direct .wasm</button> <span id="runres"></span>'
+          : ' No browser run for this kernel.';
+      }
+    }
+    $('meta').innerHTML = meta;
+    const btn = $('meta').querySelector('.show');
+    if (btn) btn.addEventListener('click', () => { whole = btn.dataset.show === '1'; if (whole) loadWhole(); render(); });
+    const runBtn = $('meta').querySelector('.run');
+    if (runBtn) runBtn.addEventListener('click', () => runSingle(ex, runBtn.dataset.run, runBtn));
+    $('out').firstChild.innerHTML = err ? '<span class="err">' + esc(text) + '</span>' : hl(text, s.lang);
+    $('out').scrollTop = 0;
+  }
+
+  async function runSingle(ex, kind, btn) {
+    const res = $('runres');
+    btn.disabled = true;
+    res.textContent = 'Running…';
+    try {
+      const runnable = (ex.vector || []).filter(k => k.run && !k.run.error);
+      const order = runnableOrder();
+      const be = ex.backends.find(b => b.key === 'webgpu');
+      const msgs = [];
+      let lastCmp = null, lastLabel = '';
+      for (const v of runnable) {
+        if (kind === 'aot-wasm') {
+          const x = await loadAotWasm();
+          const r = runAotWasmKernel(x, order.indexOf(v), v.kernel, v.run, 50);
+          lastCmp = r; lastLabel = 'AOT Rust wasm (' + v.kernel + ')';
+          msgs.push((r.ok ? '<span class="badge ok">PASS</span> ' : '<span class="badge fail">FAIL</span> ') +
+            v.run.groups + '×' + v.run.block + ' in ' + fmtUs(r.ms) + ' (best of 50)');
+        } else if (kind === 'direct-wasm') {
+          const r = await runDirectWasmKernel(v, 50);
+          lastCmp = r; lastLabel = 'Direct .wasm (' + v.kernel + ')';
+          msgs.push((r.ok ? '<span class="badge ok">PASS</span> ' : '<span class="badge fail">FAIL rc=' + r.rc + '</span> ') +
+            v.run.groups + '×' + v.run.block + ' in ' + fmtUs(r.ms) + ' (best of 50, ' + v.wasm_bytes.toLocaleString() + ' B)');
+        } else if (kind === 'webgpu') {
+          const r = await runWebGpuKernel(be, v);
+          if (r.skipped) {
+            msgs.push('<span class="badge skip">SKIP</span> ' + esc(r.reason));
+          } else {
+            lastCmp = r; lastLabel = 'WebGPU WGSL (' + v.kernel + ')';
+            const tag = r.exact ? 'PASS' : (r.multiset ? 'PASS (multiset)' : 'FAIL');
+            msgs.push('<span class="badge ' + (r.ok ? 'ok' : 'fail') + '">' + tag + '</span> ' +
+              v.run.groups + '×' + v.run.block + ' in ' + fmtUs(r.ms));
+          }
+        }
+      }
+      res.innerHTML = msgs.join(' ');
+      if (lastCmp) renderInspector(lastLabel, lastCmp);
+    } catch (e) {
+      res.innerHTML = '<span class="err">' + esc(String(e.message || e)) + '</span>';
+    }
+    btn.disabled = false;
+  }
+
+  async function validateAll() {
+    const btn = $('btn-validate-all');
+    const panel = $('val-panel');
+    const tbody = $('val-tbody');
+    const summary = $('val-summary');
+    btn.disabled = true;
+    panel.hidden = false;
+    tbody.innerHTML = '';
+    summary.textContent = 'Running all 9 runnable kernels across AOT Rust WASM SIMD, Direct .wasm SIMD, and WebGPU WGSL…';
+
+    const order = runnableOrder();
+    let aot = null, aotErr = null;
+    try { aot = await loadAotWasm(); } catch (e) { aotErr = String(e.message || e); }
+    const gpu = await getWebGpu();
+
+    let aotPass = 0, dirPass = 0, gpuPass = 0, gpuSkip = 0, total = 0;
+
+    for (const ex of data) {
+      const be = ex.backends.find(b => b.key === 'webgpu');
+      for (const v of (ex.vector || []).filter(k => k.run && !k.run.error)) {
+        total++;
+        const tr = document.createElement('tr');
+
+        // AOT Rust WASM
+        let aotCell = '';
+        if (aotErr) aotCell = '<span class="badge skip">N/A</span> ' + esc(aotErr);
+        else {
+          try {
+            const r = runAotWasmKernel(aot, order.indexOf(v), v.kernel, v.run, 20);
+            if (r.ok) aotPass++;
+            aotCell = '<span class="badge ' + (r.ok ? 'ok' : 'fail') + '">' + (r.ok ? 'PASS' : 'FAIL') + '</span> ' + fmtUs(r.ms);
+          } catch (e) { aotCell = '<span class="badge fail">ERR</span> ' + esc(String(e)); }
+        }
+
+        // Direct .wasm
+        let dirCell = '';
+        if (!v.wasm_bin) dirCell = '<span class="badge skip">N/A</span>';
+        else {
+          try {
+            const r = await runDirectWasmKernel(v, 20);
+            if (r.ok) dirPass++;
+            dirCell = '<span class="badge ' + (r.ok ? 'ok' : 'fail') + '">' + (r.ok ? 'PASS' : 'FAIL') + '</span> ' +
+              fmtUs(r.ms) + ' <span style="color:var(--muted)">(' + v.wasm_bytes.toLocaleString() + ' B)</span>';
+          } catch (e) { dirCell = '<span class="badge fail">ERR</span> ' + esc(String(e)); }
+        }
+
+        // WebGPU WGSL
+        let gpuCell = '';
+        if (!be || be.error) gpuCell = '<span class="badge skip">NO WGSL</span>';
+        else if (!gpu.ok) { gpuSkip++; gpuCell = '<span class="badge skip">NO WEBGPU</span>'; }
+        else {
+          try {
+            const r = await runWebGpuKernel(be, v);
+            if (r.skipped) { gpuSkip++; gpuCell = '<span class="badge skip">SKIP</span> ' + esc(r.reason); }
+            else {
+              if (r.ok) gpuPass++;
+              const tag = r.exact ? 'PASS' : (r.multiset ? 'PASS*' : 'FAIL');
+              gpuCell = '<span class="badge ' + (r.ok ? 'ok' : 'fail') + '">' + tag + '</span> ' + fmtUs(r.ms);
+            }
+          } catch (e) { gpuCell = '<span class="badge fail">ERR</span> ' + esc(String(e.message || e)); }
+        }
+
+        tr.innerHTML = '<td><code>' + esc(v.kernel) + '</code></td>' +
+          '<td><code>' + v.run.groups + '×' + v.run.block + '</code></td>' +
+          '<td>' + aotCell + '</td>' +
+          '<td>' + dirCell + '</td>' +
+          '<td>' + gpuCell + '</td>';
+        tbody.appendChild(tr);
+      }
+    }
+    summary.innerHTML = 'AOT Rust WASM SIMD: <b>' + aotPass + '/' + total + '</b> &nbsp;·&nbsp; ' +
+      'Direct <code>.wasm</code> SIMD: <b>' + dirPass + '/' + total + '</b> &nbsp;·&nbsp; ' +
+      'WebGPU WGSL: <b>' + gpuPass + '/' + (total - gpuSkip) + '</b>' +
+      (gpuSkip ? ' (' + gpuSkip + ' skipped)' : '') +
+      ' &nbsp;·&nbsp; <span style="color:var(--muted)">*multiset exact for concurrent GPU workgroups</span>';
+    btn.disabled = false;
+  }
+
+  route();
+})();
+</script>
+</body>
+</html>

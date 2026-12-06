@@ -155,10 +155,9 @@ pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
 pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
 
 /// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
-/// (`RERAIL_TEXT_HEADS=named`); read once.
+/// (`RERAIL_TEXT_HEADS=named`): the run's switch (a test's own runs may set it, `switches::set`), read as a run plans.
 pub(in crate::code_rule_dsl) fn found_heads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named"))
+    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named")
 }
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;
@@ -637,8 +636,9 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let buffers: Vec<&Buffer> = views.buffers.iter().collect();
         pass.use_read(&buffers);
         pass.use_read_fixed(&views.fixed.iter().collect::<Vec<&Buffer>>());
+        // The batch's 16z cache, at its lease's start.
         for cache in views.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-            pass.use_read_write(cache);
+            pass.use_cache(cache, 0);
         }
     };
     let set = Words::zeroed(BIT_WORDS).map_err(|e| format!("{e:?}: the axis's set"))?;
@@ -897,8 +897,9 @@ impl DevRel {
             let buffers: Vec<&Buffer> = v.buffers.iter().collect();
             pass.use_read(&buffers);
             pass.use_read_fixed(&v.fixed.iter().collect::<Vec<&Buffer>>());
+            // The batch's 16z cache, at its lease's start.
             for cache in v.caches.iter().filter_map(|c| c.buffer.as_ref()) {
-                pass.use_read_write(cache);
+                pass.use_cache(cache, 0);
             }
         }
         if let Some(set) = &self.has {
@@ -1919,6 +1920,31 @@ struct Canon {
 const CANON_START: usize = 1 << 12;
 const CANON_HEADER: usize = 16;
 
+/// A canonical place's word claimed in a dispatch (its stamp, where plain data is not shared within one: `canon_text`),
+/// whose text's offset and one is in the place's word of the offsets after the places.
+const CANON_STAMPED: u32 = 1 << 31;
+
+/// The words of a canonical table's place: its own, and where plain data is not shared within a dispatch, its
+/// offset's after the places (`canon_text`'s other form).
+fn canon_words() -> usize {
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
+}
+
+/// The dispatches a program's phase takes: one, or two where plain data is not shared within a dispatch (its finisher
+/// the next dispatch's one group, `UKL_CHAIN_LATER`).
+fn phase_dispatches() -> u32 {
+    if rerail_accel::gpu::shared::join_shares_within_dispatch() { 1 } else { 2 }
+}
+
+/// A program's chain's stamp (`ProgP::stamp`, `ctl[5]`): its dispatches' stamps are it and their numbers, none another
+/// chain's since the counter last wrapped, and never 0. Read where plain data is not shared within a dispatch alone.
+fn chain_stamp(dispatches: u32) -> u32 {
+    // state: bookkeeping (the stamps the process's chains used)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let at = NEXT.fetch_add(dispatches.saturating_add(2), std::sync::atomic::Ordering::Relaxed);
+    at.max(1)
+}
+
 /// A canonical text's hash (`canon_text`'s): FNV-1a of its bytes, 32 bits.
 fn canon_hash(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
@@ -1946,6 +1972,13 @@ impl Canon {
     fn place(&self, i: usize) -> *mut u32 {
         // SAFETY: place `i` below `places()`, mapped.
         unsafe { self.words().add(CANON_HEADER / 4 + i) }
+    }
+
+    /// Place `i`'s text's offset and one (0: none), its stamp's offset where a dispatch claimed it (`CANON_STAMPED`).
+    fn entry(&self, i: usize) -> usize {
+        // SAFETY: place `i` and its offset's word, below `places()`, mapped; between launches.
+        let e = unsafe { *self.place(i) };
+        if e & CANON_STAMPED != 0 { unsafe { *self.place(self.places() + i) as usize } } else { e as usize }
     }
 }
 
@@ -2088,10 +2121,11 @@ impl Arena {
         // At most a place a text of four bytes or more (its length is four), twice over.
         let most = (text_arena_max() / 2).next_power_of_two().max(CANON_START);
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-        let reserved = reserve(device, CANON_HEADER + 4 * most, CANON_HEADER + 4 * CANON_START, true)?;
+        let k = canon_words();
+        let reserved = reserve(device, CANON_HEADER + 4 * k * most, CANON_HEADER + 4 * k * CANON_START, true)?;
         let canon = Canon { reserved: Arc::new(reserved) };
-        // SAFETY: its first places' bytes, mapped; nothing uses the table yet.
-        unsafe { std::ptr::write_bytes(canon.words(), 0, CANON_HEADER / 4 + CANON_START) };
+        // SAFETY: its first places' bytes (and their offsets'), mapped; nothing uses the table yet.
+        unsafe { std::ptr::write_bytes(canon.words(), 0, CANON_HEADER / 4 + k * CANON_START) };
         canon.set_header(0, (CANON_START - 1) as u32);
         arena.canon = Some(canon);
         Ok(arena)
@@ -2110,8 +2144,7 @@ impl Arena {
         let h = canon_hash(bytes) as usize;
         for probe in 0..=mask {
             let i = (h + probe) & mask;
-            // SAFETY: place `i`, below the table's places; no command buffer is using it.
-            let e = unsafe { *c.place(i) } as usize;
+            let e = c.entry(i);
             if e == 0 {
                 unsafe { *c.place(i) = at as u32 + 1 };
                 c.set_header(1, c.header(1) + 1);
@@ -2135,14 +2168,15 @@ impl Arena {
 
     /// Its canonical table placed again in `places` places (mapped further), every text in it. Between launches.
     fn canon_regrow(&self, c: &Canon, places: usize) -> Result<bool, Error> {
-        if !c.reserved.map(CANON_HEADER + 4 * places).map_err(|_| Error::BackendCapacity)? {
+        let k = canon_words();
+        if !c.reserved.map(CANON_HEADER + 4 * k * places).map_err(|_| Error::BackendCapacity)? {
             return Ok(false);
         }
         let old = c.places();
         // The table's offsets, placed again at once.
-        let texts: Vec<usize> = (0..old).map(|i| unsafe { *c.place(i) } as usize).filter(|&e| e != 0).collect();
-        // SAFETY: the places mapped now; no command buffer is using the table.
-        unsafe { std::ptr::write_bytes(c.place(0), 0, places) };
+        let texts: Vec<usize> = (0..old).map(|i| c.entry(i)).filter(|&e| e != 0).collect();
+        // SAFETY: the places (and their offsets') mapped now; no command buffer is using the table.
+        unsafe { std::ptr::write_bytes(c.place(0), 0, k * places) };
         c.set_header(0, (places - 1) as u32);
         c.set_header(1, 0);
         c.set_header(2, 0);
@@ -2284,6 +2318,8 @@ pub(in crate::code_rule_dsl) struct Done {
     /// least of its programs'.
     pub(in crate::code_rule_dsl) taken: u64,
     pub(in crate::code_rule_dsl) launch_items: u64,
+    /// Its chains' dispatches as run past their starts, their groups, those of one group (`Report::chained`).
+    pub(in crate::code_rule_dsl) chained: [u64; 3],
     /// Its programs launched (each once, then its relaunches and remaps).
     pub(in crate::code_rule_dsl) programs: u32,
     /// Whether a program was not launched because it reached a block through two of its wraps (`launch`): its
@@ -3541,6 +3577,7 @@ impl Batch {
         let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
         self.program.resident.extend(atoms.resident_buffers());
         atoms.resident_in(self.open()?);
+        self.open()?.use_cache(&cache.cache.0, cache.cache.1);
         let mut job = Job::new(JobKind::Row, format, stage);
         job.reads_placed(left, &[(0, CAP_IN)]);
         job.makes_placed(out, &[(0, CAP_OUT)]);
@@ -4548,6 +4585,11 @@ impl Batch {
                 eb += j.count;
             }
             prog.descs.push(d);
+            let word = |slot: u32| d.totals + 4 * u64::from(slot);
+            let mut words = vec![word(j.stage.out_slot)];
+            words.extend(j.write.as_ref().map(|w| word(w.out_slot)));
+            words.extend(j.dedup.map(|d| word(d[2])));
+            prog.scatter_words.push(words);
         }
         if u32::try_from(total + 1).is_err() {
             return Err(Error::BackendCapacity);
@@ -4837,7 +4879,6 @@ impl Batch {
         // Its descriptors' count, for their references below (decision 0737): the list itself goes back to the batch.
         let ndescs = prog.descs.len();
         let items = bytes(as_bytes(&prog.items))?;
-        let phases = bytes(as_bytes(&prog.phases))?;
         let scan_levels = bytes(as_bytes(&scans))?;
         let sorts = bytes(as_bytes(&prog.sorts))?;
         // The places the size scripts name, now that the buffers they name are made.
@@ -4848,6 +4889,9 @@ impl Batch {
             seg_counts[i].count = late(l);
         }
         let segs = bytes(as_bytes(&seg_counts))?;
+        // Its phases' table, then each phase's word saying it is quiet (`quiet_phases`).
+        let quiet = quiet_phases(&prog.phases, &prog.items, &seg_counts, &prog.scatter_words);
+        let phases = bytes(&[as_bytes(&prog.phases), as_bytes(&quiet)].concat())?;
         // A size op's `c` a value: the arena's own offsets (a claim's place less the arena's, `claim`), its
         // constants.
         let value = |l: Late| match l {
@@ -4872,7 +4916,10 @@ impl Batch {
         prog.descs.clear();
         std::mem::swap(&mut prog.descs, &mut self.program.descs);
         let nphases = prog.phases.len() as u32;
-        let dispatches = budget.unwrap_or_else(|| (if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, PROGRAM_DISPATCHES)).max(1);
+        // Where plain data is not shared within a dispatch, each phase takes two (its finisher a dispatch later,
+        // `UKL_CHAIN_LATER`): twice the dispatches, so a launch runs the same phases (`phase_dispatches`).
+        let per = phase_dispatches();
+        let dispatches = budget.unwrap_or_else(|| (per * if rounds { 4 * nphases } else { nphases }).clamp(PROGRAM_BUDGET, per * PROGRAM_DISPATCHES)).max(1);
         // The phases its walk takes: those before its tail (`Batch::lattice_tail`), which a park's release alone reaches.
         let end = prog.rooms.tail.as_ref().map_or(nphases, |t| t.first);
         // What the open submission's levels made resident (a view's tapes, the atoms' blocks, the rolling cache: each
@@ -4930,7 +4977,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, start: if budget.is_some() { dispatches } else { PROGRAM_BUDGET.min(dispatches) }, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4940,7 +4987,7 @@ impl Batch {
         }
         let ctl = Words::zeroed(10 + 2 * kit.phase_items.len() + 4 * (kit.dispatches as usize + 2))?;
         let last = kit.end as usize - 1;
-        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], kit, holds, capture: None };
+        let r = Ran { ctl: std::sync::Arc::new(ctl), last, phases: kit.phase_items.len(), items: kit.phase_items[last][1], chain: 0, kit, holds, capture: None };
         // One that goes on from a program that may still launch again (a park, a chain's budget spent: `finish`) is held until
         // every program before it is whole: launched now, it would read that one's tables and counts before its later
         // phases wrote them, and nothing would run it again (decision 0679: a waved stratum's heads, cut from its
@@ -5015,7 +5062,12 @@ impl Batch {
             t.set(1, u32::try_from(room / 16).map_err(|_| Error::BackendCapacity)?);
         }
         // The chain: its start one group (its counts the host's), its dispatches' counts emptied, its dispatch 0 again.
-        let dispatches = u64::from(kit.dispatches);
+        r.chain = match r.chain {
+            _ if !pipe.redispatches() => kit.dispatches,
+            0 => kit.start,
+            c => c,
+        };
+        let dispatches = u64::from(r.chain);
         let slot = 10 + 2 * nphases;
         for w in 0..4 * (kit.dispatches as usize + 2) {
             r.ctl.set(slot + w, 0);
@@ -5025,7 +5077,9 @@ impl Batch {
         }
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
-        let args: Vec<u8> = [nphases as u32, kit.dispatches, kit.end, 0].iter().flat_map(|w| w.to_ne_bytes()).collect();
+        // `ProgP`: its phases, its chain's dispatches, its end, its chain's stamp (the capture's too).
+        let prog_args = [nphases as u32, r.chain, kit.end, chain_stamp(r.chain)];
+        let args: Vec<u8> = prog_args.iter().flat_map(|w| w.to_ne_bytes()).collect();
         let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
         let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
         // Its own submission: what is open committed first, so the chain is one launch alone.
@@ -5058,7 +5112,7 @@ impl Batch {
                     table: table.as_ref(),
                     uses,
                     format: kit.format,
-                    args: [nphases as u32, kit.dispatches, kit.end, 0],
+                    args: prog_args,
                     offsets: offsets.clone(),
                 };
                 super::join_capture::before(cfg, &kit.labels, &reached)
@@ -5125,6 +5179,17 @@ impl Batch {
         for mut r in std::mem::take(&mut self.programs) {
             if let Some(c) = r.capture.take() {
                 c.after();
+            }
+            // Its chain's dispatches as run: dispatch d's groups at word `10 + 2 phases + 4 d`, past its start, to
+            // the one it reached (`ctl[1]`).
+            let slot = 10 + 2 * r.phases;
+            for d in 1..=r.ctl.get(1).min(r.chain) as usize {
+                let groups = u64::from(r.ctl.get(slot + 4 * d));
+                if groups != 0 {
+                    self.done.chained[0] += 1;
+                    self.done.chained[1] += groups;
+                    self.done.chained[2] += u64::from(groups == 1);
+                }
             }
             let flags = r.ctl.get(6);
             let done = r.ctl.get(10 + r.last);
@@ -5216,8 +5281,9 @@ impl Batch {
             }
             // Its chain's dispatches ended with a phase left (its last finisher gave the next groups): launched again,
             // where it goes on.
-            if r.ctl.get(1) == r.kit.dispatches + 1 && r.ctl.get(4) != 0 {
+            if r.ctl.get(1) == r.chain + 1 && r.ctl.get(4) != 0 {
                 self.done.relaunches += 1;
+                r.chain = r.chain.saturating_mul(2).min(r.kit.dispatches);
                 again.push((r, false));
                 continue;
             }
@@ -5652,6 +5718,24 @@ struct Slot {
     buffer: Buffer,
 }
 
+impl Slot {
+    /// Buffer `b`, whose first byte is byte `off` of block `d`, bound as the whole buffer it is a range of (a pool
+    /// region's lease is a range of its region's): every reference into the block then resolves inside the bound
+    /// buffer. Its range alone would not hold the block's other leases, and a backend whose range is a buffer of its
+    /// own (OpenCL's sub-buffer) reaches nothing past it: the join program's size scripts parked forever there, the
+    /// arena's top in another lease of the block than the one bound.
+    fn whole(d: u32, off: u64, b: &Buffer) -> Slot {
+        match off.checked_sub(b.offset()) {
+            Some(start) => {
+                let w = b.whole();
+                Slot { d, off: start, len: w.length(), buffer: w }
+            }
+            // A whole that begins before its block: the range, as it is.
+            None => Slot { d, off, len: b.length(), buffer: b.clone() },
+        }
+    }
+}
+
 impl Binds {
     /// The blocks of `bufs` (each block by its descriptor, its longest wrap bound), and of the references `named`
     /// names that none of them holds: host memory the CPU device reads where it lies (a view's directory read on the
@@ -5669,8 +5753,7 @@ impl Binds {
             // at an offset from that buffer's first byte, never before it, which a backend binding the range alone
             // (an OpenCL sub-buffer) could not reach.
             let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
-            let whole = b.whole();
-            slots.push(Slot { d, off: u64::from(off) - b.offset(), len: whole.length(), buffer: whole });
+            slots.push(Slot::whole(d, u64::from(off), b));
         }
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::UnsupportedBackend)?;
         // Host memory of a block, by a reference into it, wrapped in place for the CPU device.
@@ -5771,9 +5854,10 @@ impl Binds {
     /// place, its row written again. No record changes: each names the block, not the wrap.
     fn rewrap(&mut self, at: u64, new: &Buffer) -> Result<(), Error> {
         let (d, off) = rerail_blocks::descriptor::split(at);
+        let w = Slot::whole(d, u64::from(off), new);
         for s in self.slots.iter_mut() {
-            if s.d == d && s.off == u64::from(off) {
-                (s.len, s.buffer) = (new.length(), new.clone());
+            if s.d == d && s.off == w.off {
+                (s.len, s.buffer) = (w.len, w.buffer.clone());
             }
         }
         self.write_row();
@@ -5830,6 +5914,10 @@ struct Kit {
     phase_items: Vec<[u32; 4]>,
     /// Its chain's dispatches past its start (`PROGRAM_BUDGET`, `ProgramSizes`).
     dispatches: u32,
+    /// Its first launch's on a device that re-dispatches its indirect launches (`Pipe::redispatches`): `PROGRAM_BUDGET`,
+    /// doubled at each launch again that its chain's end took, up to `dispatches` (`Ran::chain`); `dispatches` where a
+    /// test set its budget.
+    start: u32,
     format: u32,
     uses: Vec<(Buffer, bool)>,
     hold: Vec<Held>,
@@ -6323,6 +6411,42 @@ const PK_IX_MARK: u32 = 31;
 const ROWS_ITEMS: [u32; 18] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
+/// Each phase's word saying it is quiet (1): it writes none of the count words the phases that can follow it are
+/// sized by (`Seg::count`), so where plain data is not shared within a dispatch its last group sees every count the
+/// next phase needs and finishes it in place (`join_stages`' `phase_quiet`). Its followers: the phase after it, and
+/// past it each a count of none passes over (every segment `SEG_EMPTY`). Its writes: its scatters' counts
+/// (`scatter_words`, a job's by its descriptor); a phase of a gate, a sum, a round, a size script, a scan's
+/// candidates, a set's places or a lattice fold's is never quiet (their ops, claims and words are not
+/// followed here). Measured, that costs nothing: each such phase that ran more than one group was followed by one a
+/// sharing finisher runs inline, which needs the dispatch's end here anyway.
+fn quiet_phases(phases: &[[u32; 4]], items: &[[u32; 4]], segs: &[SegAt], scatter_words: &[Vec<u64>]) -> Vec<u32> {
+    let counts = |q: usize| segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().filter(|g| g.per & !SEG_EMPTY != 0).map(|g| g.count);
+    let passed_over = |q: usize| phases[q][3] != 0 && segs[phases[q][2] as usize..(phases[q][2] + phases[q][3]) as usize].iter().all(|g| g.per & SEG_EMPTY != 0);
+    (0..phases.len())
+        .map(|p| {
+            let mut read = std::collections::HashSet::new();
+            let mut q = p + 1;
+            while q < phases.len() {
+                read.extend(counts(q));
+                if !passed_over(q) {
+                    break;
+                }
+                q += 1;
+            }
+            let quiet = items[phases[p][0] as usize..(phases[p][0] + phases[p][1]) as usize].iter().all(|it| {
+                let (kind, which) = (it[0] >> 24, (it[0] & 0xff_ffff) as usize);
+                match kind {
+                    PK_GATE | PK_SUM | PK_ROUND | PK_SIZE | PK_SCAN_PREP | PK_SET_PLACE => false,
+                    PK_LAT_HCLEAR | PK_LAT_REHASH | PK_LAT_CLEAR | PK_LAT_CLAIM | PK_LAT_BEST | PK_LAT_MERGE => false,
+                    PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_DEDUP_SCATTER => scatter_words.get(which).is_some_and(|w| w.iter().all(|w| !read.contains(w))),
+                    _ => true,
+                }
+            });
+            u32::from(quiet)
+        })
+        .collect()
+}
+
 /// A job's items in a phase as many as a count on the device needs (`join_stages`' `Seg`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -6369,6 +6493,9 @@ struct Program {
     made: Vec<std::rc::Rc<Place>>,
     /// Segments whose counts are words a size script writes (a scan level's), named late.
     seg_late: Vec<(usize, Late)>,
+    /// Each job's count words its scatter writes (`totals[out_slot]`, its stage's, its witness's write's, its dedup's),
+    /// by its descriptor: what `quiet_phases` finds a phase's scatters write.
+    scatter_words: Vec<Vec<u64>>,
     /// The view format its jobs read (0: several); none read a view.
     format: Option<u32>,
     levels: u32,
@@ -6689,6 +6816,13 @@ struct Ran {
     last: usize,
     phases: usize,
     items: u32,
+    /// Its launch's chain's dispatches past its start (`ProgP::dispatches`): the kit's, or on a device that
+    /// re-dispatches its indirect launches (each, an empty one too, a launch of every group the device holds: Apple's
+    /// OpenCL 1.2), `Kit::start` at first and twice the last at each launch again that its chain's end took, up to
+    /// the kit's. There a dispatch past the chain's end is not free, and a short chain's launch of `PROGRAM_DISPATCHES`
+    /// cost a second; elsewhere (Metal's, CUDA's device-side enqueue, WebGPU's indirect dispatch) it is, and the kit's
+    /// are encoded. 0 before its first launch.
+    chain: u32,
     kit: Kit,
     /// What its jobs reach, held from its launch until it is dropped, its work done (decision 0491 step 2): the
     /// submission that held them since they were queued (`Pass::hold_for_later`) is committed before its first chain,

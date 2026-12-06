@@ -302,7 +302,7 @@ mod ctl {
     pub const QP_WANT: usize = 2;
     pub const QP_SHORT: usize = 3;
     /// A queue item's longs: the slots, then a candidate's place.
-    pub const ITEM: usize = crate::class::SLOTS + 1;
+    pub const ITEM: usize = crate::class::DEVICE_SLOTS + 1;
     /// A threadgroup's threads (`JOIN_TG`).
     pub const TG: usize = 256;
 }
@@ -333,7 +333,7 @@ impl ClassPart {
     /// A value's read (a slot of the binding, or a constant among the record's).
     fn val(&mut self, n: &mut usize, v: Val) -> Result<u32, &'static str> {
         match v {
-            Val::Slot(k) if k >= crate::class::SLOTS => Err("a slot past a class's"),
+            Val::Slot(k) if k >= crate::class::DEVICE_SLOTS => Err("a slot past a class's"),
             Val::Slot(k) => Ok(SLOT << 30 | k as u32),
             Val::Const(c) => Ok(CONST << 30 | self.konst(n, c)?),
         }
@@ -364,7 +364,7 @@ impl ClassPart {
     pub fn made_text(x: Opnd, make: Make, to: usize, found: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a made text into a slot past a class's");
         }
         let (m, y, z) = match make {
@@ -438,7 +438,7 @@ impl ClassPart {
     pub fn func_text(f: TextFn, x: Opnd, y: Option<Opnd>, n0: Option<Val>, n1: Option<Val>, to: usize, found: bool, test: bool, kept: Option<(u32, Val)>) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -460,7 +460,7 @@ impl ClassPart {
     pub fn func_num(f: NumFn, x: Opnd, y: Option<Opnd>, to: usize, test: bool) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         p.opnd(&mut n, 0, Some(x))?;
@@ -627,7 +627,7 @@ impl ClassPart {
         if by.len() > 16 {
             return Err("a string join ordered by more columns than a part's record holds");
         }
-        if to >= crate::class::SLOTS {
+        if to >= crate::class::DEVICE_SLOTS {
             return Err("a function into a slot past a class's");
         }
         let mut n = 0;
@@ -762,7 +762,7 @@ impl ClassPart {
     /// Its head's made texts, in slots `slots` (`cp_head_texts`): each the atom it is, else one value a content in the
     /// launch's arena, which the host names (`StratumRan::arena`).
     pub fn head_texts(mut self, slots: &[usize]) -> Result<ClassPart, &'static str> {
-        if slots.len() > 12 || slots.iter().any(|&s| s >= crate::class::SLOTS) {
+        if slots.len() > crate::class::DEVICE_SLOTS || slots.iter().any(|&s| s >= crate::class::DEVICE_SLOTS) {
             return Err("more made texts in a head than an emit's record holds");
         }
         for (k, &x) in slots.iter().enumerate() {
@@ -776,7 +776,7 @@ impl ClassPart {
     pub fn emit_of(rel: u64, cols: &[Val]) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
-        if cols.len() > crate::class::SLOTS {
+        if cols.len() > crate::class::DEVICE_SLOTS {
             return Err("more columns than an emit's queue item holds");
         }
         p.rel = rel;
@@ -1324,7 +1324,7 @@ pub struct HeadRun<'a> {
 
 /// The most probes a chain into a lattice head has: its phases one a probe, its distinct one and the merge
 /// (`cp_lat_merge`), within the control words' 8 (`CTL_DONE`'s).
-pub const LATTICE_PROBES: usize = 5;
+pub const LATTICE_PROBES: usize = rerail_join_gen::LATTICE_PROBES;
 
 /// A lattice head's fold (the program's `LatCode`): its code (0 min, 1 max, 2 flat, 3 shortlex_min, its values
 /// texts), its top, and the changes past which min's or max's value widens to its top.
@@ -1522,7 +1522,7 @@ impl Launch {
         let mut preps = Vec::with_capacity(rules.len());
         for r in rules {
             let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-            let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+            let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
             if parts.len() != chain.len() + 1 {
                 return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
             }
@@ -1911,7 +1911,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     let mut preps = Vec::with_capacity(all.len());
     for r in &all {
         let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-        let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
+        let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
         if parts.len() != chain.len() + 1 {
             return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
         }
@@ -2447,11 +2447,22 @@ pub fn offset(block: &Block, rel: &Relation) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parts::{EmitSetup, FilterSetup, Out, ProbeSetup, ScanSetup};
+    use crate::parts::over::{probe, probe_binding, scan as scan_of};
+    use crate::parts::{EmitSetup, FilterSetup, Group, OneRun, Out};
     use crate::{Anti, Filter, Join, Probe, Scan, Semi};
     use rerail_blocks::block::kind;
     use rerail_blocks::relation::{RelW, RelationW, Spec};
     use std::sync::Mutex;
+
+    /// The host's slots of a device class are the kernels' (`CP_SLOTS`): the queues' pool is sized by its items of
+    /// `ITEM` words, and the kernels place them `CP_ITEM` words apart. 12 against the kernels' 16 put a launch's last
+    /// items past the pool's end, into the distinct tables after it, whose probes then read rows at their words.
+    #[test]
+    fn the_device_slots_are_the_kernels() {
+        let src = include_str!("parts.uglykl");
+        assert!(src.contains(&format!("#define CP_SLOTS {}u\n", crate::class::DEVICE_SLOTS)), "CP_SLOTS is DEVICE_SLOTS ({})", crate::class::DEVICE_SLOTS);
+        assert!(src.contains("#define CP_ITEM (CP_SLOTS + 1u)\n") && ctl::ITEM == crate::class::DEVICE_SLOTS + 1, "an item is its slots and a place");
+    }
 
     /// Whether the process has a GPU to run a class on (the CPU's device runs none: its classes are the CPU's). A Mac
     /// always has one: a test there that ran no kernel fails.
@@ -2541,11 +2552,11 @@ mod tests {
         let from: usize = std::env::var("RERAIL_CLASS_COMPILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         // A chain of the device's parts alone has a kernel (`join-lab gen-classes`' `DEVICE_PARTS`).
         let has = |i: usize| include_str!("classes.uglykl").contains(&format!("#ifdef CLASS_{i}\n"));
-        let failed: Vec<String> = (from..crate::classes::BUILT.len())
+        let failed: Vec<String> = (from..crate::classes::KERNELS.len())
             .filter(|&i| has(i))
-            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::BUILT[i])))
+            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::KERNELS[i])))
             .collect();
-        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::BUILT.len()).filter(|&i| has(i)).count(), failed.join("\n"));
+        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::KERNELS.len()).filter(|&i| has(i)).count(), failed.join("\n"));
     }
 
     #[test]
@@ -2928,8 +2939,7 @@ mod tests {
 
     /// The store's hash of a text (`rerail_atoms::hash_str`'s), the one its atoms' tables are keyed by.
     fn store_hash(b: &[u8]) -> u64 {
-        use std::hash::BuildHasher;
-        foldhash::quality::FixedState::with_seed(0x005E_ED71).hash_one(std::str::from_utf8(b).expect("a text"))
+        rerail_blocks::atoms::text_hash(b)
     }
 
     /// The text parts on the device (`MadeText`, `TextIs`, `TextOp`, a site of atoms' ids): each case's rows the CPU
@@ -2959,7 +2969,7 @@ mod tests {
         let n = 4_000i64;
         let rows: Vec<i64> = (0..n).flat_map(|i| [i, 1 + i % 14, 1 + (i / 14) % 14, (i % 41) - 20]).collect();
         let a = relation(&ab, 4, &rows, false);
-        let scan = || ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let scan = || scan_of(a, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
         let binds = RowProg { binds: (0..4).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
         let (x, y, num) = (Val::Slot(1), Val::Slot(2), Val::Slot(3));
         let k = |s: &str| Val::Const(id(s));
@@ -2982,16 +2992,16 @@ mod tests {
             let emit = EmitSetup { slots: slots.clone(), out: &out };
             let book = Book::of_ids();
             let made = MadeTextSetup::new(atoms, book.clone(), mx, make, 4);
-            let made = if found { made.found(store_hash) } else { made };
+            let made = if found { made.found() } else { made };
             match cmp {
-                None => Join::<(Scan, MadeText, crate::Emit)>::run::<5>(&scan(), &made, &emit),
+                None => Join::<(Scan<OneRun>, MadeText, crate::Emit)>::run::<5>(&scan(), &made, &emit),
                 Some((Opnd::Made(Val::Slot(4)), Opnd::Sym(yy), 0, keep, false)) => {
                     let is = TextIsSetup::new(atoms, 4, 4, yy, 0, keep).of_book(book.clone());
-                    Join::<(Scan, MadeText, crate::TextIs, crate::Emit)>::run::<5>(&scan(), &made, &is, &emit)
+                    Join::<(Scan<OneRun>, MadeText, crate::TextIs, crate::Emit)>::run::<5>(&scan(), &made, &is, &emit)
                 }
                 Some((cx, cy, op, keep, split)) => {
                     let t = TextOpSetup { atoms, book: book.clone(), x: cx, y: cy, op, keep, split, host: false, unheld: Default::default() };
-                    Join::<(Scan, MadeText, TextOp, crate::Emit)>::run::<5>(&scan(), &made, &t, &emit)
+                    Join::<(Scan<OneRun>, MadeText, TextOp, crate::Emit)>::run::<5>(&scan(), &made, &t, &emit)
                 }
             }
             let want = cpu_rows(&out);
@@ -3027,7 +3037,7 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let filter = FilterSetup::new(three_and_less());
-        Join::<(Scan, Filter, crate::Emit)>::run::<3>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &filter, &EmitSetup { slots: vec![0, 2], out: &out });
+        Join::<(Scan<OneRun>, Filter, crate::Emit)>::run::<3>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &filter, &EmitSetup { slots: vec![0, 2], out: &out });
         let want = cpu_rows(&out);
         assert!(!want.is_empty());
         let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -3063,11 +3073,11 @@ mod tests {
         let db = Block::anon(kind::FACTS, 16 << 20);
         let d = relation(&db, 2, &[12, 0, 199, 0, 401, 1], true);
         let out = Out::new(3, 16);
-        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
-        let p1 = ProbeSetup::<5>::binding(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
-        let p2 = ProbeSetup::<5>::binding(c, 0, vec![(Val::Slot(3), 0)], &[(1, 4)]);
-        let anti = ProbeSetup::<5>::binding(d, 0, vec![(Val::Slot(4), 0)], &[]);
-        Join::<(Scan, Probe, Probe, Anti, crate::Emit)>::run::<5>(&scan, &p1, &p2, &anti, &EmitSetup { slots: vec![0, 3, 4], out: &out });
+        let scan = scan_of(a, &[(0, 0), (1, 1), (2, 2)]);
+        let p1 = probe_binding::<5>(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
+        let p2 = probe_binding::<5>(c, 0, vec![(Val::Slot(3), 0)], &[(1, 4)]);
+        let anti = probe_binding::<5>(d, 0, vec![(Val::Slot(4), 0)], &[]);
+        Join::<(Scan<OneRun>, Probe<Group>, Probe<Group>, Anti<Group>, crate::Emit)>::run::<5>(&scan, &p1, &p2, &anti, &EmitSetup { slots: vec![0, 3, 4], out: &out });
         let want = cpu_rows(&out);
         assert!(want.len() > 1_000);
         let hb = Block::anon(kind::FACTS, 64 << 20);
@@ -3104,8 +3114,8 @@ mod tests {
         let e = relation(&eb, 2, &[3, 9, 5, 9, 3, 8], true);
         let out = Out::new(3, 16);
         let filter = FilterSetup::new(three_and_less());
-        let semi = ProbeSetup::<3>::binding(e, 0, vec![(Val::Slot(1), 0)], &[]);
-        Join::<(Scan, Semi, Filter, crate::Emit)>::run::<3>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &semi, &filter, &EmitSetup { slots: vec![0, 1, 2], out: &out });
+        let semi = probe_binding::<3>(e, 0, vec![(Val::Slot(1), 0)], &[]);
+        Join::<(Scan<OneRun>, Semi<Group>, Filter, crate::Emit)>::run::<3>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &semi, &filter, &EmitSetup { slots: vec![0, 1, 2], out: &out });
         let want = cpu_rows(&out);
         assert!(!want.is_empty());
         let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -3141,8 +3151,8 @@ mod tests {
         for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
             let col = (kind != 0).then_some(1);
             let out = Out::new(2, 16);
-            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None, folds: Default::default() };
-            Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
+            let agg = crate::parts::AggSetup { probe: probe::<4>(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None, folds: Default::default() };
+            Join::<(Scan<OneRun>, crate::parts::Agg<Group>, crate::Emit)>::run::<4>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
             let want = cpu_rows(&out);
             assert!(!want.is_empty(), "fold {kind}");
             let hb = Block::anon(kind::FACTS, 16 << 20);
@@ -3172,8 +3182,8 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let read = |s| Read { src: Src::Slot(s), doc: false };
-        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)], docs: None };
-        Join::<(Scan, crate::Map, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
+        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)] };
+        Join::<(Scan<OneRun>, crate::Map, crate::Emit)>::run::<4>(&scan_of(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
         assert_eq!(out.len(), 5_000);
         let held_rows = [0, 0, 1, 1, 2, 2, 6, 4, 9, 9];
         let gb = Block::anon(kind::FACTS, 16 << 20);

@@ -1,0 +1,76 @@
+// A test kernel of rerail-ukl-aot: an item's word handed to the slot whose words it falls in, as the delta
+// operations' clear phase (`rerail_delta_exec::ukl::header_kernels`, `op::CLEAR`) hands each item a word of a begun
+// runs block's index. Each slot is a block in `mem`: its index's first word at `mem[blk]`, its words at
+// `mem[blk + 1]`; a slot is cleared when its bit in `args.bits` is set. Each item clears its word: every index word
+// of the slots whose bits are set ends zero, every other word as it was.
+//
+// Its forms, a kernel each:
+// - `slots_ret`: each slot's block returns the lanes that wrote, the rest take its words off their item (the clear
+//   phase's first form).
+// - `slots_chain`: the slots' running offsets, then one chain of `else if`s (its second form).
+// - `slots_each`: as many items as the largest index; each clears its word in every slot that has it (the committed
+//   form).
+
+#include <ukl/backend.h>
+
+typedef struct SlotsArgs { uint32_t n, bits, a, b; } SlotsArgs;
+UKL_REFLECT_STRUCT(SlotsArgs, n, bits, a, b)
+
+// Slot `blk`'s index words where bit `k` of `bits` is set, else none.
+UKL_INLINE uint32_t slot_words(UKL_GLOBAL const uint32_t* mem, uint32_t bits, uint32_t k, uint32_t blk)
+{
+    return ((bits >> k) & 1u) != 0u ? mem[blk + 1u] : 0u;
+}
+
+UKL_DEFINE_KERNEL(slots, slots_ret,
+               RWBUFFER, uint32_t,  mem,  "[args.n]",
+               ARGS,     SlotsArgs, args, ,
+               GID0,     uint32_t,  i,    )
+{
+    if (i >= args.n) return;
+    uint32_t w = i;
+    {
+        uint32_t n = slot_words(mem, args.bits, 0u, args.a);
+        if (w < n) {
+            mem[mem[args.a] + w] = 0u;
+            return;
+        }
+        w -= n;
+    }
+    {
+        uint32_t n = slot_words(mem, args.bits, 1u, args.b);
+        if (w < n) {
+            mem[mem[args.b] + w] = 0u;
+            return;
+        }
+        w -= n;
+    }
+}
+
+UKL_DEFINE_KERNEL(slots, slots_chain,
+               RWBUFFER, uint32_t,  mem,  "[args.n]",
+               ARGS,     SlotsArgs, args, ,
+               GID0,     uint32_t,  i,    )
+{
+    if (i >= args.n) return;
+    uint32_t w = i;
+    uint32_t from0 = 0u;
+    uint32_t from1 = from0 + slot_words(mem, args.bits, 0u, args.a);
+    uint32_t from2 = from1 + slot_words(mem, args.bits, 1u, args.b);
+    if (w < from1) {
+        mem[mem[args.a] + (w - from0)] = 0u;
+    } else if (w < from2) {
+        mem[mem[args.b] + (w - from1)] = 0u;
+    }
+}
+
+UKL_DEFINE_KERNEL(slots, slots_each,
+               RWBUFFER, uint32_t,  mem,  "[args.n]",
+               ARGS,     SlotsArgs, args, ,
+               GID0,     uint32_t,  i,    )
+{
+    if (i >= args.n) return;
+    uint32_t w = i;
+    if (w < slot_words(mem, args.bits, 0u, args.a)) mem[mem[args.a] + w] = 0u;
+    if (w < slot_words(mem, args.bits, 1u, args.b)) mem[mem[args.b] + w] = 0u;
+}

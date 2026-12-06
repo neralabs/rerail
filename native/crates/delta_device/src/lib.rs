@@ -50,6 +50,7 @@ unsafe impl rerail_gpu::Pod for PhaseP {}
 /// The phases a launch runs at most, and the control words (`<ukl/delta/op.h>`: `DELTA_PHASES`, `DELTA_CTL_WORDS`:
 /// each phase's count, whether it runs, its grid, its turns run).
 const PHASES: usize = 32;
+const _: () = assert!(rerail_delta_exec::op::INDEX_PHASE as usize == PHASES - 1, "the index phase is the last slot");
 const CTL_WORDS: usize = 6 * PHASES;
 const TURNS_AT: usize = 5 * PHASES;
 /// The meter's words: each slot's capacity, need and front, the refusal and whether it overflowed; then the control
@@ -405,8 +406,12 @@ impl GpuBound {
             run = run.buffer("blkd", &self.descs);
             run.run(&[1], &[one]).map_err(|e| format!("{entry} delta_guard: {e}"))?;
         }
+        // Where groups of a dispatch do not share plain data, the operation's index phase after each dispatch that may
+        // write pairs (`op::INDEX`): a pair's value indexed a launch after its cells were written.
+        let index = !rerail_gpu::device::shares_within_dispatch() && program.function(&format!("{entry}_{}", rerail_delta_exec::op::INDEX)).is_ok();
         for (k, ph) in phases.iter().enumerate() {
             let name = format!("{entry}_{}", ph.name);
+            let indexes = index && ph.name != rerail_delta_exec::op::HEADER && ph.name != rerail_delta_exec::op::CLEAR;
             let at = std::time::Instant::now();
             {
                 let qr: &ComputeQueue = q;
@@ -429,6 +434,12 @@ impl GpuBound {
                 kernel(&format!("{name}_items"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_items: {e}"))?;
                 for _ in 0..ph.turns {
                     kernel(&name, k, ph.group)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{name}: {e}"))?;
+                    if indexes {
+                        let (ix, at) = (rerail_delta_exec::op::INDEX_PHASE as usize, format!("{entry}_{}", rerail_delta_exec::op::INDEX));
+                        kernel(&format!("{at}_items"), ix, false)?.run(&[1], &[one]).map_err(|e| format!("{at}_items: {e}"))?;
+                        let grid = 4 * (w * STATE_WORDS + ix * WIDE_WORDS) as u64;
+                        kernel(&at, ix, false)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{at}: {e}"))?;
+                    }
                     if ph.rounds {
                         kernel(&format!("{name}_again"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_again: {e}"))?;
                     }
@@ -550,6 +561,10 @@ impl GpuBound {
     fn check(&self, entry: &str, phases: &[DevicePhase], rooms: &[Meter]) -> Result<(), String> {
         if phases.len() > PHASES {
             return Err(format!("{entry}: {} phases, past the device's {PHASES}", phases.len()));
+        }
+        // The last phase slot is the index phase's (`op::INDEX_PHASE`) where groups do not share plain data.
+        if phases.len() > rerail_delta_exec::op::INDEX_PHASE as usize && !rerail_gpu::device::shares_within_dispatch() {
+            return Err(format!("{entry}: {} phases, past the device's {} beside its index phase", phases.len(), rerail_delta_exec::op::INDEX_PHASE));
         }
         if rooms.len() != self.wide.0 {
             return Err(format!("{entry}: {} meters for {} instances", rooms.len(), self.wide.0));

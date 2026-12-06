@@ -281,6 +281,8 @@ pub struct Table<'a> {
     written: &'a [u64],
     /// Where the launch's state reads are counted (`Reach::reads`): the executor's validation mode's.
     reads: Option<&'a core::sync::atomic::AtomicU64>,
+    walked: Option<&'a core::sync::atomic::AtomicU64>,
+    unfolded: Option<&'a core::sync::atomic::AtomicU64>,
 }
 
 impl<'a> Table<'a> {
@@ -297,12 +299,31 @@ impl<'a> Table<'a> {
                 d.id
             );
         }
-        Table { rows, pins, written, reads: None }
+        Table { rows, pins, written, reads: None, walked: None, unfolded: None }
     }
 
     /// The same table, every state chained through it counting its reads into `reads`.
     pub fn counting(self, reads: &'a core::sync::atomic::AtomicU64) -> Table<'a> {
         Table { reads: Some(reads), ..self }
+    }
+
+    /// The same table, the rows its launch's probes and walks examine counted into `walked` (P1's touched rows).
+    pub fn walking(self, walked: &'a core::sync::atomic::AtomicU64) -> Table<'a> {
+        Table { walked: Some(walked), ..self }
+    }
+
+    /// The same table, its probes' reads of versions no fold has removed yet counted into `unfolded` (the trace's
+    /// log-structured work, `Reach::unfolded`).
+    pub fn unfolding(self, unfolded: &'a core::sync::atomic::AtomicU64) -> Table<'a> {
+        Table { unfolded: Some(unfolded), ..self }
+    }
+
+    /// `n` rows walked, where the table counts them (a walk of a relation's rows that is no probe of a state: a
+    /// change's ids, a round's runs).
+    pub fn walk(&self, n: u64) {
+        if let Some(r) = self.walked {
+            r.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// `n` reads counted, where the table counts them (a read of a block that is no trace's state: a cache's
@@ -342,5 +363,11 @@ impl Reach for Table<'_> {
     }
     fn reads(&self) -> Option<&core::sync::atomic::AtomicU64> {
         self.reads
+    }
+    fn walked(&self) -> Option<&core::sync::atomic::AtomicU64> {
+        self.walked
+    }
+    fn unfolded(&self) -> Option<&core::sync::atomic::AtomicU64> {
+        self.unfolded
     }
 }

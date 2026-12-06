@@ -993,10 +993,11 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     (Some(_), Step::Atom { binds, .. }) => {
                         // Only an input's atom carries its lookups' blocks (`Kind::Atom::looks`): an own relation's
                         // stage (`Kind::Own`) leaves its tests to their own stages.
-                        let looking = own.is_none().then(|| rowcode::fused_looking(binds, after, j.lookups.get(i + 1..).unwrap_or(&[]), &calls, mj::WITNESS_PROBES)
+                        let plain = &j.plain.steps[i + 1..];
+                        let looking = own.is_none().then(|| rowcode::fused_looking(binds, plain, j.lookups.get(i + 1..).unwrap_or(&[]), &|at| calls(&after[at]), mj::WITNESS_PROBES)
                             .filter(|f| !f.tests.is_empty())
                             .and_then(|f| Some((look_blocks(j, &f, after)?, f)))).flatten();
-                        looking.or_else(|| rowcode::fused_calling(binds, after, &calls).filter(|f| !f.calls.is_empty()).map(|f| (Vec::new(), f)))
+                        looking.or_else(|| rowcode::fused_calling(binds, plain, &|at| calls(&after[at])).filter(|f| !f.calls.is_empty()).map(|f| (Vec::new(), f)))
                     }
                     _ => None,
                 };
@@ -1383,7 +1384,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
                     .unwrap_or(j.steps.len());
                 // With the calls after them the stage computes (`device_call`): its rows are bindings, no view's.
-                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred, false));
+                let fused = rowcode::fused_calling(&slots, &j.plain.steps[i..stop], &|at| device_call(j, &j.steps[i + at], false, nodes.as_ref(), &deferred, false));
                 let Some(f) = fused else { return Err(format!("{} has no device form", step_name(step))) };
                 let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
                 program(&mut d, &f, mj::LEFT, &j.steps[i..stop])?;
@@ -3929,6 +3930,9 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
     // A wave holds its strata's buffers to the level's end: with the budget's headroom gone (the wave's own leases
     // count, `device_bytes_left`), this stratum runs in a submission of its own, whose buffers go back when it ends.
+    // Idle pooled buffers count there as held, so room is made of them first: buffers other work left idle (a
+    // stratum run before, another lane's) are not the wave's spent budget.
+    rerail_accel::gpu::shared::trim_idle_for(headroom());
     if mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
         #[cfg(feature = "test-hooks")]
@@ -5457,6 +5461,9 @@ fn tally(rep: &mut Report, done: &mj::Done) {
     rep.room_remaps += done.room_remaps;
     rep.maps_grown += done.maps_grown;
     rep.taken += done.taken;
+    rep.chained += done.chained[0];
+    rep.chained_groups += done.chained[1];
+    rep.chained_one += done.chained[2];
     rep.programs += done.programs;
     if done.launch_items != 0 {
         rep.launch_items = if rep.launch_items == 0 { done.launch_items } else { rep.launch_items.min(done.launch_items) };

@@ -8,7 +8,7 @@ use crate::dir::{BlockId, Directory};
 use crate::op::Runner;
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::BODY_AT;
-use rerail_blocks::layer::{ShapeW, begin_runs, runs_bytes};
+use rerail_blocks::layer::{ShapeW, begin_runs, clear_runs_index, runs_bytes};
 
 /// A plan's relations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,10 +59,16 @@ impl Plan {
             end = o + section_bytes(&s.shape, s.rows.len());
         }
         // Its sections' rows are facts, read as runs blocks' are (AD-004).
-        let block = ops.input(dir, kind::FACTS, end - BODY_AT, |b| {
+        let block = dir.make(kind::FACTS, (end - BODY_AT).max(8));
+        // Each section's index cleared where the block's memory may hold earlier bytes (fresh memory reads zero).
+        let dirty = dir.block(block).is_some_and(|b| b.holds_earlier());
+        let block = ops.fill_input(dir, block, |b| {
             for (s, &o) in sections.iter().zip(&at) {
                 let region = &mut b[o..o + section_bytes(&s.shape, s.rows.len())];
                 begin_runs(region, &s.shape);
+                if dirty {
+                    clear_runs_index(region);
+                }
                 let first = rerail_blocks::layer::runs_claim_in(region, s.rows.len() as u32).expect("a section's room: its rows");
                 for (i, (row, diff)) in s.rows.iter().enumerate() {
                     rerail_blocks::layer::runs_set_in(region, first + i as u32, row, *diff);

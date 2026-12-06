@@ -1,0 +1,11 @@
+// The rolling cache's turn (`<ukl/reads/tape_f16z.h>`'s `clif_tc_turn`): the system's one-group step between two
+// dispatches that read the cache, where plain data is not shared within a dispatch (WebGPU).
+#include <ukl/reads/tape_z.h>
+
+UKL_DEFINE_KERNEL(explorer, cache_turn,
+                  RWBUFFER, uint8_t,  zc,  "[n]",
+                  LID0,     uint32_t, lid, ,
+                  LSZ0,     uint32_t, lsz, )
+{
+    clif_tc_turn(zc, lid, lsz);
+}

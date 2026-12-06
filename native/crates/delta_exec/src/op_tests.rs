@@ -269,7 +269,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     // The directory's side alone: held, and nothing written in c.
     let d = dir.make(kind::FACTS, 64);
     dir.refer(d, b, BODY_AT).unwrap();
-    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_none(), "the directory writes no reference table");
+    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_some_and(|r| r.is_empty()), "the directory writes no reference: its table stays the new block's empty one");
     dir.release(d);
     ops.refer(&mut dir, c, &[(b, BODY_AT)]).unwrap();
     let e = ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap_err();
@@ -398,7 +398,7 @@ fn a_twin_fits_its_signature() {
 #[test]
 fn params_give_ukl_their_layout() {
     let u = ParamsLayout::of::<rerail_delta_twins::trace::MergeP>().ukl();
-    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n} MergeP;"), "{u}");
+    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n    uint32_t sym;\n} MergeP;"), "{u}");
     assert!(u.contains("UKL_OFFSETOF(MergeP, below) == 8"), "{u}");
     assert_eq!(Mode::Read.ukl(), "ROBUFFER");
     assert_eq!(Mode::Scratch.ukl(), "RWBUFFER");

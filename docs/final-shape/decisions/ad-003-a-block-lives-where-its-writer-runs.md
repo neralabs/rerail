@@ -37,7 +37,7 @@ device the directory makes every block in the device's memory (`Kernels::memory`
 
 **A block is born in its writer's domain.** In a domain of its own, a launch places every block it reaches before it
 binds them (`op::place`, `Directory::place`): a copy in the device's memory (`region::DeviceCopy`, private storage),
-zeroed on the device, sized to the block's capacity. A write leaves the latest version there. A block read there goes
+handed over as it lies (nothing fills it: amended 2026-12-03, below), sized to the block's capacity. A write leaves the latest version there. A block read there goes
 up once a version. When a block's capacity grows (`Directory::grow`), its copies grow on the device
 (`Region::grow_copies`, `Mirror::grown`), nothing through the host. A copy holds its block's capacity and moves whole:
 a kernel writes anywhere within it, past the block's used bytes too (`order` appends at its cache's own cursor).
@@ -109,7 +109,9 @@ on the CPU `twin_header`, on a device `<name>_header`, generated from the same r
 `<ukl/delta/op.h>`'s `delta_refer`, `delta_runs_shape_of` and `delta_begin_runs`). It is charged as any phase's turn.
 An operation whose signature declares no header rows has an empty header phase, and nothing is dispatched for it.
 
-- **References.** `Directory::refer` keeps the directory's own record (the referred block held, frozen, fixed, at most
+- **References.** A new block's reference table is written empty as the directory adopts it (its mark, no
+  references: `Directory::adopt_new`), so a chunk taken again never shows an earlier block's table.
+  `Directory::refer` keeps the directory's own record (the referred block held, frozen, fixed, at most
   `MAX_REFS`, 32-bit offsets) and writes nothing. The reference table is the operation's: `consolidate` and `merge`
   write their layer's reference to the layer below; `refs` (no phase but the header) writes a block's whole table
   (`Runner::refer`: k0's holders, the docs block, the pins block). `refs` reads a table only where its writer wrote
@@ -119,14 +121,17 @@ An operation whose signature declares no header rows has an empty header phase, 
   nothing and records nothing else. The directory records whether a block was begun (`Directory::begun`). A launch
   that writes a `RUNS` slot whose block is not begun begins it: a bit in its params' tail (`op::with_begins`, a word
   at `begins_at`), and its header phase writes the header from the row's shape and the block's length (the
-  descriptor's). A runs block the host fills with its own rows (RunsW pushes: AD-003 rule 4's inputs, which A5 moves
+  descriptor's). Its index (the slots' keys and nets, the key columns' buckets: `runs_index`) is cleared by the clear
+  phase after the header (`op::CLEAR`, a word an item), only for a block whose memory may hold earlier bytes: the
+  params' tail's second word (`Block::holds_earlier`, or a copy in a domain of the device's own). The host's begins
+  (`runs_pin`, the plan block's sections) clear it the same way (`clear_runs_index`). A runs block the host fills with its own rows (RunsW pushes: AD-003 rule 4's inputs, which A5 moves
   into the plan block) is begun by its filler, at that write pin (`Directory::runs_pin(id, shape, ..)`, marked
   `host point: launch`). `Runs::new` asserts the runs mark. A runs block nothing began is never read: its commit
   commits nothing (`Trace::commit_wide`), and every reader asks `begun` first (an operator's output and asks,
   `Out::room`, the leaves, L1's selection and runs, `drop_parts`, `facts`).
 - **Control and docs blocks.** The host's own inputs enter once, as a launch's input (`Runner::input`: the load plan,
-  the parse control, intern's names). A control block an operation fills starts zero, as made (`answer_load`'s
-  counts). `docs_of` opens its docs block itself. With no rows, `DocsIn::launch` launches nothing and says so
+  the parse control, intern's names). A control block whose counts an operation adds to has them written zero as
+  it enters, by the host (`answer_load`'s counts, through `Runner::input`), never read from the memory as made. `docs_of` opens its docs block itself. With no rows, `DocsIn::launch` launches nothing and says so
   (`DocsOf::opened`, `DocsIn::written`): the docs block is not read, and a `k0_pass` over it is refused.
 - **intern's symbols block** holds only what intern computes: the path's and module's symbols, then each node's
   symbol (`PATH_SYM_AT`, `MODULE_SYM_AT`, `NODES_AT`, 8 bytes a node). It has no header of its own. The node count is
@@ -141,6 +146,14 @@ sealed keeps its whole body. The freeze's 8-byte read of A2 is gone. A block's f
 whole, with its seal beside it (`FactsFn`'s `sealed`): intern's symbols block counts its nodes by it; a layer's body is
 its header alone, its rows past it. The meter is the launch's word the runner reads
 already; A3's answer block takes these lengths into its let-go list.
+
+**Amended 2026-12-03: nothing is zeroed as it is handed over.** The port's region chunks (0749 3'a) hand memory
+out again, so a structure that read zero as its empty state read an earlier block's bytes. Each now writes its own
+clear state where its memory is not fresh, and nothing else is zeroed: the directory no longer clears a new block's
+body (`adopt_new`) or a grown one (`grow_body`), a device copy (`DeviceCopy::new`) and the device's own memory
+(`DeviceMemory::new`, which no longer says it reads zero) are not filled, and the runs index (the clear phase), the
+reference table (written empty), `answer_load`'s counts and the atoms table (`AtomsW::lay_out`: its root written
+whole, its slots cleared where used) write their own.
 
 ## A5, B6, A3, A1, B3, B8, C2, A6: built so far
 

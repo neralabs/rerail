@@ -644,9 +644,16 @@ pub struct Case {
 
 /// A version's check against its operation's reference: made only by `Registry::check`, and the only way a version
 /// other than the reference is registered.
+#[derive(Clone, Copy)]
 pub struct Checked {
     op: OpId,
     name: &'static str,
+}
+
+impl Checked {
+    pub(crate) fn matches(&self, op: OpId, name: &'static str) -> bool {
+        self.op == op && self.name == name
+    }
 }
 
 /// The operations and their versions.
@@ -945,7 +952,8 @@ impl Runner {
         self.fill_input(dir, id, fill)
     }
 
-    fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+    /// Block `id`, just made, filled by `fill` through a write pin; let go when it cannot be pinned.
+    pub(crate) fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
         let b = dir.block(id).expect("just made");
         let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true);
         match pinned {
@@ -1359,8 +1367,10 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
     if wide.len() > MAX_WIDE {
         return Err(format!("{}: a launch of {} instances, past {MAX_WIDE}", sig.name, wide.len()));
     }
-    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers.
-    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() || begun { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() };
+    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers. A
+    // device with a domain of its own runs it over copies there, whose memory may hold earlier bytes.
+    let copied = device.is_some_and(|d| d.domain() != 0);
+    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() || begun { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p, copied)).collect() };
     let with: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() || begun { p } else { t })).collect();
     let wide = &with[..];
     // Items that are not independent run whole and in order, whatever tiling is asked: only an operation that says
@@ -1413,7 +1423,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                 let ns = sig.slots.len();
                 let (pins, table) = launch.parts();
                 // The validation mode: every state the twin reads through the table counts its reads.
-                let table = if dir.validating() { table.counting(dir.state_reads()) } else { table };
+                let table = if dir.validating() { table.counting(dir.state_reads()).walking(dir.state_walked()).unfolding(dir.state_unfolded()) } else { table };
                 let held: Vec<std::sync::Arc<rerail_blocks::block::Block>> = pins.iter().map(|p| std::sync::Arc::clone(p.block())).collect();
                 let blocks: Vec<&rerail_blocks::block::Block> = held.iter().map(|b| &**b).collect();
                 let mut out = Vec::with_capacity(run.len());
@@ -1427,6 +1437,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                         charge_header(sig, dir, reran == 0)?;
                         twin_header(sig, &mut ctx);
                     }
+                    crate::dir::turn_params(params);
                     let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
                     let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
                     // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
@@ -1455,7 +1466,11 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
-                    dir.account(sig.name, "reads", true, 0, dir.work_word_reads(w)?);
+                    let (reads, walked, unfolded) = dir.work_word_reads(w)?;
+                    // A launch run again at the capacity it needed: its rows walked the run's that completes (`drive`).
+                    let rerun = drove.as_ref().is_ok_and(|d| d.iter().any(|d| matches!(d, Drove::Rerun(_))));
+                    dir.account(sig.name, "reads", crate::dir::Turn { first: true, reads, walked: if rerun { 0 } else { walked }, ..Default::default() });
+                    dir.account_unfolded(sig.name, "reads", if rerun { 0 } else { unfolded });
                 }
                 drove?
             }
@@ -1715,7 +1730,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = answer.as_ref().err().cloned();
         if let (Ok(a), true) = (&answer, dir.validating()) {
-            dir.account("batch", "launches", false, u64::from(a.launches), 0);
+            dir.account("batch", "launches", crate::dir::Turn { items: u64::from(a.launches), ..Default::default() });
         }
         // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
         // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
@@ -1823,13 +1838,16 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
         (turns, items)
     } else {
         charge_header(sig, dir, first)?;
-        (&turns[1..], &items[1..])
+        let n = if sig.runs.is_empty() { 1 } else { 2 };
+        (&turns[n..], &items[n..])
     };
+    // A launch that stopped at a slot's capacity runs again: its phases' items are its stopped runs' (`drive`).
+    let stopped = rooms.iter().any(|r| r.fault.is_none() && !r.no_needs());
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0);
+                dir.account(sig.name, p.name, crate::dir::Turn { first: first && t == 0, items: if t == 0 && !stopped { m } else { 0 }, stopped: stopped && t == 0, ..Default::default() });
             }
         }
     }
@@ -1873,18 +1891,33 @@ fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevi
 /// references (AD-003 A4: `<name>_header`, one item), then its own.
 fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
     let header = sig.has_header().then_some(DevicePhase { name: HEADER, group: false, turns: 1, rounds: false });
-    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect()
+    let clear = (!sig.runs.is_empty()).then_some(DevicePhase { name: CLEAR, group: false, turns: 1, rounds: false });
+    header.into_iter().chain(clear).chain(v.shape.iter().map(DevicePhase::of)).collect()
 }
 
 /// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
 pub const HEADER: &str = "header";
+
+/// The clear phase's name, after the header where the operation begins runs blocks: each begun block's index
+/// (`runs_index`) cleared, a word an item, where its memory may hold earlier bytes (the begins' second word); no items
+/// elsewhere. Counted as the header's (the twin clears in its header, `twin_header`).
+pub const CLEAR: &str = "clear";
+
+/// The index phase's name, of an operation that writes runs blocks: where groups of a dispatch do not share plain data
+/// (`<ukl/msg.h>`'s `UKL_SHARE` 0), its kernels `<name>_index_items` and `<name>_index` (`ukl::header_kernels`) index
+/// the places its blocks claimed since the last (`RunsHead::indexed`), run by the device after each of the operation's
+/// dispatches in the last phase slot (`INDEX_PHASE`); elsewhere a pair is indexed as it is written.
+pub const INDEX: &str = "index";
+
+/// The phase slot (`PhaseP::k`, the control words' and wide words' index) of the index phase: the device's last.
+pub const INDEX_PHASE: u32 = 31;
 
 /// The header phase charged as any phase's turn, and counted in the validation mode (one item; a launch on its first
 /// run, `first`).
 fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
     dir.charge(sig.name, HEADER)?;
     if dir.validating() {
-        dir.account(sig.name, HEADER, first, 1, 0);
+        dir.account(sig.name, HEADER, crate::dir::Turn { first, items: 1, ..Default::default() });
     }
     Ok(())
 }
@@ -1932,12 +1965,19 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
                 }
             }
         };
-        rerail_blocks::layer::begin_runs(ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)"), &shape);
+        let dirty = ctx.blocks[r.slot].holds_earlier();
+        let bytes = ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)");
+        rerail_blocks::layer::begin_runs(bytes, &shape);
+        // The clear phase's work (`CLEAR`), on the host's bytes where they may hold earlier ones.
+        if dirty {
+            rerail_blocks::layer::clear_runs_index(bytes);
+        }
     }
 }
 
 /// Where the runs slots' begins lie in a launch's params (AD-003 A4): a word past the operation's params, at 8 bytes,
-/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first. The runner's (`with_begins`).
+/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first; then a word of the begun ones whose index
+/// the clear phase clears (`CLEAR`: their memory may hold earlier bytes). The runner's (`with_begins`).
 pub const fn begins_at(sig: &Signature) -> usize {
     sig.params.size.next_multiple_of(8)
 }
@@ -1952,10 +1992,10 @@ fn block_id_in(sig: &Signature, params: &[u8], field: &str) -> Option<u32> {
 /// The params of an instance of `sig` over `slots`, with its begins (`begins_at`): each runs slot whose block the
 /// directory has not seen begun, and whose shape the launch has (a layer its `RUNS` row names, or a fixed one), is
 /// begun by this launch, its first writer; the directory notes it begun.
-fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
+fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8], copied: bool) -> Vec<u8> {
     let mut p = params.to_vec();
     p.resize(begins_at(sig) + 8, 0);
-    let mut begins = 0u32;
+    let (mut begins, mut clears) = (0u32, 0u32);
     for (k, r) in sig.runs.iter().enumerate() {
         let has = match r.shape {
             RunsShape::Fixed(_) | RunsShape::Like(_) | RunsShape::Rel(_) => true,
@@ -1964,9 +2004,13 @@ fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8
         if has && !dir.begun(slots[r.slot]) {
             dir.set_begun(slots[r.slot]);
             begins |= 1 << k;
+            if copied || dir.block(slots[r.slot]).is_some_and(|b| b.holds_earlier()) {
+                clears |= 1 << k;
+            }
         }
     }
     rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins);
+    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig) + 4, clears);
     p
 }
 
@@ -1994,6 +2038,8 @@ enum Drove {
 ///   refused, grown within its reservation and the phase run again, or the launch run again, as its capacity bound
 ///   says; a phase that runs again stops at its bound on turns, past which the launch fails.
 fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs, first: bool) -> Result<Drove, String> {
+    // Each phase's items and rows walked in this run, moved to its stopped runs when it runs again from its first phase.
+    let mut walked_here: Vec<(&'static str, u64, u64, u64)> = Vec::new();
     let mut fixed = Vec::with_capacity(v.shape.len());
     for (k, p) in v.shape.iter().enumerate() {
         fixed.push(if p.found == Found::Fixed { Some(r.items(k)?) } else { None });
@@ -2023,6 +2069,8 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             let any_order = matches!(phase.across, Across::Nothing | Across::Combine | Across::Rounds);
             let order = if tiling.seed == 0 || !any_order { (0..tiles).collect() } else { shuffled(tiles, tiling.seed ^ turn as u64) };
             let read0 = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed);
+            let walked0 = dir.state_walked().load(std::sync::atomic::Ordering::Relaxed);
+            let unfolded0 = dir.state_unfolded().load(std::sync::atomic::Ordering::Relaxed);
             for k2 in order {
                 let lo = k2 * t;
                 r.run(k, Tile { lo: lo as u32, hi: (lo + t).min(n) as u32 })?;
@@ -2035,7 +2083,16 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads);
+                // The items and rows walked are the run's that completes: a turn stopped at a slot's capacity, and run
+                // again over it grown (or the launch from its first phase), ran for the room's size (what the runs
+                // before it needed), not the program's work; the ledger counts it apart (`PhaseWork::stopped`). A
+                // device runs its launch again where a twin grows in place: the count alike wherever it runs.
+                let stopped = r.meter().is_some_and(|m| !m.no_needs());
+                let (items, walked) = if stopped { (0, 0) } else { (n as u64, dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0) };
+                let unfolded = if stopped { 0 } else { dir.state_unfolded().load(std::sync::atomic::Ordering::Relaxed) - unfolded0 };
+                dir.account(sig.name, phase.name, crate::dir::Turn { first: first && turn == 1 && grown == 0, items, reads, walked, stopped });
+                dir.account_unfolded(sig.name, phase.name, unfolded);
+                walked_here.push((phase.name, items, walked, unfolded));
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()
@@ -2056,7 +2113,12 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
                         turn -= 1;
                         continue;
                     }
-                    Some(Over::Rerun) => return Ok(Drove::Rerun(needs)),
+                    Some(Over::Rerun) => {
+                        for &(p, items, w, u) in &walked_here {
+                            dir.stopped(sig.name, p, items, w, u);
+                        }
+                        return Ok(Drove::Rerun(needs));
+                    }
                     Some(Over::Refuse) | None => {
                         return Err(format!(
                             "{}: phase {}: slot {s} ({}) needs a capacity of {need} bytes, and has {}: refused",

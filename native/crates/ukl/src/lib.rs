@@ -88,12 +88,16 @@ pub enum Backend {
     /// The CPU's vector code (`rerail-ukl-vec`, decision 0567): C whose every UKL operation is one `__ukl_*` intrinsic
     /// (`ukl_vec_shim.h`, `ukl/backend.h`'s `UKL_VEC` section), which its compiler knows by name.
     Vec,
+    /// WebGPU: C that `rerail-ukl-vec`'s WGSL printer writes as WGSL (`ukl_webgpu_shim.h`, `ukl/backend.h`'s
+    /// `UKL_WEBGPU` section, whose intrinsics are WGSL's builtins). The device's subgroup size is a define
+    /// (`UKL_SIMD_WIDTH`).
+    WebGpu,
 }
 
 impl Backend {
-    /// Whether the backend's language is C (OpenCL C, the vector code's): every other's is C++.
+    /// Whether the backend's language is C (OpenCL C, the vector code's, WebGPU's): every other's is C++.
     pub fn is_c(self) -> bool {
-        matches!(self, Backend::OpenCl | Backend::Vec)
+        matches!(self, Backend::OpenCl | Backend::Vec | Backend::WebGpu)
     }
 }
 
@@ -112,6 +116,7 @@ impl Backend {
             Backend::Cpu => "cpu",
             Backend::OpenCl => "opencl",
             Backend::Vec => "vec",
+            Backend::WebGpu => "webgpu",
         }
     }
 
@@ -154,6 +159,7 @@ impl Backend {
                 d("__UKL_OPENCL_PREPROCESSING", "1".into()),
             ],
             Backend::Vec => vec![d("__UKL_VEC_PREPROCESSING", "1".into())],
+            Backend::WebGpu => vec![d("__UKL_WEBGPU_PREPROCESSING", "1".into())],
         }
     }
 }
@@ -389,27 +395,7 @@ pub mod split;
 pub mod target;
 pub use target::Target;
 
-/// The OpenCL gate's check (decision 0440 §3.5): a source preprocessed for OpenCL (`Backend::OpenCl`) is OpenCL C 1.2
-/// that clang's front end accepts. `None` where there is no clang; else, where clang refuses it, its first messages and
-/// the file it read (kept to look at).
-#[cfg(feature = "test-hooks")]
-pub fn opencl_c_1_2(name: &str, src: &str) -> Option<Result<(), String>> {
-    let tmp = std::env::temp_dir().join(format!("rerail-ukl-cl-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).ok()?;
-    let file = tmp.join(format!("{}.cl", name.replace(['/', ' '], "_")));
-    std::fs::write(&file, src).ok()?;
-    let o = std::process::Command::new("clang")
-        .args(["-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-Werror=implicit-function-declaration"])
-        .arg(&file)
-        .output()
-        .ok()?;
-    if !o.status.success() {
-        let first: Vec<_> = String::from_utf8_lossy(&o.stderr).lines().take(30).map(str::to_owned).collect();
-        return Some(Err(format!("{} ({}):\n{}", name, file.display(), first.join("\n"))));
-    }
-    std::fs::remove_file(&file).ok();
-    Some(Ok(()))
-}
-
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod check;
 #[cfg(test)]
 mod tests;

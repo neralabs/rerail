@@ -1283,6 +1283,44 @@ impl Source for Layered {
         });
         true
     }
+    /// `lookup_each` of each value apart: the base's batch (`Source::lookup_each_of`, one directory memo), then
+    /// each value's rows of the values' rows or parts, as `lookup_each` gives them: each value's rows in its order.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let outer = each;
+        let each: &mut dyn FnMut(usize, usize) = &mut |i, r| { let _caller = _kind.paused(); outer(i, r) };
+        if !self.base.lookup_each_of(column, values, each) {
+            return false;
+        }
+        if !self.has_parts() {
+            return true;
+        }
+        if self.made.is_some() {
+            let at = self.lookup_at();
+            self.scanned(|s| values.iter().enumerate().for_each(|(i, &v)| s.holding(at, column, v).for_each(|r| each(i, r))));
+            return true;
+        }
+        let docs = keyed(self.base.as_ref(), column);
+        self.parts(|p| {
+            for (i, &v) in values.iter().enumerate() {
+                p.of(v, docs, &|n| self.values.key_of(n), &mut |part| {
+                    let at = self.base_len() + part.start;
+                    if !part.src.lookup_each(column, &[v], &mut |r| each(i, at + r)) {
+                        (0..part.src.len()).filter(|&r| part.src.value(r, column) == v).for_each(|r| each(i, at + r));
+                    }
+                });
+            }
+        });
+        true
+    }
+    /// `lookup_eq`'s batch: the base's, where no values are admitted (`lookup_eq`'s `None` else).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        !self.has_parts() && self.base.lookup_eq_each(column, values, eqs, each)
+    }
+    /// `lookup_in`'s batch: the base's, where no values are admitted (`lookup_in`'s `None` else).
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        !self.has_parts() && self.base.lookup_in_each(column, values, doc, each)
+    }
     /// `lookup`'s rows by position: the base's, then the parts' that may hold `value` (a value's rows are few), at
     /// their place past the base's. A base made on lookup numbers its values' rows as they are made (`MADE_AT`):
     /// `lookup`'s rows.
@@ -1424,15 +1462,19 @@ impl Source for Layered {
         self.base.rows_of_own_documents()
     }
     /// A range of the base's column (a node view's own), and of each part's: not made on lookup (a value's rows are
-    /// then made per key, never all read).
-    fn range_indexed(&self, column: usize) -> bool {
-        self.made.is_none() && self.base.range_indexed(column)
+    /// then made per key, never all read). Ascending alone: the base's rows, then each part's past them, each in row
+    /// order. A base whose range lookup lists by value has none here: its parts, read whole or in row order, are not.
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+        use crate::code_rule_dsl::facts::vtab::RangeListing;
+        (self.made.is_none() && self.base.range_indexed(column) == Some(RangeListing::Rows)).then_some(RangeListing::Rows)
     }
-    /// The base's rows in the range, then each part's, past the base's: a part with no range read is read whole (a
-    /// value's rows are few). `rr_ann_node`'s range of the annotations' nodes is the values' rows.
+    /// The base's rows in the range, then each part's, past the base's, ascending (`range_indexed`): a part with no
+    /// range read in row order is read whole (a value's rows are few). `rr_ann_node`'s range of the annotations' nodes
+    /// is the values' rows.
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
+        use crate::code_rule_dsl::facts::vtab::RangeListing;
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        if self.made.is_some() {
+        if self.range_indexed(column).is_none() {
             return None;
         }
         let mut out = self.base.range_lookup(column, lower, upper)?;
@@ -1440,7 +1482,7 @@ impl Source for Layered {
         self.parts(|p| {
             for part in &p.list {
                 let at = self.base_len() + part.start;
-                match part.src.range_indexed(column).then(|| part.src.range_lookup(column, lower, upper)).flatten() {
+                match (part.src.range_indexed(column) == Some(RangeListing::Rows)).then(|| part.src.range_lookup(column, lower, upper)).flatten() {
                     Some(rows) => out.extend(rows.into_iter().map(|r| at + r)),
                     None => out.extend((0..part.src.len()).filter(|&r| inside(part.src.value(r, column))).map(|r| at + r)),
                 }

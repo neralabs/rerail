@@ -32,7 +32,7 @@ use crate::relation::{Relation, View};
 
 // The shape's words, its bounds and the δ runs block: the floor's one definition (`rerail_delta_core::runs`).
 pub use rerail_delta_core::runs::{
-    CHANGED_AT, CLAIMED_AT, DIGEST_LO_AT, IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, RUNS_MAGIC_AT, Runs, RunsHead, ShapeW, begin_runs, init_runs, runs_bytes, runs_cap, runs_claim_in, runs_set_in,
+    CHANGED_AT, CLAIMED_AT, DIGEST_LO_AT, IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, RUNS_MAGIC_AT, Runs, RunsHead, ShapeW, begin_runs, clear_runs_index, init_runs, runs_bytes, runs_index, runs_cap, runs_claim_in, runs_set_in,
 };
 // A layer's format and its reads: the floor's one definition (`rerail_delta_core::layer`).
 pub use rerail_delta_core::layer::{
@@ -349,6 +349,7 @@ impl<'a> RunsW<'a> {
             }
         }
         word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
+        word(rerail_delta_core::runs::INDEXED_AT).fetch_max(i + 1, Relaxed);
         // Its row's bounds, a row added: each word's min or max taken only when it moves it.
         if diff > 0 {
             for (c, &v) in row.iter().enumerate() {
@@ -597,6 +598,12 @@ impl<'a> View<'a> {
 
     pub(crate) fn chain_matching(&self, cols: &[ColumnIndex], key: &[i64]) -> ProbeIter<'a> {
         self.state().matching(cols, key)
+    }
+
+    /// An upper bound on the rows `Read::matching(cols, key)` gives, from the indexes alone (`State::matching_bound`;
+    /// a relation that is no trace's state: its rows, the scan it is probed by).
+    pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
+        if self.is_chain() { self.state().matching_bound(cols, key) } else { self.total() }
     }
 
     pub(crate) fn chain_scan(&self) -> Scan<'a> {

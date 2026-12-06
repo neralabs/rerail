@@ -1,0 +1,16 @@
+[package]
+name = "rerail-jp-agg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's aggregate part (join class crates, step b): each distinct key's matches folded once."
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-jp-chain = { path = "../jp_chain" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-join-site = { path = "../join_site" }
+rerail-ukl-rust = { path = "../ukl_rust" }
+foldhash = "=0.2.0"
+rerail-jp-keyed = { path = "../jp_keyed" }

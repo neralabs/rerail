@@ -106,7 +106,7 @@ pub unsafe fn any(k: &R<2>) -> bool {
     for r in 1..2 {
         x = vorrq_u32(x, k[r]);
     }
-    vmaxvq_u32(x) != 0
+    vanyq_u32(x)
 }
 
 /// Whether every lane of mask `k` is on, the same way.
@@ -116,7 +116,7 @@ pub unsafe fn all(k: &R<2>) -> bool {
     for r in 1..2 {
         x = vandq_u32(x, k[r]);
     }
-    vminvq_u32(x) == u32::MAX
+    vallq_u32(x)
 }
 
 /// Mask `k`'s lanes as bits, lane `j` bit `j`.
@@ -353,10 +353,6 @@ pub unsafe fn ix_on(k: R<2>, a: R<2>) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u8(b: *const u8, ix: R<2>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u8).read_unaligned() as u32); 2]);
-	}
 	let a = words2(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -368,10 +364,6 @@ pub unsafe fn ld_u8(b: *const u8, ix: R<2>, s: usize) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_i8(b: *const u8, ix: R<2>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i8).read_unaligned() as i32 as u32); 2]);
-	}
 	let a = words2(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -383,10 +375,6 @@ pub unsafe fn ld_i8(b: *const u8, ix: R<2>, s: usize) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u16(b: *const u8, ix: R<2>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u16).read_unaligned() as u32); 2]);
-	}
 	let a = words2(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -398,10 +386,6 @@ pub unsafe fn ld_u16(b: *const u8, ix: R<2>, s: usize) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_i16(b: *const u8, ix: R<2>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const i16).read_unaligned() as i32 as u32); 2]);
-	}
 	let a = words2(ix);
 	let mut g = [0u32; 32];
 	for j in 0..32 {
@@ -413,9 +397,9 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<2>, s: usize) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u32(b: *const u8, ix: R<2>, s: usize) -> R<2> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		return R([vdupq_n_u32((b.add(u as usize * s) as *const u32).read_unaligned() as u32); 2]);
+	if s == 4 {
+		let all = vdupq_n_u32(u32::MAX);
+		return R(core::array::from_fn(|r| gather_u32(b as *const u32, ix[r], all)));
 	}
 	let a = words2(ix);
 	let mut g = [0u32; 32];
@@ -428,11 +412,6 @@ pub unsafe fn ld_u32(b: *const u8, ix: R<2>, s: usize) -> R<2> {
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u64(b: *const u8, ix: R<2>, s: usize) -> R<4> {
-	let u = minv(&ix);
-	if u == maxv(&ix) {
-		let v = (b.add(u as usize * s) as *const u64).read_unaligned();
-		return R(core::array::from_fn(|r| vdupq_n_u32(if r < 2 { v as u32 } else { (v >> 32) as u32 })));
-	}
 	let a = words2(ix);
 	let mut g = [0u32; 64];
 	for j in 0..32 {
