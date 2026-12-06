@@ -51,8 +51,8 @@ fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
 }
 
 /// The first position in `from..to` whose print is `p` (`eq`) or is not (`!eq`); `to` if none.
-/// Uses 16-byte SIMD (`NEON` on aarch64, `SSE2` on x86_64) for full 16-byte spans (4 SIMD ops per 64-row fence
-/// bucket) and falls back to 8-byte SWAR for short tails.
+/// Uses NEON 16-byte `vceqq_u8` + `vshrn_n_u16` on aarch64, AVX2 32-byte / SSE2 16-byte on x86_64,
+/// and 8-byte SWAR for short tails.
 #[inline]
 fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize {
     let mut at = from;
@@ -75,6 +75,22 @@ fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize 
                     return at + (nibbles.trailing_zeros() as usize >> 2);
                 }
                 at += 16;
+            }
+        }
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        use core::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8};
+        unsafe {
+            let needle = _mm256_set1_epi8(p as i8);
+            while at + 32 <= to {
+                let v = _mm256_loadu_si256(prints.as_ptr().add(at).cast());
+                let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, needle)) as u32;
+                let hit = if eq { m } else { !m };
+                if hit != 0 {
+                    return at + hit.trailing_zeros() as usize;
+                }
+                at += 32;
             }
         }
     }
@@ -169,6 +185,85 @@ pub fn split_at_pos(mut lo: usize, mut hi: usize, less: impl Fn(usize) -> bool) 
     lo
 }
 
+/// Branchless lower-bound (`first i where v[i] >= target`) on sorted `&[i64]`: compiles to `cmp` +
+/// conditional select (`csel`/`cmov`) eliminating ~7.5 branch mispredictions per probe over large
+/// fence tables (`fence_span`, `Run::find_at`).
+#[inline]
+pub fn lower_bound_i64(v: &[i64], target: i64) -> usize {
+    let mut len = v.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut base = 0usize;
+    let ptr = v.as_ptr();
+    while len > 1 {
+        let half = len >> 1;
+        let mid = base + half;
+        // SAFETY: `mid < base + len <= v.len()`.
+        let less = unsafe { *ptr.add(mid) < target };
+        base = if less { mid } else { base };
+        len -= half;
+    }
+    // SAFETY: `base < v.len()`.
+    base + usize::from(unsafe { *ptr.add(base) < target })
+}
+
+/// Branchless upper-bound (`first i where v[i] > target`) on sorted `&[i64]`.
+#[inline]
+pub fn upper_bound_i64(v: &[i64], target: i64) -> usize {
+    let mut len = v.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut base = 0usize;
+    let ptr = v.as_ptr();
+    while len > 1 {
+        let half = len >> 1;
+        let mid = base + half;
+        let le = unsafe { *ptr.add(mid) <= target };
+        base = if le { mid } else { base };
+        len -= half;
+    }
+    base + usize::from(unsafe { *ptr.add(base) <= target })
+}
+
+/// Branchless galloping lower-bound (`first i where v[i] >= target`) from `start`: when the target
+/// is near `start` (sorted probe batches), reads only `O(log d)` nearby fences; when far (random
+/// hash-led probes), falls back immediately to branchless `lower_bound_i64` without mispredictions.
+#[inline]
+pub fn gallop_i64(v: &[i64], start: usize, target: i64) -> usize {
+    let n = v.len();
+    if n == 0 {
+        return 0;
+    }
+    let start = start.min(n);
+    if start < n && v[start] < target {
+        let mut step = 1usize;
+        let mut lo = start + 1;
+        while lo + step <= n && v[lo + step - 1] < target {
+            lo += step;
+            step <<= 1;
+            if step >= 64 {
+                return lo + lower_bound_i64(&v[lo..], target);
+            }
+        }
+        let hi = (lo + step).min(n);
+        lo + lower_bound_i64(&v[lo..hi], target)
+    } else {
+        let mut step = 1usize;
+        let mut hi = start;
+        while hi >= step && v[hi - step] >= target {
+            hi -= step;
+            step <<= 1;
+            if step >= 64 {
+                return lower_bound_i64(&v[..hi], target);
+            }
+        }
+        let lo = hi.saturating_sub(step);
+        lo + lower_bound_i64(&v[lo..hi], target)
+    }
+}
+
 /// The positions of an order of `n` ids that hold leading value `lead`, by its fences: from the block before the
 /// first fence at or past it, to the block of the first fence past it. An order that keeps no fences: all of them.
 #[inline]
@@ -176,8 +271,15 @@ pub fn fence_span(fences: &[i64], n: usize, lead: i64) -> (usize, usize) {
     if fences.is_empty() {
         return (0, n);
     }
-    let a = fences.partition_point(|&f| f < lead);
-    let b = a + fences[a..].partition_point(|&f| f == lead);
+    let a = lower_bound_i64(fences, lead);
+    // Most keys (and 100% of hashed orders) span 0 or 1 fence: skip a full second search in 1 compare.
+    let b = if a >= fences.len() || fences[a] != lead {
+        a
+    } else if a + 1 >= fences.len() || fences[a + 1] != lead {
+        a + 1
+    } else {
+        a + 2 + upper_bound_i64(&fences[a + 2..], lead)
+    };
     (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
 }
 

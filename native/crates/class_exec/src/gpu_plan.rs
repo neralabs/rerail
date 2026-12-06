@@ -715,13 +715,15 @@ UKL_INLINE void pb_price_step(
 
     uint64_t bound_cols_mask = const_mask;
     uint32_t bound_count = pb_popcnt64(const_mask);
-    float key_ndv = 1.0f;
+    float max_var_ndv = 1.0f;
+    float prod_var_ndv = 1.0f;
+    float card_sq = card * card;
     uint32_t lim = arity < 8u ? arity : 8u;
     for (uint32_t c = 0u; c < lim; c++) {
         uint32_t v = (uint32_t)pb_u16(lits_raw, lo + 32u + 2u * c);
-        bool is_bound = (((const_mask >> c) & 1ull) != 0ull)
-                     || (v != PB_NO_VAR && v < 64u && ((bound_vars >> v) & 1ull) != 0ull);
-        if (is_bound) {
+        bool is_const = (((const_mask >> c) & 1ull) != 0ull);
+        bool is_var_bound = !is_const && v != PB_NO_VAR && v < 64u && ((bound_vars >> v) & 1ull) != 0ull;
+        if (is_var_bound) {
             if (((bound_cols_mask >> c) & 1ull) == 0ull) {
                 bound_cols_mask |= (1ull << c);
                 bound_count++;
@@ -736,9 +738,14 @@ UKL_INLINE void pb_price_step(
                     break;
                 }
             }
-            if (cndv > key_ndv) key_ndv = cndv;
+            if (cndv > max_var_ndv) max_var_ndv = cndv;
+            prod_var_ndv *= cndv;
+            if (prod_var_ndv > card_sq) prod_var_ndv = card_sq;
         }
     }
+    float key_ndv = max_var_ndv * pb_sqrt(prod_var_ndv / max_var_ndv);
+    if (key_ndv > card) key_ndv = card;
+    if (key_ndv < 1.0f) key_ndv = 1.0f;
 
     uint32_t access = PB_ACCESS_SCAN;
     float prior_fan = 1.0f;
@@ -749,9 +756,11 @@ UKL_INLINE void pb_price_step(
         base_cost = in_rows * 0.25f;
     } else if (kind == PB_LIT_NEG) {
         float probe = ((index_mask & bound_cols_mask) != 0ull) ? 1.5f : 4.0f;
-        float hp = (card / key_ndv) / card;
-        if (hp < 0.01f) hp = 0.01f;
-        if (hp > 0.95f) hp = 0.95f;
+        float rpk = (card * const_sel) / key_ndv;
+        if (rpk > 1.0f) rpk = 1.0f;
+        float hp = 0.35f + 0.45f * rpk;
+        if (hp < 0.05f) hp = 0.05f;
+        if (hp > 0.85f) hp = 0.85f;
         float keep = 1.0f - hp;
         if (keep < 0.05f) keep = 0.05f;
         access = PB_ACCESS_ANTI;

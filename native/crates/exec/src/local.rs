@@ -799,6 +799,7 @@ pub struct LocalRel {
     /// Row count at the start of the current round (before new writes).
     pub round_start: u32,
     kept: bool,
+    ordered: bool,
     /// Planned first order columns (empty for 0-arity relations).
     pub first_order: Vec<usize>,
     /// Recorded order runs (`Laid`) of `0..n`.
@@ -850,6 +851,7 @@ impl LocalRel {
             delta: (0, 0),
             round_start: 0,
             kept: info.kept && info.role == HeadRole::Exit,
+            ordered: info.ordered,
             first_order: first,
             laid: Laid::no_rows(),
             orders,
@@ -1531,16 +1533,51 @@ impl LocalRel {
     }
 
     /// Freezes this relation into a `HeldRel` for publishing a `HeadRole::Exit` head to `RunAt::publish_exit`,
-    /// compacting out any dead (superseded lattice) rows and laying live rows in one sorted `first_order` run so
-    /// downstream readers (both `setfix` and `class_exec`) get a single `OneRun` without fragmented `lying` runs.
+    /// freezing zero-copy whenever `ndead == 0` and rows already lie in `<= 64` natural ascending runs on
+    /// `first_order` (avoiding wasted sorts/copies), while sorting explicitly `ordered`/`kept` or heavily
+    /// scrambled relations into a single canonical `OneRun`.
     pub fn into_held(mut self) -> HeldRel {
-        if self.n > self.round_start {
-            let _ = self.advance_round();
-        }
         let k = self.k;
+        let natural_runs = |rows: &Rows, n: u32, cols: &[usize], max_runs: usize| -> Option<Vec<(u32, u32, Vec<usize>)>> {
+            if n == 0 || cols.is_empty() {
+                return Some(Vec::new());
+            }
+            let mut runs = Vec::new();
+            let mut r0 = 0u32;
+            for id in 1..n {
+                let mut gt = false;
+                for &c in cols {
+                    let a = rows.get(id - 1, c);
+                    let b = rows.get(id, c);
+                    if a < b {
+                        break;
+                    }
+                    if a > b {
+                        gt = true;
+                        break;
+                    }
+                }
+                if gt {
+                    if runs.len() + 1 >= max_runs {
+                        return None;
+                    }
+                    runs.push((r0, id, cols.to_vec()));
+                    r0 = id;
+                }
+            }
+            runs.push((r0, n, cols.to_vec()));
+            Some(runs)
+        };
+        let max_natural = if self.ordered || self.kept { 1 } else { 64 };
         let (rows, n, lying) = if self.n == 0 || k == 0 {
             let n = self.n as usize;
             (self.rows.freeze(n), n, Vec::new())
+        } else if self.ndead == 0
+            && !self.first_order.is_empty()
+            && let Some(runs) = natural_runs(&self.rows, self.n, &self.first_order, max_natural)
+        {
+            let n = self.n as usize;
+            (self.rows.freeze(n), n, runs)
         } else if !self.first_order.is_empty() {
             let order_cols = self.first_order.clone();
             let oi = if let Some(i) = self.orders.iter().position(|o| o.hashed == 0 && o.cols.starts_with(&order_cols)) {

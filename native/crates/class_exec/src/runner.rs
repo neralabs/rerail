@@ -86,17 +86,34 @@ impl ConeState {
     }
 
     /// Lazily resolves Tier 1 fused step-run JIT kernels only when executing the generic/AOT stage loop (never
-    /// compiled when Tier 2 `compiled_cone` handled the cone), gated by `jit.min_rows()` on cache misses.
-    pub fn ensure_step_jit(&mut self, plan: &ConePlan, jit: &dyn JitRegistry, est_scan_rows: usize) {
+    /// compiled when Tier 2 `compiled_cone` handled the cone), gated per pipeline on `pipe_rows` vs `jit.min_rows()`
+    /// and a compile-cost break-even (`nops * 256`) on cache misses.
+    pub fn ensure_step_jit(
+        &mut self,
+        plan: &ConePlan,
+        jit: &dyn JitRegistry,
+        inputs: &[Arc<HeldRel>],
+        est_scan_rows: usize,
+    ) {
         if self.step_jit_checked {
             return;
         }
         self.step_jit_checked = true;
-        let allow_compile = est_scan_rows >= jit.min_rows();
+        let min_rows = jit.min_rows();
         let mut any_step = false;
         let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
         for p in &plan.pipelines {
             let nops = p.ops.len();
+            let pipe_rows = match p.ops.first() {
+                Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
+                _ => est_scan_rows,
+            };
+            let thresh = if min_rows == 0 {
+                0
+            } else {
+                min_rows.max(nops.saturating_mul(256))
+            };
+            let allow_compile = pipe_rows >= thresh;
             let mut row = vec![None; nops];
             let mut i = 1usize;
             while i < nops {
@@ -160,12 +177,44 @@ impl std::hash::BuildHasher for MixBuildHasher {
 type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 
 /// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
-/// index on any probe key column (e.g., cross-file export tables), turning O(N) per-probe scans into O(1) lookups.
+/// index on any probe key column (e.g., cross-file export tables), or promoted 2-competitively when filtered index
+/// probes reject more candidates than a full view pass (`Counting` -> `One`/`Two`/`Many`/`Shared`).
 pub enum ViewHashMap {
+    /// Accumulating rejected candidate reads before promoting to a full hash index.
     Counting(usize),
     One(FastMap<i64, Vec<u32>>),
     Two(FastMap<[i64; 2], Vec<u32>>),
     Many(FastMap<Vec<i64>, Vec<u32>>),
+    Shared(Arc<ViewHashMap>),
+}
+
+impl ViewHashMap {
+    #[inline]
+    fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
+        let hit: Option<&Vec<u32>> = match self {
+            ViewHashMap::Counting(_) => None,
+            ViewHashMap::One(m) => m.get(&key_vals[0]),
+            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
+            ViewHashMap::Many(m) => m.get(key_vals),
+            ViewHashMap::Shared(inner) => {
+                inner.probe(key_vals, matches);
+                return;
+            }
+        };
+        if let Some(ids) = hit {
+            matches.extend_from_slice(ids);
+        }
+    }
+}
+
+pub(crate) struct SharedViewHashSlot {
+    src: std::sync::Weak<dyn VtabSource>,
+    rev: u64,
+    len: usize,
+    view_cols: Vec<usize>,
+    eqs: Vec<(usize, i64)>,
+    key_cols: Vec<usize>,
+    cell: Arc<std::sync::OnceLock<Arc<ViewHashMap>>>,
 }
 
 pub struct ViewHashIndex {
@@ -177,6 +226,52 @@ impl ViewHashIndex {
     #[inline]
     fn is_built(&self) -> bool {
         !matches!(self.map, ViewHashMap::Counting(_))
+    }
+    /// Returns a shared single-flight `ViewHashIndex` for large immutable cross-chunk `HeldView`s,
+    /// falling back to a cone-local build for tiny (< 1024 rows) or dead/custom-ids views.
+    fn get_or_build(rel: &HeldRel, view: &HeldView, key_cols: &[usize]) -> Self {
+        let len = view.src.len();
+        if rel.ndead != 0 || len < 1024 || (view.ids.is_some() && view.eqs.is_empty()) {
+            return Self::build(rel, view, key_cols);
+        }
+        let rev = view.src.revision().unwrap_or(0);
+        let weak_src = Arc::downgrade(&view.src);
+        let shared_cache = crate::ukl_cone::UklConeCache::shared();
+        let cell = {
+            let mut cache = shared_cache.view_hash.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|s| s.src.strong_count() > 0);
+            let hit = cache.iter().find(|s| {
+                s.len == len
+                    && s.view_cols.as_slice() == view.cols.as_slice()
+                    && s.eqs.as_slice() == view.eqs.as_slice()
+                    && s.key_cols.as_slice() == key_cols
+                    && if rev != 0 {
+                        s.rev == rev
+                    } else {
+                        s.rev == 0 && std::sync::Weak::ptr_eq(&s.src, &weak_src)
+                    }
+            });
+            if let Some(s) = hit {
+                Arc::clone(&s.cell)
+            } else {
+                if cache.len() >= 32 {
+                    cache.remove(0);
+                }
+                let cell = Arc::new(std::sync::OnceLock::new());
+                cache.push(SharedViewHashSlot {
+                    src: weak_src,
+                    rev,
+                    len,
+                    view_cols: view.cols.iter().copied().collect(),
+                    eqs: view.eqs.clone(),
+                    key_cols: key_cols.to_vec(),
+                    cell: Arc::clone(&cell),
+                });
+                cell
+            }
+        };
+        let shared = cell.get_or_init(|| Arc::new(Self::build(rel, view, key_cols).map));
+        ViewHashIndex { cols: key_cols.to_vec(), map: ViewHashMap::Shared(Arc::clone(shared)) }
     }
     /// Builds a hash index mapping `key_cols` values to **`src_row: u32`** (source row indices, already filtered by
     /// `is_dead` and `view.eqs`). Uses `for_rows` on whole/unindexed views so documents are walked once instead of
@@ -247,16 +342,19 @@ impl ViewHashIndex {
 
     #[inline]
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
-        let hit: Option<&Vec<u32>> = match &self.map {
-            ViewHashMap::Counting(_) => None,
-            ViewHashMap::One(m) => m.get(&key_vals[0]),
-            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
-            ViewHashMap::Many(m) => m.get(key_vals),
-        };
-        if let Some(ids) = hit {
-            matches.extend_from_slice(ids);
-        }
+        self.map.probe(key_vals, matches);
     }
+}
+
+/// Maximum single-key candidate fanout before a multi-key probe on a non-`made_on_lookup` `HeldView`
+/// switches from lead-index scan to `ViewHashIndex` / shared block index.
+/// Scales with `view_len` so large syntax views (~100K rows like `child` / `field` / `op_at`) do not materialize
+/// a multi-MB full-view hash index on the first AST node with >8 children, while genuine hub keys (high fraction
+/// of the view or >4096 rows) still promote immediately and repeated medium-fanout probes promote 2-competitively
+/// via `note_rejected_view`.
+#[inline]
+fn skew_max_cands(view_len: usize) -> usize {
+    (view_len / 16).clamp(8, 4096)
 }
 
 /// 2-competitive online switch: tracks rejected candidates from filtered index lookups and promotes to a
@@ -269,7 +367,7 @@ fn note_rejected_view(
     key_cols: &[usize],
     rejected: usize,
 ) {
-    if rejected < 64 {
+    if rejected < 8 {
         return;
     }
     let view_len = view.src.len();
@@ -286,7 +384,7 @@ fn note_rejected_view(
     if let ViewHashMap::Counting(total) = &mut view_indexes[pos].map {
         *total = total.saturating_add(rejected);
         if *total >= threshold {
-            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+            view_indexes[pos] = ViewHashIndex::get_or_build(rel, view, key_cols);
         }
     }
 }
@@ -492,7 +590,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         .iter()
         .map(|p| match p.ops.first() {
             Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
-            Some(OpPlan::Scan { src: ScanSrc::HeadFull(_), .. }) => usize::MAX / 2,
+            Some(OpPlan::Scan { src: ScanSrc::HeadFull(h), .. }) => state.locals.get(*h).map_or(0, |l| l.len() as usize),
             _ => 0,
         })
         .fold(0usize, usize::saturating_add);
@@ -545,12 +643,13 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         let mut active_count = 0usize;
         let mut any_probe = false;
         let mut all_aot_friendly = true;
+        let allow_stream_aot = jit.min_rows() > 0;
         for p in &plan.pipelines {
             if p.ops.is_empty() {
                 continue;
             }
             active_count += 1;
-            if !matches!(p.sink, SinkPlan::Head { .. }) {
+            if !allow_stream_aot && !matches!(p.sink, SinkPlan::Head { .. }) {
                 all_aot_friendly = false;
                 continue;
             }
@@ -569,7 +668,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
             }
             if pipe_has_probe {
                 any_probe = true;
-            } else {
+            } else if !allow_stream_aot || !matches!(p.ops.first(), Some(OpPlan::Scan { src: ScanSrc::Streamed, .. })) {
                 all_aot_friendly = false;
             }
         }
@@ -634,7 +733,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     }
 
     // Falling through to the stage loop: lazily resolve Tier 1 fused step-run kernels only now (gated by `min_rows`).
-    state.ensure_step_jit(plan, jit, est_scan_rows);
+    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows);
     let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
     let mut ctx = ConeRuntimeCtx {
         plan,
@@ -1094,6 +1193,7 @@ fn scan_held_view<R: RunAt + ?Sized>(
         return Ok(());
     }
     let full_window = ctx.scan_window.lo == 0 && ctx.scan_window.hi == u32::MAX;
+    let direct_src = rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
     let direct_whole = rel.ndead == 0 && view.ids.is_none();
     let direct_unindexed_eq = full_window
         && rel.ndead == 0
@@ -1101,51 +1201,51 @@ fn scan_held_view<R: RunAt + ?Sized>(
         && view.ids.as_ref().and_then(|c| c.get()).is_none()
         && !view.eqs.iter().any(|&(c, _)| view.src.indexed(c));
 
-    // Compact deduplicated source-column list for only the columns actually needed by this scan.
-    let mut need_src: Vec<usize> = Vec::with_capacity(consts.len() + tests.len() * 2 + binds.len() + view.eqs.len() + 1);
-    let mut add_src = |sc: usize| -> usize {
-        if let Some(p) = need_src.iter().position(|&c| c == sc) {
-            p
-        } else {
-            need_src.push(sc);
-            need_src.len() - 1
-        }
-    };
-    let eq_pos: Vec<(usize, i64)> = if direct_unindexed_eq {
-        view.eqs.iter().map(|&(sc, v)| (add_src(sc), v)).collect()
-    } else {
-        Vec::new()
-    };
-    let const_pos: Vec<(usize, i64)> = consts.iter().map(|&(c, v)| (add_src(view.cols[c]), v)).collect();
-    let test_pos: Vec<(usize, usize)> = tests.iter().map(|&(a, b)| (add_src(view.cols[a]), add_src(view.cols[b]))).collect();
-    let range_pos: Option<(usize, RangePlan)> = range.map(|r| (add_src(view.cols[r.col]), r));
-    let bind_pos: Vec<(usize, usize)> = binds.iter().map(|&(c, slot)| (add_src(view.cols[c]), slot)).collect();
-
-    let mut lane = 0usize;
-    buf.as_chunk_mut().clear();
-
     // Indexed scan fast path when `consts` constrains an indexed source column on a whole or `eqs`-filtered view
-    // under a full window, avoiding an O(N) full scan over the source.
-    let direct_src = full_window && rel.ndead == 0 && (view.ids.is_none() || !view.eqs.is_empty());
-    if direct_src
+    // (e.g. `kind(n, "function_definition")`, `name(l, "sys.version_info")`, `field(n, "name", c)`).
+    if full_window
+        && direct_src
         && !consts.is_empty()
-        && let Some((_, &(vc, lead_val))) = consts
+        && let Some((lead_idx, &(vc, lead_val))) = consts
             .iter()
             .enumerate()
             .filter(|&(_, &(c, _))| view.src.indexed(view.cols[c]))
             .min_by_key(|&(_, &(c, _))| view.src.estimated_matches(view.cols[c], false))
     {
         let lead_col = view.cols[vc];
+        let mut need_src: Vec<usize> = Vec::with_capacity(consts.len() + tests.len() * 2 + binds.len() + view.eqs.len());
+        let mut add_src = |sc: usize| -> usize {
+            if let Some(p) = need_src.iter().position(|&c| c == sc) {
+                p
+            } else {
+                need_src.push(sc);
+                need_src.len() - 1
+            }
+        };
+        let eq_pos: Vec<(usize, i64)> = view.eqs.iter().map(|&(sc, v)| (add_src(sc), v)).collect();
+        let other_const_pos: Vec<(usize, i64)> = consts
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != lead_idx)
+            .map(|(_, &(c, v))| (add_src(view.cols[c]), v))
+            .collect();
+        let test_pos: Vec<(usize, usize)> = tests.iter().map(|&(a, b)| (add_src(view.cols[a]), add_src(view.cols[b]))).collect();
+        let range_pos: Option<(usize, RangePlan)> = range.map(|r| (add_src(view.cols[r.col]), r));
+        let bind_pos: Vec<(usize, usize)> = binds.iter().map(|&(c, slot)| (add_src(view.cols[c]), slot)).collect();
+
         let mut row = vec![0i64; need_src.len()];
         let mut memo = NO_MEMO;
-        let mut emit_src_row = |src_row: usize, check_eqs: bool| -> anyhow::Result<()> {
-            if check_eqs && !view.eqs.iter().all(|&(ec, ev)| view.src.value_memo(src_row, ec, &mut memo) == ev) {
-                return Ok(());
-            }
+        let mut lane = 0usize;
+        buf.as_chunk_mut().clear();
+
+        let mut emit_src_row = |ctx: &mut ConeRuntimeCtx<'_, R>, src_row: usize, check_eqs: bool| -> anyhow::Result<()> {
             if !need_src.is_empty() {
                 view.src.row_at_memo(src_row, &need_src, &mut row, &mut memo);
             }
-            if !const_pos.iter().all(|&(p, v)| row[p] == v) {
+            if check_eqs && !eq_pos.iter().all(|&(p, v)| row[p] == v) {
+                return Ok(());
+            }
+            if !other_const_pos.iter().all(|&(p, v)| row[p] == v) {
                 return Ok(());
             }
             if !test_pos.iter().all(|&(a, b)| row[a] == row[b]) {
@@ -1169,11 +1269,31 @@ fn scan_held_view<R: RunAt + ?Sized>(
             }
             Ok(())
         };
-        if !view.eqs.is_empty()
+
+        let check_eqs = !view.eqs.is_empty();
+        if check_eqs
             && let Some(cands) = view.src.lookup_eq(lead_col, lead_val, &view.eqs)
         {
             for r in cands {
-                emit_src_row(r, false)?;
+                emit_src_row(ctx, r, false)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(sr) = view.src.sorted_range(lead_col, lead_val) {
+            for r in sr {
+                emit_src_row(ctx, r as usize, check_eqs)?;
+            }
+            if lane > 0 {
+                on_chunk(ctx, buf.as_chunk_mut())?;
+            }
+            return Ok(());
+        }
+        if let Some(srows) = view.src.sorted_rows(lead_col, lead_val) {
+            for &r in srows {
+                emit_src_row(ctx, r as usize, check_eqs)?;
             }
             if lane > 0 {
                 on_chunk(ctx, buf.as_chunk_mut())?;
@@ -1183,7 +1303,7 @@ fn scan_held_view<R: RunAt + ?Sized>(
         let mut cb_err: Option<anyhow::Error> = None;
         let ran = view.src.lookup_each(lead_col, &[lead_val], &mut |r| {
             if cb_err.is_none()
-                && let Err(e) = emit_src_row(r, !view.eqs.is_empty())
+                && let Err(e) = emit_src_row(ctx, r, check_eqs)
             {
                 cb_err = Some(e);
             }
@@ -1199,7 +1319,7 @@ fn scan_held_view<R: RunAt + ?Sized>(
         }
         if let Some(cands) = view.src.lookup(lead_col, &[lead_val]) {
             for r in cands {
-                emit_src_row(r, !view.eqs.is_empty())?;
+                emit_src_row(ctx, r, check_eqs)?;
             }
             if lane > 0 {
                 on_chunk(ctx, buf.as_chunk_mut())?;
@@ -1207,6 +1327,29 @@ fn scan_held_view<R: RunAt + ?Sized>(
             return Ok(());
         }
     }
+
+    // Compact deduplicated source-column list for only the columns actually needed by this scan.
+    let mut need_src: Vec<usize> = Vec::with_capacity(consts.len() + tests.len() * 2 + binds.len() + view.eqs.len() + 1);
+    let mut add_src = |sc: usize| -> usize {
+        if let Some(p) = need_src.iter().position(|&c| c == sc) {
+            p
+        } else {
+            need_src.push(sc);
+            need_src.len() - 1
+        }
+    };
+    let eq_pos: Vec<(usize, i64)> = if direct_unindexed_eq {
+        view.eqs.iter().map(|&(sc, v)| (add_src(sc), v)).collect()
+    } else {
+        Vec::new()
+    };
+    let const_pos: Vec<(usize, i64)> = consts.iter().map(|&(c, v)| (add_src(view.cols[c]), v)).collect();
+    let test_pos: Vec<(usize, usize)> = tests.iter().map(|&(a, b)| (add_src(view.cols[a]), add_src(view.cols[b]))).collect();
+    let range_pos: Option<(usize, RangePlan)> = range.map(|r| (add_src(view.cols[r.col]), r));
+    let bind_pos: Vec<(usize, usize)> = binds.iter().map(|&(c, slot)| (add_src(view.cols[c]), slot)).collect();
+
+    let mut lane = 0usize;
+    buf.as_chunk_mut().clear();
 
     if direct_whole || direct_unindexed_eq {
         let total = view.src.len();
@@ -2104,11 +2247,11 @@ fn lookup_view_hash<'a>(
 ) -> &'a ViewHashIndex {
     let idx = if let Some(pos) = view_indexes.iter().position(|vi| vi.cols == key_cols) {
         if !view_indexes[pos].is_built() {
-            view_indexes[pos] = ViewHashIndex::build(rel, view, key_cols);
+            view_indexes[pos] = ViewHashIndex::get_or_build(rel, view, key_cols);
         }
         pos
     } else {
-        view_indexes.push(ViewHashIndex::build(rel, view, key_cols));
+        view_indexes.push(ViewHashIndex::get_or_build(rel, view, key_cols));
         view_indexes.len() - 1
     };
     &view_indexes[idx]
@@ -2441,13 +2584,14 @@ fn exec_semi_or_anti_view(
                     && let Some(lead) = plan.lead
                     && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
                 {
-                    let max_cands = if skew_promote { 8 } else { usize::MAX };
+                    let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
                     let rbuf: &mut [i64] = if plan.read_src.len() <= 16 {
                         &mut row_stack[..plan.read_src.len()]
                     } else {
                         &mut row_dyn[..]
                     };
                     let mut hit = false;
+                    let mut rejected = 0usize;
                     let mut check_cand = |r: usize| -> bool {
                         if plan.direct_src {
                             if !plan.read_src.is_empty() {
@@ -2457,6 +2601,7 @@ fn exec_semi_or_anti_view(
                                 hit = true;
                                 return false;
                             }
+                            rejected += 1;
                         } else if let Some(ids) = view.ids() {
                             let Ok(idx) = ids.binary_search(&(r as u32)) else { return true };
                             if is_dead(rel, idx as u32) {
@@ -2484,7 +2629,12 @@ fn exec_semi_or_anti_view(
                         true
                     };
                     match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut check_cand) {
-                        SortedLead::Handled => decided = Some(hit),
+                        SortedLead::Handled => {
+                            if plan.direct_src {
+                                note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                            }
+                            decided = Some(hit);
+                        }
                         SortedLead::Skewed => {}
                         SortedLead::None => {
                             if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2494,6 +2644,9 @@ fn exec_semi_or_anti_view(
                                     if !check_cand(r) {
                                         break;
                                     }
+                                }
+                                if plan.direct_src {
+                                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                                 }
                                 decided = Some(hit);
                             }
@@ -2729,7 +2882,7 @@ fn view_probe_collect_lane(
     if let Some(lead) = plan.lead
         && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
-        let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
         let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if plan.direct_src {
@@ -2738,6 +2891,8 @@ fn view_probe_collect_lane(
                 }
                 if plan.row_passes(row_buf, key_vals, chunk, lane, true, true) {
                     push_binds!(row_buf);
+                } else {
+                    rejected += 1;
                 }
             } else if let Some(ids) = view.ids() {
                 if let Ok(idx) = ids.binary_search(&(r as u32))
@@ -2937,7 +3092,7 @@ fn probe_held_view(
     if let Some(lead) = plan.lead
         && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
-        let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let max_cands = if skew_promote { skew_max_cands(view.src.len()) } else { usize::MAX };
         let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if direct_src {
@@ -2948,6 +3103,8 @@ fn probe_held_view(
                     && plan.eq_pos.iter().all(|&(p, ev)| rbuf[p] == ev)
                 {
                     matches.push(r as u32);
+                } else {
+                    rejected += 1;
                 }
             } else if let Some(ids) = view.ids() {
                 if let Ok(idx) = ids.binary_search(&(r as u32))

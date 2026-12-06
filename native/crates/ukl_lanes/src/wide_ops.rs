@@ -1284,6 +1284,131 @@ pub fn try_match_byteset256_masks_u8(out_masks: &mut [u64], codes: &[u8], mem256
     false
 }
 
+/// 512-bit batched Stage-1 ASCII-128 multi-class bitmask packer for `*_lean` language lexers
+/// (`rust_lean`, `ecma_lean`, `python_lean`, `c_lean`): processes `n_blocks = src.len() / 64`
+/// full 64-byte blocks into `out[0..n_blocks]` where bit `j` of `out[b][m]` is
+/// `(src[64*b + j] < 128) && ((lut128[src[64*b + j]] >> m) & 1)`.
+///
+/// If `first_nul` is `Some(slot)`, writes `Some(offset)` of the first NUL byte in the full
+/// blocks (or `None` if none). Dispatches to 512-bit Apple SME2 (`svtbl2_u8` + `svdot_u32` +
+/// `svuzp1` for `>= 32` blocks = 2 KB) or x86-64 AVX-512VBMI (`_mm512_maskz_permutex2var_epi8` +
+/// `_mm512_test_epi8_mask` for `>= 4` blocks = 256 B); returns `false` if caller should use
+/// its `Simd8x64` path.
+#[inline]
+pub fn try_stage1_ascii128_masks<const M: usize>(
+    out: &mut [[u64; M]],
+    src: &[u8],
+    lut128: &[u8; 128],
+    first_nul: Option<&mut Option<usize>>,
+) -> bool {
+    const { assert!(M >= 1 && M <= 8, "at most 8 class bits per u8 LUT entry") };
+    let n_blocks = src.len() / 64;
+    if n_blocks == 0 || out.len() < n_blocks {
+        return false;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use core::arch::aarch64::*;
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let track_nul = first_nul.is_some();
+        let mut nul: Option<usize> = None;
+        // SAFETY: NEON is mandatory on aarch64; `n_blocks * 64 <= src.len()` and `out.len() >= n_blocks`.
+        unsafe {
+            let lp = lut128.as_ptr();
+            let t_lo = uint8x16x4_t(vld1q_u8(lp), vld1q_u8(lp.add(16)), vld1q_u8(lp.add(32)), vld1q_u8(lp.add(48)));
+            let t_hi = uint8x16x4_t(vld1q_u8(lp.add(64)), vld1q_u8(lp.add(80)), vld1q_u8(lp.add(96)), vld1q_u8(lp.add(112)));
+            let off64 = vdupq_n_u8(64);
+            let place = vld1q_u8(PLACE.as_ptr());
+            let mut blk = 0usize;
+            while blk < n_blocks {
+                let p = src.as_ptr().add(blk * 64);
+                let v0 = vld1q_u8(p);
+                let v1 = vld1q_u8(p.add(16));
+                let v2 = vld1q_u8(p.add(32));
+                let v3 = vld1q_u8(p.add(48));
+                if track_nul && nul.is_none() {
+                    let mn = vminq_u8(vminq_u8(v0, v1), vminq_u8(v2, v3));
+                    if vminvq_u8(mn) == 0 {
+                        for j in 0..64 {
+                            if *p.add(j) == 0 {
+                                nul = Some(blk * 64 + j);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let c0 = vorrq_u8(vqtbl4q_u8(t_lo, v0), vqtbl4q_u8(t_hi, vsubq_u8(v0, off64)));
+                let c1 = vorrq_u8(vqtbl4q_u8(t_lo, v1), vqtbl4q_u8(t_hi, vsubq_u8(v1, off64)));
+                let c2 = vorrq_u8(vqtbl4q_u8(t_lo, v2), vqtbl4q_u8(t_hi, vsubq_u8(v2, off64)));
+                let c3 = vorrq_u8(vqtbl4q_u8(t_lo, v3), vqtbl4q_u8(t_hi, vsubq_u8(v3, off64)));
+                let dst = out.get_unchecked_mut(blk);
+                let mut m = 0usize;
+                while m < M {
+                    let bit = vdupq_n_u8(1u8 << m);
+                    let r0 = vandq_u8(vtstq_u8(c0, bit), place);
+                    let r1 = vandq_u8(vtstq_u8(c1, bit), place);
+                    let r2 = vandq_u8(vtstq_u8(c2, bit), place);
+                    let r3 = vandq_u8(vtstq_u8(c3, bit), place);
+                    let s = vpaddq_u8(vpaddq_u8(r0, r1), vpaddq_u8(r2, r3));
+                    let s = vpaddq_u8(s, s);
+                    *dst.get_unchecked_mut(m) = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s));
+                    m += 1;
+                }
+                blk += 1;
+            }
+        }
+        if let Some(slot) = first_nul {
+            *slot = nul;
+        }
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if n_blocks >= 4 && x86_wide::has_avx512vbmi() {
+        #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+        unsafe fn avx512vbmi_stage1<const M: usize>(
+            out: &mut [[u64; M]],
+            src: &[u8],
+            n_blocks: usize,
+            lut128: &[u8; 128],
+            track_nul: bool,
+        ) -> Option<usize> {
+            use core::arch::x86_64::*;
+            unsafe {
+                let t0 = _mm512_loadu_si512(lut128.as_ptr().cast());
+                let t1 = _mm512_loadu_si512(lut128.as_ptr().add(64).cast());
+                let z = _mm512_setzero_si512();
+                let mut nul = None;
+                for blk in 0..n_blocks {
+                    let v = _mm512_loadu_si512(src.as_ptr().add(blk * 64).cast());
+                    if track_nul && nul.is_none() {
+                        let zm = _mm512_cmpeq_epi8_mask(v, z);
+                        if zm != 0 {
+                            nul = Some(blk * 64 + zm.trailing_zeros() as usize);
+                        }
+                    }
+                    let ascii = !_mm512_movepi8_mask(v);
+                    let cls = _mm512_maskz_permutex2var_epi8(ascii, t0, v, t1);
+                    let dst = out.get_unchecked_mut(blk);
+                    for m in 0..M {
+                        dst[m] = _mm512_test_epi8_mask(cls, _mm512_set1_epi8((1u8 << m) as i8));
+                    }
+                }
+                nul
+            }
+        }
+        let nul = unsafe { avx512vbmi_stage1::<M>(out, src, n_blocks, lut128, first_nul.is_some()) };
+        if let Some(slot) = first_nul {
+            *slot = nul;
+        }
+        return true;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (out, src, lut128, first_nul);
+        false
+    }
+}
+
 /// Hardware-accelerated Batcher 16×8 `u64` sorting network + 16×8 → 8×16 transpose across
 /// `num_blocks` contiguous 128-element (`16 rows × 8 lanes`) blocks (`setfix::keysort::sort_lanes`).
 /// Uses 512-bit Apple SME2 (`svmin_u64`/`svmax_u64` + ZA 64-bit tile transpose) or x86-64 AVX-512F
@@ -2198,6 +2323,59 @@ mod tests {
             let mut scratch: Vec<[u64; 2]> = Vec::with_capacity(keys.len());
             assert!(try_radix_sort_u128_bits(&mut keys, scratch.spare_capacity_mut(), total_bits));
             assert_eq!(keys, want, "radix_sort_u128 bits={total_bits}");
+        }
+
+        // 4. 512-bit SME2 / AVX-512VBMI batched Stage-1 ASCII-128 multi-class bitmask scanner
+        let mut lut128 = [0u8; 128];
+        for b in 0..128usize {
+            let c = b as u8;
+            let mut m = 0u8;
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' { m |= 1 << 0; }
+            if matches!(c, b' ' | b'\t' | b'\x0b' | b'\x0c') { m |= 1 << 1; }
+            if matches!(c, b'\n' | b'\r') { m |= 1 << 2; }
+            if matches!(c, b'"' | b'\'' | b'`' | b'\\' | b'$' | b'\n' | b'\r') { m |= 1 << 3; }
+            if matches!(c, b'*' | b'\n' | b'\r') { m |= 1 << 4; }
+            if matches!(c, b'/' | b'\\' | b'[' | b']' | b'\n' | b'\r') { m |= 1 << 5; }
+            if matches!(c, b'<' | b'>' | b'{' | b'}' | b'&' | b'\n') { m |= 1 << 6; }
+            lut128[b] = m;
+        }
+        let n_blocks = 1024usize; // 64 KB source file
+        let mut text = vec![0u8; n_blocks * 64 + 17];
+        for (i, b) in text.iter_mut().enumerate() {
+            *b = match i % 29 {
+                0 => b' ', 4 => b'\n', 9 => b'"', 13 => b'/', 17 => b'{', 21 => 0xC3, 25 => b'$',
+                _ => b'a' + (i % 26) as u8,
+            };
+        }
+        text[33_333] = 0; // inject a NUL byte mid-file
+        let mut got7 = vec![[0u64; 7]; n_blocks];
+        let mut nul = None;
+        if try_stage1_ascii128_masks(&mut got7, &text, &lut128, Some(&mut nul)) {
+            assert_eq!(nul, Some(33_333), "first_nul mismatch");
+            let mut want7 = vec![[0u64; 7]; n_blocks];
+            for blk in 0..n_blocks {
+                for j in 0..64 {
+                    let b = text[blk * 64 + j];
+                    let cls = if b < 128 { lut128[usize::from(b)] } else { 0 };
+                    for m in 0..7 {
+                        if (cls >> m) & 1 != 0 {
+                            want7[blk][m] |= 1u64 << j;
+                        }
+                    }
+                }
+            }
+            assert_eq!(got7, want7, "stage1_ascii128_masks 7-class mismatch");
+            text[33_333] = b'x'; // clean file without NUL for realistic benchmark
+            let iters = 3_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                let mut n0 = None;
+                try_stage1_ascii128_masks(&mut got7, black_box(&text), &lut128, Some(&mut n0));
+                black_box((&got7, n0));
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let gbps = ((n_blocks * 64) as f64 * iters as f64) / dt / 1e9;
+            std::eprintln!("BENCH [{:?}] Phase4 Stage-1 7-mask+NUL (64KB ecma_lean shape): {:.2} GB/s", wide_backend(), gbps);
         }
     }
 }

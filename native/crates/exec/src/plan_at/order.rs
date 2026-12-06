@@ -451,3 +451,43 @@ pub fn order_plan<P: PlanAt + ?Sized>(at: &P, heads: &[HeadAt], writers: &[Write
     }
     orders::plan(&rels, &planned, reads, writes, laid)
 }
+
+/// Lean order plan for generic `ClassExecutor` execution (`ConePlan::from_comp_plan`): skips `OrderPlan::reads`
+/// and `OrderPlan::laid` (which `ConePlan` never reads), and when no writer reads an intra-component head
+/// (`!any_head_read`), computes `WriterPlan::layouts` directly without running `listing_at` or `orders::plan`.
+pub fn order_plan_exec<P: PlanAt + ?Sized>(
+    at: &P,
+    heads: &[HeadAt],
+    writers: &[WriterAt<'_>],
+    writes: Vec<ProducerWrite>,
+    any_head_read: bool,
+) -> (OrderPlan, Vec<Option<f64>>) {
+    if !any_head_read {
+        let head_orders: Vec<Vec<usize>> = heads
+            .iter()
+            .map(|ha| ha.orders.first().map_or_else(|| (0..ha.k).collect(), |o| o.cols.clone()))
+            .collect();
+        let writer_plans: Vec<crate::WriterPlan> = writers
+            .iter()
+            .map(|w| {
+                let layouts = (0..w.analysed.steps.len()).filter_map(|k| Some((k, layout_at(at, heads, w, k)?))).collect();
+                crate::WriterPlan {
+                    head: w.head,
+                    steps: Vec::new(),
+                    arrives: None,
+                    why: None,
+                    emit: crate::Emit::Planned,
+                    layouts,
+                }
+            })
+            .collect();
+        let priced = vec![None; heads.len()];
+        return (
+            OrderPlan { laid: Vec::new(), heads: head_orders, writers: writer_plans, reads: Vec::new(), writes },
+            priced,
+        );
+    }
+    let rels: Vec<orders::Rel> = heads.iter().map(HeadAt::rel).collect();
+    let planned: Vec<Writer<'_>> = writers.iter().map(|w| writer_at(at, heads, w)).collect();
+    orders::plan(&rels, &planned, Vec::new(), writes, Vec::new())
+}
