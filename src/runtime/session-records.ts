@@ -7,7 +7,7 @@ import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
 import { replaceFile } from "../engine/file-replace.js";
-import type { ContentItem, ContentMetadata, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
+import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
@@ -75,8 +75,17 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 type LineOf<Type extends LedgerEntry["type"]> = Extract<LedgerEntry, { type: Type }>;
 type EditEffect = Extract<CallEffect, { kind: "edit" }>;
 
-/** What a conversation rule's line keeps as written: its rule, which a session opened again gives back as it was made. */
+type MutationOf<Operation extends LineOf<"rule-mutation">["mutation"]["operation"]> = Extract<LineOf<"rule-mutation">["mutation"], { operation: Operation }>;
+
+/** What a conversation rule's line keeps out of the walk: its mutation, which takes its own form (`mutationForDisk`). */
 const RULE_LINE_KEPT: ReadonlySet<keyof LineOf<"rule-mutation">> = new Set(["mutation"] satisfies Array<keyof LineOf<"rule-mutation">>);
+/** What a removal keeps as written: its operation and the ids of the rules it removes, all a session opened again reads. */
+const REMOVAL_KEPT: ReadonlySet<keyof MutationOf<"remove">> = new Set(["operation", "ids"] satisfies Array<keyof MutationOf<"remove">>);
+/**
+ * What any other mutation keeps as written: its operation, its rule, which a session opened again gives back as it was
+ * made, and whether it replaces one, all that session reads of a mutation that is no removal (`applyRuleMutation`).
+ */
+const UPSERT_KEPT: ReadonlySet<keyof MutationOf<"upsert">> = new Set(["operation", "rule", "replace"] satisfies Array<keyof MutationOf<"upsert">>);
 /** What an event's line keeps as written: its id, by which a session opened again skips the event and finds lost ones. */
 const EVENT_LINE_KEPT: ReadonlySet<keyof LineOf<"event">> = new Set(["eventId"] satisfies Array<keyof LineOf<"event">>);
 /** What a rule match's line keeps as written: its rule's id, by which a session opened again restores the match. */
@@ -127,10 +136,16 @@ const CONFLICT_KEPT: ReadonlySet<keyof ConflictNotice> = new Set(["id"] satisfie
 /** What a sample's line keeps out of the walk: the sample, which takes its own form (`sampleForDisk`). */
 const SAMPLE_LINE_KEPT: ReadonlySet<keyof LineOf<"sample">> = new Set(["item"] satisfies Array<keyof LineOf<"sample">>);
 /**
- * What a sample keeps out of the walk: where it is from (`ref`), as written, by which a session's samples and the
- * watermarks on them find it, and its `metadata`, which keeps what `SAMPLE_METADATA_KEPT` names. Its text is scrubbed.
+ * What a sample keeps out of the walk: where it is from (`ref`), which keeps what `REF_KEPT` names, and its `metadata`,
+ * which keeps what `SAMPLE_METADATA_KEPT` names. Its text is scrubbed.
  */
 const SAMPLE_KEPT: ReadonlySet<keyof ContentItem> = new Set(["ref", "metadata"] satisfies Array<keyof ContentItem>);
+/**
+ * What a sample's ref and a watermark's target keep as written: the source, id and revision by which a session's samples
+ * and the watermarks on them find the content. A session opened again reads a ref through its schema, which reads its
+ * span's numbers alone, so the walk leaves those and scrubs a key added to the ref or to its span.
+ */
+const REF_KEPT: ReadonlySet<keyof ContentRef> = new Set(["source", "id", "revision"] satisfies Array<keyof ContentRef>);
 /** What a sample's metadata keeps as written: the owner, session and fields a conversation rule selects samples by. */
 const SAMPLE_METADATA_KEPT: ReadonlySet<keyof ContentMetadata> = new Set(["owner", "session", "fields"] satisfies Array<keyof ContentMetadata>);
 
@@ -148,7 +163,7 @@ const LEDGER_LINE_FORMS: ReadonlyMap<string, LineForm> = new Map<string, LineFor
   ["event", keeping(EVENT_LINE_KEPT)],
   ["sample", line => withValues(scrubValueBut(line, SAMPLE_LINE_KEPT), { item: sampleForDisk(line.item) })],
   ["delivery", line => withValues(scrubValueBut(line, DELIVERY_LINE_KEPT), { delivery: deliveryForDisk(line.delivery) })],
-  ["rule-mutation", keeping(RULE_LINE_KEPT)],
+  ["rule-mutation", line => withValues(scrubValueBut(line, RULE_LINE_KEPT), { mutation: mutationForDisk(line.mutation) })],
   ["rule-match", keeping(MATCH_LINE_KEPT)],
   ["policy-call", callLineForDisk],
   ["policy-result", keeping(CALL_ID_KEPT)],
@@ -161,7 +176,8 @@ const LEDGER_LINE_FORMS: ReadonlyMap<string, LineForm> = new Map<string, LineFor
  * A session ledger line's value as every writer of the ledger and `rerail scrub` write it, whatever its type and keys:
  * every string scrubbed of secrets (`scrubValue`), under whatever key and at whatever depth, keys included, but what
  * the ledger keeps as written, named once a type of line (`LEDGER_LINE_FORMS`): each id a session opened again finds a
- * line's event, call, subagent, rule or steer by, a conversation rule's `mutation`, a code-rule call's files, folder
+ * line's event, call, subagent, rule or steer by, what it reads of a conversation rule's mutation (`mutationForDisk`):
+ * the rule as made, or the ids a removal names, a sample's source (`REF_KEPT`), a code-rule call's files, folder
  * and preimages' text (`callLineForDisk`), and the files and finding an owed steer or finding names
  * (`owedLineForDisk`). The session keeps the original in memory, so matching and steers see it. `line` itself when
  * nothing changes.
@@ -182,10 +198,19 @@ function deliveryForDisk(delivery: unknown): unknown {
   return withValues(scrubValueBut(delivery, DELIVERY_KEPT), { rules, conflict: keptForDisk(delivery.conflict, CONFLICT_KEPT) });
 }
 
-/** A sample as the ledger keeps it: what `SAMPLE_KEPT` names, its metadata with `SAMPLE_METADATA_KEPT`, as written. */
+/**
+ * A conversation rule's mutation as the ledger keeps it: what a session opened again reads of a removal
+ * (`REMOVAL_KEPT`) or of any other mutation (`UPSERT_KEPT`) as written, every other string scrubbed.
+ */
+function mutationForDisk(mutation: unknown): unknown {
+  return keptForDisk(mutation, isRecord(mutation) && mutation.operation === "remove" ? REMOVAL_KEPT : UPSERT_KEPT);
+}
+
+/** A sample as the ledger keeps it: its ref with `REF_KEPT` and its metadata with `SAMPLE_METADATA_KEPT` as written. */
 function sampleForDisk(item: unknown): unknown {
   if (!isRecord(item)) return scrubValue(item);
-  return withValues(scrubValueBut(item, SAMPLE_KEPT), { metadata: keptForDisk(item.metadata, SAMPLE_METADATA_KEPT) });
+  const ref = keptForDisk(item.ref, REF_KEPT);
+  return withValues(scrubValueBut(item, SAMPLE_KEPT), { ref, metadata: keptForDisk(item.metadata, SAMPLE_METADATA_KEPT) });
 }
 
 /**
@@ -239,16 +264,17 @@ function owedFindingForDisk(finding: unknown): unknown {
 /** What a watermarks line keeps out of the walk: its assignments, which take their own form (`assignmentForDisk`). */
 const WATERMARKS_LINE_KEPT: ReadonlySet<"assignments"> = new Set(["assignments"] as const);
 /**
- * What an assignment keeps out of the walk: its id and the content it marks, as written, which a session opened again
- * reads back, and its watermark, which takes its own form (`WATERMARK_KEPT`).
+ * What an assignment keeps out of the walk: its id, as written, which a session opened again reads back, and the
+ * content it marks and its watermark, which take their own forms (`REF_KEPT`, `WATERMARK_KEPT`).
  */
 const ASSIGNMENT_KEPT: ReadonlySet<keyof WatermarkAssignment> = new Set(["id", "target", "watermark"] satisfies Array<keyof WatermarkAssignment>);
 /** What a watermark keeps as written: the names that say which mark it is, and whose it is, which a rule matches by. */
 const WATERMARK_KEPT: ReadonlySet<keyof Watermark> = new Set(["namespace", "key", "owner"] satisfies Array<keyof Watermark>);
 
 /**
- * A line of a session's `watermarks.jsonl` as its store writes it: each assignment's id and target and its watermark's
- * namespace, key and owner as written, every other string scrubbed (a mark's value and provenance among them).
+ * A line of a session's `watermarks.jsonl` as its store writes it: each assignment's id, its target's source, id and
+ * revision, and its watermark's namespace, key and owner as written, every other string scrubbed (a mark's value and
+ * provenance among them).
  */
 function watermarksLineForDisk(line: unknown): unknown {
   if (!isRecord(line)) return scrubValue(line);
@@ -258,7 +284,8 @@ function watermarksLineForDisk(line: unknown): unknown {
 /** One watermark assignment as `watermarksLineForDisk` keeps it. */
 function assignmentForDisk(assignment: unknown): unknown {
   if (!isRecord(assignment)) return scrubValue(assignment);
-  return withValues(scrubValueBut(assignment, ASSIGNMENT_KEPT), { watermark: keptForDisk(assignment.watermark, WATERMARK_KEPT) });
+  const target = keptForDisk(assignment.target, REF_KEPT);
+  return withValues(scrubValueBut(assignment, ASSIGNMENT_KEPT), { target, watermark: keptForDisk(assignment.watermark, WATERMARK_KEPT) });
 }
 
 /** `value` with its own keys in `kept` as it holds them, every other string scrubbed; scrubbed whole when no record. */
