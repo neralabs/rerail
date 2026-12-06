@@ -10744,7 +10744,6 @@ dependencies = [
  "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
- "rerail-ukl-rust",
  "rerail-ukl-vec",
 ]
 

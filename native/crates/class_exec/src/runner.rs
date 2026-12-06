@@ -3475,7 +3475,7 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
             m &= m - 1;
             let lane = base + b;
             let key_vals: &mut [i64] = if nk <= 8 { &mut kv_stack[..nk] } else { &mut kv_dyn[..nk] };
-            let src_rows = {
+            {
                 let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
                 let OpPlan::Probe { keys, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
                     return -1;
@@ -3484,8 +3484,8 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
                     key_vals[ki] = eval_key(chunk, lane, kp);
                 }
                 probes += 1;
-                probe_source(ctx, src, form, key_cols, key_vals, &mut matches, &mut memo)
-            };
+                probe_source(ctx, src, form, key_cols, key_vals, &mut matches);
+            }
             let mut mi = 0usize;
             while mi < matches.len() {
                 let mut filled = false;
@@ -3497,11 +3497,11 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
                     while mi < matches.len() {
                         let id = matches[mi];
                         mi += 1;
-                        if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a, src_rows, &mut memo) == read_src_val(ctx, src, id, b, src_rows, &mut memo)) {
+                        if !tests.iter().all(|&(a, b)| read_src_val(ctx, src, id, a) == read_src_val(ctx, src, id, b)) {
                             continue;
                         }
                         if let Some(r) = range
-                            && !range_match(read_src_val(ctx, src, id, r.col, src_rows, &mut memo), r, Some((chunk, lane)))
+                            && !range_match(read_src_val(ctx, src, id, r.col), r, Some((chunk, lane)))
                         {
                             continue;
                         }
@@ -3509,7 +3509,7 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
                         let dst = child.as_chunk_mut();
                         dst.copy_lane_from(out_lane, chunk, lane, nslots);
                         for &(col, slot) in binds {
-                            dst.set(slot, out_lane, read_src_val(ctx, src, id, col, src_rows, &mut memo));
+                            dst.set(slot, out_lane, read_src_val(ctx, src, id, col));
                         }
                         out_lane += 1;
                         if out_lane == CHUNK {

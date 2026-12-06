@@ -1,12 +1,11 @@
-//! `delta_guard` at 16 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
-//! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
+//! `delta_guard` at 16 lanes (1 AVX-512 register), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
+//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
-use rerail_ukl_lanes::x86::avx512::*;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use rerail_ukl_lanes::x86::avx512_w16::*;
+use crate::x86::avx512::*;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
 /// The group `l.group`'s threads, 16 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
@@ -16,19 +15,35 @@ use super::shared::*;
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn delta_guard_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
-	assert!(n == 16, "delta_guard: a group of one SIMD group (16 threads)");
-	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
-	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 68608);
-	for c in 0..n.div_ceil(16) as usize {
-		let lid0 = (c * 16) as u32;
-		let fp = frames;
-		core::ptr::copy(argv.wrapping_add(17).read_unaligned(), fp.add(5632), 8); core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(7680), 4); 
-		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i93630b378e44b920(cx);
+	assert!(n == 16 && l.block[0] == 16, "delta_guard: a 1-D group of one SIMD group (16 threads)");
+	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
+	let x1: *const u8 = *argv.add(1);
+	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
+	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
+	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
+	let mut t29: bool = !arg3.is_null();
+	if t29 {
+		let mut t30: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t30 {
+			t30 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		}
+		let mut t31: bool = t30;
+		if !t31 {
+			t31 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		}
+		t29 = t31;
+	}
+	if t29 {
+		return;
+	}
+	{
+		let lid0 = 0u32;
+		let mut live = splat(u32::MAX);
+		let gid0 = l.group[0] * l.block[0];
+		'chunk: {
+			i9c7f79f08c233e85(l, lid0, arg0, x1, arg2);
+		}
 	}
 }
