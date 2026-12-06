@@ -809,7 +809,7 @@ pub fn for_target(text: &str, t: Target) -> String {
     let mut always = false;
     for line in text.split_inclusive('\n') {
         // Only an `unsafe fn`: a safe one of a target's features is no `fn` pointer (`mod.rs`'s `kernels` is one).
-        let fun = ["unsafe fn ", "pub unsafe fn ", "pub(super) unsafe fn "].iter().any(|f| line.starts_with(f));
+        let fun = ["unsafe fn ", "pub unsafe fn ", "pub(super) unsafe fn ", "unsafe extern \"C\" fn ", "pub(super) unsafe extern \"C\" fn "].iter().any(|f| line.starts_with(f));
         if fun && !always {
             o.push_str(&format!("#[target_feature(enable = \"{features}\")]\n"));
         }
@@ -1737,6 +1737,11 @@ fn fold(out: &str) -> String {
 
 /// A module's items (`out`, its text): the text outside functions, and each instance (`name`, its text from its
 /// doc line to its closing brace).
+/// A function's line past its `unsafe fn ` (or a C one's `unsafe extern "C" fn `): its name and signature.
+fn fn_rest(l: &str) -> Option<&str> {
+    l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("unsafe extern \"C\" fn "))
+}
+
 fn module_items(out: &str) -> Vec<(Option<String>, String)> {
     let lines: Vec<&str> = out.split_inclusive('\n').collect();
     let mut items: Vec<(Option<String>, String)> = Vec::new();
@@ -1747,7 +1752,7 @@ fn module_items(out: &str) -> Vec<(Option<String>, String)> {
         while j < lines.len() && (lines[j].starts_with("/// `") || lines[j].starts_with("#[inline") || lines[j].starts_with("#[target_feature")) {
             j += 1;
         }
-        let name = lines.get(j).and_then(|l| l.strip_prefix("unsafe fn ")).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
+        let name = lines.get(j).and_then(|l| fn_rest(l)).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
         match name {
             Some(name) => {
                 let mut k = j;
@@ -1783,7 +1788,7 @@ fn split_phases(out: &str) -> String {
     let items = module_items(out);
     // Each function of phases: its name's item, and where `phase` lies in its parameters.
     let params = |t: &str| -> Vec<String> {
-        let Some(sig) = t.lines().find(|l| l.starts_with("unsafe fn ")) else { return Vec::new() };
+        let Some(sig) = t.lines().find(|l| fn_rest(l).is_some()) else { return Vec::new() };
         let Some(open) = sig.find('(') else { return Vec::new() };
         split_args(&sig[open..]).into_iter().map(|a| a.split(':').next().unwrap_or("").trim().to_string()).collect()
     };
@@ -1875,9 +1880,9 @@ fn split_phases(out: &str) -> String {
             if line.starts_with("#[inline") {
                 continue;
             }
-            if line.starts_with("unsafe fn ") {
+            if fn_rest(line).is_some() {
                 o.push_str("#[inline(always)]\n");
-                o.push_str(&line.replacen(&format!("unsafe fn {name}("), &format!("unsafe fn {name}_ph{j}("), 1));
+                o.push_str(&line.replacen(&format!(" fn {name}("), &format!(" fn {name}_ph{j}("), 1));
                 continue;
             }
             o.push_str(line);
@@ -2155,7 +2160,7 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
     // Its items seen from the kernels' modules, its siblings.
     let visible = |t: &str| -> String {
         t.split_inclusive('\n')
-            .map(|l| match l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")).or_else(|| l.strip_prefix("struct ")).or_else(|| l.strip_prefix("static ")) {
+            .map(|l| match fn_rest(l).or_else(|| l.strip_prefix("const ")).or_else(|| l.strip_prefix("struct ")).or_else(|| l.strip_prefix("static ")) {
                 Some(_) => format!("pub(super) {l}"),
                 None => l.to_string(),
             })

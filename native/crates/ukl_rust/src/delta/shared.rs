@@ -1,7 +1,7 @@
 //! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,
 //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -249,3 +249,10 @@ pub(super) use super::shared_52::*;
 pub(super) use super::shared_53::*;
 pub(super) use super::shared_54::*;
 pub(super) use super::shared_55::*;
+pub(super) use super::shared_56::*;
+pub(super) use super::shared_57::*;
+pub(super) use super::shared_58::*;
+pub(super) use super::shared_59::*;
+pub(super) use super::shared_60::*;
+pub(super) use super::shared_61::*;
+pub(super) use super::shared_62::*;
