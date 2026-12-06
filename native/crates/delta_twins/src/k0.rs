@@ -8,8 +8,9 @@
 //!
 //! `match("re", s)` and `match_all("re", s)` over a text (R13 T7, the *R13 Regexes and Semver* page §7) are atoms of
 //! those relations, whose named groups bind the rule's variables of the same names (decision 0054 §2): each group
-//! with a variable of its name in the clause is one more argument, after those written, at its place among the
-//! pattern's named groups (`functions::rx`), the first such variable its term. A negated one binds nothing. Over a
+//! with a variable of its name in the clause is one more argument, after those written (`match_all`'s after its
+//! ordinal, start and end, written or not: `groups_at`), at its place among the pattern's named groups
+//! (`functions::rx`), the first such variable its term. A negated one binds nothing. Over a
 //! node or span (`match_all("re", n, m)`, `match_group`) a match is a read of the document's tape, R15's: refused. A
 //! pattern with a backreference (`\1`) is refused, negated or not: banned, its rule says it in Datalog (§7b).
 //! l0 calls no regex, so its rules read none (as they read no hint).
@@ -73,6 +74,12 @@ pub const WHY: [&str; 21] = [
     "a pattern with a backreference (banned: a rule says it in Datalog, the R13 page §7b)",
 ];
 
+/// Where a match's named groups' arguments start (R13 T10): `match`'s past those written (its pattern and text),
+/// `match_all`'s past its ordinal, start and end whether written or not, so a step's entries say which is which.
+pub fn groups_at(all: bool, written: usize) -> i64 {
+    if all { 5 } else { written as i64 }
+}
+
 /// The document's statements, the pass's items, in node order.
 pub fn statements<'r>(t: &'r Reads<'_>) -> impl Iterator<Item = usize> + 'r {
     t.children(0).filter(|&c| t.counted(c))
@@ -124,7 +131,7 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
             let mut g = crate::functions::rx::GroupOf::new(t.text(v).as_bytes());
             p.each_utf8(|b| b.iter().for_each(|&b| g.feed(b)));
             if let Some(o) = g.found().filter(|_| !(c + 1..v).any(|u| var(u) && text(u) == text(v))) {
-                put(2, &[d, c as i64, k, -1, n as i64 + i64::from(o), v as i64]);
+                put(2, &[d, c as i64, k, -1, groups_at(rel == mall, n) + i64::from(o), v as i64]);
             }
         }
         Ok(())

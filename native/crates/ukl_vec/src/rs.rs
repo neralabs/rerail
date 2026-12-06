@@ -5710,6 +5710,23 @@ impl Em<'_> {
                     }
                     return Ok(d);
                 }
+                // A thread's scalar (its address taken) copied whole, to or from: a load of its type and a store, each
+                // through its address (a `Ref`'s loads and stores are of the variable, in place, under the mask).
+                let whole = [&d, &s].into_iter().find_map(|x| match x {
+                    V::Ref(_, m) if m.bytes() == bytes && matches!(bytes, 4 | 8) => Some(*m),
+                    _ => None,
+                });
+                if let Some(m) = whole {
+                    let x = match &s {
+                        V::Ref(place, _) => V::L(place.clone(), m),
+                        s => self.load(m, s, cx)?,
+                    };
+                    match &d {
+                        V::Ref(place, _) => self.assign(&Var { name: place.clone(), m, lanes: true, iota: false, fixed: None }, x, cx)?,
+                        d => self.store(m, d, &x, cx)?,
+                    }
+                    return Ok(d);
+                }
                 let w = self.w;
                 let (V::S(dj, djm), V::S(sj, sjm)) = (self.lane_of(&d)?, self.lane_of(&s)?) else { return err("a copy's addresses at a lane") };
                 let addr = |a: String, m: M| if m == M::PTR { a } else { format!("({a} as usize as *const u8)") };
@@ -5944,7 +5961,8 @@ impl Em<'_> {
     /// them), its instance of one value, once a lane at its arguments (a rare case: a side list's search the
     /// chunk's other lanes do not take), else the lanes' instance.
     fn arm(&mut self, arm: usize, cx: &Cx) -> R<V> {
-        let id = self.v.w(arm, 3);
+        // A call's callee (word 3): a node of another kind has no such word.
+        let id = if self.v.kind(arm) == Kind::Call { self.v.w(arm, 3) } else { u32::MAX };
         let eligible = self.v.kind(arm) == Kind::Call
             && self.bodies.get(&id).is_some_and(|&b| {
                 let r = M(self.v.w(b, 4));
@@ -6192,6 +6210,32 @@ impl Em<'_> {
     fn call(&mut self, id: u32, vals: Vec<V>, cx: &Cx) -> R<V> {
         let Some(&b) = self.bodies.get(&id) else { return err(format!("a call of function {id}, which has no body")) };
         let vals = vals.into_iter().map(|v| self.named_arg(v)).collect::<R<Vec<V>>>()?;
+        // An aggregate passed by value that a thread variable holds in its registers (its address taken: an 8- or
+        // 4-byte structure): C's copy, each lane's value in an array of the call's, and each lane's address of its own.
+        let vals = vals
+            .into_iter()
+            .enumerate()
+            .map(|(k, v)| match v {
+                V::Ref(place, rm) if M(self.v.w(b, 8 + 2 * k)).is_agg() && matches!(rm.bytes(), 4 | 8) => {
+                    let (w, p) = (self.w, self.p);
+                    let (a, t, ad) = (self.tmp(), self.tmp(), self.tmp());
+                    if rm.bytes() == 8 {
+                        self.line(format!("let {a} = core::mem::transmute::<[uint32x4_t; {}], [u32; {}]>({place});", 2 * p, 2 * w));
+                        self.line(format!("let {t}: [u64; {w}] = core::array::from_fn(|j| ({a}[{w} + j] as u64) << 32 | {a}[j] as u64);"));
+                    } else {
+                        self.line(format!("let {t} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({place});"));
+                    }
+                    let size = rm.bytes();
+                    self.line(format!(
+                        "let {ad} = core::mem::transmute::<[u32; {}], [uint32x4_t; {}]>(core::array::from_fn(|i| {{ let x = {t}.as_ptr() as u64 + {size} * (i % {w}) as u64; if i < {w} {{ x as u32 }} else {{ (x >> 32) as u32 }} }}));",
+                        2 * w,
+                        2 * p
+                    ));
+                    V::L(ad, M::PTR)
+                }
+                v => v,
+            })
+            .collect::<Vec<V>>();
         let ret = M(self.v.w(b, 4));
         let mut args = vec!["l".to_string(), "lid0".to_string()];
         // A function with barriers: the kernel's phase of it, and the chunk's state.

@@ -37,8 +37,16 @@ static FRAME_PHASES: [Phase; 3] = [
     ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
-/// `map`, a frame operator; then `intern_made` (`crate::intern::INTERN_MADE`) over the texts it made.
-pub static MAP: Signature = Signature::of(&crate::op::interfaces::WAVE_MAP, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
+/// `map`: `prepare` (one item: each regex step's program found or compiled into the programs block, the VM's scratch
+/// placed; both grown to them, R13 T10), then a frame operator's phases; then `intern_made`
+/// (`crate::intern::INTERN_MADE`) over the texts it made.
+static MAP_PHASES: [Phase; 4] = [
+    ph("prepare", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
+    ph("count", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
+    ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
+    ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
+];
+pub static MAP: Signature = Signature::of(&crate::op::interfaces::WAVE_MAP, ParamsLayout::of::<WaveP>(), &MAP_PHASES, ALONG, frame_facts);
 /// `head`: `count` (its candidates; a recheck's mark), `size` (the set's table, grown to them), `claim` (each row into
 /// the set, a counted row's signs summed), `settle` (a counted row's count before; the gain rule), `scan` (each
 /// output's places claimed in its runs, the counts' and the lost rows' among the candidates, grown to them), `write`.
@@ -135,6 +143,9 @@ pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -
         // `map`'s alone: the value room (its entries in its input's order, the scan's) and its texts.
         twin::F_VALS => twin::vals_facts(bytes),
         twin::F_TEXTS => twin::texts_facts(bytes),
+        // The programs block by meaning (each pattern's entry and program, by its atom); the VM's scratch, none.
+        twin::F_PROGS => twin::progs_facts(bytes),
+        twin::F_RXSC => Vec::new(),
         _ => frame_rows(bytes, true, slot == twin::F_OUT || slot == twin::F_ENDS),
     }
 }
@@ -183,7 +194,7 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
         (&JOIN, "wave_join twin", twin::JOIN_PHASES, &FRAME_PHASES[..]),
         (&SEMI, "wave_semi twin", twin::SEMI_PHASES, &FRAME_PHASES[..]),
         (&FILTER, "wave_filter twin", twin::FILTER_PHASES, &FRAME_PHASES[..]),
-        (&MAP, "wave_map twin", twin::MAP_PHASES, &FRAME_PHASES[..]),
+        (&MAP, "wave_map twin", twin::MAP_PHASES, &MAP_PHASES[..]),
         (&HEAD, "wave_head twin", twin::HEAD_PHASES, &HEAD_PHASES[..]),
         (&RETRACT, "wave_retract twin", twin::RETRACT_PHASES, &RETRACT_PHASES[..]),
         (&GATE, "wave_gate twin", twin::GATE_PHASES, &GATE_PHASES[..]),
@@ -215,6 +226,8 @@ pub struct Scratch {
     /// The value room and its texts (R13: the values a run's functions made).
     pub vals: BlockId,
     pub texts: BlockId,
+    /// The regex VM's scratch (R13 T10, `wave::rx_at`): a tuple's at a regex step, none kept past a launch.
+    pub rxsc: BlockId,
 }
 
 impl Scratch {
@@ -226,7 +239,8 @@ impl Scratch {
         let pick = dir.make_capped(kind::CONTROL, twin::PK_AT - BODY_AT + 64, 0, CANDS_RESERVE);
         let vals = dir.make_capped(kind::CONTROL, twin::VL_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
         let texts = dir.make_capped(kind::CONTROL, twin::VT_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
-        Self { frames: [a, b], ends, set, cands, map, pick, vals, texts }
+        let rxsc = dir.make_capped(kind::CONTROL, 4 << 10, 0, FRAME_RESERVE);
+        Self { frames: [a, b], ends, set, cands, map, pick, vals, texts, rxsc }
     }
 
     /// The directory's kept scratch blocks, taken for a run; made on the first.
@@ -262,6 +276,8 @@ impl Scratch {
             ("vals", self.vals),
             ("texts", self.texts),
             ("atoms", chains.atoms),
+            ("progs", chains.progs),
+            ("rxsc", self.rxsc),
         ]
                 .into_iter()
                 .map(|(n, b)| (n.to_string(), b))
@@ -456,7 +472,7 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool) -> String {
     let cold = run == Pass::Cold;
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
-    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms"].map(String::from).into();
+    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms", "progs", "rxsc"].map(String::from).into();
     params.extend((0..groups).flat_map(runs));
     let mut t = format!("(define (wave {})\n", params.join(" "));
     if fix.is_some() {
@@ -479,7 +495,7 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool
             slots.extend(rg.iter().map(String::as_str));
             slots.extend(["map", "memo", "vals"]);
             if core::ptr::eq(sig, &MAP) {
-                slots.extend(["texts", "atoms"]);
+                slots.extend(["texts", "atoms", "progs", "rxsc"]);
             }
             call(t, indent, sig, &slots, &wave(p, open, mode, g as u32));
         };

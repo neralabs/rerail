@@ -171,6 +171,8 @@ pub struct Chains {
     pub atoms: BlockId,
     /// Its plan's memo (the operator's cache, 0686 §6.1): each line's order, price and what it measured.
     pub memo: BlockId,
+    /// Its regex programs (R13 T10, `wave::PG_*`): each pattern's, by its atom, compiled once by a wave's `map`.
+    pub progs: BlockId,
 }
 
 /// The chain block's first room: its counters, and a guess of a program's items and chains (`count` and `scan` grow it
@@ -205,6 +207,16 @@ pub fn launch_of(dir: &mut Directory, heads: &[Option<BlockId>; RELATIONS.len()]
 /// launch (`init`), its due list, and its fold list (a relation a pattern of the table's `pcap` at most).
 fn memo_of(dir: &mut Directory, chains: usize, pcap: usize) -> BlockId {
     dir.make(kind::CONTROL, twin::memo_bytes(chains, pcap))
+}
+
+/// A program's regex programs block (`wave::PG_*`), laid out empty within its reservation: a wave's `map` grows it.
+pub fn progs_of(dir: &mut Directory) -> Result<BlockId, String> {
+    use rerail_delta_twins::wave as wv;
+    let id = dir.make_capped(kind::CONTROL, wv::PROGS_BYTES - BODY_AT, 0, crate::wave::FRAME_RESERVE);
+    let b = dir.block(id).ok_or("a programs block, held by nothing")?;
+    let mut w = rerail_blocks::region::pin_block(&b, "a program's regex programs", true)?;
+    wv::progs_init(w.bytes_mut().expect("a write pin"));
+    Ok(id)
 }
 
 /// A scratch for `plan_order`'s searches: `DP_BYTES` a chain, reserved, touched only where a line is searched.
@@ -328,7 +340,8 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
     match read {
         Ok((answer, patterns, pcap)) => {
             let memo = memo_of(dir, answer.chains as usize, pcap);
-            let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo };
+            let progs = progs_of(dir)?;
+            let chains = Chains { block: ch, answer, patterns, kform: *heads, atoms, memo, progs };
             // The memo's entries made; then, for a test's drawn orders (`with_drawn_orders`), each line's joins in an
             // order drawn for it, by `plan_order`.
             let rels = crate::wave::rels_block(dir, &[], &[], None)?;

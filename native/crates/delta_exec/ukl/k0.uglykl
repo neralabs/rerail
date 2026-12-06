@@ -260,7 +260,8 @@ UKL_INLINE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint
         // The first variable of its name in the clause.
         bool seen = false;
         for (uint32_t u = c + 1u; u < v && !seen; u++) seen = rr_kind(r, u) == KIND_VARIABLE && k0_text(w, u) == k0_text(w, v);
-        if (!seen) PUT(2u, w->d, c, k, -1, (int64_t)(n + g), v);
+        // Past those written; `match_all`'s past its ordinal, start and end, written or not (`k0::groups_at`).
+        if (!seen) PUT(2u, w->d, c, k, -1, (int64_t)((rel == w->mall ? 5u : n) + g), v);
     }
     return OK;
 }

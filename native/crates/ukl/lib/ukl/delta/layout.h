@@ -330,6 +330,7 @@
 #define CH_MAX_STEPS 64u
 #define CH_MAX_ARITY 16u
 #define CH_NAMES 31u
+#define CH_N_ATOM 27u
 #define CH_N_NOT 28u
 #define CH_N_CMP 29u
 #define CH_N_FN 30u
@@ -353,6 +354,8 @@
 #define CH_OP_GIVEN 7u
 #define CH_OP_CHECK 8u
 #define CH_OP_MAP 9u
+#define CH_OP_ROWS 10u
+#define CH_WH_ALL 1u
 #define CH_MAPS_AT 540u
 #define CH_WAVE_SINGLE 0u
 #define CH_WAVE_CROSS 1u
@@ -526,6 +529,15 @@
 #define F_VALS 18u
 #define F_TEXTS 19u
 #define F_ATOMS 20u
+#define F_PROGS 21u
+#define F_RXSC 22u
+#define PG_N_AT 320u
+#define PG_CAP_AT 324u
+#define PG_USED_AT 328u
+#define PG_SCRATCH_AT 332u
+#define PG_ASK_AT 336u
+#define PG_TABLE_AT 384u
+#define PG_ENTRY 16u
 #define S_VALS 6u
 #define S_TEXTS 7u
 #define VL_N_AT 320u

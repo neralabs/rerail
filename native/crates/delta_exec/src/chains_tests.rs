@@ -62,7 +62,8 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards).
+/// it runs by (`+/sub`: `+` read backwards). A match's is `rows`, `/whole` or `/all` (and `not`), each value it binds
+/// `v@f.valueJ`, its `J`-th of its row's.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
     let name = |s: u32| fx.atoms.name(&fx.dir, i64::from(s));
@@ -82,6 +83,7 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 let l = w[e + 1];
                 match w[e] {
                     TAG_BIND if loc_src(l) == SRC_DOC => format!("{}@doc", name(val as u32)),
+                    TAG_BIND if loc_src(l) == SRC_VALUE && op == OP_ROWS => format!("{}@{}.value{}", name(val as u32), loc_fcol(l), loc_col(l)),
                     TAG_BIND if loc_src(l) == SRC_VALUE => format!("{}@{}.value", name(val as u32), loc_fcol(l)),
                     TAG_EMPTY => "\"\"".into(),
                     TAG_BIND => format!("{}@{}.{}", name(val as u32), loc_fcol(l), loc_col(l)),
@@ -94,7 +96,7 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 }
             })
             .collect();
-        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map"];
+        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map", "rows"];
         if p == w[6] as usize && op == OP_CHECK {
             out += " -> check";
             break;
@@ -103,9 +105,11 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
             out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
             break;
         }
-        let via = if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
+        let via = if op == OP_ROWS {
+            format!("{}{}", if wh & WH_ALL != 0 { "/all" } else { "/whole" }, if wh >> 16 & 1 != 0 { " not" } else { "" })
+        } else if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
         out += &format!("{} {} {}{via}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
-        if cross && op != OP_FILTER && op != OP_MAP {
+        if cross && op != OP_FILTER && op != OP_MAP && op != OP_ROWS {
             out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
         }
         if adds != NONE32 {
@@ -252,6 +256,52 @@ fn calls_lower_to_map_steps() {
         r#"t recheck: given t(x@0.0) before +0; semi e(x) after; map */rr_mul(x, 2, 3) -> check"#,
     ];
     assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    assert_eq!(answer(l.block(0)).refused, 0);
+}
+
+/// A match lowered (R13 T10, the page §7 A): a `rows` step once its pattern and text are bound, `/whole` for `match`
+/// and `/all` for `match_all`; binding each of its groups (and `match_all`'s ordinal, start and end) a value of its row,
+/// a frame column of its own; a test where it binds nothing, or negated; never before its pattern and text are bound.
+#[test]
+fn matches_lower_to_rows_steps() {
+    let mut fx = Fx::new();
+    let src = [
+        r#"m(s, a) :- t(s), match("(?P<a>[a-z]+)=", s)."#,
+        r#"n(s) :- t(s), !match("x+", s)."#,
+        r#"o(s, k, w) :- t(s), match_all("[a-z]+", s, k, _, _), u(k, w)."#,
+        r#"q(s, a, b) :- t(s), match_all("(?P<a>.)(?P<b>.)", s)."#,
+        r#"r(s) :- t(s), u(_, a), match("(?P<a>[a-z]+)", s)."#,
+        r#"v(s, p) :- t(s), w(p), match(p, s)."#,
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let got = rendered(&fx, ch);
+    let want = [
+        r#"m cross term 0: source t(s@0.0) change +0; rows match/whole("(?P<a>[a-z]+)=", s, a@1.value0) +1 -> m(s, a)"#,
+        r#"m cross: source t(s@0.0) after +0; rows match/whole("(?P<a>[a-z]+)=", s, a@1.value0) +1 -> m(s, a)"#,
+        r#"m recheck: given m(s@0.0, a@0.1) before +0; semi t(s) after; rows match/whole("(?P<a>[a-z]+)=", s, a) -> check"#,
+        r#"n cross term 0: source t(s@0.0) change +0; rows match/whole not("x+", s) -> n(s)"#,
+        r#"n cross: source t(s@0.0) after +0; rows match/whole not("x+", s) -> n(s)"#,
+        r#"n recheck: given n(s@0.0) before +0; semi t(s) after; rows match/whole not("x+", s) -> check"#,
+        r#"o cross term 0: source t(s@0.0) change +0; rows match_all/all("[a-z]+", s, k@1.value0, _, _) +1; join u(k, w@2.1) signed +2 -> o(s, k, w)"#,
+        r#"o cross term 2: source u(k@0.0, w@0.1) change +0; join t(s@1.0) kept +1; rows match_all/all("[a-z]+", s, k, _, _) -> o(s, k, w)"#,
+        r#"o cross: source t(s@0.0) after +0; rows match_all/all("[a-z]+", s, k@1.value0, _, _) +1; join u(k, w@2.1) after +2 -> o(s, k, w)"#,
+        r#"o recheck: given o(s@0.0, k@0.1, w@0.2) before +0; semi t(s) after; rows match_all/all("[a-z]+", s, k, _, _); semi u(k, w) after -> check"#,
+        r#"q cross term 0: source t(s@0.0) change +0; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a@1.value0, b@1.value1) +1 -> q(s, a, b) counted"#,
+        r#"q cross: source t(s@0.0) after +0; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a@1.value0, b@1.value1) +1 -> q(s, a, b) counted"#,
+        r#"q recheck: given q(s@0.0, a@0.1, b@0.2) before +0; semi t(s) after; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a, b) -> check"#,
+        r#"r cross term 0: source t(s@0.0) change +0; join u(_, a@1.1) signed +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
+        r#"r cross term 1: source u(_, a@0.1) change +0; join t(s@1.0) kept +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
+        r#"r cross: source t(s@0.0) after +0; join u(_, a@1.1) after +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
+        r#"r recheck: given r(s@0.0) before +0; semi t(s) after; join u(_, a@1.1) after +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> check"#,
+        r#"v cross term 0: source t(s@0.0) change +0; join w(p@1.0) signed +1; rows match/whole(p, s) -> v(s, p)"#,
+        r#"v cross term 1: source w(p@0.0) change +0; join t(s@1.0) kept +1; rows match/whole(p, s) -> v(s, p)"#,
+        r#"v cross: source t(s@0.0) after +0; join w(p@1.0) after +1; rows match/whole(p, s) -> v(s, p)"#,
+        r#"v recheck: given v(s@0.0, p@0.1) before +0; semi t(s) after; semi w(p) after; rows match/whole(p, s) -> check"#,
+    ];
+    assert_eq!(got, want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     assert_eq!(answer(l.block(0)).refused, 0);
 }
