@@ -31,6 +31,7 @@ pub mod ssa;
 pub mod ty;
 pub mod vector;
 pub mod wasm;
+mod wasm_wat;
 pub mod wgsl;
 
 /// A failure on the way: the preprocessor's errors, or the parser's refusal, with where.

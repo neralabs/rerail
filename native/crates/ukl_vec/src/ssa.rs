@@ -1464,6 +1464,35 @@ fn unwritten(funcs: &[Func], aliased: &std::collections::BTreeSet<u32>) -> bool 
 /// variable whole.
 type Copies = HashMap<(u32, u32), Vec<Option<(u32, u32)>>>;
 
+/// A structure kept as a value per field (`Fb::split`): its fields (offset in it, type), and whether its bytes are
+/// read whole (copied from, or passed by value), so that its fields' writes are its frame bytes' too.
+#[derive(Clone, Default)]
+struct Fields {
+    at: std::collections::BTreeMap<u32, M>,
+    read_whole: bool,
+    /// Copied into whole (its bytes past its named fields another's), and returned.
+    copied_in: bool,
+    returned: bool,
+}
+
+/// How a `Local` node (plus constant offsets) is used, for `Fb::split`.
+enum Use {
+    /// A load, store or update of the value at this offset in the variable, of this type.
+    Field(u32, M),
+    /// The destination of a copy of the whole variable.
+    CopyIn,
+    /// Its bytes read whole: a copy's source, an aggregate's value, an aggregate passed by value.
+    Whole,
+    /// The function's result (`Kind::Return`'s value): stored at its slot field by field.
+    Ret,
+    Other,
+}
+
+/// A field's variable (`Fb::split`): at its offset in the frame, by size, apart from `local`'s.
+fn field_var(o: u32, s: u32) -> u64 {
+    local(o, 0x80 | s)
+}
+
 /// A function's builder.
 struct Fb<'a, 't> {
     v: &'a View<'t>,
@@ -1510,6 +1539,9 @@ struct Fb<'a, 't> {
     var_m: HashMap<u64, M>,
     /// The frame's variables kept as values: offset to size.
     promoted: std::collections::HashSet<(u32, u32)>,
+    /// The frame's structures kept as a value per field (offset and size): each field's value its own variable
+    /// (`field_var`), its shape its own, whatever the others' (one written in lanes leaves the rest uniform).
+    split: HashMap<(u32, u32), Fields>,
     /// The frame's variables (offset and size, and the inlined call whose they are: `OWN_BODY` for the function's
     /// own) written or whose address is taken other than to read: the others, an aggregate parameter among them, may
     /// be read where their bytes are (`bytes_at`).
@@ -1676,6 +1708,7 @@ impl<'a, 't> Fb<'a, 't> {
             visiting: HashMap::new(),
             var_m: HashMap::new(),
             promoted: std::collections::HashSet::new(),
+            split: HashMap::new(),
             written: std::collections::HashSet::new(),
             alias_ok: true,
             aliasable: std::collections::HashSet::new(),
@@ -1765,6 +1798,132 @@ impl<'a, 't> Fb<'a, 't> {
             }
         }
         self.promoted = seen.into_iter().filter(|(_, e)| e.0).map(|(k, _)| k).collect();
+        let mut fields = HashMap::new();
+        let mut params = std::collections::HashSet::new();
+        for &(off, m) in args {
+            params.insert((off, m.bytes()));
+        }
+        self.split_scan(root, 0, self.region, &mut fields, &mut params);
+        // A structure copied into and returned: its bytes the copy's, past the fields it names, returned whole.
+        for f in fields.values_mut().flatten() {
+            if f.copied_in && f.returned {
+                f.read_whole = true;
+            }
+        }
+        self.split = fields
+            .into_iter()
+            .filter_map(|(k, f)| f.map(|f| (k, f)))
+            .filter(|(k, f)| !params.contains(k) && !self.aliasable.contains(k) && !self.promoted.contains(k) && !f.at.is_empty() && Self::fields_apart(k.1, &f.at))
+            .collect();
+    }
+
+    /// Whether fields `at` lie apart in a structure of `size` bytes, none past its end.
+    fn fields_apart(size: u32, at: &std::collections::BTreeMap<u32, M>) -> bool {
+        let mut end = 0;
+        for (&o, m) in at {
+            if o < end || o + m.bytes() > size {
+                return false;
+            }
+            end = o + m.bytes();
+        }
+        true
+    }
+
+    /// `split`'s structures of the body at `root` (at `base` in the frame, its region `region`) and of each call it
+    /// inlines: each variable of more than 8 bytes and each use of it (`Use`), any other use making it none
+    /// (`None`). An inlined call's parameters (`params`) are written by its call, and none.
+    fn split_scan(&self, root: usize, base: u32, region: u32, fields: &mut HashMap<(u32, u32), Option<Fields>>, params: &mut std::collections::HashSet<(u32, u32)>) {
+        let v = self.v;
+        for i in root..root + v.size(root) {
+            if v.kind(i) == Kind::Call {
+                let (body, k) = self.bodies[&v.w(i, 3)];
+                if k == INLINE {
+                    let bp = v.p(body);
+                    let at = base + region;
+                    for a in 0..bp[6] as usize {
+                        params.insert((at + bp[7 + 2 * a], M(bp[8 + 2 * a]).bytes()));
+                    }
+                    self.split_scan(v.child(body, 0), at, crate::vector::region(bp[2], M(bp[4])), fields, params);
+                }
+                continue;
+            }
+            if v.kind(i) != Kind::Local {
+                continue;
+            }
+            let p = v.p(i);
+            let (off, size, inner) = (p[0] + base, p[1], p[2]);
+            if size <= 8 {
+                continue;
+            }
+            let e = fields.entry((off, size)).or_insert_with(|| Some(Fields::default()));
+            let Some(f) = e else { continue };
+            match self.field_use(i, inner) {
+                Use::Field(o, m) => match f.at.get(&o) {
+                    Some(&x) if x != m => *e = None,
+                    _ => {
+                        f.at.insert(o, m);
+                    }
+                },
+                Use::CopyIn => f.copied_in = true,
+                Use::Ret => f.returned = true,
+                Use::Whole => f.read_whole = true,
+                Use::Other => *e = None,
+            }
+        }
+    }
+
+    /// How `Local` node `i`, at offset `inner` in its variable, is used (`Use`).
+    fn field_use(&self, i: usize, inner: u32) -> Use {
+        let v = self.v;
+        let size = v.w(i, 1);
+        let (mut t, mut inner) = (i, inner);
+        loop {
+            let Some(par) = (0..t).rev().find(|&j| j + v.size(j) > t) else { return Use::Other };
+            let first = v.child(par, 0) == t;
+            match v.kind(par) {
+                Kind::Bin if first && matches!(Op::of(v.w(par, 0)), Op::Add | Op::Sub) && M(v.w(par, 1)) == M::PTR => {
+                    let Some(c) = constant(v, v.child(par, 1)) else { return Use::Other };
+                    inner = if Op::of(v.w(par, 0)) == Op::Add { inner.wrapping_add(c as u32) } else { inner.wrapping_sub(c as u32) };
+                    t = par;
+                }
+                Kind::Load if first => {
+                    let m = M(v.w(par, 0));
+                    if !m.is_agg() {
+                        return Use::Field(inner, m);
+                    }
+                    if inner != 0 {
+                        return Use::Other;
+                    }
+                    let ret = (0..par).rev().find(|&j| j + v.size(j) > par).is_some_and(|r| v.kind(r) == Kind::Return && v.w(r, 0) != 0 && v.w(r, 2) != NO_SLOT);
+                    return if ret { Use::Ret } else { Use::Whole };
+                }
+                Kind::Return if first && v.w(par, 2) != NO_SLOT => return if inner == 0 { Use::Ret } else { Use::Other },
+                Kind::Store if first => {
+                    let m = M(v.w(par, 0));
+                    return if m.is_agg() { Use::Other } else { Use::Field(inner, m) };
+                }
+                Kind::Update if first => {
+                    let m = M(v.w(par, 1));
+                    return if m.is_agg() { Use::Other } else { Use::Field(inner, m) };
+                }
+                Kind::Copy if first => return if inner == 0 && v.w(par, 0) == size { Use::CopyIn } else { Use::Other },
+                Kind::Copy if v.child(par, 1) == t => return if inner == 0 { Use::Whole } else { Use::Other },
+                Kind::Call => {
+                    let (body, _) = self.bodies[&v.w(par, 3)];
+                    let bp = v.p(body);
+                    let Some(a) = v.children(par).position(|c| c == t) else { return Use::Other };
+                    return if inner == 0 && (a as u32) < bp[6] && M(bp[8 + 2 * a]).is_agg() { Use::Whole } else { Use::Other };
+                }
+                _ => return Use::Other,
+            }
+        }
+    }
+
+    /// The field variable node `a` (a `Local`, plus constant offsets) addresses, of type `m`, in a `split` structure.
+    fn field_of(&self, a: usize, m: M) -> Option<(u64, bool)> {
+        let (off, size, inner) = self.direct(a)?;
+        let f = self.split.get(&(off, size))?;
+        (f.at.get(&inner) == Some(&m)).then(|| (field_var(off + inner, m.bytes()), f.read_whole))
     }
 
     /// `promote`'s variables of the body at `root`, at `base` in the frame, its region `region`, and of each call it
@@ -3025,6 +3184,24 @@ impl<'a, 't> Fb<'a, 't> {
             Kind::Return => {
                 let p = v.p(n);
                 let (has, slot, m) = (p[0] != 0, p[2], M(p[3]));
+                // A structure kept per field (`split`): each field stored at its place in the slot, from its variable.
+                if has && slot != NO_SLOT && m.is_agg() {
+                    let c0 = v.child(n, 0);
+                    let a = if v.kind(c0) == Kind::Load { v.child(c0, 0) } else { c0 };
+                    let split = self.direct(a).filter(|&(_, sz, inner)| inner == 0 && sz == m.bytes()).and_then(|(o, sz, _)| self.split.get(&(o, sz)).cloned().map(|f| (o, f)));
+                    if let Some((o, f)) = split.filter(|(_, f)| !f.copied_in) {
+                        let to = self.frame_var(self.base + slot, 0, m.bytes());
+                        for (&i, &fm) in &f.at {
+                            let x = self.read_var(field_var(o + i, fm.bytes()), fm);
+                            let k = self.konst(M::PTR, u64::from(i));
+                            let at = self.bin(Op::Add, M::PTR, to, k);
+                            self.store(fm, at, x);
+                        }
+                        let rv = self.rv;
+                        self.exit(rv);
+                        return Ok(());
+                    }
+                }
                 let x = if has { self.expr(v.child(n, 0))? } else { None };
                 if slot == NO_SLOT {
                     self.exit(END);
@@ -3522,7 +3699,13 @@ impl<'a, 't> Fb<'a, 't> {
         let mut written = std::collections::HashSet::new();
         let (mut whole, mut other) = (HashMap::new(), std::collections::HashSet::new());
         self.scan(n, self.base, self.region, OWN_BODY, &mut seen, &mut written, &mut whole, &mut other);
-        let mut w: std::collections::HashSet<u64> = written.into_iter().map(|(o, s, _)| local(o, s)).collect();
+        let mut w: std::collections::HashSet<u64> = written.iter().map(|&(o, s, _)| local(o, s)).collect();
+        // A structure kept per field (`split`): each of its fields.
+        for &(o, s, _) in &written {
+            if let Some(f) = self.split.get(&(o, s)) {
+                w.extend(f.at.iter().map(|(&i, m)| field_var(o + i, m.bytes())));
+            }
+        }
         self.inlined_params(n, self.base, self.region, &mut w);
         self.loop_writes.insert(b, w);
     }
@@ -3810,7 +3993,7 @@ impl<'a, 't> Fb<'a, 't> {
                     let x = b.iter().rev().fold(0u64, |x, &y| x << 8 | u64::from(y));
                     return Ok(Some(self.konst(m, crate::ops::norm(m, x))));
                 }
-                if let Some(var) = self.kept(kids[0]) {
+                if let Some(var) = self.kept(kids[0]).or_else(|| self.field_of(kids[0], m).map(|f| f.0)) {
                     let x = self.read_var(var, m);
                     if once { self.scalar(x) } else { x }
                 } else {
@@ -3838,6 +4021,17 @@ impl<'a, 't> Fb<'a, 't> {
                     self.declaring = full;
                     self.writing = outer;
                     x
+                } else if let Some((var, whole)) = self.field_of(kids[0], m) {
+                    // A field of a structure kept per field: its variable, and its bytes where the structure is read
+                    // whole.
+                    let a = if whole { Some(self.address(kids[0])?) } else { None };
+                    let x = self.value(kids[1])?;
+                    let x = self.fit(x, m);
+                    if let Some(a) = a {
+                        self.store(m, a, x);
+                    }
+                    self.write_var(var, m, x);
+                    x
                 } else {
                     let a = self.address(kids[0])?;
                     let x = self.value(kids[1])?;
@@ -3848,10 +4042,11 @@ impl<'a, 't> Fb<'a, 't> {
             }
             Kind::Update => {
                 let (op, lm, om, post) = (Op::of(p[0]), M(p[1]), M(p[2]), p[3] != 0);
-                let kept = self.kept(kids[0]);
+                let field = self.field_of(kids[0], lm);
+                let kept = self.kept(kids[0]).or(field.map(|f| f.0));
                 let a = match kept {
-                    Some(_) => NONE,
-                    None => self.address(kids[0])?,
+                    Some(_) if !field.is_some_and(|f| f.1) => NONE,
+                    _ => self.address(kids[0])?,
                 };
                 let y = self.value(kids[1])?;
                 let old = match kept {
@@ -3863,6 +4058,12 @@ impl<'a, 't> Fb<'a, 't> {
                 let r = self.bin(op, om, o, y);
                 let new = self.cast(r, om, lm);
                 match kept {
+                    Some(var) if field.is_some() => {
+                        if a != NONE {
+                            self.store(lm, a, new);
+                        }
+                        self.write_var(var, lm, new);
+                    }
                     Some(var) => {
                         let outer = self.writing.replace((var, v.w(kids[0], 3)));
                         self.write_var(var, lm, new);
@@ -3908,6 +4109,34 @@ impl<'a, 't> Fb<'a, 't> {
                     // Not of a buffer's: the variable is its own bytes after all, which its other copies' reads would
                     // not read. `build` builds again with no variable read where its copy's source lies.
                     return Err(Error(NOT_ALIASED.to_string()));
+                }
+                // Into a structure kept per field (`split`): each field's value from the source's bytes (or its own
+                // field's variable, the source kept per field too), and the bytes where it is read whole.
+                let into = self.direct(dst).filter(|&(_, _, inner)| inner == 0).and_then(|(o, sz, _)| self.split.get(&(o, sz)).cloned().map(|f| (o, f)));
+                if let Some((o, f)) = into {
+                    let d = if f.read_whole { self.value(kids[0])? } else { NONE };
+                    let from = self.direct(kids[1]).filter(|&(_, _, inner)| inner == 0).and_then(|(so, ssz, _)| self.split.get(&(so, ssz)).filter(|sf| sf.at == f.at).map(|_| so));
+                    let s = if from.is_some() && !f.read_whole { NONE } else { self.value(kids[1])? };
+                    if f.read_whole {
+                        let c = self.cur();
+                        self.ins(O::Copy, M(p[0]), d, s, c, 0);
+                    }
+                    let mut vals = Vec::with_capacity(f.at.len());
+                    for (&i, &m) in &f.at {
+                        let x = match from {
+                            Some(so) => self.read_var(field_var(so + i, m.bytes()), m),
+                            None => {
+                                let k = self.konst(M::PTR, u64::from(i));
+                                let a = self.bin(Op::Add, M::PTR, s, k);
+                                self.load(m, a, false)
+                            }
+                        };
+                        vals.push((i, m, x));
+                    }
+                    for (i, m, x) in vals {
+                        self.write_var(field_var(o + i, m.bytes()), m, x);
+                    }
+                    return Ok(Some(if d == NONE { self.local_addr(o, v.w(dst, 1), 0) } else { d }));
                 }
                 let d = self.value(kids[0])?;
                 let s = self.value(kids[1])?;

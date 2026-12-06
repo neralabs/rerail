@@ -2833,3 +2833,25 @@ UKL_DEFINE_KERNEL(t, chunk_udiv,
         }
     }
 }
+
+/// A choice of two thread structures (`c ? x : y`, each whole), by each lane's condition or by one: each field's
+/// choice where the structure is read by its fields, and each lane's bytes from its arm's where it is passed whole
+/// (it cannot be read where it lies: its bytes a row a lane). R13 T6's `semver` met the second as "a thread
+/// variable's address at one lane": the structure had been taken for a scalar.
+#[test]
+fn a_choice_of_two_structures_is_each_fields() {
+    let pre = "typedef struct P { uint64_t v; uint32_t len; } P;\n\
+               UKL_INLINE P mk(uint64_t v, uint32_t len) { P x; x.v = v; x.len = len; return x; }\n\
+               UKL_INLINE void put(UKL_GLOBAL uint32_t* out, uint32_t i, P a) { out[i] = (uint32_t)a.v + a.len; }\n";
+    let arms = "    P a, b;\n    a.v = lid;\n    a.len = 1u;\n    b.v = 7u;\n    b.len = lid;\n";
+    for w in [8, 32] {
+        let rust = |body: String| group_rust_at(pre, "LID0,     uint32_t, lid, ", &body, w);
+        let lanes = rust(format!("{arms}    P c = (lid & 1u) != 0u ? a : b;\n    out[lid] = (uint32_t)c.v + c.len;")).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
+        assert!(own_code(&lanes).contains("bsl"), "{w} lanes: no blend of the arms' fields:\n{lanes}");
+        rust(format!("{arms}    P c = out[0] != 0u ? a : b;\n    out[lid] = (uint32_t)c.v + c.len;")).unwrap_or_else(|e| panic!("{w} lanes, one condition: {e}"));
+        let passed = "    P z = mk(0u, 1u), y = mk(lid, 3u);\n    P c = (lid & 1u) != 0u ? y : z;\n    put(out, lid, c);";
+        let whole = rust(passed.to_string()).unwrap_or_else(|e| panic!("{w} lanes, passed whole: {e}"));
+        // Its bytes a row a lane in the frame (16 bytes a lane, `iota(0), 16`), each lane's copied from its arm's.
+        assert!(own_code(&whole).contains("iota(0), 16)"), "{w} lanes: the choice passed whole not a row a lane:\n{whole}");
+    }
+}

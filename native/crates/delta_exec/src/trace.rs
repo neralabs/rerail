@@ -569,7 +569,7 @@ impl Trace {
             for s in &slots {
                 n += Runs::new(dir.read("commit", &[s[0]])?.block(0)).len();
             }
-            dir.account("consolidate", "rows in", false, n as u64, 0, 0, false);
+            dir.account("consolidate", "rows in", crate::dir::Turn { items: n as u64, ..Default::default() });
         }
         // Outgrown: each runs block whose commit refused it for its room, and the room its writers needed (the
         // refusal's answer: its control's code, its runs' claims).
@@ -998,8 +998,8 @@ impl Trace {
         // The validation mode: the rows and kills the merges took in (their phases' items count segments, not rows).
         if dir.validating() {
             for &(_, rows) in &plans {
-                dir.account("merge", "rows in", false, rows as u64, 0, 0, false);
-                dir.account("merge", "rolled up", true, 1, 0, 0, false);
+                dir.account("merge", "rows in", crate::dir::Turn { items: rows as u64, ..Default::default() });
+                dir.account("merge", "rolled up", crate::dir::Turn { first: true, items: 1, ..Default::default() });
             }
         }
         slots.iter().for_each(|s| dir.release(s[2]));

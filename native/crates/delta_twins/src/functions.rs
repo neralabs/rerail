@@ -134,6 +134,32 @@ functions! {
     /// public key in 64 hex digits: `ed25519_dalek`'s `verify_strict` (`facts_base`'s `crypto::ed25519_ok`). 0 for
     /// anything malformed.
     Ed25519Ok = "ed25519_ok"(Text, Text, Text) -> Number;
+    /// node-semver's `validRange`: 1 when the text parses as a range, else 0 (`semver`; the main engine's port,
+    /// `rerail_lang`'s `semver`, is its oracle).
+    SemverValid = "semver_valid"(Text) -> Number;
+    /// node-semver's `subset(a, b)`: 1 when every version range `a` admits, `b` admits too, else 0; none unless both
+    /// parse.
+    SemverSubset = "semver_subset"(Text, Text) -> Number;
+    /// The regex functions (R13 T10): regex 1.13.1's meanings, run on the pattern's program (`rx_compile`) by the Pike
+    /// VM (`rx`), called with it (`call_rx`; `F::pattern` names the pattern's argument). A pattern regex refuses has
+    /// no program: the call has no value, but a test's (`rx`, `irx`), which does not hold (0).
+    /// `@rx(s, re)`: 1 when `re` matches somewhere in `s` (`Regex::is_match`), else 0.
+    Rx = "rx"(Text, Text) -> Number;
+    /// `rx`, its case folded (regex-syntax's `case_insensitive`).
+    Irx = "irx"(Text, Text) -> Number;
+    /// `@rx_group(s, re, name)`: the text named group `name` took in `re`'s first match of `s`; none when it does not
+    /// match, the group took no part, or `re` has no group so named.
+    RxGroup = "rx_group"(Text, Text, Text) -> Text;
+    /// `@rx_extract(s, re, n)`: the text group `n` (0: the whole match) took in `re`'s first match of `s`; none as
+    /// `rx_group`.
+    RxExtract = "rx_extract"(Text, Text, Number) -> Text;
+    /// `@rx_replace(s, re, rep)`: `s` with each of `re`'s matches replaced by `rep`, its `$` references read
+    /// (`Regex::replace_all`).
+    RxReplace = "rx_replace"(Text, Text, Text) -> Text;
+    /// `@replace_all(s, re, rep)`: `rx_replace`.
+    ReplaceAll = "replace_all"(Text, Text, Text) -> Text;
+    /// `@count_matches(re, s)`, the pattern first: how many matches `re` has in `s` (`Regex::find_iter`).
+    CountMatches = "count_matches"(Text, Text) -> Number;
 }
 
 impl F {
@@ -145,6 +171,20 @@ impl F {
     /// Its signature.
     pub fn sig(self) -> &'static Function {
         &FUNCTIONS[self as usize]
+    }
+
+    /// A regex function's pattern: its argument's place (`None`: no regex function).
+    pub fn pattern(self) -> Option<usize> {
+        match self {
+            F::Rx | F::Irx | F::RxGroup | F::RxExtract | F::RxReplace | F::ReplaceAll => Some(1),
+            F::CountMatches => Some(0),
+            _ => None,
+        }
+    }
+
+    /// How a regex function's pattern is compiled (`rx_compile::compile`'s `how`).
+    pub fn how(self) -> u32 {
+        if self == F::Irx { rx_compile::C_FOLD } else { 0 }
     }
 }
 
@@ -184,6 +224,7 @@ pub const ALIASES: &[(&str, u8, F, bool)] = &[
     ("char", 1, F::SqlChar, false),
     ("substr_bytes", 3, F::SqlSubstrBytes, false),
     ("sql_lower", 1, F::AsciiLower, false),
+    ("rx_matches", 2, F::Rx, false),
 ];
 
 /// Every name a call may use: the aliases, then each function's own. The language's names carry them, in this order
@@ -406,9 +447,9 @@ impl core::fmt::Write for Out<'_> {
     }
 }
 
-/// Function `f` of `args` (its signature's kinds, in order): its value, a text's put into `out`; `None` where it has
-/// none (a wrong kind, a text that is not UTF-8, or a value the function has none for).
-pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
+/// `args` read as `f`'s kinds: its texts (UTF-8) and its numbers, by place; `None` for a wrong kind or count, or a text
+/// that is not UTF-8.
+fn read_args<'a>(f: F, args: &[Arg<'a>]) -> Option<([&'a str; 3], [i64; 3])> {
     let sig = f.sig();
     if args.len() != sig.args.len() {
         return None;
@@ -421,6 +462,69 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             (Arg::Number(v), Kind::Number) => n[i] = *v,
             _ => return None,
         }
+    }
+    Some((t, n))
+}
+
+/// A regex function's program and the Pike VM's scratch: the pattern's program (`None`: regex refuses the pattern),
+/// compiled as the function asks (`F::how`), `rx::scratch_words` of it in `sc` at least, and the states visited.
+pub struct Rx<'a> {
+    pub prog: Option<&'a [u8]>,
+    pub sc: &'a mut [u32],
+    pub work: &'a core::cell::Cell<u64>,
+}
+
+/// Regex function `f` (`F::pattern`) of `args`, its pattern's program in `rx`: its value, a text's put into `out`;
+/// `None` as `call`'s.
+pub fn call_rx(f: F, args: &[Arg<'_>], rx: &mut Rx<'_>, out: &mut Out<'_>) -> Option<Value> {
+    use rx::{expand, group_of, group_span, named, next_match, search, Walk};
+    let (t, n) = read_args(f, args)?;
+    let pat = t[f.pattern()?].as_bytes();
+    let Some(p) = rx.prog else {
+        return matches!(f, F::Rx | F::Irx).then_some(Value::Number(0));
+    };
+    let (sc, work) = (&mut *rx.sc, rx.work);
+    match f {
+        F::Rx | F::Irx => Some(Value::Number(i64::from(search(p, t[0].as_bytes(), 0, false, sc, work)))),
+        F::CountMatches => {
+            let (x, mut w, mut k) = (t[1].as_bytes(), Walk::NEW, 0i64);
+            while next_match(p, x, &mut w, sc, work) {
+                k += 1;
+            }
+            Some(Value::Number(k))
+        }
+        F::RxGroup | F::RxExtract => {
+            let x = t[0].as_bytes();
+            if !search(p, x, 0, false, sc, work) {
+                return None;
+            }
+            let g = if f == F::RxGroup { named(p, group_of(pat, t[2].as_bytes())?)? } else { u32::try_from(n[2]).ok()? };
+            let (a, b) = group_span(p, sc, g)?;
+            out.push(&x[a..b]);
+            Some(Value::Text)
+        }
+        F::RxReplace | F::ReplaceAll => {
+            let (x, rep, mut w, mut last) = (t[0].as_bytes(), t[2].as_bytes(), Walk::NEW, 0usize);
+            while next_match(p, x, &mut w, sc, work) {
+                let (a, b) = group_span(p, sc, 0).expect("a match's span");
+                out.push(&x[last..a]);
+                expand(p, pat, x, sc, rep, &mut |piece| out.push(piece));
+                last = b;
+            }
+            out.push(&x[last..]);
+            Some(Value::Text)
+        }
+        _ => None,
+    }
+}
+
+/// Function `f` of `args` (its signature's kinds, in order): its value, a text's put into `out`; `None` where it has
+/// none (a wrong kind, a text that is not UTF-8, or a value the function has none for).
+/// A regex function (`F::pattern`) is called by `call_rx`, with its program: here it has no value.
+pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
+    let (t, n) = read_args(f, args)?;
+    if f.pattern().is_some() {
+        return None;
     }
     let num = |v: i64| Some(Value::Number(v));
     let text = Some(Value::Text);
@@ -617,6 +721,10 @@ pub fn call(f: F, args: &[Arg<'_>], out: &mut Out<'_>) -> Option<Value> {
             text
         }
         F::Ed25519Ok => Some(Value::Number(i64::from(ed25519_ok(t[0].as_bytes(), t[1].as_bytes(), t[2].as_bytes())))),
+        F::SemverValid => num(i64::from(semver::valid(t[0].as_bytes()))),
+        F::SemverSubset => semver::subset(t[0].as_bytes(), t[1].as_bytes()).map(|b| Value::Number(i64::from(b))),
+        // `call_rx`'s, refused above.
+        F::Rx | F::Irx | F::RxGroup | F::RxExtract | F::RxReplace | F::ReplaceAll | F::CountMatches => None,
         F::Sha256 => {
             for b in sha256(t[0].as_bytes()) {
                 let _ = write!(out, "{b:02x}");
@@ -968,6 +1076,11 @@ pub mod unicode;
 #[allow(clippy::large_const_arrays)]
 pub mod nfkc;
 pub mod printable;
+pub mod semver;
+pub mod rx;
+pub mod rx_compile;
+pub mod rx_tables;
+pub mod rx_word;
 
 /// Whether `c` lies in one of the inclusive ranges `r` (sorted, apart).
 fn in_ranges(r: &[(u32, u32)], c: char) -> bool {

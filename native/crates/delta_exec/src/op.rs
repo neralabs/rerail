@@ -1469,7 +1469,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                     let (reads, walked, unfolded) = dir.work_word_reads(w)?;
                     // A launch run again at the capacity it needed: its rows walked the run's that completes (`drive`).
                     let rerun = drove.as_ref().is_ok_and(|d| d.iter().any(|d| matches!(d, Drove::Rerun(_))));
-                    dir.account(sig.name, "reads", true, 0, reads, if rerun { 0 } else { walked }, false);
+                    dir.account(sig.name, "reads", crate::dir::Turn { first: true, reads, walked: if rerun { 0 } else { walked }, ..Default::default() });
                     dir.account_unfolded(sig.name, "reads", if rerun { 0 } else { unfolded });
                 }
                 drove?
@@ -1730,7 +1730,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = answer.as_ref().err().cloned();
         if let (Ok(a), true) = (&answer, dir.validating()) {
-            dir.account("batch", "launches", false, u64::from(a.launches), 0, 0, false);
+            dir.account("batch", "launches", crate::dir::Turn { items: u64::from(a.launches), ..Default::default() });
         }
         // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
         // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
@@ -1847,7 +1847,7 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, first && t == 0, if t == 0 && !stopped { m } else { 0 }, 0, 0, stopped && t == 0);
+                dir.account(sig.name, p.name, crate::dir::Turn { first: first && t == 0, items: if t == 0 && !stopped { m } else { 0 }, stopped: stopped && t == 0, ..Default::default() });
             }
         }
     }
@@ -1908,7 +1908,7 @@ pub const CLEAR: &str = "clear";
 fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
     dir.charge(sig.name, HEADER)?;
     if dir.validating() {
-        dir.account(sig.name, HEADER, first, 1, 0, 0, false);
+        dir.account(sig.name, HEADER, crate::dir::Turn { first, items: 1, ..Default::default() });
     }
     Ok(())
 }
@@ -2081,7 +2081,7 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
                 let stopped = r.meter().is_some_and(|m| !m.no_needs());
                 let (items, walked) = if stopped { (0, 0) } else { (n as u64, dir.state_walked().load(std::sync::atomic::Ordering::Relaxed) - walked0) };
                 let unfolded = if stopped { 0 } else { dir.state_unfolded().load(std::sync::atomic::Ordering::Relaxed) - unfolded0 };
-                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, items, reads, walked, stopped);
+                dir.account(sig.name, phase.name, crate::dir::Turn { first: first && turn == 1 && grown == 0, items, reads, walked, stopped });
                 dir.account_unfolded(sig.name, phase.name, unfolded);
                 walked_here.push((phase.name, items, walked, unfolded));
             }

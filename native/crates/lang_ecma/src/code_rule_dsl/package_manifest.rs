@@ -772,7 +772,8 @@ pub fn manifest_in<'m>(
 fn manifest_on_disk(directory: &Path, folder: String) -> Option<Manifest> {
     let path = directory.join("package.json");
     if crate::git_workspace::snapshot::contains(&path) {
-        return match crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64) {
+        return match crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64)
+        {
             Ok(bytes) => Some(Manifest::parse(folder, &bytes).with_ignore_files(
                 ignore_file_on_disk(directory, NPMIGNORE),
                 ignore_file_on_disk(directory, GITIGNORE),
@@ -806,7 +807,8 @@ fn manifest_on_disk(directory: &Path, folder: String) -> Option<Manifest> {
 fn ignore_file_on_disk(directory: &Path, name: &str) -> Option<String> {
     let path = directory.join(name);
     if crate::git_workspace::snapshot::contains(&path) {
-        let bytes = crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64).ok()?;
+        let bytes =
+            crate::git_workspace::snapshot::read_bounded(&path, MAX_MANIFEST_BYTES as u64).ok()?;
         return Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     let metadata = std::fs::symlink_metadata(&path).ok()?;
@@ -875,7 +877,8 @@ impl Manifests {
             }
             unknown.push(ancestor);
             let contained = self.canonical_root.as_ref().is_some_and(|root| {
-                crate::git_workspace::snapshot::canonicalize(ancestor).is_ok_and(|directory| directory.starts_with(root))
+                crate::git_workspace::snapshot::canonicalize(ancestor)
+                    .is_ok_and(|directory| directory.starts_with(root))
             });
             if let Some(manifest) = contained
                 .then(|| manifest_on_disk(ancestor, self.folder(ancestor)))
@@ -963,16 +966,15 @@ pub mod tests {
         let copy = manifest.clone().with_jsx_import_source(Some("preact"));
         for (condition, expected) in [(">=1.0.0 <2.0.0", true), ("^1.2.0", false)] {
             let condition = Range::parse(condition).unwrap();
-            let subsets = tally::SIMPLE_SUBSETS.get();
+            let subsets = tally::SUBSETS.get();
             assert_eq!(manifest.node_range_is_subset_of(&condition), expected);
-            let worked = tally::SIMPLE_SUBSETS.get() - subsets;
-            assert!((1..=1_000).contains(&worked), "{worked} simpleSubset calls");
-            let subsets = tally::SIMPLE_SUBSETS.get();
+            assert_eq!(tally::SUBSETS.get() - subsets, 1);
+            let subsets = tally::SUBSETS.get();
             for _ in 0..100 {
                 assert_eq!(manifest.node_range_is_subset_of(&condition), expected);
                 assert_eq!(copy.node_range_is_subset_of(&condition), expected);
             }
-            assert_eq!(tally::SIMPLE_SUBSETS.get() - subsets, 0);
+            assert_eq!(tally::SUBSETS.get() - subsets, 0);
         }
     }
 }
