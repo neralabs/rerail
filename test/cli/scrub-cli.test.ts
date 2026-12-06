@@ -1127,26 +1127,35 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
-  it("scrubs a secret under a key beside a conversation rule's rule, and keeps the rule as made", async () => {
-    const { ledger, token, live, printed } = await scrubFixture();
-    try {
-      const mutation = { operation: "upsert", replace: false, rule: { id: "r1", title: `never paste ${token}` } };
-      const line = JSON.stringify({ type: "rule-mutation", mutation, [added]: `key ${token}` });
-      writeFileSync(ledger, `${line}\n`);
+  // A session opened again reads an upsert's operation, rule and replace, and a removal's operation and ids, so those
+  // stay as written, the rule as made: each holds `kept`, so a form that keeps too little fails. A secret beside the rule,
+  // under a key the other operation reads or beside the mutation on its line is scrubbed, so a form that keeps the whole
+  // mutation, or reads the wrong operation's keys, fails.
+  const upsert = (kept: string) => ({ operation: "upsert", replace: false, rule: { id: `r-${kept}`, title: `never paste ${kept}` } });
+  const ruleMutations: Array<[string, (token: string, kept: string) => Record<string, unknown>]> = [
+    ["beside an upsert's rule", (token, kept) => ({ type: "rule-mutation", mutation: { ...upsert(kept), [added]: `key ${token}` } })],
+    ["in ids, which an upsert does not read", (token, kept) => ({ type: "rule-mutation", mutation: { ...upsert(kept), ids: [`key ${token}`] } })],
+    ["beside a removal's ids", (token, kept) => ({ type: "rule-mutation", mutation: { operation: "remove", ids: [`r-${kept}`], [added]: `key ${token}` } })],
+    ["in a rule, which a removal does not read", (token, kept) => ({
+      type: "rule-mutation", mutation: { operation: "remove", ids: [`r-${kept}`], rule: { id: "r1", title: `never paste ${token}` } },
+    })],
+    ["beside the mutation, on its line", (token, kept) => ({ type: "rule-mutation", mutation: upsert(kept), [added]: `key ${token}` })],
+  ];
 
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
+  it.each(ruleMutations)("keeps what a session reads of a conversation rule's mutation as written, and scrubs a secret %s", async (_place, line) => {
+    await expectLineRedacted(line);
+  });
 
-      const after = readFileSync(ledger, "utf8");
-      // A session opened again gives the rule back as it was made; the key beside it is the line's, and is scrubbed.
-      expect(JSON.parse(after)).toEqual({ type: "rule-mutation", mutation, [added]: redacted(`key ${token}`, token) });
-      expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(readFileSync(ledger, "utf8")).toBe(after);
-      // The rule's secret, kept, is no reason to write the line again: the spaces after it are the first scrub's padding.
-      expect(printed()).toMatch(/Scrubbed 0 lines in 0 session ledgers\b/u);
-    } finally {
-      live.$client.close();
-    }
+  // A session opened again reads a sample's ref through its schema: its source, id, span and revision. The span holds
+  // numbers alone; a key added to the ref or to its span is read by nothing, and is scrubbed.
+  it("keeps as written the source, id and revision of a sample's ref, and scrubs a secret under a key added to it or to its span", async () => {
+    await expectLineRedacted((token, kept) => ({
+      type: "sample",
+      item: {
+        ref: { source: `host:${kept}`, id: `e-${kept}`, revision: `r-${kept}`, span: { start: 0, end: 4, [added]: `key ${token}` }, [added]: `key ${token}` },
+        text: "clean", metadata: {},
+      },
+    }));
   });
 
   /**
@@ -1390,10 +1399,10 @@ describe("rerail scrub over each store of a session's records", () => {
     }
   });
 
-  // Each reader reads back as written what it needs: an assignment's id and target and its mark's names and owner, a held
-  // steer's ids, a Codex patch call's id, a Cursor call's digest and id, the transcript a Cursor hook read and its last
-  // reply. Each holds a token of another shape than the one scrubbed, so a form that keeps too little fails, value by
-  // value.
+  // Each reader reads back as written what it needs: an assignment's id, its target's source, id and revision and its
+  // mark's names and owner, a held steer's ids, a Codex patch call's id, a Cursor call's digest and id, the transcript a
+  // Cursor hook read and its last reply. Each holds a token of another shape than the one scrubbed, so a form that keeps
+  // too little fails, value by value; a key added to a target is read by nothing, and is scrubbed.
   it("keeps as written what each store beside the ledger reads back, and scrubs every other string", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
@@ -1401,7 +1410,10 @@ describe("rerail scrub over each store of a session's records", () => {
       const watermark = { namespace: `ns-${kept}`, key: `k-${kept}`, value: `key ${token}`, owner: `o-${kept}`, visibility: "private", createdAt: 1, provenance: `from ${token}`, [added]: `key ${token}` };
       const values = new Map<string, unknown>([
         [legacyRecords.steers, [{ ...steerWithIds(token, kept), late: true, [added]: `key ${token}` }]],
-        [legacyRecords.watermarks, { revision: 1, assignments: [{ id: `a-${kept}`, target: { source: "host:event", id: `e-${kept}` }, watermark, [added]: `key ${token}` }], [added]: `key ${token}` }],
+        [legacyRecords.watermarks, {
+          revision: 1, [added]: `key ${token}`,
+          assignments: [{ id: `a-${kept}`, target: { source: `host:${kept}`, id: `e-${kept}`, revision: `r-${kept}`, [added]: `key ${token}` }, watermark, [added]: `key ${token}` }],
+        }],
         [legacyRecords.patchCalls, [`call-${kept}`, { [added]: `key ${token}` }]],
         [legacyRecords.toolCalls, [{ key: "0".repeat(64), toolUseId: `tool-${kept}`, [added]: `key ${token}` }]],
         // The last reply is kept as Cursor keeps it in its own transcript, for the rules that check the turn's end.
