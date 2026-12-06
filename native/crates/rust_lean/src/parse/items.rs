@@ -982,7 +982,8 @@ impl<'a> P<'a> {
         if matches!(self.peek(), T::Lt) && !self.qualified_ahead() {
             self.type_parameters()?;
         }
-        if self.peek() == T::Bang && !matches!(self.peek_at(1).kind, T::LBrace | T::Semi) && !self.is_word_at(1, w::WHERE) {
+        let neg = self.peek() == T::Bang && !matches!(self.peek_at(1).kind, T::LBrace | T::Semi) && !self.is_word_at(1, w::WHERE);
+        if neg {
             // `impl !Trait for T`; `impl ! {}` is the never type's.
             self.tk(K::ImplItem, K::TBang, f::NONE)?;
         }
@@ -995,6 +996,8 @@ impl<'a> P<'a> {
             self.rekey(t.at, slot(f::TRAIT, Ctx::Bare));
             self.tk(K::ImplItem, K::TFor, f::NONE)?;
             self.ty(slot(f::TYPE, Ctx::Type), true)?;
+        } else if neg {
+            return self.refuse();
         }
         self.where_opt()?;
         if self.peek() == T::Semi {

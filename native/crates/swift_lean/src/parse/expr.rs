@@ -503,6 +503,14 @@ impl<'a> P<'a> {
                 if !self.touching() {
                     return self.refuse();
                 }
+                // `!.8`, `+.xB`, `&...`: a prefix operator directly before `.` / `...` / `..<`
+                // parses as `navigation_expression` or `open_end_range_expression` in tree-sitter-swift
+                // (except `-.x`, which parses as nested prefix expressions).
+                if (t.kind != T::Dot && matches!(self.peek(), T::DotDotDot | T::DotDotLt))
+                    || (!matches!(t.kind, T::Dot | T::Minus) && self.peek() == T::Dot)
+                {
+                    return self.refuse();
+                }
                 if t.kind == T::Dot && self.peek() == T::Name && !self.tok().tick && matches!(self.word(), w::REPEAT | w::EACH) && self.kind_at(1) == T::LParen {
                     // `.repeat(…)`, `.each(…)`: the keyword's pack (`value_pack_expansion`,
                     // `value_parameter_pack`) over a tuple, the prefix's target (probed).
@@ -601,7 +609,7 @@ impl<'a> P<'a> {
                             self.close(n);
                             return Ok(());
                         }
-                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
+                        w::AS | w::ASYNC | w::CASE | w::DEFAULT | w::DO | w::ELSE | w::IN | w::WHERE | w::CATCH | w::LET | w::VAR | w::FUNC | w::RETURN | w::IMPORT => {
                             return self.refuse();
                         }
                         w::UNSAFE if !self.peek_at(1).nl && matches!(self.kind_at(1), T::Name | T::LParen | T::Int | T::Str | T::LBracket) => {

@@ -202,6 +202,32 @@ impl<'a> P<'a> {
                 }
                 w::FN | w::UNSAFE | w::EXTERN | w::FOR => self.function_type(s),
                 w::ASYNC | w::CONST if self.is_word_at(1, w::FN) || self.is_word_at(1, w::UNSAFE) || self.is_word_at(1, w::EXTERN) => self.function_type(s),
+                w::AS
+                | w::BREAK
+                | w::CONST
+                | w::CONTINUE
+                | w::ELSE
+                | w::ENUM
+                | w::FALSE
+                | w::IF
+                | w::IN
+                | w::LET
+                | w::LOOP
+                | w::MATCH
+                | w::MOD
+                | w::MOVE
+                | w::MUT
+                | w::PUB
+                | w::REF
+                | w::RETURN
+                | w::STATIC
+                | w::STRUCT
+                | w::TRAIT
+                | w::TRUE
+                | w::TYPE
+                | w::USE
+                | w::WHERE
+                | w::WHILE => self.refuse(),
                 c if w::is_primitive(c) && self.peek_at(1).kind != T::ColonColon => self.leaf_in(K::PrimitiveType, s),
                 _ => self.type_path(s),
             },

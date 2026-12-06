@@ -718,11 +718,16 @@ impl P<'_> {
         if self.peek() == T::LBracket {
             self.type_parameters(f::TYPE_PARAMETERS)?;
         }
+        let mut params = false;
         while self.peek() == T::LParen {
             if self.tok().nl {
                 return self.refuse();
             }
             self.parameters()?;
+            params = true;
+        }
+        if !params {
+            return self.refuse();
         }
         if self.tok().nl {
             match self.layout(v::INDENT)? {
@@ -732,6 +737,9 @@ impl P<'_> {
                 _ => return self.refuse(),
             }
             self.statements(Region::Indent, f::BODY)?;
+            if self.count == 0 && self.trailing.is_none() {
+                return self.refuse();
+            }
             match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
                 Some(Ext::Outdent | Ext::CommaOutdent) => {
                     let at = self.take();

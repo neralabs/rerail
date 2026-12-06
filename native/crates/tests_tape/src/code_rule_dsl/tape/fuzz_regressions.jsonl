@@ -220,3 +220,10 @@
 {"id":"scala-lean-prefix-op-before-colon","dialect":"scala","issue":"scala_lean prefix() fell through to simple() before ':' on '- :c', parsing ascription_expression instead of refusing","text":"- :c"}
 {"id":"scala-lean-chained-method-value","dialect":"scala","issue":"scala_lean suffixes() broke after first MethodValue on 'I _  _', parsing second '_' as postfix_expression instead of method_value","text":"I _  _"}
 {"id":"scala-lean-leading-ws-shebang","dialect":"scala","issue":"scala_lean only refused '#!' at byte 0 instead of after leading whitespace on ' \\n\\r\\n#!#f'","text":" \n\r\n#!#f"}
+{"id":"swift-lean-bare-do-keyword","dialect":"swift","issue":"swift_lean primary() did not refuse 'do', parsing bare 'do' as simple_identifier","text":"do"}
+{"id":"swift-lean-prefix-bang-dot","dialect":"swift","issue":"swift_lean prefix() parsed '!.8' as prefix_expression instead of refusing (tree-sitter-swift parses navigation_expression)","text":"!.8"}
+{"id":"swift-lean-prefix-plus-dot","dialect":"swift","issue":"swift_lean prefix() parsed '+.xB' as prefix_expression instead of refusing (tree-sitter-swift parses navigation_expression)","text":"+.xB"}
+{"id":"swift-lean-prefix-amp-dotdotdot","dialect":"swift","issue":"swift_lean prefix() parsed '&...' as prefix_expression instead of refusing (tree-sitter-swift parses open_end_range_expression)","text":"&..."}
+{"id":"rust-lean-impl-double-bang-no-for","dialect":"rust","issue":"rust_lean impl_item() accepted negative 'impl !' without 'for Type' on 'impl !!{}'","text":"// only otypeute)) }a comment\n//! inner doc\n/// otypeute)) } }\nimpl !!{}"}
+{"id":"rust-lean-const-keyword-param-type","dialect":"rust","issue":"rust_lean type_atom() fell through to type_path() for hard keyword 'const' on 'fn f(const) {}'","text":"\ufeff  #![a]\nfn f(const) {}\n"}
+{"id":"scala-lean-empty-extension-definition","dialect":"scala","issue":"scala_lean extension_rest() accepted extension with zero parameter clauses and empty indented body at EOF on '@n\\nextension\\n'","text":"@n\nextension\n"}
