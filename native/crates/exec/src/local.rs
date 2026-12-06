@@ -363,77 +363,147 @@ impl LocalOrder {
                 self.ids = merged_id;
             }
         } else {
-            // Bulk-read leading column of new rows once so comparisons stay in registers/L1 cache.
+            // Bulk-read leading columns of new rows once so comparisons stay in registers/L1 cache, incrementally
+            // merging with the already-sorted `0..prev` prefix into shared Facts block vectors.
             let mut col0 = vec![0i64; new_n];
             rows.read_range(cols[0], prev, &mut col0);
-            let mut delta: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, prev + i as u32)).collect();
-            let rest = &cols[1..];
-            let cmp_key_pair = |&(va, a): &(i64, u32), &(vb, b): &(i64, u32)| {
-                va.cmp(&vb).then_with(|| {
-                    for &c in rest {
-                        let ord = rows.get(a, c).cmp(&rows.get(b, c));
-                        if ord != Ordering::Equal {
-                            return ord;
+            let p = self.printed.min(cols.len());
+            if cols.len() == 1 {
+                let mut delta: Vec<(i64, u32)> = col0.into_iter().enumerate().map(|(i, v)| (v, prev + i as u32)).collect();
+                delta.sort_unstable();
+                let pairs: Vec<(i64, u32)> = if prev == 0 {
+                    delta
+                } else {
+                    let mut merged = Vec::with_capacity(total);
+                    let (mut i, mut j) = (0usize, 0usize);
+                    let old_len = self.ids.len();
+                    let c0 = cols[0];
+                    let mut cur_old = if old_len > 0 { (rows.get(self.ids[0], c0), self.ids[0]) } else { (0, 0) };
+                    while i < old_len && j < delta.len() {
+                        if cur_old <= delta[j] {
+                            merged.push(cur_old);
+                            i += 1;
+                            if i < old_len {
+                                let id = self.ids[i];
+                                cur_old = (rows.get(id, c0), id);
+                            }
+                        } else {
+                            merged.push(delta[j]);
+                            j += 1;
                         }
                     }
-                    a.cmp(&b)
-                })
-            };
-            if rest.is_empty() {
-                delta.sort_unstable();
-            } else {
-                delta.sort_unstable_by(cmp_key_pair);
-            }
-            let pairs: Vec<(i64, u32)> = if prev == 0 {
-                delta
-            } else {
-                let mut merged = Vec::with_capacity(total);
-                let (mut i, mut j) = (0usize, 0usize);
-                let old_len = self.ids.len();
-                let c0 = cols[0];
-                let mut cur_old = if old_len > 0 { (rows.get(self.ids[0], c0), self.ids[0]) } else { (0, 0) };
-                while i < old_len && j < delta.len() {
-                    if cmp_key_pair(&cur_old, &delta[j]) != Ordering::Greater {
+                    while i < old_len {
                         merged.push(cur_old);
                         i += 1;
                         if i < old_len {
                             let id = self.ids[i];
                             cur_old = (rows.get(id, c0), id);
                         }
+                    }
+                    merged.extend_from_slice(&delta[j..]);
+                    merged
+                };
+                self.ids = vector_in(home.as_ref(), total);
+                self.fences = vector_in(home.as_ref(), total.div_ceil(rerail_blocks::order::FENCE));
+                self.prints = if p > 0 { vector_in(home.as_ref(), total) } else { Vector::new() };
+                for (pos, &(v0, id)) in pairs.iter().enumerate() {
+                    if pos % rerail_blocks::order::FENCE == 0 {
+                        self.fences.push(v0);
+                    }
+                    self.ids.push(id);
+                }
+                if p > 0 {
+                    for &(v0, _) in &pairs {
+                        self.prints.push(rerail_blocks::order::print_vals(core::iter::once(v0)));
+                    }
+                }
+            } else {
+                // Bulk-read col1 as well: arity-2 relations sort 100% in registers with zero `rows.get`, and wider
+                // relations resolve almost all tie-breaks from L1 cache.
+                let mut col1 = vec![0i64; new_n];
+                rows.read_range(cols[1], prev, &mut col1);
+                let mut delta: Vec<(i64, i64, u32)> = col0
+                    .into_iter()
+                    .zip(col1)
+                    .enumerate()
+                    .map(|(i, (v0, v1))| (v0, v1, prev + i as u32))
+                    .collect();
+                let rest = &cols[2..];
+                let cmp_triple = |&(a0, a1, a): &(i64, i64, u32), &(b0, b1, b): &(i64, i64, u32)| {
+                    a0.cmp(&b0).then_with(|| a1.cmp(&b1)).then_with(|| {
+                        for &c in rest {
+                            let ord = rows.get(a, c).cmp(&rows.get(b, c));
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                        a.cmp(&b)
+                    })
+                };
+                if rest.is_empty() {
+                    delta.sort_unstable();
+                } else {
+                    delta.sort_unstable_by(cmp_triple);
+                }
+                let triples: Vec<(i64, i64, u32)> = if prev == 0 {
+                    delta
+                } else {
+                    let mut merged = Vec::with_capacity(total);
+                    let (mut i, mut j) = (0usize, 0usize);
+                    let old_len = self.ids.len();
+                    let (c0, c1) = (cols[0], cols[1]);
+                    let mut cur_old = if old_len > 0 {
+                        let id = self.ids[0];
+                        (rows.get(id, c0), rows.get(id, c1), id)
                     } else {
-                        merged.push(delta[j]);
-                        j += 1;
+                        (0, 0, 0)
+                    };
+                    while i < old_len && j < delta.len() {
+                        if cmp_triple(&cur_old, &delta[j]) != Ordering::Greater {
+                            merged.push(cur_old);
+                            i += 1;
+                            if i < old_len {
+                                let id = self.ids[i];
+                                cur_old = (rows.get(id, c0), rows.get(id, c1), id);
+                            }
+                        } else {
+                            merged.push(delta[j]);
+                            j += 1;
+                        }
                     }
-                }
-                while i < old_len {
-                    merged.push(cur_old);
-                    i += 1;
-                    if i < old_len {
-                        let id = self.ids[i];
-                        cur_old = (rows.get(id, c0), id);
+                    while i < old_len {
+                        merged.push(cur_old);
+                        i += 1;
+                        if i < old_len {
+                            let id = self.ids[i];
+                            cur_old = (rows.get(id, c0), rows.get(id, c1), id);
+                        }
                     }
+                    merged.extend_from_slice(&delta[j..]);
+                    merged
+                };
+                self.ids = vector_in(home.as_ref(), total);
+                self.fences = vector_in(home.as_ref(), total.div_ceil(rerail_blocks::order::FENCE));
+                self.prints = if p > 0 { vector_in(home.as_ref(), total) } else { Vector::new() };
+                for (pos, &(v0, _, id)) in triples.iter().enumerate() {
+                    if pos % rerail_blocks::order::FENCE == 0 {
+                        self.fences.push(v0);
+                    }
+                    self.ids.push(id);
                 }
-                merged.extend_from_slice(&delta[j..]);
-                merged
-            };
-            let p = self.printed.min(cols.len());
-            self.ids = vector_in(home.as_ref(), total);
-            self.fences = vector_in(home.as_ref(), total.div_ceil(rerail_blocks::order::FENCE));
-            self.prints = if p > 0 { vector_in(home.as_ref(), total) } else { Vector::new() };
-            for (pos, &(v0, id)) in pairs.iter().enumerate() {
-                if pos % rerail_blocks::order::FENCE == 0 {
-                    self.fences.push(v0);
-                }
-                self.ids.push(id);
-            }
-            if p == 1 {
-                for &(v0, _) in &pairs {
-                    self.prints.push(rerail_blocks::order::print_vals(core::iter::once(v0)));
-                }
-            } else if p > 1 {
-                for &(v0, id) in &pairs {
-                    let it = core::iter::once(v0).chain(cols[1..p].iter().map(|&c| rows.get(id, c)));
-                    self.prints.push(rerail_blocks::order::print_vals(it));
+                if p == 1 {
+                    for &(v0, _, _) in &triples {
+                        self.prints.push(rerail_blocks::order::print_vals(core::iter::once(v0)));
+                    }
+                } else if p == 2 {
+                    for &(v0, v1, _) in &triples {
+                        self.prints.push(rerail_blocks::order::print_vals([v0, v1].into_iter()));
+                    }
+                } else if p > 2 {
+                    for &(v0, v1, id) in &triples {
+                        let it = [v0, v1].into_iter().chain(cols[2..p].iter().map(|&c| rows.get(id, c)));
+                        self.prints.push(rerail_blocks::order::print_vals(it));
+                    }
                 }
             }
         }
