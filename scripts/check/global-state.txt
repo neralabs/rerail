@@ -470,7 +470,6 @@ native/crates/setfix/src/code_rule_dsl/logic/native/setfix/walked.rs::DIR	review
 native/crates/setfix/src/code_rule_dsl/logic/native/setfix/walked.rs::FILES	review	
 native/crates/setfix/src/code_rule_dsl/waves/owner/database.rs::SETUP	stays	code registered at load
 native/crates/setfix/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the crate's own test binary boots the program)
-native/crates/simd8/src/lib.rs::CACHED	stays	cached runtime CPU feature check (avx512f + avx512bw): a constant of the machine read once
 native/crates/slabs/src/lib.rs::EVICTOR	stays	registers the residency's evictor in the pool's order once (code registered at load, a hook)
 native/crates/slabs/src/lib.rs::ONE	stays	a test lock
 native/crates/sql_profile/src/code_rule_dsl/sql_profile.rs::CTAS	stays	a regex of a literal
@@ -570,6 +569,8 @@ native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kerne
 native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
 native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
 native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	review	
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	review	
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement
