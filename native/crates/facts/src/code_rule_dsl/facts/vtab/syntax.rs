@@ -8314,6 +8314,9 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         let first = self.docs.node_cell(i, 0)?;
         Some([first, first + self.docs[i].f().len() as i64])
     }
+    fn max_doc(&self) -> i64 {
+        self.docs.keys().map(i64::from).max().unwrap_or(0)
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
         let v = device_chunk::views_in_place(self)?;

@@ -147,15 +147,9 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
         // Dense cell node IDs (`< 1 << 32`, decision 0724 §9) require `cells_of(db)` to map node -> doc;
         // GPU/hybrid kernels lower `Doc`/`DocOf` to `v >> 32`, so bypass GPU/hybrid for plans that use
         // `Doc`/`DocOf` under dense cells and execute them soundly via cell-aware CPU `runner::run_cone_state`.
-        let cell_blocks_gpu = at.has_cells()
-            && self.plan.pipelines.iter().any(|p| {
-                p.ops.iter().any(|op| {
-                    matches!(
-                        op,
-                        rerail_exec::pipeline::OpPlan::Doc { .. } | rerail_exec::pipeline::OpPlan::DocOf { .. }
-                    )
-                })
-            });
+        let cell_blocks_gpu = at
+            .cell_max_doc()
+            .is_some_and(|max_doc| runner::plan_needs_cell_doc(&self.plan, max_doc));
         if !cell_blocks_gpu
             && (self.auto_hybrid || self.gpu_fraction > 0.0)
             && self.state.stage_idx == 0
