@@ -816,9 +816,19 @@ pub fn node_anchors(v: &Version, settings: &[(String, String)], matchers: &Match
     for r in v.rules() {
         by_head.entry(v.rel_name(r.head().rel())).or_default().push(r);
     }
+    // A Rust form reads the document's whole tape directly (every kind, parent, sibling, ancestor), so a phase whose
+    // exports reach one cannot narrow the projection to a subset of anchor subtrees.
+    let forms: HashSet<&str> = settings
+        .iter()
+        .filter(|(k, _)| k == "form")
+        .filter_map(|(_, x)| x.split_whitespace().next().map(|w| w.trim_matches('"')))
+        .collect();
     let mut reached: BTreeSet<&str> = BTreeSet::new();
     let mut stack: Vec<&str> = exports.iter().map(String::as_str).collect();
     while let Some(rel) = stack.pop() {
+        if forms.contains(rel) {
+            return Err(format!("{rel} is a Rust form"));
+        }
         if tree(rel) || !reached.insert(rel) {
             continue;
         }

@@ -84,6 +84,13 @@ pub trait Executor: Send + Sync {
     fn tape(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Derived relations that bound the cone (digested by name and excluded from the cone like `reads`), without
+    /// being read at runtime by the executor or listed on its `.form ... reads` (e.g. `ann_host` for `python.scopes`,
+    /// which holds no host-batch lookup starts and must not taint non-annotation exits like `binding` as depending
+    /// on grown tape-value answers).
+    fn boundary(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// The executors whose values it reads (`ExecCall::value`): each one's exits it reads are its inputs.
     fn calls(&self) -> &'static [&'static str] {
         &[]
