@@ -1021,11 +1021,14 @@ fn run_host_kernel(
     };
     let base_argv = &ArgvSlice(base_slice);
     let groups = grid.iter().map(|&g| u64::from(g)).product::<u64>();
+    let range_k = rerail_ukl_rust::range_for(k);
     let run_range = |range: std::ops::Range<usize>| {
         if shared == 0 {
             let was = rerail_ukl_rust::stage_prof::set_tag(tag);
             let argv_ptr = base_argv.as_ptr();
-            if grid[1] == 1 && grid[2] == 1 {
+            if let Some(rk) = range_k {
+                unsafe { rk(argv_ptr, grid, block, range.start, range.end) };
+            } else if grid[1] == 1 && grid[2] == 1 {
                 for idx in range {
                     let l = rerail_ukl_rust::Launch { group: [idx as u32, 0, 0], block, groups: grid };
                     unsafe { k(argv_ptr, &l) };
@@ -1057,12 +1060,16 @@ fn run_host_kernel(
                     argv[arg_idx] = (&raw const local_ptrs[idx_in_local]).cast::<u8>();
                 }
                 let was = rerail_ukl_rust::stage_prof::set_tag(tag);
-                for idx in range {
-                    let i = idx as u64;
-                    let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
-                    let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
-                    let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
-                    unsafe { k(argv.as_ptr(), &l) };
+                if let Some(rk) = range_k {
+                    unsafe { rk(argv.as_ptr(), grid, block, range.start, range.end) };
+                } else {
+                    for idx in range {
+                        let i = idx as u64;
+                        let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
+                        let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
+                        let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
+                        unsafe { k(argv.as_ptr(), &l) };
+                    }
                 }
                 rerail_ukl_rust::stage_prof::set_tag(was);
                 let _ = &mut local_ptrs;

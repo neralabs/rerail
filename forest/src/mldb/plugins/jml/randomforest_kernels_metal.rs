@@ -188,6 +188,7 @@ mod tests {
         let write = std::env::var_os("UKL_RS_WRITE").is_some();
         for (target, module, w, kernels) in [
             (Target::Neon, "forest", 8u32, AOT_KERNELS),
+            (Target::Neon, "forest_neon_w16", 16u32, AOT_KERNELS),
             (Target::Sve2, "forest_sve2", 8u32, AOT_KERNELS),
             (Target::Avx2, "forest_avx2", 8u32, AOT_KERNELS),
             (Target::Avx512, "forest_avx512", 16u32, AOT_KERNELS),

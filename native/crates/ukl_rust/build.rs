@@ -22,6 +22,8 @@ fn main() {
     build
         .file(src)
         .flag("-march=armv8.6-a+sme2")
+        .flag("-fno-strict-aliasing")
+        .flag("-fno-math-errno")
         .flag("-Wno-unused-variable")
         .flag("-Wno-unused-but-set-variable")
         .flag("-Wno-unused-function")

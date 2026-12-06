@@ -58,6 +58,12 @@ typedef struct UklSmeScratch {
     size_t cap;
 } UklSmeScratch;
 
+typedef union UklPack16 {
+    uint64_t u64[8];
+    uint32_t u32[16];
+    float f32[16];
+} UklPack16;
+
 static _Thread_local UklSmeScratch ukl_sme_scratch = { NULL, 0 };
 
 static uint8_t *ukl_sme_get_scratch(size_t need) {
@@ -96,10 +102,25 @@ static inline void ukl_copy_bytes(uint64_t to, uint64_t from, size_t n) __arm_st
     const uint8_t *s = (const uint8_t*)(uintptr_t)from;
     if (d == s || n == 0) return;
     if (d < s || d >= s + n) {
-        for (size_t i = 0; i < n; i += 64) {
-            svbool_t pg = svwhilelt_b8((uint64_t)i, (uint64_t)n);
-            svst1_u8(pg, d + i, svld1_u8(pg, s + i));
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            uint64_t v;
+            memcpy(&v, s + i, 8);
+            memcpy(d + i, &v, 8);
         }
+        if (i + 4 <= n) {
+            uint32_t v;
+            memcpy(&v, s + i, 4);
+            memcpy(d + i, &v, 4);
+            i += 4;
+        }
+        if (i + 2 <= n) {
+            uint16_t v;
+            memcpy(&v, s + i, 2);
+            memcpy(d + i, &v, 2);
+            i += 2;
+        }
+        if (i < n) d[i] = s[i];
     } else {
         for (size_t i = n; i > 0; --i) d[i - 1] = s[i - 1];
     }
@@ -107,17 +128,27 @@ static inline void ukl_copy_bytes(uint64_t to, uint64_t from, size_t n) __arm_st
 
 static inline void ukl_zero_bytes(uint64_t to, size_t n) __arm_streaming {
     uint8_t *d = (uint8_t*)(uintptr_t)to;
-    svuint8_t z = svdup_u8(0);
-    for (size_t i = 0; i < n; i += 64) {
-        svbool_t pg = svwhilelt_b8((uint64_t)i, (uint64_t)n);
-        svst1_u8(pg, d + i, z);
-    }
+    size_t i = 0;
+    uint64_t z64 = 0ull;
+    for (; i + 8 <= n; i += 8) memcpy(d + i, &z64, 8);
+    if (i + 4 <= n) { uint32_t z32 = 0u; memcpy(d + i, &z32, 4); i += 4; }
+    if (i + 2 <= n) { uint16_t z16 = 0u; memcpy(d + i, &z16, 2); i += 2; }
+    if (i < n) d[i] = 0u;
+}
+
+static const _Alignas(64) uint32_t UKL_BIT16[16] = {
+    1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+    256u, 512u, 1024u, 2048u, 4096u, 8192u, 16384u, 32768u
+};
+
+static inline bool ukl_all16(svbool_t m) __arm_streaming {
+    svbool_t pt = svptrue_b32();
+    return !svptest_any(pt, svnot_b_z(pt, m));
 }
 
 static inline uint32_t ukl_bits16(svbool_t m) __arm_streaming {
     svbool_t pt = svptrue_b32();
-    svuint32_t w = svlsl_u32_x(pt, svdup_u32(1u), svindex_u32(0u, 1u));
-    return (uint32_t)svaddv_u32(m, w);
+    return (uint32_t)svaddv_u32(m, svld1_u32(pt, UKL_BIT16));
 }
 
 static inline uint32_t ukl_first16(svbool_t m) __arm_streaming {
@@ -131,27 +162,19 @@ static inline double ukl_f64_of_u64(uint64_t x) __arm_streaming { double d; memc
 static inline uint64_t ukl_u64_of_f64(double d) __arm_streaming { uint64_t x; memcpy(&x, &d, 8); return x; }
 
 static inline float ukl_sqrt_f32_s(float x) __arm_streaming {
-    svbool_t pt = svptrue_b32();
-    svfloat32_t v = svsqrt_f32_x(pt, svdup_f32(x));
-    return svlasta_f32(svpfalse_b(), v);
+    return __builtin_sqrtf(x);
 }
 
 static inline double ukl_sqrt_f64_s(double x) __arm_streaming {
-    svbool_t pt = svptrue_b64();
-    svfloat64_t v = svsqrt_f64_x(pt, svdup_f64(x));
-    return svlasta_f64(svpfalse_b(), v);
+    return __builtin_sqrt(x);
 }
 
 static inline float ukl_fma_f32_s(float a, float b, float c) __arm_streaming {
-    svbool_t pt = svptrue_b32();
-    svfloat32_t v = svmla_f32_x(pt, svdup_f32(c), svdup_f32(a), svdup_f32(b));
-    return svlasta_f32(svpfalse_b(), v);
+    return __builtin_fmaf(a, b, c);
 }
 
 static inline double ukl_fma_f64_s(double a, double b, double c) __arm_streaming {
-    svbool_t pt = svptrue_b64();
-    svfloat64_t v = svmla_f64_x(pt, svdup_f64(c), svdup_f64(a), svdup_f64(b));
-    return svlasta_f64(svpfalse_b(), v);
+    return __builtin_fma(a, b, c);
 }
 
 static inline uint32_t ukl_clz32(uint32_t x) __arm_streaming { return x == 0u ? 32u : (uint32_t)__builtin_clz(x); }
@@ -222,10 +245,22 @@ static inline svfloat32_t ukl_shuf_f32(int kind, svfloat32_t x, svuint32_t d, sv
 }
 
 /// Linear stride info for a value `v`: lane `j`'s value is `base + j * stride` (in `u64` / `u32`).
+/// When `aos` is `Some((struct_base, field_off))` with `stride` in `{4, 8, 12, 16}` and
+/// `0 <= field_off < stride`, `struct_base` points to byte 0 of lane 0's struct so hardware
+/// `svld{1,2,3,4}_u32` loads active lanes with zero out-of-bounds reads and zero stack spills.
 #[derive(Clone, Debug)]
 struct Lin {
     base: String,
     stride: i64,
+    aos: Option<(String, u32)>,
+}
+
+/// Indexed address `base + (uint64_t)zext(ix) * scale` where `ix` is a 32-bit `Shape::Lanes` value.
+#[derive(Clone, Debug)]
+struct IdxAt {
+    base: String,
+    ix: V,
+    scale: u64,
 }
 
 /// Emits one kernel (its constant data, its callees, its full/partial region functions, and its
@@ -697,20 +732,19 @@ impl<'a> Gen<'a> {
         }
 
         let need_scratch = regioned || self.uses_frame || tg_bytes > 2048;
+        // Inner per-workgroup streaming body, shared by single-WG entry and range entry.
         if need_scratch {
             let _ = writeln!(
                 self.out,
-                "__arm_locally_streaming\nstatic void {k}_sme2_w{W}_s(const uint8_t *const *argv, const UklLaunch *l, uint8_t *scratch, uint32_t n) {{"
+                "static inline void {k}_one(const uint8_t *const *argv, const UklLaunch *l, uint8_t *scratch, uint32_t n) __arm_streaming {{"
             );
             let _ = writeln!(self.out, "    uint8_t *tg = scratch;");
             let _ = writeln!(self.out, "    uint8_t *sp = scratch + {tg_bytes}u;");
         } else {
             let _ = writeln!(
                 self.out,
-                "__arm_locally_streaming\nvoid {k}_sme2_w{W}(const uint8_t *const *argv, const UklLaunch *l) {{"
+                "static inline void {k}_one(const uint8_t *const *argv, const UklLaunch *l, uint32_t n) __arm_streaming {{"
             );
-            let _ = writeln!(self.out, "    uint32_t n = l->block[0] * l->block[1] * l->block[2];");
-            let _ = writeln!(self.out, "    if (n == 0u) return;");
             let _ = writeln!(self.out, "    _Alignas(64) uint8_t tg[{tg_bytes}];");
         }
         let _ = writeln!(self.out, "    const uint8_t *data = {data_expr};");
@@ -779,24 +813,94 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.out, "    }}");
         }
         let _ = writeln!(self.out, "}}");
+
+        // Scratch size computation helper snippet (in non-streaming wrapper).
+        let mut need_code = String::new();
         if need_scratch {
+            let _ = writeln!(need_code, "    size_t need = {tg_bytes}u;");
+            if regioned {
+                let _ = writeln!(need_code, "    uint32_t nchunks = (n + {W}u - 1u) / {W}u;");
+                let _ = writeln!(need_code, "    uint32_t full_chunks = n / {W}u;");
+                if self.uses_frame {
+                    let _ = writeln!(need_code, "    need += ((size_t)nchunks * {fb}u + 63u) & ~(size_t)63u;");
+                }
+                let _ = writeln!(need_code, "    need += ((size_t)full_chunks * sizeof({k}_St_f) + 63u) & ~(size_t)63u;");
+                let _ = writeln!(need_code, "    need += (sizeof({k}_St_p) + 63u) & ~(size_t)63u;");
+            } else if self.uses_frame {
+                let _ = writeln!(need_code, "    need += ({fb}u + 63u) & ~(size_t)63u;");
+            }
+            let _ = writeln!(need_code, "    uint8_t *scratch = ukl_sme_get_scratch(need);");
+        }
+
+        // Single-workgroup entry `<k>_sme2_w16`.
+        if need_scratch {
+            let _ = writeln!(
+                self.out,
+                "__arm_locally_streaming\nstatic void {k}_sme2_w{W}_s(const uint8_t *const *argv, const UklLaunch *l, uint8_t *scratch, uint32_t n) {{\n    {k}_one(argv, l, scratch, n);\n}}"
+            );
             let _ = writeln!(self.out, "void {k}_sme2_w{W}(const uint8_t *const *argv, const UklLaunch *l) {{");
             let _ = writeln!(self.out, "    uint32_t n = l->block[0] * l->block[1] * l->block[2];");
             let _ = writeln!(self.out, "    if (n == 0u) return;");
-            let _ = writeln!(self.out, "    size_t need = {tg_bytes}u;");
-            if regioned {
-                let _ = writeln!(self.out, "    uint32_t nchunks = (n + {W}u - 1u) / {W}u;");
-                let _ = writeln!(self.out, "    uint32_t full_chunks = n / {W}u;");
-                if self.uses_frame {
-                    let _ = writeln!(self.out, "    need += ((size_t)nchunks * {fb}u + 63u) & ~(size_t)63u;");
-                }
-                let _ = writeln!(self.out, "    need += ((size_t)full_chunks * sizeof({k}_St_f) + 63u) & ~(size_t)63u;");
-                let _ = writeln!(self.out, "    need += (sizeof({k}_St_p) + 63u) & ~(size_t)63u;");
-            } else if self.uses_frame {
-                let _ = writeln!(self.out, "    need += ({fb}u + 63u) & ~(size_t)63u;");
-            }
-            let _ = writeln!(self.out, "    uint8_t *scratch = ukl_sme_get_scratch(need);");
+            self.out.push_str(&need_code);
             let _ = writeln!(self.out, "    {k}_sme2_w{W}_s(argv, l, scratch, n);");
+            let _ = writeln!(self.out, "}}");
+        } else {
+            let _ = writeln!(
+                self.out,
+                "__arm_locally_streaming\nvoid {k}_sme2_w{W}(const uint8_t *const *argv, const UklLaunch *l) {{"
+            );
+            let _ = writeln!(self.out, "    uint32_t n = l->block[0] * l->block[1] * l->block[2];");
+            let _ = writeln!(self.out, "    if (n == 0u) return;");
+            let _ = writeln!(self.out, "    {k}_one(argv, l, n);");
+            let _ = writeln!(self.out, "}}");
+        }
+
+        // Workgroup-range entry `<k>_sme2_w16_range`: ONE `smstart sm`/`smstop sm` + ONE scratch lookup per thread range!
+        let call_one = if need_scratch {
+            format!("{k}_one(argv, &l, scratch, n);")
+        } else {
+            format!("{k}_one(argv, &l, n);")
+        };
+        if need_scratch {
+            let _ = writeln!(
+                self.out,
+                "__arm_locally_streaming\nstatic void {k}_sme2_w{W}_range_s(const uint8_t *const *argv, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, size_t start, size_t end, uint8_t *scratch, uint32_t n) {{"
+            );
+        } else {
+            let _ = writeln!(
+                self.out,
+                "__arm_locally_streaming\nvoid {k}_sme2_w{W}_range(const uint8_t *const *argv, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, size_t start, size_t end) {{"
+            );
+            let _ = writeln!(self.out, "    uint32_t n = bx * by * bz;");
+            let _ = writeln!(self.out, "    if (n == 0u || start >= end) return;");
+        }
+        let _ = writeln!(self.out, "    UklLaunch l;");
+        let _ = writeln!(self.out, "    l.block[0] = bx; l.block[1] = by; l.block[2] = bz;");
+        let _ = writeln!(self.out, "    l.groups[0] = gx; l.groups[1] = gy; l.groups[2] = gz;");
+        let _ = writeln!(self.out, "    if (gy == 1u && gz == 1u) {{");
+        let _ = writeln!(self.out, "        l.group[1] = 0u; l.group[2] = 0u;");
+        let _ = writeln!(self.out, "        for (size_t idx = start; idx < end; idx++) {{");
+        let _ = writeln!(self.out, "            l.group[0] = (uint32_t)idx;");
+        let _ = writeln!(self.out, "            {call_one}");
+        let _ = writeln!(self.out, "        }}");
+        let _ = writeln!(self.out, "    }} else {{");
+        let _ = writeln!(self.out, "        for (size_t idx = start; idx < end; idx++) {{");
+        let _ = writeln!(self.out, "            uint64_t i = (uint64_t)idx;");
+        let _ = writeln!(self.out, "            uint32_t x = (uint32_t)(i % (uint64_t)gx); uint64_t rest = i / (uint64_t)gx;");
+        let _ = writeln!(self.out, "            l.group[0] = x; l.group[1] = (uint32_t)(rest % (uint64_t)gy); l.group[2] = (uint32_t)(rest / (uint64_t)gy);");
+        let _ = writeln!(self.out, "            {call_one}");
+        let _ = writeln!(self.out, "        }}");
+        let _ = writeln!(self.out, "    }}");
+        let _ = writeln!(self.out, "}}");
+        if need_scratch {
+            let _ = writeln!(
+                self.out,
+                "void {k}_sme2_w{W}_range(const uint8_t *const *argv, uint32_t gx, uint32_t gy, uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, size_t start, size_t end) {{"
+            );
+            let _ = writeln!(self.out, "    uint32_t n = bx * by * bz;");
+            let _ = writeln!(self.out, "    if (n == 0u || start >= end) return;");
+            self.out.push_str(&need_code);
+            let _ = writeln!(self.out, "    {k}_sme2_w{W}_range_s(argv, gx, gy, gz, bx, by, bz, start, end, scratch, n);");
             let _ = writeln!(self.out, "}}");
         }
         self.out.push('\n');
@@ -965,16 +1069,498 @@ fn compute_param_strides(f: &Func) -> Vec<Option<i64>> {
     st.into_iter().map(|s| match s { Stride::Const(v) if v != 0 => Some(v), _ => None }).collect()
 }
 
-fn compute_used(f: &Func) -> Vec<bool> {
-    let mut used = vec![false; f.insts.len()];
-    for x in 0..f.insts.len() as V {
-        for v in crate::ssa::reads(f, x) {
-            if (v as usize) < used.len() {
-                used[v as usize] = true;
+/// Whether uniform pointer `v` is always mapped/valid memory (`data`, `tg`, `fp`, plus constant offset)
+/// so loading a scalar from it never faults even when the active mask is empty.
+fn is_safe_u_ptr(f: &Func, v: V) -> bool {
+    let i = f.inst(v);
+    if i.shape != Shape::Uniform {
+        return false;
+    }
+    match i.op {
+        O::Global | O::Shared | O::FrameAddr => true,
+        O::Bin if Op::of(u32::from(i.sub)) == Op::Add => {
+            (is_safe_u_ptr(f, i.a) && f.inst(i.b).op == O::Const)
+                || (is_safe_u_ptr(f, i.b) && f.inst(i.a).op == O::Const)
+        }
+        _ => false,
+    }
+}
+
+/// Reconstructs a constant `Lin` (independent of loop/block temporaries: `FrameAddr`, `Lane`,
+/// `Lid(0)`, `Gid(0)`, plus constant offsets) so linear addressing survives `O::Bar` reloads.
+fn const_lin_of(f: &Func, v: V) -> Option<Lin> {
+    let i = f.inst(v);
+    if i.shape != Shape::Lanes {
+        return None;
+    }
+    match i.op {
+        O::FrameAddr => {
+            let base = format!("((uint64_t)(uintptr_t)(fp + {}u))", i.a);
+            let stride = i64::from(i.b);
+            let aos = if matches!(stride, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+            Some(Lin { base, stride, aos })
+        }
+        O::Lane => Some(Lin { base: "0ull".into(), stride: 1, aos: None }),
+        O::Lid | O::Gid => {
+            let ai = f.inst(i.a);
+            if ai.op == O::Const && ai.a == 0 && ai.b == 0 {
+                let base = if i.op == O::Gid {
+                    "((uint64_t)(lid0 + l->group[0] * l->block[0]))".into()
+                } else {
+                    "((uint64_t)(lid0))".into()
+                };
+                Some(Lin { base, stride: 1, aos: None })
+            } else {
+                None
+            }
+        }
+        O::Bin if Op::of(u32::from(i.sub)) == Op::Add => {
+            let (base_v, c_v) = if f.inst(i.b).op == O::Const {
+                (i.a, i.b)
+            } else if f.inst(i.a).op == O::Const {
+                (i.b, i.a)
+            } else {
+                return None;
+            };
+            let la = const_lin_of(f, base_v)?;
+            let ci = f.inst(c_v);
+            let c = (u64::from(ci.a) | (u64::from(ci.b) << 32)) as i64;
+            let new_base = format!("(({}) + (uint64_t)({c}ll))", la.base);
+            let aos = la.aos.and_then(|(sb, off)| {
+                if c >= 0 && (i64::from(off) + c) < la.stride {
+                    Some((sb, off + c as u32))
+                } else if off == 0 && c >= 0 && c % la.stride == 0 {
+                    Some((format!("(({sb}) + (uint64_t)({c}ll))"), 0))
+                } else {
+                    None
+                }
+            });
+            Some(Lin { base: new_base, stride: la.stride, aos })
+        }
+        _ => None,
+    }
+}
+
+/// Whether predicate `m` is provably a subset of `root` (false whenever `root` is all-false).
+fn submask_of(f: &Func, m: V, root: V, depth: u32) -> bool {
+    if m == root {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let i = f.inst(m);
+    match i.op {
+        O::NoLanes => true,
+        O::MAnd => submask_of(f, i.a, root, depth - 1) || submask_of(f, i.b, root, depth - 1),
+        O::MAndNot => submask_of(f, i.a, root, depth - 1),
+        O::MOr => submask_of(f, i.a, root, depth - 1) && submask_of(f, i.b, root, depth - 1),
+        _ => false,
+    }
+}
+
+/// Whether `t_val` is provably identical to `f_val` whenever `mask` is all-false.
+fn eq_when_mask_false(f: &Func, t_val: V, f_val: V, mask: V, depth: u32) -> bool {
+    if t_val == f_val {
+        return true;
+    }
+    let ti = f.inst(t_val);
+    let fi = f.inst(f_val);
+    if ti.op == O::Const && fi.op == O::Const && ti.m == fi.m && ti.a == fi.a && ti.b == fi.b {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    if ti.op == O::Select && submask_of(f, ti.a, mask, 8) {
+        return eq_when_mask_false(f, ti.c, f_val, mask, depth - 1);
+    }
+    false
+}
+
+/// Pure-diamond if-conversion for Streaming SVE2: eliminates `O::Br(O::Any(mask), bt, bf)` when
+/// `bt` is a small acyclic side-effect-free ALU sub-DAG reaching the same `join` as `bf` and every
+/// `join` argument produced by `bt` is provably bit-identical to `bf`'s argument when `mask` is
+/// all-false. On Apple M4/M5, each eliminated `svptest_any` branch saves ~30 ns (~130 cycles)
+/// of SME-coprocessor-to-CPU synchronization stall!
+fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize> {
+    let nb = f.blocks.len();
+    let order = crate::ssa::rpo(f);
+    let mut rpo_pos = vec![usize::MAX; nb];
+    for (idx, &b) in order.iter().enumerate() {
+        rpo_pos[b] = idx;
+    }
+    let mut preds = vec![Vec::new(); nb];
+    for &b in &order {
+        for s in f.succs(b) {
+            preds[s as usize].push(b);
+        }
+    }
+    let mut elided = HashSet::new();
+    let mut dead_blocks: HashSet<usize> = HashSet::new();
+
+    // Bottom-up (reverse RPO) so inner diamonds (e.g. `sqrt_down`) collapse before enclosing ones!
+    for &b in order.iter().rev() {
+        let Some(&term_v) = f.blocks[b].insts.last() else {
+            continue;
+        };
+        let ti = f.inst(term_v);
+        if ti.op != O::Br {
+            continue;
+        }
+        let ci = f.inst(ti.a);
+        if !matches!(ci.op, O::Any | O::AnyGroup) {
+            continue;
+        }
+        let mask = ci.a;
+        let (bt, bf) = (ti.b as usize, ti.c as usize);
+        if bt == bf || rpo_pos[bt] <= rpo_pos[b] || rpo_pos[bf] <= rpo_pos[b] {
+            continue;
+        }
+        if let Some(r) = regs {
+            if r.is_join[bt] || r.is_join[bf] {
+                continue;
+            }
+        }
+        // `bf` must be a trivial trampoline block (`preds == [b]`, only `O::Jump(join, f_args)`).
+        if preds[bf].len() != 1 || preds[bf][0] != b || f.blocks[bf].insts.len() != 1 {
+            continue;
+        }
+        let f_jump = f.inst(f.blocks[bf].insts[0]);
+        if f_jump.op != O::Jump {
+            continue;
+        }
+        let join = f_jump.a as usize;
+        if let Some(r) = regs {
+            if r.is_join[join] {
+                continue;
+            }
+        }
+        let f_args: Vec<V> = f.args_of(f_jump).to_vec();
+
+        // Collect acyclic sub-region rooted at `bt` whose every exit is `O::Jump(join, t_args)`.
+        let mut sub: HashSet<usize> = HashSet::new();
+        let mut work: Vec<usize> = vec![bt];
+        let mut ok = true;
+        let mut inst_count = 0usize;
+        let mut exit_jumps: Vec<V> = Vec::new();
+
+        while let Some(u) = work.pop() {
+            if !sub.insert(u) {
+                continue;
+            }
+            if let Some(r) = regs {
+                if r.is_join[u] {
+                    ok = false;
+                    break;
+                }
+            }
+            if sub.len() > 24 {
+                ok = false;
+                break;
+            }
+            let Some(&ut_v) = f.blocks[u].insts.last() else {
+                ok = false;
+                break;
+            };
+            for &iv in &f.blocks[u].insts {
+                let ii = f.inst(iv);
+                if iv == ut_v {
+                    break;
+                }
+                inst_count += 1;
+                if inst_count > 24 {
+                    ok = false;
+                    break;
+                }
+                match ii.op {
+                    O::Const | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Un
+                    | O::Cast | O::Select | O::MaskOf | O::MAnd | O::MOr | O::MAndNot
+                    | O::Shuffle | O::Lid | O::Gid | O::Lane | O::GroupInfo
+                    | O::Global | O::Shared | O::FrameAddr | O::Agree => {}
+                    O::Bin => {
+                        if matches!(Op::of(u32::from(ii.sub)), Op::Div | Op::Rem) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    O::LaneOp => {
+                        if Builtin::of(u32::from(ii.sub)) == Builtin::Sqrt {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    O::Any | O::AnyGroup => {
+                        // Allowed only if every `Br` using it inside `sub` is already elided (checked below).
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                break;
+            }
+            let ut = f.inst(ut_v);
+            match ut.op {
+                O::Jump => {
+                    let s = ut.a as usize;
+                    if s == join {
+                        exit_jumps.push(ut_v);
+                    } else if rpo_pos[s] > rpo_pos[u] {
+                        work.push(s);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                O::Br => {
+                    if elided.contains(&u) {
+                        // Already elided -> unconditionally goes to `ut.b`.
+                        let s = ut.b as usize;
+                        if s == join {
+                            ok = false;
+                            break;
+                        }
+                        if rpo_pos[s] > rpo_pos[u] {
+                            work.push(s);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else if f.inst(ut.a).shape == Shape::Uniform && !matches!(f.inst(ut.a).op, O::Any | O::AnyGroup) {
+                        // Pure uniform dispatch inside sub-region (e.g., classification vs regression).
+                        for s in [ut.b as usize, ut.c as usize] {
+                            if s == join || rpo_pos[s] <= rpo_pos[u] {
+                                ok = false;
+                                break;
+                            }
+                            work.push(s);
+                        }
+                    } else {
+                        // Non-elided `O::Any` branch inside `sub`: don't speculate past it!
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if !ok || exit_jumps.is_empty() {
+            continue;
+        }
+        // Every block in `sub` (except `bt`, whose sole pred must be `b`) must only have predecessors in `sub`.
+        if preds[bt].len() != 1 || preds[bt][0] != b {
+            continue;
+        }
+        for &u in &sub {
+            if u == bt {
+                continue;
+            }
+            for &p in &preds[u] {
+                if !sub.contains(&p) && !dead_blocks.contains(&p) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        // Every exit jump to `join` must produce values provably bit-identical to `f_args` when `mask` is all-false!
+        // For internal join params inside `sub`, check recursively against their incoming edges in `sub`.
+        let mut sub_param_ok = |t_v: V, f_v: V| -> bool {
+            fn check(f: &Func, sub: &HashSet<usize>, preds: &[Vec<usize>], dead: &HashSet<usize>, t_v: V, f_v: V, mask: V, depth: u32) -> bool {
+                if eq_when_mask_false(f, t_v, f_v, mask, 8) {
+                    return true;
+                }
+                if depth == 0 {
+                    return false;
+                }
+                let ti = f.inst(t_v);
+                if ti.op == O::Param {
+                    let pb = ti.a as usize;
+                    if !sub.contains(&pb) {
+                        return false;
+                    }
+                    let Some(pidx) = f.blocks[pb].params.iter().position(|&p| p == t_v) else {
+                        return false;
+                    };
+                    let mut saw = false;
+                    for &p in &preds[pb] {
+                        if dead.contains(&p) {
+                            continue;
+                        }
+                        if !sub.contains(&p) {
+                            return false;
+                        }
+                        let Some(&pt_v) = f.blocks[p].insts.last() else {
+                            return false;
+                        };
+                        let pt = f.inst(pt_v);
+                        if pt.op == O::Jump && pt.a as usize == pb {
+                            let arg = f.args_of(pt)[pidx];
+                            if !check(f, sub, preds, dead, arg, f_v, mask, depth - 1) {
+                                return false;
+                            }
+                            saw = true;
+                        } else {
+                            return false;
+                        }
+                    }
+                    return saw;
+                }
+                false
+            }
+            check(f, &sub, &preds, &dead_blocks, t_v, f_v, mask, 6)
+        };
+        for &ej_v in &exit_jumps {
+            let ej = f.inst(ej_v);
+            let t_args = f.args_of(ej);
+            if t_args.len() != f_args.len() {
+                ok = false;
+                break;
+            }
+            for (&tv, &fv) in t_args.iter().zip(&f_args) {
+                if !sub_param_ok(tv, fv) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if ok {
+            elided.insert(b);
+            dead_blocks.insert(bf);
+        }
+    }
+    elided
+}
+
+/// Forward dataflow: for each block `b`, the set of mask SSA values proven non-empty on every
+/// path reaching `b` (via non-elided `O::Br(O::Any(mask), bt, bf)` true edges).
+fn compute_non_empty(f: &Func, elided_br: &HashSet<usize>) -> Vec<HashSet<V>> {
+    let nb = f.blocks.len();
+    let order = crate::ssa::rpo(f);
+    let mut preds = vec![Vec::new(); nb];
+    for &b in &order {
+        if elided_br.contains(&b) {
+            if let Some(&term_v) = f.blocks[b].insts.last() {
+                let ti = f.inst(term_v);
+                if ti.op == O::Br {
+                    preds[ti.b as usize].push(b);
+                    continue;
+                }
+            }
+        }
+        for s in f.succs(b) {
+            preds[s as usize].push(b);
+        }
+    }
+    let mut ins: Vec<Option<HashSet<V>>> = vec![None; nb];
+    ins[0] = Some(HashSet::new());
+    loop {
+        let mut changed = false;
+        for &b in &order {
+            if b == 0 {
+                continue;
+            }
+            let mut acc: Option<HashSet<V>> = None;
+            for &p in &preds[b] {
+                let Some(pin) = &ins[p] else {
+                    continue;
+                };
+                let mut edge = pin.clone();
+                if !elided_br.contains(&p) {
+                    if let Some(&term_v) = f.blocks[p].insts.last() {
+                        let ti = f.inst(term_v);
+                        if ti.op == O::Br && ti.b as usize == b {
+                            let ci = f.inst(ti.a);
+                            if matches!(ci.op, O::Any | O::AnyGroup) {
+                                edge.insert(ci.a);
+                            }
+                        }
+                    }
+                }
+                for &param in &f.blocks[b].params {
+                    edge.remove(&param);
+                }
+                acc = Some(match acc {
+                    None => edge,
+                    Some(prev) => prev.intersection(&edge).copied().collect(),
+                });
+            }
+            let next = acc.unwrap_or_default();
+            if ins[b].as_ref() != Some(&next) {
+                ins[b] = Some(next);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    ins.into_iter().map(|s| s.unwrap_or_default()).collect()
+}
+
+/// Reachable blocks and live `used` flags after `elided_br` removes trivial `bf` edges.
+fn compute_reachable_and_used(f: &Func, elided_br: &HashSet<usize>) -> (Vec<bool>, Vec<bool>) {
+    let nb = f.blocks.len();
+    let mut reach = vec![false; nb];
+    let mut stack = vec![0usize];
+    reach[0] = true;
+    while let Some(b) = stack.pop() {
+        if elided_br.contains(&b) {
+            if let Some(&tv) = f.blocks[b].insts.last() {
+                let ti = f.inst(tv);
+                if ti.op == O::Br {
+                    let s = ti.b as usize;
+                    if !reach[s] {
+                        reach[s] = true;
+                        stack.push(s);
+                    }
+                    continue;
+                }
+            }
+        }
+        for s in f.succs(b) {
+            let s = s as usize;
+            if !reach[s] {
+                reach[s] = true;
+                stack.push(s);
             }
         }
     }
-    used
+    let mut used = vec![false; f.insts.len()];
+    for b in 0..nb {
+        if !reach[b] {
+            continue;
+        }
+        let term = f.blocks[b].insts.last().copied();
+        for &x in &f.blocks[b].insts {
+            if Some(x) == term && elided_br.contains(&b) {
+                continue;
+            }
+            for v in crate::ssa::reads(f, x) {
+                if (v as usize) < used.len() {
+                    used[v as usize] = true;
+                }
+            }
+        }
+    }
+    (reach, used)
 }
 
 struct FnEmit<'a, 'b> {
@@ -984,12 +1570,24 @@ struct FnEmit<'a, 'b> {
     full: bool,
     regs: Option<&'a BarRegions>,
     body: String,
-    /// Linear-stride tracking for contiguous `svld1` / `svst1` and strided loads/stores.
+    /// Linear-stride tracking for contiguous `svld1`/`svst1` and AoS `svld{2,3,4}` loads.
     lin: HashMap<V, Lin>,
+    /// Indexed gather/scatter address tracking (`base + zext(ix_32) * scale`).
+    idx_at: HashMap<V, IdxAt>,
     /// Precomputed loop-carried linear strides for `O::Param`.
     param_strides: Vec<Option<i64>>,
-    /// Whether each SSA value has any users.
+    /// Whether each SSA value has any live users (after branch elision).
     used: Vec<bool>,
+    /// Blocks whose `O::Br(O::Any(mask), bt, bf)` is if-converted to unconditional `goto bt`.
+    elided_br: HashSet<usize>,
+    /// Blocks reachable after branch elision.
+    reachable: Vec<bool>,
+    /// Masks proven non-empty on entry to each block.
+    non_empty: Vec<HashSet<V>>,
+    /// Current block being emitted.
+    cur_block: usize,
+    /// Per-block memoized `svptest_any(pt32, m)` results to avoid repeated SME->CPU ptest stalls.
+    block_any: HashMap<V, String>,
     /// Next temporary counter.
     tmp: u32,
 }
@@ -997,8 +1595,27 @@ struct FnEmit<'a, 'b> {
 impl<'a, 'b> FnEmit<'a, 'b> {
     fn new(g: &'a Gen<'b>, f: &'a Func, kernel: bool, full: bool, regs: Option<&'a BarRegions>) -> Self {
         let param_strides = compute_param_strides(f);
-        let used = compute_used(f);
-        Self { g, f, kernel, full, regs, body: String::new(), lin: HashMap::new(), param_strides, used, tmp: 0 }
+        let elided_br = compute_elided_branches(f, regs);
+        let (reachable, used) = compute_reachable_and_used(f, &elided_br);
+        let non_empty = compute_non_empty(f, &elided_br);
+        Self {
+            g,
+            f,
+            kernel,
+            full,
+            regs,
+            body: String::new(),
+            lin: HashMap::new(),
+            idx_at: HashMap::new(),
+            param_strides,
+            used,
+            elided_br,
+            reachable,
+            non_empty,
+            cur_block: 0,
+            block_any: HashMap::new(),
+            tmp: 0,
+        }
     }
 
     fn fresh(&mut self) -> u32 {
@@ -1014,6 +1631,28 @@ impl<'a, 'b> FnEmit<'a, 'b> {
     fn is_all_lanes(&self, x: V) -> bool {
         let op = self.inst(x).op;
         op == O::AllLanes || (op == O::Entry && self.full)
+    }
+
+    fn is_non_empty(&self, x: V) -> bool {
+        let op = self.inst(x).op;
+        // `O::Entry` is always non-empty: `_one` only invokes `_p` when `lid0 < n` (`whilelt(lid0, n)` has >=1 active lane).
+        op == O::AllLanes
+            || (op == O::Entry && self.kernel)
+            || self.non_empty[self.cur_block].contains(&x)
+    }
+
+    /// Returns a C boolean expression for `svptest_any(pt32, x)`, memoized within the current block
+    /// so repeated uniform ops guarded by the same mask execute at most ONE `ptest` (~30 ns on M5).
+    fn any_expr(&mut self, x: V) -> String {
+        if let Some(cached) = self.block_any.get(&x) {
+            return cached.clone();
+        }
+        let t = self.fresh();
+        let name = format!("_any{t}");
+        let m = self.m_expr(x);
+        let _ = writeln!(self.body, "    bool {name} = svptest_any(pt32, {m});");
+        self.block_any.insert(x, name.clone());
+        name
     }
 
     fn emit_body(&mut self) -> R<()> {
@@ -1050,6 +1689,17 @@ impl<'a, 'b> FnEmit<'a, 'b> {
 
         let order = crate::ssa::rpo(self.f);
         for &b in &order {
+            if !self.reachable[b] {
+                if let Some(regs) = self.regs {
+                    if regs.is_join[b] {
+                        let r = regs.block_reg[b];
+                        let _ = writeln!(self.body, "reg_{r}:; return {END_REG}u;");
+                    }
+                }
+                continue;
+            }
+            self.cur_block = b;
+            self.block_any.clear();
             if b == 0 && self.regs.is_some() {
                 let _ = writeln!(self.body, "reg_0:;");
             }
@@ -1071,7 +1721,7 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                         } else {
                             let _ = writeln!(self.body, "    _lb{p} = (uint64_t)svlasta_u32(svpfalse_b(), v{p});");
                         }
-                        self.lin.insert(p, Lin { base: format!("_lb{p}"), stride });
+                        self.lin.insert(p, Lin { base: format!("_lb{p}"), stride, aos: None });
                     }
                 }
             }
@@ -1158,6 +1808,9 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                         let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, st->v{x}); v{x}_1 = svld1_u64(pt64, st->v{x} + 8);");
                     } else {
                         let _ = writeln!(self.body, "    v{x} = svld1_u32(pt32, st->v{x});");
+                    }
+                    if let Some(lin) = const_lin_of(self.f, x) {
+                        self.lin.insert(x, lin);
                     }
                 }
                 Shape::None => {}
@@ -1334,12 +1987,14 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             O::Cast => self.emit_cast(x, i)?,
             O::Select => {
                 if i.shape == Shape::Uniform {
-                    let c = if self.inst(i.a).shape == Shape::Uniform {
-                        format!("({} != 0)", self.u_expr(i.a))
+                    if self.inst(i.a).shape == Shape::Uniform {
+                        let _ = writeln!(self.body, "    v{x} = ({} != 0) ? ({}) : ({});", self.u_expr(i.a), self.u_expr(i.b), self.u_expr(i.c));
+                    } else if self.is_non_empty(i.a) {
+                        let _ = writeln!(self.body, "    v{x} = ({});", self.u_expr(i.b));
                     } else {
-                        format!("svptest_any(pt32, {})", self.m_expr(i.a))
-                    };
-                    let _ = writeln!(self.body, "    v{x} = ({c}) ? ({}) : ({});", self.u_expr(i.b), self.u_expr(i.c));
+                        let c = self.any_expr(i.a);
+                        let _ = writeln!(self.body, "    v{x} = ({c}) ? ({}) : ({});", self.u_expr(i.b), self.u_expr(i.c));
+                    }
                 } else if i.shape == Shape::Mask {
                     let k = self.m_expr(i.a);
                     let a = self.m_expr(i.b);
@@ -1366,20 +2021,34 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             O::First => {
                 if self.inst(i.a).shape == Shape::Uniform {
                     let _ = writeln!(self.body, "    v{x} = ({})({});", c_u_ty(m)?, self.u_expr(i.a));
-                } else {
-                    let t = self.fresh();
-                    let k = self.m_expr(i.b);
-                    let _ = writeln!(self.body, "    uint32_t _fl{t} = ukl_first16({k});");
+                } else if self.is_all_lanes(i.b) {
                     if m == M::F32 {
-                        let _ = writeln!(self.body, "    _Alignas(64) float _fb{t}[16]; svst1_f32(pt32, _fb{t}, {}); v{x} = _fb{t}[_fl{t}];", self.l32_f_expr(i.a));
+                        let _ = writeln!(self.body, "    v{x} = svlasta_f32(svpfalse_b(), {});", self.l32_f_expr(i.a));
                     } else if m == M::F64 {
-                        let (a0, a1) = self.l64_f_expr(i.a);
-                        let _ = writeln!(self.body, "    _Alignas(64) double _fb{t}[16]; svst1_f64(pt64, _fb{t}, {a0}); svst1_f64(pt64, _fb{t} + 8, {a1}); v{x} = _fb{t}[_fl{t}];");
+                        let (a0, _) = self.l64_f_expr(i.a);
+                        let _ = writeln!(self.body, "    v{x} = svlasta_f64(svpfalse_b(), {a0});");
                     } else if wide(m) {
-                        let (a0, a1) = self.l64_u_expr(i.a);
-                        let _ = writeln!(self.body, "    _Alignas(64) uint64_t _fb{t}[16]; svst1_u64(pt64, _fb{t}, {a0}); svst1_u64(pt64, _fb{t} + 8, {a1}); v{x} = ({})_fb{t}[_fl{t}];", c_u_ty(m)?);
+                        let (a0, _) = self.l64_u_expr(i.a);
+                        let _ = writeln!(self.body, "    v{x} = ({})svlasta_u64(svpfalse_b(), {a0});", c_u_ty(m)?);
                     } else {
-                        let _ = writeln!(self.body, "    _Alignas(64) uint32_t _fb{t}[16]; svst1_u32(pt32, _fb{t}, {}); v{x} = ({})_fb{t}[_fl{t}];", self.l32_u_expr(i.a), c_u_ty(m)?);
+                        let _ = writeln!(self.body, "    v{x} = ({})svlasta_u32(svpfalse_b(), {});", c_u_ty(m)?, self.l32_u_expr(i.a));
+                    }
+                } else {
+                    let k = self.m_expr(i.b);
+                    if m == M::F32 {
+                        let _ = writeln!(self.body, "    v{x} = svlasta_f32(svbrkb_b_z(pt32, {k}), {});", self.l32_f_expr(i.a));
+                    } else if m == M::F64 {
+                        let t = self.fresh();
+                        let (a0, a1) = self.l64_f_expr(i.a);
+                        let _ = writeln!(self.body, "    svbool_t _fp{t} = svunpklo_b({k});");
+                        let _ = writeln!(self.body, "    v{x} = svptest_any(pt64, _fp{t}) ? svlasta_f64(svbrkb_b_z(pt64, _fp{t}), {a0}) : svlasta_f64(svbrkb_b_z(pt64, svunpkhi_b({k})), {a1});");
+                    } else if wide(m) {
+                        let t = self.fresh();
+                        let (a0, a1) = self.l64_u_expr(i.a);
+                        let _ = writeln!(self.body, "    svbool_t _fp{t} = svunpklo_b({k});");
+                        let _ = writeln!(self.body, "    v{x} = ({})(svptest_any(pt64, _fp{t}) ? svlasta_u64(svbrkb_b_z(pt64, _fp{t}), {a0}) : svlasta_u64(svbrkb_b_z(pt64, svunpkhi_b({k})), {a1}));", c_u_ty(m)?);
+                    } else {
+                        let _ = writeln!(self.body, "    v{x} = ({})svlasta_u32(svbrkb_b_z(pt32, {k}), {});", c_u_ty(m)?, self.l32_u_expr(i.a));
                     }
                 }
             }
@@ -1406,10 +2075,13 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 let _ = writeln!(self.body, "    v{x} = svbic_b_z(pt32, {}, {});", self.m_expr(i.a), self.m_expr(i.b));
             }
             O::Any | O::AnyGroup => {
-                if self.is_all_lanes(i.a) {
+                if !self.used[x as usize] {
+                    // Dead after pure-diamond branch elision: skip `svptest_any` (~30 ns)!
+                } else if self.is_non_empty(i.a) {
                     let _ = writeln!(self.body, "    v{x} = 1u;");
                 } else {
-                    let _ = writeln!(self.body, "    v{x} = svptest_any(pt32, {}) ? 1u : 0u;", self.m_expr(i.a));
+                    let a = self.any_expr(i.a);
+                    let _ = writeln!(self.body, "    v{x} = {a} ? 1u : 0u;");
                 }
             }
             O::Bits => {
@@ -1429,7 +2101,8 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 let stride = i64::from(i.b);
                 let _ = writeln!(self.body, "    v{x}_0 = svadd_u64_x(pt64, svdup_u64({base}), svindex_u64(0ull, {}ull));", i.b);
                 let _ = writeln!(self.body, "    v{x}_1 = svadd_u64_x(pt64, svdup_u64({base}), svindex_u64({}ull, {}ull));", 8u64 * u64::from(i.b), i.b);
-                self.lin.insert(x, Lin { base, stride });
+                let aos = if matches!(stride, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                self.lin.insert(x, Lin { base, stride, aos });
             }
             O::Load => self.emit_load(x, i)?,
             O::Store => self.emit_store(i)?,
@@ -1457,7 +2130,7 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                     } else {
                         let _ = writeln!(self.body, "    v{x} = svindex_u32((uint32_t)({base}), 1u);");
                     }
-                    self.lin.insert(x, Lin { base: format!("((uint64_t)({base}))"), stride: 1 });
+                    self.lin.insert(x, Lin { base: format!("((uint64_t)({base}))"), stride: 1, aos: None });
                 } else {
                     let d = self.u_expr(i.a);
                     let t = self.fresh();
@@ -1475,7 +2148,7 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             }
             O::Lane => {
                 let _ = writeln!(self.body, "    v{x} = svindex_u32(0u, 1u);");
-                self.lin.insert(x, Lin { base: "0ull".into(), stride: 1 });
+                self.lin.insert(x, Lin { base: "0ull".into(), stride: 1, aos: None });
             }
             O::GroupInfo => {
                 let bi = Builtin::of(u32::from(i.sub));
@@ -1504,8 +2177,10 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                     self.emit_saves(&vals)?;
                     let _ = writeln!(self.body, "    return {next}u;");
                     let _ = writeln!(self.body, "reg_{next}:;");
-                    self.emit_reloads(&vals)?;
                     self.lin.clear();
+                    self.idx_at.clear();
+                    self.block_any.clear();
+                    self.emit_reloads(&vals)?;
                 }
             }
             O::SgBar => {}
@@ -1517,13 +2192,20 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             O::Call => self.emit_call(x, i)?,
             O::Jump => self.emit_jump(i)?,
             O::Br => {
-                let c = self.u_expr(i.a);
                 let (bt, bf) = (i.b as usize, i.c as usize);
-                let _ = writeln!(self.body, "    if ({c} != 0) {{");
-                self.emit_branch_to(bt)?;
-                let _ = writeln!(self.body, "    }} else {{");
-                self.emit_branch_to(bf)?;
-                let _ = writeln!(self.body, "    }}");
+                let ci = self.inst(i.a);
+                if self.elided_br.contains(&self.cur_block)
+                    || (matches!(ci.op, O::Any | O::AnyGroup) && self.is_non_empty(ci.a))
+                {
+                    self.emit_branch_to(bt)?;
+                } else {
+                    let c = self.u_expr(i.a);
+                    let _ = writeln!(self.body, "    if ({c} != 0) {{");
+                    self.emit_branch_to(bt)?;
+                    let _ = writeln!(self.body, "    }} else {{");
+                    self.emit_branch_to(bf)?;
+                    let _ = writeln!(self.body, "    }}");
+                }
             }
             O::Switch => {
                 let v = self.u_expr(i.a);
@@ -1744,10 +2426,11 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         if i.shape == Shape::Uniform {
             let a = self.u_expr(i.a);
             let e = self.ld_scalar_expr(m, &a);
-            if self.is_all_lanes(i.b) {
+            if self.is_non_empty(i.b) || is_safe_u_ptr(self.f, i.a) {
                 let _ = writeln!(self.body, "    v{x} = {e};");
             } else {
-                let _ = writeln!(self.body, "    if (svptest_any(pt32, {})) v{x} = {e};", self.m_expr(i.b));
+                let any = self.any_expr(i.b);
+                let _ = writeln!(self.body, "    if ({any}) v{x} = {e};");
             }
             return Ok(());
         }
@@ -1791,57 +2474,91 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 return Ok(());
             }
         }
-        // Fast path 1b: non-unit constant stride (e.g. AoS struct stride 12) -> direct scalar induction, NO `_ga[16]` stack spill!
-        let lin_opt = self.lin.get(&i.a).cloned();
-        if let Some(lin) = lin_opt {
-            let t = self.fresh();
-            let full_mask = self.is_all_lanes(i.b);
-            let _ = writeln!(self.body, "    uint64_t _gb{t} = (uint64_t)({});", lin.base);
-            let s_u64 = lin.stride as u64;
-            let addr_j = format!("(_gb{t} + (uint64_t)_j * {s_u64}ull)");
-            if m == M::F32 {
-                let _ = writeln!(self.body, "    _Alignas(64) float _gr{t}[16] = {{0}};");
-                if full_mask {
-                    let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f32({addr_j});");
-                } else {
-                    let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f32({addr_j}); }}");
+        // Fast path 1a: AoS struct stride (4, 8, 12, or 16 bytes) -> ONE hardware `svld{1,2,3,4}_u32` or `svld2_u64`!
+        // Zero stack spills, zero `ukl_bits16`, zero store-forwarding stalls; LLVM CSEs sibling field loads into ONE instruction.
+        if let Some(lin) = self.lin.get(&i.a).cloned() {
+            if let Some((sb, off)) = &lin.aos {
+                let bytes = m.bytes();
+                let off = *off;
+                if matches!(lin.stride, 4 | 8 | 12 | 16) && (u64::from(off) + u64::from(bytes)) <= lin.stride as u64 && off % bytes == 0 {
+                    let ptr = format!("(uintptr_t)({sb})");
+                    if wide(m) && lin.stride == 16 && (off == 0 || off == 8) {
+                        let slot = off / 8;
+                        if m == M::F64 {
+                            let _ = writeln!(self.body, "    v{x}_0 = svget2_f64(svld2_f64(svunpklo_b({k}), (const double*){ptr}), {slot});");
+                            let _ = writeln!(self.body, "    v{x}_1 = svget2_f64(svld2_f64(svunpkhi_b({k}), ((const double*){ptr}) + 16), {slot});");
+                        } else {
+                            let _ = writeln!(self.body, "    v{x}_0 = svget2_u64(svld2_u64(svunpklo_b({k}), (const uint64_t*){ptr}), {slot});");
+                            let _ = writeln!(self.body, "    v{x}_1 = svget2_u64(svld2_u64(svunpkhi_b({k}), ((const uint64_t*){ptr}) + 16), {slot});");
+                        }
+                        return Ok(());
+                    } else if !wide(m) {
+                        let word_idx = off / 4;
+                        let bit_off = (off % 4) * 8;
+                        let w_expr = match lin.stride {
+                            4 => format!("svld1_u32({k}, (const uint32_t*){ptr})"),
+                            8 => format!("svget2_u32(svld2_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                            12 => format!("svget3_u32(svld3_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                            16 => format!("svget4_u32(svld4_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                            _ => unreachable!(),
+                        };
+                        let shifted = if bit_off == 0 {
+                            w_expr.clone()
+                        } else {
+                            format!("svlsr_n_u32_x(pt32, {w_expr}, {bit_off}u)")
+                        };
+                        match m {
+                            M::F32 => {
+                                let _ = writeln!(self.body, "    v{x} = svreinterpret_f32_u32({w_expr});");
+                            }
+                            M::U32 | M::I32 => {
+                                let _ = writeln!(self.body, "    v{x} = {w_expr};");
+                            }
+                            M::U16 => {
+                                let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffffu);");
+                            }
+                            M::I16 => {
+                                let lsh = 16 - bit_off;
+                                let top = if lsh == 0 {
+                                    w_expr
+                                } else {
+                                    format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
+                                };
+                                let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 16));");
+                            }
+                            M::U8 => {
+                                let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffu);");
+                            }
+                            M::I8 => {
+                                let lsh = 24 - bit_off;
+                                let top = if lsh == 0 {
+                                    w_expr
+                                } else {
+                                    format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
+                                };
+                                let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 24));");
+                            }
+                            M::B => {
+                                let _ = writeln!(self.body, "    v{x} = svsel_u32(svcmpne_n_u32(pt32, svand_n_u32_x(pt32, {shifted}, 0xffu), 0u), svdup_u32(1u), svdup_u32(0u));");
+                            }
+                            _ => unreachable!(),
+                        }
+                        return Ok(());
+                    }
                 }
-                let _ = writeln!(self.body, "    v{x} = svld1_f32(pt32, _gr{t});");
-            } else if m == M::F64 {
-                let _ = writeln!(self.body, "    _Alignas(64) double _gr{t}[16] = {{0}};");
-                if full_mask {
-                    let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f64({addr_j});");
-                } else {
-                    let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f64({addr_j}); }}");
-                }
-                let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(pt64, _gr{t}); v{x}_1 = svld1_f64(pt64, _gr{t} + 8);");
-            } else if wide(m) {
-                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _gr{t}[16] = {{0}};");
-                let expr = self.ld_scalar_expr(m, &addr_j);
-                if full_mask {
-                    let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = (uint64_t)({expr});");
-                } else {
-                    let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint64_t)({expr}); }}");
-                }
-                let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, _gr{t}); v{x}_1 = svld1_u64(pt64, _gr{t} + 8);");
-            } else {
-                let _ = writeln!(self.body, "    _Alignas(64) uint32_t _gr{t}[16] = {{0}};");
-                let expr = self.ld_scalar_expr(m, &addr_j);
-                if full_mask {
-                    let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = (uint32_t)({expr});");
-                } else {
-                    let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint32_t)({expr}); }}");
-                }
-                let _ = writeln!(self.body, "    v{x} = svld1_u32(pt32, _gr{t});");
             }
-            return Ok(());
         }
         // Fast path 2: uniform address loaded into lanes (broadcast load).
         if self.inst(i.a).shape == Shape::Uniform {
             let a = self.u_expr(i.a);
             let t = self.fresh();
             let e = self.ld_scalar_expr(m, &a);
-            let guard = if self.is_all_lanes(i.b) { String::new() } else { format!("if (svptest_any(pt32, {k})) ") };
+            let guard = if self.is_non_empty(i.b) || is_safe_u_ptr(self.f, i.a) {
+                String::new()
+            } else {
+                let any = self.any_expr(i.b);
+                format!("if ({any}) ")
+            };
             let _ = writeln!(self.body, "    {} _bl{t} = 0; {guard}_bl{t} = {e};", c_u_ty(m)?);
             if m == M::F32 {
                 let _ = writeln!(self.body, "    v{x} = svdup_f32(_bl{t});");
@@ -1854,45 +2571,106 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             }
             return Ok(());
         }
-        // General gather (Streaming SVE2 forbids hardware gather): spill 16 addresses to stack, bit-scan active lanes.
+        // Fast path 3: non-unit constant stride, indexed `base + ix * scale`, or general gather.
+        // Uses 32-bit index spills (64B vs 128B) when `idx_at` matches, and an unrolled 64-bit-packed
+        // MLP path whenever all 16 lanes are active, with at most ONE `ukl_bits16` crossing.
         let t = self.fresh();
-        let (a0, a1) = self.l64_u_expr(i.a);
-        let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ga{t}[16]; svst1_u64(pt64, _ga{t}, {a0}); svst1_u64(pt64, _ga{t} + 8, {a1});");
+        let addr_tmpl: String = if let Some(lin) = self.lin.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _gb{t} = (uint64_t)({});", lin.base);
+            format!("(_gb{t} + (uint64_t)(IDX) * {}ull)", lin.stride as u64)
+        } else if let Some(ia) = self.idx_at.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _gb{t} = (uint64_t)({});", ia.base);
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _gx{t}[16]; svst1_u32(pt32, _gx{t}, {});", self.l32_u_expr(ia.ix));
+            if ia.scale == 1 {
+                format!("(_gb{t} + (uint64_t)_gx{t}[IDX])")
+            } else {
+                format!("(_gb{t} + (uint64_t)_gx{t}[IDX] * {}ull)", ia.scale)
+            }
+        } else {
+            let (a0, a1) = self.l64_u_expr(i.a);
+            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ga{t}[16]; svst1_u64(pt64, _ga{t}, {a0}); svst1_u64(pt64, _ga{t} + 8, {a1});");
+            format!("_ga{t}[IDX]")
+        };
+        let addr_j = addr_tmpl.replace("IDX", "_j");
+        let addr_j0 = addr_tmpl.replace("IDX", "_p * 2");
+        let addr_j1 = addr_tmpl.replace("IDX", "_p * 2 + 1");
         let full_mask = self.is_all_lanes(i.b);
         if m == M::F32 {
-            let _ = writeln!(self.body, "    _Alignas(64) float _gr{t}[16] = {{0}};");
             if full_mask {
-                let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f32(_ga{t}[_j]);");
+                let _ = writeln!(self.body, "    _Alignas(64) UklPack16 _gp{t};");
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "    for (int _p = 0; _p < 8; _p++) {{ uint32_t _a0 = ukl_u32_of_f32(ukl_ld_f32({addr_j0})); uint32_t _a1 = ukl_u32_of_f32(ukl_ld_f32({addr_j1})); _gp{t}.u64[_p] = (uint64_t)_a0 | ((uint64_t)_a1 << 32); }}");
+                let _ = writeln!(self.body, "    v{x} = svld1_f32(pt32, _gp{t}.f32);");
             } else {
-                let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f32(_ga{t}[_j]); }}");
+                let _ = writeln!(self.body, "    uint32_t _gm{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_gm{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        _Alignas(64) UklPack16 _gp{t};");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (int _p = 0; _p < 8; _p++) {{ uint32_t _a0 = ukl_u32_of_f32(ukl_ld_f32({addr_j0})); uint32_t _a1 = ukl_u32_of_f32(ukl_ld_f32({addr_j1})); _gp{t}.u64[_p] = (uint64_t)_a0 | ((uint64_t)_a1 << 32); }}");
+                let _ = writeln!(self.body, "        v{x} = svld1_f32(pt32, _gp{t}.f32);");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        _Alignas(64) float _gr{t}[16] = {{0}};");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _gm{t}; _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f32({addr_j}); }}");
+                let _ = writeln!(self.body, "        v{x} = svld1_f32(pt32, _gr{t});");
+                let _ = writeln!(self.body, "    }}");
             }
-            let _ = writeln!(self.body, "    v{x} = svld1_f32(pt32, _gr{t});");
         } else if m == M::F64 {
-            let _ = writeln!(self.body, "    _Alignas(64) double _gr{t}[16] = {{0}};");
             if full_mask {
-                let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f64(_ga{t}[_j]);");
+                let _ = writeln!(self.body, "    _Alignas(64) double _gr{t}[16];");
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f64({addr_j});");
+                let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(pt64, _gr{t}); v{x}_1 = svld1_f64(pt64, _gr{t} + 8);");
             } else {
-                let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f64(_ga{t}[_j]); }}");
+                let _ = writeln!(self.body, "    _Alignas(64) double _gr{t}[16] = {{0}};");
+                let _ = writeln!(self.body, "    uint32_t _gm{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_gm{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = ukl_ld_f64({addr_j});");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _gm{t}; _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = ukl_ld_f64({addr_j}); }}");
+                let _ = writeln!(self.body, "    }}");
+                let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(pt64, _gr{t}); v{x}_1 = svld1_f64(pt64, _gr{t} + 8);");
             }
-            let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(pt64, _gr{t}); v{x}_1 = svld1_f64(pt64, _gr{t} + 8);");
         } else if wide(m) {
-            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _gr{t}[16] = {{0}};");
-            let expr = self.ld_scalar_expr(m, &format!("_ga{t}[_j]"));
+            let expr = self.ld_scalar_expr(m, &addr_j);
             if full_mask {
+                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _gr{t}[16];");
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
                 let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = (uint64_t)({expr});");
+                let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, _gr{t}); v{x}_1 = svld1_u64(pt64, _gr{t} + 8);");
             } else {
-                let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint64_t)({expr}); }}");
+                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _gr{t}[16] = {{0}};");
+                let _ = writeln!(self.body, "    uint32_t _gm{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_gm{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = (uint64_t)({expr});");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _gm{t}; _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint64_t)({expr}); }}");
+                let _ = writeln!(self.body, "    }}");
+                let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, _gr{t}); v{x}_1 = svld1_u64(pt64, _gr{t} + 8);");
             }
-            let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, _gr{t}); v{x}_1 = svld1_u64(pt64, _gr{t} + 8);");
         } else {
-            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _gr{t}[16] = {{0}};");
-            let expr = self.ld_scalar_expr(m, &format!("_ga{t}[_j]"));
+            let expr = self.ld_scalar_expr(m, &addr_j);
+            let expr0 = self.ld_scalar_expr(m, &addr_j0);
+            let expr1 = self.ld_scalar_expr(m, &addr_j1);
             if full_mask {
-                let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) _gr{t}[_j] = (uint32_t)({expr});");
+                let _ = writeln!(self.body, "    _Alignas(64) UklPack16 _gp{t};");
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "    for (int _p = 0; _p < 8; _p++) {{ uint32_t _a0 = (uint32_t)({expr0}); uint32_t _a1 = (uint32_t)({expr1}); _gp{t}.u64[_p] = (uint64_t)_a0 | ((uint64_t)_a1 << 32); }}");
+                let _ = writeln!(self.body, "    v{x} = svld1_u32(pt32, _gp{t}.u32);");
             } else {
-                let _ = writeln!(self.body, "    for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint32_t)({expr}); }}");
+                let _ = writeln!(self.body, "    uint32_t _gm{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_gm{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        _Alignas(64) UklPack16 _gp{t};");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (int _p = 0; _p < 8; _p++) {{ uint32_t _a0 = (uint32_t)({expr0}); uint32_t _a1 = (uint32_t)({expr1}); _gp{t}.u64[_p] = (uint64_t)_a0 | ((uint64_t)_a1 << 32); }}");
+                let _ = writeln!(self.body, "        v{x} = svld1_u32(pt32, _gp{t}.u32);");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        _Alignas(64) uint32_t _gr{t}[16] = {{0}};");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _gm{t}; _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); _gr{t}[_j] = (uint32_t)({expr}); }}");
+                let _ = writeln!(self.body, "        v{x} = svld1_u32(pt32, _gr{t});");
+                let _ = writeln!(self.body, "    }}");
             }
-            let _ = writeln!(self.body, "    v{x} = svld1_u32(pt32, _gr{t});");
         }
         Ok(())
     }
@@ -1903,10 +2681,39 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         // Uniform address + uniform value.
         if self.inst(i.a).shape == Shape::Uniform && self.inst(i.b).shape == Shape::Uniform {
             let stmt = self.st_scalar_stmt(m, &self.u_expr(i.a), &self.u_expr(i.b));
-            if self.is_all_lanes(i.c) {
+            if self.is_non_empty(i.c) {
                 let _ = writeln!(self.body, "    {stmt}");
             } else {
-                let _ = writeln!(self.body, "    if (svptest_any(pt32, {k})) {{ {stmt} }}");
+                let any = self.any_expr(i.c);
+                let _ = writeln!(self.body, "    if ({any}) {{ {stmt} }}");
+            }
+            return Ok(());
+        }
+        // Uniform address + lane value: lanes write in order 0..15, so only the last active lane wins!
+        // Uses `svlastb` -> ONE scalar store, ZERO stack spills, ZERO 16-lane loop!
+        if self.inst(i.a).shape == Shape::Uniform {
+            let addr = self.u_expr(i.a);
+            let t = self.fresh();
+            let guard_open = if self.is_non_empty(i.c) {
+                String::new()
+            } else {
+                let any = self.any_expr(i.c);
+                format!("if ({any}) {{ ")
+            };
+            let guard_close = if guard_open.is_empty() { "" } else { " }" };
+            if m == M::F32 {
+                let val = format!("svlastb_f32({k}, {})", self.l32_f_expr(i.b));
+                let _ = writeln!(self.body, "    {guard_open}ukl_st_f32({addr}, {val});{guard_close}");
+            } else if m == M::F64 {
+                let (b0, b1) = self.l64_f_expr(i.b);
+                let _ = writeln!(self.body, "    {guard_open}svbool_t _sh{t} = svunpkhi_b({k}); double _lv{t} = svptest_any(pt64, _sh{t}) ? svlastb_f64(_sh{t}, {b1}) : svlastb_f64(svunpklo_b({k}), {b0}); ukl_st_f64({addr}, _lv{t});{guard_close}");
+            } else if wide(m) {
+                let (b0, b1) = self.l64_u_expr(i.b);
+                let _ = writeln!(self.body, "    {guard_open}svbool_t _sh{t} = svunpkhi_b({k}); uint64_t _lv{t} = svptest_any(pt64, _sh{t}) ? svlastb_u64(_sh{t}, {b1}) : svlastb_u64(svunpklo_b({k}), {b0}); ukl_st_u64({addr}, _lv{t});{guard_close}");
+            } else {
+                let val = format!("svlastb_u32({k}, {})", self.l32_u_expr(i.b));
+                let stmt = self.st_scalar_stmt(m, &addr, &val);
+                let _ = writeln!(self.body, "    {guard_open}{stmt}{guard_close}");
             }
             return Ok(());
         }
@@ -1942,38 +2749,59 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 return Ok(());
             }
         }
-        // Non-unit constant stride or general scatter: bit-scan active lanes.
+        // Non-unit constant stride, indexed `base + ix * scale`, or general scatter.
         let t = self.fresh();
         let full_mask = self.is_all_lanes(i.c);
         let addr_j = if let Some(lin) = self.lin.get(&i.a).cloned() {
             let _ = writeln!(self.body, "    uint64_t _sb{t} = (uint64_t)({});", lin.base);
             format!("(_sb{t} + (uint64_t)_j * {}ull)", lin.stride as u64)
+        } else if let Some(ia) = self.idx_at.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _sb{t} = (uint64_t)({});", ia.base);
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _sx{t}[16]; svst1_u32(pt32, _sx{t}, {});", self.l32_u_expr(ia.ix));
+            if ia.scale == 1 {
+                format!("(_sb{t} + (uint64_t)_sx{t}[_j])")
+            } else {
+                format!("(_sb{t} + (uint64_t)_sx{t}[_j] * {}ull)", ia.scale)
+            }
         } else {
             let (a0, a1) = self.l64_u_expr(i.a);
             let _ = writeln!(self.body, "    _Alignas(64) uint64_t _sa{t}[16]; svst1_u64(pt64, _sa{t}, {a0}); svst1_u64(pt64, _sa{t} + 8, {a1});");
             format!("_sa{t}[_j]")
         };
-        let loop_hdr = if full_mask {
-            "for (int _j = 0; _j < 16; _j++)".to_string()
-        } else {
-            format!("for (uint32_t _m = ukl_bits16({k}); _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m);")
+        let emit_st_loop = |body: &mut String, one_stmt: &str| {
+            if full_mask {
+                let _ = writeln!(body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(body, "    for (int _j = 0; _j < 16; _j++) {{ {one_stmt} }}");
+            } else {
+                let _ = writeln!(body, "    uint32_t _sm{t} = ukl_bits16({k});");
+                let _ = writeln!(body, "    if (_sm{t} == 0xffffu) {{");
+                let _ = writeln!(body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(body, "        for (int _j = 0; _j < 16; _j++) {{ {one_stmt} }}");
+                let _ = writeln!(body, "    }} else {{");
+                let _ = writeln!(body, "        for (uint32_t _m = _sm{t}; _m != 0u; _m &= _m - 1u) {{ int _j = __builtin_ctz(_m); {one_stmt} }}");
+                let _ = writeln!(body, "    }}");
+            }
         };
-        let loop_end = if full_mask { "" } else { " }" };
-        if m == M::F32 {
+        // If value is Uniform, NEVER spill it to stack via `svst1`! Store the scalar GPR directly.
+        if self.inst(i.b).shape == Shape::Uniform {
+            let val = self.u_expr(i.b);
+            let stmt = self.st_scalar_stmt(m, &addr_j, &val);
+            emit_st_loop(&mut self.body, &stmt);
+        } else if m == M::F32 {
             let _ = writeln!(self.body, "    _Alignas(64) float _sv{t}[16]; svst1_f32(pt32, _sv{t}, {});", self.l32_f_expr(i.b));
-            let _ = writeln!(self.body, "    {loop_hdr} ukl_st_f32({addr_j}, _sv{t}[_j]);{loop_end}");
+            emit_st_loop(&mut self.body, &format!("ukl_st_f32({addr_j}, _sv{t}[_j]);"));
         } else if m == M::F64 {
             let (b0, b1) = self.l64_f_expr(i.b);
             let _ = writeln!(self.body, "    _Alignas(64) double _sv{t}[16]; svst1_f64(pt64, _sv{t}, {b0}); svst1_f64(pt64, _sv{t} + 8, {b1});");
-            let _ = writeln!(self.body, "    {loop_hdr} ukl_st_f64({addr_j}, _sv{t}[_j]);{loop_end}");
+            emit_st_loop(&mut self.body, &format!("ukl_st_f64({addr_j}, _sv{t}[_j]);"));
         } else if wide(m) {
             let (b0, b1) = self.l64_u_expr(i.b);
             let _ = writeln!(self.body, "    _Alignas(64) uint64_t _sv{t}[16]; svst1_u64(pt64, _sv{t}, {b0}); svst1_u64(pt64, _sv{t} + 8, {b1});");
-            let _ = writeln!(self.body, "    {loop_hdr} ukl_st_u64({addr_j}, _sv{t}[_j]);{loop_end}");
+            emit_st_loop(&mut self.body, &format!("ukl_st_u64({addr_j}, _sv{t}[_j]);"));
         } else {
             let _ = writeln!(self.body, "    _Alignas(64) uint32_t _sv{t}[16]; svst1_u32(pt32, _sv{t}, {});", self.l32_u_expr(i.b));
             let stmt = self.st_scalar_stmt(m, &addr_j, &format!("_sv{t}[_j]"));
-            let _ = writeln!(self.body, "    {loop_hdr} {{ {stmt} }}{loop_end}");
+            emit_st_loop(&mut self.body, &stmt);
         }
         Ok(())
     }
@@ -1983,32 +2811,89 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         let copy = i.op == O::Copy;
         let mask_v = if copy { i.c } else { i.b };
         let k = self.m_expr(mask_v);
+        let full_mask = self.is_all_lanes(mask_v);
         if self.inst(i.a).shape == Shape::Uniform {
             let to = self.u_expr(i.a);
-            let t = self.fresh();
+            let guard_open = if self.is_non_empty(mask_v) {
+                String::new()
+            } else {
+                let any = self.any_expr(mask_v);
+                format!("if ({any}) {{ ")
+            };
+            let guard_close = if guard_open.is_empty() { "" } else { " }" };
             if copy {
                 if self.inst(i.b).shape == Shape::Uniform {
                     let from = self.u_expr(i.b);
-                    let _ = writeln!(self.body, "    if (svptest_any(pt32, {k})) ukl_copy_bytes({to}, {from}, {n}u);");
+                    let _ = writeln!(self.body, "    {guard_open}ukl_copy_bytes({to}, {from}, {n}u);{guard_close}");
+                } else if let Some(lin) = self.lin.get(&i.b).cloned() {
+                    if full_mask {
+                        let _ = writeln!(self.body, "    {guard_open}ukl_copy_bytes({to}, (uint64_t)({}), {n}u);{guard_close}", lin.base);
+                    } else {
+                        let _ = writeln!(self.body, "    {guard_open}ukl_copy_bytes({to}, (uint64_t)({}) + (uint64_t)ukl_first16({k}) * {}ull, {n}u);{guard_close}", lin.base, lin.stride as u64);
+                    }
                 } else {
+                    let t = self.fresh();
                     let (f0, f1) = self.l64_u_expr(i.b);
-                    let _ = writeln!(self.body, "    if (svptest_any(pt32, {k})) {{ _Alignas(64) uint64_t _cf{t}[16]; svst1_u64(pt64, _cf{t}, {f0}); svst1_u64(pt64, _cf{t} + 8, {f1}); ukl_copy_bytes({to}, _cf{t}[ukl_first16({k})], {n}u); }}");
+                    let _ = writeln!(self.body, "    {guard_open}svbool_t _cp{t} = svunpklo_b({k}); uint64_t _cf{t} = svptest_any(pt64, _cp{t}) ? svlasta_u64(svbrkb_b_z(pt64, _cp{t}), {f0}) : svlasta_u64(svbrkb_b_z(pt64, svunpkhi_b({k})), {f1}); ukl_copy_bytes({to}, _cf{t}, {n}u);{guard_close}");
                 }
             } else {
-                let _ = writeln!(self.body, "    if (svptest_any(pt32, {k})) ukl_zero_bytes({to}, {n}u);");
+                let _ = writeln!(self.body, "    {guard_open}ukl_zero_bytes({to}, {n}u);{guard_close}");
             }
             return Ok(());
         }
+        // Contiguous full-width zero: ONE scalar zero call for all 16 lanes!
+        if !copy && full_mask {
+            if let Some(lin) = self.lin.get(&i.a).cloned() {
+                if lin.stride == i64::from(n) {
+                    let _ = writeln!(self.body, "    ukl_zero_bytes((uint64_t)({}), {}u);", lin.base, u64::from(n) * 16);
+                    return Ok(());
+                }
+            }
+        }
         let t = self.fresh();
-        let (t0, t1) = self.l64_u_expr(i.a);
-        let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ct{t}[16]; svst1_u64(pt64, _ct{t}, {t0}); svst1_u64(pt64, _ct{t} + 8, {t1});");
-        let _ = writeln!(self.body, "    uint32_t _cm{t} = ukl_bits16({k});");
-        if copy {
-            let (f0, f1) = self.l64_u_expr(i.b);
-            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _cf{t}[16]; svst1_u64(pt64, _cf{t}, {f0}); svst1_u64(pt64, _cf{t} + 8, {f1});");
-            let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) if ((_cm{t} >> _j) & 1u) ukl_copy_bytes(_ct{t}[_j], _cf{t}[_j], {n}u);");
+        let to_j = if let Some(lin) = self.lin.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _ctb{t} = (uint64_t)({});", lin.base);
+            format!("(_ctb{t} + (uint64_t)_j * {}ull)", lin.stride as u64)
+        } else if let Some(ia) = self.idx_at.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _ctb{t} = (uint64_t)({});", ia.base);
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _ctx{t}[16]; svst1_u32(pt32, _ctx{t}, {});", self.l32_u_expr(ia.ix));
+            if ia.scale == 1 {
+                format!("(_ctb{t} + (uint64_t)_ctx{t}[_j])")
+            } else {
+                format!("(_ctb{t} + (uint64_t)_ctx{t}[_j] * {}ull)", ia.scale)
+            }
         } else {
-            let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) if ((_cm{t} >> _j) & 1u) ukl_zero_bytes(_ct{t}[_j], {n}u);");
+            let (t0, t1) = self.l64_u_expr(i.a);
+            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ct{t}[16]; svst1_u64(pt64, _ct{t}, {t0}); svst1_u64(pt64, _ct{t} + 8, {t1});");
+            format!("_ct{t}[_j]")
+        };
+        let one_stmt = if copy {
+            let from_j = if self.inst(i.b).shape == Shape::Uniform {
+                self.u_expr(i.b)
+            } else if let Some(lin) = self.lin.get(&i.b).cloned() {
+                let _ = writeln!(self.body, "    uint64_t _cfb{t} = (uint64_t)({});", lin.base);
+                format!("(_cfb{t} + (uint64_t)_j * {}ull)", lin.stride as u64)
+            } else if let Some(ia) = self.idx_at.get(&i.b).cloned() {
+                let _ = writeln!(self.body, "    uint64_t _cfb{t} = (uint64_t)({});", ia.base);
+                let _ = writeln!(self.body, "    _Alignas(64) uint32_t _cfx{t}[16]; svst1_u32(pt32, _cfx{t}, {});", self.l32_u_expr(ia.ix));
+                if ia.scale == 1 {
+                    format!("(_cfb{t} + (uint64_t)_cfx{t}[_j])")
+                } else {
+                    format!("(_cfb{t} + (uint64_t)_cfx{t}[_j] * {}ull)", ia.scale)
+                }
+            } else {
+                let (f0, f1) = self.l64_u_expr(i.b);
+                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _cf{t}[16]; svst1_u64(pt64, _cf{t}, {f0}); svst1_u64(pt64, _cf{t} + 8, {f1});");
+                format!("_cf{t}[_j]")
+            };
+            format!("ukl_copy_bytes({to_j}, {from_j}, {n}u);")
+        } else {
+            format!("ukl_zero_bytes({to_j}, {n}u);")
+        };
+        if full_mask {
+            let _ = writeln!(self.body, "    for (int _j = 0; _j < 16; _j++) {{ {one_stmt} }}");
+        } else {
+            let _ = writeln!(self.body, "    for (uint32_t _cm{t} = ukl_bits16({k}); _cm{t} != 0u; _cm{t} &= _cm{t} - 1u) {{ int _j = __builtin_ctz(_cm{t}); {one_stmt} }}");
         }
         Ok(())
     }
@@ -2018,32 +2903,97 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         let om = M(i.d); // operand type
         let rm = i.m;    // result type
 
-        // Linear stride propagation for contiguous `svld1` / `svst1`!
+        // Linear stride + AoS struct + indexed gather/scatter propagation!
         if i.shape == Shape::Lanes && !om.float() {
             match op {
                 Op::Add => {
                     if let (Some(la), Shape::Uniform) = (self.lin.get(&i.a).cloned(), self.inst(i.b).shape) {
                         let b = self.u_expr(i.b);
-                        self.lin.insert(x, Lin { base: format!("(({}) + (uint64_t)({b}))", la.base), stride: la.stride });
+                        let new_base = format!("(({}) + (uint64_t)({b}))", la.base);
+                        let aos = if let Some((sb, off)) = la.aos {
+                            if let Some(c) = self.konst_i64(i.b) {
+                                if c >= 0 && (i64::from(off) + c) < la.stride {
+                                    Some((sb, off + c as u32))
+                                } else if off == 0 && c >= 0 && c % la.stride == 0 {
+                                    Some((format!("(({sb}) + (uint64_t)({c}ll))"), 0))
+                                } else {
+                                    None
+                                }
+                            } else if off == 0 {
+                                Some((format!("(({sb}) + (uint64_t)({b}))"), 0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        self.lin.insert(x, Lin { base: new_base, stride: la.stride, aos });
                     } else if let (Shape::Uniform, Some(lb)) = (self.inst(i.a).shape, self.lin.get(&i.b).cloned()) {
                         let a = self.u_expr(i.a);
-                        self.lin.insert(x, Lin { base: format!("((uint64_t)({a}) + ({}))", lb.base), stride: lb.stride });
+                        let new_base = format!("((uint64_t)({a}) + ({}))", lb.base);
+                        let aos = if let Some((sb, off)) = lb.aos {
+                            if let Some(c) = self.konst_i64(i.a) {
+                                if c >= 0 && (i64::from(off) + c) < lb.stride {
+                                    Some((sb, off + c as u32))
+                                } else if off == 0 && c >= 0 && c % lb.stride == 0 {
+                                    Some((format!("((uint64_t)({c}ll) + ({sb}))"), 0))
+                                } else {
+                                    None
+                                }
+                            } else if off == 0 {
+                                Some((format!("((uint64_t)({a}) + ({sb}))"), 0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        self.lin.insert(x, Lin { base: new_base, stride: lb.stride, aos });
+                    }
+                    // Indexed address propagation: `idx_at + uniform` -> shifts `base`.
+                    if let (Some(ia), Shape::Uniform) = (self.idx_at.get(&i.a).cloned(), self.inst(i.b).shape) {
+                        let b = self.u_expr(i.b);
+                        self.idx_at.insert(x, IdxAt { base: format!("(({}) + (uint64_t)({b}))", ia.base), ix: ia.ix, scale: ia.scale });
+                    } else if let (Shape::Uniform, Some(ib)) = (self.inst(i.a).shape, self.idx_at.get(&i.b).cloned()) {
+                        let a = self.u_expr(i.a);
+                        self.idx_at.insert(x, IdxAt { base: format!("((uint64_t)({a}) + ({}))", ib.base), ix: ib.ix, scale: ib.scale });
                     }
                 }
                 Op::Sub => {
                     if let (Some(la), Shape::Uniform) = (self.lin.get(&i.a).cloned(), self.inst(i.b).shape) {
                         let b = self.u_expr(i.b);
-                        self.lin.insert(x, Lin { base: format!("(({}) - (uint64_t)({b}))", la.base), stride: la.stride });
+                        self.lin.insert(x, Lin { base: format!("(({}) - (uint64_t)({b}))", la.base), stride: la.stride, aos: None });
+                    }
+                    if let (Some(ia), Shape::Uniform) = (self.idx_at.get(&i.a).cloned(), self.inst(i.b).shape) {
+                        let b = self.u_expr(i.b);
+                        self.idx_at.insert(x, IdxAt { base: format!("(({}) - (uint64_t)({b}))", ia.base), ix: ia.ix, scale: ia.scale });
                     }
                 }
                 Op::Mul => {
                     if let (Some(la), Some(c)) = (self.lin.get(&i.a).cloned(), self.konst_i64(i.b)) {
                         if let Some(st) = la.stride.checked_mul(c) {
-                            self.lin.insert(x, Lin { base: format!("(({}) * (uint64_t)({c}ll))", la.base), stride: st });
+                            let base = format!("(({}) * (uint64_t)({c}ll))", la.base);
+                            let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                            self.lin.insert(x, Lin { base, stride: st, aos });
                         }
                     } else if let (Some(c), Some(lb)) = (self.konst_i64(i.a), self.lin.get(&i.b).cloned()) {
                         if let Some(st) = lb.stride.checked_mul(c) {
-                            self.lin.insert(x, Lin { base: format!("((uint64_t)({c}ll) * ({}))", lb.base), stride: st });
+                            let base = format!("((uint64_t)({c}ll) * ({}))", lb.base);
+                            let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                            self.lin.insert(x, Lin { base, stride: st, aos });
+                        }
+                    }
+                    if let (Some(ia), Some(c)) = (self.idx_at.get(&i.a).cloned(), self.konst_i64(i.b)) {
+                        if ia.base == "0ull" && c > 0 {
+                            if let Some(sc) = ia.scale.checked_mul(c as u64) {
+                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
+                            }
+                        }
+                    } else if let (Some(c), Some(ib)) = (self.konst_i64(i.a), self.idx_at.get(&i.b).cloned()) {
+                        if ib.base == "0ull" && c > 0 {
+                            if let Some(sc) = ib.scale.checked_mul(c as u64) {
+                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ib.ix, scale: sc });
+                            }
                         }
                     }
                 }
@@ -2051,7 +3001,16 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                     if let (Some(la), Some(c)) = (self.lin.get(&i.a).cloned(), self.konst_i64(i.b)) {
                         if (0..32).contains(&c) {
                             if let Some(st) = la.stride.checked_mul(1i64 << c) {
-                                self.lin.insert(x, Lin { base: format!("(({}) << {c})", la.base), stride: st });
+                                let base = format!("(({}) << {c})", la.base);
+                                let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                                self.lin.insert(x, Lin { base, stride: st, aos });
+                            }
+                        }
+                    }
+                    if let (Some(ia), Some(c)) = (self.idx_at.get(&i.a).cloned(), self.konst_i64(i.b)) {
+                        if ia.base == "0ull" && (0..32).contains(&c) {
+                            if let Some(sc) = ia.scale.checked_shl(c as u32) {
+                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
                             }
                         }
                     }
@@ -2362,10 +3321,13 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             let _ = writeln!(self.body, "    v{x} = {expr};");
             return Ok(());
         }
-        // Preserve linear stride on integer widening (e.g. u32 -> u64/ptr).
+        // Preserve linear stride on integer widening (e.g. u32 -> u64/ptr) and seed `idx_at` for indexed gathers.
         if !from.float() && !to.float() && to.bytes() >= from.bytes() {
             if let Some(la) = self.lin.get(&i.a).cloned() {
                 self.lin.insert(x, la);
+            }
+            if !wide(from) && !from.signed() && from != M::B && wide(to) && self.inst(i.a).shape == Shape::Lanes {
+                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: i.a, scale: 1 });
             }
         }
         if to == M::F32 {
@@ -2745,10 +3707,11 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             let xv = if i.b != NONE { self.u_expr(i.b) } else { "0".into() };
             let yv = if i.c != NONE { self.u_expr(i.c) } else { "0".into() };
             let op = do_one(&format!("v{x}"), &a, &xv, &yv);
-            if self.is_all_lanes(i.d) {
+            if self.is_non_empty(i.d) {
                 let _ = writeln!(self.body, "    {op}");
             } else {
-                let _ = writeln!(self.body, "    if (svptest_any(pt32, {k})) {{ {op} }}");
+                let any = self.any_expr(i.d);
+                let _ = writeln!(self.body, "    if ({any}) {{ {op} }}");
             }
             return Ok(());
         }
@@ -2789,39 +3752,65 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         }
 
         let t = self.fresh();
-        let addr_l = if let Some(lin) = self.lin.get(&i.a).cloned() {
+        let addr_l = if self.inst(i.a).shape == Shape::Uniform {
+            self.u_expr(i.a)
+        } else if let Some(lin) = self.lin.get(&i.a).cloned() {
             let _ = writeln!(self.body, "    uint64_t _ab{t} = (uint64_t)({});", lin.base);
             format!("(_ab{t} + (uint64_t)_l * {}ull)", lin.stride as u64)
+        } else if let Some(ia) = self.idx_at.get(&i.a).cloned() {
+            let _ = writeln!(self.body, "    uint64_t _ab{t} = (uint64_t)({});", ia.base);
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _aix{t}[16]; svst1_u32(pt32, _aix{t}, {});", self.l32_u_expr(ia.ix));
+            if ia.scale == 1 {
+                format!("(_ab{t} + (uint64_t)_aix{t}[_l])")
+            } else {
+                format!("(_ab{t} + (uint64_t)_aix{t}[_l] * {}ull)", ia.scale)
+            }
         } else {
             let (a0, a1) = self.l64_u_expr(i.a);
             let _ = writeln!(self.body, "    _Alignas(64) uint64_t _aa{t}[16]; svst1_u64(pt64, _aa{t}, {a0}); svst1_u64(pt64, _aa{t} + 8, {a1});");
             format!("_aa{t}[_l]")
         };
-        let _ = writeln!(self.body, "    uint32_t _am{t} = ukl_bits16({k});");
-        let (xv, yv) = if wide(m) {
-            if i.b != NONE {
-                let (b0, b1) = self.l64_u_expr(i.b);
-                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ax{t}[16]; svst1_u64(pt64, _ax{t}, {b0}); svst1_u64(pt64, _ax{t} + 8, {b1});");
-            }
-            if i.c != NONE {
-                let (c0, c1) = self.l64_u_expr(i.c);
-                let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ay{t}[16]; svst1_u64(pt64, _ay{t}, {c0}); svst1_u64(pt64, _ay{t} + 8, {c1});");
-            }
-            (if i.b != NONE { format!("_ax{t}[_l]") } else { "0".into() }, if i.c != NONE { format!("_ay{t}[_l]") } else { "0".into() })
+        let full_mask = self.is_all_lanes(i.d);
+        let xv = if i.b == NONE {
+            "0".into()
+        } else if self.inst(i.b).shape == Shape::Uniform {
+            self.u_expr(i.b)
+        } else if wide(m) {
+            let (b0, b1) = self.l64_u_expr(i.b);
+            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ax{t}[16]; svst1_u64(pt64, _ax{t}, {b0}); svst1_u64(pt64, _ax{t} + 8, {b1});");
+            format!("_ax{t}[_l]")
         } else {
-            if i.b != NONE {
-                let _ = writeln!(self.body, "    _Alignas(64) uint32_t _ax{t}[16]; svst1_u32(pt32, _ax{t}, {});", self.l32_u_expr(i.b));
-            }
-            if i.c != NONE {
-                let _ = writeln!(self.body, "    _Alignas(64) uint32_t _ay{t}[16]; svst1_u32(pt32, _ay{t}, {});", self.l32_u_expr(i.c));
-            }
-            (if i.b != NONE { format!("_ax{t}[_l]") } else { "0".into() }, if i.c != NONE { format!("_ay{t}[_l]") } else { "0".into() })
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _ax{t}[16]; svst1_u32(pt32, _ax{t}, {});", self.l32_u_expr(i.b));
+            format!("_ax{t}[_l]")
+        };
+        let yv = if i.c == NONE {
+            "0".into()
+        } else if self.inst(i.c).shape == Shape::Uniform {
+            self.u_expr(i.c)
+        } else if wide(m) {
+            let (c0, c1) = self.l64_u_expr(i.c);
+            let _ = writeln!(self.body, "    _Alignas(64) uint64_t _ay{t}[16]; svst1_u64(pt64, _ay{t}, {c0}); svst1_u64(pt64, _ay{t} + 8, {c1});");
+            format!("_ay{t}[_l]")
+        } else {
+            let _ = writeln!(self.body, "    _Alignas(64) uint32_t _ay{t}[16]; svst1_u32(pt32, _ay{t}, {});", self.l32_u_expr(i.c));
+            format!("_ay{t}[_l]")
         };
         if used {
             let rty = if wide(m) { "uint64_t" } else { "uint32_t" };
             let _ = writeln!(self.body, "    _Alignas(64) {rty} _ar{t}[16] = {{0}};");
             let body_one = do_one(&format!("_ar{t}[_l]"), &addr_l, &xv, &yv);
-            let _ = writeln!(self.body, "    for (uint32_t _m = _am{t}; _m != 0u; _m &= _m - 1u) {{ uint32_t _l = (uint32_t)__builtin_ctz(_m); {body_one} }}");
+            if full_mask {
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "    for (uint32_t _l = 0u; _l < 16u; _l++) {{ {body_one} }}");
+            } else {
+                let _ = writeln!(self.body, "    uint32_t _am{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_am{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (uint32_t _l = 0u; _l < 16u; _l++) {{ {body_one} }}");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _am{t}; _m != 0u; _m &= _m - 1u) {{ uint32_t _l = (uint32_t)__builtin_ctz(_m); {body_one} }}");
+                let _ = writeln!(self.body, "    }}");
+            }
             if wide(m) {
                 let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(pt64, _ar{t}); v{x}_1 = svld1_u64(pt64, _ar{t} + 8);");
             } else {
@@ -2829,7 +3818,18 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             }
         } else {
             let body_one = do_one("_sink", &addr_l, &xv, &yv);
-            let _ = writeln!(self.body, "    for (uint32_t _m = _am{t}; _m != 0u; _m &= _m - 1u) {{ uint32_t _l = (uint32_t)__builtin_ctz(_m); {ty} _sink; {body_one} (void)_sink; }}");
+            if full_mask {
+                let _ = writeln!(self.body, "    #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "    for (uint32_t _l = 0u; _l < 16u; _l++) {{ {ty} _sink; {body_one} (void)_sink; }}");
+            } else {
+                let _ = writeln!(self.body, "    uint32_t _am{t} = ukl_bits16({k});");
+                let _ = writeln!(self.body, "    if (_am{t} == 0xffffu) {{");
+                let _ = writeln!(self.body, "        #pragma clang loop unroll(full)");
+                let _ = writeln!(self.body, "        for (uint32_t _l = 0u; _l < 16u; _l++) {{ {ty} _sink; {body_one} (void)_sink; }}");
+                let _ = writeln!(self.body, "    }} else {{");
+                let _ = writeln!(self.body, "        for (uint32_t _m = _am{t}; _m != 0u; _m &= _m - 1u) {{ uint32_t _l = (uint32_t)__builtin_ctz(_m); {ty} _sink; {body_one} (void)_sink; }}");
+                let _ = writeln!(self.body, "    }}");
+            }
         }
         Ok(())
     }
@@ -2864,16 +3864,20 @@ pub fn forest_sme2_files(path: &str, text: &str, names: &[&str]) -> R<crate::Fil
     let mut externs = String::new();
     let mut wrappers = String::new();
     let mut arms = String::new();
+    let mut range_arms = String::new();
     for ((name, vk), ssa) in kernels.iter().zip(ssas) {
         let ssa = ssa.map_err(|e| Error(format!("{name}: {}", e.0)))?;
         let kc = kernel_c(&prog, vk, &ssa).map_err(|e| Error(format!("{name}: {}", e.0)))?;
         c_src.push_str(&kc);
         let _ = writeln!(externs, "    fn {name}_sme2_w{W}(argv: *const *const u8, l: *const Launch);");
+        let _ = writeln!(externs, "    fn {name}_sme2_w{W}_range(argv: *const *const u8, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, start: usize, end: usize);");
         let _ = writeln!(
             wrappers,
-            "unsafe fn {name}_w{W}(argv: *const *const u8, l: &Launch) {{\n    unsafe {{ {name}_sme2_w{W}(argv, l as *const Launch) }}\n}}"
+            "unsafe fn {name}_w{W}(argv: *const *const u8, l: &Launch) {{\n    unsafe {{ {name}_sme2_w{W}(argv, l as *const Launch) }}\n}}\n\
+             unsafe fn {name}_range_w{W}(argv: *const *const u8, g: [u32; 3], b: [u32; 3], start: usize, end: usize) {{\n    unsafe {{ {name}_sme2_w{W}_range(argv, g[0], g[1], g[2], b[0], b[1], b[2], start, end) }}\n}}"
         );
         let _ = writeln!(arms, "            (\"{name}\", {name}_w{W} as Kernel),");
+        let _ = writeln!(range_arms, "    if p == ({name}_w{W} as Kernel) as usize {{ return Some({name}_range_w{W} as RangeKernel); }}");
     }
     let d = crate::delta_digest(text);
     let mod_rs = format!(
@@ -2882,7 +3886,7 @@ pub fn forest_sme2_files(path: &str, text: &str, names: &[&str]) -> R<crate::Fil
          //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes them again.\n\
          #![allow(non_snake_case)]\n\
          \n\
-         use crate::{{Kernel, Launch}};\n\
+         use crate::{{Kernel, Launch, RangeKernel}};\n\
          \n\
          unsafe extern \"C\" {{\n\
          {externs}\
@@ -2901,6 +3905,14 @@ pub fn forest_sme2_files(path: &str, text: &str, names: &[&str]) -> R<crate::Fil
              }} else {{\n\
                  Vec::new()\n\
              }}\n\
+         }}\n\
+         \n\
+         /// Range launcher for Streaming SVE2 kernel `k`: runs workgroups `start..end` inside a single\n\
+         /// `smstart sm` / `smstop sm` streaming region.\n\
+         pub fn range_for(k: Kernel) -> Option<RangeKernel> {{\n\
+             let p = k as usize;\n\
+         {range_arms}\
+             None\n\
          }}\n"
     );
     Ok(vec![
