@@ -957,6 +957,7 @@ struct RunDocCacheInner {
     shards: [parking_lot::Mutex<rustc_hash::FxHashMap<(&'static str, [u8; 32], u64), (Arc<dyn std::any::Any + Send + Sync>, usize)>>; 16],
     bytes: std::sync::atomic::AtomicUsize,
     writing: std::sync::atomic::AtomicBool,
+    wanted_fps: parking_lot::Mutex<rustc_hash::FxHashSet<u128>>,
 }
 
 impl Default for RunDocCacheInner {
@@ -965,6 +966,7 @@ impl Default for RunDocCacheInner {
             shards: std::array::from_fn(|_| parking_lot::Mutex::new(rustc_hash::FxHashMap::default())),
             bytes: std::sync::atomic::AtomicUsize::new(0),
             writing: std::sync::atomic::AtomicBool::new(true),
+            wanted_fps: parking_lot::Mutex::new(rustc_hash::FxHashSet::default()),
         }
     }
 }
@@ -986,11 +988,50 @@ impl RunDocCache {
         }
     }
 
+    /// Releases all cached entries (called after the outer run's local chunks finish, before cross/write).
+    pub fn clear() {
+        if let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<Self>().0 {
+            inner.writing.store(false, std::sync::atomic::Ordering::Release);
+            for shard in &inner.shards {
+                let mut map = shard.lock();
+                map.clear();
+                map.shrink_to_fit();
+            }
+            inner.bytes.store(0, std::sync::atomic::Ordering::Relaxed);
+            inner.wanted_fps.lock().clear();
+        }
+    }
+
+    /// Returns whether a `RunDocCache` is active in the current run context.
+    pub fn is_active() -> bool {
+        crate::code_rule_dsl::logic::profile::bound::<Self>().0.is_some()
+    }
+
     /// Returns whether the cache is currently accepting writes (true during upstream phases).
     pub fn is_writing() -> bool {
         crate::code_rule_dsl::logic::profile::bound::<Self>()
             .0
             .is_some_and(|inner| inner.writing.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Registers semantic relation fingerprints wanted by a compiled cone in this run (e.g. `main`'s `python.scopes`
+    /// exits registered during concurrent `prepare` so upstream `py_names` publishes those exact relations).
+    pub fn register_wanted_fps(fps: &[u128]) {
+        if fps.is_empty() {
+            return;
+        }
+        if let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<Self>().0 {
+            let mut g = inner.wanted_fps.lock();
+            g.extend(fps.iter().copied());
+        }
+    }
+
+    /// Snapshots all registered wanted relation fingerprints once per batch.
+    pub fn snapshot_wanted_fps() -> rustc_hash::FxHashSet<u128> {
+        crate::code_rule_dsl::logic::profile::bound::<Self>()
+            .0
+            .map(|inner| inner.wanted_fps.lock().clone())
+            .unwrap_or_default()
     }
 
     /// Looks up a cached value for `(kind, digest, extra)`.
@@ -1008,14 +1049,20 @@ impl RunDocCache {
         if !inner.writing.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let cap = rerail_accel::budget::share(256 << 20).min(128 << 20);
+        let cap = rerail_accel::budget::share(256 << 20).min(256 << 20);
         let cur = inner.bytes.load(std::sync::atomic::Ordering::Relaxed);
         if cur.saturating_add(est_bytes) > cap {
             return;
         }
         let shard = usize::from(digest[0]) & 15;
         let mut map = inner.shards[shard].lock();
-        if map.insert((kind, digest, extra), (val, est_bytes)).is_none() {
+        if let Some((_, old_bytes)) = map.insert((kind, digest, extra), (val, est_bytes)) {
+            if est_bytes >= old_bytes {
+                inner.bytes.fetch_add(est_bytes - old_bytes, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                inner.bytes.fetch_sub(old_bytes - est_bytes, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else {
             inner.bytes.fetch_add(est_bytes, std::sync::atomic::Ordering::Relaxed);
         }
     }

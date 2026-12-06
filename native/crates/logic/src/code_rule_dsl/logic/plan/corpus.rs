@@ -2269,7 +2269,8 @@ fn run_observed_within(
             && options.get(constants::OWN).is_none()
             && std::env::var("RERAIL_SOURCES_PHASE").map_or(true, |v| v != "off")
         {
-            let found = scoped(corpus_files(root)?, prog, options);
+            let raw_files = corpus_files(root)?;
+            let found = scoped(raw_files.clone(), prog, options);
             let label = corpus_language(language.as_deref(), typing, &found);
             let mut of_label = found.by_label.get(label).cloned().unwrap_or_default();
             let mut files = found.of(label);
@@ -2302,7 +2303,7 @@ fn run_observed_within(
                 });
                 phase_one_run = Some(run);
                 crate::code_rule_dsl::facts::rows::release_open_blocks();
-                Some(phases::PhaseOneHeld::enter(one))
+                Some(phases::PhaseOneHeld::enter(one.with_listing(raw_files, &package_markers)))
             }
         } else {
             None
@@ -2434,7 +2435,11 @@ fn run_observed_within(
                 let (files, label) = match listing.take() {
                     Some(listed) => listed,
                     None => {
-                        let found = scoped(corpus_files(root)?, &*v, options);
+                        let raw = phases::phase_one_for_root(root)
+                            .and_then(|one| one.corpus_files())
+                            .map(Ok)
+                            .unwrap_or_else(|| corpus_files(root))?;
+                        let found = scoped(raw, &*v, options);
                         let label = corpus_language(language.as_deref(), typing, &found);
                         (found.of(label), label)
                     }
@@ -2505,31 +2510,16 @@ fn run_observed_within(
     let mut consulted: Vec<(String, String, String)> =
         if t.is_none() {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "observe document digests".into());
-            let phase_one_digests: rustc_hash::FxHashMap<String, String> = phases::phase_one(root, label)
-                .map(|one| {
-                    let mut m = rustc_hash::FxHashMap::with_capacity_and_hasher(
-                        one.documents.len() + one.libraries.len(),
-                        Default::default(),
-                    );
-                    for (p, _, c) in &one.documents {
-                        m.insert(p.clone(), c.clone());
-                    }
-                    for (p, _, _, c) in &one.libraries {
-                        m.insert(p.clone(), c.clone());
-                    }
-                    m
-                })
-                .unwrap_or_default();
-            if phase_one_digests.is_empty() {
-                let digests = world::bytes_digests(&docs.iter().map(|(_, p)| root.join(p)).collect::<Vec<_>>());
-                docs.iter().zip(digests).map(|((_, p), d)| ("doc".to_owned(), p.clone(), d)).collect()
-            } else {
+            if let Some(one) = phases::phase_one_for_root(root) {
+                let phase_one_digests = one.digest_map();
                 let mut out: Vec<(String, String, String)> = Vec::with_capacity(docs.len());
                 let mut missing_idx: Vec<usize> = Vec::new();
                 let mut missing_paths: Vec<std::path::PathBuf> = Vec::new();
                 for (i, (_, p)) in docs.iter().enumerate() {
                     if let Some(d) = phase_one_digests.get(p) {
                         out.push(("doc".to_owned(), p.clone(), d.clone()));
+                    } else if let Some(d) = one.extra_digest(p) {
+                        out.push(("doc".to_owned(), p.clone(), d));
                     } else {
                         missing_idx.push(i);
                         missing_paths.push(root.join(p));
@@ -2537,11 +2527,20 @@ fn run_observed_within(
                     }
                 }
                 if !missing_paths.is_empty() {
-                    for (i, d) in missing_idx.into_iter().zip(world::bytes_digests(&missing_paths)) {
-                        out[i].2 = d;
-                    }
+                    let newly: Vec<(String, String)> = missing_idx
+                        .into_iter()
+                        .zip(world::bytes_digests(&missing_paths))
+                        .map(|(i, d)| {
+                            out[i].2 = d.clone();
+                            (out[i].1.clone(), d)
+                        })
+                        .collect();
+                    one.record_extra_digests(newly);
                 }
                 out
+            } else {
+                let digests = world::bytes_digests(&docs.iter().map(|(_, p)| root.join(p)).collect::<Vec<_>>());
+                docs.iter().zip(digests).map(|((_, p), d)| ("doc".to_owned(), p.clone(), d)).collect()
             }
         } else { Vec::new() };
     consulted.extend(source_checks);
@@ -2552,8 +2551,16 @@ fn run_observed_within(
     // keyed by these names too (below).
     // The Python files no regular package holds (core.rerail's `unpackaged`), which memoised `doc` rows key on too.
     let (renamed_modules, unpackaged): (BTreeMap<String, String>, BTreeSet<String>) = if t.is_none() {
+        let phase_one_markers = phases::phase_one_for_root(root);
+        if let Some(one) = &phase_one_markers {
+            one.seed_package_markers(&mut package_markers);
+        }
         let tree: Vec<String> = docs.iter().map(|(_, p)| p.clone()).filter(|p| !given_modules.contains_key(p)).collect();
-        package_root_modules(root, &tree, &mut package_markers)
+        let res = package_root_modules(root, &tree, &mut package_markers);
+        if let Some(one) = &phase_one_markers {
+            one.record_package_markers(&package_markers);
+        }
+        res
     } else {
         (BTreeMap::new(), BTreeSet::new())
     };
@@ -3328,6 +3335,9 @@ fn run_observed_within(
             }
         }
         phase_runs = runs;
+    }
+    if !nested {
+        crate::code_rule_dsl::facts::layer_source::RunDocCache::stop_writing();
     }
     if !phased_blocks.is_empty() {
         crate::code_rule_dsl::logic::profile::decision("spike: block phase handoff", || {
@@ -9452,11 +9462,12 @@ fn run_observed_within(
             let mut now: Vec<usize> = Vec::new();
             // Each request's path, resolved once (`World::resolve`), by its path's atom.
             // Resolved together: their `realpath`s at once on the pool (notes/t40).
+            let mut asked_texts: Vec<String> = Vec::new();
             let mut resolved: HashMap<i64, Option<std::path::PathBuf>> = if no_loads {
                 HashMap::new()
             } else {
-                let asked: Vec<String> = rows.iter().map(|r| text(r[0])).collect::<Result<_>>()?;
-                rows.iter().map(|r| r[0]).zip(world.resolve_all(&asked)).collect()
+                asked_texts = rows.iter().map(|r| text(r[0])).collect::<Result<_>>()?;
+                rows.iter().map(|r| r[0]).zip(world.resolve_all(&asked_texts)).collect()
             };
             if levels && !in_rounds && !no_loads {
                 let mut quiet = false;
@@ -9491,11 +9502,27 @@ fn run_observed_within(
             // last run's, kept.
             // Taken in an order of the requests themselves, not of their atoms: where the load budget binds, a
             // top-level module before a submodule, then by module and path (decision 0145).
-            let mut asked_rows: Vec<(String, String, String, crate::code_rule_dsl::facts::rows::Row)> = Vec::new();
-            for row in now.iter().filter(|_| !no_loads).map(|&i| asked_now.row(i)) {
-                asked_rows.push((text(row[0])?, text(row[1])?, text(row[2])?, row));
+            let mut asked_rows: Vec<(u16, String, String, String, crate::code_rule_dsl::facts::rows::Row)> =
+                if no_loads { Vec::new() } else { Vec::with_capacity(now.len()) };
+            let mut last_grammar: Option<(i64, String)> = None;
+            if !no_loads {
+                for &i in &now {
+                    let row = asked_now.row(i);
+                    let asked = std::mem::take(&mut asked_texts[i]);
+                    let module = text(row[1])?;
+                    let grammar = match &last_grammar {
+                        Some((g_atom, g_str)) if *g_atom == row[2] => g_str.clone(),
+                        _ => {
+                            let g_str = text(row[2])?;
+                            last_grammar = Some((row[2], g_str.clone()));
+                            g_str
+                        }
+                    };
+                    let depth = module.bytes().filter(|&b| b == b'.').count().min(u16::MAX as usize) as u16;
+                    asked_rows.push((depth, asked, module, grammar, row));
+                }
             }
-            asked_rows.sort_by(|a, b| (a.1.matches('.').count(), &a.1, &a.0).cmp(&(b.1.matches('.').count(), &b.1, &b.0)));
+            asked_rows.sort_by(|a, b| (a.0, &a.2, &a.1).cmp(&(b.0, &b.2, &b.1)));
             let t_take = std::time::Instant::now();
             let _taken = Finally(|| times.borrow_mut().take += t_take.elapsed().as_secs_f64());
             // The loads the rounds took back since the last answer free their places in the budget.
@@ -9503,11 +9530,15 @@ fn run_observed_within(
             for file in taken_back {
                 world.unload(&text(file)?);
             }
+            // Extract resolved paths once (zero `PathBuf` cloning when prechecking `is_file` in parallel!).
+            let mut resolved_paths: Vec<Option<std::path::PathBuf>> = asked_rows
+                .iter()
+                .map(|(_, _, _, _, row)| resolved.remove(&row[0]).unwrap_or(None))
+                .collect();
             // Pre-check `is_file` in parallel for large load batches so `world.load` avoids serial `stat()` calls.
             let prechecked_files: Option<Vec<Option<bool>>> = if asked_rows.len() >= 64 {
                 use crate::code_rule_dsl::logic::profile::CarriedExt as _;
                 use rayon::prelude::*;
-                let resolved_paths: Vec<Option<std::path::PathBuf>> = asked_rows.iter().map(|(_, _, _, row)| resolved.get(&row[0]).cloned().flatten()).collect();
                 Some(crate::code_rule_dsl::logic::profile::on_cores(|| {
                     resolved_paths.par_iter().carried().map(|p| p.as_deref().map(crate::git_workspace::snapshot::is_file)).collect()
                 }))
@@ -9523,8 +9554,8 @@ fn run_observed_within(
             } else {
                 HashMap::new()
             };
-            for (idx, (asked, module, grammar, row)) in asked_rows.into_iter().enumerate() {
-                let at = resolved.remove(&row[0]).unwrap_or_else(|| world.resolve(&asked));
+            for (idx, (_, asked, module, grammar, row)) in asked_rows.into_iter().enumerate() {
+                let at = resolved_paths[idx].take().or_else(|| world.resolve(&asked));
                 // A load asked again (its stratum's requests answered again, t33 K3) is answered alike: the same
                 // document, its rows from the exports, not sent again. So is one taken back and asked again.
                 if let Some(doc) = world.loaded_as(at.as_deref()).or_else(|| world.reload(at.as_deref())) {
@@ -10715,6 +10746,7 @@ fn run_observed_within(
         cone_vm::release_caches(true);
         crate::code_rule_dsl::facts::rows::release_open_blocks();
         if !nested {
+            crate::code_rule_dsl::facts::layer_source::RunDocCache::clear();
             let mut inner = built_sources.0.write();
             inner.entries.clear();
             inner.entries.shrink_to_fit();
@@ -14154,33 +14186,71 @@ pub fn run_dialects_in(files: &dyn Fn() -> Result<CorpusFiles>, prog: &(impl Pro
 /// `packages` gains each folder whose marker was looked up, and whether it holds one: in a revision they are read
 /// from its tree, and are its run's inputs.
 pub(in crate::code_rule_dsl) fn package_root_modules(root: &Path, paths: &[String], packages: &mut HashMap<String, bool>) -> (BTreeMap<String, String>, BTreeSet<String>) {
-    let mut is_package = |dir: &str| *packages.entry(dir.to_owned()).or_insert_with(|| crate::git_workspace::snapshot::is_file(root.join(dir).join("__init__.py")));
+    #[derive(Clone, Copy)]
+    enum DirRoot {
+        Unpackaged,
+        AtRoot,
+        Sub(usize),
+    }
+    let mut is_package = |dir: &str| -> bool {
+        if let Some(&cached) = packages.get(dir) {
+            return cached;
+        }
+        let v = crate::git_workspace::snapshot::is_file(root.join(dir).join("__init__.py"));
+        packages.insert(dir.to_owned(), v);
+        v
+    };
+    let mut dir_cache: rustc_hash::FxHashMap<&str, DirRoot> = rustc_hash::FxHashMap::default();
     let (mut out, mut unpackaged) = (BTreeMap::new(), BTreeSet::new());
     for p in paths.iter().filter(|p| p.ends_with(".py") || p.ends_with(".pyi")) {
         let Some((dir, _)) = p.rsplit_once('/') else {
             unpackaged.insert(p.clone());
             continue;
         };
-        // Climbs while each folder holds an `__init__.py`; `top` is the package root's first segment's index.
-        let segments: Vec<&str> = dir.split('/').collect();
-        let mut top = segments.len();
-        while top > 0 && is_package(&segments[..top].join("/")) {
-            top -= 1;
-        }
-        if top == segments.len() {
-            unpackaged.insert(p.clone());
-        }
-        if top == 0 {
-            // The root's own marker decides that the tree's root is no package's folder.
-            is_package("");
-        }
-        if top == segments.len() || top == 0 {
-            // In no package, or the root's own folders are packages up to the tree's root: the path's name.
-            continue;
-        }
-        let m = syntax::module(&segments[top..].iter().copied().chain(p.rsplit_once('/').map(|(_, f)| f)).collect::<Vec<_>>().join("/"));
-        if m != syntax::module(p) {
-            out.insert(p.clone(), m);
+        let state = if let Some(&cached) = dir_cache.get(dir) {
+            cached
+        } else {
+            // Climbs while each folder holds an `__init__.py`; `top_byte` is the package root's starting byte offset in `p`.
+            let mut cur: Option<&str> = Some(dir);
+            let mut top_byte = dir.len() + 1;
+            while let Some(sub) = cur {
+                if !is_package(sub) {
+                    break;
+                }
+                match sub.rfind('/') {
+                    Some(slash) => {
+                        top_byte = slash + 1;
+                        cur = Some(&sub[..slash]);
+                    }
+                    None => {
+                        top_byte = 0;
+                        cur = None;
+                    }
+                }
+            }
+            let computed = if top_byte == dir.len() + 1 {
+                DirRoot::Unpackaged
+            } else if top_byte == 0 {
+                // The root's own marker decides that the tree's root is no package's folder.
+                is_package("");
+                DirRoot::AtRoot
+            } else {
+                DirRoot::Sub(top_byte)
+            };
+            dir_cache.insert(dir, computed);
+            computed
+        };
+        match state {
+            DirRoot::Unpackaged => {
+                unpackaged.insert(p.clone());
+            }
+            DirRoot::AtRoot => {}
+            DirRoot::Sub(top_byte) => {
+                let m = syntax::module(&p[top_byte..]);
+                if m != syntax::module(p) {
+                    out.insert(p.clone(), m);
+                }
+            }
         }
     }
     (out, unpackaged)
