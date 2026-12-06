@@ -29,6 +29,6 @@ pub unsafe fn merge_header_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia9ef65e23d1d6ba9(cx);
+		i4ae529452266ab26(cx);
 	}
 }
