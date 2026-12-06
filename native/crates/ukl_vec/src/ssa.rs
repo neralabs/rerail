@@ -302,6 +302,8 @@ pub struct Func {
     /// The frame's variables (offset and size) that hold a call's structure result: written by the call, read by the
     /// expression it is in alone, under its lanes (`one_vars` takes a uniform write of one under any mask).
     pub temps: Vec<(u32, u32)>,
+    /// Its structure result's slot (its frame's variable: offset and size), which its callers read (`weave`).
+    pub slot: Option<(u32, u32)>,
 }
 
 /// A kernel's SSA: its functions, the kernel's first.
@@ -1275,6 +1277,7 @@ pub fn build_with(
                 func.arg_written = written;
                 func.ret_from = from;
                 func.ret_one = k != 0 && ret.is_agg() && ones.contains(&(v.p(f)[3], ret.bytes()));
+                func.slot = (k != 0 && ret.is_agg() && v.p(f)[3] != NO_SLOT).then(|| (v.p(f)[3], ret.bytes()));
                 func
             };
             if tries == 0 {
@@ -5441,7 +5444,7 @@ impl<'a, 't> Fb<'a, 't> {
         let asks = self.asks.take();
         let same_calls = std::mem::take(&mut self.same_calls);
         let gone: Vec<V> = self.gone.iter().map(|&x| map(&self, &num, x)).filter(|&y| y != NONE).collect();
-        let func = Func { body: k, tape_body: 0, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone, temps: std::mem::take(&mut self.result_temps) };
+        let func = Func { body: k, tape_body: 0, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone, temps: std::mem::take(&mut self.result_temps), slot: None };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);
