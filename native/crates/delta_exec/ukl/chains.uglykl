@@ -1211,24 +1211,24 @@ UKL_INLINE bool po_joins(Kf k, PoLine l, uint32_t x) {
     int64_t kd = po_kind(k, l, x);
     return kd != ch_name(l.ch, CH_N_CMP) && kd != ch_name(l.ch, CH_N_NOT) && kd != ch_name(l.ch, CH_N_FN);
 }
-// Where the line's `x`-th step lies in its chain (NONE: a function's call, or past `CH_MAX_STEPS`).
-UKL_INLINE uint32_t po_kstep(PoLine l, uint32_t x) { return x < CH_MAX_STEPS ? U32(l.memo, l.e + PO_ME_KSTEP + 4u * x) : NONE; }
+// The line's `x`-th step's arity where its memo entry holds its arguments (`PO_ARGS_NONE`: not held).
+UKL_INLINE uint32_t po_held(PoLine l, uint32_t x) { return x < CH_MAX_STEPS ? (uint32_t)l.memo[l.e + PO_ME_AR + x] : PO_ARGS_NONE; }
 UKL_INLINE uint32_t po_arity(Kf k, PoLine l, uint32_t x) {
-    uint32_t s = po_kstep(l, x);
-    if (s != NONE) return U32(l.ch, s + 8u);
+    uint32_t held = po_held(l, x);
+    if (held != PO_ARGS_NONE) return held;
     uint32_t id = po_key(k, l, x);
     return ch_arity(k, l.m, l.rule, ch_sk(k, id), ch_sj(k, id));
 }
 // Step `x`'s column `i`: its tag (0: none), its value in `v`.
 UKL_INLINE uint32_t po_term(Kf k, PoLine l, uint32_t x, uint32_t i, UKL_PRIVATE int64_t* v) {
-    // Read where the chain holds it (`ch_lower`'s column: a variable's tag BIND, SAME or READ, its name the value).
-    uint32_t s = po_kstep(l, x);
-    if (s != NONE) {
+    // Read where the memo entry holds it (`po_line_of`'s).
+    uint32_t held = po_held(l, x);
+    if (held != PO_ARGS_NONE) {
         *v = 0;
-        if (i >= U32(l.ch, s + 8u)) return 0u;
-        uint32_t c = s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * i), tag = U32(l.ch, c);
-        *v = (int64_t)((uint64_t)U32(l.ch, c + 8u) | (uint64_t)U32(l.ch, c + 12u) << 32u);
-        return tag == CH_TAG_SAME || tag == CH_TAG_READ ? CH_TAG_BIND : tag;
+        if (i >= held) return 0u;
+        uint32_t c = (uint32_t)l.memo[l.e + PO_ME_AT + x] + i;
+        *v = I64(l.memo, l.e + PO_ME_VAL + 8u * c);
+        return l.memo[l.e + PO_ME_TAG + c];
     }
     uint32_t a = ch_step_arg(k, l.ch, l.m, l.rule, po_key(k, l, x), i);
     *v = 0;
@@ -1766,19 +1766,25 @@ UKL_INLINE PoLine po_line_of(Kf k, CBlk ch, CBlk rels, Blk memo, uint32_t x, uin
         if (l.n < CH_MAX_STEPS) U32(memo, l.e + PO_ME_KEYS + 4u * l.n) = id;
         l.n++;
     }
-    // Where each lies in the chain (`PO_ME_KSTEP`, the twin's `set_ksteps`): a function's call's NONE.
-    uint32_t nk = l.n < CH_MAX_STEPS ? l.n : CH_MAX_STEPS, s = o + 4u * CH_CHAIN_WORDS;
-    int64_t fn = ch_name(ch, CH_N_FN);
-    for (uint32_t y = 0u; y < nk; y++) U32(memo, l.e + PO_ME_KSTEP + 4u * y) = NONE;
-    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
-        int64_t sk = (int64_t)(int32_t)U32(ch, s + 16u), sj = (int64_t)(int32_t)U32(ch, s + 20u);
-        for (uint32_t y = 0u; y < nk; y++) {
-            uint32_t id = U32(memo, l.e + PO_ME_KEYS + 4u * y);
-            if (ch_sk(k, id) != sk || ch_sj(k, id) != sj) continue;
-            if (state_get(k.t, k.step, id, 4u) != fn) U32(memo, l.e + PO_ME_KSTEP + 4u * y) = s;
-            break;
+    // Its steps' arguments (`PO_ME_AR`..`PO_ME_VAL`, the twin's `set_args`): each one's tag and value, read by
+    // `po_term` and `po_arity`, not probed (the rule's arguments twice, the terms up to four times) for each read.
+    uint32_t nk = l.n < CH_MAX_STEPS ? l.n : CH_MAX_STEPS, at = 0u;
+    for (uint32_t y = 0u; y < nk; y++) {
+        uint32_t id = U32(memo, l.e + PO_ME_KEYS + 4u * y), ar = ch_arity(k, l.m, l.rule, ch_sk(k, id), ch_sj(k, id));
+        if (at + ar > PO_ARG_CELLS) {
+            memo[l.e + PO_ME_AR + y] = (uint8_t)PO_ARGS_NONE;
+            continue;
         }
-        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+        memo[l.e + PO_ME_AR + y] = (uint8_t)ar;
+        memo[l.e + PO_ME_AT + y] = (uint8_t)at;
+        for (uint32_t i = 0u; i < ar; i++) {
+            uint32_t a = ch_step_arg(k, ch, l.m, l.rule, id, i);
+            int64_t v = 0;
+            uint32_t tag = a == NONE ? 0u : ch_term(k, l.m, (int64_t)a, &v);
+            memo[l.e + PO_ME_TAG + at] = (uint8_t)tag;
+            I64(memo, l.e + PO_ME_VAL + 8u * at) = v;
+            at++;
+        }
     }
     return l;
 }
