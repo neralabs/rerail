@@ -1574,7 +1574,7 @@ fn probe_source<R: RunAt + ?Sized>(
                 let ni = ib.relation().node_index(ix);
                 let mut hint = 0u32;
                 matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                return;
+                return false;
             }
             // Fast path 2 (lock-free): existing in-block `Group` hash index on `key_cols` (reused across all strata/threads).
             // Probe the exact multi-column hash bucket directly via `group_of_tag` (NOT `own_matching`, which ignores
@@ -1669,7 +1669,7 @@ fn probe_source<R: RunAt + ?Sized>(
                     let ni = ib.relation().node_index(ix);
                     let mut hint = 0u32;
                     matches.extend_from_slice(ni.rows(key_vals[0], &mut hint));
-                    return;
+                    return false;
                 }
                 if can_block_hash
                     && let Some(ib) = &one_block
@@ -1683,7 +1683,7 @@ fn probe_source<R: RunAt + ?Sized>(
                                 matches.push(id);
                             }
                         });
-                        return;
+                        return false;
                     }
                 }
                 let mut cols = key_cols.to_vec();
@@ -2323,7 +2323,7 @@ fn exec_semi_or_anti_view(
                 let skew_promote = nk >= 2 && !view.src.made_on_lookup();
                 if decided.is_none()
                     && let Some(lead) = plan.lead
-                    && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+                    && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
                 {
                     let max_cands = if skew_promote { 8 } else { usize::MAX };
                     let rbuf: &mut [i64] = if plan.read_src.len() <= 16 {
@@ -2608,12 +2608,13 @@ fn view_probe_collect_lane(
     }
 
     // 3) Indexed `sorted_range` / `sorted_rows` / `lookup` fallback (compact `read_src`, persistent `memo`,
-    //    and adaptive promotion to `ViewHashIndex` when a multi-key probe hits a skewed hub key).
+    //    2-competitive `note_rejected_view`, and adaptive promotion on skewed multi-key hub keys).
     let skew_promote = nk >= 2 && !view.src.made_on_lookup();
     if let Some(lead) = plan.lead
-        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
         let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if plan.direct_src {
                 if !plan.read_src.is_empty() {
@@ -2644,7 +2645,12 @@ fn view_probe_collect_lane(
             true
         };
         match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut handle_cand) {
-            SortedLead::Handled => return emitted,
+            SortedLead::Handled => {
+                if plan.direct_src {
+                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                }
+                return emitted;
+            }
             SortedLead::Skewed => {}
             SortedLead::None => {
                 if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2652,6 +2658,9 @@ fn view_probe_collect_lane(
                 {
                     for r in cands {
                         handle_cand(r);
+                    }
+                    if plan.direct_src {
+                        note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                     }
                     return emitted;
                 }
@@ -2810,9 +2819,10 @@ fn probe_held_view(
 
     let skew_promote = nk >= 2 && !view.src.made_on_lookup();
     if let Some(lead) = plan.lead
-        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols))
+        && !(skew_promote && view_indexes.iter().any(|vi| vi.cols == key_cols && vi.is_built()))
     {
         let max_cands = if skew_promote { 8 } else { usize::MAX };
+        let mut rejected = 0usize;
         let mut handle_cand = |r: usize| -> bool {
             if direct_src {
                 if !plan.read_src.is_empty() {
@@ -2845,7 +2855,12 @@ fn probe_held_view(
             true
         };
         match for_sorted_lead_cands(&*view.src, plan.lead_src, key_vals[lead], max_cands, &mut handle_cand) {
-            SortedLead::Handled => return,
+            SortedLead::Handled => {
+                if direct_src {
+                    note_rejected_view(rel, view, view_indexes, key_cols, rejected);
+                }
+                return;
+            }
             SortedLead::Skewed => {}
             SortedLead::None => {
                 if let Some(cands) = view.src.lookup(plan.lead_src, &[key_vals[lead]])
@@ -2853,6 +2868,9 @@ fn probe_held_view(
                 {
                     for r in cands {
                         handle_cand(r);
+                    }
+                    if direct_src {
+                        note_rejected_view(rel, view, view_indexes, key_cols, rejected);
                     }
                     return;
                 }
