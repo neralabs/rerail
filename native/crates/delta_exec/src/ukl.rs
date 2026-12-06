@@ -303,6 +303,7 @@ struct CheckedKey {
     domain: u32,
     in_memory: bool,
     budget: Option<u64>,
+    op_id: crate::op::OpId,
     op: &'static str,
 }
 
@@ -313,36 +314,43 @@ fn checked_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Checke
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn register_one_on(reg: &mut Registry, device: &dyn Kernels, u: &Ukl) -> Result<(), String> {
+    let source = static_module_source(u.module);
+    let op = reg.find(u.sig).ok_or_else(|| format!("{}: not declared", u.sig.name))?;
+    let twin = reg.reference(op).ok_or_else(|| format!("{}: no twin", u.sig.name))?;
+    let name = static_version_name(u.sig.name);
+    let v = crate::op::Version { name, imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
+    let key = CheckedKey { devices: device.devices().0, domain: device.domain(), in_memory: device.memory().is_some(), budget: device.budget(), op_id: op, op: u.sig.name };
+    let mut cache = checked_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let checked = match cache.get(&key).copied() {
+        Some(c) if c.matches(op, name) => c,
+        _ => {
+            let mut checked = None;
+            for case in u.cases {
+                checked = Some(reg.check_on(&v, device, case, &TILINGS)?);
+            }
+            let checked = checked.ok_or_else(|| format!("{}: no case", u.sig.name))?;
+            cache.insert(key, checked);
+            checked
+        }
+    };
+    drop(cache);
+    reg.register(v, checked)
+}
+
+/// Registers only `uglycl_gate`'s UKL version on `device` (for `Runner::empty_on`, which lets non-delta callers use
+/// UglyCL programs without paying to register/check all experimental delta operations).
+pub(crate) fn register_gate_on(reg: &mut Registry, device: &dyn Kernels) -> Result<(), String> {
+    let u = VERSIONS.iter().find(|u| u.sig.name == crate::program::GATE.name).ok_or("uglycl_gate: no UKL version")?;
+    register_one_on(reg, device, u)
+}
+
 /// Each operation's UKL version checked on `device` against its twin, at `TILINGS`, and registered as the device's
 /// default. Each operation is checked once per process per device configuration.
 pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<(), String> {
-    let devices = device.devices().0;
-    let domain = device.domain();
-    let in_memory = device.memory().is_some();
-    let budget = device.budget();
     for &(module, _) in MODULES {
-        let source = static_module_source(module);
         for u in VERSIONS.iter().filter(|u| u.module == module) {
-            let op = reg.find(u.sig).ok_or_else(|| format!("{}: not declared", u.sig.name))?;
-            let twin = reg.reference(op).ok_or_else(|| format!("{}: no twin", u.sig.name))?;
-            let name = static_version_name(u.sig.name);
-            let v = crate::op::Version { name, imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
-            let key = CheckedKey { devices, domain, in_memory, budget, op: u.sig.name };
-            let mut cache = checked_cache().lock().unwrap_or_else(|e| e.into_inner());
-            let checked = match cache.get(&key).copied() {
-                Some(c) if c.matches(op, name) => c,
-                _ => {
-                    let mut checked = None;
-                    for case in u.cases {
-                        checked = Some(reg.check_on(&v, device, case, &TILINGS)?);
-                    }
-                    let checked = checked.ok_or_else(|| format!("{}: no case", u.sig.name))?;
-                    cache.insert(key, checked);
-                    checked
-                }
-            };
-            drop(cache);
-            reg.register(v, checked)?;
+            register_one_on(reg, device, u)?;
         }
     }
     Ok(())

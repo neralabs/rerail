@@ -350,10 +350,28 @@ impl GpuBound {
         if let Some(p) = self.programs.get(&(source.as_ptr() as usize)) {
             return Ok(*p);
         }
-        let text = program_text(source, group_on(&self.shared.device));
-        // Named by its module (every operation of it is given the module's source): one compile for all of them.
-        let name = rerail_delta_exec::ukl::module_of(source).unwrap_or(entry);
-        let p = rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?;
+        let group = group_on(&self.shared.device);
+        let p = match rerail_delta_exec::ukl::module_of(source) {
+            Some(name) => {
+                // Checked-in delta module: keeps `#define DELTA_TG` at the top so `rerail_ukl_rust` enforces its
+                // checked-in CPU SIMD Rust digest.
+                let text = program_text(source, group);
+                rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?
+            }
+            None => {
+                // External or main-engine operation: pass `DELTA_TG` / `UKL_SIMD_WIDTH` via `defines` on CPU so
+                // `rerail_ukl_rust` still matches by digest when checked in (e.g. `square`), while operations without
+                // checked-in Rust run seamlessly on CPU via `ukl_vec` SSA JIT.
+                let text = program_text(source, rerail_delta_exec::ukl::GPU_GROUP);
+                let name = format!("op_{entry}.uglykl");
+                if group == rerail_delta_exec::ukl::GPU_GROUP {
+                    rerail_gpu::kernels::program(&name, &text)?
+                } else {
+                    let g = format!("{group}u");
+                    rerail_gpu::kernels::program_with(&name, &text, &[("DELTA_TG", &g), ("UKL_SIMD_WIDTH", &g)])?
+                }
+            }
+        };
         self.programs.insert(source.as_ptr() as usize, p);
         Ok(p)
     }

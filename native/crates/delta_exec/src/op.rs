@@ -520,7 +520,7 @@ impl Signature {
 }
 
 /// An operation, by its place in the registry.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct OpId(u32);
 
 /// How a version runs.
@@ -554,6 +554,7 @@ impl Devices {
     pub const CUDA: Devices = Devices(4);
     pub const HIP: Devices = Devices(8);
     pub const OPENCL: Devices = Devices(16);
+    pub const ALL: Devices = Devices(Self::CPU.0 | Self::METAL.0 | Self::CUDA.0 | Self::HIP.0 | Self::OPENCL.0);
 
     pub fn has(self, d: Devices) -> bool {
         self.0 & d.0 == d.0
@@ -620,6 +621,22 @@ impl Version {
             limits: Limits::NONE,
             cost: CostKey(name),
             status: Status::Reference,
+        }
+    }
+
+    /// A default UKL version running on `devices` (`Impl::Ukl`), checked against the operation's reference before
+    /// registration.
+    pub fn ukl(op: OpId, name: &'static str, source: &'static str, entry: &'static str, devices: Devices, shape: &'static [Phase]) -> Version {
+        Version {
+            op,
+            name,
+            imp: Impl::Ukl { source, entry },
+            devices,
+            needs: Features::default(),
+            shape,
+            limits: Limits::NONE,
+            cost: CostKey(name),
+            status: Status::Default,
         }
     }
 }
@@ -967,6 +984,54 @@ impl Runner {
                 Err(e)
             }
         }
+    }
+
+    /// A runner with no delta operations registered yet, only `uglycl_gate` so UglyCL programs can combine whatever
+    /// operations the caller declares and registers (`declare`, `register_reference`, `check_and_register`).
+    pub fn empty() -> Result<Runner, String> {
+        let mut reg = Registry::default();
+        crate::program::register(&mut reg)?;
+        Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
+    }
+
+    /// `Runner::empty` attached to `device`, with `uglycl_gate`'s UKL version checked and registered on `device`.
+    pub fn empty_on(device: Box<dyn Kernels>) -> Result<Runner, String> {
+        let mut r = Runner::empty()?;
+        crate::ukl::register_gate_on(&mut r.reg, &*device)?;
+        r.device = Some(std::rc::Rc::from(device));
+        Ok(r)
+    }
+
+    /// Declares an operation in this runner's registry.
+    pub fn declare(&mut self, sig: &'static Signature) -> Result<OpId, String> {
+        self.reg.declare(sig)
+    }
+
+    /// Registers an operation's reference version (twin or host) in this runner's registry.
+    pub fn register_reference(&mut self, v: Version) -> Result<(), String> {
+        self.reg.register_reference(v)
+    }
+
+    /// Checks `v` against its operation's reference (on the runner's device when `Impl::Ukl`, else on CPU) across
+    /// `cases` and `tilings`, and registers it on success.
+    pub fn check_and_register(&mut self, v: Version, cases: &[fn(&mut Directory) -> Case], tilings: &[Tiling]) -> Result<(), String> {
+        if cases.is_empty() {
+            return Err(format!("{}: no check cases provided", v.name));
+        }
+        let mut checked = None;
+        for case in cases {
+            checked = Some(match (&v.imp, &self.device) {
+                (Impl::Ukl { .. }, Some(d)) => self.reg.check_on(&v, &**d, case, tilings)?,
+                (Impl::Ukl { .. }, None) => return Err(format!("{}: UKL version requires a device on the runner", v.name)),
+                _ => self.reg.check(&v, case, tilings)?,
+            });
+        }
+        self.reg.register(v, checked.expect("at least one case"))
+    }
+
+    /// The runner's attached compute device, if any.
+    pub fn device(&self) -> Option<&dyn Kernels> {
+        self.device.as_deref()
     }
 
     /// The engine's runner: each module's operations declared and their twins registered as references, here alone.
