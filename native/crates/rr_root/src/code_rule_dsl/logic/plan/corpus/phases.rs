@@ -643,7 +643,7 @@ pub(super) fn wanted_in(prog: &(impl ProgramFields + ?Sized), shape: &super::sha
         if phase.is_empty() || export.is_empty() || own.as_deref() == Some(phase) || phase.starts_with("rr_") {
             continue;
         }
-        if staged(phase).is_some() || source(phase, dir)?.is_some() {
+        if staged(phase).is_some() || locate(phase, dir).is_some() {
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
@@ -2111,10 +2111,12 @@ struct Plan {
 /// A phase `name` read by `reader` (`reads`, its relations and the exports): planned once, its wanted exports every
 /// reader's. Its program is checked once, each reader's reads of it as they are met. `todo` gets the phase where its
 /// exports grew, so its own reads are planned again.
-fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, reads: &[(String, String)], dir: Option<&Path>, nodes: &mut BTreeMap<String, Planned>, todo: &mut Vec<String>) -> Result<()> {
+fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, reads: &[(String, String)], dir: Option<&Path>, pre_sources: &HashMap<String, String>, nodes: &mut BTreeMap<String, Planned>, todo: &mut Vec<String>) -> Result<()> {
     // Phase 1 ran before any phase, for the run (`PhaseOne`): its exports are handed on as it left them.
     if name == SOURCES {
-        let _ = source(name, dir)?.expect("sources.rerail, a builtin phase program");
+        if !pre_sources.contains_key(name) {
+            let _ = source(name, dir)?.expect("sources.rerail, a builtin phase program");
+        }
         return Ok(());
     }
     // A stage (decision 0709): a phase cut from the program it runs before, held for the run, not a file.
@@ -2124,7 +2126,10 @@ fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, r
         // stage's program has no source; a phase file's text keys its asked rounds' kept asks (decision 0705).
         let src = match &staged {
             Some(_) => String::new(),
-            None => source(name, dir)?.expect("a phase program"),
+            None => match pre_sources.get(name) {
+                Some(s) => s.clone(),
+                None => source(name, dir)?.expect("a phase program"),
+            },
         };
         let (program, entry) = match &staged {
             Some(p) => (std::sync::Arc::clone(p), None),
@@ -2207,9 +2212,108 @@ fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: 
         top.retain(|name, _| !is_given(name));
     }
     let mut nodes: BTreeMap<String, Planned> = BTreeMap::new();
+    let mut pre_sources: HashMap<String, String> = HashMap::new();
     let mut todo: Vec<String> = Vec::new();
+    // Discover all transitive phase files (`struct`, `types`, `points_to`, `py_names`, `sources`, ...) via fast raw
+    // text scanning, resolve ALL of their include graphs in ONE batched `settings::program_texts` (`phase0::graphs`)
+    // call, and pre-lower all phase programs concurrently in one parallel wave across cores.
+    let prelower = |names: &[&str], nodes: &BTreeMap<String, Planned>, pre_sources: &mut HashMap<String, String>| -> Result<()> {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        let lib_root = crate::code_rule_dsl::logic::rr::library_root();
+        let mut seen_phases: BTreeSet<String> = nodes.keys().cloned().chain(pre_sources.keys().cloned()).collect();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        for &name in names {
+            if !is_given(name) && staged(name).is_none() && seen_phases.insert(name.to_owned()) {
+                queue.push_back(name.to_owned());
+            }
+        }
+        let mut discovered: Vec<(String, PathBuf)> = Vec::new();
+        let mut seen_includes: BTreeSet<PathBuf> = BTreeSet::new();
+        let scan_text = |text: &str, own_phase: &str, base_dir: &Path, found_phases: &mut Vec<String>, inc_queue: &mut Vec<PathBuf>| {
+            for raw_line in text.lines() {
+                let line = raw_line.split("//").next().unwrap_or("");
+                let trimmed = line.trim_start();
+                if let Some(rest) = trimmed.strip_prefix("#include")
+                    && let Some(inc) = rest.split('"').nth(1)
+                {
+                    let cand = lib_root.join(inc);
+                    if cand.is_file() {
+                        inc_queue.push(cand);
+                    } else {
+                        let rel = base_dir.join(inc);
+                        if rel.is_file() {
+                            inc_queue.push(rel);
+                        }
+                    }
+                }
+                for tok in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    if let Some((phase, export)) = tok.split_once(SEP)
+                        && !phase.is_empty()
+                        && !export.is_empty()
+                        && phase != own_phase
+                        && phase != "observer"
+                        && !phase.starts_with("rr_")
+                        && !is_given(phase)
+                        && staged(phase).is_none()
+                    {
+                        found_phases.push(phase.to_owned());
+                    }
+                }
+            }
+        };
+        while let Some(name) = queue.pop_front() {
+            let Some(path) = locate(&name, dir) else { continue };
+            if name != SOURCES
+                && let Ok(raw) = std::fs::read_to_string(&path)
+            {
+                let mut found_phases = Vec::new();
+                let mut inc_queue = Vec::new();
+                let parent = path.parent().unwrap_or(&lib_root);
+                scan_text(&raw, &name, parent, &mut found_phases, &mut inc_queue);
+                while let Some(inc_path) = inc_queue.pop() {
+                    if seen_includes.insert(inc_path.clone())
+                        && let Ok(inc_text) = std::fs::read_to_string(&inc_path)
+                    {
+                        let p = inc_path.parent().unwrap_or(&lib_root);
+                        scan_text(&inc_text, &name, p, &mut found_phases, &mut inc_queue);
+                    }
+                }
+                for p in found_phases {
+                    if !seen_phases.contains(&p) && locate(&p, dir).is_some() && seen_phases.insert(p.clone()) {
+                        queue.push_back(p);
+                    }
+                }
+            }
+            discovered.push((name, path));
+        }
+        if !discovered.is_empty() {
+            let path_refs: Vec<&Path> = discovered.iter().map(|(_, p)| p.as_path()).collect();
+            if let Ok(texts) = crate::code_rule_dsl::logic::settings::program_texts(&path_refs) {
+                let mut to_lower: Vec<String> = Vec::with_capacity(texts.len());
+                for ((name, _), src) in discovered.into_iter().zip(texts) {
+                    to_lower.push(src.clone());
+                    pre_sources.insert(name, src);
+                }
+                if to_lower.len() > 1 {
+                    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                    crate::code_rule_dsl::logic::profile::on_cores(|| {
+                        to_lower.par_iter()
+                            .carried()
+                            .for_each(|src| {
+                                let _in = carry.enter();
+                                let _ = lowered_entry(src);
+                            });
+                    });
+                }
+            }
+        }
+        Ok(())
+    };
+    let top_names: Vec<&str> = top.keys().map(String::as_str).collect();
+    prelower(&top_names, &nodes, &mut pre_sources)?;
     for (name, reads) in &top {
-        want(prog, shape.made.contains("load"), name, reads, dir, &mut nodes, &mut todo)?;
+        want(prog, shape.made.contains("load"), name, reads, dir, &pre_sources, &mut nodes, &mut todo)?;
     }
     while let Some(name) = todo.pop() {
         let node = &nodes[&name];
@@ -2231,9 +2335,11 @@ fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: 
         };
         let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(&handed).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(&handed)));
         let ups = wanted_in(&*handed, &shape, dir)?;
+        let up_names: Vec<&str> = ups.keys().filter(|u| !is_given(u)).map(String::as_str).collect();
+        prelower(&up_names, &nodes, &mut pre_sources)?;
         for (up, reads) in &ups {
             if !is_given(up) {
-                want(&*handed, shape.made.contains("load"), up, reads, dir, &mut nodes, &mut todo)?;
+                want(&*handed, shape.made.contains("load"), up, reads, dir, &pre_sources, &mut nodes, &mut todo)?;
             }
         }
         let node = nodes.get_mut(&name).expect("planned");

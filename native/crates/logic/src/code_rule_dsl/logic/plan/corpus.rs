@@ -2176,7 +2176,7 @@ fn run_observed_within(
     let combining = crate::code_rule_dsl::logic::profile::span(|| "parse the program".into());
     // The combined program as a version (decision 0281's path, step 7a): the readers before preparation read its
     // fields where they are (`fields`), and its rules' shape (`shape::Shape`); an edit of them is a version's edit.
-    let (mut v, mut texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+    let (mut v, mut texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
     let mut shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), in the program before anything
     // is cut from it: its stages (decision 0709) and its constants' run read them as the program does. Added after
@@ -2199,7 +2199,7 @@ fn run_observed_within(
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
             added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
             shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
         }
         declared = d;
@@ -2225,7 +2225,7 @@ fn run_observed_within(
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
             added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
         }
         declared = d;
     }
@@ -8814,50 +8814,136 @@ fn run_observed_within(
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::TAIL_REQUEST {
+                use crate::code_rule_dsl::logic::profile::CarriedExt;
+                use rayon::prelude::*;
                 // Each module's tail asked, in rank order: its scope's tails, which rank below it, are made first
-                // (decision 0639 §6a).
+                // (decision 0639 §6a). Modules sharing the same rank are independent and run in parallel across cores!
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}: modules tailed"));
                 let mut asked: Vec<_> = rows.iter().collect();
                 asked.sort_by_key(|r| r.get(1).copied().unwrap_or_default());
-                let mut out = Vec::new();
+                let mut parsed_items: Vec<(i64, i64, String, String, String, String, String, String, String)> = Vec::with_capacity(asked.len());
                 for row in asked {
-                    let [tail, _, key, files, scope, reached, scope_tails, linked] = &row[..] else { return Err(Error::Plan(format!("{rel} takes a tail key, a rank, a key, files, a scope, its files, its tails and its scope in link order"))); };
-                    let tail_text = text(*tail)?;
-                    // A module that does not tail is not answered: a program that reads it tails it where it reads
-                    // it, and meets the error there.
-                    let image = match crate::code_rule_dsl::logic::rr::tail_planned_module(&tail_text, &text(*key)?, &text(*files)?, &text(*scope)?, &text(*reached)?, &text(*scope_tails)?, &text(*linked)?) {
-                        Ok(image) => image,
-                        Err(e) => {
-                            crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not tail (decision 0639 §6a)", || e.to_string());
-                            continue;
-                        }
+                    let [tail, rank, key, files, scope, reached, scope_tails, linked] = &row[..] else {
+                        return Err(Error::Plan(format!("{rel} takes a tail key, a rank, a key, files, a scope, its files, its tails and its scope in link order")));
                     };
-                    world.consulted_lookup(rel, &tail_text, "", "held".to_owned());
-                    out.push(rerail_blocks::vector![*tail, atoms(&[image.as_str()])?[0]]);
+                    parsed_items.push((
+                        *rank,
+                        *tail,
+                        text(*tail)?,
+                        text(*key)?,
+                        text(*files)?,
+                        text(*scope)?,
+                        text(*reached)?,
+                        text(*scope_tails)?,
+                        text(*linked)?,
+                    ));
+                }
+                let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                let mut out = Vec::with_capacity(parsed_items.len());
+                let mut start = 0usize;
+                while start < parsed_items.len() {
+                    let rank = parsed_items[start].0;
+                    let mut end = start + 1;
+                    while end < parsed_items.len() && parsed_items[end].0 == rank {
+                        end += 1;
+                    }
+                    let slice = &parsed_items[start..end];
+                    let results: Vec<(i64, &str, std::result::Result<String, String>)> = if slice.len() > 1 {
+                        crate::code_rule_dsl::logic::profile::on_cores(|| {
+                            slice
+                                .par_iter()
+                                .carried()
+                                .map(|(_, tail, tail_text, key, files, scope, reached, scope_tails, linked)| {
+                                    let _in = carry.enter();
+                                    let res = crate::code_rule_dsl::logic::rr::tail_planned_module(
+                                        tail_text, key, files, scope, reached, scope_tails, linked,
+                                    ).map_err(|e| e.to_string());
+                                    (*tail, tail_text.as_str(), res)
+                                })
+                                .collect()
+                        })
+                    } else {
+                        let (_, tail, tail_text, key, files, scope, reached, scope_tails, linked) = &slice[0];
+                        let res = crate::code_rule_dsl::logic::rr::tail_planned_module(
+                            tail_text, key, files, scope, reached, scope_tails, linked,
+                        ).map_err(|e| e.to_string());
+                        vec![(*tail, tail_text.as_str(), res)]
+                    };
+                    for (tail, tail_text, res) in results {
+                        // A module that does not tail is not answered: a program that reads it tails it where it reads
+                        // it, and meets the error there.
+                        let image = match res {
+                            Ok(image) => image,
+                            Err(e) => {
+                                crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not tail (decision 0639 §6a)", || e.clone());
+                                continue;
+                            }
+                        };
+                        world.consulted_lookup(rel, tail_text, "", "held".to_owned());
+                        out.push(rerail_blocks::vector![tail, atoms(&[image.as_str()])?[0]]);
+                    }
+                    start = end;
                 }
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::LOWER_REQUEST {
+                use crate::code_rule_dsl::logic::profile::CarriedExt;
+                use rayon::prelude::*;
                 // Each module asked, in rank order: its scope's images, which rank below it, are made first
-                // (decision 0639 §3).
+                // (decision 0639 §3). Modules sharing the same rank are independent and run in parallel across cores!
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}: modules lowered"));
                 let mut asked: Vec<_> = rows.iter().collect();
                 asked.sort_by_key(|r| r.get(1).copied().unwrap_or_default());
-                let mut out = Vec::new();
+                let mut parsed_items: Vec<(i64, i64, String, String, String, String)> = Vec::with_capacity(asked.len());
                 for row in asked {
-                    let [key, _, files, scope, reached] = &row[..] else { return Err(Error::Plan(format!("{rel} takes a key, a rank, files, a scope and its files"))); };
-                    let key_text = text(*key)?;
-                    // A module that does not lower is not answered: a program that reads it lowers it where it
-                    // reads it, and meets the error there, in its own place.
-                    let image = match crate::code_rule_dsl::logic::rr::lower_planned_module(&key_text, &text(*files)?, &text(*scope)?, &text(*reached)?) {
-                        Ok(image) => image,
-                        Err(e) => {
-                            crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not lower (decision 0639 §3)", || e.to_string());
-                            continue;
-                        }
+                    let [key, rank, files, scope, reached] = &row[..] else {
+                        return Err(Error::Plan(format!("{rel} takes a key, a rank, files, a scope and its files")));
                     };
-                    world.consulted_lookup(rel, &key_text, "", "held".to_owned());
-                    out.push(rerail_blocks::vector![*key, atoms(&[image.as_str()])?[0]]);
+                    parsed_items.push((*rank, *key, text(*key)?, text(*files)?, text(*scope)?, text(*reached)?));
+                }
+                let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+                let mut out = Vec::with_capacity(parsed_items.len());
+                let mut start = 0usize;
+                while start < parsed_items.len() {
+                    let rank = parsed_items[start].0;
+                    let mut end = start + 1;
+                    while end < parsed_items.len() && parsed_items[end].0 == rank {
+                        end += 1;
+                    }
+                    let slice = &parsed_items[start..end];
+                    let results: Vec<(i64, &str, std::result::Result<String, String>)> = if slice.len() > 1 {
+                        crate::code_rule_dsl::logic::profile::on_cores(|| {
+                            slice
+                                .par_iter()
+                                .carried()
+                                .map(|(_, key, key_text, files, scope, reached)| {
+                                    let _in = carry.enter();
+                                    let res = crate::code_rule_dsl::logic::rr::lower_planned_module(
+                                        key_text, files, scope, reached,
+                                    ).map_err(|e| e.to_string());
+                                    (*key, key_text.as_str(), res)
+                                })
+                                .collect()
+                        })
+                    } else {
+                        let (_, key, key_text, files, scope, reached) = &slice[0];
+                        let res = crate::code_rule_dsl::logic::rr::lower_planned_module(key_text, files, scope, reached).map_err(|e| e.to_string());
+                        vec![(*key, key_text.as_str(), res)]
+                    };
+                    for (key, key_text, res) in results {
+                        // A module that does not lower is not answered: a program that reads it lowers it where it
+                        // reads it, and meets the error there, in its own place.
+                        let image = match res {
+                            Ok(image) => image,
+                            Err(e) => {
+                                crate::code_rule_dsl::logic::profile::decision("a module phase 0 could not lower (decision 0639 §3)", || e.clone());
+                                continue;
+                            }
+                        };
+                        world.consulted_lookup(rel, key_text, "", "held".to_owned());
+                        out.push(rerail_blocks::vector![key, atoms(&[image.as_str()])?[0]]);
+                    }
+                    start = end;
                 }
                 return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out.into())]);
             }
@@ -14618,7 +14704,9 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
     use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
     use crate::code_rule_dsl::logic::program_image::{RelId, cones};
     let mode = crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").ok();
-    if mode.as_deref() == Some("rules") {
+    if mode.as_deref() == Some("rules")
+        || crate::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
+    {
         return Ok(None);
     }
     let mut all = exec::executors();

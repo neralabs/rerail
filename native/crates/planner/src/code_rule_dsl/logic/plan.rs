@@ -4518,7 +4518,7 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
-                let ce_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok();
+                let ce_mode = (!class_run::cone_capture_on()).then(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok()).flatten();
                 let ask_class = matches!(ce_mode.as_deref(), Some("on" | "1" | "true" | "count" | "declining"));
                 if ask_class {
                     s.planned = self.plan_before_ask(&s.spec);
