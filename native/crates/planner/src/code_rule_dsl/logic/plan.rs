@@ -4141,10 +4141,26 @@ impl<'a> Run<'a, '_> {
                         return Ok(None);
                     };
                     // The negated driver's item, first in the order, reads its delta positively (`versioned`).
-                    let spec = versioned(&spec, &order, k, by, if removing { V::Old } else { V::New });
+                    let mut spec = versioned(&spec, &order, k, by, if removing { V::Old } else { V::New });
                     match (&led, a.neg()) {
                         (Some(_), _) if matches!(spec.items.first(), Some(JoinItem::Atom { neg: false, .. })) && lit_of(&spec.from, &order, 0) == Some(k) => {
-                            crate::code_rule_dsl::logic::run::shape::negated_led()
+                            crate::code_rule_dsl::logic::run::shape::negated_led();
+                            // An existential negated driver (`!R($x, _, _)`): when `R` replaces `($x, a, b)` with
+                            // `($x, c, d)` in the same edit, `$x` is present in both `R_old` and `R_new`, so
+                            // `!R($x, _, _)` never flipped truth value. Guard immediately at step 1 against `R_old`
+                            // (for Remove on `R_plus`) or `R_new` (for AddChecked on `R_minus`) so unchanged keys do
+                            // not drive the rest of the rule's joins or emit spurious candidates.
+                            if let Some(JoinItem::Atom { src: JoinSource::Version(t, _), args, .. }) = spec.items.first()
+                                && args.iter().any(|arg| matches!(arg, super::native::component::spec::Arg::Tok(super::native::component::spec::Tok::Wild)))
+                            {
+                                let guard_src = JoinSource::Version(t.clone(), if removing { V::Old } else { V::New });
+                                let guard_args = args.clone();
+                                if !spec.from.is_empty() {
+                                    let step = spec.from[0];
+                                    spec.from.insert(1, step);
+                                }
+                                spec.items.insert(1, JoinItem::Atom { neg: true, src: guard_src, args: guard_args });
+                            }
                         }
                         (_, true) => crate::code_rule_dsl::logic::run::shape::driver_unled(),
                         _ => {}

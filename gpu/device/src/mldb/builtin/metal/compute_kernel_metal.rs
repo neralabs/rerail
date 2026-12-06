@@ -636,7 +636,7 @@ impl MetalComputeQueue {
         if *EACH.get_or_init(|| std::env::var_os("RERAIL_METAL_ENCODER_EACH").is_some()) {
             Self::end(&mut self.open.borrow_mut());
             let e = self.compute_encoder();
-            e.set_label(&function.function.name());
+            e.set_label(function.function.name());
         }
         let encoder = self.compute_encoder();
         encoder.set_compute_pipeline_state(&function.compute_pipeline_state);

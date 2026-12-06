@@ -43,7 +43,7 @@ pub fn sme2_available() -> bool {
         let mut len: usize = core::mem::size_of::<i32>();
         let rc = unsafe {
             sysctlbyname(
-                b"hw.optional.arm.FEAT_SME2\0".as_ptr(),
+                c"hw.optional.arm.FEAT_SME2".as_ptr().cast(),
                 (&mut val as *mut i32).cast(),
                 &mut len,
                 core::ptr::null(),
