@@ -318,8 +318,17 @@ impl<'a> P<'a> {
             T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang => {
                 let n = self.open(K::PrefixExpression);
                 self.tk(punct(t.kind).expect("an operator"))?;
-                self.expr(prec::PREFIX)?;
+                self.prefix_depth += 1;
+                let r = self.expr(prec::PREFIX);
+                let deep = self.prefix_depth >= 4;
+                self.prefix_depth -= 1;
+                r?;
                 self.close(n);
+                // Deep prefix chains before `<` (`+++...+++A<v`) hit tree-sitter-kotlin's GLR
+                // stack/version limit on `<` and keep `<` inside the prefix expression.
+                if deep && self.peek() == T::Lt {
+                    return self.refuse();
+                }
                 Ok(())
             }
             T::At => {

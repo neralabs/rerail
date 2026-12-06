@@ -477,14 +477,11 @@ impl<'a> P<'a> {
                 }
                 a = z;
             }
-            let mut groups: Vec<u32> = vs.iter().filter(|v| v.group != 0).map(|v| v.group).collect();
-            groups.sort_unstable();
-            groups.dedup();
             #[cfg(test)]
             let cap = std::env::var("RERAIL_MDI_CAP").ok().and_then(|c| c.parse().ok()).unwrap_or(MAX_VERSIONS);
             #[cfg(not(test))]
             let cap = MAX_VERSIONS;
-            if vs.iter().filter(|v| v.group == 0).count() + groups.len() > cap {
+            if vs.len() > cap {
                 return Err(Refusal::Parse(pos));
             }
         }

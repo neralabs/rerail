@@ -1258,6 +1258,9 @@ impl<'a> P<'a> {
                 if let Err(r) = r {
                     return Some(Err(r));
                 }
+                if self.peek() == T::Semi {
+                    return Some(self.refuse());
+                }
                 self.after = V_EXPR;
                 let r = self.semicolon();
                 self.close(e);
