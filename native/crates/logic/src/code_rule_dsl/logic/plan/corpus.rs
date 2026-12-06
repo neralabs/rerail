@@ -672,10 +672,10 @@ fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
 }
 
 /// How many chunks evaluate at once: `RERAIL_CHUNKS_AT_ONCE`, else the pool's threads less the main thread's (which
-/// files them), up to 16 (memory-gated dynamically by `sizing::Schedule`). One is the main thread alone, on its own
+/// files them), up to 8 (memory-gated dynamically by `sizing::Schedule`). One is the main thread alone, on its own
 /// connection, as before.
 pub fn chunks_at_once() -> usize {
-    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(16)).max(1)
+    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(8)).max(1)
 }
 
 /// Q88: what chunk `n` plans with is the run's as filed once chunks `0..=n - plan_window()` were, whether the chunks
@@ -6877,9 +6877,12 @@ fn run_observed_within(
             start.total() >> 20, start.heap >> 20, start.host_blocks >> 20, h[0].1 >> 20, h[1].1 >> 20, h[2].1 >> 20, start.leased >> 20, start.idle >> 20, start.ledger >> 20
         )
     });
-    // On high-RAM runs (`RERAIL_RUN_MB >= 8192`) using the default `262_144`-node chunk cap, raise the ceiling to
-    // `524_288` nodes to halve per-chunk planning/setup/index overhead while staying dynamically memory-bounded.
-    let effective_chunk_nodes = if chunk_nodes == (1_usize << 18) && size_limit >= (8_usize << 30) {
+    // On explicitly high-RAM runs (`RERAIL_RUN_MB >= 16384`) using the default `262_144`-node chunk cap, raise the
+    // ceiling to `524_288` nodes to halve per-chunk planning/setup/index overhead. Keep `262_144` under ordinary
+    // budgets (including `RERAIL_MEMORY_MB=8000` where Metal adds on top of `budget::limit()`) so peak chunk RSS stays
+    // bounded.
+    let explicit_run_mb = std::env::var("RERAIL_RUN_MB").ok().and_then(|v| v.parse::<usize>().ok());
+    let effective_chunk_nodes = if chunk_nodes == (1_usize << 18) && explicit_run_mb.is_some_and(|mb| mb >= 16_384) {
         1_usize << 19
     } else {
         chunk_nodes
@@ -10634,17 +10637,25 @@ fn run_observed_within(
                 && let Some(arc_store) = phases::reading_store()
             {
                 phases::RoundsMemoLayer::spawn(move || {
-                    let in_mem = memo_layer::build_in_memory(&arc_store, persist_args).ok()?;
+                    let in_mem = match memo_layer::build_in_memory(&arc_store, persist_args) {
+                        Ok(l) => l,
+                        Err(e) => {
+                            eprintln!("rerail: memo layer in-memory build failed: {e}");
+                            return None;
+                        }
+                    };
                     let for_flush = in_mem.clone();
                     let flush_store = Arc::clone(&arc_store);
                     Some((in_mem, move || {
-                        let _ = memo_layer::flush_in_memory(&flush_store, &for_flush);
+                        if let Err(e) = memo_layer::flush_in_memory(&flush_store, &for_flush) {
+                            eprintln!("rerail: memo layer flush failed: {e}");
+                        }
                     }))
                 });
             } else if let Some(arc_store) = phases::reading_store() {
                 memo_layer::persist_async(arc_store, persist_args);
-            } else {
-                let _ = memo_layer::persist_snapshot(store, persist_args);
+            } else if let Err(e) = memo_layer::persist_snapshot(store, persist_args) {
+                eprintln!("rerail: memo layer persist failed: {e}");
             }
         }
         // Chunks are done; release per-chunk caches before `stats`, `cross`, and `write` so they do not stack with
