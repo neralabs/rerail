@@ -4969,8 +4969,7 @@ impl<'a> G<'a> {
                 }
                 out = out.replace(a, b);
             }
-            // An attached node's start past the extra before it: no extra is moved, so its bytes' end.
-            out = out.replace("Some(j) => self.last_end.max(self.extra_span(j).1),", "Some(j) => self.last_end.max(self.xs[j].last + 1),");
+            // `open_attached` flushes same-line comments directly using `self.xs[j]`.
         }
         let _ = stack;
         // No region read in parts (decision 0619, as 0586's): tier 1 gives no mask, and tier 2 holds none, splits no
@@ -5188,10 +5187,10 @@ const MORE: &[(&str, &str)] = &[
     ),
     (
         "leaf_refuses",
-        r#"    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at any of the tokens it read: its text checked, as the
-    /// lean parser checks a policy document is JSON.
+        r#"    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at the tokens after its first: a mark at its first token
+    /// is the caller's (`grammar::refusing`), as the lean parser checks a policy document's text alone.
     fn leaf_refuses(&self, marks: u32) -> R {
-        if (self.leaf_from..self.i).any(|j| self.marks_hold(j, marks)) {
+        if (self.leaf_from + 1..self.i).any(|j| self.marks_hold(j, marks)) {
             return self.refuse();
         }
         Ok(())
@@ -5218,15 +5217,20 @@ const MORE: &[(&str, &str)] = &[
     ),
     (
         "open_attached",
-        r#"    /// A node of `kind`, open where the record before the token ends (a comment's included), as an
-    /// `attached` node starts: the lean parser's match body, at its `:`'s end.
+        r#"    /// A node of `kind`, open where the record before the token ends (a same-line comment's included), as an
+    /// `attached` node starts: the lean parser's match body, at its `:`'s end (or its same-line comment's end).
     fn open_attached(&mut self, kind: u16) {
-        self.flush();
-        // The comments before the token are written: the last of them may end after the last token.
-        let from = match self.pend.checked_sub(1) {
-            Some(j) => self.last_end.max(self.extra_span(j).1),
-            None => self.last_end,
-        };
+        let mut from = self.last_end;
+        while self.pend < self.xi {
+            let j = self.pend;
+            let (s, e) = (self.xs[j].start, self.xs[j].last + 1);
+            if self.src[from as usize..s as usize].iter().any(|&c| c == b'\n' || c == b'\r') {
+                break;
+            }
+            self.pend += 1;
+            self.w.push_leaf(u32::from(extra_kind(self.xs[j].code)) | 1 << 16, s, e);
+            from = from.max(e);
+        }
         let at = self.w.push(u32::from(kind), from);
         self.levels.push(std::mem::replace(&mut self.top, (at as u32, NONE)));
     }

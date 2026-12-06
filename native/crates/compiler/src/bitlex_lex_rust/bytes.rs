@@ -1209,12 +1209,12 @@ impl<'a> Bytes<'a> {
             // An escaped byte: after an odd run of the escaping bytes (`partial_line`).
             Expr::Call(f, args) if f == "escaped" && self.partial && let [Arg::E(b)] = args.as_slice() => {
                 let t = self.at(b, "q", depth + 1)?;
-                format!("(esc_back(({at}) as isize, |q: usize| {t}) == 1)")
+                format!("(({at}) < n && esc_back(({at}) as isize, |q: usize| {t}) == 1)")
             }
             // A fill's byte (`partial_line`): its run read back from the byte to its nearest start or end.
             Expr::Call(f, args) if f == "fill" && self.partial && let [Arg::E(st), Arg::E(e)] = args.as_slice() => {
                 let (st, e) = (self.at(st, "q", depth + 1)?, self.at(e, "q", depth + 1)?);
-                format!("(fill_back(({at}) as isize + 1, |q: usize| {st}, |q: usize| {e}) == 1)")
+                format!("(({at}) < n && fill_back(({at}) as isize + 1, |q: usize| {st}, |q: usize| {e}) == 1)")
             }
             // `text(T)`: the bytes from here are `T`'s.
             Expr::Call(f, args) if f == "text" && let [Arg::S(t)] = args.as_slice() && !t.is_empty() => {
@@ -1227,14 +1227,14 @@ impl<'a> Bytes<'a> {
             Expr::Call(f, args) if f == "escaped" => {
                 let [Arg::E(b)] = args.as_slice() else { return Err("`escaped` of no mask".into()) };
                 let k = format!("k{depth}");
-                format!("{{ let mut {k} = {at}; let mut odd = false; while {k} > 0 && {} {{ odd = !odd; {k} -= 1; }} odd }}", self.at(b, &format!("({k} - 1)"), depth + 1)?)
+                format!("(({at}) < n && {{ let mut {k} = {at}; let mut odd = false; while {k} > 0 && {} {{ odd = !odd; {k} -= 1; }} odd }})", self.at(b, &format!("({k} - 1)"), depth + 1)?)
             }
             // `fill(S, E)` at a byte (outside `partial_windows`): back from it over bytes `E` does not hold, to one `S` holds (lean's walk back over a
             // line's indent).
             Expr::Call(f, args) if f == "fill" => {
                 let [Arg::E(s), Arg::E(e)] = args.as_slice() else { return Err("`fill` of no two masks".into()) };
                 let k = format!("k{depth}");
-                format!("{{ let mut {k} = {at}; loop {{ if {} {{ break true; }} if {} || {k} == 0 {{ break false; }} {k} -= 1; }} }}", self.at(s, &k, depth + 1)?, self.at(e, &k, depth + 1)?)
+                format!("(({at}) < n && {{ let mut {k} = {at}; loop {{ if {} {{ break true; }} if {} || {k} == 0 {{ break false; }} {k} -= 1; }} }})", self.at(s, &k, depth + 1)?, self.at(e, &k, depth + 1)?)
             }
             Expr::Call(f, args) => match Self::shift(f, args) {
                 Some((a, k)) if k < 0 => format!("({at} >= {} && {})", -k, self.at(&a, &format!("({at} - {})", -k), depth + 1)?),

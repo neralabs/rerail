@@ -2187,12 +2187,41 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
 /// the scope's). `rr::link_seeded_version` makes the scope's version once (`Scoped`), appends the module's onto it
 /// (`lowering_tail::AppendModule`), checks it is `declared`, and runs the analyses on it.
 pub fn link_seeded_parts(m: Module, seeds: &Seeds) -> Result<Linked, Error> {
-    let mut l = seeds.l.clone();
-    l.violations.clear();
-    let own = l.link(m)?;
-    let stated = l.stated;
-    let lowered = whole_front(l)?;
-    Ok(Linked { lowered, own, stated })
+    // Borrow `seeds.l` directly without cloning `seeds.l.prog` (the full library Builder) or unused lowering maps.
+    let Module { l: m, docof, version: v, .. } = m;
+    let base = &seeds.l;
+    let mut merged: Vec<(String, String, usize)> = Vec::new();
+    for h in m.named {
+        if base.prog.declares(&h) {
+            let k = v.rules().filter(|r| v.rel_name(r.head().rel()) == h).count();
+            merged.push((h.clone(), h, k));
+        }
+    }
+    let at = base.appended;
+    let mut modal = base.modal.clone();
+    modal.extend(moved_past(&v, &merged, m.modal).into_iter().map(|(i, s)| (i + at, s)));
+    let mut three = base.three.clone();
+    three.extend(m.three);
+    let mut sets = base.sets.clone();
+    sets.extend(m.sets);
+    let docof_of_locs = docof.unwrap_or(base.docof_of_locs);
+    let gone: BTreeSet<&str> = merged.iter().map(|(n, _, _)| n.as_str()).collect();
+    let mut keep: Vec<(u32, u32)> = Vec::new();
+    for r in v.rules().filter(|r| !gone.contains(v.rel_name(r.head().rel()))) {
+        let k = r.id().0;
+        match keep.last_mut() {
+            Some((_, end)) if *end == k => *end = k + 1,
+            _ => keep.push((k, k + 1)),
+        }
+    }
+    let own = LinkedPart { version: v, keep, merged: merged.into_iter().map(|(n, _, _)| n).collect(), stated: m.stated };
+    let analyses = crate::code_rule_dsl::logic::profile::span(|| "the program's analyses (findings, spans, kinds)".to_owned());
+    let aliases = self::core::ALIASES.iter().map(|(r, _, _)| *r).filter(|r| !base.derived.contains(*r));
+    let rewritten: Vec<String> = self::core::REWRITTEN.into_iter().filter(|r| base.rewritten(r)).chain(aliases).map(str::to_owned).collect();
+    drop(analyses);
+    let findings = PendingFindings { violations: m.violations, next: base.next };
+    let lowered = Lowered { sets, rewritten, docof_of_locs, findings, three, modal };
+    Ok(Linked { lowered, own, stated: base.stated })
 }
 
 /// `link_seeded_parts`'s parts.

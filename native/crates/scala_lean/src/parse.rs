@@ -80,8 +80,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
     if std::str::from_utf8(src).is_err() {
         return Err(Refusal::Lex(0));
     }
-    if src.starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
-        return Err(Refusal::Lex(0));
+    let first = src.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(src.len());
+    if src[first..].starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(first as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {
@@ -529,8 +530,9 @@ impl<'a> P<'a> {
             return Err(Refusal::Lex(t.start));
         }
         let end = self.src.len() as u32;
+        let first = self.t.extras.first().map_or(t.start, |x| x.1).min(if self.t.w.len() > 1 { self.t.w.start(1) } else { t.start });
         self.t.flush(end + 1);
-        self.t.close_root(root, 0, end);
+        self.t.close_root(root, first, end);
         Ok(())
     }
 
@@ -551,9 +553,13 @@ impl<'a> P<'a> {
         let mut trailing = None;
         let r = self.with_fol(fol, |p| {
             loop {
-                // Leading `;`s.
+                // Leading `;`s (tree-sitter-scala rejects leading/repeated `;` in `compilation_unit`,
+                // including an explicit `;` after an automatic semicolon).
                 let mut after_semi = false;
                 while p.peek() == T::Semi {
+                    if region == Region::Top && (count == 0 || after_semi || trailing.is_some()) {
+                        return p.refuse();
+                    }
                     let t = p.tk(K::TSemi)?;
                     after_semi = true;
                     trailing = Some(t.end);
@@ -608,6 +614,9 @@ impl<'a> P<'a> {
     fn statement(&mut self, field: u8) -> R<()> {
         if self.definition_ahead()? {
             return self.definition(field);
+        }
+        if self.is_word(w::EXTENSION) {
+            return self.refuse();
         }
         self.expression_f(field)?;
         Ok(())

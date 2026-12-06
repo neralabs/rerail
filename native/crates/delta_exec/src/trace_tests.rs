@@ -1452,3 +1452,60 @@ fn a_deltas_bounds_are_its_writers() {
     let got = t2.state(&table, Some(h)).unwrap().state().stats(ColumnIndex::new(0)).unwrap();
     assert_eq!((got.min, got.max), (3, 4_000_000_000));
 }
+
+/// R14 S2, range probes (`State::matching_within`): every probe of a key with a column's inclusive range finds the
+/// brute-force set's rows, before and after a roll-up, by each way a layer answers it: the canonical order led by the
+/// key then the column, a sorted order so led, the whole of either of no key, and no order (each row tested). Where an
+/// order leads, the narrowed runs (`matching_bound_within`) hold no row outside the range: a seek's work is its range's.
+#[test]
+fn a_range_probe_finds_its_range_and_reads_no_more() {
+    use rerail_blocks::layer::{IndexSpec, Layer};
+    let mut s = shape();
+    s.indexes = vec![IndexSpec::Order { key: vec![2, 1], fences: true, prints: true }, IndexSpec::Order { key: vec![1], fences: false, prints: true }, IndexSpec::Hash(vec![1])];
+    let reg = crate::op::Runner::new().unwrap();
+    let mut dir = Directory::default();
+    let mut t = Trace::new(&s).unwrap().with_roll_up(RollUp::Never);
+    let mut r = rng(33);
+    let mut set = Rows::new();
+    for step in 0..5 {
+        let (pairs, next) = random_run(&mut r, &set);
+        let id = runs(&mut dir, &t, &pairs);
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 1 + step, seed: step as u64 }).map(|h| h.expect("a head")).unwrap();
+        set = next;
+    }
+    // (key columns, range column, whether an order leads with them)
+    let probes: [(&[u16], u16, bool); 6] = [(&[0], 1, true), (&[0, 1], 2, true), (&[], 0, true), (&[2], 1, true), (&[], 1, true), (&[1], 0, false)];
+    let check = |dir: &Directory, t: &Trace, set: &Rows, r: &mut dyn FnMut() -> u64| {
+        let l = t.read(dir, &[t.head()]).unwrap();
+        let table = l.table();
+        let st = t.state(&table, t.head()).unwrap();
+        let mut keys: Vec<Vec<i64>> = set.iter().take(30).cloned().collect();
+        keys.push(vec![5, 123_456, 999]);
+        for &(cols, lc, led) in &probes {
+            let cs: Vec<ColumnIndex> = cols.iter().map(|&c| ColumnIndex::new(c)).collect();
+            for x in &keys {
+                let key: Vec<i64> = cols.iter().map(|&c| x[c as usize]).collect();
+                let v = x[lc as usize];
+                let w = (r() % 3000) as i64 * if lc == 1 { 40 } else { 1 };
+                for (lo, hi) in [(v, v), (v - w, v + w), (i64::MIN, v), (v, i64::MAX), (i64::MAX, i64::MIN), (v + 1, v - 1)] {
+                    let within = Some((ColumnIndex::new(lc), lo, hi));
+                    let in_range = |y: &Vec<i64>| cols.iter().zip(&key).all(|(&c, &k)| y[c as usize] == k) && (lo..=hi).contains(&y[lc as usize]);
+                    let got: Vec<Vec<i64>> = st.state().matching_within(&cs, &key, within).map(|id| row(&st, id)).collect();
+                    let want: Rows = set.iter().filter(|y| in_range(y)).cloned().collect();
+                    assert_eq!(got.iter().cloned().collect::<Rows>(), want, "probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}");
+                    assert_eq!(got.len(), want.len(), "no row twice: probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}");
+                    let bound = st.state().matching_bound_within(&cs, &key, within) as usize;
+                    assert!(bound >= got.len(), "the bound covers what the probe finds: {bound} < {}", got.len());
+                    if led {
+                        // Every copy in range, live or dead, across the layers: what a seek may read.
+                        let held: usize = st.layers().map(|(_, layer): (_, Layer<'_>)| layer.rows.ids().filter(|&i| in_range(&(0..3).map(|c| layer.get(i, c)).collect())).count()).sum();
+                        assert!(bound <= held, "a seek reads its range alone: probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}: {bound} > {held}");
+                    }
+                }
+            }
+        }
+    };
+    check(&dir, &t, &set, &mut r);
+    t.roll_up(&reg, &mut dir, 3, Tiling { tile: 2, seed: 9 }).unwrap();
+    check(&dir, &t, &set, &mut r);
+}

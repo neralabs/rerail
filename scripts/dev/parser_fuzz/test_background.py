@@ -457,3 +457,62 @@ class BackgroundFuzzerTest(unittest.TestCase):
             self.assertEqual(len(collected["hosts"]), 1)
             self.assertGreaterEqual(collected["corpus_added"], 3)
             self.assertEqual((central / "json/corpus" / pushed_sha1).read_bytes(), pushed)
+
+    def test_killpg_sigterm_race_marks_rc72_worker_paused_not_failed(self):
+        """A libFuzzer child exiting with rc=72 on group SIGTERM must pause, never fail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            # Fake driver that exits immediately with libFuzzer's InterruptExitCode (72) on SIGTERM.
+            driver = root / "fake_rc72.py"
+            driver.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, signal, sys, time\n"
+                "from pathlib import Path\n"
+                "out = Path(os.environ['RERAIL_FUZZ_FINDINGS'])\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'summary.json').write_text(json.dumps({'callbacks': 5, 'differences': 0}))\n"
+                "signal.signal(signal.SIGTERM, lambda *_: sys.exit(72))\n"
+                "print('#5 INITED cov: 12 ft: 20 corp: 1/5b', flush=True)\n"
+                "while True:\n"
+                "    time.sleep(0.02)\n"
+            )
+            driver.chmod(0o755)
+            cli = Path(__file__).resolve().parents[1] / "fuzz-background"
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "run",
+                    "--state",
+                    str(state_dir),
+                    "--binary",
+                    str(driver),
+                    "--workers",
+                    "1",
+                    "--turn-seconds",
+                    "60",
+                    "--target",
+                    "json",
+                    "--json-events",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as proc:
+                # Wait until turn starts, then send SIGTERM to the entire process group (as farm-agent does).
+                while True:
+                    line = proc.stdout.readline()
+                    self.assertTrue(line)
+                    if json.loads(line).get("event") == "turn_started":
+                        break
+                time.sleep(0.15)
+                os.killpg(proc.pid, signal.SIGTERM)
+                out, err = proc.communicate(timeout=5.0)
+                self.assertEqual(proc.returncode, 0, msg=err)
+
+            db = sqlite3.connect(state_dir / "campaign.sqlite3")
+            states = [row[0] for row in db.execute("SELECT state FROM attempts").fetchall()]
+            db.close()
+            self.assertEqual(states, ["paused"])

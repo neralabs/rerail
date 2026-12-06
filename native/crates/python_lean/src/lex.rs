@@ -252,7 +252,11 @@ pub fn lex_pattern(src: &[u8], joins: &[u32]) -> Result<Lexed, Refusal> {
 }
 
 fn lex_with(src: &[u8], joins: &[u32], outer: u32, metavariables: bool) -> Result<Lexed, Refusal> {
-    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables };
+    let b = block::Blocks::of(src);
+    if let Some(at) = b.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
+    let mut l = Lexer { src, b, toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables };
     l.module()?;
     Ok(Lexed { toks: l.toks, extras: l.extras })
 }
@@ -514,7 +518,7 @@ impl<'s> Lexer<'s> {
                 }
                 if self.at(j) == b'\n' {
                     j += 1;
-                } else if j < src.len() {
+                } else {
                     return Err(self.refuse(i));
                 }
                 // Swallowed where a string starts next (the string scanner's blanks).
@@ -601,10 +605,13 @@ impl<'s> Lexer<'s> {
             self.push(kind, i, end);
             return Ok(kind);
         }
-        if c == b'\'' || c == b'"' || c == b'`' {
+        if c == b'\'' || c == b'"' {
             let (prefix, q) = self.string_prefix(i).expect("a quote");
             self.string(i, prefix, q)?;
             return Ok(T::StrEnd);
+        }
+        if c == b'`' {
+            return Err(self.refuse(i));
         }
         if self.metavariables
             && c == b'$'
@@ -899,8 +906,7 @@ pub(crate) fn string_prefix_at(src: &[u8], i: usize) -> Option<(usize, Quote)> {
             b'b' | b'B' => bytes = true,
             b'f' | b'F' | b't' | b'T' => format = true,
             b'u' | b'U' => {}
-            // A backtick too: the scanner reads Python 2's repr quotes as a string's.
-            b'\'' | b'"' | b'`' => break,
+            b'\'' | b'"' => break,
             _ => return None,
         }
         j += 1;

@@ -79,7 +79,7 @@ pub const TEXTS: [&str; 40] = [
     "X", "XB", "B", "A", "C", "xx", "XX", "cc", "CC",
 ];
 /// The atom id of `TEXTS[0]` in a ladder bench (`bench`): the language's names, and the vocabulary document's, before it.
-pub const TEXT_FIRST: i64 = 259;
+pub const TEXT_FIRST: i64 = 240;
 
 /// How far C8's disjoint copy of a state moves each value (`check::doubled`): a number `v` becomes `v + COPY`, and so a
 /// text's atom `TEXT_FIRST + k` becomes `TEXT_FIRST + COPY + k`, where every ladder bench holds `copy_text(TEXTS[k])`.
@@ -291,7 +291,7 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
-        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone(), kform: chains.kform, atoms: chains.atoms, memo: chains.memo, progs: chains.progs }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone(), kform: chains.kform, atoms: chains.atoms, memo: chains.memo }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
         wires.push(w);
     }
     let shapes = staged_shapes::<LV>();

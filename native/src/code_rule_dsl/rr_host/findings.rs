@@ -1,9 +1,7 @@
 //! A run's findings as `runRr` hands them: each of `run_policies`' diagnostics, with its span (`spans`) and its
-//! parameters as texts, but those its violation's `suppress` lines let a linter's comment silence (`# noqa: B005`).
+//! parameters as texts.
 
 use super::spans::FileSpans;
-use crate::code_rule_dsl::lines::Span;
-use crate::code_rule_dsl::suppress::{self, Suppress};
 use crate::code_rule_dsl::language::{CodeRuleLanguage, label, label_named, label_of_path};
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs};
 use crate::code_rule_dsl::logic::rr;
@@ -11,24 +9,10 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`, in
-/// the report's order; and a failure (`{policy, message}`) for each policy whose `suppress` lines do not read.
-pub fn of(root: &Path, out: &Path, report: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let (suppressions, failures) = suppressions(report);
-    let mut located = Located { root, nodes: file_nodes(out)?, languages: languages(report), files: HashMap::new(), suppressions };
-    let diagnostics: Vec<&Value> = report["diagnostics"].as_array().into_iter().flatten().collect();
-    // A file's findings together, under the file's slot: a linter's comments are read once a file (`file_index`).
-    let mut order: Vec<usize> = (0..diagnostics.len()).collect();
-    order.sort_by_key(|&i| diagnostics[i]["path"].as_str().unwrap_or(""));
-    let mut found: Vec<Option<Value>> = vec![None; diagnostics.len()];
-    for file in order.chunk_by(|&a, &b| diagnostics[a]["path"] == diagnostics[b]["path"]) {
-        let path = diagnostics[file[0]]["path"].as_str().unwrap_or("");
-        let _slot = rerail_boot::code_rule_dsl::matcher::FileScopeSlot::install(Vec::new(), None, false).path(path);
-        for &i in file {
-            found[i] = located.finding(diagnostics[i]);
-        }
-    }
-    Ok((found.into_iter().flatten().collect(), failures))
+/// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`.
+pub fn of(root: &Path, out: &Path, report: &Value) -> Result<Vec<Value>, String> {
+    let mut located = Located { root, nodes: file_nodes(out)?, languages: languages(report), files: HashMap::new() };
+    Ok(report["diagnostics"].as_array().into_iter().flatten().map(|diagnostic| located.finding(diagnostic)).collect())
 }
 
 /// What a finding's span is read from: the nodes of the run's files its findings name, each policy's language, and
@@ -38,39 +22,26 @@ struct Located<'r> {
     nodes: HashSet<(String, i64)>,
     languages: HashMap<String, Option<String>>,
     files: HashMap<(String, Option<&'static str>), Option<FileSpans>>,
-    /// What each violation's `suppress` lines ask, by its policy's id and its name (the finding's `clause`).
-    suppressions: HashMap<(String, String), Suppress>,
 }
 
 impl Located<'_> {
-    /// The finding `d`, or none where its violation's `suppress` lets a comment at its span's start silence it.
-    fn finding(&mut self, d: &Value) -> Option<Value> {
-        let span = self.span(d);
-        let key = (d["policy"].as_str().unwrap_or("").to_owned(), d["clause"].as_str().unwrap_or("").to_owned());
-        if let (Some((file, span)), Some(suppress)) = (&span, self.suppressions.get(&key)) {
-            let file = self.files[file].as_ref().expect("a span is read off its file");
-            if file.suppresses(d["code"].as_str().unwrap_or(""), suppress, span) {
-                return None;
-            }
-        }
-        let span = span.map_or(Value::Null, |(_, span)| json!(span));
-        Some(json!({
+    fn finding(&mut self, d: &Value) -> Value {
+        json!({
             "policy": d["policy"], "clause": d["clause"], "code": d["code"], "message": d["message"], "path": d["path"],
-            "line": d["line"], "span": span, "tag": d["tag"], "parameters": parameters(&d["parameters"]),
-        }))
+            "line": d["line"], "span": self.span(d), "tag": d["tag"], "parameters": parameters(&d["parameters"]),
+        })
     }
 
-    /// The finding's span, with the key of the file it is read off; none for a finding in no file (a tool call's), or
-    /// in a file that no longer reads.
-    fn span(&mut self, d: &Value) -> Option<((String, Option<&'static str>), Span)> {
-        let path = d["path"].as_str().filter(|path| !path.is_empty())?;
+    /// The finding's span; `null` for a finding in no file (a tool call's), or in a file that no longer reads.
+    fn span(&mut self, d: &Value) -> Value {
+        let Some(path) = d["path"].as_str().filter(|path| !path.is_empty()) else { return Value::Null };
         let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
         let label = parsed_as(language.as_deref(), path);
         let node = d["at"].as_i64().filter(|&at| self.nodes.contains(&(path.to_owned(), at)));
         let root = self.root;
         let file = self.files.entry((path.to_owned(), label)).or_insert_with(|| FileSpans::read(root, path, label));
-        let span = file.as_ref()?.span(node, d["line"].as_i64().unwrap_or(0), d["col"].as_i64().unwrap_or(0))?;
-        Some(((path.to_owned(), label), span))
+        let span = file.as_ref().and_then(|file| file.span(node, d["line"].as_i64().unwrap_or(0)));
+        span.map_or(Value::Null, |span| json!(span))
     }
 }
 
@@ -96,86 +67,6 @@ fn dialect_labels(name: &str) -> Vec<&'static str> {
 fn languages(report: &Value) -> HashMap<String, Option<String>> {
     let settings = report["runs"].as_array().into_iter().flatten().filter_map(|run| run["metadata"]["settings"].as_array());
     settings.filter_map(|settings| Some((setting(settings, "policy")?.split('"').nth(1)?.to_owned(), setting(settings, "language").map(|l| l.trim().trim_matches('"').to_owned())))).collect()
-}
-
-/// Each violation's `suppress` lines (`rr::lower`'s settings, `V TOOL "name", … [over {c}]`) as the suppression its
-/// linters' comments make (`suppress::parse`, a JSON rule's `suppress`), by its policy's id and its name; and a failure
-/// of each policy whose lines name a linter the engine does not read, no name, or `over` (no runner reads it yet).
-fn suppressions(report: &Value) -> (HashMap<(String, String), Suppress>, Vec<Value>) {
-    let (mut found, mut failures) = (HashMap::new(), Vec::new());
-    for run in report["runs"].as_array().into_iter().flatten() {
-        let Some(settings) = run["metadata"]["settings"].as_array() else { continue };
-        let Some(policy) = setting(settings, "policy").and_then(|p| p.split('"').nth(1)) else { continue };
-        let mut asked: HashMap<&str, Map<String, Value>> = HashMap::new();
-        let mut fail = |message: String| failures.push(json!({"policy": run["path"], "message": message}));
-        for line in settings.iter().filter(|pair| pair[0] == "suppress").filter_map(|pair| pair[1].as_str()) {
-            let mut words = line.splitn(3, ' ');
-            let (Some(name), Some(tool), rest) = (words.next(), words.next(), words.next().unwrap_or("")) else { continue };
-            let Some((kind, key)) = kind_of(tool) else {
-                fail(format!("suppress {tool} on .violation {name}: no linter the engine reads is {tool}"));
-                continue;
-            };
-            let (names, over) = strings(rest);
-            if over {
-                fail(format!("suppress {tool} on .violation {name}: `over` is not read by a .rerail run"));
-                continue;
-            }
-            let spec = asked.entry(name).or_default().entry(kind).or_insert_with(|| Value::Object(Map::from_iter([(key.to_owned(), json!([]))])));
-            spec[key].as_array_mut().expect("a list").extend(names.into_iter().map(Value::String));
-        }
-        for (name, asked) in asked {
-            match suppress::parse(&Value::Object(asked), &format!(".violation {name}: suppress")) {
-                Ok(suppress) => {
-                    found.insert((policy.to_owned(), name.to_owned()), suppress);
-                }
-                Err(e) => fail(e.reason.clone()),
-            }
-        }
-    }
-    (found, failures)
-}
-
-/// The engine's suppression kind a `suppress TOOL` line names, and the key its spec lists the names under (each kind's
-/// `spec`): Ruff's and Flake8's codes are read from `# noqa` comments, as Ruff reads them.
-fn kind_of(tool: &str) -> Option<(&'static str, &'static str)> {
-    Some(match tool {
-        "ruff" | "flake8" | "noqa" => ("noqa", "codes"),
-        "nosec" => ("nosec", "codes"),
-        "eslint" => ("eslint", "rules"),
-        "oxlint" => ("oxlint", "rules"),
-        "biome" => ("biome", "rules"),
-        "sqlfluff" => ("sqlfluff", "rules"),
-        "clippy" => ("clippy", "lints"),
-        "phpcs" => ("phpcs", "sniffs"),
-        "phpstan" => ("phpstan", "identifiers"),
-        "psalm" => ("psalm", "issues"),
-        _ => return None,
-    })
-}
-
-/// The quoted strings of a `suppress` line's rest (`"a", "b"`, as `rr_syntax::quote` writes them), and whether it
-/// ends `over {c}`.
-fn strings(rest: &str) -> (Vec<String>, bool) {
-    let (mut names, mut chars) = (Vec::new(), rest.chars());
-    let mut over = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                let mut name = String::new();
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => break,
-                        '\\' => name.extend(chars.next()),
-                        c => name.push(c),
-                    }
-                }
-                names.push(name);
-            }
-            'o' if chars.as_str().starts_with("ver ") => over = true,
-            _ => {}
-        }
-    }
-    (names, over)
 }
 
 /// The first setting `key` of `[key, text]` pairs.

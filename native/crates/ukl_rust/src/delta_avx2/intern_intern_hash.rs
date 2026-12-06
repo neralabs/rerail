@@ -23,12 +23,12 @@ pub unsafe fn intern_hash_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "intern_hash: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 83968);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 84480);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (8, 2560, 8, true), (12, 3584, 8, true), (18, 5120, 8, true), (20, 5632, 8, false), (22, 6144, 8, true), (26, 7168, 8, true)]);
+		fill(fp, argv, &[(3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (8, 2560, 8, true), (12, 3584, 8, true), (14, 4096, 8, true), (15, 4352, 8, true), (16, 4608, 8, true), (18, 5120, 8, true), (20, 5632, 8, false), (22, 6144, 8, true), (26, 7168, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ifd8e1b0dc126bd0c(cx);
+		i03c5bc0066a64343(cx);
 	}
 }

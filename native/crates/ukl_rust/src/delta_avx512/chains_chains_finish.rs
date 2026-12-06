@@ -23,12 +23,12 @@ pub unsafe fn chains_finish_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "chains_finish: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 128512);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 129024);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (21, 5888, 8, true), (28, 7680, 4, true)]);
+		fill(fp, argv, &[(3, 768, 24, true), (5, 1792, 8, false), (6, 2048, 8, false), (20, 5632, 8, true), (21, 5888, 8, true), (22, 6144, 8, true), (23, 6400, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i17026461c318a923(cx);
+		iaaae62d19f4e83b8(cx);
 	}
 }

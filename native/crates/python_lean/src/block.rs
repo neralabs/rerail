@@ -93,9 +93,9 @@ pub fn is_word(c: u8) -> bool {
     class(c) & C_WORD != 0
 }
 
-/// One block's masks.
+/// One block's masks, and its NULs' mask.
 #[inline(always)]
-unsafe fn masks<S: Simd8x64>(b: &[u8; 64]) -> [u64; 5] {
+unsafe fn masks<S: Simd8x64>(b: &[u8; 64]) -> ([u64; 5], u64) {
     unsafe {
         let v = S::load(b);
         let c = S::classify(v, &LO, &HI);
@@ -106,38 +106,47 @@ unsafe fn masks<S: Simd8x64>(b: &[u8; 64]) -> [u64; 5] {
         let others = S::or(S::or(S::eq(v, S::splat(b'`')), S::eq(v, S::splat(b'\\'))), S::or(S::eq(v, S::splat(b'{')), S::eq(v, S::splat(b'}'))));
         let stop = S::to_bitmask(S::or(S::test(c, S::splat(C_EOL | C_QUOTE)), others));
         let space = S::to_bitmask(S::eq(v, S::splat(b' ')));
-        [word, blank, eol, stop, space]
+        ([word, blank, eol, stop, space], S::to_bitmask(S::eq(v, S::splat(0))))
     }
 }
 
-/// Stage 1 over `src`: each block's masks, the last block's padded.
+/// Stage 1 over `src`: each block's masks, the last block's padded, and its first NUL's offset.
 #[inline(always)]
-unsafe fn stage1<S: Simd8x64>(src: &[u8]) -> Vec<[u64; 5]> {
+unsafe fn stage1<S: Simd8x64>(src: &[u8]) -> (Vec<[u64; 5]>, Option<usize>) {
     let mut out = Vec::with_capacity(src.len().div_ceil(64));
+    let mut nul = None;
     let mut at = 0;
     while let Some(b) = src.get(at..at + 64) {
-        out.push(unsafe { masks::<S>(b.try_into().expect("64 bytes")) });
+        let (m, z) = unsafe { masks::<S>(b.try_into().expect("64 bytes")) };
+        out.push(m);
+        if z != 0 && nul.is_none() {
+            nul = Some(at + z.trailing_zeros() as usize);
+        }
         at += 64;
     }
     if at < src.len() {
         let mut b = [0u8; 64];
         let n = src.len() - at;
         b[..n].copy_from_slice(&src[at..]);
-        let [word, blank, eol, stop, space] = unsafe { masks::<S>(&b) };
+        let ([word, blank, eol, stop, space], z) = unsafe { masks::<S>(&b) };
         let past = !0u64 << n;
+        if z & !past != 0 && nul.is_none() {
+            nul = Some(at + z.trailing_zeros() as usize);
+        }
         out.push([word & !past, blank & !past, eol | past, stop | past, space & !past]);
     }
-    out
+    (out, nul)
 }
 
 rerail_simd8::dispatch! {
-    fn stage1_best(src: &[u8]) -> Vec<[u64; 5]> = stage1, on stage1_on;
+    fn stage1_best(src: &[u8]) -> (Vec<[u64; 5]>, Option<usize>) = stage1, on stage1_on;
 }
 
 /// The text's masks (stage 1), for the lexer's scans (stage 2).
 pub struct Blocks<'s> {
     src: &'s [u8],
     m: rerail_simd8::blocks::Masks<5>,
+    nul: Option<usize>,
 }
 
 /// Compile-time 128-byte ASCII class LUT for 512-bit SME2 (`svtbl2_u8`) & AVX-512VBMI (`vpermi2b`)
@@ -159,7 +168,7 @@ const LUT128: [u8; 128] = {
     t
 };
 
-fn stage1_wide(src: &[u8]) -> Vec<[u64; 5]> {
+fn stage1_wide(src: &[u8]) -> (Vec<[u64; 5]>, Option<usize>) {
     let n_blocks = src.len() / 64;
     let total = src.len().div_ceil(64);
     if n_blocks >= 4 {
@@ -170,11 +179,11 @@ fn stage1_wide(src: &[u8]) -> Vec<[u64; 5]> {
                 let mut b = [0u8; 64];
                 let n = src.len() - at;
                 b[..n].copy_from_slice(&src[at..]);
-                let [word, blank, eol, stop, space] = unsafe { masks::<rerail_simd8::Vector>(&b) };
+                let ([word, blank, eol, stop, space], _) = unsafe { masks::<rerail_simd8::Vector>(&b) };
                 let past = !0u64 << n;
                 out[n_blocks] = [word & !past, blank & !past, eol | past, stop | past, space & !past];
             }
-            return out;
+            return (out, src.iter().position(|&b| b == 0));
         }
     }
     stage1_best(src)
@@ -183,7 +192,14 @@ fn stage1_wide(src: &[u8]) -> Vec<[u64; 5]> {
 impl<'s> Blocks<'s> {
     /// Stage 1 over `src`, on the best backend the CPU runs.
     pub fn of(src: &'s [u8]) -> Self {
-        Blocks { src, m: rerail_simd8::blocks::Masks::new(src.len(), stage1_wide(src)) }
+        let (masks, nul) = stage1_wide(src);
+        Blocks { src, m: rerail_simd8::blocks::Masks::new(src.len(), masks), nul }
+    }
+
+    /// The first NUL byte's offset, if `src` contains one.
+    #[inline]
+    pub fn first_nul(&self) -> Option<usize> {
+        self.nul
     }
 
     /// The first byte from `at` on whose bit in mask `k` is `set`.
@@ -283,8 +299,9 @@ mod tests {
                     .collect();
                 let want = scalar(&src);
                 for be in rerail_simd8::Backend::ALL {
-                    if let Some(got) = stage1_on(be, &src) {
+                    if let Some((got, nul)) = stage1_on(be, &src) {
                         assert_eq!(got, want, "{be:?}, {len} bytes");
+                        assert_eq!(nul, src.iter().position(|&b| b == 0), "{be:?}, {len} bytes");
                     }
                 }
                 for c in 0..=255u8 {

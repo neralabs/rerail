@@ -1159,8 +1159,13 @@ impl<L: Layout> P<'_, L> {
     /// `json_member`.
     fn json_member(&mut self) -> R {
         self.pass_as(self.kind() == t::STRING)?;
-        self.word_pass_as(w::COLON_7)?;
-        self.json_value()?;
+        if self.word() == w::COLON_7 {
+            self.pass_as(true)?;
+            self.json_value()?;
+        } else {
+            self.word_pass_as(w::COLON_MINUS_26)?;
+            self.pass_as(self.kind() == t::NUMBER)?;
+        }
         Ok(())
     }
 
@@ -1525,6 +1530,9 @@ impl<L: Layout> P<'_, L> {
             match self.word() {
                 w::X_51 => {
                     self.bump_as(k::WILDCARD)?;
+                }
+                w::MIN_55..=w::JOIN_60 => {
+                    self.bump_as(k::VARIABLE)?;
                 }
                 _ if self.kind() == t::IDENTIFIER => {
                     self.open(k::NAMED_ARGUMENT);
@@ -1892,10 +1900,10 @@ impl<L: Layout> P<'_, L> {
         Ok(())
     }
 
-    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at any of the tokens it read: its text checked, as the
-    /// lean parser checks a policy document is JSON.
+    /// The marks a `leaf`'s rule refuses (`refuse M in L`), at the tokens after its first: a mark at its first token
+    /// is the caller's (`grammar::refusing`), as the lean parser checks a policy document's text alone.
     fn leaf_refuses(&self, marks: u32) -> R {
-        if (self.leaf_from..self.i).any(|j| self.marks_hold(j, marks)) {
+        if (self.leaf_from + 1..self.i).any(|j| self.marks_hold(j, marks)) {
             return self.refuse();
         }
         Ok(())
@@ -2016,6 +2024,6 @@ impl<L: Layout> P<'_, L> {
 
     /// Whether token `j` starts what the code that asks this goes on to read: the test, written once.
     fn ahead_4(&self, j: usize) -> bool {
-        matches!(self.kind_at(j), t::STRING | t::CODE_LITERAL | t::IDENTIFIER | t::NUMBER | t::PUNCT | t::BAD | t::BAD_CHAR) || self.is_hash_word_at(j)
+        matches!(self.kind_at(j), t::STRING | t::CODE_LITERAL | t::IDENTIFIER | t::NUMBER | t::PUNCT | t::BAD | t::BAD_CHAR) || self.is_hash_word_at(j) || self.word_at(j) == w::HASH_INCLUDE_1
     }
 }

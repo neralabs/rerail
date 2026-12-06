@@ -27,8 +27,8 @@ pub unsafe fn anti_rows_clear_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4ee897eaf50b32f9(cx);
+		ib41e31d479943216(cx);
 	}
 }

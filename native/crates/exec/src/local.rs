@@ -145,10 +145,17 @@ impl Dedup {
 
     /// Returns `Some(existing_id)` if an equal row is already present, else inserts `id` and returns `None`.
     #[inline(always)]
-    fn find_or_insert(&mut self, h: u64, id: u32, mut eq: impl FnMut(u32) -> bool) -> Option<u32> {
+    fn find_or_insert(&mut self, h: u64, id: u32, eq: impl FnMut(u32) -> bool) -> Option<u32> {
         if (self.n + 1) * 2 > self.table.len() {
             self.grow();
         }
+        self.find_or_insert_reserved(h, id, eq)
+    }
+
+    /// Branch-free inner-loop variant when the caller has already called `reserve` for the whole batch.
+    #[inline(always)]
+    fn find_or_insert_reserved(&mut self, h: u64, id: u32, mut eq: impl FnMut(u32) -> bool) -> Option<u32> {
+        debug_assert!((self.n + 1) * 2 <= self.table.len());
         let mask = self.table.len() - 1;
         let tag = h >> 32;
         let mut i = Self::place(tag) & mask;
@@ -1289,7 +1296,7 @@ impl LocalRel {
                     }
                     let dup = self
                         .dedup
-                        .find_or_insert(h, id, |q| {
+                        .find_or_insert_reserved(h, id, |q| {
                             if q < base_n { rows.get(q, 0) == v0 } else { batch[(q - base_n) as usize] == v0 }
                         })
                         .is_some();
@@ -1311,7 +1318,7 @@ impl LocalRel {
                     }
                     let dup = self
                         .dedup
-                        .find_or_insert(h, id, |q| {
+                        .find_or_insert_reserved(h, id, |q| {
                             if q < base_n {
                                 rows.get(q, 0) == v0 && rows.get(q, 1) == v1
                             } else {
@@ -1773,15 +1780,50 @@ impl LocalRel {
             let lying_cols = self.orders[oi].cols.clone();
             let live_n = (self.n - self.ndead) as usize;
             let mut out = Rows::living(k, if self.kept { Life::Kept } else { Life::Run });
-            let mut row = vec![0i64; k];
-            for &id in sorted_ids {
-                if self.is_dead(id) {
-                    continue;
+            const GATHER_BATCH: usize = 1024;
+            let mut batch = Vec::with_capacity(GATHER_BATCH * k);
+            if self.ndead == 0 && k == 2 {
+                let total = self.n as usize;
+                let mut c0 = vec![0i64; total];
+                let mut c1 = vec![0i64; total];
+                self.rows.read_range(0, 0, &mut c0);
+                self.rows.read_range(1, 0, &mut c1);
+                for chunk in sorted_ids.chunks(GATHER_BATCH) {
+                    batch.clear();
+                    for &id in chunk {
+                        let idx = id as usize;
+                        batch.push(c0[idx]);
+                        batch.push(c1[idx]);
+                    }
+                    out.extend_from_slice(&batch);
                 }
-                for (c, slot) in row.iter_mut().enumerate() {
-                    *slot = self.rows.get(id, c);
+            } else if self.ndead == 0 && k == 1 {
+                let total = self.n as usize;
+                let mut c0 = vec![0i64; total];
+                self.rows.read_range(0, 0, &mut c0);
+                for chunk in sorted_ids.chunks(GATHER_BATCH) {
+                    batch.clear();
+                    for &id in chunk {
+                        batch.push(c0[id as usize]);
+                    }
+                    out.extend_from_slice(&batch);
                 }
-                out.extend_from_slice(&row);
+            } else {
+                for &id in sorted_ids {
+                    if self.is_dead(id) {
+                        continue;
+                    }
+                    for c in 0..k {
+                        batch.push(self.rows.get(id, c));
+                    }
+                    if batch.len() >= GATHER_BATCH * k {
+                        out.extend_from_slice(&batch);
+                        batch.clear();
+                    }
+                }
+                if !batch.is_empty() {
+                    out.extend_from_slice(&batch);
+                }
             }
             let lying = if live_n > 0 { vec![(0u32, live_n as u32, lying_cols)] } else { Vec::new() };
             (out.freeze(live_n), live_n, lying)

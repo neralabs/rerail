@@ -45,6 +45,19 @@ fn check_regression(case: &RegressionCase, max_ms: u128) -> Result<(), String> {
         }
         return Ok(());
     }
+    if let Some(name) = case.dialect.strip_prefix("literal-") {
+        let grammar = crate::code_rule_dsl::literal::Grammar::named(name)
+            .ok_or_else(|| format!("unknown literal grammar {name:?}"))?;
+        let started = Instant::now();
+        check_literal(grammar, &case.text)?;
+        let elapsed_ms = started.elapsed().as_millis();
+        if elapsed_ms > max_ms {
+            return Err(format!(
+                "exceeded latency budget: {elapsed_ms} ms > {max_ms} ms"
+            ));
+        }
+        return Ok(());
+    }
     let dialect = *GrammarDialect::all()
         .iter()
         .find(|d| d.built() && language::label(**d) == Some(case.dialect.as_str()))

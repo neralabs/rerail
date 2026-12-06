@@ -355,7 +355,7 @@ fn token_test(src: &[u8], n: usize, r: &Rec, extra: bool, b: u32, after: bool) -
         11 => (after && !extra && kind == u32::from(TOKEN[usize::from(src[s])].1) && (src[s] == b'"') && ({ let mut esc = false; (s..=l).any(|i| { let hit = ((i < n && CLASS[usize::from(src[i])] & C_CTL != 0) || (esc && (i < n && !(i < n && CLASS[usize::from(src[i])] & C_JESC != 0)))); esc = !esc && (i < n && (src[i] == b'\\')); hit }) } || { let mut esc = false; (s..=l).any(|i| { let hit = ((esc && (i < n && (src[i] == b'u'))) && (i < n && !h4(src, n, i))); esc = !esc && (i < n && (src[i] == b'\\')); hit }) }))
             || (after && extra && (src[s] == b'/') && { (s..=l).any(|i| (((i < n && (src[i] == b'/')) && (i + 1 < n && (src[i + 1] == b'/'))) || ((i < n && (src[i] == b'/')) && (i + 1 < n && (src[i + 1] == b'*'))))) })
             || (!after && !extra && kind == u32::from(TOKEN[usize::from(src[s])].1) && matches!(src[s], b'0'..=b'9') && ((src[s] == b'0') && (s + 1 < n && CLASS[usize::from(src[s + 1])] & C_DIGIT != 0)))
-            || (!after && !extra && kind == u32::from(TOKEN[usize::from(src[s])].1) && matches!(src[s], b'!' | b'%'..=b'&' | b'('..=b'/' | b':'..=b'>' | b'@' | b'[' | b']'..=b'^' | b'{'..=b'~') && ((src[s] == b'-') && !(s + 1 < n && CLASS[usize::from(src[s + 1])] & C_DIGIT != 0))),
+            || (!after && !extra && kind == u32::from(TOKEN[usize::from(src[s])].1) && matches!(src[s], b'!' | b'%'..=b'&' | b'('..=b'/' | b':'..=b'>' | b'@' | b'[' | b']'..=b'^' | b'{'..=b'~') && { (s..=l).any(|i| ((i < n && (src[i] == b'-')) && (i < n && !(i + 1 < n && CLASS[usize::from(src[i + 1])] & C_DIGIT != 0)))) }),
         _ => false,
     }
 }

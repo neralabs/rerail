@@ -23,12 +23,12 @@ pub unsafe fn wave_seed_open_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "wave_seed_open: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 69632);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 70144);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic1dc5923799c81b5(cx);
+		i833836d2421973e1(cx);
 	}
 }

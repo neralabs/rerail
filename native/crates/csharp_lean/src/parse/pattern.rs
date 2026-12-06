@@ -592,6 +592,9 @@ impl<'a> P<'a> {
         let lit = slot(f::NONE, Ctx::Lit);
         match self.cmode {
             Cmode::Plain => {
+                if matches!(self.peek(), T::Int | T::Real | T::Char | T::Str | T::Verbatim | T::Raw | T::Interp) && self.kind_at(1) == T::LParen {
+                    return self.refuse();
+                }
                 self.binary_expr(lit, P_CONST)?;
             }
             Cmode::Start(min) => {

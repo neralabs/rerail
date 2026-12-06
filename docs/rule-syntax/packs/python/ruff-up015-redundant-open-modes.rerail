@@ -1,4 +1,4 @@
-.policy "ruff-up015-redundant-open-modes" revision 3
+.policy "ruff-up015-redundant-open-modes" revision 2
 .description "Remove redundant open() mode flags such as r, t and U; they are already the defaults."
 .language python
 .mode steer
@@ -6,7 +6,7 @@
 
 // Ruff UP015 (pyupgrade): a mode argument of the builtin open(), or aiofiles.open(), that says what the
 // default says: `t` (text) always, `U` (universal newlines, the default since Python 3), and a lone `r`. The
-// mode is `mode=`, else the second positional argument (before any `*xs`; Ruff's find_argument), a str literal, valid as Ruff's
+// mode is the second positional argument (before any `*xs`) or `mode=`, a str literal, valid as Ruff's
 // OpenMode reads it: no letter twice, not b with t, and exactly one of reading (`r`, `U`, or both), `w`, `x`
 // and `a`, so `rU+` is valid and `wU` is not. The finding is at the string.
 //   open("f", "rt")            ← UP015 "Remove this mode argument"
@@ -16,15 +16,10 @@
 //   builtin_at(e, x), sym_at(e, q)
 #include "python/upgrade-format.rerail"
 //   up_arg, up_kw, str_lit
-#include "python/annotation.rerail"
-//   ann_parse: Ruff also checks an open() call inside a string annotation (`x: 'open("f", "r")'`), so the rule asks
-//   for those annotations' trees; their calls are open_call's like any other.
-.decl mode_ann(r: node)
-mode_ann(r) :- ann_parse(_, r).
 
 // mode_arg(at, v): the mode of an open call: the string literal, without parentheses, where Ruff reports.
 .decl mode_arg(at: node, v: symbol)
-mode_arg(a, v) :- open_call(c), up_arg(c, 1, a), !after_star(c, a), !call_kw(c, "mode", _), str_lit(a, v).
+mode_arg(a, v) :- open_call(c), up_arg(c, 1, a), !after_star(c, a), str_lit(a, v).
 mode_arg(m, v) :- open_call(c), call_kw(c, "mode", m), str_lit(m, v).
 .decl after_star(c: node, a: node)  // a positional argument past a `*xs`: its position is unknown
 after_star(c, a) :- up_arglist(c, s, j), kind(s, "list_splat"), up_arglist(c, a0, k), j < k, unparen(a0, a).

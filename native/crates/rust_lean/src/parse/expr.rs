@@ -135,7 +135,11 @@ impl<'a> P<'a> {
                                 // as a call of the whole expression (`x = a..`). Not read here.
                                 return self.refuse();
                             }
-                            if if t.kind == T::DotDot { self.optional_operand(false) } else { self.starts_operand() } {
+                            if t.kind == T::DotDot {
+                                if self.optional_operand(false) {
+                                    self.expr(EXPR, prec + 1)?;
+                                }
+                            } else {
                                 self.expr(EXPR, prec + 1)?;
                             }
                         }

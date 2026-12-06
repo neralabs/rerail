@@ -151,6 +151,9 @@ impl<'a> P<'a> {
 
     /// `type_arguments`: `[` type elements `]`.
     pub(super) fn type_arguments(&mut self) -> R<()> {
+        if self.kind_at(1) == T::RBracket {
+            return self.refuse();
+        }
         let n = self.open(K::TypeArguments, f::TYPE_ARGUMENTS, C_NONE);
         self.list(K::TypeArguments, T::RBracket, false, true, |p| p.type_elem(K::TypeElem, BARE).map(|_| ()))?;
         self.close(n);

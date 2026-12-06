@@ -1045,6 +1045,10 @@ impl<'a> P<'a> {
         if self.peek()? != b')' {
             loop {
                 let a = self.skip()?;
+                if self.pending.iter().any(|p| p.2) {
+                    // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+                    return Err(Refusal::Parse(a as u32));
+                }
                 let c = self.byte(a);
                 // Both a selector's name and a value may start here: the lexer takes the longer
                 // token, a `plain_value` where it goes on past the name (`cr-button:hover`, `a.b`).
@@ -1238,6 +1242,14 @@ impl<'a> P<'a> {
                 self.number(true)
             }
             _ => {
+                // `tree-sitter-css`'s `float_value` regex (`[+-]?\d*(\.\d+)?([eE][+-]?\d+)?`)
+                // matches bare exponents like `e1` / `E-2` with no leading digits.
+                if matches!(c, b'e' | b'E')
+                    && (self.byte(s + 1).is_ascii_digit()
+                        || (matches!(self.byte(s + 1), b'+' | b'-') && self.byte(s + 2).is_ascii_digit()))
+                {
+                    return Err(Refusal::Parse(s as u32));
+                }
                 let ie = self.identifier_end(s)?;
                 let pe = self.plain_value_end(s)?;
                 match (ie, pe) {

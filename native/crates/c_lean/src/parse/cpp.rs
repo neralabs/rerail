@@ -576,7 +576,9 @@ impl<'a> P<'a> {
                 _ => break,
             }
         }
-        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Semi | T::Eq) || self.is_word_at(a, w::TRY)
+        matches!(self.kind_at(a), T::Colon | T::LBrace | T::Eq)
+            || self.kind_at(a) == T::Semi && (level != Level::Block || self.top)
+            || self.is_word_at(a, w::TRY)
     }
 
     /// Whether `operator` at `k` names a conversion: `operator T(`, `operator T*(`.
@@ -1625,8 +1627,10 @@ impl<'a> P<'a> {
         if self.peek() == T::Tilde {
             return self.simple_name(Role::Expr, s);
         }
-        // `p->A::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
-        if self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde {
+        // `p->A::~A()`, `p->A.::~A()`: tree-sitter-cpp's error (a field's qualified name ends in no destructor).
+        if (self.peek() == T::Name && self.kind_at(1) == T::ColonColon && self.kind_at(2) == T::Tilde)
+            || (self.peek() == T::ColonColon && self.kind_at(1) == T::Tilde)
+        {
             return self.refuse();
         }
         if self.peek() == T::Name && { let c = self.tok().word; self.reserved(c) } && !self.is_word(w::OPERATOR) {
@@ -1662,6 +1666,9 @@ impl<'a> P<'a> {
                 let n = self.strings(BARE)?;
                 let u = self.tok();
                 if u.kind == T::Name && u.start == self.last_end {
+                    if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+                        return self.refuse();
+                    }
                     let l = self.wrap(n, K::UserDefinedLiteral, s, BARE);
                     self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
                     self.close(l);
@@ -1742,6 +1749,10 @@ impl<'a> P<'a> {
             _ => {
                 self.string(BARE)?;
             }
+        }
+        let u = self.tok();
+        if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+            return self.refuse();
         }
         self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
         self.close(n);
