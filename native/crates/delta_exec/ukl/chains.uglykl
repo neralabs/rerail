@@ -216,7 +216,9 @@ UKL_INLINE bool ch_single(Kf k, CBlk ch, int64_t m, int64_t rule) {
 }
 
 // ---- R14's aggregates (the twin's `analyse`, `Rv`): each aggregate's record, written once by `measure` and read where
-// it lies; a rule's parts (the rule, an aggregate's context, its body), each lowered into chains of its own.
+// it lies; a rule's parts (the rule, an aggregate's context, its body), each lowered into chains of its own. The bodies
+// that loop and are reached from many sites are `UKL_LARGE` (compiled once, called): inlined, `chains_measure` numbered
+// 374 loop exits in one function, past the Apple G13's 255 (decision 0672), and the M3 took a wrong one.
 
 // A part's step that is no K-form step: a body's context literal `C`.
 #define CH_SX_C 0xFFFFFFFEu
@@ -297,8 +299,8 @@ UKL_INLINE bool ch_shared(Kf k, int64_t m, int64_t rule, int64_t ka, int64_t v) 
 // Rule `(m, rule)`'s aggregates analysed, their records written from byte `r0` (`n` of them; the twin's `analyse`):
 // each one's key, operator and place; its shared variables in the order its body first reads them; those its body only
 // tests; its context (the eligible steps reached from those through shared variables, a step at a time) and which
-// shared variables it binds; its chains. Why it is refused (0: not).
-UKL_INLINE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m, int64_t rule) {
+// shared variables it binds; its chains (a single-file rule's parts: one each). Why it is refused (0: not).
+UKL_LARGE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m, int64_t rule, bool single) {
     if (k.step == NONE) return 0u;
     if (n > CH_MAX_AGGS) return CH_WHY_TOO_LONG;
     uint32_t a = 0u, len = 0u;
@@ -364,7 +366,7 @@ UKL_INLINE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m,
             if (!bound) tmask |= 1u << x;
         }
         uint64_t steps = 0u;
-        uint32_t cmask = 0u, cchains = 0u, bchains = 1u + (tmask != 0u ? 1u : 0u);
+        uint32_t cmask = 0u, cchains = 0u, bchains = single ? 1u : 1u + (tmask != 0u ? 1u : 0u);
         if (tmask != 0u) {
             // The context: the eligible steps that read a tested variable, then those that share a variable with one
             // reached, a step at a time.
@@ -403,13 +405,16 @@ UKL_INLINE uint32_t ch_analyse(Kf k, Blk ch, uint32_t r0, uint32_t n, int64_t m,
             }
             if ((tmask & ~cmask) != 0u) return CH_WHY_AGG_UNBOUND;
             cchains = 1u;
-            Probe p6 = ch_steps(k, m, rule);
-            for (uint32_t id = probe_next(&p6); id != NONE; id = probe_next(&p6))
-                if (ch_sj(k, id) < 0 && (steps >> ch_sk(k, id) & 1u) != 0u && !ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) cchains++;
+            if (!single) {
+                Probe p6 = ch_steps(k, m, rule);
+                for (uint32_t id = probe_next(&p6); id != NONE; id = probe_next(&p6))
+                    if (ch_sj(k, id) < 0 && (steps >> ch_sk(k, id) & 1u) != 0u && !ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) cchains++;
+            }
         }
         Probe p7 = ch_steps(k, m, rule);
-        for (uint32_t id = probe_next(&p7); id != NONE; id = probe_next(&p7))
-            if (ch_sk(k, id) == ka && ch_sj(k, id) >= 0 && !ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) bchains++;
+        if (!single)
+            for (uint32_t id = probe_next(&p7); id != NONE; id = probe_next(&p7))
+                if (ch_sk(k, id) == ka && ch_sj(k, id) >= 0 && !ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) bchains++;
         U32(ch, r + CH_AR_NX) = nx;
         U32(ch, r + CH_AR_CMASK) = cmask;
         U32(ch, r + CH_AR_TMASK) = tmask;
@@ -430,7 +435,7 @@ UKL_INLINE bool ch_in_part(Kf k, CBlk ch, uint32_t part, uint32_t r, uint32_t id
 
 // Part `part`'s sizes (its aggregate's record at `r`; the twin's `part_sizes`): its steps, their columns (`*cols`), its
 // trace steps (`*traces`) and the steps that read a relation (`*terms`).
-UKL_INLINE uint32_t ch_part_sizes(Kf k, CBlk ch, int64_t m, int64_t rule, uint32_t part, uint32_t r, uint32_t r0, uint32_t n, UKL_PRIVATE uint32_t* cols, UKL_PRIVATE uint32_t* traces, UKL_PRIVATE uint32_t* terms) {
+UKL_LARGE uint32_t ch_part_sizes(Kf k, CBlk ch, int64_t m, int64_t rule, uint32_t part, uint32_t r, uint32_t r0, uint32_t n, UKL_PRIVATE uint32_t* cols, UKL_PRIVATE uint32_t* traces, UKL_PRIVATE uint32_t* terms) {
     uint32_t steps = 0u;
     *cols = 0u;
     *traces = 0u;
@@ -475,7 +480,7 @@ typedef struct Pv {
 } Pv;
 
 // Chain `c` of rule item `item` (false: no live rule): its part, from the chains each part has.
-UKL_INLINE bool ch_pv_of(Kf k, CBlk ch, uint32_t item, uint32_t c, UKL_PRIVATE Pv* v) {
+UKL_LARGE bool ch_pv_of(Kf k, CBlk ch, uint32_t item, uint32_t c, UKL_PRIVATE Pv* v) {
     if (ch_rule_row(k, item) == NONE) return false;
     uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * item;
     v->m = state_get(k.t, k.rule, item, 0u);
@@ -506,7 +511,7 @@ UKL_INLINE bool ch_pv_of(Kf k, CBlk ch, uint32_t item, uint32_t c, UKL_PRIVATE P
 }
 
 // The part's `x`-th step in key order (its K-form step, or CH_SX_C; NONE: none).
-UKL_INLINE uint32_t ch_pv_step(Kf k, CBlk ch, Pv v, uint32_t x) {
+UKL_LARGE uint32_t ch_pv_step(Kf k, CBlk ch, Pv v, uint32_t x) {
     uint32_t q = x;
     if (v.part == CH_PART_BODY && ch_ar(ch, v.r, CH_AR_TMASK) != 0u) {
         if (x == 0u) return CH_SX_C;
@@ -558,7 +563,7 @@ UKL_INLINE int64_t ch_ctx_var(CBlk ch, uint32_t r, uint32_t i) {
 
 // Step `id`'s column `i`: its tag (0: none), its value in `val`. An aggregate's step's: its shared variables, then its
 // result; a context literal's: the shared variables its context binds.
-UKL_INLINE uint32_t ch_pv_term(Kf k, CBlk ch, Pv v, uint32_t id, uint32_t i, UKL_PRIVATE int64_t* val) {
+UKL_LARGE uint32_t ch_pv_term(Kf k, CBlk ch, Pv v, uint32_t id, uint32_t i, UKL_PRIVATE int64_t* val) {
     *val = 0;
     if (id == CH_SX_C) { *val = ch_ctx_var(ch, v.r, i); return CH_TAG_BIND; }
     uint32_t g = ch_pv_agg(k, ch, v, id);
@@ -621,7 +626,7 @@ UKL_INLINE uint32_t ch_chain_words(uint32_t steps, uint32_t cols, uint32_t head)
 // is refused where its sizes say so. A rule with aggregates (R14) has them analysed first, into their records
 // (`ch_analyse`), and its chains are its own part's, then each aggregate's context's and body's: each part's chains
 // take the room of the widest.
-UKL_INLINE void ch_measure(Kf k, Blk ch, uint32_t item) {
+UKL_LARGE void ch_measure(Kf k, Blk ch, uint32_t item) {
     uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * item;
     U32(ch, at) = 0u;
     U32(ch, at + 4u) = 0u;
@@ -652,23 +657,18 @@ UKL_INLINE void ch_measure(Kf k, Blk ch, uint32_t item) {
     uint32_t r0 = U32(ch, CH_ADESC_AT) + CH_AGG_BYTES * U32(ch, at + CH_ITEM_RECORD);
     if (steps > CH_MAX_STEPS) why = CH_WHY_TOO_LONG;
     else if (head > CH_MAX_ARITY && why == 0u) why = CH_WHY_TOO_WIDE;
-    else if (na > 0u && single && why == 0u) why = CH_WHY_AGG_SINGLE;
-    if (why == 0u && na > 0u) why = ch_analyse(k, ch, r0, na, m, rule);
+    if (why == 0u && na > 0u) why = ch_analyse(k, ch, r0, na, m, rule, single);
     if (why != 0u) {
         U32(ch, at + 12u) = why;
         return;
     }
     uint32_t cols, traces, terms;
     uint32_t s = ch_part_sizes(k, ch, m, rule, CH_PART_RULE, 0u, r0, na, &cols, &traces, &terms);
-    if (single) {
-        U32(ch, at) = ch_chain_words(s, cols, head);
-        U32(ch, at + 4u) = 1u;
-        U32(ch, at + 8u) = s | traces << 16u;
-        return;
-    }
-    // The cold chain, a term each, and the recheck chain (its given step and its end one step more: every chain of the
-    // rule takes its room); then each aggregate's context's chains and its body's.
-    uint32_t words = ch_chain_words(s + 1u, cols, head), chains = 2u + terms, most = s + 1u, tr = traces;
+    // A single-file rule: its one chain. A cross-file rule: the cold chain, a term each, and the recheck chain (its
+    // given step and its end one step more: every chain of the rule takes its room). Then each aggregate's context's
+    // chains and its body's (a single-file rule's: one each).
+    uint32_t more = single ? 0u : 1u;
+    uint32_t words = ch_chain_words(s + more, cols, head), chains = single ? 1u : 2u + terms, most = s + more, tr = traces;
     for (uint32_t a = 0u; a < na; a++) {
         uint32_t g = r0 + CH_AGG_BYTES * a;
         for (uint32_t part = CH_PART_CONTEXT; part <= CH_PART_BODY; part++) {
@@ -839,7 +839,7 @@ UKL_INLINE bool ch_pv_waits_at(Kf k, CBlk ch, Pv v, uint32_t x, uint64_t placed,
 // (`ch_lower`'s filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the program
 // derives, joins); an aggregate's step once its shared variables are (R14: its `G` probed by them, a row at most). A
 // term that is no test, or refused, is not one (the twin's `is_test`).
-UKL_INLINE bool ch_is_test(Kf k, Blk ch, Pv v, uint32_t o, uint32_t s, uint32_t x, bool single, bool recheck, int64_t head) {
+UKL_LARGE bool ch_is_test(Kf k, Blk ch, Pv v, uint32_t o, uint32_t s, uint32_t x, bool single, bool recheck, int64_t head) {
     uint32_t id = ch_pv_step(k, ch, v, x);
     uint32_t keyed = ch_pv_keyed_at(k, ch, v, id, o, s);
     if (keyed != 2u) return keyed == 1u;
@@ -885,7 +885,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
     if (!ch_pv_of(k, ch, item, c, &v)) return 0u;
     int64_t m = v.m, rule = v.rule;
     uint32_t n = v.n;
-    bool single = v.part == CH_PART_RULE && ch_single(k, ch, m, rule);
+    bool single = ch_single(k, ch, m, rule);
     int64_t head = ch_pv_head_rel(ch, v);
     uint32_t head_arity = ch_pv_head_arity(k, ch, v), head_agg = ch_pv_head_agg(ch, v);
     int64_t cmp = ch_name(ch, CH_N_CMP), not_ = ch_name(ch, CH_N_NOT), fn = ch_name(ch, CH_N_FN);
@@ -903,7 +903,10 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
     CW(2u) = (uint32_t)head;
     CW(3u) = ch_stratum(k, m);
     CW(4u) = term_at;
-    CW(5u) = v.part == CH_PART_CONTEXT ? CH_WAVE_CONTEXT : v.part == CH_PART_BODY ? CH_WAVE_BODY : single ? CH_WAVE_SINGLE : recheck ? CH_WAVE_RECHECK : CH_WAVE_CROSS;
+    uint32_t wave = single ? CH_WAVE_SINGLE : recheck ? CH_WAVE_RECHECK : CH_WAVE_CROSS;
+    if (v.part == CH_PART_CONTEXT) wave = single ? CH_WAVE_SINGLE_CONTEXT : CH_WAVE_CONTEXT;
+    if (v.part == CH_PART_BODY) wave = single ? CH_WAVE_SINGLE_BODY : CH_WAVE_BODY;
+    CW(5u) = wave;
     CW(6u) = n + (recheck ? 1u : 0u);
     CW(7u) = 0u;
     CW(8u) = head_arity;
@@ -1183,6 +1186,7 @@ DELTA_ONE(chains_names)
     U32(ch, CH_MAPS_AT) = 0u;
     U32(ch, CH_AGGS_AT) = 0u;
     U32(ch, CH_NAGGS_AT) = 0u;
+    U32(ch, CH_SAGGS_AT) = 0u;
 }
 
 // `count`: a lane a rule. Its aggregates (R14: its steps of kind `agg`), in its item.
@@ -1453,7 +1457,8 @@ UKL_INLINE uint32_t ch_head_at(CBlk ch, uint32_t o) {
 // a binding, which `group` sums).
 UKL_INLINE bool ch_part_counted(CBlk ch, uint32_t o) {
     uint32_t op = (U32(ch, ch_head_at(ch, o) + 12u) & CH_HEAD_AGG_MASK) >> CH_HEAD_AGG_SHIFT;
-    return U32(ch, o + 20u) == CH_WAVE_CONTEXT || op == CH_AGG_MIN || op == CH_AGG_MAX;
+    uint32_t wave = U32(ch, o + 20u);
+    return wave == CH_WAVE_CONTEXT || wave == CH_WAVE_SINGLE_CONTEXT || op == CH_AGG_MIN || op == CH_AGG_MAX;
 }
 
 // Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it.
@@ -1463,13 +1468,15 @@ UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
 }
 
 // The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains,
-// 4 an aggregate's context's chains, 5 its body's (R14).
+// 4 an aggregate's context's chains, 5 its body's, 6 and 7 a single-file rule's aggregate's (R14).
 UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
     uint32_t wave = U32(ch, o + 20u);
     if (wave == CH_WAVE_SINGLE) return 0u;
     if (wave == CH_WAVE_RECHECK) return 3u;
     if (wave == CH_WAVE_CONTEXT) return 4u;
     if (wave == CH_WAVE_BODY) return 5u;
+    if (wave == CH_WAVE_SINGLE_CONTEXT) return 6u;
+    if (wave == CH_WAVE_SINGLE_BODY) return 7u;
     return U32(ch, o + 16u) == NONE ? 1u : 2u;
 }
 
@@ -1658,8 +1665,8 @@ DELTA_ONE(chains_finish)
     uint32_t rules = ch_rules(t, PARAMS(ChainsP)), dir = U32(ch, CH_DIR_AT);
     uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, fwhy = 0u, frule = 0u, widest = 0u, unported = 0u, maps = 0u;
     int32_t fm = 0;
-    // Each list's count, then its place and the chains it holds so far (no private array: six words each).
-    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u, n5 = 0u, rounds = 0u;
+    // Each list's count, then its place and the chains it holds so far (no private array: eight words each).
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, n4 = 0u, n5 = 0u, n6 = 0u, n7 = 0u, rounds = 0u;
     // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, `scan`'s).
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
@@ -1695,14 +1702,16 @@ DELTA_ONE(chains_finish)
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), l = ch_list_of(ch, o);
             if (counted && l == 3u) continue;
-            if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else if (l == 3u) n3++; else if (l == 4u) n4++; else n5++;
+            if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else if (l == 3u) n3++; else if (l == 4u) n4++; else if (l == 5u) n5++; else if (l == 6u) n6++; else n7++;
             if (l == 2u && ch_round_chain(ch, rules, dir, o)) rounds++;
         }
     }
-    // The aggregates' contexts' chains, then their bodies' (R14), one list past the recheck chains.
+    // The aggregates' contexts' chains, then their bodies' (R14), one list past the recheck chains; a single-file rule's
+    // aggregates' the same, one list past it.
     uint32_t p0 = slist, p1 = p0 + 4u * n0, p2 = p1 + 4u * n1, p3 = p2 + 4u * n2, p4 = p3 + 4u * n3, p5 = p4 + 4u * n4;
+    uint32_t p6 = p5 + 4u * n5, p7 = p6 + 4u * n6;
     // The terms past the round chains: from `rounds` on.
-    uint32_t f0 = 0u, f1 = 0u, f2 = rounds, f3 = 0u, f4 = 0u, f5 = 0u, fr = 0u;
+    uint32_t f0 = 0u, f1 = 0u, f2 = rounds, f3 = 0u, f4 = 0u, f5 = 0u, f6 = 0u, f7 = 0u, fr = 0u;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u), why = U32(ch, at + 12u);
         if (why != 0u) {
@@ -1731,7 +1740,9 @@ DELTA_ONE(chains_finish)
             else if (l == 2u) U32(ch, p2 + 4u * f2++) = chain + x;
             else if (l == 3u) U32(ch, p3 + 4u * f3++) = chain + x;
             else if (l == 4u) U32(ch, p4 + 4u * f4++) = chain + x;
-            else U32(ch, p5 + 4u * f5++) = chain + x;
+            else if (l == 5u) U32(ch, p5 + 4u * f5++) = chain + x;
+            else if (l == 6u) U32(ch, p6 + 4u * f6++) = chain + x;
+            else U32(ch, p7 + 4u * f7++) = chain + x;
             for (uint32_t q = 0u; q < steps; q++) s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
             // Past the steps, its head: counted when its relation is (an aggregate's context's, and `min` and `max`'s
             // values', always: they project).
@@ -1754,6 +1765,8 @@ DELTA_ONE(chains_finish)
     U32(ch, CH_MAPS_AT) = maps;
     U32(ch, CH_AGGS_AT) = n4 + n5;
     U32(ch, CH_ALIST_AT) = p4;
+    U32(ch, CH_SAGGS_AT) = n6 + n7;
+    U32(ch, CH_SALIST_AT) = p6;
     if (fwhy != 0u) {
         U32(ch, CH_WHY_AT) = fwhy;
         I32(ch, CH_MODULE_AT) = fm;
@@ -2444,7 +2457,7 @@ UKL_INLINE void po_line(Kf k, Blk ch, Blk memo, CBlk rels, Blk sc, uint32_t x, u
     uint32_t term_at = U32(ch, o + 16u), wave = U32(ch, o + 20u), it = U32(ch, o + 36u), cn = U32(ch, o + 40u);
     uint32_t due = U32(memo, e + PO_ME_DUE);
     U32(memo, e + PO_ME_DUE) = PO_DUE_NONE;
-    if (wave == CH_WAVE_SINGLE || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) {
+    if (wave == CH_WAVE_SINGLE || wave == CH_WAVE_SINGLE_CONTEXT || wave == CH_WAVE_SINGLE_BODY || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) {
         U32(memo, e + PO_ME_STATE) = PO_PLANNED_NONE;
         return;
     }
@@ -2588,7 +2601,7 @@ UKL_INLINE void pl_fold(Kf k, CBlk ch, CBlk rels, Blk memo, uint32_t x) {
     uint32_t e = PO_MEMO_AT + PO_MEMO_ENTRY * x, o = U32(ch, U32(ch, CH_DIR_AT) + 4u * x);
     U32(memo, e + PO_ME_DUE) = PO_DUE_NONE;
     uint32_t term_at = U32(ch, o + 16u), wave = U32(ch, o + 20u), it = U32(ch, o + 36u), steps = U32(ch, o + 24u);
-    if (wave == CH_WAVE_SINGLE || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) return;
+    if (wave == CH_WAVE_SINGLE || wave == CH_WAVE_SINGLE_CONTEXT || wave == CH_WAVE_SINGLE_BODY || U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * it + 12u) != 0u) return;
     PoLine l = po_line_of(k, ch, rels, (CBlk)memo, x, o);
     if (l.ok == 0u) return;
     bool ran_now = pl_seen((CBlk)memo, e, 0u) != 0u;

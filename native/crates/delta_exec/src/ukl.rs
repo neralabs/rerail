@@ -921,13 +921,13 @@ fn chains_l0_case(dir: &mut Directory) -> Case {
 }
 
 /// Aggregates (R14, S3), each rule's parts lowered into chains of their own: `count`, `sum` and `min` over a body that
-/// binds its shared variable, and a `count` whose body tests one its context binds; then a rule refused for each of
-/// R14's reasons (an operator no aggregate has, a shared variable no context binds, a body over its own head, a
-/// single-file rule's aggregate).
+/// binds its shared variable, and a `count` whose body tests one its context binds; single-file rules' (a document's
+/// clauses' children counted, a child's rank among its siblings); and a rule refused for each of R14's reasons (an
+/// operator no aggregate has, a shared variable no context binds, a body over its own head).
 fn chains_aggs_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[
         ("a.rerail", "c(x, n) :- p(x), n = count : { q(x, y) }.\ns(x, t) :- p(x), t = sum y : { q(x, y) }.\nm(x, v) :- p(x), v = min y : { q(x, y) }.\nr(g, j, n) :- k(g, j), n = count : { k(g, i), i < j }.\n"),
-        ("b.rerail", "f(x, n) :- p(x), n = product y : { q(x, y) }.\nu(z, n) :- n = count : { q(x, _), x < z }.\nw(x, n) :- p(x), n = count : { w(x, _) }.\na(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.\n"),
+        ("b.rerail", "f(x, n) :- p(x), n = product y : { q(x, y) }.\nu(z, n) :- n = count : { q(x, _), x < z }.\nw(x, n) :- p(x), n = count : { w(x, _) }.\na(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.\nr(d, n, c) :- child(d, p, i, n), c = count : { child(d, p, j, _), j < i }.\n"),
     ])
 }
 
@@ -2968,6 +2968,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_ITEM_AGG_REC", ch_twin::ITEM_AGG_REC as usize),
         ("CH_AGGS_AT", ch_twin::CH_AGGS_AT),
         ("CH_ALIST_AT", ch_twin::CH_ALIST_AT),
+        ("CH_SAGGS_AT", ch_twin::CH_SAGGS_AT),
+        ("CH_SALIST_AT", ch_twin::CH_SALIST_AT),
         ("CH_ADESC_AT", ch_twin::CH_ADESC_AT),
         ("CH_NAGGS_AT", ch_twin::CH_NAGGS_AT),
         ("CH_PART_RULE", ch_twin::PART_RULE as usize),
@@ -2975,6 +2977,8 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_PART_BODY", ch_twin::PART_BODY as usize),
         ("CH_WAVE_CONTEXT", ch_twin::WAVE_CONTEXT as usize),
         ("CH_WAVE_BODY", ch_twin::WAVE_BODY as usize),
+        ("CH_WAVE_SINGLE_CONTEXT", ch_twin::WAVE_SINGLE_CONTEXT as usize),
+        ("CH_WAVE_SINGLE_BODY", ch_twin::WAVE_SINGLE_BODY as usize),
         ("CH_HEAD_AGG_SHIFT", ch_twin::HEAD_AGG_SHIFT as usize),
         ("CH_HEAD_AGG_MASK", ch_twin::HEAD_AGG_MASK as usize),
         ("CH_WH_EMPTY", ch_twin::WH_EMPTY as usize),
@@ -3032,7 +3036,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
         ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
-        ("CH_WHY_AGG_SINGLE", ch_twin::WHY_AGG_SINGLE as usize),
         ("CH_WHY_AGG_RECURSIVE", ch_twin::WHY_AGG_RECURSIVE as usize),
         ("CH_WHY_AGG_FORM", ch_twin::WHY_AGG_FORM as usize),
         ("CH_WHY_AGG_UNBOUND", ch_twin::WHY_AGG_UNBOUND as usize),

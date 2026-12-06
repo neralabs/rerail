@@ -177,12 +177,16 @@ pub const CH_AGGS_AT: usize = BODY_AT + 256;
 pub const CH_ALIST_AT: usize = BODY_AT + 260;
 pub const CH_ADESC_AT: usize = BODY_AT + 264;
 pub const CH_NAGGS_AT: usize = BODY_AT + 268;
+/// A single-file rule's aggregates' chains: their list's length and place (the contexts' chains, then the bodies'),
+/// run a document at a time before the single-file chains (S4).
+pub const CH_SAGGS_AT: usize = BODY_AT + 272;
+pub const CH_SALIST_AT: usize = BODY_AT + 276;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
 pub const CH_LSYMS_AT: usize = BODY_AT + 288;
-const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT && CH_NAGGS_AT < CH_LSYMS_AT);
+const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT && CH_SALIST_AT < CH_LSYMS_AT);
 /// The names a call of a function may use (`functions::names`, the language's): each one's symbol (0: an atom the
 /// atoms lack), then its words (`functions::name_words`), `CH_FN_BYTES` a name.
 pub const CH_FNS_AT: usize = CH_LSYMS_AT + 4 * (KINDS + FIELDS);
@@ -257,6 +261,15 @@ pub const WAVE_RECHECK: u32 = 2;
 /// heads are the aggregate's relations (`agg_rel`).
 pub const WAVE_CONTEXT: u32 = 3;
 pub const WAVE_BODY: u32 = 4;
+/// A single-file rule's aggregate's context's chain and its body's: single-file chains, run over each document before
+/// the single-file chains (S4); their heads the document's `C`, `G` or `M`.
+pub const WAVE_SINGLE_CONTEXT: u32 = 5;
+pub const WAVE_SINGLE_BODY: u32 = 6;
+
+/// Whether wave `w` is the single-file wave's: a rule's own chain, or its aggregates' (none of them planned).
+pub const fn single_wave(w: u32) -> bool {
+    matches!(w, WAVE_SINGLE | WAVE_SINGLE_CONTEXT | WAVE_SINGLE_BODY)
+}
 
 pub const TAG_BIND: u32 = 1;
 pub const TAG_READ: u32 = 2;
@@ -326,17 +339,15 @@ pub const WHY_NEG_RECURSIVE: u32 = 9;
 pub const WHY_FN_UNKNOWN: u32 = 10;
 /// A function's call whose arguments no earlier step binds, and that no inverse reads from its result.
 pub const WHY_FN_UNBOUND: u32 = 11;
-/// An aggregate in a single-file rule: a single-file cone runs it whole (R16).
-pub const WHY_AGG_SINGLE: u32 = 12;
 /// An aggregate whose body or context reaches its rule's recursive part (not stratified, as `WHY_NEG_RECURSIVE`).
-pub const WHY_AGG_RECURSIVE: u32 = 13;
+pub const WHY_AGG_RECURSIVE: u32 = 12;
 /// An aggregate of no form R14 maintains (`join`, `product`, `mean`).
-pub const WHY_AGG_FORM: u32 = 14;
+pub const WHY_AGG_FORM: u32 = 13;
 /// An aggregate's shared variable that neither its body nor the rule's other literals bind.
-pub const WHY_AGG_UNBOUND: u32 = 15;
+pub const WHY_AGG_UNBOUND: u32 = 14;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 16] = [
+pub const WHY: [&str; 15] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -349,7 +360,6 @@ pub const WHY: [&str; 16] = [
     "a negation of its own recursive part (recursion through negation: not stratified)",
     "a call of no function the table holds (the tape's are R15's, the world's R19's)",
     "a function's call whose arguments no earlier step binds",
-    "an aggregate in a single-file rule (R16: a single-file cone runs it whole)",
     "an aggregate of its own recursive part (recursion through an aggregate: not stratified)",
     "an aggregate of no form R14 maintains (join, product, mean)",
     "an aggregate's shared variable that neither its body nor its rule's other literals bind",
@@ -643,7 +653,8 @@ fn records(ch: &[u8], item: usize) -> (usize, usize) {
 /// step that reads a relation; a body's the same, its context's literal `C` among them. Why it is refused (0: not).
 /// The work is the rule's size: its steps, each against its steps' columns a few times over (no data's).
 #[allow(clippy::too_many_lines)]
-fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize, m: i64, rule: i64) -> u32 {
+#[allow(clippy::too_many_arguments)]
+fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize, m: i64, rule: i64, single: bool) -> u32 {
     if n > MAX_AGGS {
         return WHY_TOO_LONG;
     }
@@ -747,9 +758,9 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
             if tmask & !cmask != 0 {
                 return WHY_AGG_UNBOUND;
             }
-            cchains = 1 + keys.iter().filter(|&&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && !reads_none(names, k.get(STEP, id, 4))).count() as u32;
+            cchains = if single { 1 } else { 1 + keys.iter().filter(|&&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && !reads_none(names, k.get(STEP, id, 4))).count() as u32 };
         }
-        let bchains = 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32;
+        let bchains = if single { 1 } else { 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32 };
         for (at, v) in [(AR_NX, nx as u32), (AR_CMASK, cmask), (AR_TMASK, tmask), (AR_CCHAINS, cchains), (AR_BCHAINS, bchains)] {
             set_word::<u32>(ch, r + at, v);
         }
@@ -1045,22 +1056,22 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], item: usize) -> Meas
         why = WHY_TOO_LONG;
     } else if head > MAX_ARITY && why == 0 {
         why = WHY_TOO_WIDE;
-    } else if recs.1 > 0 && single && why == 0 {
-        why = WHY_AGG_SINGLE;
     }
     if why == 0 && recs.1 > 0 {
-        why = analyse(k, names, ch, recs.0, recs.1, m, rule);
+        why = analyse(k, names, ch, recs.0, recs.1, m, rule, single);
     }
     if why != 0 {
         return Measure { why, ..Measure::default() };
     }
     let (s, cols, traces, terms) = part_sizes(k, names, ch, m, rule, PART_RULE, 0, recs);
-    if single {
-        return Measure { words: chain_words(s, cols, head) as u32, chains: 1, steps: s as u32, traces, why: 0 };
-    }
-    // The cold chain, a term each, and the recheck chain (its given step and its end one step more: every chain of the
-    // rule takes its room); then each aggregate's context's chains and its body's.
-    let mut r = Measure { words: chain_words(s + 1, cols, head) as u32, chains: 2 + terms, steps: s as u32 + 1, traces, why: 0 };
+    // A single-file rule: its one chain. A cross-file rule: the cold chain, a term each, and the recheck chain (its
+    // given step and its end one step more: every chain of the rule takes its room). Then each aggregate's context's
+    // chains and its body's (a single-file rule's: one each).
+    let mut r = if single {
+        Measure { words: chain_words(s, cols, head) as u32, chains: 1, steps: s as u32, traces, why: 0 }
+    } else {
+        Measure { words: chain_words(s + 1, cols, head) as u32, chains: 2 + terms, steps: s as u32 + 1, traces, why: 0 }
+    };
     for a in 0..recs.1 {
         let g = recs.0 + AGG_BYTES * a;
         for (part, chains, head) in [(PART_CONTEXT, ar(ch, g, AR_CCHAINS), ar(ch, g, AR_CMASK).count_ones() as usize), (PART_BODY, ar(ch, g, AR_BCHAINS), ar(ch, g, AR_NX) as usize + 1)] {
@@ -1189,7 +1200,7 @@ pub const fn key_order() -> Order {
 fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize, ord: Option<&Order>) -> u32 {
     let Some(rv) = Rv::of(k, names, b, item, c) else { return 0 };
     let (m, rule, n) = (rv.m, rv.rule, rv.n);
-    let single = rv.part == PART_RULE && single_file(k, names, m, rule);
+    let single = single_file(k, names, m, rule);
     let (head, head_arity, head_agg) = (rv.head_rel(b), rv.head_arity(b), rv.head_agg(b));
     let mut w = W { b, o };
     // The term's step, and its place in key order.
@@ -1205,6 +1216,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     // A cross-file rule's last chain rechecks its head's candidates: the head given, then the body over the after side.
     let recheck = rv.part == PART_RULE && !single && rv.c == reads + 1;
     let wave = match rv.part {
+        PART_CONTEXT if single => WAVE_SINGLE_CONTEXT,
+        PART_BODY if single => WAVE_SINGLE_BODY,
         PART_CONTEXT => WAVE_CONTEXT,
         PART_BODY => WAVE_BODY,
         _ if single => WAVE_SINGLE,
@@ -1535,7 +1548,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
         }
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT, CH_AGGS_AT, CH_NAGGS_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT, CH_AGGS_AT, CH_NAGGS_AT, CH_SAGGS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -1996,8 +2009,9 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             }
         }
         // Each list's room, back to back in the single-file list's: its chains counted first; the round chains among
-        // the terms, first in their list; the aggregates' contexts' chains, then their bodies' (R14), one list.
-        let (mut counts, mut rounds) = ([0u32; 6], 0u32);
+        // the terms, first in their list; the aggregates' contexts' chains, then their bodies' (R14), one list; and a
+        // single-file rule's aggregates' the same, one list.
+        let (mut counts, mut rounds) = ([0u32; 8], 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -2011,12 +2025,12 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 }
             }
         }
-        let mut places = [slist; 6];
-        for l in 1..6 {
+        let mut places = [slist; 8];
+        for l in 1..8 {
             places[l] = places[l - 1] + 4 * counts[l - 1] as usize;
         }
         // The terms past the round chains: from `rounds` on.
-        let mut filled = [0u32; 6];
+        let mut filled = [0u32; 8];
         let mut filled_rounds = 0u32;
         let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
         let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
@@ -2074,6 +2088,8 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u32>(ch, CH_MAPS_AT, maps);
         set_word::<u32>(ch, CH_AGGS_AT, counts[4] + counts[5]);
         set_word::<u32>(ch, CH_ALIST_AT, places[4] as u32);
+        set_word::<u32>(ch, CH_SAGGS_AT, counts[6] + counts[7]);
+        set_word::<u32>(ch, CH_SALIST_AT, places[6] as u32);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -2235,7 +2251,7 @@ fn aggregates_own(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
 /// Whether the chain at byte `o`, an aggregate's context's or body's, has a counted head (R14): a context's `C`, and
 /// `min` and `max`'s `M` (each projects its rows; `count` and `sum`'s rows are each a binding, which `group` sums).
 fn part_counted(ch: &[u8], o: usize) -> bool {
-    word::<u32>(ch, o + 20) == WAVE_CONTEXT || matches!((word::<u32>(ch, head_of(ch, o) + 12) & HEAD_AGG_MASK) >> HEAD_AGG_SHIFT, AGG_MIN | AGG_MAX)
+    matches!(word::<u32>(ch, o + 20), WAVE_CONTEXT | WAVE_SINGLE_CONTEXT) || matches!((word::<u32>(ch, head_of(ch, o) + 12) & HEAD_AGG_MASK) >> HEAD_AGG_SHIFT, AGG_MIN | AGG_MAX)
 }
 
 /// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
@@ -2300,13 +2316,16 @@ fn round_chain(ch: &mut [u8], rules: usize, dir: usize, o: usize) -> bool {
     source == head || reaches(ch, rules, dir, source, head)
 }
 
-/// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
+/// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains,
+/// 4 and 5 the aggregates' contexts' and bodies' chains, 6 and 7 a single-file rule's aggregates' (R14).
 fn list_of(ch: &[u8], o: usize) -> usize {
     match word::<u32>(ch, o + 20) {
         WAVE_SINGLE => 0,
         WAVE_RECHECK => 3,
         WAVE_CONTEXT => 4,
         WAVE_BODY => 5,
+        WAVE_SINGLE_CONTEXT => 6,
+        WAVE_SINGLE_BODY => 7,
         _ if word::<u32>(ch, o + 16) == NONE32 => 1,
         _ => 2,
     }
@@ -3115,7 +3134,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let e = MEMO_AT + MEMO_ENTRY * x;
         let due = word::<u32>(memo, e + ME_DUE);
         set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
-        if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
+        if single_wave(wave) || item(ch, it).2 != 0 {
             set_word::<u32>(memo, e + ME_STATE, PLANNED_NONE);
             continue;
         }
@@ -3271,7 +3290,7 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let o = chain_at(ch, x);
         let w = |i: usize| word::<u32>(ch, o + 4 * i);
         let (m, term_at, wave, it, steps, cn) = (w(0) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize, w(10));
-        if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
+        if single_wave(wave) || item(ch, it).2 != 0 {
             continue;
         }
         let Some(rv) = Rv::of(&k, &names, ch, it, cn) else { continue };

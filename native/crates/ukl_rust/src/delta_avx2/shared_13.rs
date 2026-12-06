@@ -685,6 +685,48 @@ pub(super) unsafe fn i3743a8111a6dfa94(l: &Launch, lid0: u32, x0: *const u8, x1:
 	return res;
 }
 
+/// `ch_list_of`.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i376d55d81884db74(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32) -> u32 {
+	let mut x2: u32 = 0;
+	let mut live = k;
+	let mut res: u32 = 0;
+	if !any(&live) { return res; }
+	x2 = (x0.wrapping_add((x1.wrapping_add(20u32) as u64) as usize) as *const u32).read_unaligned();
+	if ((x2) == (0u32)) {
+		res = 0u32;
+		return res;
+	}
+	if ((x2) == (2u32)) {
+		res = 3u32;
+		return res;
+	}
+	if ((x2) == (3u32)) {
+		res = 4u32;
+		return res;
+	}
+	if ((x2) == (4u32)) {
+		res = 5u32;
+		return res;
+	}
+	if ((x2) == (5u32)) {
+		res = 6u32;
+		return res;
+	}
+	if ((x2) == (6u32)) {
+		res = 7u32;
+		return res;
+	}
+	let t0: u32;
+	if (((x0.wrapping_add((((x1).wrapping_add(16u32)) as u64) as usize) as *const u32).read_unaligned()) == (4294967295u32)) {
+		t0 = 1u32;
+	} else {
+		t0 = 2u32;
+	}
+	res = t0;
+	return res;
+}
+
 /// `probe_cmp_at`.
 #[inline]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
