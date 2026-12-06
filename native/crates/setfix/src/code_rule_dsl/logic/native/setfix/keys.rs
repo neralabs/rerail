@@ -260,14 +260,19 @@ impl RowSet {
             return None;
         }
         debug_assert_eq!(h, rerail_blocks::key_hash(row), "a row's hash");
-        let (mask, tag) = (self.places() - 1, RowSet::tag(h));
+        let slots: &[u32] = &self.slots;
+        let places = slots.len() / ROW_SLOT;
+        debug_assert!(places.is_power_of_two() && slots.len() == places * ROW_SLOT);
+        let (mask, tag) = (places - 1, RowSet::tag(h));
         let mut s = RowSet::home(tag) & mask;
+        let ptr = slots.as_ptr();
         loop {
-            let id = self.slots[s * ROW_SLOT];
+            // SAFETY: `s <= mask < places` and `slots.len() == places * ROW_SLOT` (ROW_SLOT == 2).
+            let (id, slot_tag) = unsafe { (*ptr.add(s * ROW_SLOT), *ptr.add(s * ROW_SLOT + 1)) };
             if id == EMPTY {
                 return None;
             }
-            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
+            if slot_tag == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
                 return Some(id);
             }
             s = (s + 1) & mask;
@@ -282,12 +287,29 @@ impl RowSet {
     }
 
     /// Rows `from..from + tags.len()` put in, each by its hash's tag (`tag`), made as it was derived: none read.
+    /// Uses an 8-ahead software prefetch pipeline to hide L2/L3 cache misses across large open-addressed tables.
     pub(super) fn insert_tagged<D: RowData + ?Sized>(&mut self, data: &D, k: usize, from: u32, tags: &[u32]) {
         self.reserve(data, k, tags.len());
-        for (i, &t) in tags.iter().enumerate() {
-            self.place(t, from + i as u32);
+        const PF: usize = 8;
+        let slots: &mut [u32] = &mut self.slots;
+        let places = slots.len() / ROW_SLOT;
+        debug_assert!(places.is_power_of_two() && slots.len() == places * ROW_SLOT);
+        let mask = places - 1;
+        let ptr = slots.as_mut_ptr();
+        let n = tags.len();
+        for i in 0..n.min(PF) {
+            let s = RowSet::home(tags[i]) & mask;
+            prefetch(ptr.wrapping_add(s * ROW_SLOT));
         }
-        self.rows += tags.len();
+        for i in 0..n {
+            if i + PF < n {
+                let ps = RowSet::home(tags[i + PF]) & mask;
+                prefetch(ptr.wrapping_add(ps * ROW_SLOT));
+            }
+            // SAFETY: `mask + 1 == places` and `slots.len() == places * ROW_SLOT`.
+            unsafe { Self::place_raw(ptr, mask, tags[i], from + i as u32) };
+        }
+        self.rows += n;
     }
 
     /// A tag's first slot (of every slot, before the mask): from the tag alone, so a table grows with no row read.
@@ -296,18 +318,29 @@ impl RowSet {
         rerail_join_classes::parts::row_home(tag)
     }
 
-    fn place(&mut self, tag: u32, id: u32) {
-        let mask = self.places() - 1;
+    #[inline(always)]
+    unsafe fn place_raw(ptr: *mut u32, mask: usize, tag: u32, id: u32) {
         let mut s = RowSet::home(tag) & mask;
-        while self.slots[s * ROW_SLOT] != EMPTY {
-            s = (s + 1) & mask;
+        unsafe {
+            while *ptr.add(s * ROW_SLOT) != EMPTY {
+                s = (s + 1) & mask;
+            }
+            *ptr.add(s * ROW_SLOT) = id;
+            *ptr.add(s * ROW_SLOT + 1) = tag;
         }
-        // A row's slot written where it lies.
-        self.slots[s * ROW_SLOT..s * ROW_SLOT + ROW_SLOT].copy_from_slice(&[id, tag]);
+    }
+
+    #[inline]
+    fn place(&mut self, tag: u32, id: u32) {
+        let slots: &mut [u32] = &mut self.slots;
+        let places = slots.len() / ROW_SLOT;
+        debug_assert!(places.is_power_of_two() && slots.len() == places * ROW_SLOT);
+        // SAFETY: `places - 1` bounds every probe index inside `slots`.
+        unsafe { Self::place_raw(slots.as_mut_ptr(), places - 1, tag, id) };
     }
 
     /// Room for `extra` more rows of `data`: past half full, every row placed again in a table of room for them, in
-    /// their relation's block (`RowData::home`).
+    /// their relation's block (`RowData::home`). Uses an 8-slot prefetch ring during rehash.
     pub(super) fn reserve<D: RowData + ?Sized>(&mut self, data: &D, k: usize, extra: usize) {
         let need = self.rows + extra;
         // Its relation's rows moved to another block (their tail past its room): placed again there.
@@ -321,8 +354,35 @@ impl RowSet {
         let old = std::mem::replace(&mut self.slots, slots);
         // Each placed again by its tag: no row read.
         let _ = k;
-        for w in old.as_chunks::<ROW_SLOT>().0.iter().filter(|w| w[0] != EMPTY) {
-            self.place(w[1], w[0]);
+        let dst: &mut [u32] = &mut self.slots;
+        let mask = places - 1;
+        let ptr = dst.as_mut_ptr();
+        const RING: usize = 8;
+        let mut ring = [(0u32, 0u32); RING];
+        let mut rlen = 0usize;
+        let mut rpos = 0usize;
+        for w in old.as_chunks::<ROW_SLOT>().0 {
+            let id = w[0];
+            if id == EMPTY {
+                continue;
+            }
+            let tag = w[1];
+            prefetch(ptr.wrapping_add((RowSet::home(tag) & mask) * ROW_SLOT));
+            if rlen == RING {
+                let (pid, ptag) = ring[rpos];
+                // SAFETY: `mask + 1 == places` and `dst.len() == places * ROW_SLOT`.
+                unsafe { Self::place_raw(ptr, mask, ptag, pid) };
+                ring[rpos] = (id, tag);
+                rpos = (rpos + 1) & (RING - 1);
+            } else {
+                ring[rlen] = (id, tag);
+                rlen += 1;
+            }
+        }
+        for i in 0..rlen {
+            let (pid, ptag) = ring[(rpos + i) & (RING - 1)];
+            // SAFETY: `mask + 1 == places` and `dst.len() == places * ROW_SLOT`.
+            unsafe { Self::place_raw(ptr, mask, ptag, pid) };
         }
     }
 }
