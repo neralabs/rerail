@@ -941,8 +941,8 @@ pub mod held;
 /// Component/cone planning before asking executors (S4d6b).
 pub mod comp;
 mod order;
-pub use comp::{PlannedComp, plan_component, plan_component_with_roles};
-pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, plan_writes, writer_at};
+pub use comp::{PlannedComp, plan_component, plan_component_exec, plan_component_with_roles};
+pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, order_plan_exec, plan_writes, writer_at};
 
 #[cfg(test)]
 mod tests;

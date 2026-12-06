@@ -357,6 +357,12 @@ impl FlatChunk {
     }
 }
 
+thread_local! {
+    /// Per-thread pool of reusable `ChunkBuf` backing buffers, avoiding repeated 16–32 KB heap alloc + zero-fill
+    /// across pipelines and nested probe steps.
+    static CHUNK_POOL: std::cell::RefCell<Vec<Vec<i64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Safe RAII owner of a `FlatChunk`'s columnar backing storage.
 pub struct ChunkBuf {
     data: Vec<i64>,
@@ -366,7 +372,11 @@ pub struct ChunkBuf {
 impl ChunkBuf {
     pub fn new(nslots: usize) -> Self {
         let slots = nslots.max(1);
-        let mut data = vec![0i64; slots * CHUNK];
+        let need = slots * CHUNK;
+        let mut data = CHUNK_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+        if data.len() < need {
+            data.resize(need, 0);
+        }
         let chunk = FlatChunk {
             cols: data.as_mut_ptr(),
             live: [0; LIVE_WORDS],
@@ -385,6 +395,24 @@ impl ChunkBuf {
     pub fn as_chunk_mut(&mut self) -> &mut FlatChunk {
         self.chunk.cols = self.data.as_mut_ptr();
         &mut self.chunk
+    }
+}
+
+impl Drop for ChunkBuf {
+    fn drop(&mut self) {
+        const MAX_POOL: usize = 16;
+        const MAX_KEEP: usize = 64 * CHUNK;
+        let cap = self.data.capacity();
+        if cap == 0 || cap > MAX_KEEP {
+            return;
+        }
+        let buf = std::mem::take(&mut self.data);
+        let _ = CHUNK_POOL.try_with(|p| {
+            let mut pool = p.borrow_mut();
+            if pool.len() < MAX_POOL {
+                pool.push(buf);
+            }
+        });
     }
 }
 

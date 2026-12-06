@@ -36,8 +36,8 @@ fn switch_default_on(name: &str) -> bool {
     )
 }
 
-pub(super) fn class_exec_on() -> bool {
-    switch_on("RERAIL_CLASS_EXEC")
+pub(super) fn class_exec_any_on() -> bool {
+    switch_default_on("RERAIL_CLASS_EXEC")
 }
 
 pub(super) fn cone_exec_on() -> bool {
@@ -78,15 +78,11 @@ pub(super) fn cone_gpu_fraction() -> f32 {
 }
 
 pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassExecutor {
-    if class_exec_on() {
-        let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
-        ce.allow_requests = allow_requests;
-        ce.gpu_fraction = cone_gpu_fraction();
-        ce.auto_hybrid = cone_hybrid_auto();
-        ce
-    } else {
-        rerail_class_exec::ClassExecutor::declining()
-    }
+    let mut ce = rerail_class_exec::ClassExecutor::executing(jit_registry());
+    ce.allow_requests = allow_requests;
+    ce.gpu_fraction = cone_gpu_fraction();
+    ce.auto_hybrid = cone_hybrid_auto();
+    ce
 }
 
 pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {

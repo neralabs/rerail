@@ -4519,13 +4519,19 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
                 let ce_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok();
-                let ask_class = matches!(ce_mode.as_deref(), Some("on" | "1" | "true" | "count" | "declining"));
+                let nonrec_default = ce_mode.is_none()
+                    && s.probes.is_empty()
+                    && s.ngates == 0
+                    && !s.sql_probe.iter().any(|p| *p);
+                let need_chains = matches!(ce_mode.as_deref(), Some("count" | "declining"));
+                let ask_class = nonrec_default
+                    || matches!(ce_mode.as_deref(), Some("on" | "1" | "true" | "count" | "declining"));
                 if ask_class {
-                    s.planned = self.plan_before_ask(&s.spec);
+                    s.planned = self.plan_before_ask(&s.spec, need_chains);
                 }
                 let has_plan = s.planned.is_some();
                 self.specd = Some(s);
-                let out = self.ask_executors(scc, rules, &joins, has_plan, ce_mode.as_deref());
+                let out = self.ask_executors(scc, rules, &joins, has_plan, ce_mode.as_deref(), nonrec_default);
                 self.specd = None;
                 out
             }
@@ -4583,7 +4589,7 @@ impl<'a> Run<'a, '_> {
     }
 
     /// Plans component `spec` before asking executors (S4d6b), over `Held` and `Atoms` with no setfix code.
-    fn plan_before_ask(&self, spec: &super::native::component::spec::Spec) -> Option<rerail_exec::plan_at::PlannedComp> {
+    fn plan_before_ask(&self, spec: &super::native::component::spec::Spec, need_chains: bool) -> Option<rerail_exec::plan_at::PlannedComp> {
         if !self.fx().direct {
             return None;
         }
@@ -4591,7 +4597,11 @@ impl<'a> Run<'a, '_> {
         let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
         let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
-        rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
+        if need_chains {
+            rerail_exec::plan_at::plan_component(spec, &mut facts, rerail_class_exec::CLASS_LIMITS).ok()
+        } else {
+            rerail_exec::plan_at::plan_component_exec(spec, &mut facts, rerail_class_exec::CLASS_LIMITS, None).ok()
+        }
     }
 
     /// Attempts to fuse and execute a multi-stratum convex `cone` as a single `ClassExecutor` cone
@@ -4635,7 +4645,7 @@ impl<'a> Run<'a, '_> {
         let mut specs = Vec::with_capacity(cone.strata.len());
         let mut ran_keys: Vec<PlanKey> = Vec::new();
         let mut ok = true;
-        with_speculative_plans(|| -> Result<()> {
+        let (spec_res, spec_plans) = with_speculative_plans_capturing(|| -> Result<()> {
             for (&m, (scc, rules)) in cone.strata.iter().zip(members) {
                 match self.setfix_spec(scc, rules)? {
                     Specced::Made(specd) => {
@@ -4654,7 +4664,8 @@ impl<'a> Run<'a, '_> {
                 }
             }
             Ok(())
-        })?;
+        });
+        spec_res?;
         for rel in &temp_added {
             if !ended_rels.contains(rel) {
                 self.native_rels.remove(rel);
@@ -4678,7 +4689,7 @@ impl<'a> Run<'a, '_> {
             let mut ctx = PlannerCtx { atoms, switches: rerail_exec::plan_at::Switches::from_env() };
             let held = rerail_exec::plan_at::held::Held::of(self.db.data());
             let mut facts = rerail_exec::plan_at::held::RunFacts::new(held, Some(self.db), &mut ctx);
-            match rerail_exec::plan_at::plan_component_with_roles(&encoded, &mut facts, rerail_class_exec::CLASS_LIMITS, Some(&fused.roles)) {
+            match rerail_exec::plan_at::plan_component_exec(&encoded, &mut facts, rerail_class_exec::CLASS_LIMITS, Some(&fused.roles)) {
                 Ok(p) => p,
                 Err(_) => return Ok((false, already_ended)),
             }
@@ -4689,6 +4700,7 @@ impl<'a> Run<'a, '_> {
         };
         match prep.run(self) {
             Ok(rerail_exec::Ran::Done) => {
+                spec_plans.commit();
                 for key in ran_keys {
                     Model::ran(key, 1.0);
                 }
@@ -4700,14 +4712,15 @@ impl<'a> Run<'a, '_> {
     }
 
     /// The executors, asked in order with the stratum's plan (the Class Executor plan, S2–S8):
-    /// when `RERAIL_CLASS_EXEC=on`, class executor runs strata directly before setfix; when `count`/`declining`,
-    /// class executor computes S4d6c signatures & unfit/unbuilt counts and declines; by default setfix runs directly
-    /// without paying for pre-ask `plan_component` + signature work that would be discarded.
-    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool, ce_mode: Option<&str>) -> Result<Native<Self>> {
+    /// by default, non-recursive strata (`nonrec_default`) run through class executor before setfix while recursive
+    /// strata stay on setfix; `RERAIL_CLASS_EXEC=on` runs all strata through class executor, `off` forces setfix
+    /// everywhere, and `count`/`declining` computes S4d6c signatures & unfit/unbuilt counts and declines.
+    fn ask_executors(&mut self, scc: &super::front::CompAt, rules: &[RuleKey], joins: &[PlanJoin], has_plan: bool, ce_mode: Option<&str>, nonrec_default: bool) -> Result<Native<Self>> {
         let setfix = Setfix { scc, rules };
         let class_exec = match ce_mode {
             Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
             Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
+            None if nonrec_default => Some(class_run::class_executor(true)),
             _ => None,
         };
         let empty_orders = rerail_exec::OrderPlan::default();
@@ -9236,7 +9249,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let (mut clean_strata, mut held_again, mut held_rows) = (0usize, 0usize, 0usize);
     // Prime `RunAtoms` on the main connection before any `Strand` job runs so worker threads (`Db::detached`, no SQL)
     // always find the cached `Arc<Atoms>` for `ClassExecutor` and fused cone execution.
-    if class_run::class_exec_on() || cone_exec_on {
+    if class_run::class_exec_any_on() || cone_exec_on {
         let _ = run.run_atoms();
     }
     // Deferred cone strata not yet executed (held back from `ReadsLeft::passed` and `Board::advance` until their exit
