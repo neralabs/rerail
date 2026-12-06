@@ -37,6 +37,7 @@ pub mod slice {
         count_eq_u8 as count_byte_slice,
         find_crlf_masks_u8,
         find_eq_masks_u8,
+        try_stage1_ascii128_masks,
     };
 
     /// Scan `src` for any byte in `delims` (`delims.len() <= 16`), writing matched offsets into `out`.
