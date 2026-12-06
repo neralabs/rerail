@@ -604,6 +604,9 @@ impl P<'_> {
     /// `name`, `return_type`, `body`). Other forms are refused.
     fn given_rest(&mut self) -> R<()> {
         self.tk(K::TGiven)?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         let named = Self::is_name(self.tok()) && !self.tok().nl;
         if named && self.is_op_at(1, op::COLON) {
             self.identifier(f::NAME)?;

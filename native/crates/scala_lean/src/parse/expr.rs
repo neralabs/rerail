@@ -193,6 +193,9 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
+                    if self.is_word(w::UNDERSCORE) && !self.tok().nl {
+                        return self.refuse();
+                    }
                     let r = self.suffixes(m, n)?;
                     self.t.unmark(m);
                     return Ok(r);
@@ -260,6 +263,9 @@ impl P<'_> {
                     n = self.close(x);
                     continue;
                 }
+                if self.t.kind_at(n) == K::AscriptionExpression {
+                    return self.refuse();
+                }
                 self.t.refield(n, f::NONE);
                 let x = self.t.wrap(m, K::AscriptionExpression, f::NONE);
                 self.tk(K::TColon)?;
@@ -277,7 +283,10 @@ impl P<'_> {
                     self.tk(K::TStar)?;
                     self.close(r);
                 } else {
-                    self.param_type(f::TYPE)?;
+                    let ty = self.param_type(f::TYPE)?;
+                    if self.t.kind_at(ty) == K::FunctionType {
+                        return self.refuse();
+                    }
                 }
                 n = self.close(x);
                 continue;

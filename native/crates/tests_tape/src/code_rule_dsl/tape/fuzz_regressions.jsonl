@@ -227,3 +227,9 @@
 {"id":"rust-lean-impl-double-bang-no-for","dialect":"rust","issue":"rust_lean impl_item() accepted negative 'impl !' without 'for Type' on 'impl !!{}'","text":"// only otypeute)) }a comment\n//! inner doc\n/// otypeute)) } }\nimpl !!{}"}
 {"id":"rust-lean-const-keyword-param-type","dialect":"rust","issue":"rust_lean type_atom() fell through to type_path() for hard keyword 'const' on 'fn f(const) {}'","text":"\ufeff  #![a]\nfn f(const) {}\n"}
 {"id":"scala-lean-empty-extension-definition","dialect":"scala","issue":"scala_lean extension_rest() accepted extension with zero parameter clauses and empty indented body at EOF on '@n\\nextension\\n'","text":"@n\nextension\n"}
+{"id":"c-lean-cpp-decimal-p-not-hex-exponent","dialect":"cpp","issue":"c_lean number_end() consumed 'p000' as hex exponent on decimal '00p000_' instead of leaving literal_suffix","text":" ;00_;00p000_;00_00or;"}
+{"id":"css-lean-bare-exponent-float-value","dialect":"css","issue":"css_lean parsed 'e1' as plain_value where tree-sitter-css float_value matches bare exponent without leading digits","text":"*, *::before { box-sizing: border-box; }\n.ow > * { flx: e1 1b; }\n"}
+{"id":"scala-lean-chained-ascription","dialect":"scala","issue":"scala_lean allowed chained ascription_expression on 'i:ni:o:b' where tree-sitter-scala does not","text":"i:ni:o:b"}
+{"id":"scala-lean-ascription-function-type-arrow","dialect":"scala","issue":"scala_lean wrapped 't=>U' in function_type inside ascription_expression on 'tii:t=>U' where tree-sitter-scala uses flat ascriptionArrowTail","text":"tii:t=>U"}
+{"id":"scala-lean-macro-body-wildcard","dialect":"scala","issue":"scala_lean wrapped macro_body in method_value on 'macro &_\\n' instead of refusing","text":"macro &_\n"}
+{"id":"scala-lean-given-newline","dialect":"scala","issue":"scala_lean accepted newline directly after 'given' in given_rest() on 'given\\nim'","text":"given\nim"}

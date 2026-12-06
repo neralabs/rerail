@@ -1242,6 +1242,14 @@ impl<'a> P<'a> {
                 self.number(true)
             }
             _ => {
+                // `tree-sitter-css`'s `float_value` regex (`[+-]?\d*(\.\d+)?([eE][+-]?\d+)?`)
+                // matches bare exponents like `e1` / `E-2` with no leading digits.
+                if matches!(c, b'e' | b'E')
+                    && (self.byte(s + 1).is_ascii_digit()
+                        || (matches!(self.byte(s + 1), b'+' | b'-') && self.byte(s + 2).is_ascii_digit()))
+                {
+                    return Err(Refusal::Parse(s as u32));
+                }
                 let ie = self.identifier_end(s)?;
                 let pe = self.plain_value_end(s)?;
                 match (ie, pe) {

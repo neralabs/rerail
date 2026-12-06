@@ -972,9 +972,10 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
     let hexd = |c: u8| c.is_ascii_hexdigit();
     let dec = |c: u8| c.is_ascii_digit();
     let (c0, c1) = (at(s), at(s + 1));
+    let is_hex = c0 == b'0' && matches!(c1, b'x' | b'X');
     // `0x`/`0b` with no digit after: in C++, `0` and a user-defined literal's suffix (tree-sitter-cpp's
     // longest match); in C, `0` followed by a word byte (refused below).
-    let mut i = if c0 == b'0' && matches!(c1, b'x' | b'X') {
+    let mut i = if is_hex {
         digits(src, s + 2, hexd).unwrap_or(if at(s + 2) == b'.' && hexd(at(s + 3)) { s + 2 } else { s + 1 })
     } else if c0 == b'0' && matches!(c1, b'b' | b'B') {
         digits(src, s + 2, dec).unwrap_or(s + 1)
@@ -989,11 +990,12 @@ pub fn number_end(src: &[u8], s: usize, cpp: bool) -> R<usize> {
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
     }
     // The longest match: a hex run's last `e`/`p` is the exponent's where a sign and a digit
-    // follow it (`1.5E-3`, `0x1e+5`).
+    // follow it (`1.5E-3`, `0x1e+5`). In C++, `p`/`P` binary exponents only apply to hex numbers
+    // (decimal `00p000_` is `00` + user-defined literal suffix `p000_`).
     if matches!(at(i), b'+' | b'-') && i > s && matches!(src[i - 1], b'e' | b'E' | b'p' | b'P') && hexd(at(i + 1)) {
         is_float = true;
         i = digits(src, i + 1, hexd).unwrap_or(i + 1);
-    } else if matches!(at(i), b'e' | b'E' | b'p' | b'P') {
+    } else if if cpp { matches!(at(i), b'e' | b'E') || (is_hex && matches!(at(i), b'p' | b'P')) } else { matches!(at(i), b'e' | b'E' | b'p' | b'P') } {
         let k = if matches!(at(i + 1), b'+' | b'-') { i + 2 } else { i + 1 };
         if let Some(e) = digits(src, k, if cpp { dec } else { hexd }) {
             is_float = true;
