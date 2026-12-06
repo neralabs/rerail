@@ -487,31 +487,30 @@ rf_base_class(c, i, q) :- rf_base_spelled(c, i, b), rf_class_own(_, b, q).
 .decl rf_order(c: symbol, b: symbol, route: rf_shortlex<>) cross_file widen 64
 rf_order(c, c, "") :- rf_class_name(_, c).
 rf_order(c, b, r) :- rf_order(c, x, r0), rf_base_class(x, i, b), r = @concat(r0, @printf("%06d.", i)).
-// rf_method(c, f, d, route): class b at route of c's order has function f (definition d).
-.decl rf_method_at(c: symbol, f: symbol, route: symbol) cross_file
-rf_method_at(c, f, r) :- rf_order(c, b, r), rf_member_fn(b, f).
-.decl rf_member_fn(b: symbol, f: symbol) cross_file
-rf_member_fn(b, f) :- rf_named_fn(_, q, _), split_dot(q, b, f), rf_class_name(_, b).
-// The least route is the shortlex least (a `min` over symbols would order them by their ids, not their text).
-.decl rf_method_first(c: symbol, f: symbol, route: symbol) cross_file
-rf_method_first(c, f, r) :- rf_method_at(c, f, r), !rf_method_later(c, f, r).
-.decl rf_method_later(c: symbol, f: symbol, route: symbol) cross_file
-// A later route: longer than another, or as long and greater.
-rf_method_later(c, f, r) :- rf_method_at(c, f, r), rf_method_at(c, f, s), @strlen(s) < @strlen(r).
-rf_method_later(c, f, r) :- rf_method_at(c, f, r), rf_method_at(c, f, s), @strlen(s) = @strlen(r), s < r.
+// rf_member_fn(b, f, d): class b directly defines function f (symbol d).
+.decl rf_member_fn(b: symbol, f: symbol, d: symbol) cross_file
+rf_member_fn(b, f, d) :- rf_named_fn(_, q, d), split_dot(q, b, f), rf_class_name(_, b).
+// rf_method_want(c, f): class c's method f is queried by a reference or link.
+.decl rf_method_want(c: symbol, f: symbol) cross_file
+rf_method_want(c, f) :- rf_ref_sym(_, _, "self", c, f, _).
+rf_method_want(b, f) :- rf_ref_sym(_, _, "self", c, f, _), rf_base_class(k, _, c), rf_base_class(k, _, b), b != c.
+rf_method_want(k, f) :- rf_ref_sym(_, _, "field", c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k).
+rf_method_want(k, f) :- rf_ref_sym(_, _, "type", m, ty, f), rf_type_class(m, ty, k).
+rf_method_want(k, f) :- rf_hit(_, c, f, _), !rf_aliased(_, c), rf_only_classes(_, c), @instr(f, ".") = 0, rf_class_own(_, c, k).
+rf_method_want(k, f) :- rf_class_field(_, c, x, f), rf_field_type(c, x, ty, m), rf_type_class(m, ty, k).
+// rf_method_first(c, f, route): shortlex least route in c's order that defines f (O(N) lattice, demand-gated).
+.decl rf_method_first(c: symbol, f: symbol, route: rf_shortlex<>) cross_file
+rf_method_first(c, f, r) :- rf_method_want(c, f), rf_order(c, b, r), rf_member_fn(b, f, _).
 // rf_method(c, f, d): c's f, as its order gives it, is definition d (its symbol).
 .decl rf_method(c: symbol, f: symbol, d: symbol) cross_file
-rf_method(c, f, d) :- rf_method_first(c, f, r), rf_order(c, b, r), rf_named_fn(_, q, d), q = @concat(b, ".", f).
-// rf_super_method(c, f, d): the same past c itself.
-.decl rf_super_at(c: symbol, f: symbol, route: symbol) cross_file
-rf_super_at(c, f, r) :- rf_method_at(c, f, r), r != "".
-.decl rf_super_first(c: symbol, f: symbol, route: symbol) cross_file
-rf_super_first(c, f, r) :- rf_super_at(c, f, r), !rf_super_later(c, f, r).
-.decl rf_super_later(c: symbol, f: symbol, route: symbol) cross_file
-rf_super_later(c, f, r) :- rf_super_at(c, f, r), rf_super_at(c, f, s), @strlen(s) < @strlen(r).
-rf_super_later(c, f, r) :- rf_super_at(c, f, r), rf_super_at(c, f, s), @strlen(s) = @strlen(r), s < r.
+rf_method(c, f, d) :- rf_method_first(c, f, r), rf_order(c, b, r), rf_member_fn(b, f, d).
+// rf_super_method(c, f, d): the same past c itself (demand-gated to super references).
+.decl rf_super_want(c: symbol, f: symbol) cross_file
+rf_super_want(c, f) :- rf_ref_sym(_, _, "super", c, f, _).
+.decl rf_super_first(c: symbol, f: symbol, route: rf_shortlex<>) cross_file
+rf_super_first(c, f, r) :- rf_super_want(c, f), rf_order(c, b, r), r != "", rf_member_fn(b, f, _).
 .decl rf_super_method(c: symbol, f: symbol, d: symbol) cross_file
-rf_super_method(c, f, d) :- rf_super_first(c, f, r), rf_order(c, b, r), rf_named_fn(_, q, d), q = @concat(b, ".", f).
+rf_super_method(c, f, d) :- rf_super_first(c, f, r), rf_order(c, b, r), rf_member_fn(b, f, d).
 
 // ---- names to definitions ------------------------------------------------------------------------------------------
 // Every test below that picks one way over another reads the files' own relations, never a link: the recursion
@@ -634,7 +633,7 @@ rf_target(t, d, "super") :- rf_ref_sym(_, t, "super", c, f, _), rf_super_method(
 // field's declaration (W's `reference_field`): a parameter with no annotation skips to the declaration.
 // rf_field_cand(c, x, key, ty): field x of class c may have type ty, at key (the base's route, then a, b or c).
 .decl rf_field_cand(c: symbol, x: symbol, key: symbol, ty: symbol) cross_file
-rf_field_cand(c, x, @concat(r, "c"), ty) :- rf_order(c, b, r), rf_field_decl(_, b, x, ty).
+rf_field_cand(c, x, @concat(r, "c"), ty) :- rf_field_want(c, x), rf_order(c, b, r), rf_field_decl(_, b, x, ty).
 rf_field_cand(c, x, @concat(r, "a"), ty) :- rf_field_want(c, x), references_field(_, _), rf_order(c, b, r),
     rf_init_param(_, b, x, ty), ty != "<unannotated>".
 rf_field_cand(c, x, @concat(r, "b"), ty) :- rf_field_want(c, x), references_field(re, by), x1 = @rx_replace(x, re, by),
@@ -643,11 +642,8 @@ rf_field_cand(c, x, @concat(r, "b"), ty) :- rf_field_want(c, x), references_fiel
 .decl rf_field_want(c: symbol, x: symbol) cross_file
 rf_field_want(c, x) :- rf_ref_sym(_, _, "field", c, x, _).
 rf_field_want(c, x) :- rf_class_field(_, c, x, _).
-.decl rf_field_first(c: symbol, x: symbol, key: symbol) cross_file
-rf_field_first(c, x, k) :- rf_field_cand(c, x, k, _), !rf_field_later(c, x, k).
-.decl rf_field_later(c: symbol, x: symbol, key: symbol) cross_file
-rf_field_later(c, x, k) :- rf_field_cand(c, x, k, _), rf_field_cand(c, x, s, _), @strlen(s) < @strlen(k).
-rf_field_later(c, x, k) :- rf_field_cand(c, x, k, _), rf_field_cand(c, x, s, _), @strlen(s) = @strlen(k), s < k.
+.decl rf_field_first(c: symbol, x: symbol, key: rf_shortlex<>) cross_file
+rf_field_first(c, x, k) :- rf_field_cand(c, x, k, _).
 .decl rf_field_type(c: symbol, x: symbol, ty: symbol, m: symbol) cross_file
 rf_field_type(c, x, ty, m) :- rf_field_first(c, x, k), rf_field_cand(c, x, k, ty),
     m = @rx_replace(c, "\\.?[^.]*$", ""), @instr(ty, ".") = 0.
