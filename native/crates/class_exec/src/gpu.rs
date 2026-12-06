@@ -1953,6 +1953,251 @@ fn run_cone_recursive_ukl_gated<R: RunAt + ?Sized>(
     }))
 }
 
+/// Runs a multi-root acyclic stage (`roots.len() > 1`) by batching all GPU-chosen root pipelines into ONE
+/// [`GpuConeWave`] command buffer (`Pass`) with `wave_batch_size = roots.len()` while running any CPU-chosen roots
+/// concurrently inside `std::thread::scope`, then merging and deduplicating all head outputs into `LocalRels`.
+#[allow(clippy::too_many_arguments)]
+fn run_multi_root_wave<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    roots: &[usize],
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
+    honor_work_floor: bool,
+    active_cache: &crate::ukl_cone::UklConeCache,
+    min_gpu_rows: u64,
+    min_gpu_work: u64,
+    t0: Instant,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    // Only batch direct non-streamed `Scan(Input)` -> non-lattice `HeadRole::Exit` roots.
+    for &pi in roots {
+        let p = &plan.pipelines[pi];
+        if !matches!(p.ops.first(), Some(OpPlan::Scan { src: ScanSrc::Input(_), .. }))
+            || !matches!(p.sink, SinkPlan::Head { .. })
+            || plan.heads[p.head].role != HeadRole::Exit
+            || plan.heads[p.head].lattice.is_some()
+        {
+            return Ok(None);
+        }
+    }
+
+    // Fast-path row floor BEFORE touching Metal (~140ms cold init) or binding non-scan inputs.
+    if honor_work_floor {
+        let mut any_big = false;
+        for &pi in roots {
+            if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first()
+                && let Ok(rel) = at.held(&plan.inputs[*inp])
+                && (rel.n as u64) >= min_gpu_rows
+            {
+                any_big = true;
+                break;
+            }
+        }
+        if !any_big {
+            return Ok(None);
+        }
+    }
+
+    let has_gpu = gpu_available();
+    if !has_gpu {
+        return Ok(None);
+    }
+
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    let input_rows: Vec<u32> = inputs.iter().map(|r| r.n as u32).collect();
+
+    let mut wave_model = *model;
+    wave_model.wave_batch_size = roots.len().max(1) as u32;
+    let per_root_work_floor = min_gpu_work / (roots.len().max(1) as u64);
+
+    // Count how many roots probe each input index so two pipelines in one wave never race on GPU index reservation.
+    let mut probe_use_count = vec![0usize; inputs.len()];
+    for &pi in roots {
+        for op in &plan.pipelines[pi].ops[1..] {
+            if let OpPlan::Probe { src: ProbeSrc::Input(i), .. } | OpPlan::Agg { src: ProbeSrc::Input(i), .. } = op {
+                probe_use_count[*i] += 1;
+            }
+        }
+    }
+
+    let mut gpu_items: Vec<(usize, PreparedGpuPipeline, u32, u64)> = Vec::new();
+    let mut cpu_roots: Vec<usize> = Vec::new();
+    let mut agg_cpu_cost = 0u64;
+    let mut agg_gpu_cost = 0u64;
+
+    for &pi in roots {
+        let Some(OpPlan::Scan { src: ScanSrc::Input(scan_inp), .. }) = plan.pipelines[pi].ops.first() else {
+            cpu_roots.push(pi);
+            continue;
+        };
+        let total_rows = input_rows[*scan_inp];
+        let descs = plan.plan_descriptors(pi, &input_rows);
+        let work_units: u64 = {
+            let mut cr = u64::from(total_rows);
+            let mut wu = 0u64;
+            for d in &descs {
+                wu = wu.saturating_add(cr.saturating_mul(d.cost_weight.max(1)));
+                cr = cr.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
+                if cr == 0 && total_rows > 0 {
+                    cr = 1;
+                }
+            }
+            wu
+        };
+        let dec = choose_placement_with(&descs, total_rows, true, gpu_fraction_override, &wave_model);
+        agg_cpu_cost = agg_cpu_cost.saturating_add(dec.est_cpu_cost);
+        agg_gpu_cost = agg_gpu_cost.saturating_add(dec.est_gpu_cost);
+        let allow_gpu = dec.target != PLACEMENT_CPU && (!honor_work_floor || work_units >= per_root_work_floor);
+        if allow_gpu {
+            let exclusive_probes = plan.pipelines[pi].ops[1..].iter().all(|op| match op {
+                OpPlan::Probe { src: ProbeSrc::Input(i), .. } | OpPlan::Agg { src: ProbeSrc::Input(i), .. } => {
+                    probe_use_count[*i] <= 1
+                }
+                _ => true,
+            });
+            if let Some(prep) = prepare_gpu_pipeline_with(plan, pi, &inputs, exclusive_probes)? {
+                gpu_items.push((pi, prep, total_rows, work_units));
+                continue;
+            }
+        }
+        cpu_roots.push(pi);
+    }
+
+    if gpu_items.is_empty() {
+        return Ok(None);
+    }
+
+    // Run ALL GPU-assigned roots in ONE batched `GpuConeWave` (`Pass`) while running any CPU roots concurrently!
+    let (wave_outs, cpu_locals_opt) = std::thread::scope(|scope| -> anyhow::Result<(Vec<Option<GpuPipelineOut>>, Option<LocalRels>)> {
+        let gpu_items_ref = &gpu_items;
+        let inputs_ref = &inputs;
+        let gpu_task = scope.spawn(move || {
+            let mut wave = GpuConeWave::new();
+            for (pi, prep, total_rows, _) in gpu_items_ref {
+                wave.push(plan, *pi, inputs_ref, prep, ScanWindow { lo: 0, hi: *total_rows });
+            }
+            wave.run()
+        });
+        let cpu_res = if cpu_roots.is_empty() {
+            None
+        } else {
+            Some(runner::run_cone_roots(plan, &cpu_roots, at, jit)?)
+        };
+        let gpu_res = gpu_task.join().map_err(|_| anyhow::anyhow!("GPU wave worker thread panicked"))??;
+        Ok((gpu_res, cpu_res))
+    })?;
+
+    let (cap, cut) = at.width_limits();
+    let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    merged.set_row_cap_all(cap);
+
+    let mut fallback_roots: Vec<usize> = Vec::new();
+    let mut gpu_rows = 0u32;
+    let mut gpu_launches = 0u32;
+    let mut gpu_seconds = 0.0f64;
+    let mut gpu_work_done = 0u64;
+
+    for ((pi, mut prep, _rows, work_units), out_opt) in gpu_items.into_iter().zip(wave_outs) {
+        let Some(gout) = out_opt else {
+            fallback_roots.push(pi);
+            continue;
+        };
+        commit_gpu_indexes(&mut prep);
+        gpu_rows = gpu_rows.saturating_add(gout.rows);
+        gpu_launches = gpu_launches.saturating_add(gout.launches);
+        gpu_seconds += gout.seconds;
+        gpu_work_done = gpu_work_done.saturating_add(work_units);
+        if let Some(dst) = merged.get_mut(prep.head)
+            && gout.rows > 0
+        {
+            if dst.n == 0 && gout.rows <= dst.row_cap {
+                dst.append_fresh_part(gout.part, gout.rows);
+            } else {
+                let k = dst.k;
+                let mut row = vec![0i64; k];
+                for id in 0..gout.rows {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        *slot = gout.part.rel().get(id, c);
+                    }
+                    if dst.n >= dst.row_cap {
+                        dst.capped = true;
+                        break;
+                    }
+                    dst.push_unique(&row);
+                }
+            }
+        }
+    }
+
+    if gpu_work_done > 0 && gpu_seconds > 0.0 {
+        active_cache
+            .placement_tracker()
+            .record_gpu(gpu_work_done, (gpu_seconds * 1e9) as u64);
+    }
+
+    let mut cpu_rows = 0u32;
+    if let Some(cpu_locals) = cpu_locals_opt {
+        for h in 0..plan.heads.len() {
+            if let Some(src) = cpu_locals.get(h)
+                && let Some(dst) = merged.get_mut(h)
+            {
+                cpu_rows = cpu_rows.saturating_add(src.len());
+                dst.merge_from(src);
+            }
+        }
+    }
+    if !fallback_roots.is_empty() {
+        let fb_locals = runner::run_cone_roots(plan, &fallback_roots, at, jit)?;
+        for h in 0..plan.heads.len() {
+            if let Some(src) = fb_locals.get(h)
+                && let Some(dst) = merged.get_mut(h)
+            {
+                cpu_rows = cpu_rows.saturating_add(src.len());
+                dst.merge_from(src);
+            }
+        }
+    }
+
+    for tbl in merged.capped_heads() {
+        at.on_width_cap(&tbl, cap, cut)?;
+    }
+
+    let mut merged_rows = 0u32;
+    for (h, info) in plan.heads.iter().enumerate() {
+        if info.role == HeadRole::Exit
+            && let Some(held) = merged.take_exit(h)
+        {
+            merged_rows += held.n as u32;
+            at.publish_exit(h, held)?;
+        }
+    }
+    let wall_ns = t0.elapsed().as_nanos() as u64;
+    at.count().exec(&plan.name, plan.pipelines.len() as u64, 1, u64::from(merged_rows), wall_ns);
+    let target = if cpu_roots.is_empty() && fallback_roots.is_empty() {
+        PLACEMENT_GPU
+    } else {
+        PLACEMENT_HYBRID
+    };
+    Ok(Some(GpuExecutionReport {
+        decision: PlacementDecision {
+            target,
+            split: gpu_rows,
+            est_cpu_cost: agg_cpu_cost,
+            est_gpu_cost: agg_gpu_cost,
+        },
+        gpu_rows,
+        cpu_rows,
+        merged_rows,
+        gpu_launches,
+        gpu_seconds,
+        wall_ns,
+    }))
+}
+
 fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
@@ -2068,6 +2313,32 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             }
         }
     }
+    // Multi-root acyclic non-lattice cones: batch all GPU-eligible roots into ONE `GpuConeWave` (`Pass`) with
+    // wave-amortized `PlacementModel`, running any CPU-assigned roots concurrently via `std::thread::scope`.
+    if plan.stages.len() == 1
+        && plan.gates.is_empty()
+        && plan.requests.is_empty()
+        && want_gpu
+        && !force_general_ukl
+        && let ConeStage::Acyclic { roots } = &plan.stages[0]
+        && roots.len() > 1
+        && let Some(rep) = run_multi_root_wave(
+            plan,
+            roots,
+            at,
+            jit,
+            gpu_fraction_override,
+            model,
+            honor_work_floor,
+            active_cache,
+            MIN_GPU_ROWS,
+            MIN_GPU_WORK,
+            t0,
+        )?
+    {
+        return Ok(rep);
+    }
+
     // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
     // one root!) partition cleanly across GPU+CPU `ScanWindow`s.
     let eligible_shape = plan.stages.len() == 1

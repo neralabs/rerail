@@ -656,7 +656,8 @@ pub(super) fn plan_stratum_gpu(
     let use_gpu = dp_work >= 65_536 || (!flat_nodes.is_empty() && dp_work >= 4_096) || gpu_plan_force();
     let planned = if use_gpu {
         rerail_class_exec::gpu_plan::plan_batch_gpu(&batch, &flat_nodes, flat_roots).unwrap_or_else(|_| {
-            plan_batch_dp(&batch, None, |f| {
+            let mut memo = rerail_exec::gpu_plan::StepMemo::new();
+            plan_batch_dp(&batch, Some(&mut memo), |f| {
                 if flat_nodes.is_empty() {
                     0.0
                 } else {
@@ -669,7 +670,8 @@ pub(super) fn plan_stratum_gpu(
             })
         })
     } else {
-        plan_batch_dp(&batch, None, |f| {
+        let mut memo = rerail_exec::gpu_plan::StepMemo::new();
+        plan_batch_dp(&batch, Some(&mut memo), |f| {
             if flat_nodes.is_empty() {
                 0.0
             } else {

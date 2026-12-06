@@ -1431,14 +1431,40 @@ struct OrderCacheKey {
     range_col: Option<usize>,
 }
 
+/// Samples live host CPU contention (`1m_loadavg / cores`, clamped to `[1.0, 16.0]`) without adding a `libc`
+/// dependency; returns `1.0` on non-Unix platforms.
+#[cfg(unix)]
+fn sample_machine_load() -> f64 {
+    unsafe extern "C" {
+        fn getloadavg(loadavg: *mut f64, nelem: core::ffi::c_int) -> core::ffi::c_int;
+    }
+    let mut avg = [0.0f64; 1];
+    // SAFETY: `getloadavg` writes at most 1 `f64` into `avg`.
+    let got = unsafe { getloadavg(avg.as_mut_ptr(), 1) };
+    if got < 1 || !avg[0].is_finite() {
+        return 1.0;
+    }
+    let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+    (avg[0] / cores).clamp(1.0, 16.0)
+}
+
+#[cfg(not(unix))]
+fn sample_machine_load() -> f64 {
+    1.0
+}
+
 /// Live EWMA calibration tracker for `rerail_exec::pipeline::PlacementModel` (Step 4): records observed CPU and GPU
-/// nanoseconds-per-work-unit so `RERAIL_CONE_HYBRID=auto` solves the live equilibrium CPU+GPU split ratio automatically.
+/// nanoseconds-per-work-unit and samples live host load (`loadavg / cores`, refreshed every 250 ms) so
+/// `RERAIL_CONE_HYBRID=auto` solves the live equilibrium CPU+GPU split ratio automatically.
 #[derive(Debug)]
 pub struct PlacementTracker {
     cpu_ns_x1000: AtomicU64,
     gpu_ns_x1000: AtomicU64,
     cpu_samples: AtomicU64,
     gpu_samples: AtomicU64,
+    load_x1000: AtomicU64,
+    load_at_ms: AtomicU64,
+    epoch: std::time::Instant,
 }
 
 impl Default for PlacementTracker {
@@ -1449,6 +1475,9 @@ impl Default for PlacementTracker {
             gpu_ns_x1000: AtomicU64::new((d.gpu_ns_per_unit * 1000.0) as u64),
             cpu_samples: AtomicU64::new(0),
             gpu_samples: AtomicU64::new(0),
+            load_x1000: AtomicU64::new((sample_machine_load() * 1000.0).round() as u64),
+            load_at_ms: AtomicU64::new(0),
+            epoch: std::time::Instant::now(),
         }
     }
 }
@@ -1486,11 +1515,29 @@ impl PlacementTracker {
         self.gpu_ns_x1000.store(next.max(10), Ordering::Relaxed);
     }
 
+    /// Returns cached live machine load (`loadavg / cores`, >= 1.0), refreshing at most once every 250 ms.
+    fn cached_machine_load(&self) -> f64 {
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        let last_ms = self.load_at_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last_ms) >= 250
+            && self
+                .load_at_ms
+                .compare_exchange(last_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let load = sample_machine_load();
+            self.load_x1000.store((load * 1000.0).round() as u64, Ordering::Relaxed);
+            return load;
+        }
+        ((self.load_x1000.load(Ordering::Relaxed) as f64) / 1000.0).max(1.0)
+    }
+
     /// Returns a calibrated `PlacementModel` snapshot for `wave_batch_size`.
     pub fn snapshot(&self, wave_batch_size: u32) -> rerail_exec::pipeline::PlacementModel {
         let mut m = rerail_exec::pipeline::PlacementModel::default();
         m.cpu_ns_per_unit = (self.cpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
         m.gpu_ns_per_unit = (self.gpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
+        m.machine_load = self.cached_machine_load();
         m.wave_batch_size = wave_batch_size.max(1);
         m
     }

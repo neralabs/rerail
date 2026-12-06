@@ -465,6 +465,51 @@ pub fn run_cone_windowed<R: RunAt + ?Sized>(
     Ok(state.locals)
 }
 
+/// Runs only the specified acyclic `roots` of `plan` without publishing exits, returning the populated `LocalRels`.
+/// Used by multi-root hybrid `GpuConeWave` execution to run CPU-assigned roots concurrently with a GPU wave pass.
+pub(crate) fn run_cone_roots<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    roots: &[usize],
+    at: &mut R,
+    jit: &dyn JitRegistry,
+) -> anyhow::Result<LocalRels> {
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    let est_scan_rows: usize = roots
+        .iter()
+        .map(|&pi| match plan.pipelines[pi].ops.first() {
+            Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => inputs[*i].n,
+            _ => 0,
+        })
+        .fold(0usize, usize::saturating_add);
+    let mut state = ConeState::new(plan);
+    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows);
+    let (width_cap, width_cut) = at.width_limits();
+    let mut locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+    locals.set_row_cap_all(width_cap);
+    let mut cap_reported: Vec<String> = Vec::new();
+    let mut ctx = ConeRuntimeCtx {
+        plan,
+        at,
+        inputs,
+        input_orders: vec![Vec::new(); plan.inputs.len()],
+        input_lying_fences: vec![Vec::new(); plan.inputs.len()],
+        input_view_indexes: (0..plan.inputs.len()).map(|_| Vec::new()).collect(),
+        input_view_cursors: init_view_cursors(plan.inputs.len()),
+        locals,
+        in_recursive: false,
+        step_runs: &state.step_runs,
+        scan_window: ScanWindow::ALL,
+    };
+    for &pi in roots {
+        run_root_pipeline(&mut ctx, pi, jit)?;
+        check_width_caps(&mut ctx, width_cap, width_cut, &mut cap_reported)?;
+    }
+    Ok(ctx.locals)
+}
+
 /// Executes an acyclic single-stage `ConePlan` by partitioning its root input scan `[0..N)` into `morsels` disjoint
 /// `ScanWindow`s over shared `Facts` blocks, merging the per-window `LocalRels` zero-copy, and publishing exits.
 /// Falls back seamlessly to `run_cone` for recursive, multi-stage, gated, or tiny cones.
