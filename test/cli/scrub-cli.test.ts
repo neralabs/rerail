@@ -1279,7 +1279,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const files = [file, ...[1, 2].map(() => `env/password=${randomUUID().replaceAll("-", "")}`)];
       const digests = Object.fromEntries(files.map(path => [path, "0".repeat(64)]));
       const delivery = { sessionId: "s1", requested: "steer", mechanism: "additional-context", content: `key ${token}`, ruleIds: [], [added]: `key ${token}` };
-      const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6, note: kept };
+      const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 };
       const violation = {
         id: `v-${kept}`, ruleId: `acme:${kept}`, clauseId: `c-${kept}`, code: `C-${kept}`, mode: `steer ${kept}`, path: file, span,
         message: `key ${token}`, fix: { span: { startByte: 0, endByte: 5 }, text: `// key ${token}` }, [added]: `key ${token}`,
@@ -1291,6 +1291,21 @@ describe("rerail scrub under a key the record's writer does not use", () => {
         [added]: `key ${token}`,
       };
     });
+  });
+
+  // A session opened again reads an owed finding's span as its six numbers alone, which the scrub leaves, so a text
+  // under a key added to the span is scrubbed as any other, and the finding reads back as it did.
+  it("scrubs a secret under a key added to the span of an owed finding a session reads back", async () => {
+    await expectLineRedacted(token => ({
+      type: "owed", steers: [],
+      findings: [{
+        violation: {
+          id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "steer", message: "clean", path: "a.ts",
+          span: { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6, [added]: `key ${token}` },
+        },
+        source: null, scope: ["a.ts"], digests: {},
+      }],
+    }));
   });
 
   // Only a damaged file or a hand edit gives a preimage a read error that is no text. A rewind puts a preimage's text back
@@ -1534,20 +1549,30 @@ describe("rerail scrub over a held-steers file that is no list", () => {
   });
 });
 
+/** `text` with each character written as a JSON `\u` escape: `JSON.parse` reads `text` back, a text rule reads no token. */
+const unicodeEscaped = (text: string): string => [...text].map(char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+
 // Only a hand edit repeats a key in a record. `JSON.parse` keeps the last of two equal keys, so a walk of the value never
-// meets a secret under the first: the stored text is read for one too, as the database's rows are.
+// meets what the first holds. A text holding a member its value lacks is written again from the value, whatever that
+// member holds and however it is spelled: in JSON's `\u` escapes a token is no token to a text rule.
 describe("rerail scrub under the first of two equal keys", () => {
-  it("scrubs a secret a ledger line holds under the first of two equal keys, which the line's value drops", async () => {
+  /** How the first member's name and the token in it are spelled: the name, then the member. */
+  const spellings: Array<[string, (name: string, token: string) => string]> = [
+    ["as it is", (name, token) => `"${name}":"key ${token}"`],
+    ["in JSON's \\u escapes", (name, token) => `"${name}":"key ${unicodeEscaped(token)}"`],
+    ["in JSON's \\u escapes, the name too", (name, token) => `"${unicodeEscaped(name)}":"key ${unicodeEscaped(token)}"`],
+  ];
+
+  it.each(spellings)("scrubs a secret a ledger line holds %s under the first of two equal keys, which the line's value drops", async (_spelling, first) => {
     const { ledger, token, live, printed } = await scrubFixture();
     try {
-      const line = `{"type":"sample","item":{"ref":{"source":"host:event","id":"e:1"},"metadata":{},"text":"key ${token}","text":"clean"}}`;
+      const line = `{"type":"sample","item":{"ref":{"source":"host:event","id":"e:1"},"metadata":{},${first("text", token)},"text":"clean"}}`;
       writeFileSync(ledger, `${line}\n`);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(ledger, "utf8");
-      expect(after).not.toContain(token);
-      expect(JSON.parse(after)).toEqual(JSON.parse(line));
+      expect(after.trimEnd()).toBe(JSON.stringify(JSON.parse(line)));
       expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
@@ -1556,22 +1581,62 @@ describe("rerail scrub under the first of two equal keys", () => {
     }
   });
 
-  it("scrubs a secret a held steer holds under the first of two equal keys, which the steer's value drops", async () => {
+  it.each(spellings)("scrubs a secret a held steer holds %s under the first of two equal keys, which the steer's value drops", async (_spelling, first) => {
     const { sessions, token, live, printed } = await scrubFixture();
     try {
       const file = join(sessions, "claude-code-pending", `${createHash("sha256").update("s1").digest("hex")}.json`);
       mkdirSync(join(file, ".."), { recursive: true });
-      const held = `[{"sessionId":"s1","requested":"steer","mechanism":"additional-context","ruleIds":[],"content":"key ${token}","content":"clean"}]`;
+      const held = `[{"sessionId":"s1","requested":"steer","mechanism":"additional-context","ruleIds":[],${first("content", token)},"content":"clean"}]`;
       writeFileSync(file, held);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(file, "utf8");
-      expect(after).not.toContain(token);
-      expect(JSON.parse(after)).toEqual(JSON.parse(held));
+      expect(after).toBe(JSON.stringify(JSON.parse(held)));
       expect(printed()).toMatch(/\b1 held steer file\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(after);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // An event's text is read where its node:v8 copy is gone, and beside it, where a hand edit may change it alone; a
+  // findings list is read whole, or, where an item of it is no object, scrubbed as text.
+  it("scrubs a token in JSON's \\u escapes under the first of two equal keys of an event's text, with or without its node:v8 copy, of one edited beside that copy, and of a findings list, read or not", async () => {
+    const { root, token, live, printed } = await scrubFixture();
+    try {
+      const hidden = `"note":"key ${unicodeEscaped(token)}"`;
+      const call = { kind: "call", toolName: "note", input: { note: "x" } };
+      const text = `{"kind":"call","toolName":"note","input":{${hidden},"note":"x"}}`;
+      const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', ?, 'call', 1, ?, ?)");
+      event.run("text", text, null);
+      event.run("beside-v8", text, serialize(call));
+      // A hand edit of the text alone, beside the node:v8 copy the scrub reads as the event's value.
+      event.run("edited-beside-v8", `{"kind":"call","toolName":"note","input":{${hidden}}}`, serialize(call));
+      // A text that is no JSON beside its node:v8 copy, as a damaged file leaves it, is read as text.
+      event.run("no-json-beside-v8", `{"note":"key ${token}"`, serialize(call));
+      const violation = { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: "x", path: "src/a.ts", captures: {}, variables: {} };
+      const violations = JSON.stringify([violation]).replace('"message":', `${hidden.replace("note", "message")},"message":`);
+      const failures = `[{"clauseId":"read","code":"adapter-error","stage":"evaluate",${hidden},"note":"x"},1]`;
+      live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
+      ).run(join(root, "repo"), violations, failures);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const rows = live.$client.prepare("SELECT event_id AS id, payload_json AS json, payload_v8 AS v8 FROM events WHERE event_id <> 'e1' ORDER BY sequence")
+        .all() as Array<{ id: string; json: string; v8: Buffer | null }>;
+      expect(rows.map(row => [row.id, [token, unicodeEscaped(token)].some(held => row.json.includes(held)), JSON.parse(row.json), row.v8 === null ? null : deserialize(row.v8)]))
+        .toEqual([["text", false, call, null], ["beside-v8", false, call, call], ["edited-beside-v8", false, call, call], ["no-json-beside-v8", false, call, call]]);
+      const audit = live.$client.prepare("SELECT violations_json AS violations, failures_json AS failures FROM audits").get() as { violations: string; failures: string };
+      expect(audit.violations).toBe(JSON.stringify([violation]));
+      expect(audit.failures.includes(unicodeEscaped(token))).toBe(false);
+      expect(JSON.parse(audit.failures)).toEqual([{ clauseId: "read", code: "adapter-error", stage: "evaluate", note: "x" }, 1]);
+      expect(printed()).toContain("5 of 5 events, 1 of 1 audit,");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed()).toContain("0 of 5 events, 0 of 1 audit,");
     } finally {
       live.$client.close();
     }

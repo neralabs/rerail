@@ -226,3 +226,52 @@ describe("check-owned-builtins", () => {
     expect(run.status).toBe(1);
   });
 });
+
+// Every writer of a session's records takes a store session-records.ts makes through listed(), and rerail scrub reads
+// only the stores SESSION_RECORD_STORES names: a store made there and left out of the list goes to disk unscrubbed.
+describe("check-owned-builtins over the stores of a session's records", () => {
+  /** The records module with `lines` after its maker of stores, in the module's own form. */
+  const recordsModule = (...lines) => [
+    "function listed<Store extends object>(store: Store): Store {",
+    "  return store;",
+    "}",
+    ...lines,
+  ].map(line => `${line}\n`).join("");
+  const LEDGER = 'export const SESSION_LEDGER: LineStore = listed({ kind: "lines", folder: "session", file: "events.jsonl" });';
+  const NOTES = 'export const HELD_NOTES: WholeStore = listed({ kind: "whole", folder: "held", file: ".notes" });';
+
+  it("exits 1 as a process, naming a store made through listed() that SESSION_RECORD_STORES leaves out", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER];"),
+    });
+    expect(printedPlaces(run.stderr)).toEqual([`${rule("session-records").owner}:5`]);
+    expect(run.stderr).toContain("SESSION_RECORD_STORES does not name");
+    expect(run.status).toBe(1);
+  });
+
+  // The list names stores by their const, so a store made inside another value, or by the maker under another name, is
+  // one the list cannot name.
+  it("exits 1 as a process, naming a store made inside another value and the maker handed on", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(
+        LEDGER,
+        'const PAIR = [listed({ kind: "fixed", folder: "held", file: ".mark", text: "" })];',
+        "export const make = listed;",
+        "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER, PAIR];",
+      ),
+    });
+    expect(printedPlaces(run.stderr)).toEqual([5, 6].map(line => `${rule("session-records").owner}:${line}`));
+    expect(run.status).toBe(1);
+  });
+
+  it("exits 0 as a process over a records module whose list names every store it makes", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER, HELD_NOTES];"),
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+});
