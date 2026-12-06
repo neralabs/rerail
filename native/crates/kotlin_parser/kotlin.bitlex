@@ -500,16 +500,18 @@ mark apart      = ws & code | o_line | o_block
 # decision, as the lean parser's at the type's first token.
 # A decimal number with a fraction, an exponent or an `f`: a real one.
 mark real       = empty, at integer_literal when count(frac_dot | e_at | f_at) at least 1
+# A name with a byte past ASCII: never a label (`Ӑv@alue` is refused, as the lean parser refuses it).
+mark hi_id      = empty, at simple_identifier when count(high) at least 1
 # A backtick name before `::`: no rule takes it, so the file is refused where it holds. It
 # refuses at every level, tested once a token by its bit: the code holds it (decision 0407).
 mark bt_cref    = tokens backtick_name "::"
 # A label's definition (`loop@`): a `@` touching a name. No rule takes it, so the file is
 # refused where it holds, as the lean parser's `label_ahead` would read it.
-mark label_at   = tokens simple_identifier "@" without apart, unless before simple_identifier "@" "for" | "while" | "do" | "{"
+mark label_at   = tokens simple_identifier without hi_id "@" without apart, unless before simple_identifier "@" "for" | "while" | "do" | "{"
 # A loop's label: the statement's own, before it (the lean parser's `statement_inner`); a trailing
 # lambda's, where `{` follows it (the lean parser's `postfix`, `label_ahead` and `{`).
-mark lab_loop   = tokens simple_identifier "@" without apart "for" | "while" | "do"
-mark lab_lam    = tokens simple_identifier "@" without apart "{"
+mark lab_loop   = tokens simple_identifier without hi_id "@" without apart "for" | "while" | "do"
+mark lab_lam    = tokens simple_identifier without hi_id "@" without apart "{"
 # Token marks, after the mask marks: they hold no bit of the code (decision 0407).
 # `this@`, `return@`, `break@`, `continue@` and `as?`: a word and the `@` or `?` touching it,
 # one leaf where the rule takes the mark (the lean parser's `adjacent(0)`).
@@ -890,7 +892,7 @@ tree kotlin {
   choice unary_tight nested = deep_prefix refused | prefix_expression | primary_tight (postfix_op | unless no_lambda lambda_call)*
   # A prefix operator's operand: the postfix operations, no generic call (the lean parser's
   # `expr(PREFIX)`): the loop reads one over the prefix (`-h<T>()` is `call(prefix(-, h), <T>())`).
-  node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation expression | label_at label expression | lab_lam label expression
+  node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation (ann_expr refused | '@' refused | expression) | label_at label expression | lab_lam label expression
   choice postfix_op     = wrap call_expression _ call_suffix
                         | wrap navigation_expression _ navigation_suffix
                         | wrap indexing_expression _ indexing_suffix
@@ -949,7 +951,7 @@ tree kotlin {
   node this_expression  = this_label | 'this'
   choice this_label     = this_at 'this' '@' type_name
   node object_literal   = 'object' [':' with no_lambda delegation_specifier (',' with no_lambda delegation_specifier)*] [class_body]
-  node super_expression = 'super'
+  node super_expression = 'super' ['<' refused]
   node parenthesized_expression = '(' without no_lambda expression ')'
   node jump_expression  = jump_at ('return' merge 'return@' '@' simple_identifier as label [expression]
                                   | 'break' merge 'break@' '@' simple_identifier as label
@@ -1072,6 +1074,6 @@ tree kotlin {
   # Every mark a rule takes is asked only where a rule takes it, as the lean parser asks each
   # question where it branches (decision 0492). Not hidden: `generic`, where a `<` that opens type
   # arguments no rule reads refuses the file.
-  hidden enum_k nq w_guard anon_fn anon_sfn as_open nl apart own_line this_at jump_at as_q as_split is_split qdot ge sfx recv dotted fn_recv semi ann_lf semi_close head_ctor named cref trail lt_chain deep_prefix paren_destr lam_params lam_bare blk use_site file_at real ann_expr decl_mod wild obj_lit ft_dot_at enum_class fun_iface acc by_lf fn_paren ty_susp ds_susp cp_mod pm tpm imp_same
+  hidden enum_k nq w_guard anon_fn anon_sfn as_open nl apart own_line this_at jump_at as_q as_split is_split qdot ge sfx recv dotted fn_recv semi ann_lf semi_close head_ctor named cref trail lt_chain deep_prefix paren_destr lam_params lam_bare blk use_site file_at real hi_id ann_expr decl_mod wild obj_lit ft_dot_at enum_class fun_iface acc by_lf fn_paren ty_susp ds_susp cp_mod pm tpm imp_same
   extra line_comment multiline_comment
 }

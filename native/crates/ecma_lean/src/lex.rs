@@ -674,7 +674,7 @@ impl<'s> Lexer<'s> {
                 _ => break,
             }
         }
-        if i == s + 1 || class {
+        if i == s + 1 || class || matches!(self.at(i + 1), b'/' | b'*') {
             return refuse;
         }
         let pattern_end = i;

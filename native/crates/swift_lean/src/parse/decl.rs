@@ -1062,7 +1062,7 @@ impl<'a> P<'a> {
                 if level == Level::Protocol && p.peek() == T::Semi {
                     return p.refuse();
                 }
-                if !p.semi()? && p.peek() != T::RBrace && !p.directive_next() {
+                if !p.semi()? && p.peek() != T::RBrace && !(p.tok().nl && p.directive_next()) {
                     return p.refuse();
                 }
             }

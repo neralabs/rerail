@@ -1968,7 +1968,10 @@ impl<L: Layout> P<'_, L> {
     /// `rhs`.
     fn rhs(&mut self) -> R {
         self.deeper()?;
-        if self.word() == w::STAR_47 {
+        if self.m_dedent() {
+            self.mark_dedent()?;
+            return self.refuse();
+        } else if self.word() == w::STAR_47 {
             self.star_item()?;
             self.slot_made(1);
             self.expr_tail()?;
@@ -3543,6 +3546,17 @@ impl<L: Layout> P<'_, L> {
     #[inline]
     fn m_dedent(&mut self) -> bool {
         self.taken >> 2 & 1 == 0 && self.held(2, |me| ((if me.i < me.n { me.bit_at(me.i, 2) } else { true }))) && self.level() < self.indent
+    }
+
+    /// Mark `dedent` where the rule takes it: it must hold.
+    fn mark_dedent(&mut self) -> R {
+        if !self.m_dedent() {
+            return self.refuse();
+        }
+        self.marked = true;
+        self.settle(2);
+        self.taken |= 0x7;
+        Ok(())
     }
 
     /// Mark `m_stmt` holds at the token, not taken there; once a token (`held`).

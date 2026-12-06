@@ -369,7 +369,8 @@ tree python {
   choice assign_tail    = wrap assignment left in pattern assign_rest
                         | wrap augmented_assignment left in pattern operator: aug_op right: rhs
   choice assign_rest    = '=' right: rhs | ':' type: types ['=' right: rhs]
-  choice rhs nested     = expression [expr_tail
+  choice rhs nested     = dedent refused
+                        | expression [expr_tail
                                     | wrap assignment left in pattern '=' right: rhs]
                         | star_item expr_tail
                         | yield

@@ -447,7 +447,7 @@ impl<'a> P<'a> {
                 }
                 if let Some(tok) = tok {
                     if ext & (x::LTW | x::LTP) != 0 {
-                        self.relex_risk(&now[a..z], &tok, ext)?;
+                        self.relex_risk(&now[a..z], &tok, ext, now.len() > 1)?;
                     }
                     for v in &now[a..z] {
                         out.clear();
@@ -518,7 +518,7 @@ impl<'a> P<'a> {
     /// and an emphasis delimiter the scanner opened may close instead. Which readings it reduces
     /// apart depends on how its stacks merged, which this parser does not keep: a text where some
     /// version's emphasis would close on such a lexing is refused.
-    fn relex_risk(&self, vs: &[V], tok: &Tok, ext: u16) -> R<()> {
+    fn relex_risk(&self, vs: &[V], tok: &Tok, ext: u16, multi: bool) -> R<()> {
         let at = tok.s;
         if !matches!(self.src.get(at), Some(b'*' | b'_' | b'~')) {
             return Ok(());
@@ -537,10 +537,10 @@ impl<'a> P<'a> {
                 }
             }
         }
-        // After an image's merge with its reading as `!` and a link, the stack holds both
-        // readings, and a reduction across them lexes again: an opener that needs the last
-        // token's white space or punctuation (`*(`, `*.`) is then lone text.
-        if self.merges > 0 && matches!(tok.t, T::X(Ext::Open(_))) {
+        // When multiple live versions or a prior merge exist, a GLR reduction across them lexes
+        // again without LTW/LTP: an opener that needs the last token's white space or punctuation
+        // (`*(`, `*.`, `>_[`, ` _!`) is then lone text.
+        if (self.merges > 0 || multi) && matches!(tok.t, T::X(Ext::Open(_))) {
             for v in vs {
                 let (_, ext) = valid(v);
                 let mut sc = v.sc;

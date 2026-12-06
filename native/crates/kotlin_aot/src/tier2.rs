@@ -452,7 +452,7 @@ const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 19, 20, 
 
 /// An extra's node kind: a later extra kind's by its bit, else the first's.
 fn extra_kind(code: u32) -> u16 {
-    if code >> 28 & 1 == 1 {
+    if code >> 29 & 1 == 1 {
         return k::MULTILINE_COMMENT;
     }
     k::LINE_COMMENT
@@ -1360,7 +1360,7 @@ impl<L: Layout> P<'_, L> {
     /// `statement`.
     fn r_statement(&mut self) -> R {
         self.deeper()?;
-        if self.m_label_at() || !self.m_lab_loop() && self.ahead_8() || !(self.m_lab_loop() || self.m_paren_destr() || self.ahead_1()) && (self.m_ann_expr() || self.ahead_9() || self.ahead_0() || self.ahead_21()) || !(self.m_lab_loop() || self.m_paren_destr() || self.ahead_1() || self.m_named() || self.starts_declaration_rest() || matches!(self.word(), w::VAL_17..=w::TYPEALIAS_23 | w::AT_70 | w::FOR_24 | w::WHILE_25 | w::DO_26)) && self.starts_expression() {
+        if self.m_label_at() || !self.m_lab_loop() && self.ahead_8() || !(self.m_lab_loop() || self.m_paren_destr() || self.ahead_1()) && (self.m_ann_expr() || self.ahead_9() || self.starts_expression() || self.ahead_21()) || !(self.m_lab_loop() || self.m_paren_destr() || self.ahead_1() || self.m_named() || self.starts_declaration_rest() || matches!(self.word(), w::VAL_17..=w::TYPEALIAS_23 | w::AT_70 | w::FOR_24 | w::WHILE_25 | w::DO_26)) && self.starts_expression_10() {
             self.r_expression()?;
             self.ask_semi(true)?;
             if ASSIGNMENT_OPERATOR[self.word() as usize] != 0 && !self.at_semi_or_semi_close() {
@@ -1372,7 +1372,7 @@ impl<L: Layout> P<'_, L> {
                 self.close()?;
             }
         } else if self.m_lab_loop() {
-            self.mark(Self::m_lab_loop, 12)?;
+            self.mark(Self::m_lab_loop, 13)?;
             self.label()?;
             match self.word() {
                 w::FOR_24 => {
@@ -1386,13 +1386,13 @@ impl<L: Layout> P<'_, L> {
                 }
             }
         } else if self.m_paren_destr() {
-            self.mark(Self::m_paren_destr, 28)?;
+            self.mark(Self::m_paren_destr, 29)?;
             return self.refuse();
         } else if self.ahead_1() {
             self.declaration()?;
         } else if self.m_named() {
             self.open(k::ASSIGNMENT);
-            self.mark(Self::m_named, 56)?;
+            self.mark(Self::m_named, 57)?;
             self.open(k::DIRECTLY_ASSIGNABLE_EXPRESSION);
             self.name()?;
             self.close()?;
@@ -1555,7 +1555,7 @@ impl<L: Layout> P<'_, L> {
             self.retag(k::CLASS_DECLARATION);
             self.class_rest()?;
         } else if self.m_acc() {
-            self.mark(Self::m_acc, 60)?;
+            self.mark(Self::m_acc, 61)?;
             if self.word() == w::GET_107 {
                 self.retag(k::GETTER);
                 self.getter_rest()?;
@@ -1788,7 +1788,7 @@ impl<L: Layout> P<'_, L> {
         self.asks = 0x8;
         self.open(k::ENUM_CLASS_BODY);
         if self.m_enum_k() {
-            self.mark(Self::m_enum_k, 39)?;
+            self.mark(Self::m_enum_k, 40)?;
             self.p_stored(w::LBRACE_69, k::LBRACE)?;
             self.p_stored(w::SEMI_32, k::SEMI)?;
             self.ask_semi(false)?;
@@ -1836,7 +1836,7 @@ impl<L: Layout> P<'_, L> {
                 }
                 self.p_stored(w::RBRACE_30, k::RBRACE)?;
             } else if self.m_enum_k() {
-                self.mark(Self::m_enum_k, 39)?;
+                self.mark(Self::m_enum_k, 40)?;
                 if self.word() == w::COMMA_27 {
                     self.bump_as(k::COMMA)?;
                     self.ask_semi(false)?;
@@ -2108,7 +2108,7 @@ impl<L: Layout> P<'_, L> {
             self.bump_as(k::SUSPEND)?;
             self.r_type()?;
         } else if self.m_fn_recv() {
-            self.mark(Self::m_fn_recv, 59)?;
+            self.mark(Self::m_fn_recv, 60)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -2330,10 +2330,10 @@ impl<L: Layout> P<'_, L> {
     fn type_parameters(&mut self) -> R {
         self.open(k::TYPE_PARAMETERS);
         if self.m_generic() {
-            self.mark(Self::m_generic, 45)?;
+            self.mark(Self::m_generic, 46)?;
         }
         if self.m_gen_nav() {
-            self.mark(Self::m_gen_nav, 46)?;
+            self.mark(Self::m_gen_nav, 47)?;
         }
         self.list(Self::type_parameter)?;
         self.close()?;
@@ -2576,11 +2576,11 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) {
             self.function_type()?;
         } else if self.m_paren_amp() {
-            self.mark(Self::m_paren_amp, 48)?;
+            self.mark(Self::m_paren_amp, 49)?;
             self.parenthesized_user_type()?;
             self.not_null()?;
         } else if self.m_fn_recv() {
-            self.mark(Self::m_fn_recv, 59)?;
+            self.mark(Self::m_fn_recv, 60)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -2731,7 +2731,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `receiver`.
     fn receiver(&mut self) -> R {
-        self.mark(Self::m_recv, 61)?;
+        self.mark(Self::m_recv, 62)?;
         self.open(k::RECEIVER_TYPE);
         self.recv_type()?;
         if self.pat_nq_0(self.i, self.n) {
@@ -2801,10 +2801,10 @@ impl<L: Layout> P<'_, L> {
     fn type_arguments(&mut self) -> R {
         self.open(k::TYPE_ARGUMENTS);
         if self.m_generic() {
-            self.mark(Self::m_generic, 45)?;
+            self.mark(Self::m_generic, 46)?;
         }
         if self.m_gen_nav() {
-            self.mark(Self::m_gen_nav, 46)?;
+            self.mark(Self::m_gen_nav, 47)?;
         }
         self.list(Self::type_projection)?;
         self.close()?;
@@ -2880,7 +2880,7 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) || self.m_paren_amp() || self.word() == w::SUSPEND_97 && (self.ahead_7() || self.word_at(self.i + 1) == w::LPAREN_61) {
             self.r_type()?;
         } else if self.m_named() {
-            self.mark(Self::m_named, 56)?;
+            self.mark(Self::m_named, 57)?;
             self.parameter()?;
         } else if self.m_fn_recv() || matches!(self.word(), w::LPAREN_61 | w::AT_70 | w::FILE_74 | w::SEALED_81..=w::ENUM_123) || self.ahead_12() {
             self.r_type()?;
@@ -2903,11 +2903,11 @@ impl<L: Layout> P<'_, L> {
     /// `gen_op`.
     fn gen_op(&mut self) -> R {
         if self.m_generic() {
-            self.mark(Self::m_generic, 45)?;
+            self.mark(Self::m_generic, 46)?;
             self.wrap(k::CALL_EXPRESSION, 0)?;
             self.generic_suffix()?;
         } else if self.m_gen_nav() {
-            self.mark(Self::m_gen_nav, 46)?;
+            self.mark(Self::m_gen_nav, 47)?;
             self.wrap(k::NAVIGATION_EXPRESSION, 0)?;
             self.generic_nav()?;
         } else {
@@ -2985,11 +2985,11 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) {
             self.function_type()?;
         } else if self.m_paren_amp() {
-            self.mark(Self::m_paren_amp, 48)?;
+            self.mark(Self::m_paren_amp, 49)?;
             self.parenthesized_user_type()?;
             self.not_null()?;
         } else if self.m_fn_recv() {
-            self.mark(Self::m_fn_recv, 59)?;
+            self.mark(Self::m_fn_recv, 60)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -3148,7 +3148,7 @@ impl<L: Layout> P<'_, L> {
                 self.cmp_operand()?;
             } else if self.pat_lt_chain_0(self.i, self.n) {
                 return self.refuse();
-            } else if self.ahead_0() || self.starts_expression() {
+            } else if self.starts_expression() || self.starts_expression_10() {
                 self.cmp_operand()?;
             } else {
                 return self.refuse();
@@ -3162,7 +3162,7 @@ impl<L: Layout> P<'_, L> {
                 self.cmp_operand()?;
             } else if self.pat_lt_chain_0(self.i, self.n) {
                 return self.refuse();
-            } else if self.ahead_0() || self.starts_expression() {
+            } else if self.starts_expression() || self.starts_expression_10() {
                 self.cmp_operand()?;
             } else {
                 return self.refuse();
@@ -3173,7 +3173,7 @@ impl<L: Layout> P<'_, L> {
                 self.cmp_operand()?;
             } else if self.pat_lt_chain_0(self.i, self.n) {
                 return self.refuse();
-            } else if self.ahead_0() || self.starts_expression() {
+            } else if self.starts_expression() || self.starts_expression_10() {
                 self.cmp_operand()?;
             } else {
                 return self.refuse();
@@ -3240,7 +3240,7 @@ impl<L: Layout> P<'_, L> {
     /// `split_operand`.
     fn split_operand(&mut self) -> R {
         self.deeper()?;
-        if self.ahead_18() || self.ahead_0() {
+        if self.ahead_18() || self.starts_expression() {
             self.unary_tight()?;
         } else {
             match self.word() {
@@ -3343,7 +3343,7 @@ impl<L: Layout> P<'_, L> {
         self.deeper()?;
         if self.m_label_at() || self.m_lab_lam() {
             self.prefix_expression()?;
-        } else if self.m_sfx() || self.ahead_0() || matches!(self.word(), w::THIS_5..=w::NULL_16 | w::LPAREN_61..=w::COLON_COLON_63 | w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || self.ahead_3() {
+        } else if self.m_sfx() || self.starts_expression() || matches!(self.word(), w::THIS_5..=w::NULL_16 | w::LPAREN_61..=w::COLON_COLON_63 | w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || self.ahead_3() {
             self.primary_tight()?;
             loop {
                 self.ask_semi(true)?;
@@ -3382,17 +3382,37 @@ impl<L: Layout> P<'_, L> {
     fn prefix_expression(&mut self) -> R {
         self.open(k::PREFIX_EXPRESSION);
         if self.m_label_at() {
-            self.mark(Self::m_label_at, 11)?;
+            self.mark(Self::m_label_at, 12)?;
             self.label()?;
             self.r_expression()?;
         } else if self.m_lab_lam() {
-            self.mark(Self::m_lab_lam, 13)?;
+            self.mark(Self::m_lab_lam, 14)?;
             self.label()?;
             self.r_expression()?;
         } else if self.m_ann_expr() {
-            self.mark(Self::m_ann_expr, 29)?;
+            self.mark(Self::m_ann_expr, 30)?;
             self.annotation()?;
-            self.r_expression()?;
+            if self.m_label_at() || self.m_lab_lam() || self.m_sfx() {
+                self.r_expression()?;
+            } else if self.m_ann_expr() {
+                self.mark(Self::m_ann_expr, 30)?;
+                return self.refuse();
+            } else if self.starts_expression() {
+                self.r_expression()?;
+            } else {
+                match self.word() {
+                    w::AT_70 => {
+                        self.bump_as(k::AT)?;
+                        return self.refuse();
+                    }
+                    _ if self.starts_expression_10() => {
+                        self.r_expression()?;
+                    }
+                    _ => {
+                        return self.refuse();
+                    }
+                }
+            }
         } else {
             self.tk_as((w::PLUS_PLUS_64..=w::BANG_68).contains(&self.word()), ANON[self.word() as usize], 0)?;
             self.unary_tight()?;
@@ -3453,7 +3473,7 @@ impl<L: Layout> P<'_, L> {
     fn annotated_lambda(&mut self) -> R {
         self.open(k::ANNOTATED_LAMBDA);
         if self.m_lab_lam() {
-            self.mark(Self::m_lab_lam, 13)?;
+            self.mark(Self::m_lab_lam, 14)?;
             self.label()?;
         }
         self.lambda_literal()?;
@@ -3548,7 +3568,7 @@ impl<L: Layout> P<'_, L> {
     fn value_arguments(&mut self) -> R {
         self.open(k::VALUE_ARGUMENTS);
         self.p(w::LPAREN_61)?;
-        if self.ahead_18() || !self.ahead_6() && (self.ahead_0() || self.m_named() || matches!(self.word(), w::THIS_5..=w::NULL_16 | w::STAR_33 | w::LPAREN_61..=w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || self.ahead_3()) {
+        if self.ahead_18() || !self.ahead_6() && (self.starts_expression() || self.m_named() || matches!(self.word(), w::THIS_5..=w::NULL_16 | w::STAR_33 | w::LPAREN_61..=w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || self.ahead_3()) {
             let flags = self.flags;
             self.flags = self.flags & !FLAG_NO_LAMBDA;
             self.value_argument()?;
@@ -3580,10 +3600,10 @@ impl<L: Layout> P<'_, L> {
         let level_asks = self.asks;
         self.asks = 0x0;
         self.open(k::VALUE_ARGUMENT);
-        if self.m_label_at() || self.ahead_8() || self.m_ann_expr() || self.ahead_9() || self.ahead_0() || self.ahead_21() {
+        if self.m_label_at() || self.ahead_8() || self.m_ann_expr() || self.ahead_9() || self.starts_expression() || self.ahead_21() {
             self.r_expression()?;
         } else if self.m_named() {
-            self.mark(Self::m_named, 56)?;
+            self.mark(Self::m_named, 57)?;
             self.name()?;
             self.p_stored(w::EQ_36, k::EQ)?;
             self.r_expression()?;
@@ -3592,7 +3612,7 @@ impl<L: Layout> P<'_, L> {
             self.implied()?;
             self.r_expression()?;
             self.close()?;
-        } else if self.starts_expression() {
+        } else if self.starts_expression_10() {
             self.r_expression()?;
         } else {
             return self.refuse();
@@ -3669,6 +3689,11 @@ impl<L: Layout> P<'_, L> {
                 w::SUPER_6 => {
                     self.open(k::SUPER_EXPRESSION);
                     self.bump_as(k::SUPER)?;
+                    self.ask_semi(true)?;
+                    if self.word() == w::LT_39 && !self.at_semi_or_semi_close() {
+                        self.bump_as(k::LT)?;
+                        return self.refuse();
+                    }
                     self.close()?;
                 }
                 _ if self.ahead_12() => {
@@ -3822,7 +3847,7 @@ impl<L: Layout> P<'_, L> {
         if self.bit_at(self.i, 9) {
             self.tk_as(self.kind() == t::INTEGER_LITERAL, k::REAL_LITERAL, 0)?;
         } else if self.m_sfx() {
-            self.mark(Self::m_sfx, 24)?;
+            self.mark(Self::m_sfx, 25)?;
             if self.kind() == t::INTEGER_LITERAL {
                 self.bump_as(k::INTEGER_LITERAL)?;
             } else if self.kind() == t::HEX_LITERAL {
@@ -3971,7 +3996,7 @@ impl<L: Layout> P<'_, L> {
                     self.leaf_close(k::RETURN_AT)?;
                     self.tk_as(self.is_simple_identifier(), k::LABEL, 0)?;
                     self.ask_semi(true)?;
-                    if !self.at_semi_or_semi_close() && (self.ahead_18() || self.ahead_0() || self.starts_expression()) {
+                    if !self.at_semi_or_semi_close() && (self.ahead_18() || self.starts_expression() || self.starts_expression_10()) {
                         self.r_expression()?;
                     }
                 }
@@ -3995,7 +4020,7 @@ impl<L: Layout> P<'_, L> {
                 w::RETURN_10 => {
                     self.bump_as(k::RETURN)?;
                     self.ask_semi(true)?;
-                    if !self.at_semi_or_semi_close() && (self.ahead_18() || self.ahead_0() || self.starts_expression()) {
+                    if !self.at_semi_or_semi_close() && (self.ahead_18() || self.starts_expression() || self.starts_expression_10()) {
                         self.r_expression()?;
                     }
                 }
@@ -4103,7 +4128,7 @@ impl<L: Layout> P<'_, L> {
         }
         self.p(w::LBRACE_69)?;
         loop {
-            if self.ahead_18() || self.ahead_0() || self.pat_w_guard_0(self.i, self.n) || self.ahead_29() {
+            if self.ahead_18() || self.starts_expression() || self.pat_w_guard_0(self.i, self.n) || self.ahead_29() {
                 self.when_entry()?;
             } else {
                 break;
@@ -4118,7 +4143,7 @@ impl<L: Layout> P<'_, L> {
     fn when_entry(&mut self) -> R {
         self.open(k::WHEN_ENTRY);
         if self.m_label_at() || self.ahead_8() || self.m_ann_expr() || self.ahead_9() || self.starts_object_literal() || !self.pat_w_guard_0(self.i, self.n) && (self.ahead_14() || self.is_simple_identifier() && self.word_at(self.i + 1) == w::COLON_COLON_63 || self.ahead_29()) {
-            if self.ahead_18() || self.ahead_0() || self.m_named() || matches!(self.word(), w::IS_2 | w::IN_4..=w::NULL_16 | w::LPAREN_61..=w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || !(self.word() == w::ELSE_3) && self.ahead_3() {
+            if self.ahead_18() || self.starts_expression() || self.m_named() || matches!(self.word(), w::IS_2 | w::IN_4..=w::NULL_16 | w::LPAREN_61..=w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || !(self.word() == w::ELSE_3) && self.ahead_3() {
                 self.list_1(Self::when_condition)?;
                 if self.ahead_6() {
                     self.when_trail()?;
@@ -4183,10 +4208,10 @@ impl<L: Layout> P<'_, L> {
         let level_asks = self.asks;
         self.asks = 0x0;
         self.open(k::WHEN_CONDITION);
-        if self.m_label_at() || self.ahead_8() || self.m_ann_expr() || self.ahead_9() || self.ahead_0() || self.ahead_21() {
+        if self.m_label_at() || self.ahead_8() || self.m_ann_expr() || self.ahead_9() || self.starts_expression() || self.ahead_21() {
             self.r_expression()?;
         } else if self.m_named() {
-            self.mark(Self::m_named, 56)?;
+            self.mark(Self::m_named, 57)?;
             self.neg_test()?;
         } else if self.word() == w::IN_4 {
             self.open(k::RANGE_TEST);
@@ -4198,7 +4223,7 @@ impl<L: Layout> P<'_, L> {
             self.bump_as(k::IS)?;
             self.r_type()?;
             self.close()?;
-        } else if self.starts_expression() {
+        } else if self.starts_expression_10() {
             self.r_expression()?;
         } else {
             return self.refuse();
@@ -4614,7 +4639,7 @@ impl<L: Layout> P<'_, L> {
     /// Mark `label_at` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_label_at(&mut self) -> bool {
-        self.taken >> 11 & 1 == 0 && self.held(11, Self::h_label_at)
+        self.taken >> 12 & 1 == 0 && self.held(12, Self::h_label_at)
     }
 
     #[inline]
@@ -4625,19 +4650,19 @@ impl<L: Layout> P<'_, L> {
     /// Mark `lab_loop` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_lab_loop(&mut self) -> bool {
-        self.taken >> 12 & 1 == 0 && self.held(12, |me| me.nx_8(me.i, me.n))
+        self.taken >> 13 & 1 == 0 && self.held(13, |me| me.nx_8(me.i, me.n))
     }
 
     /// Mark `lab_lam` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_lab_lam(&mut self) -> bool {
-        self.taken >> 13 & 1 == 0 && self.held(13, |me| me.nx_9(me.i, me.n))
+        self.taken >> 14 & 1 == 0 && self.held(14, |me| me.nx_9(me.i, me.n))
     }
 
     /// Mark `as_split` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_as_split(&mut self) -> bool {
-        matches!(self.word(), w::AS_1) && self.taken >> 16 & 1 == 0 && self.held(16, |me| me.nx_10(me.i, me.n))
+        matches!(self.word(), w::AS_1) && self.taken >> 17 & 1 == 0 && self.held(17, |me| me.nx_10(me.i, me.n))
     }
 
     /// Mark `as_split` where the rule takes it: it must hold.
@@ -4647,14 +4672,14 @@ impl<L: Layout> P<'_, L> {
         }
         self.marked = true;
         self.kept = self.keep_at;
-        self.taken |= 0x1ffff;
+        self.taken |= 0x3ffff;
         Ok(())
     }
 
     /// Mark `is_split` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_is_split(&mut self) -> bool {
-        matches!(self.word(), w::BANG_68 | w::IS_2) && self.taken >> 17 & 1 == 0 && self.held(17, |me| me.nx_11(me.i, me.n))
+        matches!(self.word(), w::BANG_68 | w::IS_2) && self.taken >> 18 & 1 == 0 && self.held(18, |me| me.nx_11(me.i, me.n))
     }
 
     /// Mark `is_split` where the rule takes it: it must hold.
@@ -4664,74 +4689,74 @@ impl<L: Layout> P<'_, L> {
         }
         self.marked = true;
         self.kept = self.keep_at;
-        self.taken |= 0x3ffff;
+        self.taken |= 0x7ffff;
         Ok(())
     }
 
     /// Mark `sfx` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_sfx(&mut self) -> bool {
-        self.taken >> 24 & 1 == 0 && self.held(24, |me| me.nx_12(me.i, me.n))
+        self.taken >> 25 & 1 == 0 && self.held(25, |me| me.nx_12(me.i, me.n))
     }
 
     /// Mark `paren_destr` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_paren_destr(&mut self) -> bool {
-        self.taken >> 28 & 1 == 0 && self.held(28, |me| me.nx_13(me.i, me.n))
+        self.taken >> 29 & 1 == 0 && self.held(29, |me| me.nx_13(me.i, me.n))
     }
 
     /// Mark `ann_expr` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_ann_expr(&mut self) -> bool {
-        matches!(self.word(), w::AT_70) && self.taken >> 29 & 1 == 0 && self.held(29, |me| (!me.nx_15(me.i, me.n) && (me.nx_14(me.i, me.n))))
+        matches!(self.word(), w::AT_70) && self.taken >> 30 & 1 == 0 && self.held(30, |me| (!me.nx_15(me.i, me.n) && (me.nx_14(me.i, me.n))))
     }
 
     /// Mark `enum_k` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_enum_k(&mut self) -> bool {
-        matches!(self.word(), w::COMMA_27 | w::LBRACE_69 | w::SEMI_32) && self.taken >> 39 & 1 == 0 && self.held(39, |me| me.nx_16(me.i, me.n))
+        matches!(self.word(), w::COMMA_27 | w::LBRACE_69 | w::SEMI_32) && self.taken >> 40 & 1 == 0 && self.held(40, |me| me.nx_16(me.i, me.n))
     }
 
     /// Mark `generic` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_generic(&mut self) -> bool {
-        matches!(self.word(), w::LT_39) && self.taken >> 45 & 1 == 0 && self.held(45, |me| me.nx_17(me.i, me.n))
+        matches!(self.word(), w::LT_39) && self.taken >> 46 & 1 == 0 && self.held(46, |me| me.nx_17(me.i, me.n))
     }
 
     /// Mark `gen_nav` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_gen_nav(&mut self) -> bool {
-        matches!(self.word(), w::LT_39) && self.taken >> 46 & 1 == 0 && self.held(46, |me| me.nx_18(me.i, me.n))
+        matches!(self.word(), w::LT_39) && self.taken >> 47 & 1 == 0 && self.held(47, |me| me.nx_18(me.i, me.n))
     }
 
     /// Mark `paren_amp` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_paren_amp(&mut self) -> bool {
-        matches!(self.word(), w::LPAREN_61) && self.taken >> 48 & 1 == 0 && self.held(48, |me| me.nx_19(me.i, me.n))
+        matches!(self.word(), w::LPAREN_61) && self.taken >> 49 & 1 == 0 && self.held(49, |me| me.nx_19(me.i, me.n))
     }
 
     /// Mark `named` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_named(&mut self) -> bool {
-        self.taken >> 56 & 1 == 0 && self.held(56, |me| (!me.nx_21(me.i, me.n) && (me.nx_20(me.i, me.n))))
+        self.taken >> 57 & 1 == 0 && self.held(57, |me| (!me.nx_21(me.i, me.n) && (me.nx_20(me.i, me.n))))
     }
 
     /// Mark `fn_recv` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_fn_recv(&mut self) -> bool {
-        self.taken >> 59 & 1 == 0 && self.held(59, |me| (!me.nx_22(me.i, me.n) && ((me.pat_fn_recv_0(me.i, me.n) && { let p = me.prev_tok(me.i); p >= me.n || (p < me.n && !matches!(me.word_at(p), w::DOT_59 | w::LT_39 | w::GT_40)) }))))
+        self.taken >> 60 & 1 == 0 && self.held(60, |me| (!me.nx_22(me.i, me.n) && ((me.pat_fn_recv_0(me.i, me.n) && { let p = me.prev_tok(me.i); p >= me.n || (p < me.n && !matches!(me.word_at(p), w::DOT_59 | w::LT_39 | w::GT_40)) }))))
     }
 
     /// Mark `acc` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_acc(&mut self) -> bool {
-        matches!(self.word(), w::GET_107 | w::SET_108) && self.taken >> 60 & 1 == 0 && self.held(60, |me| me.nx_23(me.i, me.n))
+        matches!(self.word(), w::GET_107 | w::SET_108) && self.taken >> 61 & 1 == 0 && self.held(61, |me| me.nx_23(me.i, me.n))
     }
 
     /// Mark `recv` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_recv(&mut self) -> bool {
-        self.taken >> 61 & 1 == 0 && self.held(61, |me| (!me.nx_25(me.i, me.n) && (me.nx_24(me.i, me.n))))
+        self.taken >> 62 & 1 == 0 && self.held(62, |me| (!me.nx_25(me.i, me.n) && (me.nx_24(me.i, me.n))))
     }
 
     fn refuses_taken_head_ctor_0(&self, here: usize) -> bool {
@@ -5473,7 +5498,7 @@ impl<L: Layout> P<'_, L> {
 
     fn nx_9(&self, j: usize, prev: usize) -> bool {
         let mut j = j;
-        if !self.is_simple_identifier_at(j) {
+        if !(self.is_simple_identifier_at(j) && !self.bit_at(j, 10)) {
             return false;
         }
         j += 1;
@@ -5486,7 +5511,7 @@ impl<L: Layout> P<'_, L> {
 
     fn nx_8(&self, j: usize, prev: usize) -> bool {
         let mut j = j;
-        if !self.is_simple_identifier_at(j) {
+        if !(self.is_simple_identifier_at(j) && !self.bit_at(j, 10)) {
             return false;
         }
         j += 1;
@@ -5512,7 +5537,7 @@ impl<L: Layout> P<'_, L> {
 
     fn nx_6(&self, j: usize, prev: usize) -> bool {
         let mut j = j;
-        if !self.is_simple_identifier_at(j) {
+        if !(self.is_simple_identifier_at(j) && !self.bit_at(j, 10)) {
             return false;
         }
         j += 1;
@@ -5680,9 +5705,9 @@ impl<L: Layout> P<'_, L> {
     /// A mark no rule takes holds at the token (a mark not hidden).
     fn open_mark(&mut self) -> bool {
         match self.word() {
-            w::LPAREN_61 => ((self.taken >> 48 & 1 == 0 && self.nx_19(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
-            w::LT_39 => ((self.taken >> 46 & 1 == 0 && self.nx_18(self.i, self.n))) || ((self.taken >> 45 & 1 == 0 && self.nx_17(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
-            _ => (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
+            w::LPAREN_61 => ((self.taken >> 49 & 1 == 0 && self.nx_19(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 11 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 14 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 13 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.h_label_at()))),
+            w::LT_39 => ((self.taken >> 47 & 1 == 0 && self.nx_18(self.i, self.n))) || ((self.taken >> 46 & 1 == 0 && self.nx_17(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 11 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 14 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 13 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.h_label_at()))),
+            _ => (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 11 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 14 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 13 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.h_label_at()))),
         }
     }
 
@@ -5693,7 +5718,7 @@ impl<L: Layout> P<'_, L> {
             66 => Some(None),
             65 => Some(None),
             132 => None,
-            16443 => None,
+            16444 => None,
             82 => None,
             81 => None,
             20 => None,
@@ -5727,7 +5752,7 @@ impl<L: Layout> P<'_, L> {
             65 => None,
             87 => None,
             132 => None,
-            16443 => None,
+            16444 => None,
             133 => None,
             144 => None,
             _ => Some(Some(u16::MAX - 1)),
@@ -6195,7 +6220,7 @@ impl<L: Layout> P<'_, L> {
 
 impl<L: Layout> P<'_, L> {
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn ahead_0(&self) -> bool {
+    fn starts_expression(&self) -> bool {
         self.starts_object_literal() || self.ahead_14() || self.is_simple_identifier() && self.word_at(self.i + 1) == w::COLON_COLON_63
     }
 
@@ -6245,7 +6270,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn starts_expression(&self) -> bool {
+    fn starts_expression_10(&self) -> bool {
         matches!(self.word(), w::THIS_5..=w::NULL_16 | w::LPAREN_61..=w::LBRACE_69 | w::BY_73..=w::OUT_75 | w::SEALED_81..=w::ENUM_123) || self.ahead_3()
     }
 
