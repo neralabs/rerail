@@ -539,6 +539,40 @@ impl<'a> DocTape<'a> {
         }
     }
 
+    /// Lightweight dummy `DocTape` with empty node slices, used when cross-phase `RunDocCache` hits allow
+    /// skipping every tape-reading stratum (only `doc_key`, `file_key`, `is_guest`, and `p` metadata are needed).
+    pub fn dummy(batch: &'a Batch, doc_idx: usize, p: &'a Projected, doc_key: i64) -> Self {
+        DocTape {
+            batch,
+            doc_idx,
+            p,
+            source: p.facts.source.as_str(),
+            doc_key,
+            file_key: i64::from(p.file()),
+            is_guest: p.key() != p.file(),
+            n: 0,
+            sub_end: &[],
+            start: &[],
+            stop: &[],
+            par: &[],
+            idx: &[],
+            counts_in_place: &[],
+            kind_id: &[],
+            field_id: &[],
+            kind_name: &[],
+            field_name: &[],
+            child_off: &[],
+            child_buf: &[],
+            by_kind_off: &[],
+            by_kind_buf: &[],
+            ks_masks: &[],
+            ks_present_mask: 0,
+            extra_ks_words: &[],
+            extra_ks_stride: 0,
+            sparse_local: &[],
+        }
+    }
+
     pub fn read_into(
         buf: &'a mut DocTapeBuf,
         batch: &'a Batch,

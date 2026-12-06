@@ -80,6 +80,309 @@ pub struct ConeValue {
     shards: Vec<ShardOut>,
 }
 
+/// Compact per-document cached rows for cross-phase `RunDocCache` sharing (e.g. `py_names` -> `main`).
+enum CachedRows {
+    /// Empty relation (0 rows).
+    Empty,
+    /// Zero-arity relation with 1 empty row.
+    Unit,
+    /// Compact 4 bytes/cell whenever every cell fits in `u32` (all `Node` and `Sym` columns!).
+    U32(Vec<u32>),
+    /// Full 8 bytes/cell when any `Int` cell falls outside `0..=u32::MAX`.
+    I64(Vec<i64>),
+}
+
+impl CachedRows {
+    fn est_bytes(&self) -> usize {
+        match self {
+            CachedRows::Empty | CachedRows::Unit => 0,
+            CachedRows::U32(v) => v.len() * 4,
+            CachedRows::I64(v) => v.len() * 8,
+        }
+    }
+}
+
+/// One document's published `pure_doc_pkg` cone relations stored in `RunDocCache`.
+struct CachedDocRels {
+    /// Content hashes of external `doc` and `pkg` rows read by the producer (`None` if the producer did not read it).
+    doc_ext_hash: Option<u64>,
+    pkg_ext_hash: Option<u64>,
+    /// Flat-packed document-local string table referenced by `ColType::Sym` cells in `rels`:
+    /// string `i` is `&sym_buf[sym_offs[i]..sym_offs[i + 1]]` (1 allocation per doc instead of 1 per symbol!).
+    sym_buf: String,
+    sym_offs: Vec<u32>,
+    /// Published `(rel_fp, rows)` pairs (always holding canonical projected local node IDs `0..p.len()`).
+    rels: Vec<(u128, CachedRows)>,
+}
+
+impl CachedDocRels {
+    #[inline]
+    fn sym_len(&self) -> usize {
+        self.sym_offs.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn sym(&self, i: usize) -> &str {
+        let a = self.sym_offs[i] as usize;
+        let b = self.sym_offs[i + 1] as usize;
+        &self.sym_buf[a..b]
+    }
+}
+
+/// Batch-level `RunDocCache` configuration computed once per `CompiledCone::run`.
+struct DocCachePlan {
+    read_enabled: bool,
+    write_enabled: bool,
+    /// Relation IDs to publish on cache miss (core `publish_rel_ids` unioned with `wanted_fps`).
+    publish_rids: Vec<usize>,
+    /// Fast mask of `publish_rids` so `stratum_dead_rels` keeps them alive until end of `run_doc`.
+    keep_for_publish: Vec<bool>,
+    /// Whether the cone declares `"doc"` / `"pkg"`, and their resolved index into `externals` (if non-empty in batch).
+    has_doc_ext: bool,
+    has_pkg_ext: bool,
+    doc_ext_idx: Option<usize>,
+    pkg_ext_idx: Option<usize>,
+}
+
+#[derive(Default)]
+struct DocCacheStats {
+    hit_docs: u64,
+    full_hit_docs: u64,
+    tape_skipped_docs: u64,
+    strata_skipped: u64,
+    published_docs: u64,
+    matched_exit_hits: u64,
+}
+
+fn hash_ext_rows(ext: &BatchExternal, file_key: i64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    if let ExtRows::ByDoc(map) = &ext.rows
+        && let Some(rows) = map.get(&file_key)
+    {
+        let w = ext.cols.len();
+        rows.len().hash(&mut h);
+        if w > 0 {
+            for row in rows.chunks_exact(w) {
+                for (&v, &ct) in row.iter().zip(&ext.cols) {
+                    match ct {
+                        ColType::Sym => ext.strs[v as usize].hash(&mut h),
+                        _ => v.hash(&mut h),
+                    }
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+fn doc_cache_key(p: &crate::code_rule_dsl::facts::vtab::syntax::Projected, doc_key: i64) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"rerail.cone_vm.doc/v1\0");
+    h.update(doc_key.to_le_bytes());
+    h.update(i64::from(p.file()).to_le_bytes());
+    h.update(p.len().to_le_bytes());
+    h.update([p.place_kind() as u8, u8::from(p.tape_ids()), p.facts.tag]);
+    h.update((p.facts.source.as_bytes().len() as u64).to_le_bytes());
+    h.finalize().into()
+}
+
+fn materialize_cached_rows(
+    rows: &CachedRows,
+    cols: &[ColType],
+    sym_map: &[u32],
+) -> Vec<i64> {
+    let w = cols.len();
+    match rows {
+        CachedRows::Empty => Vec::new(),
+        CachedRows::Unit => vec![1],
+        CachedRows::U32(v) => {
+            let mut out = Vec::with_capacity(v.len());
+            if w > 0 && cols.contains(&ColType::Sym) {
+                for chunk in v.chunks_exact(w) {
+                    for (c, &ct) in cols.iter().enumerate() {
+                        let val = chunk[c];
+                        out.push(if ct == ColType::Sym { i64::from(sym_map[val as usize]) } else { i64::from(val) });
+                    }
+                }
+            } else {
+                out.extend(v.iter().map(|&x| i64::from(x)));
+            }
+            out
+        }
+        CachedRows::I64(v) => {
+            let mut out = Vec::with_capacity(v.len());
+            if w > 0 && cols.contains(&ColType::Sym) {
+                for chunk in v.chunks_exact(w) {
+                    for (c, &ct) in cols.iter().enumerate() {
+                        let val = chunk[c];
+                        out.push(if ct == ColType::Sym { i64::from(sym_map[val as usize]) } else { val });
+                    }
+                }
+            } else {
+                out.extend_from_slice(v);
+            }
+            out
+        }
+    }
+}
+
+fn insert_cached_into_store(
+    rows: &CachedRows,
+    cols: &[ColType],
+    sym_map: &[u32],
+    st: &mut RelStore,
+) {
+    let w = cols.len();
+    match rows {
+        CachedRows::Empty => {}
+        CachedRows::Unit => {
+            st.insert(&[]);
+        }
+        CachedRows::U32(v) => {
+            if w == 0 {
+                return;
+            }
+            let has_sym = cols.contains(&ColType::Sym);
+            let mut buf = [0i64; 16];
+            if w <= buf.len() {
+                for chunk in v.chunks_exact(w) {
+                    if has_sym {
+                        for (c, &ct) in cols.iter().enumerate() {
+                            buf[c] = if ct == ColType::Sym { i64::from(sym_map[chunk[c] as usize]) } else { i64::from(chunk[c]) };
+                        }
+                    } else {
+                        for c in 0..w {
+                            buf[c] = i64::from(chunk[c]);
+                        }
+                    }
+                    st.insert(&buf[..w]);
+                }
+            } else {
+                let mut vbuf = vec![0i64; w];
+                for chunk in v.chunks_exact(w) {
+                    for (c, &ct) in cols.iter().enumerate() {
+                        vbuf[c] = if ct == ColType::Sym { i64::from(sym_map[chunk[c] as usize]) } else { i64::from(chunk[c]) };
+                    }
+                    st.insert(&vbuf);
+                }
+            }
+        }
+        CachedRows::I64(v) => {
+            if w == 0 {
+                return;
+            }
+            let has_sym = cols.contains(&ColType::Sym);
+            let mut buf = [0i64; 16];
+            if !has_sym {
+                for chunk in v.chunks_exact(w) {
+                    st.insert(chunk);
+                }
+            } else if w <= buf.len() {
+                for chunk in v.chunks_exact(w) {
+                    for (c, &ct) in cols.iter().enumerate() {
+                        buf[c] = if ct == ColType::Sym { i64::from(sym_map[chunk[c] as usize]) } else { chunk[c] };
+                    }
+                    st.insert(&buf[..w]);
+                }
+            } else {
+                let mut vbuf = vec![0i64; w];
+                for chunk in v.chunks_exact(w) {
+                    for (c, &ct) in cols.iter().enumerate() {
+                        vbuf[c] = if ct == ColType::Sym { i64::from(sym_map[chunk[c] as usize]) } else { chunk[c] };
+                    }
+                    st.insert(&vbuf);
+                }
+            }
+        }
+    }
+}
+
+fn pack_store_for_cache(
+    st: &RelStore,
+    cols: &[ColType],
+    sparse_local: &[u32],
+    shard_syms: &SymInterner,
+    sym_buf: &mut String,
+    sym_offs: &mut Vec<u32>,
+    sym_remap: &mut FxHashMap<u32, u32>,
+) -> CachedRows {
+    if st.kind == StoreKind::NodeBits {
+        if st.node_list.is_empty() {
+            return CachedRows::Empty;
+        }
+        let v: Vec<u32> = if sparse_local.is_empty() {
+            st.node_list.clone()
+        } else {
+            st.node_list.iter().map(|&n| sparse_local[n as usize]).collect()
+        };
+        return CachedRows::U32(v);
+    }
+    if st.width == 0 {
+        return if st.has_empty_row { CachedRows::Unit } else { CachedRows::Empty };
+    }
+    if st.rows.is_empty() {
+        return CachedRows::Empty;
+    }
+    let w = cols.len();
+    let has_sym = cols.contains(&ColType::Sym);
+    let has_node = !sparse_local.is_empty() && cols.contains(&ColType::Node);
+    let mut fits_u32 = true;
+    if cols.contains(&ColType::Int) {
+        for chunk in st.rows.chunks_exact(w) {
+            for (c, &ct) in cols.iter().enumerate() {
+                if ct == ColType::Int && (chunk[c] < 0 || chunk[c] > i64::from(u32::MAX)) {
+                    fits_u32 = false;
+                    break;
+                }
+            }
+            if !fits_u32 {
+                break;
+            }
+        }
+    }
+    let mut map_sym = |sid: u32| -> u32 {
+        *sym_remap.entry(sid).or_insert_with(|| {
+            let id = (sym_offs.len() - 1) as u32;
+            sym_buf.push_str(shard_syms.get(sid));
+            sym_offs.push(sym_buf.len() as u32);
+            id
+        })
+    };
+    if fits_u32 {
+        let mut out = Vec::with_capacity(st.rows.len());
+        if !has_sym && !has_node {
+            out.extend(st.rows.iter().map(|&x| x as u32));
+        } else {
+            for chunk in st.rows.chunks_exact(w) {
+                for (c, &ct) in cols.iter().enumerate() {
+                    let v = chunk[c];
+                    out.push(match ct {
+                        ColType::Sym => map_sym(v as u32),
+                        ColType::Node if has_node => sparse_local[v as usize],
+                        _ => v as u32,
+                    });
+                }
+            }
+        }
+        CachedRows::U32(out)
+    } else {
+        let mut out = Vec::with_capacity(st.rows.len());
+        for chunk in st.rows.chunks_exact(w) {
+            for (c, &ct) in cols.iter().enumerate() {
+                let v = chunk[c];
+                out.push(match ct {
+                    ColType::Sym => i64::from(map_sym(v as u32)),
+                    ColType::Node if has_node => i64::from(sparse_local[v as usize]),
+                    _ => v,
+                });
+            }
+        }
+        CachedRows::I64(out)
+    }
+}
+
 /// Single-flight cache entry for a read-only `SharedGlobalRel` (at most 1 entry per `rel_id` on `CompiledCone`).
 pub(super) struct GlobalCacheSlot {
     rel_id: usize,
@@ -709,22 +1012,159 @@ fn run_doc(
     batch: &Batch,
     doc_idx: usize,
     externals: &[BatchExternal],
+    cache_plan: &DocCachePlan,
+    cache_stats: &mut DocCacheStats,
     ws: &mut WorkerState,
 ) -> DocOut {
     let p = &batch.docs[doc_idx];
     let doc_key = i64::from(batch.docs.key(doc_idx));
     let prof_on = ws.stratum_ns.is_some();
-    let t_tape = prof_on.then(std::time::Instant::now);
-    let tape = DocTape::read_into(&mut ws.tape_buf, batch, doc_idx, p, doc_key, &cone.tape_schema, &cone.code_tables, &mut ws.tape_cache);
-    if let Some(t0) = t_tape {
-        ws.tape_ns += t0.elapsed().as_nanos() as u64;
+
+    // Cross-phase `RunDocCache` lookup for `pure_doc_pkg` host cones (`py_names` -> `main`).
+    let can_cache = cone.pure_doc_pkg && !p.is_anchored() && p.key() == p.file() && (cache_plan.read_enabled || cache_plan.write_enabled);
+    let cache_key = if can_cache { Some(doc_cache_key(p, doc_key)) } else { None };
+    let doc_ext_hash = if can_cache && cache_plan.has_doc_ext {
+        Some(cache_plan.doc_ext_idx.map_or_else(
+            || std::hash::Hasher::finish(&rustc_hash::FxHasher::default()),
+            |i| hash_ext_rows(&externals[i], i64::from(p.file())),
+        ))
+    } else {
+        None
+    };
+    let pkg_ext_hash = if can_cache && cache_plan.has_pkg_ext {
+        Some(cache_plan.pkg_ext_idx.map_or_else(
+            || std::hash::Hasher::finish(&rustc_hash::FxHasher::default()),
+            |i| hash_ext_rows(&externals[i], i64::from(p.file())),
+        ))
+    } else {
+        None
+    };
+
+    let mut cached_entry: Option<Arc<CachedDocRels>> = None;
+    let mut cached_rel: Vec<Option<usize>> = Vec::new();
+    let mut cached_sym_map: Vec<u32> = Vec::new();
+    let mut run_stratum: Option<Vec<bool>> = None;
+    let mut need_tape = true;
+
+    if cache_plan.read_enabled
+        && let Some(key) = cache_key
+        && let Some(entry) = crate::code_rule_dsl::facts::layer_source::RunDocCache::get::<CachedDocRels>("cone_vm", key, 0)
+    {
+        let doc_ok = doc_ext_hash.is_none_or(|h| entry.doc_ext_hash == Some(h));
+        let pkg_ok = pkg_ext_hash.is_none_or(|h| entry.pkg_ext_hash == Some(h));
+        if doc_ok && pkg_ok {
+            let nrels = cone.rels.len();
+            let mut crel: Vec<Option<usize>> = vec![None; nrels];
+            let mut any_match = false;
+            for (ci, &(fp, _)) in entry.rels.iter().enumerate() {
+                if let Some(&rid) = cone.fp_to_rel.get(&fp) {
+                    crel[rid] = Some(ci);
+                    any_match = true;
+                }
+            }
+            if any_match {
+                let nstrata = cone.strata.len();
+                let mut needed_rel = vec![false; nrels];
+                let mut rstrat = vec![false; nstrata];
+                let mut queue: Vec<usize> = Vec::new();
+                let mut matched_exits = 0u64;
+                for &erid in &cone.exit_rel_ids {
+                    if crel[erid].is_some() {
+                        matched_exits += 1;
+                    } else {
+                        needed_rel[erid] = true;
+                        queue.push(erid);
+                    }
+                }
+                while let Some(rid) = queue.pop() {
+                    if let Some(si) = cone.rel_producer[rid]
+                        && !rstrat[si]
+                    {
+                        rstrat[si] = true;
+                        for &dep in &cone.stratum_reads[si] {
+                            // If this cone uses sparse mode and will read the tape, intermediate cached relations
+                            // use canonical local node IDs rather than sparse indices, so recompute them if needed.
+                            let can_use_intermediate = crel[dep].is_some() && cone.tape_schema.sparse_root_kinds.is_empty();
+                            if !can_use_intermediate && !needed_rel[dep] {
+                                needed_rel[dep] = true;
+                                queue.push(dep);
+                            }
+                        }
+                    }
+                }
+                let any_run = rstrat.iter().any(|&x| x);
+                let skipped_count = rstrat.iter().filter(|&&x| !x).count() as u64;
+                cache_stats.hit_docs += 1;
+                cache_stats.matched_exit_hits += matched_exits;
+                cache_stats.strata_skipped += skipped_count;
+
+                // Map document-local cached symbols into this shard's `SymInterner` once.
+                let nsyms = entry.sym_len();
+                let mut smap = Vec::with_capacity(nsyms);
+                for i in 0..nsyms {
+                    smap.push(ws.scratch.syms.intern(entry.sym(i)));
+                }
+
+                // Fast path: every exit is satisfied by `RunDocCache` — skip `DocTape::read_into` AND all strata!
+                if !any_run {
+                    cache_stats.full_hit_docs += 1;
+                    cache_stats.tape_skipped_docs += 1;
+                    let mut exits = Vec::with_capacity(cone.exit_rel_ids.len());
+                    for &erid in &cone.exit_rel_ids {
+                        let ci = crel[erid].expect("all exits satisfied on full cache hit");
+                        exits.push(materialize_cached_rows(&entry.rels[ci].1, &cone.rels[erid].cols, &smap));
+                    }
+                    return DocOut { doc_idx, exits };
+                }
+
+                need_tape = (0..nstrata).any(|si| rstrat[si] && (cone.stratum_uses_tape[si] || !cone.stratum_req_kinds[si].is_empty()));
+                if !need_tape {
+                    cache_stats.tape_skipped_docs += 1;
+                }
+                cached_entry = Some(entry);
+                cached_rel = crel;
+                cached_sym_map = smap;
+                run_stratum = Some(rstrat);
+            }
+        }
     }
 
+    let tape = if need_tape {
+        let t_tape = prof_on.then(std::time::Instant::now);
+        let t = DocTape::read_into(&mut ws.tape_buf, batch, doc_idx, p, doc_key, &cone.tape_schema, &cone.code_tables, &mut ws.tape_cache);
+        if let Some(t0) = t_tape {
+            ws.tape_ns += t0.elapsed().as_nanos() as u64;
+        }
+        t
+    } else {
+        DocTape::dummy(batch, doc_idx, p, doc_key)
+    };
+
     // Reset reusable per-document stores in O(|rows|) time (static fact tables & shared globals stay intact!).
-    let tape_n = tape.n;
+    // When `need_tape == false`, size node-indexed stores to `p.len()` so loaded cached relations index cleanly.
+    let tape_n = if need_tape { tape.n } else { p.len() as usize };
     for (rid, st) in ws.stores.iter_mut().enumerate() {
         if !ws.is_static_rel[rid] {
             st.reset(tape_n);
+        }
+    }
+
+    // Populate any cached relations that are read by remaining strata (when partial cache hit).
+    if let (Some(entry), Some(rstrat)) = (&cached_entry, &run_stratum) {
+        let mut loaded = vec![false; cone.rels.len()];
+        for (si, &do_run) in rstrat.iter().enumerate() {
+            if !do_run {
+                continue;
+            }
+            for &dep in &cone.stratum_reads[si] {
+                if !loaded[dep]
+                    && let Some(ci) = cached_rel[dep]
+                    && cone.tape_schema.sparse_root_kinds.is_empty()
+                {
+                    loaded[dep] = true;
+                    insert_cached_into_store(&entry.rels[ci].1, &cone.rels[dep].cols, &cached_sym_map, &mut ws.stores[dep]);
+                }
+            }
         }
     }
 
@@ -790,11 +1230,17 @@ fn run_doc(
         }
     }
 
-    // Execute all strata in topological order (disjoint field borrows of `ws` — zero moves/allocations!).
+    // Execute strata in topological order (skipping strata already satisfied by `RunDocCache`!).
     let stores = &mut ws.stores;
     let delta_ranges = &mut ws.delta_ranges;
     let scratch = &mut ws.scratch;
+    let will_publish = cache_plan.write_enabled && cache_key.is_some() && !cache_plan.publish_rids.is_empty() && cached_entry.is_none();
     for (si, stratum) in cone.strata.iter().enumerate() {
+        if let Some(rstrat) = &run_stratum
+            && !rstrat[si]
+        {
+            continue;
+        }
         let req_kinds = &cone.stratum_req_kinds[si];
         let req_rels = &cone.stratum_req_rels[si];
         let skip = (!req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty()))
@@ -856,10 +1302,10 @@ fn run_doc(
                 }
             }
         }
-        // Release dead internal relations immediately after their final consumer stratum finishes so large
-        // per-doc buffers (e.g. `head_by_node` / `rows` / `KeyIndex`) don't accumulate across 300+ strata.
+        // Release dead internal relations immediately after their final consumer stratum finishes, except
+        // relations scheduled for publication into `RunDocCache` at the end of `run_doc`.
         for &rid in &cone.stratum_dead_rels[si] {
-            if !ws.is_static_rel[rid] {
+            if !ws.is_static_rel[rid] && !(will_publish && cache_plan.keep_for_publish[rid]) {
                 let st = &mut stores[rid];
                 st.reset(0);
                 st.shrink_if_huge();
@@ -867,10 +1313,52 @@ fn run_doc(
         }
     }
 
-    // Extract ONLY exit relations (zero-copy `std::mem::take` for packed rows)!
+    // Publish compact `CachedDocRels` into `RunDocCache` before moving exit stores out!
     let sparse_local = tape.sparse_local;
+    if will_publish
+        && let Some(key) = cache_key
+    {
+        let mut sym_buf = String::new();
+        let mut sym_offs: Vec<u32> = vec![0];
+        let mut sym_remap: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut rels_out: Vec<(u128, CachedRows)> = Vec::with_capacity(cache_plan.publish_rids.len());
+        let mut est_bytes = 96usize;
+        for &rid in &cache_plan.publish_rids {
+            let packed = pack_store_for_cache(
+                &stores[rid],
+                &cone.rels[rid].cols,
+                sparse_local,
+                &scratch.syms,
+                &mut sym_buf,
+                &mut sym_offs,
+                &mut sym_remap,
+            );
+            est_bytes += 32 + packed.est_bytes();
+            rels_out.push((cone.rel_fp[rid], packed));
+        }
+        sym_buf.shrink_to_fit();
+        sym_offs.shrink_to_fit();
+        est_bytes += sym_buf.len() + sym_offs.len() * 4;
+        let entry = Arc::new(CachedDocRels {
+            doc_ext_hash,
+            pkg_ext_hash,
+            sym_buf,
+            sym_offs,
+            rels: rels_out,
+        });
+        crate::code_rule_dsl::facts::layer_source::RunDocCache::put("cone_vm", key, 0, entry, est_bytes);
+        cache_stats.published_docs += 1;
+    }
+
+    // Extract ONLY exit relations (direct from cache on hit, or zero-copy `std::mem::take` from stores)!
     let mut exits = Vec::with_capacity(cone.exit_rel_ids.len());
     for &rid in &cone.exit_rel_ids {
+        if let Some(entry) = &cached_entry
+            && let Some(ci) = cached_rel[rid]
+        {
+            exits.push(materialize_cached_rows(&entry.rels[ci].1, &cone.rels[rid].cols, &cached_sym_map));
+            continue;
+        }
         let st = &mut stores[rid];
         if st.kind == StoreKind::NodeBits {
             let mut packed = Vec::with_capacity(st.node_list.len());
@@ -3254,35 +3742,92 @@ impl Executor for CompiledCone {
             .filter(|&di| !batch.docs.withheld(di) && batch.docs[di].len() > 0)
             .collect();
 
+        let cache_plan = if self.pure_doc_pkg && crate::code_rule_dsl::facts::layer_source::RunDocCache::is_active() {
+            let write_enabled = crate::code_rule_dsl::facts::layer_source::RunDocCache::is_writing();
+            let mut keep_for_publish = vec![false; self.rels.len()];
+            let mut publish_rids: Vec<usize> = Vec::new();
+            if write_enabled {
+                for &rid in &self.publish_rel_ids {
+                    if !keep_for_publish[rid] {
+                        keep_for_publish[rid] = true;
+                        publish_rids.push(rid);
+                    }
+                }
+                let wanted = crate::code_rule_dsl::facts::layer_source::RunDocCache::snapshot_wanted_fps();
+                for fp in wanted {
+                    if let Some(&rid) = self.fp_to_rel.get(&fp)
+                        && self.rel_producer[rid].is_some()
+                        && !keep_for_publish[rid]
+                    {
+                        keep_for_publish[rid] = true;
+                        publish_rids.push(rid);
+                    }
+                }
+            }
+            let doc_ext = self.externals.iter().find(|e| e.name == "doc");
+            let pkg_ext = self.externals.iter().find(|e| e.name == "pkg");
+            let doc_ext_idx = doc_ext.and_then(|e| externals.iter().position(|be| be.rel_id == e.rel_id));
+            let pkg_ext_idx = pkg_ext.and_then(|e| externals.iter().position(|be| be.rel_id == e.rel_id));
+            DocCachePlan {
+                read_enabled: true,
+                write_enabled,
+                publish_rids,
+                keep_for_publish,
+                has_doc_ext: doc_ext.is_some(),
+                has_pkg_ext: pkg_ext.is_some(),
+                doc_ext_idx,
+                pkg_ext_idx,
+            }
+        } else {
+            DocCachePlan {
+                read_enabled: false,
+                write_enabled: false,
+                publish_rids: Vec::new(),
+                keep_for_publish: Vec::new(),
+                has_doc_ext: false,
+                has_pkg_ext: false,
+                doc_ext_idx: None,
+                pkg_ext_idx: None,
+            }
+        };
+
         let prof = std::env::var_os("RERAIL_CONE_VM_PROF").is_some();
         let mut tot_tape_ns = 0u64;
         let mut tot_stratum_ns = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
         let mut tot_stratum_rows = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
+        let mut tot_cache_stats = DocCacheStats::default();
 
         let parallel = active.len() >= 2 && (active.len() >= 64 || active.len() * self.strata.len() >= 512);
         let shards: Vec<ShardOut> = if parallel {
             use rayon::prelude::*;
             let shard_sz = if active.len() >= 64 { 32 } else { (active.len() / 8).clamp(1, 8) };
-            let raw: Vec<(ShardOut, u64, Option<Vec<u64>>, Option<Vec<u64>>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+            let raw: Vec<(ShardOut, u64, Option<Vec<u64>>, Option<Vec<u64>>, DocCacheStats)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
                     .par_chunks(shard_sz)
                     .carried()
                     .map(|doc_chunk| {
                         let mut ws = WorkerState::acquire(self, &externals, prof);
+                        let mut cstats = DocCacheStats::default();
                         let mut docs = Vec::with_capacity(doc_chunk.len());
                         for &di in doc_chunk {
-                            docs.push(run_doc(self, batch, di, &externals, &mut ws));
+                            docs.push(run_doc(self, batch, di, &externals, &cache_plan, &mut cstats, &mut ws));
                         }
                         let (mut syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
                         self.prune_unused_shard_syms(&mut syms, &docs);
-                        (ShardOut { syms, docs }, tns, sns, srows)
+                        (ShardOut { syms, docs }, tns, sns, srows, cstats)
                     })
                     .collect()
             });
             let mut shards = Vec::with_capacity(raw.len());
-            for (sh, tns, sns, srows) in raw {
+            for (sh, tns, sns, srows, cs) in raw {
                 shards.push(sh);
                 tot_tape_ns += tns;
+                tot_cache_stats.hit_docs += cs.hit_docs;
+                tot_cache_stats.full_hit_docs += cs.full_hit_docs;
+                tot_cache_stats.tape_skipped_docs += cs.tape_skipped_docs;
+                tot_cache_stats.strata_skipped += cs.strata_skipped;
+                tot_cache_stats.published_docs += cs.published_docs;
+                tot_cache_stats.matched_exit_hits += cs.matched_exit_hits;
                 if let (Some(sv), Some(rv)) = (sns, srows) {
                     for i in 0..sv.len() {
                         tot_stratum_ns[i] += sv[i];
@@ -3295,7 +3840,7 @@ impl Executor for CompiledCone {
             let mut ws = WorkerState::acquire(self, &externals, prof);
             let mut docs = Vec::with_capacity(active.len());
             for &di in &active {
-                docs.push(run_doc(self, batch, di, &externals, &mut ws));
+                docs.push(run_doc(self, batch, di, &externals, &cache_plan, &mut tot_cache_stats, &mut ws));
             }
             let (mut syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
             self.prune_unused_shard_syms(&mut syms, &docs);
@@ -3310,10 +3855,12 @@ impl Executor for CompiledCone {
             let tot_s: u64 = tot_stratum_ns.iter().sum();
             let kw_cnt = self.strata.iter().filter(|s| matches!(s, StratumPlan::KeyedWalk(_))).count();
             eprintln!(
-                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}, sparse={}) tape={:.2}ms strata={:.2}ms",
+                "[cone_vm prof] {} docs={} rels={} exits={} strata={} (KeyedWalk={}, sparse={}) tape={:.2}ms strata={:.2}ms cache(hits={} full={} tape_skip={} strata_skip={} pub={} exit_hits={})",
                 self.name, active.len(), self.rels.len(), self.exit_rel_ids.len(), self.strata.len(), kw_cnt,
                 self.tape_schema.sparse_root_kinds.len(),
-                tot_tape_ns as f64 / 1e6, tot_s as f64 / 1e6
+                tot_tape_ns as f64 / 1e6, tot_s as f64 / 1e6,
+                tot_cache_stats.hit_docs, tot_cache_stats.full_hit_docs, tot_cache_stats.tape_skipped_docs,
+                tot_cache_stats.strata_skipped, tot_cache_stats.published_docs, tot_cache_stats.matched_exit_hits
             );
             let mut order: Vec<usize> = (0..self.strata.len()).collect();
             order.sort_by(|&a, &b| tot_stratum_ns[b].cmp(&tot_stratum_ns[a]));

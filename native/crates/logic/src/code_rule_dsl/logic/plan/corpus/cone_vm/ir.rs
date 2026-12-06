@@ -466,6 +466,23 @@ pub struct CompiledCone {
     /// Internal non-exit relations whose last consumer finishes at stratum `si`, released immediately after `si`
     /// so peak per-worker memory scales with live cross-stratum width rather than total cone relation count.
     pub stratum_dead_rels: Vec<Vec<usize>>,
+    /// True when this is a host cone whose external inputs are strictly a subset of `{"doc", "pkg"}`, eligible
+    /// for cross-phase per-document relation sharing via `RunDocCache` (e.g. `py_names` -> `main`).
+    pub pure_doc_pkg: bool,
+    /// Canonical semantic fingerprint per relation in `rels` (invariant to `RelId` / `VarId` numbering and lowering
+    /// plan choices), matching identical `python.scopes` relations across `py_names` and `main`.
+    pub rel_fp: Vec<u128>,
+    /// Lookup from canonical `rel_fp` to `rel_id` inside this cone.
+    pub fp_to_rel: FxHashMap<u128, usize>,
+    /// Producing stratum index for each relation in `rels` (`None` for externals / static facts).
+    pub rel_producer: Vec<Option<usize>>,
+    /// All relation IDs read by stratum `si` (for reverse-reachability stratum skipping on `RunDocCache` hits).
+    pub stratum_reads: Vec<Vec<usize>>,
+    /// Whether stratum `si` reads any AST tape primitive (false => can run without `DocTape::read_into`).
+    pub stratum_uses_tape: Vec<bool>,
+    /// Default relation IDs to publish into `RunDocCache` during upstream phases (core shared `python.scopes`
+    /// relations plus exits), augmented dynamically per batch with `RunDocCache::snapshot_wanted_fps()`.
+    pub publish_rel_ids: Vec<usize>,
     /// Cross-batch cache of compiled dynamic `StrTest` matchers (`glob`, `iglob`, `rx`, `irx`, `word`, `iword`)
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!

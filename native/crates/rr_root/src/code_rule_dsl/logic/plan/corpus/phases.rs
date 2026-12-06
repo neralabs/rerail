@@ -144,6 +144,76 @@ pub struct PhaseOne {
     pub source_libraries: std::collections::BTreeSet<String>,
     /// Its exports, as a reader of `sources__<export>` takes them.
     rows: BTreeMap<String, Vec<Vec<Value>>>,
+    /// Shared `path -> content_digest` index built once across all downstream phases (`py_names` rounds, `main`).
+    digests: std::sync::Arc<std::sync::OnceLock<rustc_hash::FxHashMap<String, String>>>,
+    /// Additional path digests observed by downstream phases (e.g. files not emitted as Phase 1 documents).
+    extra_digests: std::sync::Arc<parking_lot::Mutex<rustc_hash::FxHashMap<String, String>>>,
+    /// Unscoped directory walk from Phase 1 (`corpus_files(root)`), reused across downstream phases (`py_names` R1/R2)
+    /// so they do not re-walk and re-sort the full repository tree.
+    corpus_files: Option<std::sync::Arc<super::base::CorpusFiles>>,
+    /// Package-marker (`__init__.py`) existence cache populated during Phase 1 and shared across downstream phases.
+    package_markers: std::sync::Arc<parking_lot::Mutex<HashMap<String, bool>>>,
+}
+
+impl PhaseOne {
+    /// Attaches Phase 1's unscoped directory walk and `__init__.py` marker cache for downstream phases to reuse.
+    pub fn with_listing(mut self, files: super::base::CorpusFiles, markers: &HashMap<String, bool>) -> Self {
+        self.corpus_files = Some(std::sync::Arc::new(files));
+        self.package_markers.lock().extend(markers.iter().map(|(k, &v)| (k.clone(), v)));
+        self
+    }
+
+    /// Reuses Phase 1's unscoped directory listing if present.
+    pub fn corpus_files(&self) -> Option<super::base::CorpusFiles> {
+        self.corpus_files.as_deref().cloned()
+    }
+
+    /// Copies cached `__init__.py` marker lookups into `dst` so downstream phases skip redundant `stat()` calls.
+    pub fn seed_package_markers(&self, dst: &mut HashMap<String, bool>) {
+        let g = self.package_markers.lock();
+        dst.reserve(g.len());
+        for (k, &v) in g.iter() {
+            dst.entry(k.clone()).or_insert(v);
+        }
+    }
+
+    /// Records any newly observed `__init__.py` marker lookups back into the shared run cache.
+    pub fn record_package_markers(&self, src: &HashMap<String, bool>) {
+        let mut g = self.package_markers.lock();
+        if src.len() > g.len() {
+            for (k, &v) in src {
+                g.entry(k.clone()).or_insert(v);
+            }
+        }
+    }
+
+    /// Lazily-built `path -> content_digest` map over `documents` and `libraries`, shared across phases.
+    pub fn digest_map(&self) -> &rustc_hash::FxHashMap<String, String> {
+        self.digests.get_or_init(|| {
+            let mut m = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                self.documents.len() + self.libraries.len(),
+                Default::default(),
+            );
+            for (p, _, c) in &self.documents {
+                m.insert(p.clone(), c.clone());
+            }
+            for (p, _, _, c) in &self.libraries {
+                m.insert(p.clone(), c.clone());
+            }
+            m
+        })
+    }
+
+    /// Look up digests for paths not in `digest_map()` that an earlier phase already observed in this run.
+    pub fn extra_digest(&self, path: &str) -> Option<String> {
+        self.extra_digests.lock().get(path).cloned()
+    }
+
+    /// Record digests observed for paths not in `digest_map()` so later rounds/phases reuse them without re-observing.
+    pub fn record_extra_digests(&self, pairs: impl IntoIterator<Item = (String, String)>) {
+        let mut g = self.extra_digests.lock();
+        g.extend(pairs);
+    }
 }
 
 /// Phase 1's result, for the run that ran it and every phase and job inside that run (the run's context).
@@ -3697,7 +3767,21 @@ fn one_of_rows(root: &Path, label: &str, files: &[(String, String, String, Strin
     libraries.dedup_by(|a, b| a.0 == b.0);
     let source_libraries = rows.get("source_library").into_iter().flatten().filter_map(|r| r.first().and_then(text)).collect();
     let exports: Vec<(String, usize)> = declared.exports.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
-    (PhaseOne { root: root.to_path_buf(), label: label.to_owned(), documents, libraries, source_libraries, rows }, exports)
+    (
+        PhaseOne {
+            root: root.to_path_buf(),
+            label: label.to_owned(),
+            documents,
+            libraries,
+            source_libraries,
+            rows,
+            digests: Default::default(),
+            extra_digests: Default::default(),
+            corpus_files: None,
+            package_markers: Default::default(),
+        },
+        exports,
+    )
 }
 
 /// Whether phase program `program`'s fixed point, or an earlier phase's it reads, loads documents (a `load` rule,

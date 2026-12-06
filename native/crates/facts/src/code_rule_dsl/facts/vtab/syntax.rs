@@ -2568,6 +2568,11 @@ impl Projected {
     pub fn place_kind(&self) -> PlaceAmong {
         self.place
     }
+    /// Whether this projection narrowed its nodes to anchored subtrees (`node_anchors: Some(...)`).
+    #[inline]
+    pub fn is_anchored(&self) -> bool {
+        self.anchored
+    }
     /// Every node in preorder with its place among its parent's children and its depth (`idx`, `depth`), carried in
     /// one walk of the open subtrees: `(local id, place, depth)`.
     pub fn places(&self) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
