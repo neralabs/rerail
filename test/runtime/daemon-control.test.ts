@@ -430,6 +430,37 @@ describe("Rerail daemon control", () => {
 
   const noSqliteRepair = async (root: string): Promise<{ prefix: string; rebuilt: boolean }> => ({ prefix: root, rebuilt: false });
 
+  it("ends the daemon this start launched if it is still waiting for a TLS writer at the deadline", async () => {
+    waits.startMs = 300;
+    const certFile = join(home, "cert.fifo");
+    const log = join(home, DAEMON_LOG_FILE);
+    const pid = 4242;
+    const child = Object.assign(new EventEmitter(), {
+      pid,
+      connected: true,
+      unref() {},
+      send(message: unknown, done: (error: Error | null) => void) {
+        if (message === "rerail-tls-deadline") {
+          appendFileSync(log, `Timed out waiting for a writer to open ${certFile}.\n`);
+          setImmediate(() => child.emit("exit", 1, null));
+        }
+        done(null);
+      },
+    });
+    let holdsHome = false;
+    const spawn = (): StartedChild => {
+      writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid, starting: true }));
+      holdsHome = true;
+      setImmediate(() => child.emit("message", "rerail-tls-waiting"));
+      return child;
+    };
+    const machine = fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => holdsHome, spawn });
+    const control = { home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair };
+    await expect(startDaemon(control, { dev: true, tls: { certFile, keyFile: join(home, "key.pem") } }, machine)).rejects.toThrow(
+      `Rerail daemon exited with code 1 before it was ready:\nTimed out waiting for a writer to open ${certFile}.`,
+    );
+  });
+
   // A daemon that took the home between a start's looks, before it wrote daemon.json, failed the start once the wait for
   // it to record itself was over, or was started beside. The start waits for it. One that exits in its start failed the
   // start with its log, where a start in a home with none launches a daemon of its own package and options: a hook's
