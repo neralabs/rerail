@@ -1456,6 +1456,27 @@ describe("rerail scrub over each store of a session's records", () => {
       live.$client.close();
     }
   });
+
+  // A hook writes a Cursor cloud session's recorded start as one JSON value; an editor saves one with a newline at its
+  // end. Neither holds a secret, so the command reads each and leaves its bytes as they are, and counts no file.
+  it("leaves a clean Cursor cloud start as it was written, with or without a newline at its end", async () => {
+    const { sessions, live, printed } = await scrubFixture();
+    try {
+      const file = join(sessions, legacyRecords.cloudStart);
+      mkdirSync(join(file, ".."), { recursive: true });
+      for (const text of [JSON.stringify({ owedNote: "Rerail is on in this repo: 3 rules." }), `${JSON.stringify({ owedNote: null })}\n`]) {
+        writeFileSync(file, text);
+        const before = printed().length;
+
+        expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+        expect(readFileSync(file, "utf8")).toBe(text);
+        expect(printed().slice(before)).toMatch(/\b0 held steer files across 1 checkout\b/u);
+      }
+    } finally {
+      live.$client.close();
+    }
+  });
 });
 
 // A hook writes held steers as a JSON list, and drops a file holding anything else unread (`readPending`): only a hand

@@ -17,24 +17,27 @@ vi.mock("node:fs/promises", { spy: true });
 
 const fileId = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
 
-/** Read the bytes submitted to a sync, without assuming the temporary file's name. */
-function syncSnapshot(fd: number, folder: string): readonly [string, string] | undefined {
+/** Read the bytes submitted to a sync and the path that holds them, without assuming the temporary file's name. */
+function syncSnapshot(fd: number, folder: string): readonly [id: string, text: string, path: string] | undefined {
   const stats = fstatSync(fd, { bigint: true });
   if (!stats.isFile()) return undefined;
   const id = fileId(stats);
   for (const name of readdirSync(folder)) {
     const path = join(folder, name);
-    if (fileId(statSync(path, { bigint: true })) === id) return [id, readFileSync(path, "utf8")];
+    if (fileId(statSync(path, { bigint: true })) === id) return [id, readFileSync(path, "utf8"), path];
   }
   return undefined;
 }
 
-/** A file counts as synced only after the sync completes, and only for the bytes submitted to it. */
-async function watchSyncs(probe: string, folder: string): Promise<ReadonlyMap<string, string>> {
+/**
+ * A file counts as synced only after the sync completes, only for the bytes submitted to it, and only while it is not
+ * yet at `published`: a sync of the file already there leaves a crash before it a partial file at that path.
+ */
+async function watchSyncs(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, string>> {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
   const synced = new Map<string, string>();
   const remember = (snapshot: ReturnType<typeof syncSnapshot>) => {
-    if (snapshot !== undefined) synced.set(...snapshot);
+    if (snapshot !== undefined && snapshot[2] !== published) synced.set(snapshot[0], snapshot[1]);
   };
   vi.mocked(fsync).mockImplementation((fd, done) => {
     const snapshot = syncSnapshot(fd, folder);
@@ -78,21 +81,11 @@ describe("Cursor's transcript state", () => {
     const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
     const folder = join(storageRoot, "cursor-pending");
     const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
-    const synced = await watchSyncs(join(storageRoot, "probe"), folder);
-    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    let published: string | undefined;
-    vi.mocked(rename).mockImplementation(async (from, to) => {
-      if (to === mark) {
-        const id = fileId(statSync(from, { bigint: true }));
-        published = readFileSync(from, "utf8");
-        expect(synced.get(id), "bytes synced before publishing the transcript mark").toBe(published);
-      }
-      await fs.rename(from, to);
-    });
+    const synced = await watchSyncs(join(storageRoot, "probe"), folder, mark);
     await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
-    expect(published).toBeDefined();
+    // Whatever call put the file there, the mark's path holds the file a completed sync covered before it was there.
     const installed = await readFile(mark, "utf8");
-    expect(installed).toBe(published);
+    expect(synced.get(fileId(statSync(mark, { bigint: true }))), "bytes synced before publishing the transcript mark").toBe(installed);
     expect(JSON.parse(installed)).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });
 

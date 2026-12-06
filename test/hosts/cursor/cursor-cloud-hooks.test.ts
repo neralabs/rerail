@@ -105,19 +105,18 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect(String(second.additional_context)).not.toContain("Rerail is on in this repo");
   });
 
-  // `rerail scrub` writes the recorded start in its store's form: the note it owes is a text Rerail wrote, which holds no
-  // secret here and stays, so the first postToolUse still gives it, once.
-  it("still gives the owed note once, with the first postToolUse, after rerail scrub wrote the recorded start", async () => {
+  // The recorded start in its store's form, as `rerail scrub` writes a file it changes: the note it owes is a text Rerail
+  // wrote, which holds no secret here and stays, so the first postToolUse still gives it, once. Whether the command
+  // leaves a clean file's bytes as they are is the scrub's own case (test/cli/scrub-cli.test.ts).
+  it("still gives the owed note once, with the first postToolUse, after the recorded start took its store's form", async () => {
     const root = await temporaryDirectory({ started: false });
     const storage = join(root, "sessions");
     const run = cloudRun("cloud-session", root);
     await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
     const file = join(storage, "cursor-pending", `${createHash("sha256").update("cloud-session").digest("hex")}.json.cloud-start`);
 
-    const before = await readFile(file, "utf8");
     await rewrittenAsScrubbed(file);
 
-    expect(await readFile(file, "utf8")).toBe(before);
     const first = await handleCursorEvent(run.result, daemonLoop(), storage, undefined, true);
     expect(String(first.additional_context)).toContain(note("cloud-session"));
     await handleCursorEvent(run.stop, daemonLoop(), storage, undefined, true);
@@ -303,7 +302,8 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
 
     await rewrittenAsScrubbed(file);
 
-    expect(await readFile(file, "utf8")).toContain(JSON.stringify(id));
+    const calls = JSON.parse(await readFile(file, "utf8")) as Array<{ toolUseId: unknown }>;
+    expect(calls.map(call => call.toolUseId)).toContain(id);
     const loop = daemonLoop();
     await handleCursorEvent(failure("missing.ts"), loop, storage);
     expect(loop.events.flatMap(event => (event.kind === "result" ? [[event.toolCallId, event.failed]] : []))).toEqual([[id, true]]);

@@ -97,10 +97,13 @@ function ledgerDelivery(sessionId: string) {
   return { sessionId, requested: "steer", mechanism: "additional-context", content: STEER, ruleIds: ["test:no-bad"], rules: [{ id: "test:no-bad", state: "steered" }] };
 }
 
-/** A ledger line, as far as the steers it records. */
+/** A ledger line, as far as the steers and findings it records. */
 type LedgerLine =
   | { type: "delivery"; delivery: { rules: unknown[]; conflict?: unknown } }
-  | { type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown }; scope?: unknown; digests?: Record<string, unknown> }[] }
+  | {
+    type: "owed"; steers: { delivery: { rules: unknown[]; conflict?: unknown }; scope?: unknown; digests?: Record<string, unknown> }[];
+    findings?: { violation: unknown }[];
+  }
   | { type: "other" };
 
 /** What `a.ts` holds once an edit writes `bad`, which its rule steers on. */
@@ -461,8 +464,11 @@ describe("what a session owes its agent while it is closed", () => {
       expect(await owing.prompt("after-restart")).toEqual([]);
       await owing.runtime.codeRulesOpened(owing.session.sessionId);
       expect((await owing.turnEnd("turn")).map(delivery => delivery.content)).toEqual([renderSteer([finding(path)], { kind: "late" })]);
-      expect(ledger).toContain(`"id":${JSON.stringify(`no-bad:${path}`)}`);
-      expect(ledger).toContain(`"path":${JSON.stringify(path)}`);
+      // The ledger keeps what identifies the finding as written, whatever spacing a JSON writer puts between its values.
+      const { id, ruleId, clauseId, code, mode, span } = finding(path);
+      const lines = ledger.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as LedgerLine);
+      const owed = lines.flatMap(line => (line.type === "owed" ? (line.findings ?? []).map(each => each.violation) : []));
+      expect(owed).toContainEqual(expect.objectContaining({ id, ruleId, clauseId, code, mode, path, span }));
     } finally {
       await owing.runtime.dispose();
     }
