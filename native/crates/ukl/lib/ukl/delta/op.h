@@ -308,29 +308,70 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
 
 // Block `id`'s bytes, and slot `k`'s: its row's reference resolved against the launch's bound blocks (decision 0749).
 // The table's blocks are the group's: their search is an expression here, not `ukl_block_in`'s call (`UKL_BLOCK_OF`).
-UKL_INLINE Blk blk(DT t, uint32_t id) {
+// A small read every state's and row's read reaches: `UKL_SHARED` (decision 0576 §22), a call where a backend compiles
+// each inlined copy (NVRTC: the search's expression at each of 812 sites was 2.1 MB of the trace program's 5.5 MB).
+UKL_SHARED Blk blk(DT t, uint32_t id) {
     uint64_t r = desc_row(t.tab, id)->ref;
     return (Blk)(UKL_BLOCK_OF(t.B, (uint32_t)(r >> 32)) + (uint32_t)r);
 }
 
+// A guarded launch's first kernel (one thread; the executor's `Guard`, UglyCL's guard of a loop the device ends): the
+// guard's `n` words of block `ctl`'s body (`w0`.., each by its place), each non-zero (zero, where its bit of `negated`
+// is set). Where one fails, no phase of any of the launch's `w` instances runs: each phase's count kernel sizes it 0.
+// Its blocks bound as the phases' are (`UKL_BLOCKS`, `blkd`): `ctl` resolved by its row's reference (decision 0749).
+UKL_DEFINE_KERNEL(delta_exec, delta_guard, ROBUFFER, uint8_t, tab, "[table]", ARGS, GuardP, gp, , RWBUFFER, uint32_t, ctl, "[ctl]",
+                  UKL_BLOCKS, GID0, uint32_t, i, )
+{
+    if (i != 0u) return;
+    DELTA_TAB;
+    CBlk c = blk(t, gp.ctl);
+    uint32_t at[8] = {gp.w0, gp.w1, gp.w2, gp.w3, gp.w4, gp.w5, gp.w6, gp.w7};
+    bool holds = true;
+    for (uint32_t k = 0u; k < gp.n && k < 8u; k++) {
+        bool set = *(CLIF_BLOCK_SPACE const uint32_t*)(c + BODY_AT + 4u * at[k]) != 0u;
+        if (set == (((gp.negated >> k) & 1u) != 0u)) holds = false;
+    }
+    if (holds) return;
+    for (uint32_t j = 0u; j < gp.w; j++) {
+        for (uint32_t k = 0u; k < DELTA_PHASES; k++) ctl[j * DELTA_STATE_WORDS + DELTA_GO_AT + k] = 0u;
+    }
+}
+
 // The executor's validation mode: the word a launch's kernels count their state reads into (its `kind::WORK` block's
 // body, named by the table's last row, `DESC_WORK_ROW`), or none (0) when the launch is not validated: one load.
-UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
+UKL_SHARED CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
     uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t.tab;
     CLIF_BLOCK_SPACE const DescRow* last = (CLIF_BLOCK_SPACE const DescRow*)(t.tab + 8) + (n - 1u);
     if (n == 0u || last->id != DESC_WORK_ROW) return 0;
     return (CLIF_BLOCK_SPACE uint32_t*)(UKL_BLOCK_OF(t.B, (uint32_t)(last->ref >> 32)) + (uint32_t)last->ref + BODY_AT);
 }
 
-// The validation mode's word zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`).
+// The validation mode's words zeroed, where the launch counts (its first kernel's: `DELTA_COUNT`): its state reads,
+// its walked rows, then its reads of versions no fold has removed.
 UKL_INLINE void delta_work_reset(DT t) {
     CLIF_BLOCK_SPACE uint32_t* w = delta_work(t);
-    if (w != 0) *w = 0u;
+    if (w != 0) {
+        w[0] = 0u;
+        w[1] = 0u;
+        w[2] = 0u;
+    }
 }
 
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).
 UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
     if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work, n);
+}
+
+// `n` rows walked (a probe's candidates, a walk of a change's ids or a round's runs: P1's touched rows), where the
+// launch counts them (the twins' `State::walk`, `Table::walk`): the validation mode's second word.
+UKL_INLINE void delta_walk(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 1, n);
+}
+
+// `n` versions read that no fold has removed yet (a probe's candidate of the key killed above), where the launch
+// counts them (the twins' `State::unfold`): the trace's log-structured work, the validation mode's third word.
+UKL_INLINE void delta_unfold(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
+    if (work != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)work + 2, n);
 }
 #define SLOT(k) blk(t, slots[k])
 
@@ -483,6 +524,8 @@ UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
     U32(r, RUNS_DIGEST_LO_AT) = 0u;
     U32(r, RUNS_DIGEST_HI_AT) = 0u;
     U32(r, RUNS_CHANGED_AT) = 0u;
+    U32(r, RUNS_INDEXED_AT) = 0u;
+    U32(r, RUNS_INDEX_FROM_AT) = 0u;
     U64(r, BODY_AT) = at - BODY_AT;
 }
 

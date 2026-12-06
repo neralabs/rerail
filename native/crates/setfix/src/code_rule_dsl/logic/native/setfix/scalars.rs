@@ -1,16 +1,21 @@
 //! Native scalar summaries over one input version. Compatibility belongs to logical analysis.
+use rerail_context::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
-use crate::code_rule_dsl::logic::analysis::{
-    bags,
-    scalars::{Expression as E, Kind, Scalar},
-};
+use crate::code_rule_dsl::logic::analysis::scalars::{Expression as E, Kind, Scalar};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Bag {
     columns: Vector<usize>,
     tests: Vec<(usize, usize)>,
     pub value: Option<usize>,
+}
+
+impl From<rerail_exec::rule::analyse::Bag> for Bag {
+    /// A scalar step's bag as the analysis found it (`rule::analyse::bags`).
+    fn from(b: rerail_exec::rule::analyse::Bag) -> Bag {
+        Bag { columns: b.columns, tests: b.tests, value: b.value }
+    }
 }
 
 impl Bag {
@@ -453,7 +458,7 @@ pub(super) fn build_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> (usi
     let _span = crate::code_rule_dsl::logic::profile::span(|| "scalar summaries built ahead (decision 0706 E3)".into());
     use rayon::prelude::*;
     let groups: usize = rerail_context::on_cores(|| jobs
-        .par_iter()
+        .par_iter().carried()
         .map(|(rel, bag)| {
             let epoch = (rel.len(), 0, rel.len(), rel.ndead);
             let rows = super::cands::Rows::In(rel);
@@ -498,117 +503,6 @@ pub(super) fn register(p: &Section<steps::Plan>, store: Option<&Store>) {
     }
 }
 
-/// Adapt physical steps to the same bag proof used by SQL. Lookup slots stay local to the consumer.
-/// Each scalar step's bag, by the same proof SQL's uses (`Edit::Bag`).
-pub(super) fn plan(p: &Section<steps::Plan>) -> Vec<Edit> {
-    let steps = &p.steps;
-    let mut previous = std::collections::BTreeSet::new();
-    let mut positions = Vec::new();
-    let mut inputs = Vec::new();
-    for (step, s) in steps.iter().enumerate() {
-        match s {
-            Step::Func { out, .. }
-            | Step::Cat { out, .. }
-            | Step::DocOf { out, .. }
-            | Step::StrJoin { out, .. } => {
-                previous.insert(*out);
-            }
-            Step::Split { a, b, .. } => {
-                previous.extend(a.iter().chain(b).copied());
-            }
-            Step::Let { a, b: Key::Slot(b) } if previous.contains(b) => {
-                previous.insert(*a);
-            }
-            // A bounded min or max (decision 0511) depends on its probe's bound: it shares no bag.
-            Step::Scalar { bound: Some(_), out, .. } => {
-                previous.insert(*out);
-                continue;
-            }
-            _ => {}
-        }
-        let Step::Scalar {
-            src,
-            keys,
-            tests,
-            col,
-            kind,
-            out,
-            ..
-        } = s
-        else {
-            continue;
-        };
-        let source = match src {
-            Src::In(rel, _) => format!("input:{:p}", Arc::as_ptr(p.bound(rel))),
-            Src::Full(r) | Src::FullMulti(r, _) => format!("full:{r}"),
-            Src::Delta(r) => format!("delta:{r}"),
-        };
-        let dependent = keys
-            .iter()
-            .any(|(_, k)| matches!(k, Key::Slot(s) if previous.contains(s)));
-        previous.insert(*out);
-        positions.push(step);
-        inputs.push((
-            bags::Site {
-                rule: 0,
-                head: "native join".into(),
-                scalar: step,
-            },
-            Scalar {
-                kind: *kind,
-                source,
-                keys: keys.iter().map(|(c, _)| E::Column(*c)).collect(),
-                lookup: keys
-                    .iter()
-                    .map(|(_, k)| match k {
-                        Key::Slot(s) => E::Column(*s),
-                        Key::Const(v) => E::Integer(*v),
-                    })
-                    .collect(),
-                predicates: tests
-                    .iter()
-                    .map(|(a, b)| E::Apply("=".into(), vec![E::Column(*a), E::Column(*b)]))
-                    .collect(),
-                value: col.map_or(E::Integer(1), E::Column),
-                dependent,
-                non_null: true,
-            },
-        ));
-    }
-    let analysis = bags::analyze(inputs);
-    let mut edits = Vec::new();
-    for family in &analysis.bags.families {
-        if !analysis.bags.inputs[family.witness]
-            .same_bag(&analysis.bags.inputs[family.witness])
-            .proven
-        {
-            continue;
-        }
-        let value = match analysis.bags.inputs[family.witness].value {
-            E::Column(c) => Some(c),
-            _ => None,
-        };
-        for &member in &family.members {
-            if let Step::Scalar { keys, tests, .. } = &steps[positions[member]] {
-                edits.push(Edit::Bag(positions[member], Arc::new(Bag {
-                    columns: keys.iter().map(|(c, _)| *c).collect(),
-                    tests: tests.to_vec(),
-                    value,
-                })));
-            }
-        }
-    }
-    crate::code_rule_dsl::logic::profile::decision("native scalar summaries", || {
-        serde_json::json!({
-        "analysis":analysis,
-        "execution":"One count, exact sum and extrema fold per demanded bag and lookup key; pure compatible consumers reuse it",
-        "storage_boundary":"Immutable input object, or component row count and visible delta range; dependent consumers do not reuse summaries",
-        "sum_range_check":"At each scalar use, after exact accumulation",
-    }).to_string()
-    });
-    edits
-}
-
 #[cfg(test)]
 mod groups_tests {
     use super::*;
@@ -638,13 +532,13 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"i");
+        let mut input = Rel::new("input", b"i", &[0]);
         input.push(&[i64::MAX]);
         input.push(&[1]);
-        let mut values = Rel::new("values", b"ii");
+        let mut values = Rel::new("values", b"ii", &[0, 1]);
         values.push(&[i64::MAX, 7]);
         let mut store = Store {
-            rels: vec![input, values, Rel::new("output", b"i")],
+            rels: vec![input, values, Rel::new("output", b"i", &[0])],
             syms: shared,
             stratum: 0,
         };
@@ -673,11 +567,11 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"i");
+        let mut input = Rel::new("input", b"i", &[0]);
         input.push(&[i64::MAX]);
         input.push(&[1]);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"i")],
+            rels: vec![input, Rel::new("output", b"i", &[0])],
             syms: shared,
             stratum: 0,
         };
@@ -838,60 +732,65 @@ pub mod tests {
     fn hex(s: &str) -> String {
         rerail_prof::code_rule_dsl::prof::lower_hex(s.as_bytes())
     }
+    /// The walk's summaries (decision 0706 E3), shared across two rules and their slots: run by the walk, as a rule whose
+    /// shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn native_join_shares_summaries_across_rules_and_independent_slots() {
-        let db = connection();
-        db.execute_batch("CREATE TEMP TABLE owners(g INTEGER); INSERT INTO owners VALUES(1),(2),(3);
-            CREATE TEMP TABLE events(id INTEGER,g INTEGER,v INTEGER); INSERT INTO events VALUES(0,1,7),(1,1,7),(2,1,3),(3,2,-2);").unwrap();
-        let event = format!("t:b:{}:{}:iii", hex("events"), hex("id,g,v"));
-        let owner = format!("t:b:{}:{}:i", hex("owners"), hex("g"));
-        let spec = format!(
-            "pos {owner} v0\ncount {event} _ v0 _ v1\nsum {event} _ v0 _ 2 v2\nmin {event} _ v0 _ 2 v3\nmax {event} _ v0 _ 2 v4\nhead v0 v1 v2 v3 v4"
-        );
-        let shared = symbols(&db).unwrap();
-        let mut syms = Interner::for_loading(&shared);
-        let counts = parse_join(
-            &db,
-            &format!("pos {owner} v0\ncount {event} _ v0 _ v1\nhead v0 v1"),
-            &mut syms,
-        )
-        .unwrap();
-        let j = parse_join(&db, &spec, &mut syms).unwrap();
-        let j2 = parse_join(&db, &spec.replace("v0", "v5"), &mut syms).unwrap();
-        let store = Store {
-            rels: vec![Rel::new("output", b"iiiii"), Rel::new("counts", b"ii")],
-            syms: shared,
-            stratum: 0,
-        };
-        let mut counted = vec![Fresh::default(); 2];
-        run_join(&counts, 1, &store, &mut syms, &mut counted).unwrap();
-        assert_eq!(counted[1].data(), vec![1, 3, 2, 1, 3, 0]);
-        for j in [&j, &j2] {
+        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
+        with_join_classes(false, || {
+            let db = connection();
+            db.execute_batch("CREATE TEMP TABLE owners(g INTEGER); INSERT INTO owners VALUES(1),(2),(3);
+                CREATE TEMP TABLE events(id INTEGER,g INTEGER,v INTEGER); INSERT INTO events VALUES(0,1,7),(1,1,7),(2,1,3),(3,2,-2);").unwrap();
+            let event = format!("t:b:{}:{}:iii", hex("events"), hex("id,g,v"));
+            let owner = format!("t:b:{}:{}:i", hex("owners"), hex("g"));
+            let spec = format!(
+                "pos {owner} v0\ncount {event} _ v0 _ v1\nsum {event} _ v0 _ 2 v2\nmin {event} _ v0 _ 2 v3\nmax {event} _ v0 _ 2 v4\nhead v0 v1 v2 v3 v4"
+            );
+            let shared = symbols(&db).unwrap();
+            let mut syms = Interner::for_loading(&shared);
+            let counts = parse_join(
+                &db,
+                &format!("pos {owner} v0\ncount {event} _ v0 _ v1\nhead v0 v1"),
+                &mut syms,
+            )
+            .unwrap();
+            let j = parse_join(&db, &spec, &mut syms).unwrap();
+            let j2 = parse_join(&db, &spec.replace("v0", "v5"), &mut syms).unwrap();
+            let store = Store {
+                rels: vec![Rel::new("output", b"iiiii", &[0, 1, 2, 3, 4]), Rel::new("counts", b"ii", &[0, 1])],
+                syms: shared,
+                stratum: 0,
+            };
+            let mut counted = vec![Fresh::default(); 2];
+            run_join(&counts, 1, &store, &mut syms, &mut counted).unwrap();
+            assert_eq!(counted[1].data(), vec![1, 3, 2, 1, 3, 0]);
+            for j in [&j, &j2] {
+                let mut fresh = vec![Fresh::default()];
+                assert_eq!(run_join(j, 0, &store, &mut syms, &mut fresh).unwrap(), 2);
+                assert_eq!(fresh[0].data(), vec![1, 3, 17, 3, 7, 2, 1, -2, -2, -2]);
+            }
+            let Step::Scalar {
+                src: Src::In(rel, _),
+                ..
+            } = &j.steps[1]
+            else {
+                panic!("native scalar")
+            };
+            let active = j.bound(rel).summaries.memos().into_iter().filter(|m| m.groups > 0).collect::<Vec<_>>();
+            assert_eq!(active.len(), 1);
+            let memo = &active[0];
+            assert_eq!(
+                memo.builds, 3,
+                "one fold per demanded key, including an empty group, across both rules"
+            );
+            // Rebinding equal-sized inputs must create a different immutable summary owner.
+            forget_inputs(&db);
+            db.execute_batch("UPDATE events SET v=1").unwrap();
+            let next = parse_join(&db, &spec, &mut syms).unwrap();
             let mut fresh = vec![Fresh::default()];
-            assert_eq!(run_join(j, 0, &store, &mut syms, &mut fresh).unwrap(), 2);
-            assert_eq!(fresh[0].data(), vec![1, 3, 17, 3, 7, 2, 1, -2, -2, -2]);
-        }
-        let Step::Scalar {
-            src: Src::In(rel, _),
-            ..
-        } = &j.steps[1]
-        else {
-            panic!("native scalar")
-        };
-        let active = j.bound(rel).summaries.memos().into_iter().filter(|m| m.groups > 0).collect::<Vec<_>>();
-        assert_eq!(active.len(), 1);
-        let memo = &active[0];
-        assert_eq!(
-            memo.builds, 3,
-            "one fold per demanded key, including an empty group, across both rules"
-        );
-        // Rebinding equal-sized inputs must create a different immutable summary owner.
-        forget_inputs(&db);
-        db.execute_batch("UPDATE events SET v=1").unwrap();
-        let next = parse_join(&db, &spec, &mut syms).unwrap();
-        let mut fresh = vec![Fresh::default()];
-        run_join(&next, 0, &store, &mut syms, &mut fresh).unwrap();
-        assert_eq!(fresh[0].data(), vec![1, 3, 3, 1, 1, 2, 1, 1, 1, 1]);
+            run_join(&next, 0, &store, &mut syms, &mut fresh).unwrap();
+            assert_eq!(fresh[0].data(), vec![1, 3, 3, 1, 1, 2, 1, 1, 1, 1]);
+        })
     }
 
     #[test]
@@ -899,12 +798,12 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"ii");
+        let mut input = Rel::new("input", b"ii", &[0, 1]);
         input.push(&[1, 7]);
         input.push(&[1, 3]);
         input.set_delta(0, 2);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"iii")],
+            rels: vec![input, Rel::new("output", b"iii", &[0, 1, 2])],
             syms: shared,
             stratum: 0,
         };
@@ -943,13 +842,13 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"ii");
+        let mut input = Rel::new("input", b"ii", &[0, 1]);
         for row in [[1, 7], [1, 3], [1, 12]] {
             input.push(&row);
         }
         input.set_delta(0, 3);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"iii")],
+            rels: vec![input, Rel::new("output", b"iii", &[0, 1, 2])],
             syms: shared,
             stratum: 0,
         };
@@ -970,49 +869,54 @@ pub mod tests {
         assert_eq!(run(&store, &full), vec![2, 10, 7], "the dead row is in no group, and the cached group is stale");
     }
 
+    /// The walk's summaries (decision 0706 E3): a bag folded once for each key its many uses demand, run by the walk, as a
+    /// rule whose shape has no join class is (a class folds each distinct key of its chunk once, `AggSetup::folds`).
     #[test]
     fn repeated_native_consumers_fold_each_demanded_bag_once() {
-        let db = connection();
-        db.execute_batch("CREATE TEMP TABLE events AS WITH RECURSIVE groups(g) AS (VALUES(0) UNION ALL SELECT g+1 FROM groups WHERE g<999), vals(i,v) AS (VALUES(0,7),(1,7),(2,3)) SELECT g*3+i AS id,g,v FROM groups CROSS JOIN vals;
-            CREATE TEMP TABLE owners AS WITH RECURSIVE copies(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM copies WHERE i<19) SELECT g*20+i AS id,g FROM (SELECT DISTINCT g FROM events) CROSS JOIN copies;").unwrap();
-        let event = format!("t:b:{}:{}:iii", hex("events"), hex("id,g,v"));
-        let owner = format!("t:b:{}:{}:ii", hex("owners"), hex("id,g"));
-        let spec = format!(
-            "pos {owner} v0 v1\ncount {event} _ v1 _ v2\nsum {event} _ v1 _ 2 v3\nmin {event} _ v1 _ 2 v4\nmax {event} _ v1 _ 2 v5\nhead v0 v2 v3 v4 v5"
-        );
-        let shared = symbols(&db).unwrap();
-        let mut syms = Interner::for_loading(&shared);
-        let j = parse_join(&db, &spec, &mut syms).unwrap();
-        let store = Store {
-            rels: vec![Rel::new("output", b"iiiii")],
-            syms: shared,
-            stratum: 0,
-        };
-        let mut fresh = vec![Fresh::default()];
-        assert_eq!(
-            run_join(&j, 0, &store, &mut syms, &mut fresh).unwrap(),
-            20_000
-        );
-        assert!(
-            fresh[0]
-                .data()
-                .as_chunks::<5>().0.iter()
-                .all(|row| row[1..] == [3, 17, 3, 7])
-        );
-        let Step::Scalar {
-            src: Src::In(rel, _),
-            ..
-        } = &j.steps[1]
-        else {
-            panic!("native input")
-        };
-        let memos = j.bound(rel).summaries.memos();
-        assert_eq!(
-            memos.iter().map(|m| m.builds).sum::<usize>(),
-            1000,
-            "80,000 scalar uses must share 1,000 bag folds"
-        );
-        assert_eq!(memos.iter().map(|m| m.groups).sum::<usize>(), 1000);
+        // The walk's summaries (`Pool`): a join class folds its aggregates itself (`Part::Agg`).
+        with_join_classes(false, || {
+            let db = connection();
+            db.execute_batch("CREATE TEMP TABLE events AS WITH RECURSIVE groups(g) AS (VALUES(0) UNION ALL SELECT g+1 FROM groups WHERE g<999), vals(i,v) AS (VALUES(0,7),(1,7),(2,3)) SELECT g*3+i AS id,g,v FROM groups CROSS JOIN vals;
+                CREATE TEMP TABLE owners AS WITH RECURSIVE copies(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM copies WHERE i<19) SELECT g*20+i AS id,g FROM (SELECT DISTINCT g FROM events) CROSS JOIN copies;").unwrap();
+            let event = format!("t:b:{}:{}:iii", hex("events"), hex("id,g,v"));
+            let owner = format!("t:b:{}:{}:ii", hex("owners"), hex("id,g"));
+            let spec = format!(
+                "pos {owner} v0 v1\ncount {event} _ v1 _ v2\nsum {event} _ v1 _ 2 v3\nmin {event} _ v1 _ 2 v4\nmax {event} _ v1 _ 2 v5\nhead v0 v2 v3 v4 v5"
+            );
+            let shared = symbols(&db).unwrap();
+            let mut syms = Interner::for_loading(&shared);
+            let j = parse_join(&db, &spec, &mut syms).unwrap();
+            let store = Store {
+                rels: vec![Rel::new("output", b"iiiii", &[0, 1, 2, 3, 4])],
+                syms: shared,
+                stratum: 0,
+            };
+            let mut fresh = vec![Fresh::default()];
+            assert_eq!(
+                run_join(&j, 0, &store, &mut syms, &mut fresh).unwrap(),
+                20_000
+            );
+            assert!(
+                fresh[0]
+                    .data()
+                    .as_chunks::<5>().0.iter()
+                    .all(|row| row[1..] == [3, 17, 3, 7])
+            );
+            let Step::Scalar {
+                src: Src::In(rel, _),
+                ..
+            } = &j.steps[1]
+            else {
+                panic!("native input")
+            };
+            let memos = j.bound(rel).summaries.memos();
+            assert_eq!(
+                memos.iter().map(|m| m.builds).sum::<usize>(),
+                1000,
+                "80,000 scalar uses must share 1,000 bag folds"
+            );
+            assert_eq!(memos.iter().map(|m| m.groups).sum::<usize>(), 1000);
+        })
     }
 
     #[test]
@@ -1057,7 +961,7 @@ pub mod tests {
         let first = parse_join(&db, &spec, &mut syms).unwrap();
         values.lock().unwrap()[0][1] = 100;
         let store = Store {
-            rels: vec![Rel::new("output", b"ii")],
+            rels: vec![Rel::new("output", b"ii", &[0, 1])],
             syms: shared,
             stratum: 0,
         };

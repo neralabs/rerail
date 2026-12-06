@@ -47,6 +47,10 @@ pub type V = u32;
 /// No value.
 pub const NONE: V = u32::MAX;
 
+/// A fresh temporary's uninitialized marker in `Fb::defs`: stops `read_in` from walking into enclosing blocks
+/// without allocating an `Undef`/`NoLanes` instruction unless read.
+const UNINIT: V = u32::MAX - 1;
+
 /// A value's shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -143,6 +147,8 @@ pub enum O {
     Bar,
     /// A poll of another group's progress.
     Yield,
+    /// The device's clock (`Builtin::ClockNs`), of `m`: the SIMD group's one read, each its own.
+    Clock,
     /// A SIMD group barrier: what its lanes wrote before it, each lane reads after it (cross-lane: a chunk of fewer
     /// lanes than the group's ends at it).
     SgBar,
@@ -202,7 +208,7 @@ impl Inst {
     pub fn uses(&self) -> impl Iterator<Item = V> {
         let (a, b, c, d) = (self.a, self.b, self.c, self.d);
         let u: [Option<V>; 4] = match self.op {
-            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => [None; 4],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::Clock | O::SgBar | O::Jump | O::Halt => [None; 4],
             O::Bin => [Some(a), Some(b), Some(c), None],
             O::MAnd | O::MOr | O::MAndNot => [Some(a), Some(b), None, None],
             O::Un | O::Cast | O::MaskOf | O::Any | O::AnyGroup | O::Bits | O::Lid | O::Gid | O::GroupInfo => [Some(a), None, None, None],
@@ -224,7 +230,7 @@ impl Inst {
         let op = self.op;
         let Inst { a, b, c, d, .. } = self;
         let v: Vec<&mut u32> = match op {
-            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::SgBar | O::Jump | O::Halt => vec![],
+            O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Global | O::Shared | O::FrameAddr | O::Lane | O::Bar | O::Yield | O::Clock | O::SgBar | O::Jump | O::Halt => vec![],
             O::Bin => vec![a, b, c],
             O::MAnd | O::MOr | O::MAndNot | O::First | O::Load | O::Zero | O::Reduce => vec![a, b],
             O::LaneOp => vec![a, b, d],
@@ -251,6 +257,8 @@ pub struct Block {
 pub struct Func {
     /// The vector tape's body (its index; 0 the kernel).
     pub body: u32,
+    /// The vector tape's body id (`v.w(b, 0)`; 0 for the kernel).
+    pub tape_body: u32,
     pub name: String,
     /// Its region's bytes in a lane's frame (a call advances the frame by its caller's).
     pub region: u32,
@@ -264,8 +272,8 @@ pub struct Func {
     pub extra: Vec<u32>,
     /// Whether it, or a function it calls, has a cross-lane operation.
     pub cross: bool,
-    /// The values its build made, before its simplification (its calls' inlined bodies' too): what building it
-    /// costs, which `MAX_MADE` bounds.
+    /// The values its build made, before its simplification (its calls' inlined bodies' too), the dead and those
+    /// simplified away among them: what building it costs, which `MAX_MADE` bounds.
     pub made: usize,
     /// Each argument whether the function may write through it, or keep it (`one_vars`): a pointer to a caller's
     /// variable it is passed is that variable's write.
@@ -423,8 +431,10 @@ fn lane_is(insts: &[Inst], c: V) -> Option<V> {
 pub const MAX_VALUES: usize = 20_000;
 
 /// The most values a function's builder may make (dead ones and those simplified away among them, which `finish`
-/// drops): a function past it would be past `MAX_VALUES`, its build stopped there.
-const MAX_MADE: usize = 8 * MAX_VALUES;
+/// drops): a function past it would be past `MAX_VALUES`, its build stopped there. Builds make many times what they
+/// keep: JSON's tier 1 kernels 16 times (`json_t1_carry`, 51,593 made, 3,147 kept) and 29 times (`json_t1_write_g`,
+/// 169,810 made, 5,838 kept), in 0.2 s each (`RERAIL_UKL_VEC_TIMES`).
+const MAX_MADE: usize = 32 * MAX_VALUES;
 
 
 /// The most masks and values `Fb::one_lane`'s walk looks at (`Fb::frame_free`'s too): past them, not one lane.
@@ -1098,7 +1108,27 @@ pub fn build_with(
     // `site_uni`), built after the callee's other versions, before their callers. Until no call wants another, or
     // `SITE_ROUNDS`.
     let mut sites: HashMap<(usize, usize, usize), usize> = HashMap::new();
+    // Keyed by `(orig_k, uni)` so identical uniformity signatures across `k`, `uniform[k]`, and site versions share
+    // one function rather than emitting duplicate versions.
     let mut site_versions: std::collections::BTreeMap<(usize, Vec<bool>), usize> = std::collections::BTreeMap::new();
+    for (k, &f) in kids.iter().enumerate().skip(1) {
+        let p = v.p(f);
+        let params = p[6] as usize;
+        let mut base_uni = uniform_arg.get(&p[0]).cloned().unwrap_or_else(|| vec![false; params]);
+        base_uni.resize(2 * params + 1, false);
+        site_versions.insert((k, base_uni.clone()), k);
+        if let Some(&u_at) = uniform.get(&k) {
+            let mut ptr_uni = base_uni;
+            for a in 0..params {
+                let m = M(p[8 + 2 * a]);
+                if m == M::PTR || m.is_agg() {
+                    ptr_uni[a] = true;
+                }
+            }
+            site_versions.entry((k, ptr_uni)).or_insert(u_at);
+        }
+    }
+    let base_versions = versions.len();
     let mut site_uni: HashMap<usize, Vec<bool>> = HashMap::new();
     // Each function's version for calls that at most one lane makes (`Fb::one_lane`), its arguments uniform: wanted
     // by such a call, and then every function it calls has one, as each of its calls is such.
@@ -1114,14 +1144,19 @@ pub fn build_with(
     let mut last_sites: HashMap<(usize, usize, usize), usize> = HashMap::new();
     let mut last_alias_ok = true;
     let mut this: Vec<Last>;
-    let (mut funcs, plan) = 'round: loop {
+    let (funcs, plan) = 'round: loop {
     // A function's uniform-pointer version before it: its version in lanes calls it (`Fb::function`). Its versions
     // for calls' uniform arguments, and of one lane, after both.
     let plan: Vec<(usize, usize)> = order
         .iter()
         .flat_map(|&k| {
             let versions = &versions;
-            let at_sites = site_versions.values().copied().chain(one_of.values().copied()).filter(move |&at| versions[at] as usize == k);
+            let at_sites = site_versions
+                .values()
+                .copied()
+                .filter(move |&at| at >= base_versions)
+                .chain(one_of.values().copied())
+                .filter(move |&at| versions[at] as usize == k);
             uniform.get(&k).map(|&at| (k, at)).into_iter().chain(std::iter::once((k, k))).chain(at_sites.map(move |at| (k, at)))
         })
         .collect();
@@ -1238,6 +1273,7 @@ pub fn build_with(
             };
             let (can, written, from, all) = one_vars(&func, &funcs);
             let done = |mut func: Func, ones: &HashSet<(u32, u32)>| {
+                func.tape_body = body_id;
                 func.arg_written = written;
                 func.ret_from = from;
                 func.ret_one = k != 0 && ret.is_agg() && ones.contains(&(v.p(f)[3], ret.bytes()));
@@ -1289,9 +1325,27 @@ pub fn build_with(
     last = std::mem::take(&mut this);
     last_sites.clone_from(&sites);
     last_alias_ok = alias_ok;
+    // Only inspect wants from functions actually reachable from the kernel (`0`), so dead branches and superseded
+    // versions never spawn further dead site versions.
+    let mut reach = vec![false; funcs.len()];
+    let mut rstack = vec![0usize];
+    while let Some(u) = rstack.pop() {
+        if reach[u] {
+            continue;
+        }
+        reach[u] = true;
+        for i in &funcs[u].insts {
+            if i.op == O::Call {
+                rstack.push(i.a as usize);
+            }
+        }
+    }
     // The calls' wants: by caller, node and version called, each argument uniform where every such call's is.
     let mut wanted: std::collections::BTreeMap<(usize, usize, usize), Vec<bool>> = std::collections::BTreeMap::new();
     for (at, f) in funcs.iter().enumerate() {
+        if !reach[at] {
+            continue;
+        }
         for (node, base, want) in &f.wants {
             wanted
                 .entry((at, *node as usize, *base as usize))
@@ -1311,7 +1365,8 @@ pub fn build_with(
         }
         if want[n] {
             // Called by one lane: its function's version of one lane, and so each function's below it.
-            let mut stack = vec![versions[base] as usize];
+            let orig = versions[base] as usize;
+            let mut stack = vec![orig];
             while let Some(k) = stack.pop() {
                 if one_of.contains_key(&k) {
                     continue;
@@ -1338,8 +1393,9 @@ pub fn build_with(
         if !want[n..].iter().any(|&w| w) && funcs[base].args.iter().zip(&want).all(|(a, &w)| !w || a.1 == Shape::Uniform) {
             continue;
         }
-        let at = *site_versions.entry((base, want.clone())).or_insert_with(|| {
-            versions.push(versions[base]);
+        let orig = versions[base] as usize;
+        let at = *site_versions.entry((orig, want.clone())).or_insert_with(|| {
+            versions.push(orig as u32);
             site_uni.insert(versions.len() - 1, want);
             versions.len() - 1
         });
@@ -1352,6 +1408,52 @@ pub fn build_with(
     }
     rounds += 1;
     };
+    // Drop unreachable functions (pruned phase branches, unused uniform-pointer versions, base versions superseded by
+    // site versions) before simplifying, verifying, and compiling.
+    let mut reach = vec![false; funcs.len()];
+    let mut rstack = vec![0usize];
+    while let Some(u) = rstack.pop() {
+        if reach[u] {
+            continue;
+        }
+        reach[u] = true;
+        for i in &funcs[u].insts {
+            if i.op == O::Call {
+                rstack.push(i.a as usize);
+            }
+        }
+    }
+    let mut new_idx = vec![u32::MAX; funcs.len()];
+    let mut kept_funcs = Vec::new();
+    for (old, f) in funcs.into_iter().enumerate() {
+        if reach[old] {
+            new_idx[old] = kept_funcs.len() as u32;
+            kept_funcs.push((old, f));
+        }
+    }
+    let mut new_versions = Vec::with_capacity(kept_funcs.len());
+    let mut funcs = Vec::with_capacity(kept_funcs.len());
+    for (old, mut f) in kept_funcs {
+        let ni = new_idx[old];
+        let orig = versions[old] as usize;
+        let ver = if old == orig {
+            ni
+        } else if new_idx[orig] != u32::MAX {
+            new_idx[orig]
+        } else {
+            u32::MAX
+        };
+        f.body = ni;
+        for i in &mut f.insts {
+            if i.op == O::Call {
+                i.a = new_idx[i.a as usize];
+            }
+        }
+        new_versions.push(ver);
+        funcs.push(f);
+    }
+    let versions = new_versions;
+    let plan: Vec<(usize, usize)> = plan.into_iter().filter_map(|(k, at)| (new_idx[at] != u32::MAX).then_some((k, new_idx[at] as usize))).collect();
     for f in &mut funcs {
         crate::simplify::simplify(f);
     }
@@ -1563,8 +1665,10 @@ struct Fb<'a, 't> {
     /// Each such loop (node, header, `CUR` at its back edge), checked once the shapes are known (`finish`).
     opt_loops: Vec<(usize, u32, V)>,
     phis: HashMap<V, Phi>,
-    /// A value replaced by another (a trivial phi's).
-    repl: HashMap<V, V>,
+    /// A value replaced by another (`repl[x] == x` when kept).
+    repl: Vec<V>,
+    /// Sealed merge blocks currently being resolved in `read_in`, with their lazily allocated phi if a cycle hit them.
+    visiting: HashMap<(u32, u64), Option<V>>,
     /// Each variable's type.
     var_m: HashMap<u64, M>,
     /// The frame's variables kept as values: offset to size.
@@ -1741,7 +1845,8 @@ impl<'a, 't> Fb<'a, 't> {
             loop_refuted: Vec::new(),
             opt_loops: Vec::new(),
             phis: HashMap::new(),
-            repl: HashMap::new(),
+            repl: Vec::new(),
+            visiting: HashMap::new(),
             var_m: HashMap::new(),
             promoted: std::collections::HashSet::new(),
             split: HashMap::new(),
@@ -2187,6 +2292,7 @@ impl<'a, 't> Fb<'a, 't> {
         let x = self.insts.len() as V;
         let st = self.stable_of(&i);
         self.insts.push(i);
+        self.repl.push(x);
         self.stable.push(st);
         self.at.push(self.cur);
         self.blocks[self.cur as usize].insts.push(x);
@@ -2206,6 +2312,7 @@ impl<'a, 't> Fb<'a, 't> {
             _ => Shape::Uniform,
         };
         self.insts.push(i);
+        self.repl.push(x);
         self.stable.push(true);
         self.at.push(0);
         let b0 = &mut self.blocks[0].insts;
@@ -2226,6 +2333,7 @@ impl<'a, 't> Fb<'a, 't> {
         i.shape = Shape::Uniform;
         let x = self.insts.len() as V;
         self.insts.push(i);
+        self.repl.push(x);
         self.stable.push(true);
         self.at.push(0);
         let made = &self.entry_made;
@@ -2270,7 +2378,7 @@ impl<'a, 't> Fb<'a, 't> {
     /// Whether instruction `i` is uniform whatever any block parameter turns out to be.
     fn stable_of(&self, i: &Inst) -> bool {
         match i.op {
-            O::Const | O::Global | O::Shared | O::GroupInfo | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::Agree => true,
+            O::Const | O::Global | O::Shared | O::GroupInfo | O::Clock | O::Any | O::AnyGroup | O::Bits | O::Reduce | O::First | O::Agree => true,
             // A variable one for the lanes (`ones`): its first lane's place. A call's result: its version's, chosen as
             // it is made (by its arguments' `is_uniform`).
             O::Arg | O::Atomic | O::FrameAddr | O::Call => i.shape == Shape::Uniform,
@@ -2509,15 +2617,53 @@ impl<'a, 't> Fb<'a, 't> {
         self.stable[x as usize] && self.insts[x as usize].shape == Shape::Uniform
     }
 
+    fn is_repl(&self, x: V) -> bool {
+        self.repl[x as usize] != x
+    }
+
     fn resolve(&self, mut x: V) -> V {
-        while let Some(&y) = self.repl.get(&x) {
-            x = y;
+        if x == NONE {
+            return NONE;
+        }
+        while self.repl[x as usize] != x {
+            x = self.repl[x as usize];
         }
         x
     }
 
     fn shape(&self, x: V) -> Shape {
         self.insts[self.resolve(x) as usize].shape
+    }
+
+    /// `x`'s value where it is known as it is built: a constant, or a cast, `!` or operation of known values, by the
+    /// rules `simplify` folds them by (none where it would not).
+    fn static_of(&self, x: V) -> Option<u64> {
+        self.static_at(x, 32)
+    }
+
+    fn static_at(&self, x: V, depth: u32) -> Option<u64> {
+        use crate::simplify::{fold_bin, small};
+        let i = self.insts[self.resolve(x) as usize];
+        if i.op == O::Const {
+            return Some(u64::from(i.a) | u64::from(i.b) << 32);
+        }
+        let d = depth.checked_sub(1)?;
+        match i.op {
+            O::Cast => {
+                let v = self.static_at(i.a, d).filter(|&v| small(v, M(i.b)))?;
+                let r = if i.m == M::B { u64::from(v != 0) } else { v };
+                small(r, i.m).then_some(r)
+            }
+            O::Bin => {
+                let (a, b) = (self.static_at(i.a, d)?, self.static_at(i.b, d)?);
+                if !(small(a, M(i.d)) && small(b, M(i.d))) {
+                    return None;
+                }
+                fold_bin(Op::of(u32::from(i.sub)), a, b).filter(|&r| small(r, i.m))
+            }
+            O::Un if Op::of(u32::from(i.sub)) == Op::LNot => self.static_at(i.a, d).map(|v| u64::from(v == 0)),
+            _ => None,
+        }
     }
 
     fn m_of(&self, x: V) -> M {
@@ -2553,6 +2699,11 @@ impl<'a, 't> Fb<'a, 't> {
     /// A branch on uniform `c` to blocks `t` and `e`, which other branches may reach too (sealed by the caller): a
     /// branch's own blocks (a branch's targets have no other predecessor), each a jump on.
     fn br_to(&mut self, c: V, t: u32, e: u32) {
+        // A known condition: a jump to its side, the other side's block reached by no branch of it.
+        if let Some(k) = self.static_of(c) {
+            self.jump(if k != 0 { t } else { e });
+            return;
+        }
         let (a, b) = self.br(c);
         self.switch_to(a);
         self.jump(t);
@@ -2572,6 +2723,10 @@ impl<'a, 't> Fb<'a, 't> {
             let mid = self.block();
             if and { self.cond_to(site, kids[0], mid, e)? } else { self.cond_to(site, kids[0], t, mid)? }
             self.seal(mid);
+            // Its left side decided it (a known value): the right side is never evaluated.
+            if self.preds[mid as usize].is_empty() {
+                return Ok(());
+            }
             self.switch_to(mid);
             return self.cond_to(site, kids[1], t, e);
         }
@@ -2613,7 +2768,24 @@ impl<'a, 't> Fb<'a, 't> {
         let mut x = b;
         let val = loop {
             if let Some(&d) = self.defs.get(&(x, var)) {
+                if d == UNINIT {
+                    let u = if self.is_mask_var(var) { self.none() } else { self.undef(self.var_type(var)) };
+                    self.defs.insert((x, var), u);
+                    break u;
+                }
                 break self.resolve(d);
+            }
+            if let Some(&slot) = self.visiting.get(&(x, var)) {
+                let p = match slot {
+                    Some(p) => p,
+                    None => {
+                        let p = self.param(x, var);
+                        self.visiting.insert((x, var), Some(p));
+                        self.defs.insert((x, var), p);
+                        p
+                    }
+                };
+                break p;
             }
             if !self.sealed[x as usize] {
                 if self.preds[x as usize].len() == 1
@@ -2653,9 +2825,49 @@ impl<'a, 't> Fb<'a, 't> {
                     break d;
                 }
                 _ => {
-                    let p = self.param(x, var);
-                    self.defs.insert((x, var), p);
-                    let d = self.phi_operands(p);
+                    self.visiting.insert((x, var), None);
+                    let preds = self.preds[x as usize].clone();
+                    let mut ops = Vec::with_capacity(preds.len());
+                    for q in preds {
+                        ops.push(self.read_in(var, q));
+                    }
+                    let created = self.visiting.remove(&(x, var)).flatten();
+                    let d = if let Some(p) = created {
+                        for &o in &ops {
+                            self.phi_users.entry(o).or_default().push(p);
+                        }
+                        self.phis.get_mut(&p).expect("a phi").ops = ops;
+                        self.try_trivial(p)
+                    } else {
+                        let mut same = NONE;
+                        let mut trivial = true;
+                        for &o in &ops {
+                            let o = self.resolve(o);
+                            if o == same {
+                                continue;
+                            }
+                            if same == NONE {
+                                same = o;
+                            } else {
+                                trivial = false;
+                                break;
+                            }
+                        }
+                        if trivial {
+                            if same == NONE {
+                                if self.is_mask_var(var) { self.none() } else { self.undef(self.var_type(var)) }
+                            } else {
+                                same
+                            }
+                        } else {
+                            let p = self.param(x, var);
+                            for &o in &ops {
+                                self.phi_users.entry(o).or_default().push(p);
+                            }
+                            self.phis.get_mut(&p).expect("a phi").ops = ops;
+                            self.try_trivial(p)
+                        }
+                    };
                     self.defs.insert((x, var), d);
                     break d;
                 }
@@ -2682,6 +2894,7 @@ impl<'a, 't> Fb<'a, 't> {
         let mut i = Inst::new(O::Param, m, k, 0, 0, 0);
         i.shape = if self.is_mask_var(var) { Shape::Mask } else { Shape::Uniform };
         self.insts.push(i);
+        self.repl.push(x);
         self.stable.push(false);
         self.at.push(b);
         self.blocks[b as usize].params.push(x);
@@ -2753,11 +2966,11 @@ impl<'a, 't> Fb<'a, 't> {
             let var = self.phis[&p].var;
             same = if self.is_mask_var(var) { self.none() } else { self.undef(m) };
         }
-        self.repl.insert(p, same);
+        self.repl[p as usize] = same;
         // The phis that used it may be trivial now.
         let users = self.phi_users.remove(&p).unwrap_or_default();
         for q in users {
-            if q == p || self.repl.contains_key(&q) {
+            if q == p || self.is_repl(q) {
                 continue;
             }
             if let Some(ph) = self.phis.get_mut(&q) {
@@ -2951,7 +3164,6 @@ impl<'a, 't> Fb<'a, 't> {
     /// Variable `var` set to `x` in the lanes running (all of its lanes where they are the entry's, or it had no
     /// value).
     fn assign(&mut self, var: u64, x: V) {
-        let old = self.read(var);
         // Under every lane still in the function (`live`), the lanes without the new value are gone for good and never
         // read it; but for a result, which they set before they left.
         let live = var != RESULT && var != self.res && { let c = self.cur(); self.live.contains(&c) };
@@ -2962,9 +3174,12 @@ impl<'a, 't> Fb<'a, 't> {
             let c = self.resolve(c);
             self.loop_scope.last().is_some_and(|(dying, masks)| dying.contains(&w) && masks.iter().any(|&m| self.resolve(m) == c))
         });
-        let full = self.full() || self.declaring || live || in_scope;
-        let undef = self.insts[old as usize].op == O::Undef;
-        let y = if full || undef {
+        if self.full() || self.declaring || live || in_scope {
+            self.write(var, x);
+            return;
+        }
+        let old = self.read(var);
+        let y = if self.insts[old as usize].op == O::Undef {
             x
         } else {
             let c = self.cur();
@@ -2983,6 +3198,9 @@ impl<'a, 't> Fb<'a, 't> {
         self.temps += 1;
         let var = TEMP + self.temps;
         self.var_m.insert(var, m);
+        // A temporary begins here: seeding its definition in the current block prevents reads inside branches or
+        // inlined calls from walking past it into enclosing loops.
+        self.write(var, UNINIT);
         var
     }
 
@@ -3110,6 +3328,12 @@ impl<'a, 't> Fb<'a, 't> {
 
     fn stmt(&mut self, n: usize) -> R<()> {
         let v = self.v;
+        // A block no branch reaches (sealed with no predecessor, past the entry: a known condition's side not taken,
+        // or what follows a side that left): its statements are not built.
+        let b = self.cur as usize;
+        if b != 0 && self.sealed[b] && self.preds[b].is_empty() {
+            return Ok(());
+        }
         // Only a block's and a uniform branch's sides' ends may go past the statements that follow (`dead`): a
         // loop's, a switch's, a call's, a masked branch's join them.
         let skips = self.skips;
@@ -3273,6 +3497,21 @@ impl<'a, 't> Fb<'a, 't> {
         let direct = !check && v.kind(self.logic_of(kids[0])) == Kind::Logic && self.agreed_cond(kids[0]);
         let c = if direct { NONE } else { self.cond(kids[0])? };
         let c = if !direct && self.agreed_cond(kids[0]) { self.assumed(kids[0], c) } else { c };
+        // A known condition (a constant, as a kernel's own phase passed down): its side alone is built, here.
+        if let Some(k) = (!direct).then(|| self.static_of(c)).flatten() {
+            let skips = self.skips;
+            if let Some(&side) = if k != 0 { kids.get(1) } else { kids.get(2) } {
+                self.stmt(side)?;
+            }
+            // A side whose lanes have all left: what follows is reached by no branch (`dead`, as below).
+            if skips && self.cur() == self.none() {
+                self.dead.push(self.cur);
+                let after = self.block();
+                self.seal(after);
+                self.switch_to(after);
+            }
+            return Ok(());
+        }
         if direct || self.is_uniform(c) {
             let skips = self.skips;
             let (t, e) = if direct {
@@ -3287,22 +3526,28 @@ impl<'a, 't> Fb<'a, 't> {
             };
             let join = self.block();
             // A side whose lanes have all left goes past the statements that follow, where they do (`dead`); one
-            // side at least joins.
-            self.switch_to(t);
-            self.stmt(kids[1])?;
-            let t_dead = skips && self.cur() == self.none();
-            let t_end = self.cur;
-            if !t_dead {
-                self.jump(join);
+            // side at least joins. A side no branch reaches (its condition known) is not built.
+            let (t_on, e_on) = (!self.preds[t as usize].is_empty(), !self.preds[e as usize].is_empty());
+            let (mut t_dead, mut t_end) = (false, t);
+            if t_on {
+                self.switch_to(t);
+                self.stmt(kids[1])?;
+                t_dead = skips && self.cur() == self.none();
+                t_end = self.cur;
+                if !t_dead {
+                    self.jump(join);
+                }
             }
-            self.switch_to(e);
-            if kids.len() > 2 {
-                self.stmt(kids[2])?;
-            }
-            if skips && !t_dead && self.cur() == self.none() {
-                self.dead.push(self.cur);
-            } else {
-                self.jump(join);
+            if e_on {
+                self.switch_to(e);
+                if kids.len() > 2 {
+                    self.stmt(kids[2])?;
+                }
+                if skips && !t_dead && self.cur() == self.none() {
+                    self.dead.push(self.cur);
+                } else {
+                    self.jump(join);
+                }
             }
             if t_dead {
                 self.dead.push(t_end);
@@ -4330,6 +4575,10 @@ impl<'a, 't> Fb<'a, 't> {
                 let r = self.ins_sub(O::Atomic, b as u32, m, [ops[0], ops[1], ops[2], c]);
                 set(self, r, if one { Shape::Uniform } else { Shape::Lanes })
             }
+            Builtin::ClockNs => {
+                let r = self.ins(O::Clock, m, 0, 0, 0, 0);
+                set(self, r, Shape::Uniform)
+            }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);
                 let r = self.ins_sub(O::GroupInfo, b as u32, m, [dim, 0, 0, 0]);
@@ -4707,10 +4956,81 @@ impl<'a, 't> Fb<'a, 't> {
     // The function, finished: values renumbered in block order, the phis' operands its jumps' arguments, shapes to
     // their fixed point, and the simplifications (a select under the entry's lanes, a first lane of a uniform).
 
+    /// Replaces every cycle of live phis whose only external input is one value (or none) with that value.
+    fn collapse_phi_sccs(&mut self) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Val {
+            Top,
+            One(V),
+            Many,
+        }
+        let ps: Vec<V> = self.phis.keys().copied().filter(|&p| !self.is_repl(p)).collect();
+        if ps.is_empty() {
+            return false;
+        }
+        let mut idx = vec![u32::MAX; self.insts.len()];
+        for (k, &p) in ps.iter().enumerate() {
+            idx[p as usize] = k as u32;
+        }
+        let mut val = vec![Val::Top; ps.len()];
+        loop {
+            let mut changed = false;
+            for (k, &p) in ps.iter().enumerate() {
+                if val[k] == Val::Many {
+                    continue;
+                }
+                let mut cur = val[k];
+                for &o in &self.phis[&p].ops {
+                    let o = self.resolve(o);
+                    if o == p {
+                        continue;
+                    }
+                    let oi = idx[o as usize];
+                    let ov = if oi != u32::MAX { val[oi as usize] } else { Val::One(o) };
+                    cur = match (cur, ov) {
+                        (Val::Top, v) | (v, Val::Top) => v,
+                        (Val::One(a), Val::One(b)) if a == b => Val::One(a),
+                        _ => Val::Many,
+                    };
+                    if cur == Val::Many {
+                        break;
+                    }
+                }
+                if cur != val[k] {
+                    val[k] = cur;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut any = false;
+        for (k, &p) in ps.iter().enumerate() {
+            match val[k] {
+                Val::One(v) if v != p => {
+                    self.repl[p as usize] = v;
+                    any = true;
+                }
+                Val::Top => {
+                    let m = self.insts[p as usize].m;
+                    let var = self.phis[&p].var;
+                    let v = if self.is_mask_var(var) { self.none() } else { self.undef(m) };
+                    self.repl[p as usize] = v;
+                    any = true;
+                }
+                _ => {}
+            }
+        }
+        any
+    }
+
     fn finish(mut self, k: u32, name: String, region: u32, args: Vec<(M, Shape)>, ret: M) -> R<Func> {
         let made = self.insts.len();
+        // Collapse cycles of phis with one external input before resolving.
+        self.collapse_phi_sccs();
         // Every phi resolved.
-        let live_phis: Vec<V> = self.phis.keys().copied().filter(|p| !self.repl.contains_key(p)).collect();
+        let live_phis: Vec<V> = self.phis.keys().copied().filter(|&p| !self.is_repl(p)).collect();
         for p in &live_phis {
             let ops: Vec<V> = self.phis[p].ops.iter().map(|&o| self.resolve(o)).collect();
             self.phis.get_mut(p).expect("a phi").ops = ops;
@@ -4718,19 +5038,18 @@ impl<'a, 't> Fb<'a, 't> {
         // Each instruction's operands resolved.
         let resolve_all = |s: &mut Self| {
             for i in 0..s.insts.len() {
+                if s.is_repl(i as V) {
+                    continue;
+                }
                 let mut inst = s.insts[i];
                 for u in inst.uses_mut() {
                     *u = s.resolve(*u);
                 }
                 s.insts[i] = inst;
             }
-            for e in 0..s.extra.len() {
-                // Call arguments are values; labels are words (resolved only where a call's).
-                let _ = e;
-            }
         };
         resolve_all(&mut self);
-        let calls: Vec<V> = (0..self.insts.len() as V).filter(|&x| self.insts[x as usize].op == O::Call).collect();
+        let calls: Vec<V> = (0..self.insts.len() as V).filter(|&x| !self.is_repl(x) && self.insts[x as usize].op == O::Call).collect();
         for c in calls {
             let i = self.insts[c as usize];
             for e in i.b..i.b + i.c {
@@ -4744,7 +5063,7 @@ impl<'a, 't> Fb<'a, 't> {
         loop {
             let mut changed = false;
             for x in 0..self.insts.len() as V {
-                if self.repl.contains_key(&x) {
+                if self.is_repl(x) {
                     continue;
                 }
                 let i = self.insts[x as usize];
@@ -4789,7 +5108,7 @@ impl<'a, 't> Fb<'a, 't> {
                 if let Some(y) = to {
                     let y = self.resolve(y);
                     if y != x {
-                        self.repl.insert(x, y);
+                        self.repl[x as usize] = y;
                         changed = true;
                     }
                 }
@@ -4798,18 +5117,19 @@ impl<'a, 't> Fb<'a, 't> {
                 break;
             }
             resolve_all(&mut self);
-            let ps: Vec<V> = self.phis.keys().copied().filter(|p| !self.repl.contains_key(p)).collect();
+            let ps: Vec<V> = self.phis.keys().copied().filter(|&p| !self.is_repl(p)).collect();
             for p in ps {
-                if self.repl.contains_key(&p) {
+                if self.is_repl(p) {
                     continue;
                 }
                 let ops: Vec<V> = self.phis[&p].ops.iter().map(|&o| self.resolve(o)).collect();
                 self.phis.get_mut(&p).expect("a phi").ops = ops;
                 self.try_trivial(p);
             }
+            self.collapse_phi_sccs();
             resolve_all(&mut self);
         }
-        let ps: Vec<V> = self.phis.keys().copied().filter(|p| !self.repl.contains_key(p)).collect();
+        let ps: Vec<V> = self.phis.keys().copied().filter(|&p| !self.is_repl(p)).collect();
         for p in &ps {
             let ops: Vec<V> = self.phis[p].ops.iter().map(|&o| self.resolve(o)).collect();
             self.phis.get_mut(p).expect("a phi").ops = ops;
@@ -4823,14 +5143,14 @@ impl<'a, 't> Fb<'a, 't> {
         // none of it): the values a `break` or `continue` leaves under a uniform condition are its lanes' one value.
         let mut whole = vec![true; self.insts.len()];
         for x in 0..self.insts.len() {
-            if self.insts[x].op == O::Select && self.insts[x].shape == Shape::Lanes && !self.repl.contains_key(&(x as V)) {
+            if self.insts[x].op == O::Select && self.insts[x].shape == Shape::Lanes && !self.is_repl(x as V) {
                 self.insts[x].shape = Shape::Uniform;
             }
         }
         loop {
             let mut more = false;
             for x in 0..self.insts.len() {
-                if self.repl.contains_key(&(x as V)) {
+                if self.is_repl(x as V) {
                     continue;
                 }
                 let i = self.insts[x];
@@ -4871,9 +5191,9 @@ impl<'a, 't> Fb<'a, 't> {
         }
         for x in 0..self.insts.len() as V {
             let i = self.insts[x as usize];
-            if i.op == O::First && !self.repl.contains_key(&x) && self.insts[self.resolve(i.a) as usize].shape == Shape::Uniform {
+            if i.op == O::First && !self.is_repl(x) && self.insts[self.resolve(i.a) as usize].shape == Shape::Uniform {
                 let y = self.resolve(i.a);
-                self.repl.insert(x, y);
+                self.repl[x as usize] = y;
             }
         }
         resolve_all(&mut self);
@@ -4982,7 +5302,7 @@ impl<'a, 't> Fb<'a, 't> {
         let mut work: Vec<V> = Vec::new();
         for (blk, _) in self.blocks.iter().zip(&reach).filter(|(_, r)| **r) {
             for &x in &blk.insts {
-                if self.repl.contains_key(&x) {
+                if self.is_repl(x) {
                     continue;
                 }
                 if !pure(self.insts[x as usize].op) {
@@ -5031,7 +5351,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             let nbk = bnum[b] as usize;
             for &p in &self.blocks[b].params {
-                if self.repl.contains_key(&p) || !used[p as usize] {
+                if self.is_repl(p) || !used[p as usize] {
                     continue;
                 }
                 num[p as usize] = insts.len() as V;
@@ -5050,7 +5370,7 @@ impl<'a, 't> Fb<'a, 't> {
             }
             let nbk = bnum[b] as usize;
             for &x in &self.blocks[b].insts {
-                if self.repl.contains_key(&x) {
+                if self.is_repl(x) {
                     continue;
                 }
                 let i = self.insts[x as usize];
@@ -5127,7 +5447,7 @@ impl<'a, 't> Fb<'a, 't> {
         let asks = self.asks.take();
         let same_calls = std::mem::take(&mut self.same_calls);
         let gone: Vec<V> = self.gone.iter().map(|&x| map(&self, &num, x)).filter(|&y| y != NONE).collect();
-        let func = Func { body: k, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone, temps: std::mem::take(&mut self.result_temps), slot: None };
+        let func = Func { body: k, tape_body: 0, name, region, args, ret: (if ret.is_agg() { M::VOID } else { ret }, ret_shape), insts, blocks, extra, cross: false, made, arg_written: Vec::new(), ret_from: None, ret_one: false, wants, asks, same_calls, gone, temps: std::mem::take(&mut self.result_temps), slot: None };
         if !self.pending.is_empty() {
             // Each source read in place whose buffer was not known as it was built: one kernel buffer's, or none is.
             let r = roots_of(&func);

@@ -32,6 +32,7 @@
 //! (at most [`DEPTH`] in flight); the lane's thread blocks only on a prediction it needs, for at most
 //! [`PREDICT_WAIT`]. `RERAIL_ANE_OVERLAP=off` runs the tiles one after another on the lane's thread.
 
+use rerail_context::CarriedExt;
 pub mod coreml;
 pub mod package;
 
@@ -565,7 +566,7 @@ impl Ane {
                             let k = t.k(p);
                             let mut buf = vec![0u16; t.m * k];
                             rerail_context::on_cores(|| {
-                                buf.par_chunks_mut(k).enumerate().for_each(|(r, out)| {
+                                buf.par_chunks_mut(k).carried().enumerate().for_each(|(r, out)| {
                                     let g = tile * t.m + r;
                                     if g < total {
                                         let (a, i) = row_of(g);
@@ -599,7 +600,7 @@ impl Ane {
                 let lo = tile * t.m;
                 let hi = (lo + t.m).min(total);
                 rerail_context::on_cores(|| {
-                    counts[lo * n..hi * n].par_chunks_mut(n).enumerate().for_each(|(r, out)| {
+                    counts[lo * n..hi * n].par_chunks_mut(n).carried().enumerate().for_each(|(r, out)| {
                         if !add_counts(out, &data[r * stride..r * stride + n]) {
                             bad.store(true, Ordering::Relaxed);
                         }

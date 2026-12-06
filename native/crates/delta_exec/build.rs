@@ -113,11 +113,13 @@ fn interface(decl: &str) -> Result<(String, String), String> {
             .filter(|k| ["facts", "scratch", "atoms", "control", "cache", "tape", "any"].contains(k))
             .ok_or_else(|| format!("{name}: slot {slot}: {ty} is not a block's type (`<ukl/operation.h>`)"))?;
         let mode = match (access, kind) {
+            ("WORD", "control") => "Word",
+            ("WORD", _) => return Err(format!("{name}: slot {slot}: a WORD row is the run's control words, a ukl_control_block")),
             ("ROBUFFER", _) => "Read",
             ("WOBUFFER", _) => "Write",
             ("RWBUFFER", "scratch") => "Scratch",
             ("RWBUFFER", _) => "ReadWrite",
-            _ => return Err(format!("{name}: slot {slot}: {access} is not a slot's access (ROBUFFER, WOBUFFER, RWBUFFER)")),
+            _ => return Err(format!("{name}: slot {slot}: {access} is not a slot's access (ROBUFFER, WOBUFFER, RWBUFFER, WORD)")),
         };
         writeln!(code, "        SlotSpec {{ name: {slot:?}, mode: Mode::{mode}, kind: kind::{} }},", kind.to_uppercase()).unwrap();
     }

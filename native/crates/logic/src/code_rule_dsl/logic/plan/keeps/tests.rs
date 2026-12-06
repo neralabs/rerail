@@ -323,7 +323,7 @@
             let k = (0..placed.len()).find(|&k| bodies[k].rel(bodies[k].head()) == reader).unwrap();
             let i = (0..bodies[k].len()).find(|&l| read_at(&prog, placed.rule(k), l) == read).unwrap();
             let defs: Vec<RuleId> = (0..placed.len()).filter(|&d| bodies[d].rel(bodies[d].head()) == read).map(|d| placed.id(d)).collect();
-            let (cv, made) = inline::copies(&prog, &[(placed.id(k), i)], &defs).unwrap();
+            let (cv, made) = inline::copies(&prog, &[(placed.id(k), i)], &defs, &inline::below(&prog)).unwrap();
             let copies: Vec<Body<'_>> = made[0].iter().map(|&id| Body::of(&cv, cv.rule(id).unwrap())).collect();
             key_lost(&bodies[k], i, &copies)
         };
@@ -488,6 +488,35 @@
         let n_rows = model.stats.card["n"];
         assert_eq!(model.ndv.at("n", 0).copied(), Some(n_rows.min(1_006.0)), "n's x: a's 5, b's 1,000 and the constant");
         assert_eq!(model.ndv.at("p", 0).copied(), Some(5.0), "p's x: its base case's, passed on by the recursion");
+    }
+
+    /// A recursive relation is estimated from its base case first, as the fixpoint is: its recursive rule reads it at
+    /// that seed. `t` holds each of `f`'s 10 functions' outermost one (`t(g, x) :- e(g, h), t(h, x)`, `e` a function's
+    /// enclosing one, 1,000 of them): about `e`'s rows a round. Priced reading `t` with no estimate, each probe of `t`
+    /// returned a flat prior's every row: `rf_top_rr_dk` at 760 K rows from a base case of 10, every relation joined
+    /// with it after in the millions, and `rf_fn_read` inlined on it.
+    #[test]
+    fn a_recursive_relation_is_estimated_from_its_base_case() {
+        let prog = super::super::super::rr::parse_version(
+            ".decl f(g: number)\n.decl e(g: number, h: number)\n.input f\n.input e\n\
+             .decl t(g: number, x: number)\nt(g, g) :- f(g).\nt(g, x) :- e(g, h), t(h, x).\n\
+             .decl o(g: number)\no(g) :- t(g, _).\n.output o\n",
+        )
+        .unwrap();
+        let mut model = model_with(&prog, &[("f", 10.0, &[10.0]), ("e", 1_000.0, &[1_000.0, 100.0])]);
+        let base = Placed::whole(prog.clone());
+        let f = Fields::of(&base).unwrap();
+        let mut ids_of: BTreeMap<&str, Vector<usize>> = BTreeMap::new();
+        for k in 0..base.len() {
+            ids_of.entry(base.v.rel_name(base.rule(k).head().rel())).or_default().push(k);
+        }
+        let strata = super::super::super::program_image::analyses::strata(&base.v, f.about).unwrap();
+        let sccs = crate::code_rule_dsl::logic::front::Components::of_names(strata.sccs.iter().map(|s| s.iter().map(|&r| base.v.rel_name(r))));
+        let need: BTreeSet<&str> = ["t", "o"].into_iter().collect();
+        let (est, _) = estimate(f, &mut model, (&base, &ids_of), &sccs, &need, &BTreeSet::new());
+        let rows = est["t"].0;
+        assert!((10.0..=2_000.0).contains(&rows), "t from its base case's 10 rows and a round of e's 1,000: {rows}");
+        assert_eq!(model.ndv.at("t", 1).copied(), Some(10.0), "t's x: its base case's 10, passed on by the recursion");
     }
 
     /// A rule's rows are its steps' under this model, as its work is: a plan taken as prepared (decision 0361 step 5)

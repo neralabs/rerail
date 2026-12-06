@@ -13,6 +13,13 @@ pub trait KeptRows: Send + Sync {
     fn relation(&self) -> &Relation;
     fn dead(&self) -> &[u64];
     fn levels(&self) -> &[u32];
+    /// How its rows lie, every row (dead ones too) in a run its writer recorded (AD-015: `Source::laid`).
+    fn laid(&self) -> rerail_blocks::order::Laid;
+    /// The block its relation's chain reaches past its own (its far base, `Relation::far_base`), which a read of the
+    /// rows below its own reads them through (`RelationW::get_far`): none where its chain lies in its block.
+    fn far(&self) -> Option<&rerail_blocks::block::Block> {
+        None
+    }
 }
 
 /// Rows a put reads where they lie (an input's granule, read from the input in place; a view's rows, read from its

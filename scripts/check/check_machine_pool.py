@@ -15,6 +15,12 @@ caller's machine's pool in the caller's run:
 The global pool is never built (`build_global`), and a pool of its own (`ThreadPoolBuilder`) is made only where
 `POOLS` says why; in those files, work inside the pool's `install` is on it. Test modules and test files are left out: a test may make what it likes.
 
+Every job runs in its maker's run (decision 0442, Q300), on rayon's public API (`rerail_context::carry`): a parallel
+loop's statement has `.carried()` (its pieces, stolen or not, enter the run of the thread that made the loop), and a
+job or a pair is started by the entry points, which carry it (`cores_spawn`, `cores_spawn_fifo`, `cores_scope`'s
+spawns, `cores_join`), never by rayon's own `spawn`, `join`, `scope` or `broadcast`. A slice's `par_sort*` takes no
+adaptor: its comparator runs in no run, so it reads none.
+
 Usage: check_machine_pool.py
 """
 import os
@@ -36,7 +42,29 @@ SITE = re.compile(
     r"\.(par_iter|par_iter_mut|par_chunks|par_chunks_mut|into_par_iter|par_bridge|par_sort\w*|par_extend|par_drain)\("
     r"|\brayon::(spawn|spawn_fifo|join|join_context|scope|scope_fifo|in_place_scope|in_place_scope_fifo|broadcast|spawn_broadcast|current_num_threads)\b"
 )
-ENTRY = re.compile(r"\b(on_cores|cores_spawn|cores_spawn_fifo|cores_scope)\(")
+ENTRY = re.compile(r"\b(on_cores|cores_spawn|cores_spawn_fifo|cores_scope|cores_join)\(")
+# A parallel loop, whose statement must carry its run (`.carried()`).
+LOOP = re.compile(r"\.(par_iter|par_iter_mut|par_chunks|par_chunks_mut|par_chunks_exact|par_chunks_exact_mut|into_par_iter|par_bridge|par_extend|par_drain)\(")
+# Rayon's own job starts: they carry nothing (the entry points do).
+START = re.compile(r"\brayon::(spawn|spawn_fifo|join|join_context|scope|scope_fifo|in_place_scope|in_place_scope_fifo|broadcast|spawn_broadcast)\b")
+
+
+def statement_end(text, mask, p):
+    """Where the expression holding position `p` ends: a `;` at its depth, or the bracket that closes around it."""
+    depth, j, n = 0, p, len(text)
+    while j < n:
+        if mask[j]:
+            c = text[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return j
+            elif c == ";" and depth == 0:
+                return j
+        j += 1
+    return n
 
 
 def is_test(path):
@@ -125,6 +153,10 @@ def main():
                         continue
                     if not any(a <= p < b for a, b in inside):
                         bad.append(f"{rel}:{line(p)}: `{m.group(0)}` outside the machine's pool (wrap it in `on_cores(|| ...)`, or use `cores_spawn`/`cores_scope`)")
+                    if LOOP.match(text, p) and ".carried()" not in text[p:statement_end(text, mask, p)]:
+                        bad.append(f"{rel}:{line(p)}: `{m.group(0)}` carries no run: its pieces stolen run in none (add `.carried()`, `rerail_context::CarriedExt`)")
+                    if START.match(text, p):
+                        bad.append(f"{rel}:{line(p)}: `{m.group(0)}` carries no run (use `cores_spawn`, `cores_scope`, `cores_join`)")
                 for m in re.finditer(r"\bbuild_global\b", text):
                     if mask[m.start()] and not any(a <= m.start() < b for a, b in tests):
                         bad.append(f"{rel}:{line(m.start())}: rayon's global pool is never built: a machine's pool is (`rerail_context::Cores`)")

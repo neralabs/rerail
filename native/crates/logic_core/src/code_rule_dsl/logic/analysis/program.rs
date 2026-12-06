@@ -1,4 +1,5 @@
 //! Adapt the logical language to executor-independent key and scalar proofs.
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::{bags, keys, scalars};
 pub mod storage;
@@ -305,7 +306,7 @@ impl ProgramAnalysis {
         use rayon::prelude::*;
         let rules: Vec<RuleAnalysis> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             rules
-                .par_iter()
+                .par_iter().carried()
                 .map(|&r| RuleAnalysis {
                     head: head(r).to_owned(),
                     uniqueness: projection(program, r, &relation_keys).unique(),

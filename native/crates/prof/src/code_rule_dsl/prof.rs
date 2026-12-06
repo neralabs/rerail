@@ -25,6 +25,13 @@ pub fn release() {
     }
 }
 
+/// `release`, on a thread of its own: the caller goes on while the allocator gives its freed pages back. A purge
+/// unmaps them across every arena, each unmap stopping every thread's mappings (TLB shootdowns): a run's file-local
+/// part's end waited 70 ms for it on a one-file edit, before the cross part, which reuses the pages anyway.
+pub fn release_behind() {
+    let _ = std::thread::Builder::new().name("rerail-release".into()).spawn(release);
+}
+
 pub fn peak(stage: &str) {
     if on() {
         // No resident-set counter on wasm32: its peak reads 0.

@@ -53,13 +53,28 @@ where
 {
     Simd::gather_ptr(a.cast::<u64>())
 }
-/// The double word at `base + (ix << s)` for each lane: a scalar base and each lane's 32-bit index, each lane one
-/// load whose address is its index extended and shifted (`ldr x, [base, w, uxtw #s]`), no vector of addresses.
+/// The double word at `base + (ix << s)` for each lane: uses hardware AVX-512/AVX2 gathers when
+/// `s <= 3` and all indices fit in signed `i32` (`< 2^31`), else scalar `ldr x, [base, w, uxtw #s]`.
 #[inline(always)]
 pub unsafe fn gather64_ix<const N: usize>(base: *const u8, ix: R<N>, s: u32) -> V<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
+    #[cfg(target_arch = "x86_64")]
+    if s <= 3 && (N == 4 || N == 8 || N == 16) && !ix.simd_ge(s32(0x8000_0000)).any() {
+        if N >= 8 && rerail_ukl_lanes::x86::avx512() {
+            let mut out = [0u64; N];
+            let ix_arr = ix.to_array();
+            unsafe { x86_hw::gather64_avx512(base, ix_arr.as_ptr(), out.as_mut_ptr(), N, s) };
+            return Simd::from_array(out);
+        }
+        if rerail_ukl_lanes::x86::avx2() {
+            let mut out = [0u64; N];
+            let ix_arr = ix.to_array();
+            unsafe { x86_hw::gather64_avx2(base, ix_arr.as_ptr(), out.as_mut_ptr(), N, s) };
+            return Simd::from_array(out);
+        }
+    }
     let ix = ix.to_array();
     let mut v = [0u64; N];
     for (v, &i) in v.iter_mut().zip(&ix) {
@@ -67,12 +82,41 @@ where
     }
     Simd::from_array(v)
 }
-/// The word at `base + (ix << s)` for each lane (`gather64_ix`).
+/// The word at `base + (ix << s)` for each lane: uses hardware AVX-512/AVX2/SVE2 gathers where
+/// available (`s <= 3` on x86-64, `s == 2` on SVE2), else scalar `ldr`.
 #[inline(always)]
 pub unsafe fn gather32_ix<const N: usize>(base: *const u8, ix: R<N>, s: u32) -> R<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
+    #[cfg(target_arch = "x86_64")]
+    if s <= 3 && (N == 8 || N == 16) && !ix.simd_ge(s32(0x8000_0000)).any() {
+        if N == 16 && rerail_ukl_lanes::x86::avx512() {
+            let mut out = [0u32; N];
+            let ix_arr = ix.to_array();
+            unsafe { x86_hw::gather32_avx512(base, ix_arr.as_ptr(), out.as_mut_ptr(), N, s) };
+            return Simd::from_array(out);
+        }
+        if rerail_ukl_lanes::x86::avx2() {
+            let mut out = [0u32; N];
+            let ix_arr = ix.to_array();
+            unsafe { x86_hw::gather32_avx2(base, ix_arr.as_ptr(), out.as_mut_ptr(), N, s) };
+            return Simd::from_array(out);
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if s == 2 && (N == 4 || N == 8 || N == 16) && rerail_ukl_lanes::sve2::available() {
+        use core::arch::aarch64::{vdupq_n_u32, vld1q_u32, vst1q_u32};
+        let mut out = [0u32; N];
+        let ix_arr = ix.to_array();
+        let all_on = unsafe { vdupq_n_u32(u32::MAX) };
+        for c in 0..N / 4 {
+            let vix = unsafe { vld1q_u32(ix_arr.as_ptr().add(4 * c)) };
+            let r = unsafe { rerail_ukl_lanes::sve2::gather_u32(base.cast::<u32>(), vix, all_on) };
+            unsafe { vst1q_u32(out.as_mut_ptr().add(4 * c), r) };
+        }
+        return Simd::from_array(out);
+    }
     let ix = ix.to_array();
     let mut v = [0u32; N];
     for (v, &i) in v.iter_mut().zip(&ix) {
@@ -80,18 +124,112 @@ where
     }
     Simd::from_array(v)
 }
-/// Each lane of `v` whose bit of `on` is set written at `base + (ix << s)`, in lane order; a lane off writes a place
-/// of its own (its address chosen as a value, no branch a lane).
+/// Each lane of `v` whose bit of `on` is set written at `base + (ix << s)`, in lane order; uses
+/// AVX-512 `vpscatterdq` when available (`s <= 3`, `ix < 2^31`), else branchless scalar writes.
 #[inline(always)]
 pub unsafe fn scatter64_ix<const N: usize>(v: V<N>, base: *mut u8, ix: R<N>, s: u32, on: u64)
 where
     LaneCount<N>: SupportedLaneCount,
 {
+    #[cfg(target_arch = "x86_64")]
+    if s <= 3 && (N == 8 || N == 16) && !ix.simd_ge(s32(0x8000_0000)).any() && rerail_ukl_lanes::x86::avx512() {
+        let (v_arr, ix_arr) = (v.to_array(), ix.to_array());
+        unsafe { x86_hw::scatter64_avx512(base, ix_arr.as_ptr(), v_arr.as_ptr(), N, s, on) };
+        return;
+    }
     let (v, ix) = (v.to_array(), ix.to_array());
     let mut sink = 0u64;
     for i in 0..N {
         let p = core::hint::select_unpredictable(on >> i & 1 != 0, base.wrapping_add((ix[i] as usize) << s).cast::<u64>(), &raw mut sink);
         p.write_unaligned(v[i]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod x86_hw {
+    use core::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn gather32_avx2(base: *const u8, ix: *const u32, out: *mut u32, n: usize, s: u32) {
+        let mut i = 0;
+        while i + 8 <= n {
+            let vi = _mm256_loadu_si256(ix.add(i).cast());
+            let r = match s {
+                0 => _mm256_i32gather_epi32::<1>(base.cast(), vi),
+                1 => _mm256_i32gather_epi32::<2>(base.cast(), vi),
+                2 => _mm256_i32gather_epi32::<4>(base.cast(), vi),
+                _ => _mm256_i32gather_epi32::<8>(base.cast(), vi),
+            };
+            _mm256_storeu_si256(out.add(i).cast(), r);
+            i += 8;
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn gather32_avx512(base: *const u8, ix: *const u32, out: *mut u32, n: usize, s: u32) {
+        let mut i = 0;
+        while i + 16 <= n {
+            let vi = _mm512_loadu_si512(ix.add(i).cast());
+            let r = match s {
+                0 => _mm512_i32gather_epi32::<1>(vi, base.cast()),
+                1 => _mm512_i32gather_epi32::<2>(vi, base.cast()),
+                2 => _mm512_i32gather_epi32::<4>(vi, base.cast()),
+                _ => _mm512_i32gather_epi32::<8>(vi, base.cast()),
+            };
+            _mm512_storeu_si512(out.add(i).cast(), r);
+            i += 16;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn gather64_avx2(base: *const u8, ix: *const u32, out: *mut u64, n: usize, s: u32) {
+        let mut i = 0;
+        while i + 4 <= n {
+            let vi = _mm_loadu_si128(ix.add(i).cast());
+            let r = match s {
+                0 => _mm256_i32gather_epi64::<1>(base.cast(), vi),
+                1 => _mm256_i32gather_epi64::<2>(base.cast(), vi),
+                2 => _mm256_i32gather_epi64::<4>(base.cast(), vi),
+                _ => _mm256_i32gather_epi64::<8>(base.cast(), vi),
+            };
+            _mm256_storeu_si256(out.add(i).cast(), r);
+            i += 4;
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn gather64_avx512(base: *const u8, ix: *const u32, out: *mut u64, n: usize, s: u32) {
+        let mut i = 0;
+        while i + 8 <= n {
+            let vi = _mm256_loadu_si256(ix.add(i).cast());
+            let r = match s {
+                0 => _mm512_i32gather_epi64::<1>(vi, base.cast()),
+                1 => _mm512_i32gather_epi64::<2>(vi, base.cast()),
+                2 => _mm512_i32gather_epi64::<4>(vi, base.cast()),
+                _ => _mm512_i32gather_epi64::<8>(vi, base.cast()),
+            };
+            _mm512_storeu_si512(out.add(i).cast(), r);
+            i += 8;
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn scatter64_avx512(base: *mut u8, ix: *const u32, v: *const u64, n: usize, s: u32, on: u64) {
+        let mut i = 0;
+        while i + 8 <= n {
+            let k = ((on >> i) & 0xFF) as __mmask8;
+            if k != 0 {
+                let vi = _mm256_loadu_si256(ix.add(i).cast());
+                let vv = _mm512_loadu_si512(v.add(i).cast());
+                match s {
+                    0 => _mm512_mask_i32scatter_epi64::<1>(base.cast(), k, vi, vv),
+                    1 => _mm512_mask_i32scatter_epi64::<2>(base.cast(), k, vi, vv),
+                    2 => _mm512_mask_i32scatter_epi64::<4>(base.cast(), k, vi, vv),
+                    _ => _mm512_mask_i32scatter_epi64::<8>(base.cast(), k, vi, vv),
+                }
+            }
+            i += 8;
+        }
     }
 }
 
@@ -163,6 +301,8 @@ where
     let (a, b) = (a ^ (a >> s32(15)), b ^ (b >> s32(13)));
     joined(a ^ (b >> s32(16)), b ^ (a >> s32(16)))
 }
+
+pub use rerail_ukl_lanes::wide_ops::{key_mix_at_u16_slice, key_mix_const_slice, key_mix_slice};
 
 /// `clif_bloom_hash` of each lane's key, as its low and high halves (the probe's bits, then its word's choice).
 #[inline(always)]
@@ -778,5 +918,5 @@ pub mod one {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

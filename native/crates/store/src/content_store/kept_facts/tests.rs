@@ -27,6 +27,12 @@ impl KeptRows for Lent {
     fn levels(&self) -> &[u32] {
         &[]
     }
+    /// Its rows as they lie: runs in order on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let rel = self.relation();
+        let view = if rel.continues() { rerail_blocks::relation::View::new(rel.base(), rel) } else { rerail_blocks::relation::View::full(rel) };
+        rerail_blocks::order::Laid::stated(rel.len_all(), rerail_blocks::order::Order::every(rel.arity as usize), &|r, c| view.get(r, c))
+    }
 }
 
 fn lent(rows: &[(i64, i64)]) -> Box<dyn KeptRows> {
@@ -639,6 +645,34 @@ fn a_held_partition_is_put_whole() {
     store.queue_kept(SPACE, vec![put("a", 7, 4, flat(&[4, 4])), holder_put(7, holder, None)]);
     store.written().unwrap();
     assert_eq!(parts(&path, &c), named(&[("\0holder", 7), ("a", 7), ("b", 8)]), "partition 7's `b` gone, partition 8's kept");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A reader whose rows a merge of this process's own writer replaced since it read them (between its rows and their
+/// files, in a run's waves) opens the space by the rows this process holds, which its writer updated: not from the
+/// store (SQL inside the waves, refused by `RERAIL_SQL_STRICT`). Here the store's chain rows are deleted behind the
+/// process, so only its own rows can open it.
+#[test]
+fn rows_this_processs_merge_replaced_open_by_the_rows_it_holds() {
+    let (path, c) = store("own-merge");
+    let store = crate::content_store::ContentStore::open(&path).unwrap();
+    store.queue_kept(SPACE, vec![put("a", 0, 1, flat(&[1, 1]))]);
+    store.written().unwrap();
+    store.preload_kept_state().unwrap();
+    let held = store.kept_row(&SPACE).unwrap().expect("held");
+    let names: Vec<String> = (0..=MAX_FILES).map(|i| format!("b{i}")).collect();
+    for (i, n) in names.iter().enumerate() {
+        store.queue_kept(SPACE, vec![put(n, 0, 2 + i as u64, flat(&[2, 2]))]);
+        store.written().unwrap();
+    }
+    assert!(held.iter().any(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "a merge removed a file the held rows name: {held:?}");
+    let now = store.kept_row(&SPACE).unwrap().expect("the rows this process holds");
+    assert_ne!(now, held);
+    c.execute("DELETE FROM main.facts_chain", []).unwrap();
+    let (opened, kept) = store.open_kept(&SPACE, held).unwrap().expect("opened by the rows this process holds");
+    assert_eq!(opened, now);
+    let rels: Vec<String> = kept.view().all().map(|k| k.key.rel.to_owned()).collect();
+    assert_eq!(rels, std::iter::once("a".to_owned()).chain(names).collect::<Vec<_>>(), "every entry");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

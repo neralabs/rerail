@@ -132,7 +132,10 @@ macOS to Linux (`--os linux`), and judge a slow run by its host's figure there b
 
 Benchmarks are ordinary commands: run them with `test-remote` (`--tree DIR` sends their inputs or a
 program built here) or here, without waiting for an idle machine, and note the machine's load with
-the result. There are no benchmark leases.
+the result. For numbers that must repeat run to run, use a lease host: `scripts/build/farm/lease`
+lists them, and `test-remote --host HOST` takes a free one's lease for this checkout for 4 hours (no
+other checkout's work runs there meanwhile; another checkout is refused, never made to wait). Give
+it back with `lease --release HOST` when done (the farm's README, "Benchmark hosts: leases").
 
 `test-remote` sends this checkout's changes to a usable host and runs the command there, from
 `native/` (or `--dir`), in a warm target directory of its own on that host. A host can be asleep, gone,
@@ -158,6 +161,14 @@ command buffer already running, so one launch of minutes can still restart the M
 README, "The GPU watchdog"). A Linux host also compiles this Mac's library
 crates, in a container, to the very bytes this Mac would (the farm's README, "Mac compiles on a Linux host"). Both scripts run the installed farm (`~/.local/share/rerail-farm`), whatever version
 this checkout has.
+
+This Mac travels, so the way to each host changes: the Thunderbolt bridge or the LAN where it can, else
+the tailnet or another host on that network. `status` shows each host's `link:` and names the slow ones
+(under 20 MB/s). The farm keeps what is costly off a slow link itself: this Mac's compiles stay off it,
+and a checkout new to the host comes from GitHub there, with only its changes sent. Don't send large
+trees over a slow link yourself (`--tree`, rsync, scp): what is on GitHub, have the command on the host
+fetch; otherwise name a host on a fast link. `test-remote` says when its host is on a slow link (the
+farm's README, "Changing places: how a host is reached").
 
 On a machine with the farm, every build already goes through it: `~/.cargo/config.toml` (written
 by `scripts/build/farm/setup`) sets the farm's wrapper and the environment every build shares, and

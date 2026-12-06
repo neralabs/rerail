@@ -31,6 +31,8 @@ memchr = "=2.8.3"
 rerail-simd = { path = "../simd" }
 # simdjson's nibble lookups: a format 16 part's code bytes tested against a set 64 at a time (`match_groups`).
 rerail-simd8 = { path = "../simd8" }
+# Runtime-dispatched 512-bit SME2 / AVX-512 / AVX2 bulk newline bitmask scanners (`newlines::index_into`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # The source text read by ast-grep's matchers in place (`Text` as its `Content`; the engine's `TapeDoc`).
 ast-grep-core = { version = "=0.51.0", optional = true }
 # The auxiliary index's builder's map of a leaf's text to its term (`aux_index::build`): SipHash was a sixth of it.

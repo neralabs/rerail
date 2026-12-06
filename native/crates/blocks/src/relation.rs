@@ -202,6 +202,7 @@ pub fn try_create_cols<'b>(block: &'b Block, cols: Cols<'_>, base: Option<&Relat
         Rows::init_in(&raw mut (*p).rows, &block.region(), dirs, cols.widths, cols.min_log);
         Rows::init_in(&raw mut (*p).killed, &block.region(), dirs.add(cols.widths.len()), &[4], 6);
         (*p).base_block = NO_BLOCK;
+        (*p).base_block_at = 0;
         Some(&*p)
     }
 }
@@ -512,8 +513,19 @@ impl RelationW for Relation {
                     return None;
                 }
                 let rel = Relation::try_create(block, spec, None)?;
+                // Its base named by block and offset (`base_block`, `base_off`), as a trace's layer names the one below
+                // (`try_continue_far`): the base's block's descriptor (decision 0740), which a kernel resolves among the
+                // blocks its launch binds (`<ukl/rel_far.h>`); never an address.
+                // The block may begin inside its descriptor's memory (a lease of a region): its first byte's offset there
+                // (`base_block_at`) with `base_off` is the base's offset from the descriptor's first byte.
+                let (desc, lease) = crate::descriptor::of_address(home.ptr::<u8>(0) as usize).map_or((NO_BLOCK, 0), crate::descriptor::split);
                 // SAFETY: just made, this caller's alone.
-                unsafe { (*std::ptr::from_ref(rel).cast_mut()).base_rows = base_rows };
+                unsafe {
+                    let me = std::ptr::from_ref(rel).cast_mut();
+                    (*me).base_rows = base_rows;
+                    (*me).base_block = desc;
+                    (*me).base_block_at = lease;
+                }
                 rel.base_off.store(at as i64, Release);
                 rel.flags.fetch_or(DELTA | CONTINUES | FAR_BASE, Release);
                 rel
@@ -1335,7 +1347,7 @@ pub(crate) fn distinct_sorted(scratch: &crate::scratch::Scratch, val: impl Fn(us
                 *k = (val(c, i as usize) as i128 - lo as i128) as u64;
             }
             let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti, true);
         }
     }
     let cap = (2 * m).next_power_of_two().max(2);
@@ -1777,6 +1789,11 @@ impl<'a> View<'a> {
         View { chain: self.chain.map(|s| s.counted(reads)), ..self }
     }
 
+
+    /// A trace's state as the floor reads it (`chain`): `None` for a relation's view.
+    pub fn floor(&self) -> Option<rerail_delta_core::trace::State<'a>> {
+        self.chain
+    }
 
     /// Whether it is a trace's state (`chain`).
     #[inline]

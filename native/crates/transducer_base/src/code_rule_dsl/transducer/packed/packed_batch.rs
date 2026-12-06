@@ -1,3 +1,4 @@
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::{
     metal_batch_abi::{
@@ -184,7 +185,7 @@ fn contains_rows(needles: &[&[u8]], files: &[&TapeDoc], starts: &[usize], words:
     let literals = scan::Batch::of(plans);
     let per_file: Vec<Vec<Option<Vector<u64>>>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         files
-            .par_iter()
+            .par_iter().carried()
             .map(|tape| {
                 let len = tape.transducer_len();
                 let candidates: Vector<u32> = (0..len as u32).collect();

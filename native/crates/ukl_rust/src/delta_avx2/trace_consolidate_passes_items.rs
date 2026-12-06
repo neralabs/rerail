@@ -23,12 +23,12 @@ pub unsafe fn consolidate_passes_items_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "consolidate_passes_items: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 108032);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 109568);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true), (28, 7680, 4, false)]);
+		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (28, 7680, 4, false, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic1e32052284ea05a(cx);
+		i2ad61e6af71b1b0c(cx);
 	}
 }

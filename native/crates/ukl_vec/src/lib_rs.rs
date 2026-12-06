@@ -778,7 +778,7 @@ impl<'a> Fun<'a> {
                     if matches!(b, Builtin::Barrier | Builtin::Yield | Builtin::SubGroupBarrier) {
                         return Err("a barrier".into());
                     }
-                    if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown) {
+                    if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs) {
                         return Err(format!("{b:?}"));
                     }
                 }
@@ -1497,7 +1497,7 @@ fn zero(m: M, s: Set) -> Result<String, String> {
 /// tier 2's phases over a grammar's printed tier), which no one source holds.
 const NOT_IN_SOURCE: &[&str] = &[
     "brackets.h", "lex_run.h", "long.h", "pp.h", "tape_z.h", "tape_f16z.h", "view.h", "view_walks.h", "part1.h", "part1_run.h", "part2.h",
-    "part2_run.h", "part2_walk.h", "finish_run.h", "writer_mid.h",
+    "part2_run.h", "part2_walk.h", "part2_struct.h", "part2_chunk.h", "finish_run.h", "writer_mid.h",
 ];
 
 /// Every library header's functions in one source (`rerail_ukl::LIBRARY`'s headers): the UglyKL library's (`ukl/`)

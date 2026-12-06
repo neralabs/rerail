@@ -64,7 +64,7 @@ fn main() {
             }
             Ok(r) => {
                 ran += 1;
-                // SAFETY: the capture's atoms' directory, its blocks mapped while the capture lives.
+                // SAFETY: `atoms` is `dir`'s root, the capture's atoms' directory, which lives through the loop.
                 let (w, l) = unsafe { replay::rows_of(&c, &r, atoms) }.unwrap_or_else(|e| panic!("{}: {e}", c.name));
                 let ok = w == l;
                 same += usize::from(ok);

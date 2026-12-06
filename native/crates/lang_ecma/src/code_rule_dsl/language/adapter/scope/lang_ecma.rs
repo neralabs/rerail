@@ -76,9 +76,9 @@ impl ScopeRules for Ecma {
         name: &str,
     ) -> Option<(&'t Binding, Option<NodeRef>)> {
         let (scope, binding) = table.resolve_lexical_scope(reference, name)?;
-        let definitions = table.scopes[scope as usize]
+        let definitions = table
             .bindings
-            .get(name)
+            .of(scope, name)
             .map_or(0, |c| c.len());
         let value = binding
             .site
@@ -94,9 +94,9 @@ impl ScopeRules for Ecma {
         _: Lookup,
     ) -> Option<(&'t Binding, Option<NodeRef>)> {
         let (scope, _) = table.resolve_lexical_scope(reference, name)?;
-        let single = table.scopes[scope as usize]
+        let single = table
             .bindings
-            .get(name)
+            .of(scope, name)
             .is_some_and(|bindings| bindings.len() == 1);
         Self::binding(table, reference, name).filter(|_| single)
     }

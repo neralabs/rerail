@@ -421,6 +421,9 @@ pub fn run(path: &Path, test: &Test, work: &Path) -> Result<Outcome, String> {
     write_fixtures(work, &root, &test.fixtures)?;
     let id = format!("{} test {}", path.display(), test.name);
     let (program, files, declared) = test_program(path, test, &id)?;
+    // The test's run is its own, as it is alone: the command's runs are of other trees, whose files have its paths
+    // (two tests' `shop/models.py`), and a run's own values hold a path's content as one (`run::apart`).
+    let _run = crate::code_rule_dsl::logic::run::apart(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     let report = crate::code_rule_dsl::tools::run_program(program, &files, &root, &out, &call_options(&test.calls)).map_err(|e| format!("{id}: {e}"))?;
     let findings = findings_of(&report);
     // The run's outputs, read where they are.

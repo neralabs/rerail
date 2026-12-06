@@ -44,6 +44,7 @@
 //!
 //! The profile names each choice and why (`inline or store (decision 0099)`).
 
+use super::super::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::Model;
 use super::body::{Body, Placed};
@@ -390,6 +391,9 @@ fn price_all(
     // relations it reads are priced.
     let mut own_price: BTreeMap<(usize, Option<usize>), Option<f64>> = BTreeMap::new();
     let mut out = BTreeMap::new();
+    // The columns' bounds (`rr_below_…` qualifiers), read once for every relation priced: each read parses every
+    // qualifier's text.
+    let below = inline::below(&read.base.v);
     for (rel, ks) in read.ids_of {
         let rel = *rel;
         if !need.contains(rel) || reasons.contains_key(rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -414,7 +418,7 @@ fn price_all(
         let mut inl: Vec<(f64, Option<f64>)> = Vec::new();
         let mut priced = true;
         // Every reader's copies, an overlay of the program's version made for the pricing alone.
-        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs) else {
+        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs, &below) else {
             out.insert(rel.to_owned(), Priced::Unplanned);
             continue;
         };
@@ -1079,6 +1083,23 @@ impl ObservedShared {
         run_counts().folds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// What a chunk's or stratum's view observed (`made`), with the sums handed in and not folded yet, added to `into`:
+    /// what `fold` would leave in `made`, without folding them into a copy of its published sums, which a reader of
+    /// its `made` (a stratum composing its ancestors', `observed_with`) does not read. Folded first, every stratum's
+    /// view copied its ancestors' sums, each ancestor once a stratum reading it.
+    fn made_into(&self, into: &mut Option<Observed>) {
+        let Some(made) = self.made.as_ref() else { return };
+        let _folding = self.folding.lock();
+        let made = made.lock();
+        let pending = self.pending.lock();
+        let outside = self.outside.lock();
+        for o in std::iter::once(&*made).chain(pending.iter()).chain(std::iter::once(&*outside)) {
+            if !o.is_empty() {
+                into.get_or_insert_with(Observed::default).add(o.clone());
+            }
+        }
+    }
+
     /// `f` on the run's sums, as a thread observing outside a job does: folded and published at once.
     fn change(&self, f: impl FnOnce(&mut Observed)) {
         let _folding = self.folding.lock();
@@ -1265,12 +1286,7 @@ pub(in crate::code_rule_dsl) fn observed_made(chunk: &SharedObserved) -> Observe
 pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&SharedObserved]) -> Arc<Observed> {
     let mut observed: Option<Observed> = None;
     for l in layers {
-        l.fold(true);
-        let Some(made) = l.made.as_ref() else { continue };
-        let made = made.lock();
-        if !made.is_empty() {
-            observed.get_or_insert_with(Observed::default).add(made.clone());
-        }
+        l.made_into(&mut observed);
     }
     // A layer over `at`, read beneath it; past `LAYERS_MOST` deep, one layer of them all.
     let Some(mut own) = observed else { return Arc::clone(at) };
@@ -1687,11 +1703,67 @@ pub fn estimate(f: Fields<'_>, model: &mut Model, (base, ids_of): (&Placed, &BTr
             let rel = order[i].0;
             !built.contains(rel) && (model.stats.card.contains_key(rel) || observed_rows(rel, nodes).is_some())
         }).collect();
+        // A recursive relation's rules read it (or a later relation of its component) before it is estimated: priced
+        // there with no estimate, each probe of it returned a flat prior's every row, and the products compounded
+        // (`rf_top_rr_dk(g, t) :- rf_fn_in_rr_dk(g, h), rf_top_rr_dk(h, t)` at 760 K rows from a base case of 10, every
+        // relation joined with it after in the millions, and `rf_fn_read` inlined on it). Each such relation is seeded
+        // first, as the fixpoint is: its base rules' rows, the rules whose derived reads are all estimated, and its
+        // columns' distinct values from them. Its rules are then priced reading the seed, and the seed is taken out
+        // before its estimate goes in.
+        let unestimated = |model: &Model, j: usize| !model.stats.card.contains_key(order[j].0) && observed_rows(order[j].0, nodes).is_none();
+        let mut seeds: Vec<usize> = Vec::new();
+        for (&i, &measured_only) in each.iter().zip(&measured_only) {
+            if measured_only {
+                continue;
+            }
+            for &k in order[i].1.iter() {
+                for a in base.rule(k).body().filter_map(|l| l.atom()) {
+                    if let Some(&j) = at.get(v.rel_name(a.rel()))
+                        && j >= i
+                        && unestimated(model, j)
+                        && !seeds.contains(&j)
+                    {
+                        seeds.push(j);
+                    }
+                }
+            }
+        }
+        let based: Vec<(usize, Vec<usize>)> = seeds
+            .iter()
+            .map(|&j| {
+                let reads_unestimated = |k: usize| base.rule(k).body().filter_map(|l| l.atom()).any(|a| at.get(v.rel_name(a.rel())).is_some_and(|&m| unestimated(model, m)));
+                (j, order[j].1.iter().copied().filter(|&k| !reads_unestimated(k)).collect())
+            })
+            .filter(|(_, ks): &(usize, Vec<usize>)| !ks.is_empty())
+            .collect();
+        let seeded: Vec<(usize, f64)> = {
+            let model_now: &Model = model;
+            let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+            super::super::profile::on_cores(|| {
+                based.par_iter().carried().map(|(j, ks)| {
+                    let _in = carry.enter();
+                    (*j, ks.iter().filter_map(|&k| calibrated_rows(f, model_now, &base.body(k))).map(|(_, n)| n).sum::<f64>().max(1.0))
+                }).collect()
+            })
+        };
+        let mut seed_ndv: Vec<(String, usize)> = Vec::new();
+        for ((j, ks), &(_, rows)) in based.iter().zip(&seeded) {
+            let rel = order[*j].0;
+            let width = v.decl_of(rel).map_or(0, |d| d.cols().len());
+            let ndv: Vec<f64> = (0..width).map(|c| guessed_ndv(v, base, model, ks, c, rows)).collect();
+            model.stats.card.insert(rel, rows);
+            for (c, d) in ndv.into_iter().enumerate() {
+                if model.ndv.at(rel, c).is_none() {
+                    model.ndv.insert((rel.to_owned(), c), d);
+                    seed_ndv.push((rel.to_owned(), c));
+                }
+            }
+        }
         let model_now: &Model = model;
         // In the run, on whichever thread prices a relation: its plans read the run's and the object's statistics.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let sums: Vec<(f64, f64)> = super::super::profile::on_cores(|| {
-            each.par_iter().zip(&measured_only).map(|(&i, &measured_only)| {
+            each.par_iter().carried().zip(&measured_only).map(|(&i, &measured_only)| {
                 let _in = carry.enter();
                 let (mut rows, mut work) = (0.0, 0.0);
                 for &k in order[i].1.iter().filter(|_| !measured_only) {
@@ -1705,6 +1777,12 @@ pub fn estimate(f: Fields<'_>, model: &mut Model, (base, ids_of): (&Placed, &BTr
         });
         for (&i, sum) in each.iter().zip(sums) {
             planned[i] = sum;
+        }
+        for (j, _) in &based {
+            model.stats.card.remove(order[*j].0);
+        }
+        for key in seed_ndv {
+            model.ndv.remove(&key);
         }
         for &i in each {
             let (rel, ks) = order[i];
@@ -1757,37 +1835,7 @@ pub fn estimate(f: Fields<'_>, model: &mut Model, (base, ids_of): (&Placed, &BTr
                         inserted.ndv.push((rel.to_owned(), c));
                         continue;
                     }
-                    // The relation's values in column `c` are its rules' together: at most the sum of each rule's,
-                    // and each rule's at most those of the body columns that bind it. A constant is one value; a
-                    // recursive rule that passes the column on from the relation itself adds none. (The minimum
-                    // over every rule's columns took one rule's few values for the relation's: `ast_name`'s 2,068
-                    // from `rr_long_text_node`, `assign_target`'s 1 from an empty base case, and joins on them were
-                    // priced as products.)
-                    let mut sum = 0.0f64;
-                    for &k in ks {
-                        let r = base.rule(k);
-                        sum += match r.head().args().nth(c) {
-                            Some(TermRef::Var(x)) => {
-                                let (mut bound, mut passed) = (f64::INFINITY, false);
-                                for l in r.body() {
-                                    if let Lit::Atom(a) = l.view()
-                                        && !a.neg()
-                                        && let Some(at) = a.args().position(|t| t.var() == Some(x))
-                                    {
-                                        if a.rel() == r.head().rel() && at == c {
-                                            passed = true;
-                                        } else if let Some(&d) = model.ndv.at(v.rel_name(a.rel()), at) {
-                                            bound = bound.min(d);
-                                        }
-                                    }
-                                }
-                                if passed { 0.0 } else { bound }
-                            }
-                            Some(TermRef::Wild) | None => f64::INFINITY,
-                            Some(_) => 1.0,
-                        };
-                    }
-                    let ndv = rows.min(sum);
+                    let ndv = guessed_ndv(v, base, model, ks, c, rows);
                     model.ndv.insert((rel.to_owned(), c), ndv.max(1.0));
                     inserted.ndv.push((rel.to_owned(), c));
                 }
@@ -1795,6 +1843,40 @@ pub fn estimate(f: Fields<'_>, model: &mut Model, (base, ids_of): (&Placed, &BTr
         }
     }
     (out, inserted)
+}
+
+/// Column `c` of `rel`'s distinct values, guessed from its rules `ks` over `rows` rows: at most the rows, and at most
+/// the sum of each rule's. The relation's values in column `c` are its rules' together, and each rule's at most those
+/// of the body columns that bind it. A constant is one value; a recursive rule that passes the column on from the
+/// relation itself adds none. (The minimum over every rule's columns took one rule's few values for the relation's:
+/// `ast_name`'s 2,068 from `rr_long_text_node`, `assign_target`'s 1 from an empty base case, and joins on them were
+/// priced as products.)
+fn guessed_ndv(v: &Version, base: &Placed, model: &Model, ks: &[usize], c: usize, rows: f64) -> f64 {
+    let mut sum = 0.0f64;
+    for &k in ks {
+        let r = base.rule(k);
+        sum += match r.head().args().nth(c) {
+            Some(TermRef::Var(x)) => {
+                let (mut bound, mut passed) = (f64::INFINITY, false);
+                for l in r.body() {
+                    if let Lit::Atom(a) = l.view()
+                        && !a.neg()
+                        && let Some(at) = a.args().position(|t| t.var() == Some(x))
+                    {
+                        if a.rel() == r.head().rel() && at == c {
+                            passed = true;
+                        } else if let Some(&d) = model.ndv.at(v.rel_name(a.rel()), at) {
+                            bound = bound.min(d);
+                        }
+                    }
+                }
+                if passed { 0.0 } else { bound }
+            }
+            Some(TermRef::Wild) | None => f64::INFINITY,
+            Some(_) => 1.0,
+        };
+    }
+    rows.min(sum).max(1.0)
 }
 
 pub fn unestimate(model: &mut Model, inserted: Inserted) {

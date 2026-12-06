@@ -104,9 +104,30 @@ pub(crate) fn holds(x: M, a: M) -> bool {
     int(x) && int(a) && (x == a || x.bits() > a.bits())
 }
 
+/// `a op b` of two `small` values, where its value is theirs as unbounded integers (`None` where it may not be).
+pub(crate) fn fold_bin(op: Op, a: u64, b: u64) -> Option<u64> {
+    match op {
+        Op::Add => Some(a + b),
+        Op::Sub => a.checked_sub(b),
+        Op::Mul => Some(a * b),
+        Op::And => Some(a & b),
+        Op::Or => Some(a | b),
+        Op::Xor => Some(a ^ b),
+        Op::Shl if b < 32 => Some(a << b),
+        Op::Shr => Some(a >> b),
+        Op::Eq => Some(u64::from(a == b)),
+        Op::Ne => Some(u64::from(a != b)),
+        Op::Lt => Some(u64::from(a < b)),
+        Op::Le => Some(u64::from(a <= b)),
+        Op::Gt => Some(u64::from(a > b)),
+        Op::Ge => Some(u64::from(a >= b)),
+        _ => None,
+    }
+}
+
 /// Constant `v` of type `m` if it is the same value under every reading of its words: a `bool`'s 0 or 1, else an
 /// integer's below its sign bit (and below 2^31).
-fn small(v: u64, m: M) -> bool {
+pub(crate) fn small(v: u64, m: M) -> bool {
     if m == M::B {
         return v <= 1;
     }
@@ -332,26 +353,7 @@ impl<'a> S<'a> {
                 }
             }
             O::Bin => match (self.known(i.a), self.known(i.b), Op::of(u32::from(i.sub))) {
-                (Some(a), Some(b), op) if small(a, M(i.d)) && small(b, M(i.d)) => {
-                    let r = match op {
-                        Op::Add => Some(a + b),
-                        Op::Sub => a.checked_sub(b),
-                        Op::Mul => Some(a * b),
-                        Op::And => Some(a & b),
-                        Op::Or => Some(a | b),
-                        Op::Xor => Some(a ^ b),
-                        Op::Shl if b < 32 => Some(a << b),
-                        Op::Shr => Some(a >> b),
-                        Op::Eq => Some(u64::from(a == b)),
-                        Op::Ne => Some(u64::from(a != b)),
-                        Op::Lt => Some(u64::from(a < b)),
-                        Op::Le => Some(u64::from(a <= b)),
-                        Op::Gt => Some(u64::from(a > b)),
-                        Op::Ge => Some(u64::from(a >= b)),
-                        _ => None,
-                    };
-                    r.filter(|&r| small(r, i.m)).map(|r| self.constant(i.m, r))
-                }
+                (Some(a), Some(b), op) if small(a, M(i.d)) && small(b, M(i.d)) => fold_bin(op, a, b).filter(|&r| small(r, i.m)).map(|r| self.constant(i.m, r)),
                 // A value against itself (an integer's: a float may be NaN).
                 (_, _, op) if self.resolve(i.a) == self.resolve(i.b) && !M(i.d).float() && !i.m.float() => match op {
                     Op::Eq | Op::Le | Op::Ge => Some(self.constant(i.m, 1)),

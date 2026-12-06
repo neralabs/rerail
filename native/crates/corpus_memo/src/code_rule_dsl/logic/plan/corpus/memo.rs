@@ -2,13 +2,14 @@
 //! (its rows of each exported relation and its file-local outputs' rows) under its content, its path and the run's
 //! plan. A later run whose plan is the same reads a file's entry instead of parsing and evaluating it.
 //!
-//! The rows are replayable as they are because their values are stable across runs: a document's key is a function
-//! of its path (`doc_keys`), a node is `key << 32 | index` in its tape (a function of the content and the grammar),
+//! The rows are replayable as they are because their values are stable across runs: a document's key is its path's in
+//! the store (`doc_keys`, AD-017), a node is `key << 32 | index` in its tape (a function of the content and the grammar),
 //! a kind is its grammar code, and a symbol is stored as its string (decision 0240 §4, `image`), and read as the
 //! reading process's atom of it. The plan names everything else the rows depend on: the engine build, the
 //! grammar version and the file-local program (its constants as atoms). It is one per run, so the run's manifest names
 //! it (decision 0053); the document key is in the entry, and an entry under another key is a miss.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use crate::content_store::{ContentStore, HashKey, SourceId, StoreError, StoreResult};
 use sha2::{Digest as _, Sha256};
@@ -28,6 +29,19 @@ const SCHEMA: u32 = 8;
 /// is held is read here, not from `rows`. An `own:` key: it holds no symbol. An entry whose rows stand as stored
 /// takes more of them kept over it (`identities_of`, decision 0280).
 pub const COVERED: &str = "own:covered";
+
+/// The entry's key for a stage's held relations a guest's rows reach in it (decision 0734, the run's `guest_rows`): each
+/// relation's name's words (`guest_words`). A hit decodes it with its `own:` rows, where its other rows are not
+/// decoded, so its stage's run drops those relations as an evaluated chunk's does. By name, not identity: a held
+/// relation has none of its own (`COVERED` names exports and outputs), and a hit's plan is the program that named it.
+pub const GUESTS: &str = "own:guests";
+
+/// The words relation `rel` is held by in `GUESTS`: its name's SHA-256, two words.
+pub fn guest_words(rel: &str) -> [i64; 2] {
+    use sha2::Digest as _;
+    let d: [u8; 32] = sha2::Sha256::digest(rel.as_bytes()).into();
+    covered_words(&d)
+}
 
 /// What a hit read for its outputs alone decodes besides its outputs (decision 0117 step 1): its `own:` rows (its tree
 /// counts and `COVERED`), not its export or base rows, which the kept inputs hold. An entry is one image (decision
@@ -254,14 +268,20 @@ impl Strata {
     /// from the run's tests, so its relation's name says nothing of them: `strtest_0` is `contains("o")` in one program
     /// and `contains("a")` in its edit, whose rules are otherwise the same.
     pub fn identities(&self, options: &serde_json::Value, phased: &BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>>, base: &[u8; 32], patterns: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, [u8; 32]> {
+        let options_str = self.by_rel.values().any(|(_, reached)| reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r))).then(|| options.to_string());
+        // Precompute each phased relation's row-set digest at most once instead of re-formatting and re-hashing
+        // every phased table for every local relation that reaches it.
+        let mut rel_digests: HashMap<&str, [u8; 32]> = HashMap::new();
         let mut out = BTreeMap::new();
         for (rel, (id, reached)) in &self.by_rel {
             let mut hash = Sha256::new();
             hash.update(b"rerail.corpus-local-identity/v2\0");
             hash.update(id);
             hash.update(base);
-            if reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r)) {
-                hash.update(options.to_string().as_bytes());
+            if let Some(opts) = &options_str
+                && reached.iter().any(|r| crate::code_rule_dsl::typing::file_local::option_input(r))
+            {
+                hash.update(opts.as_bytes());
             }
             for (r, pattern) in reached.iter().filter_map(|r| Some((r, patterns(r)?))) {
                 hash.update(b"pattern\0");
@@ -278,7 +298,16 @@ impl Strata {
                 .map(String::as_str)
                 .filter(|r| phased.contains_key(*r) && !crate::code_rule_dsl::typing::file_local::setting_input(r) && !crate::code_rule_dsl::logic::plan::phased::is_probed(r))
                 .collect();
-            out.insert(rel.clone(), with_rows(hash.finalize().into(), by_rows.iter().map(|r| (*r, &phased[*r]))));
+            let digest: [u8; 32] = hash.finalize().into();
+            let final_digest = if by_rows.is_empty() {
+                with_row_digests(digest, std::iter::empty())
+            } else {
+                for &r in &by_rows {
+                    rel_digests.entry(r).or_insert_with(|| rel_rows_digest(&phased[r]));
+                }
+                with_row_digests(digest, by_rows.iter().map(|&r| (r, rel_digests[r])))
+            };
+            out.insert(rel.clone(), final_digest);
         }
         out
     }
@@ -556,12 +585,42 @@ fn key_bytes(out: &mut Vec<u8>, text: Option<&str>, int: i64) {
     }
 }
 
+/// Compact digest list for a probe key: stores a single 32-byte row digest inline (avoiding a `Vec` heap allocation
+/// for the common 1-row-per-key case) and spills to a `Vec` only on multi-row keys.
+#[derive(Clone, Debug)]
+enum SmallDigests {
+    One([u8; 32]),
+    Many(Vec<[u8; 32]>),
+}
+
+impl SmallDigests {
+    fn push(&mut self, d: [u8; 32]) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, d]),
+            Self::Many(v) => v.push(d),
+        }
+    }
+
+    fn sort_unstable(&mut self) {
+        if let Self::Many(v) = self {
+            v.sort_unstable();
+        }
+    }
+
+    fn as_slice(&self) -> &[[u8; 32]] {
+        match self {
+            Self::One(d) => std::slice::from_ref(d),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+}
+
 /// The stages' exports (decision 0709 §3), each indexed by the columns its probes fix: a file's entry is kept under
 /// the rows of an export at the values its probes (file-local outputs of its own rows) hold, not under every row.
 #[derive(Default)]
 pub struct StageDigests {
     /// Each probe: its export, and the export's rows by the probe's columns' values, each row's digest.
-    probes: BTreeMap<String, (String, HashMap<Vec<u8>, Vec<[u8; 32]>>)>,
+    probes: BTreeMap<String, (String, rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>)>,
     /// Each export read whole somewhere, by the digest of every row.
     whole: BTreeMap<String, [u8; 32]>,
     /// Each memoised relation's exports reached, in order.
@@ -592,6 +651,7 @@ impl StageDigests {
         atoms: &dyn Fn(&[&str]) -> Option<Vec<i64>>,
     ) -> Self {
         use crate::code_rule_dsl::logic::front::Value;
+        use rayon::prelude::*;
         let row_key = |row: &[Value], cols: &[usize]| {
             let mut k = Vec::new();
             for &c in cols {
@@ -606,7 +666,25 @@ impl StageDigests {
         };
         let digest = |row: &[Value]| -> [u8; 32] {
             let mut h = Sha256::new();
-            h.update(row_key(row, &(0..row.len()).collect::<Vec<_>>()));
+            for v in row {
+                match v {
+                    Value::Str(t) => {
+                        h.update([b's']);
+                        h.update((t.len() as u64).to_le_bytes());
+                        h.update(t.as_bytes());
+                    }
+                    Value::Int(i) => {
+                        h.update([b'i']);
+                        h.update(i.to_le_bytes());
+                    }
+                    other => {
+                        let s = format!("{other:?}");
+                        h.update([b's']);
+                        h.update((s.len() as u64).to_le_bytes());
+                        h.update(s.as_bytes());
+                    }
+                }
+            }
             h.finalize().into()
         };
         let mut out = StageDigests::default();
@@ -635,8 +713,16 @@ impl StageDigests {
             }
         }
         for (probe, export, cols) in probes {
-            let mut by: HashMap<Vec<u8>, Vec<[u8; 32]>> = HashMap::new();
+            let mut by: rustc_hash::FxHashMap<Box<[u8]>, SmallDigests> = rustc_hash::FxHashMap::default();
             let rows = phased.get(export).map(Vec::as_slice).unwrap_or_default();
+            let mut kbuf = Vec::new();
+            let insert_key = |by: &mut rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>, k: &[u8], d: [u8; 32]| {
+                if let Some(existing) = by.get_mut(k) {
+                    existing.push(d);
+                } else {
+                    by.insert(k.into(), SmallDigests::One(d));
+                }
+            };
             if twins.contains(probe) {
                 // Keyed as the twin's rows hold the values: a text by its atom, a number by itself.
                 let texts: Vec<&str> = rows.iter().flat_map(|row| cols.iter().filter_map(|&c| match row.get(c) {
@@ -648,23 +734,51 @@ impl StageDigests {
                     whole.insert(export.clone());
                     continue;
                 };
+                let digests: Vec<[u8; 32]> = if rows.len() >= 1024 {
+                    crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_iter().carried().map(|r| digest(r)).collect())
+                } else {
+                    rows.iter().map(|r| digest(r)).collect()
+                };
+                by.reserve(rows.len());
                 let mut ids = ids.into_iter();
-                for row in rows {
-                    let mut k = Vec::new();
+                for (row, d) in rows.iter().zip(digests) {
+                    kbuf.clear();
                     for &c in cols {
                         match row.get(c) {
-                            Some(Value::Str(_)) => key_bytes(&mut k, None, ids.next().expect("an atom for each text")),
-                            Some(Value::Int(i)) => key_bytes(&mut k, None, *i),
-                            Some(other) => key_bytes(&mut k, Some(&format!("{other:?}")), 0),
+                            Some(Value::Str(_)) => key_bytes(&mut kbuf, None, ids.next().expect("an atom for each text")),
+                            Some(Value::Int(i)) => key_bytes(&mut kbuf, None, *i),
+                            Some(other) => key_bytes(&mut kbuf, Some(&format!("{other:?}")), 0),
                             None => {}
                         }
                     }
-                    by.entry(k).or_default().push(digest(row));
+                    insert_key(&mut by, &kbuf, d);
                 }
                 out.twins.insert(probe.clone());
+            } else if rows.len() >= 1024 {
+                let pairs: Vec<(Box<[u8]>, [u8; 32])> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                    rows.par_iter().carried().map(|row| (row_key(row, cols).into_boxed_slice(), digest(row))).collect()
+                });
+                by.reserve(pairs.len());
+                for (k, d) in pairs {
+                    if let Some(existing) = by.get_mut(&*k) {
+                        existing.push(d);
+                    } else {
+                        by.insert(k, SmallDigests::One(d));
+                    }
+                }
             } else {
+                by.reserve(rows.len());
                 for row in rows {
-                    by.entry(row_key(row, cols)).or_default().push(digest(row));
+                    kbuf.clear();
+                    for &c in cols {
+                        match row.get(c) {
+                            Some(Value::Str(t)) => key_bytes(&mut kbuf, Some(t), 0),
+                            Some(Value::Int(i)) => key_bytes(&mut kbuf, None, *i),
+                            Some(other) => key_bytes(&mut kbuf, Some(&format!("{other:?}")), 0),
+                            None => {}
+                        }
+                    }
+                    insert_key(&mut by, &kbuf, digest(row));
                 }
             }
             for rows in by.values_mut() {
@@ -673,8 +787,18 @@ impl StageDigests {
             out.probes.insert(probe.clone(), (export.clone(), by));
         }
         for export in &whole {
-            let mut rows: Vec<[u8; 32]> = phased.get(export).into_iter().flatten().map(|r| digest(r)).collect();
-            rows.sort_unstable();
+            let slice = phased.get(export).map(Vec::as_slice).unwrap_or_default();
+            let rows: Vec<[u8; 32]> = if slice.len() >= 1024 {
+                crate::code_rule_dsl::logic::profile::on_cores(|| {
+                    let mut hashed: Vec<[u8; 32]> = slice.par_iter().carried().map(|r| digest(r)).collect();
+                    hashed.par_sort_unstable();
+                    hashed
+                })
+            } else {
+                let mut hashed: Vec<[u8; 32]> = slice.iter().map(|r| digest(r)).collect();
+                hashed.sort_unstable();
+                hashed
+            };
             let mut h = Sha256::new();
             rows.iter().for_each(|r| h.update(r));
             out.whole.insert(export.clone(), h.finalize().into());
@@ -730,8 +854,10 @@ impl StageDigests {
                     h.update(probe.as_bytes());
                     for k in &keys {
                         h.update(k);
-                        for row in by.get(k).into_iter().flatten() {
-                            h.update(row);
+                        if let Some(ds) = by.get(k.as_slice()) {
+                            for row in ds.as_slice() {
+                                h.update(row);
+                            }
                         }
                         h.update([0xff]);
                     }
@@ -756,6 +882,144 @@ impl StageDigests {
                 (rel.clone(), id)
             })
             .collect()
+    }
+
+    /// Zero-copy completeness check directly against an opened memo [`output::Image`] (and optional `over` image):
+    /// reads `r:own:covered` and `o:rr_probe_*` (or twin `r:<probe>`) directly out of the mapped image without
+    /// allocating `output::Rows`, `Vec<String>`, per-row `Vec<u8>`, `HashSet`, or `BTreeMap`.
+    pub(super) fn is_complete_in_image(
+        &self,
+        image: &super::super::output::Image,
+        over: Option<&super::super::output::Image>,
+        atoms: &crate::content_store::atoms::Atoms,
+        ids: &BTreeMap<String, [u8; 32]>,
+    ) -> StoreResult<bool> {
+        use super::super::output::col;
+        let (c0, c1) = image
+            .rel("r:own:covered")
+            .filter(|r| r.width == 2)
+            .map_or((&[][..], &[][..]), |r| (r.col(0), r.col(1)));
+        let (oc0, oc1) = over
+            .and_then(|o| o.rel("r:own:covered"))
+            .filter(|r| r.width == 2)
+            .map_or((&[][..], &[][..]), |r| (r.col(0), r.col(1)));
+        let has_covered = |w: [i64; 2]| -> bool {
+            (0..c0.len()).any(|i| c0[i] == w[0] && c1[i] == w[1])
+                || (0..oc0.len()).any(|i| oc0[i] == w[0] && oc1[i] == w[1])
+        };
+        // Fast reject on any unreached relation before touching any probe.
+        for (rel, id) in ids {
+            if !self.reach.contains_key(rel) && !has_covered(covered_words(id)) {
+                return Ok(false);
+            }
+        }
+        if self.reach.is_empty() {
+            return Ok(true);
+        }
+        let twin_ids = (!self.twins.is_empty())
+            .then(|| image::atoms_of(image, &|r| self.twins.contains(r), atoms))
+            .transpose()?;
+        thread_local! {
+            static PROBE_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
+        PROBE_SCRATCH.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let (key_buf, ranges) = &mut *guard;
+            let mut by_export: Vec<(&str, [u8; 32])> = Vec::new();
+            for (rel, id) in ids {
+                let Some(exports) = self.reach.get(rel) else { continue };
+                let mut h = Sha256::new();
+                h.update(b"rerail.corpus-local-identity-stages/v1\0");
+                h.update(id);
+                for export in exports {
+                    let digest = if let Some(&(_, d)) = by_export.iter().find(|&&(e, _)| e == export.as_str()) {
+                        d
+                    } else {
+                        let mut eh = Sha256::new();
+                        eh.update(b"rerail.stage-rows-of-a-file/v1\0");
+                        if let Some(w) = self.whole.get(export.as_str()) {
+                            eh.update(w);
+                        }
+                        for (probe, (e, by)) in self.probes.iter().filter(|(_, (e, _))| e == export) {
+                            let _ = e;
+                            key_buf.clear();
+                            ranges.clear();
+                            if self.twins.contains(probe) {
+                                let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("r:") == Some(probe.as_str())) else {
+                                    continue;
+                                };
+                                let tids = twin_ids.as_ref().expect("resolved for twins");
+                                let types = prel.types();
+                                ranges.reserve(prel.rows);
+                                for i in 0..prel.rows {
+                                    let start = key_buf.len() as u32;
+                                    for c in 1..prel.width {
+                                        let v = prel.col(c)[i];
+                                        let val = match types[c] {
+                                            col::TEXT => tids.of(v)?,
+                                            col::PATH => rerail_blocks::located::path(
+                                                tids.of(i64::from(rerail_blocks::located::path_atom(v)))?,
+                                                rerail_blocks::located::path_steps(v),
+                                            ),
+                                            _ => v,
+                                        };
+                                        key_bytes(key_buf, None, val);
+                                    }
+                                    ranges.push((start, key_buf.len() as u32));
+                                }
+                            } else {
+                                let Some((_, prel)) = image.relations().find(|(n, _)| n.strip_prefix("o:") == Some(probe.as_str())) else {
+                                    continue;
+                                };
+                                let types = prel.types();
+                                ranges.reserve(prel.rows);
+                                for i in 0..prel.rows {
+                                    let start = key_buf.len() as u32;
+                                    for c in 1..prel.width {
+                                        let v = prel.col(c)[i];
+                                        if types[c] == col::TEXT {
+                                            let s = image
+                                                .checked_string(v as u32)
+                                                .map_err(|err| StoreError::Invalid(format!("a corpus memo entry {err}")))?;
+                                            key_bytes(key_buf, Some(s), 0);
+                                        } else {
+                                            key_bytes(key_buf, None, v);
+                                        }
+                                    }
+                                    ranges.push((start, key_buf.len() as u32));
+                                }
+                            }
+                            ranges.sort_unstable_by(|&(a1, b1), &(a2, b2)| {
+                                key_buf[a1 as usize..b1 as usize].cmp(&key_buf[a2 as usize..b2 as usize])
+                            });
+                            ranges.dedup_by(|(a1, b1), (a2, b2)| {
+                                key_buf[*a1 as usize..*b1 as usize] == key_buf[*a2 as usize..*b2 as usize]
+                            });
+                            eh.update(probe.as_bytes());
+                            for &(a, b) in ranges.iter() {
+                                let k = &key_buf[a as usize..b as usize];
+                                eh.update(k);
+                                if let Some(ds) = by.get(k) {
+                                    for row in ds.as_slice() {
+                                        eh.update(row);
+                                    }
+                                }
+                                eh.update([0xff]);
+                            }
+                        }
+                        let d: [u8; 32] = eh.finalize().into();
+                        by_export.push((export.as_str(), d));
+                        d
+                    };
+                    h.update(digest);
+                }
+                let final_id: [u8; 32] = h.finalize().into();
+                if !has_covered(covered_words(&final_id)) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
     }
 }
 
@@ -793,37 +1057,31 @@ pub struct Entry {
     pub outputs: BTreeMap<String, (Vector<usize>, crate::code_rule_dsl::logic::plan::output::Rows)>,
 }
 
-/// Each path's document key, in `1..2^30` (decision 0729 step 5, "keep probing, sorted"): its path's hash, whatever
-/// other paths the run has or the order it lists them. Of paths sharing a hash, the least keeps it, and the others
-/// take, in path order, the next key free and no path's hash: a key changes only when a path of the same hash comes
-/// or goes. A key is in each entry, so a key a collision moved only misses the memo. Guests (decision 0055) take
-/// `2^30..2^31`, so every key's `key << 32` stays positive.
-pub fn doc_keys(paths: &[String]) -> Vector<i64> {
-    // The key's one definition: `rerail_blocks::blob::doc_key`, which the delta executor's document set takes too.
-    let hashed: Vec<i64> = paths
-        .iter()
-        .map(|path| rerail_blocks::blob::doc_key(path))
-        .collect();
+/// Each path's document key, in `1..2^30` (AD-017): the store's, as its guests' are (`GuestKeys`, decision 0391), one per
+/// path, numbered from 1 in the order the store first saw the paths and never given out again, so a document's key
+/// means the same in every run (decision 0052 §3) and a run's keys take as few bits as the paths the store has seen
+/// (a path's hash took 30, which every key column sorted or packed in the cross part carried). The paths new to the
+/// store are claimed in path order, whatever order the run lists them in. Guests (decision 0055) take `2^30..2^31`, so
+/// every key's `key << 32` stays positive.
+pub fn doc_keys(registry: &crate::content_store::guest_keys::GuestKeys, paths: &[String]) -> Vector<i64> {
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
-    let hashes: HashSet<i64> = hashed.iter().copied().collect();
-    let mut taken: HashSet<i64> = HashSet::with_capacity(paths.len());
     let mut keys = vec![0i64; paths.len()];
-    let mut moved = Vec::new();
-    for &i in &order {
-        match taken.insert(hashed[i]) {
-            true => keys[i] = hashed[i],
-            false => moved.push(i),
-        }
-    }
-    for i in moved {
-        let mut key = rerail_blocks::blob::next_key(hashed[i]);
-        while hashes.contains(&key) || !taken.insert(key) {
-            key = rerail_blocks::blob::next_key(key);
-        }
-        keys[i] = key;
+    for i in order {
+        keys[i] = i64::from(registry.next(doc_identity(&paths[i]), 1, DOC_KEYS, &paths[i]));
     }
     keys.into_iter().collect()
+}
+
+/// The keys documents take: `1..2^30`, below the guests'.
+const DOC_KEYS: u32 = (1 << 30) - 1;
+
+/// A document's identity among the store's keys (`GuestKeys`): its path's, apart from every guest's.
+fn doc_identity(path: &str) -> crate::content_store::guest_keys::Identity {
+    let mut hash = Sha256::new();
+    hash.update(b"rerail.document-key/v1\0");
+    hash.update(path.as_bytes());
+    hash.finalize().into()
 }
 
 /// The memo's frames' program part (decision 0225 §2): the phase that runs, and the names of the file-local part's
@@ -987,21 +1245,65 @@ pub fn with_options(digest: [u8; 32], options: &serde_json::Value) -> [u8; 32] {
 
 /// `digest` with rows folded in, by relation: the key of a file-local part that reads relations whose rows are not in
 /// its text (a phase's exports). The rows' order is not part of it.
-pub fn with_rows<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, &'a Vec<Vec<crate::code_rule_dsl::logic::front::Value>>)>) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(b"rerail.corpus-local-rows/v1\0");
-    hash.update(digest);
-    for (rel, rows) in rels {
-        let mut lines: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
-        lines.sort_unstable();
-        hash.update(rel.as_bytes());
-        hash.update([0]);
-        for l in &lines {
-            hash.update(l.as_bytes());
-            hash.update([0]);
+/// Order-independent digest of one relation's rows, streaming values directly into SHA-256 without `format!("{r:?}")`
+/// string allocations (parallelized for large relations).
+fn rel_rows_digest(rows: &[Vec<crate::code_rule_dsl::logic::front::Value>]) -> [u8; 32] {
+    use crate::code_rule_dsl::logic::front::Value;
+    let hash_row = |row: &Vec<Value>| -> [u8; 32] {
+        let mut h = Sha256::new();
+        for v in row {
+            match v {
+                Value::Str(s) => {
+                    h.update([b's']);
+                    h.update((s.len() as u64).to_le_bytes());
+                    h.update(s.as_bytes());
+                }
+                Value::Int(i) => {
+                    h.update([b'i']);
+                    h.update(i.to_le_bytes());
+                }
+                Value::Branded(a) => {
+                    h.update([b'b']);
+                    h.update(a.value().to_le_bytes());
+                }
+            }
         }
+        h.finalize().into()
+    };
+    let mut row_hashes: Vec<[u8; 32]> = if rows.len() >= 1024 {
+        use rayon::prelude::*;
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            let mut v: Vec<[u8; 32]> = rows.par_iter().carried().map(hash_row).collect();
+            v.sort_unstable();
+            v
+        })
+    } else {
+        let mut v: Vec<[u8; 32]> = rows.iter().map(hash_row).collect();
+        v.sort_unstable();
+        v
+    };
+    let mut hash = Sha256::new();
+    hash.update((row_hashes.len() as u64).to_le_bytes());
+    for h in row_hashes.drain(..) {
+        hash.update(h);
     }
     hash.finalize().into()
+}
+
+fn with_row_digests<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"rerail.corpus-local-rows/v2\0");
+    hash.update(digest);
+    for (rel, rd) in rels {
+        hash.update(rel.as_bytes());
+        hash.update([0]);
+        hash.update(rd);
+    }
+    hash.finalize().into()
+}
+
+pub fn with_rows<'a>(digest: [u8; 32], rels: impl Iterator<Item = (&'a str, &'a Vec<Vec<crate::code_rule_dsl::logic::front::Value>>)>) -> [u8; 32] {
+    with_row_digests(digest, rels.map(|(rel, rows)| (rel, rel_rows_digest(rows))))
 }
 
 /// The stored source of `text`, stored if it is not.
@@ -1294,6 +1596,34 @@ impl Found {
         Ok(Some(entry).filter(|e| e.key == key))
     }
 
+    /// Zero-copy fast path for `kept_route`: verifies `key`, `r:own:covered`, and `stages` probes directly against
+    /// the mapped image without allocating `output::Rows` for probes, then decodes only `keep_r` and `keep_out`.
+    pub fn projected_outputs_if_complete(
+        &self,
+        key: i64,
+        keep_r: &dyn Fn(&str) -> bool,
+        keep_out: &dyn Fn(&str) -> bool,
+        ids: &BTreeMap<String, [u8; 32]>,
+        stages: &StageDigests,
+    ) -> StoreResult<Option<Entry>> {
+        let Found::Frame(f) = self;
+        if f.key != key {
+            return Ok(None);
+        }
+        let image = image::image_for_check(
+            &f.blob.bytes,
+            &|r| r == COVERED || keep_r(r) || stages.twins.contains(r),
+            &|o| keep_out(o) || stages.probes.contains_key(o),
+            keep_out,
+        )?;
+        let over = f.blob.over.as_ref().and_then(|b| image::covered_in(b).ok());
+        if !stages.is_complete_in_image(&image, over.as_ref(), &f.atoms, ids)? {
+            return Ok(None);
+        }
+        let entry = Entry { key: f.key, ..image::decode_from_image(&image, keep_r, keep_out, &f.atoms)? };
+        Ok(Some(entry))
+    }
+
 }
 
 /// `lookup_all`, each entry found and not decoded: the contents' digests in one read, their frames in one more. A
@@ -1468,7 +1798,7 @@ pub(super) fn remember_all_but(store: &ContentStore, program: &Program, entries:
         // On the machine's cores, as every parallel loop of the engine (`check_machine_pool.py`).
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             items
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(|((content, path, e), digest)| {
                     let over = standing.contains(&(path.clone(), e.key));
                     let image = if over { image::encode_parts(&identities_of(&e), &program.syms, &made_under)? } else { image::encode_parts(&e, &program.syms, &made_under)? };

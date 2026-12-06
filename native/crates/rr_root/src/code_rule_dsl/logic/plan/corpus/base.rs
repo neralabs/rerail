@@ -4,6 +4,7 @@
 //! (`combine_*`, `Combined`), a run's report and summary (`Report`, `Summary`, `changes_of`), and the runner the
 //! language reads, behind the registered `RUNNER`. `corpus.rs` re-exports it (through rerail-rr-root's `corpus`).
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use super::*;
 use rerail_blocks::vector::Vector;
 
@@ -359,6 +360,20 @@ pub fn combined_with_settings(programs: &[&str], files: &[Option<Arc<crate::code
 /// the program combined again.
 #[allow(clippy::too_many_arguments)]
 pub fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>) -> Result<Option<Vec<String>>> {
+    changes_of_checked(programs, graphs, read, root, typing, options, consulted, summary, false, false)
+}
+
+/// Like [`changes_of`], also reporting changed `"load"` leaves (used by phase 1 `sources.rerail`, which loads its
+/// workspace files via `@load` rather than listed `inputFiles`).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_with_loads(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>) -> Result<Option<Vec<String>>> {
+    changes_of_checked(programs, graphs, read, root, typing, options, consulted, summary, false, true)
+}
+
+/// Like [`changes_of`], skipping redundant digest checks on `"doc"` and `"phase_doc"` leaves when the caller
+/// (`reuse::applied`) already verified them in batch.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, root: &Path, typing: &Typing, options: &serde_json::Value, consulted: &[(String, String, String)], summary: Option<Summary>, docs_checked: bool, allow_load: bool) -> Result<Option<Vec<String>>> {
     let trace = |why: String| if std::env::var_os("RERAIL_REUSE_TRACE").is_some() { eprintln!("rerail: changes: {why}"); };
     // A run given no file of its own (`inputFiles: []`, a phase's: phase 1 loads its documents by request) has no
     // listed documents to compare; what it loaded is among its requests, checked below. Other named files are not
@@ -380,10 +395,28 @@ pub fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&
         return Ok(None);
     }
     let language = prog.settings.iter().find(|(key, _)| key == "language").map(|(_, value)| value.trim().trim_matches('"').to_owned());
+    let has_phase_docs = consulted.iter().any(|c| c.0 == "phase_doc");
     let files = if none_named || metadata_only && crate::git_workspace::snapshot::contains(root) {
         Vec::new()
     } else {
-        let found = scoped(corpus_files(root)?, &prog, options);
+        let all = corpus_files(root)?;
+        // When an earlier phase ran unscoped over files excluded by the outer program's `.scope` (e.g. `.pyi` stubs
+        // read by `py_names` for a `**/*.py` policy), verify no new unscoped file of the language appeared either.
+        if has_phase_docs {
+            let label = corpus_language(language.as_deref(), typing, &all);
+            let known: std::collections::HashSet<&str> = consulted
+                .iter()
+                .filter(|c| (c.0 == "doc" && !Path::new(&c.1).is_absolute()) || c.0 == "phase_doc")
+                .map(|c| c.1.as_str())
+                .collect();
+            if let Some(unscoped) = all.by_label.get(label)
+                && unscoped.iter().any(|f| !known.contains(f.as_str()))
+            {
+                trace(format!("a phase document was added ({} unscoped vs {} known)", unscoped.len(), known.len()));
+                return Ok(None);
+            }
+        }
+        let found = scoped(all, &prog, options);
         let label = corpus_language(language.as_deref(), typing, &found);
         found.of(label)
     };
@@ -399,10 +432,13 @@ pub fn changes_of(programs: &[&str], graphs: &[Option<[u8; 32]>], read: Option<&
     let mut leaves = leaves::Leaves::new(root, &prog);
     let mut changed = Vec::new();
     for leaf in consulted {
+        if docs_checked && (leaf.0 == "doc" || leaf.0 == "phase_doc") {
+            continue;
+        }
         if leaves.still(leaf) {
             continue;
         }
-        if leaf.0 != "doc" {
+        if leaf.0 != "doc" && !(allow_load && leaf.0 == "load") {
             trace(format!("a leaf changed: {} {}", leaf.0, leaf.1));
             return Ok(None);
         }
@@ -976,7 +1012,7 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     let read_at = |at: &[usize]| -> Vec<ReadText> {
         use crate::code_rule_dsl::logic::rr::{read_parsed, read_seed};
         let parsed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            at.par_iter()
+            at.par_iter().carried()
                 .map(|&i| {
                     let _in = carry.enter();
                     read_seed(programs[i])
@@ -992,7 +1028,7 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
             let _ = crate::code_rule_dsl::logic::plan::corpus::phase0::graphs(&seeds);
         }
         crate::code_rule_dsl::logic::profile::on_cores(|| {
-            at.par_iter()
+            at.par_iter().carried()
                 .zip(parsed)
                 .map(|(&i, parsed)| {
                     let _in = carry.enter();
@@ -1143,11 +1179,11 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     }
     let each: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
         programs
-            .par_iter()
+            .par_iter().carried()
             .zip(&own_only)
-            .zip(texts.par_iter_mut())
+            .zip(texts.par_iter_mut().carried())
             .zip(&scope_of)
-            .zip(prefetched.into_par_iter())
+            .zip(prefetched.into_par_iter().carried())
             .map(|((((text, &own_only), slot), scope_of), found)| {
                 let _in = carry.enter();
                 recorded_on_worker(|| -> Result<P> {

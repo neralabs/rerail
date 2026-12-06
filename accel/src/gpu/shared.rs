@@ -372,6 +372,13 @@ pub fn device() -> Result<&'static rerail_device::device::Device, String> {
     layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
+/// Whether the device the join programs run on (`layer`) shares plain data between groups within a dispatch
+/// (`rerail_device::device::shares_within_dispatch`): where it does not, a run compiles, lays out and turns as one
+/// that does not share.
+pub fn join_shares_within_dispatch() -> bool {
+    rerail_device::device::shares_within_dispatch()
+}
+
 /// Holds what a queue's work reaches: the block or pooled lease each buffer lies in (by its contents' address), on
 /// the submission's fence, read or written as the work declares (decision 0491 step 2). A buffer of the device's own
 /// (`contents` 0, or memory no block or lease holds) is the device's to keep: its command buffer retains it.
@@ -1191,6 +1198,14 @@ pub fn drop_idle() {
     }
     #[cfg(target_os = "macos")]
     dev().pipelines.lock().expect("the pipelines").clear();
+}
+
+/// Releases idle buffers, least recently returned first, until `need` more bytes fit the Metal budget beside the
+/// ledger's reservations, the live leases and the idle buffers kept (`make_room`'s first step; nothing evicted). A
+/// check of the budget left that counts idle buffers as held (`rerail_metal::runtime::relational_bytes_left`) makes
+/// its room so first: idle buffers are room made on demand, and another lane's left in the pool are not spent.
+pub fn trim_idle_for(need: usize) {
+    dev().trim(&crate::budget::budgets(), need);
 }
 
 /// Releases every idle buffer, keeping the pipelines: what a lane gives back to the device's budget after a refusal

@@ -93,26 +93,6 @@ fn a_ukl_version_checked_in(gpu: &Gpu) {
     assert_eq!(got, vec![want], "run_on ran the device's version");
 }
 
-/// Each delta operation's header (`ukl/delta/`), after what every version's source starts with (`program_text`: the
-/// descriptor table's reads, `PRELUDE`) and `<ukl/delta/op.h>`, is OpenCL C 1.2: the library's OpenCL gate (decision
-/// 0440 §3.5, `rerail-ukl`'s `every_library_header_is_opencl_c_1_2`) for the headers whose includer is this crate's.
-#[test]
-fn the_delta_headers_are_opencl_c_1_2() {
-    use rerail_ukl::{Backend, Preprocess};
-    for width in ["32u", "8u", "1u"] {
-        for (name, _) in rerail_ukl::LIBRARY.iter().filter(|(n, _)| n.starts_with("ukl/delta/")) {
-            let main = "/mem/delta.cl";
-            let text = super::program_text(&format!("#include <ukl/delta/op.h>\n#include <{name}>\n"), super::GROUP);
-            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).file(main, text).run(main).unwrap_or_else(|e| panic!("{e}"));
-            let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("{name} at width {width}"), &src) else {
-                eprintln!("no clang here: the delta headers preprocessed for OpenCL, not compiled");
-                return;
-            };
-            checked.unwrap_or_else(|e| panic!("not OpenCL C 1.2: {e}"));
-        }
-    }
-}
-
 #[test]
 fn a_ukl_version_is_checked_against_its_twin_on_the_device() {
     device();
@@ -690,7 +670,13 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
     use rerail_ukl_vec::rs::Target;
     let write = std::env::var_os("UKL_RS_WRITE").is_some();
     // The operations' modules and the tests' samples, as `ukl-sources` writes them (`ukl::cpu_programs`).
-    for (target, module, group) in [(Target::Neon, "delta", 8), (Target::Avx2, "delta_avx2", 8), (Target::Avx512, "delta_avx512", 16)] {
+    for (target, module, group) in [
+        (Target::Neon, "delta", 8),
+        (Target::Sve2, "delta_sve2", 8),
+        (Target::Avx2, "delta_avx2", 8),
+        (Target::Avx512, "delta_avx512", 16),
+        (Target::Wasm, "delta_wasm", 8),
+    ] {
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src")).join(module);
         let programs = rerail_delta_exec::ukl::cpu_programs(group);
         for (_, text) in &programs {
@@ -729,13 +715,186 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
 
 /// The delta join ladder (*Delta Join Ladder*) on the tests' device and on mixed runners: R0's, R6's, R8's, R10's,
 /// R11's and R12's programs (the closure's edits adding and removing: R9's removal by levels; R10's mutual and
-/// non-linear recursion; R11's recursion among strata; R12's inputs partitioned by document) and a case of each grid reached, every checker against the oracle (C9, C10:
+/// non-linear recursion; R11's recursion among strata; R12's inputs partitioned by document) and a case of each grid reached (R13's calls among them), every checker against the oracle (C9, C10:
+/// C10 at rung `rung`: its grid, a quarter of its seeds (four), on the device and on a mixed runner: every checker, the
+/// device's outputs the oracle's as the CPU's are.
+fn rung_on_the_device_or_mixed(rung: u32) {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::grid_case;
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        for seed in 0..4 {
+            grid_case(&mut bench, atoms, rung, seed).unwrap_or_else(|e| panic!("R{rung}, {name}: {e}"));
+        }
+    }
+}
+
+/// The *Priced Chain Orders* page's P1 on the device and a mixed runner: chains lowered in drawn orders (the device's
+/// `chains` drawing each order as the twin's does) give the oracle's answers.
+#[test]
+fn every_order_gives_the_same_answers_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{answers, drawn_case};
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        for rung in [4, 9, 10] {
+            for seed in 0..3u64 {
+                let (prog, chain, _, _) = drawn_case(rung, seed);
+                let order = 1 + seed * 7919 + u64::from(rung);
+                rerail_delta_exec::chains::with_drawn_orders(order, || answers(&mut bench, atoms, &prog, &chain)).unwrap_or_else(|b| panic!("R{rung} seed {seed}, {name}, order {order}: {} broken: {}", b.id, b.what));
+            }
+        }
+    }
+}
+
+/// P7's heavy key on the device and a mixed runner (the *Priced Chain Orders* page, §5a): its group's proposer gives the
+/// oracle's answers and C8's k, its work the twins' (`check::heavy_key_case`).
+#[test]
+fn p7_a_heavy_key_holds_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{heavy_key_case, named};
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    let (program, chain, edits) = heavy_key_case();
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        named(&mut bench, atoms, program, &chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// P8's join shape hint on the device and a mixed runner (the *Priced Chain Orders* page): read by `k0_pass` and
+/// honoured by `plan_order` there, every checker as on the twins (`check::hint_case`).
+#[test]
+fn p8_a_join_shape_hint_holds_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{hint_case, named};
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    let (program, chain, edits) = hint_case();
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// C10 at R1.
+#[test]
+fn r1_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(1);
+}
+
+/// C10 at R2.
+#[test]
+fn r2_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(2);
+}
+
+/// C10 at R3.
+#[test]
+fn r3_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(3);
+}
+
+/// C10 at R4.
+#[test]
+fn r4_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(4);
+}
+
+/// C10 at R5.
+#[test]
+fn r5_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(5);
+}
+
+/// C10 at R6.
+#[test]
+fn r6_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(6);
+}
+
+/// C10 at R7.
+#[test]
+fn r7_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(7);
+}
+
+/// C10 at R8.
+#[test]
+fn r8_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(8);
+}
+
+/// C10 at R9.
+#[test]
+fn r9_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(9);
+}
+
+/// C10 at R10.
+#[test]
+fn r10_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(10);
+}
+
+/// C10 at R11.
+#[test]
+fn r11_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(11);
+}
+
+/// C10 at R12.
+#[test]
+fn r12_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(12);
+}
+
+/// C10 at R13.
+#[test]
+fn r13_holds_on_the_device_or_mixed() {
+    rung_on_the_device_or_mixed(13);
+}
+
+/// R13's named cases (`check::R13_CASES`) on the device and a mixed runner: calls made, tested and run backwards, texts
+/// made and interned there, every checker as on the twins.
+#[test]
+fn r13_named_cases_hold_on_the_device_or_mixed() {
+    use rerail_delta_exec::contract::Bench;
+    use rerail_delta_exec::ladder::check::{R13_CASES, named};
+    device();
+    let benches = [
+        ("the device", Bench::on(Runner::on(Box::new(Gpu::new().expect("the tests' device"))).unwrap_or_else(|e| panic!("{e}")))),
+        ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 3).unwrap_or_else(|e| panic!("{e}")))),
+    ];
+    for (name, mut bench) in benches {
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
+        for (program, chain, edits) in R13_CASES {
+            named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}
+
 /// the UKL versions give the twins' rows, work and launches wherever each launch runs).
 #[test]
 fn the_ladder_holds_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
     use rerail_delta_exec::ladder::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, R10_PROGRAMS, R11_PROGRAM, R12_PROGRAM, grid_case, program_case};
-    use rerail_delta_exec::sym::Atoms;
     device();
     // One bench a placement, every case on it: a runner on the device loads its kernels once.
     let benches = [
@@ -743,12 +902,68 @@ fn the_ladder_holds_on_the_device_or_mixed() {
         ("mixed", Bench::on(Runner::mixed(Box::new(Gpu::new().expect("the tests' device")), 5).unwrap_or_else(|e| panic!("{e}")))),
     ];
     for (name, mut bench) in benches {
-        let atoms = Atoms::new(&mut bench.dir);
+        let atoms = rerail_delta_exec::ladder::atoms(&mut bench).unwrap_or_else(|e| panic!("{e}"));
         for text in R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]).chain(R10_PROGRAMS).chain([R11_PROGRAM, R12_PROGRAM]) {
             program_case(&mut bench, atoms, text, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        for rung in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] {
+        for rung in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
             grid_case(&mut bench, atoms, rung, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
+}
+
+/// The delta operations' headers (`ukl/delta/`): a delta program includes them after its backend, its descriptor
+/// reads and its kernels' argument types (`program_text`), so each is checked there, as `rerail-ukl` checks the
+/// headers that stand alone.
+fn delta_headers() -> impl Iterator<Item = &'static str> {
+    rerail_ukl::LIBRARY.iter().map(|(n, _)| *n).filter(|n| n.starts_with("ukl/delta/"))
+}
+
+/// A program that includes header `name`, for a device of `group` threads a group.
+fn delta_header_program(name: &str, group: u32) -> String {
+    rerail_delta_exec::ukl::program_text(&format!("#include <{name}>\n"), group)
+}
+
+/// Each delta header in its program, on every backend, preprocesses as clang preprocesses it.
+#[test]
+fn every_delta_header_preprocesses_as_clang_does_in_its_program() {
+    use rerail_ukl::Backend;
+    use rerail_ukl::check::{BACKENDS, same_as_clang};
+    let tmp = std::env::temp_dir().join(format!("rerail-delta-pp-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for backend in BACKENDS {
+        // The CPU's group is one SIMD group (`program_text`).
+        let group = if matches!(backend, Backend::Cpu | Backend::Vec) { 32 } else { rerail_delta_exec::ukl::GPU_GROUP };
+        for name in delta_headers() {
+            let file = tmp.join(format!("{}.ukl", name.replace('/', "_")));
+            std::fs::write(&file, delta_header_program(name, group)).unwrap();
+            same_as_clang(backend, file.to_str().unwrap(), 300);
+        }
+    }
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+/// The OpenCL gate (decision 0440 §3.5) for each delta header in its program: OpenCL C 1.2 that clang's front end
+/// accepts, with the SIMD group emulated (width 32), and at widths 8 and 1.
+#[test]
+fn every_delta_header_is_opencl_c_1_2_in_its_program() {
+    use rerail_ukl::check::opencl_accepts;
+    use rerail_ukl::{Backend, Preprocess};
+    let tmp = std::env::temp_dir().join(format!("rerail-delta-cl-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for width in ["32u", "8u", "1u"] {
+        for name in delta_headers() {
+            let text = delta_header_program(name, rerail_delta_exec::ukl::GPU_GROUP);
+            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).file("/mem/main", text).run("/mem/main").unwrap_or_else(|e| panic!("{name}: {e}"));
+            match opencl_accepts(&src, &tmp.join(format!("{}.cl", name.replace('/', "_")))) {
+                None => {
+                    std::eprintln!("no clang here: {name} preprocessed for OpenCL, not compiled");
+                    return;
+                }
+                Some(Err(e)) => panic!("{name} at width {width} is not OpenCL C 1.2 in its program:\n{e}"),
+                Some(Ok(())) => {}
+            }
+        }
+    }
+    std::fs::remove_dir_all(&tmp).ok();
 }

@@ -135,6 +135,16 @@ fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
         let kept = keep_trial_rows(&db, "wcut").unwrap();
         assert_eq!(kept, own.made, "the first finished trial's rows");
         assert_eq!(keep_trial_rows(&db, "wcut").unwrap(), 0, "kept once");
+        // The rows left in their order are those left: the sample's are in neither. A reader of the order alone (a
+        // class's scan going on from the cut) read them again, and made their rows twice.
+        {
+            let comp = component(&db, "wcut").unwrap();
+            let comp = comp.lock().unwrap();
+            let left = comp.cut.as_ref().and_then(|c| c.left.as_ref()).expect("the rows the cut left");
+            let order = left.order.as_ref().expect("the order they were to be read in");
+            assert!(order.iter().all(|&id| left.has(id)), "every row of the order is left");
+            assert_eq!(order.len() as u64, left.n, "every row left is in the order");
+        }
         reprobe_spec(&db, "wcut", 0, &Reprobe::Whole(other_spec.clone())).unwrap();
         assert_eq!(run(&db, "wcut", 0).unwrap().split_whitespace().last(), Some("1"));
         close(&db, "wcut").unwrap();
@@ -446,24 +456,30 @@ fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_a
         let atoms: Vec<(String, String)> = db.prepare(&format!("SELECT {}, CAST(c0 AS TEXT) FROM {table} ORDER BY 1, 2", text("c0"))).unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         close(&db, "txt").unwrap();
-        (rows, walked, atoms)
+        // Each column's bytes a row, in each block relation its rows lie in.
+        let mut widths = Vec::new();
+        held(&db, table).expect("the head").rows.each_part_rows(|r| widths.push((0..r.ncols as usize).map(|c| r.col(c).width & 0xffff).collect::<Vec<u32>>()));
+        (rows, walked, atoms, widths)
     };
     // The head reads the whole, not the parts: they are only keys of `p`.
     let looked_up = format!("pos {w} v0\ncat v0 v1 v2\npos {p} v1 v2\nhead v0");
-    let (one, _, _) = walk(&looked_up, "one s", true);
-    let (many, walked, _) = walk(&looked_up, "one s", false);
+    let (one, _, _, _) = walk(&looked_up, "one s", true);
+    let (many, walked, _, _) = walk(&looked_up, "one s", false);
     assert!(walked > 0, "the split's parts are only looked up: its scan walks in morsels");
     assert_eq!(one.len(), 13_334, "every third name's parts are a row of p");
     assert_eq!(many, one, "the same rows");
     let interned = format!("pos {w} v0\ncat v0 v1 v2\nhead v1 v2");
-    let (whole, none, whole_atoms) = walk(&interned, "res ss", true);
-    let (made, walked, made_atoms) = walk(&interned, "res ss", false);
+    let (whole, none, whole_atoms, _) = walk(&interned, "res ss", true);
+    let (made, walked, made_atoms, widths) = walk(&interned, "res ss", false);
     assert_eq!(none, 0, "under walks_whole, no morsels");
     assert!(walked > 0, "parts in the head are deferred in each morsel: the walk is in morsels");
     assert_eq!(whole.len(), 40_000 * 2, "each name at its start and at its dot");
     assert_eq!(made, whole, "the same rows");
     assert!(whole_atoms.iter().any(|(t, v)| t != v), "the parts are atoms");
     assert_eq!(made_atoms, whole_atoms, "the same atom for each text: interned in one walk's order");
+    // Texts made are atoms or a morsel's deferred values, all within 32 bits (`bounds::written`): the head's columns
+    // are held 4 bytes a row, the morsels' deferred values in them until settled.
+    assert!(!widths.is_empty() && widths.iter().all(|w| w == &[4, 4]), "the head's texts held 4 bytes a value: {widths:?}");
 }
 
 /// Q36: a profiled walk times each of its steps, and last its head's rows made (`StepClock`), scaled to its
@@ -955,4 +971,43 @@ fn a_checked_class_reads_the_rows_a_cut_seed_left() {
     let n: i64 = db.query_row("SELECT COUNT(DISTINCT c0) FROM r_imp", [], |r| r.get(0)).unwrap();
     assert!(cuts > 0, "the seed is cut at its budget");
     assert_eq!(n, 667, "every row of the key, after {cuts} cuts");
+}
+
+/// Decision 0206 over a fused first step whose filters pass none of a chunk's rows: the chunk's rows are all run, so
+/// a cut after it leaves the rows past it. Before, the row a cut stopped at moved only with a row that passed, and a
+/// line cut after such chunks was run again from the same row at each cut, its work all done again: UP034's
+/// `attempt` (`child($m, $n, 0)` then its kinds, 1 row in 150 passing) cut about 4,000 times a line over 5 files.
+#[test]
+fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it() {
+    walked(a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it_walked)
+}
+
+fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it_walked() {
+    // Every delta row has `v0 = v1`: `ne v0 v1`, fused with the first step, passes none.
+    let same: Vec<String> = (0..2000).map(|i| format!("({i}, {i})")).collect();
+    let db = connection();
+    db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES (1, 2);\nCREATE TABLE path(c0, c1); INSERT INTO path VALUES {};", same.join(", "))).unwrap();
+    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+    closure::semi_naive_here(true);
+    let fused_first = format!("pos d0 v0 v1\nne v0 v1\npos {input} v1 v2\nhead v0 v2");
+    open(&db, &format!("name cutn\nrel path ii\njoin 0 0 {}", hex(&fused_first))).unwrap();
+    assert!(matches!(&component(&db, "cutn").unwrap().lock().unwrap().probes[0].body, Body::Join(j) if j.fused[0].is_some()), "the first step is fused");
+    let (mut cuts, mut done, mut last) = (0, false, String::new());
+    for _ in 0..1_000 {
+        set_budgets(&db, "cutn", &[(0, Some(300))]).unwrap();
+        last = run(&db, "cutn", 0).unwrap();
+        match last.split_whitespace().last() {
+            Some("1") => { done = true; break }
+            Some("5") => {
+                cuts += 1;
+                let cut = take_cut(&db, "cutn").unwrap().expect("a cut");
+                assert!(cut.done > 0, "a cut after chunks run leaves the rows past them: {cut:?}");
+            }
+            _ => {}
+        }
+    }
+    close(&db, "cutn").unwrap();
+    closure::semi_naive_here(false);
+    assert!(done && cuts > 0, "to the fixpoint: {cuts} cuts, last {last}");
+    assert_eq!(pairs(&db, "SELECT COUNT(*), COUNT(DISTINCT c0) FROM path"), vec![(2000, 2000)], "nothing derived");
 }

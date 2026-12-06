@@ -26,12 +26,12 @@ pub unsafe fn k0_pass_stmts_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "k0_pass_stmts: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 82432);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 82944);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, true)]);
+		fill(fp, argv, &[(5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7bd6259e6c182cf5(cx);
+		i3bb38ba97ccbc393(cx);
 	}
 }

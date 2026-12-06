@@ -60,9 +60,12 @@ fn answered_by(req: &str) -> (&'static [&'static str], &'static [&'static str]) 
 pub fn answering(v: &Version) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     let mut out = BTreeMap::new();
-    let read = |r: &str| v.inputs().any(|a| v.text(a) == r);
+    // `v`'s inputs, once: scanned for each relation the walk reads, they were a stage loop's growing cost (each layer
+    // adds its stage's exports as inputs).
+    let inputs: BTreeSet<&str> = v.inputs().map(|a| v.text(a)).collect();
+    let read = |r: &str| inputs.contains(r);
     for r in DEMANDS.into_iter().filter(|r| v.rel(r).is_some_and(|id| v.heads(id).next().is_some()) && answered_by(r).0.iter().any(|a| read(a))) {
-        let (mut produced, mut given) = answered(v, r);
+        let (mut produced, mut given) = answered(v, &inputs, r);
         produced.retain(|p| claimed.insert(p.clone()));
         given.retain(|g| produced.contains(g));
         if !produced.is_empty() {
@@ -77,8 +80,8 @@ pub fn answering(v: &Version) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
 /// makes off a value's tape, directly or through the relations they derive (`syntax::taped`: a string nested in a value is a string annotation once its outer one is
 /// parsed, and is asked in a later wave). It gives as rows `answered_by`'s and the producers'; the others are read on the
 /// values' parts, and a view's (`kind`, `node`) is never given.
-pub(super) fn answered(v: &Version, req: &str) -> (Vec<String>, Vec<String>) {
-    let read = |r: &str| v.inputs().any(|a| v.text(a) == r);
+pub(super) fn answered(v: &Version, inputs: &BTreeSet<&str>, req: &str) -> (Vec<String>, Vec<String>) {
+    let read = |r: &str| inputs.contains(r);
     let demand = v.rel(req);
     let (answers, gives) = answered_by(req);
     let mut produced: Vec<String> = answers.iter().filter(|r| read(r)).map(|r| (*r).to_owned()).collect();
@@ -87,7 +90,7 @@ pub(super) fn answered(v: &Version, req: &str) -> (Vec<String>, Vec<String>) {
     let mut seen: BTreeSet<crate::code_rule_dsl::logic::program_image::RelId> = demand.into_iter().collect();
     let mut todo: Vec<_> = seen.iter().copied().collect();
     while let Some(rel) = todo.pop() {
-        for r in v.rules().filter(|r| r.head().rel() == rel) {
+        for r in v.heads(rel) {
             for a in r.body().filter_map(|l| l.atom()) {
                 let id = a.rel();
                 if !seen.insert(id) {

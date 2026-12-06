@@ -58,6 +58,12 @@ const INLINE_LINES: usize = 12;
 /// the compiler chose not to inline, the gate's records went from 95.7 to 97.0 instructions a node.
 pub const INLINED_VALUES: usize = 4096;
 
+/// `INLINED_VALUES` for the CPU's own Cranelift JIT (`exec::compiled_kept`): priced separately from rustc/LLVM
+/// because Cranelift's compile time grows superlinearly with per-function size. At 256 (with `TINY_VALUES = 32`
+/// still inlined everywhere), Cranelift compile time on JSON tier 2 drops 2.6x vs 4096 with slightly faster
+/// execution (`json_tier2_part1` launch sum 1.085 s vs 1.099 s; at 0 execution slows down ~1.35x).
+pub const JIT_INLINED_VALUES: usize = 256;
+
 /// `INLINED_VALUES` of kernels that share their functions' text (`one_group`, the delta operations'): none but the tiny
 /// ones (`TINY_VALUES`), the rest the compiler's to inline, as the tree printer's were. Their Rust was 13 MB a target,
 /// built in 30 s (the tree printer's 6.3 MB, 31 s); at 1,024 values it was 13 MB and at 4,096 18 MB, and rustc crashed
@@ -76,6 +82,13 @@ pub struct Lib {
     /// How the kernels' calls of each function pass its pointers in lanes (`ssa::Func::same_calls`' marks, joined):
     /// `ssa::build_with`'s `apart`.
     same: HashMap<(String, usize), Vec<u8>>,
+}
+
+impl Lib {
+    /// Whether function `id` of `prog` is the library's: a call where a kernel calls it, not inlined.
+    pub fn calls(&self, prog: &crate::lower::Program, id: u32) -> bool {
+        self.calls.contains(&key(prog, id))
+    }
 }
 
 /// A function of a program by its name and arity: what names it alike in every program of the kernels together.
@@ -289,6 +302,107 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
         }
     }
     Ok(Lib { calls, uniform, same })
+}
+
+/// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
+/// `library` does) and returning the built SSA directly instead of discarding it and rebuilding.
+pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
+    type Key = (String, usize);
+    type Calls = HashMap<Key, usize>;
+    let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
+    let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called, false);
+    if cands.is_empty() {
+        return crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
+    }
+    let first = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || cands.contains_key(&id))?;
+    let mut may: HashSet<Key> = cands.keys().map(|&id| key(prog, id)).collect();
+    let cands_all = may.clone();
+    let arity: HashMap<&str, usize> = prog.funcs.iter().map(|f| (f.name.as_str(), f.params.len())).collect();
+    let key_of = |f: &Func| (f.name.clone(), arity.get(f.name.as_str()).copied().unwrap_or(f.args.len()));
+    let v = View::new(&k.tape);
+    let body_by_id: HashMap<u32, usize> = v.children(0).skip(1).map(|b| (v.w(b, 0), b)).collect();
+    let calls_in = |b: usize| {
+        let mut m: Calls = HashMap::new();
+        for j in b..b + v.size(b) {
+            if v.kind(j) == Kind::Call
+                && let Some(&cb) = body_by_id.get(&v.w(j, 3))
+            {
+                *m.entry(key(prog, v.w(cb, 1))).or_default() += 1;
+            }
+        }
+        m
+    };
+    let mut funcs: HashMap<Key, ((usize, usize), Calls)> = HashMap::new();
+    for f in &first.funcs[1..] {
+        let e = funcs.entry(key_of(f)).or_insert_with(|| ((0, 0), HashMap::new()));
+        e.0 = (e.0.0.max(f.insts.len()), e.0.1.max(f.made));
+    }
+    for b in v.children(0).skip(1) {
+        let e = funcs.entry(key(prog, v.w(b, 1))).or_insert_with(|| ((0, 0), HashMap::new()));
+        for (c, cnt) in calls_in(b) {
+            let x = e.1.entry(c).or_default();
+            *x = (*x).max(cnt);
+        }
+    }
+    let kernel_calls = calls_in(v.children(0).next().expect("the kernel's body"));
+    let mut sites: Calls = kernel_calls.clone();
+    for (_, cs) in funcs.values() {
+        for (c, &n) in cs {
+            *sites.entry(c.clone()).or_default() += n;
+        }
+    }
+    fn size(key: &Key, funcs: &HashMap<Key, ((usize, usize), Calls)>, sites: &Calls, may: &HashSet<Key>, budget: usize, done: &mut HashMap<Key, (usize, usize, bool)>) -> (usize, usize, bool) {
+        if let Some(&r) = done.get(key) {
+            return r;
+        }
+        done.insert(key.clone(), (0, 0, false));
+        let Some(((own, made), calls)) = funcs.get(key) else { return (0, 0, false) };
+        let (mut n, mut m) = (*own, *made);
+        for (c, &cnt) in calls {
+            let (cn, cm, inlined) = size(c, funcs, sites, may, budget, done);
+            if inlined {
+                n += cnt * cn;
+                m += cnt * cm;
+            }
+        }
+        let inlined = may.contains(key) && (n <= TINY_VALUES || n * sites.get(key).copied().unwrap_or(0) <= budget);
+        done.insert(key.clone(), (n, m, inlined));
+        (n, m, inlined)
+    }
+    let mut done = HashMap::new();
+    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+    if calls.len() == cands_all.len() {
+        return Ok(first);
+    }
+    loop {
+        done.clear();
+        let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        match crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id))) {
+            Ok(ssa) => return Ok(ssa),
+            Err(e) if e.0.contains("too large to compile") => {
+                let at = e.0.split(": ").next().unwrap_or_default().to_string();
+                let start: Vec<Key> = if at == k.name { kernel_calls.keys().cloned().collect() } else { funcs.iter().filter(|(fk, _)| fk.0 == at).flat_map(|(_, (_, c))| c.keys().cloned()).collect() };
+                let mut stack = start;
+                let mut seen = HashSet::new();
+                let mut best: Option<(usize, Key)> = None;
+                while let Some(c) = stack.pop() {
+                    let (cn, _, yes) = size(&c, &funcs, &sites, &may, budget, &mut done);
+                    if !seen.insert(c.clone()) || !(yes || !may.contains(&c) && !calls.contains(&c)) {
+                        continue;
+                    }
+                    if yes && best.as_ref().is_none_or(|b| (cn, &c) > (b.0, &b.1)) {
+                        best = Some((cn, c.clone()));
+                    }
+                    if let Some((_, cc)) = funcs.get(&c) {
+                        stack.extend(cc.keys().cloned());
+                    }
+                }
+                let Some((_, c)) = best else { return err(format!("{}: {at} too large to compile, and it inlines no function a library's may be", k.name)) };
+                may.remove(&c);
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Kernel `k` of program `prog` as Rust at `w` lanes on target `t`, alone: its own library (`library`).
@@ -660,7 +774,7 @@ impl<'a> Mo<'a> {
         );
         let _ = writeln!(
             self.out,
-            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at\n/// its place and the lane times its bytes, else once, in the first lane's.\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {{\n\tfor &(j, off, n, each) in at {{\n\t\tlet s = argv.wrapping_add(j).read_unaligned();\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
+            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each\n/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`\n/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {{\n\tfor &(j, off, n, each, ptr) in at {{\n\t\tlet a = argv.wrapping_add(j).read_unaligned();\n\t\tlet wide = if ptr {{ (a as *const usize).read_unaligned() as u64 }} else {{ 0 }};\n\t\tlet s = if ptr {{ &wide as *const u64 as *const u8 }} else {{ a }};\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
         );
     }
 
@@ -705,7 +819,8 @@ impl<'a> Mo<'a> {
                 }
                 // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
                 let each = !at.iter().all(|&(a, uni)| uni && a < off * SG + bytes);
-                table.push(format!("({j}, {}, {bytes}, {each})", off * SG));
+                // A pointer is read as the host's `usize`, widened (`fill`): wasm32's are 4 bytes (`adcdd3c3d6`).
+                table.push(format!("({j}, {}, {bytes}, {each}, {})", off * SG, m == M::PTR));
             }
         }
         // One call of the module's `fill` with the places' table: a loop unrolled for each argument and lane was 7% of
@@ -1074,6 +1189,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let r = match i.op {
             _ if i.shape == Shape::Uniform => Some((self.u64_of(x), 0)),
             O::Lid if self.konst(i.a) == Some(0) => Some(("(cx.lid0 as u64)".to_string(), 1)),
+            O::Gid if self.konst(i.a) == Some(0) => Some(("(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)".to_string(), 1)),
             O::Lane => Some(("((cx.lid0 % 32) as u64)".to_string(), 1)),
             O::Cast if !M(i.b).float() && !i.m.float() && M(i.b) != M::B && i.m.bytes() >= M(i.b).bytes() && !M(i.b).signed() => self.steps(i.a),
             O::Bin => {
@@ -2001,7 +2117,15 @@ impl<'m, 'a> Fp<'m, 'a> {
     /// The kernel's argument `j`, of type `m`: an aggregate's address, else its value.
     fn argv(&self, j: u32, m: M) -> R<String> {
         let (_, pm) = self.m.params[j as usize];
-        Ok(if pm.is_agg() { format!("(*cx.argv.add({j}) as u64)") } else { format!("(*cx.argv.add({j}) as *const {}).read_unaligned()", Self::uty(m)?) })
+        Ok(if pm.is_agg() {
+            format!("(*cx.argv.add({j}) as u64)")
+        } else if m == M::PTR && self.m.t == Target::Wasm {
+            // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
+            // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
+            format!("((*cx.argv.add({j}) as *const usize).read_unaligned() as u64)")
+        } else {
+            format!("(*cx.argv.add({j}) as *const {}).read_unaligned()", Self::uty(m)?)
+        })
     }
 
     fn def(&mut self, x: V, e: impl AsRef<str>) {
@@ -2165,6 +2289,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             }
             O::Bar | O::SgBar => {}
             O::Yield => return err("a poll"),
+            O::Clock => return err("the device's clock"),
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
@@ -2322,6 +2447,19 @@ impl<'m, 'a> Fp<'m, 'a> {
         let s32 = |f: &str| format!("R(core::array::from_fn(|r| {f}(vreinterpretq_s32_u32({a}.0[r]), vreinterpretq_s32_u32({b}.0[r]))))", a = a, b = b);
         let signed = om.signed() && !om.float();
         if om.float() {
+            // P9: Native SIMD f32 arithmetic directly on vector registers (no words/regs transmute loop).
+            if om == M::F32
+                && let Some(vf) = match op {
+                    Op::Add => Some("vfaddq_f32_bits"),
+                    Op::Sub => Some("vfsubq_f32_bits"),
+                    Op::Mul => Some("vfmulq_f32_bits"),
+                    Op::Div => Some("vfdivq_f32_bits"),
+                    _ => None,
+                }
+            {
+                self.def(x, format!("R(core::array::from_fn(|r| {vf}({a}.0[r], {b}.0[r])))"));
+                return Ok(());
+            }
             let f = match op {
                 Op::Add => "x0 + x1",
                 Op::Sub => "x0 - x1",
@@ -2558,10 +2696,14 @@ impl<'m, 'a> Fp<'m, 'a> {
         let p = self.p;
         let a = self.lanes(i.a, from);
         let e = match bi {
+            Builtin::Popcount if from.bytes() == 4 => format!("R(core::array::from_fn(|r| vpopcntq_u32({a}.0[r])))"),
             Builtin::Clz if from.bytes() == 4 => format!("R(core::array::from_fn(|r| vclzq_u32({a}.0[r])))"),
             Builtin::MulHi if from == M::U32 => format!("mulhi_r({a}, {})", self.lanes(i.b, from)),
             Builtin::Min if from == M::U32 => format!("min_r({a}, {})", self.lanes(i.b, from)),
             Builtin::Max if from == M::U32 => format!("max_r({a}, {})", self.lanes(i.b, from)),
+            Builtin::Min if from == M::F32 => format!("R(core::array::from_fn(|r| vfminq_f32_bits({a}.0[r], {}.0[r])))", self.lanes(i.b, from)),
+            Builtin::Max if from == M::F32 => format!("R(core::array::from_fn(|r| vfmaxq_f32_bits({a}.0[r], {}.0[r])))", self.lanes(i.b, from)),
+            Builtin::Fma if from == M::F32 => format!("R(core::array::from_fn(|r| vfmaq_f32_bits({a}.0[r], {}.0[r], {}.0[r])))", self.lanes(i.b, from), self.lanes(i.d, from)),
             Builtin::As if !Self::wide(from) && !Self::wide(m) => a,
             Builtin::As if Self::wide(from) && Self::wide(m) => a,
             _ => {
@@ -2603,9 +2745,137 @@ impl<'m, 'a> Fp<'m, 'a> {
     /// The SIMD group's (one chunk's) shuffle.
     fn shuffle(&mut self, x: V, i: &Inst) -> R<()> {
         let bi = Builtin::of(u32::from(i.sub));
-        let (m, p, w) = (i.m, self.p, self.w);
+        let (m, p, w, l) = (i.m, self.p, self.w, self.m.l);
         let k = self.mask(i.c);
         let xs = self.lanes(i.a, m);
+        // P9: Fast vector butterfly XOR shuffles when all lanes are active and delta is a constant
+        // power of two: intra-register SIMD shuffle (vrev64q/vextq/vpshufd/i32x4.shuffle) for
+        // delta < l, and ZERO-instruction register-index swap `x.0[r ^ step]` for delta >= l!
+        if bi == Builtin::SubGroupShuffleXor
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(d) = self.konst(i.b).map(|c| c as u32)
+            && d > 0
+            && d < w
+            && d.is_power_of_two()
+        {
+            if d >= l {
+                let step = (d / l) as usize;
+                self.def(x, format!("R(core::array::from_fn(|r| {xs}.0[r ^ {step}]))"));
+                return Ok(());
+            } else if let Some(sf) = match d {
+                1 => Some("vshuf_xor1_u32"),
+                2 => Some("vshuf_xor2_u32"),
+                4 if l >= 8 => Some("vshuf_xor4_u32"),
+                8 if l >= 16 => Some("vshuf_xor8_u32"),
+                _ => None,
+            } {
+                self.def(x, format!("R(core::array::from_fn(|r| {sf}({xs}.0[r])))"));
+                return Ok(());
+            }
+        }
+        // A5: Fast constant-lane broadcast (`SubGroupShuffle(x, const_idx)`): extract 1 lane & splat,
+        // avoiding full 32-lane array extraction & rebuild!
+        if bi == Builtin::SubGroupShuffle
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(idx) = self.konst(i.b).map(|c| (c as u32) % 32)
+            && idx < w
+        {
+            let r_idx = (idx / l) as usize;
+            let lane_idx = (idx % l) as usize;
+            self.def(x, format!("{{ let mut _a = [0u32; {l}]; vst1q_u32(_a.as_mut_ptr(), {xs}.0[{r_idx}]); splat(_a[{lane_idx}]) }}"));
+            return Ok(());
+        }
+        // A5: Fast constant-delta `SubGroupShuffleUp` (all 5 rounds of `ukl_sg_inclusive_sum`):
+        // zero-instruction register shifts for `d >= l` and single `vextq`/`vpalignr`/`i32x4.shuffle` for `d < l`!
+        if bi == Builtin::SubGroupShuffleUp
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(d) = self.konst(i.b).map(|c| c as u32)
+            && d > 0
+            && d < w
+        {
+            if d >= l && d % l == 0 {
+                let step = (d / l) as usize;
+                self.def(x, format!("R(core::array::from_fn(|r| if r >= {step} {{ {xs}.0[r - {step}] }} else {{ {xs}.0[r] }}))"));
+                return Ok(());
+            } else if let Some((sf, sf0)) = match d {
+                1 => Some(("vshuf_up1_u32", "vshuf_up1_first_u32")),
+                2 => Some(("vshuf_up2_u32", "vshuf_up2_first_u32")),
+                4 if l >= 8 => Some(("vshuf_up4_u32", "vshuf_up4_first_u32")),
+                8 if l >= 16 => Some(("vshuf_up8_u32", "vshuf_up8_first_u32")),
+                _ => None,
+            } {
+                self.def(x, format!("R(core::array::from_fn(|r| if r == 0 {{ {sf0}({xs}.0[0]) }} else {{ {sf}({xs}.0[r - 1], {xs}.0[r]) }}))"));
+                return Ok(());
+            }
+        }
+        // A5: Fast constant-delta `SubGroupShuffleDown` register shift when `d >= l` and `d % l == 0`.
+        if bi == Builtin::SubGroupShuffleDown
+            && !Self::wide(m)
+            && self.full(i.c)
+            && let Some(d) = self.konst(i.b).map(|c| c as u32)
+            && d >= l
+            && d < w
+            && d % l == 0
+        {
+            let step = (d / l) as usize;
+            self.def(x, format!("R(core::array::from_fn(|r| if r + {step} < {p} {{ {xs}.0[r + {step}] }} else {{ {xs}.0[r] }}))"));
+            return Ok(());
+        }
+        // A5: Fast uniform-delta `SubGroupShuffleUp` / `SubGroupShuffleXor` when `d` is a uniform loop
+        // induction variable (e.g. `for (d = 1; d < 32; d <<= 1)` inside `ukl_sg_inclusive_sum_ref` and
+        // `ukl_sg_sum_ref`): emits a `match d` over power-of-two SIMD shifts/swaps so LLVM unrolls all
+        // 5 scan/reduction rounds into pure register instructions with zero 32-lane stack round-trips!
+        if matches!(bi, Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleXor)
+            && !Self::wide(m)
+            && self.full(i.c)
+            && self.inst(i.b).shape == Shape::Uniform
+            && self.konst(i.b).is_none()
+        {
+            let du = self.n(i.b);
+            let mut arms = String::new();
+            let mut d = 1u32;
+            while d < w {
+                if bi == Builtin::SubGroupShuffleXor {
+                    if d >= l {
+                        let step = (d / l) as usize;
+                        arms.push_str(&format!("{d} => R(core::array::from_fn(|r| {xs}.0[r ^ {step}])), "));
+                    } else if let Some(sf) = match d {
+                        1 => Some("vshuf_xor1_u32"),
+                        2 => Some("vshuf_xor2_u32"),
+                        4 if l >= 8 => Some("vshuf_xor4_u32"),
+                        8 if l >= 16 => Some("vshuf_xor8_u32"),
+                        _ => None,
+                    } {
+                        arms.push_str(&format!("{d} => R(core::array::from_fn(|r| {sf}({xs}.0[r]))), "));
+                    }
+                } else if d >= l && d % l == 0 {
+                    let step = (d / l) as usize;
+                    arms.push_str(&format!("{d} => R(core::array::from_fn(|r| if r >= {step} {{ {xs}.0[r - {step}] }} else {{ {xs}.0[r] }})), "));
+                } else if let Some((sf, sf0)) = match d {
+                    1 => Some(("vshuf_up1_u32", "vshuf_up1_first_u32")),
+                    2 => Some(("vshuf_up2_u32", "vshuf_up2_first_u32")),
+                    4 if l >= 8 => Some(("vshuf_up4_u32", "vshuf_up4_first_u32")),
+                    8 if l >= 16 => Some(("vshuf_up8_u32", "vshuf_up8_first_u32")),
+                    _ => None,
+                } {
+                    arms.push_str(&format!("{d} => R(core::array::from_fn(|r| if r == 0 {{ {sf0}({xs}.0[0]) }} else {{ {sf}({xs}.0[r - 1], {xs}.0[r]) }})), "));
+                }
+                d <<= 1;
+            }
+            let fallback_src = if bi == Builtin::SubGroupShuffleXor { "((j as u32 ^ _d) as usize) % 32" } else { "((j as u32).wrapping_sub(_d) as usize) % 32" };
+            let fallback_ok = if bi == Builtin::SubGroupShuffleXor { "true" } else { "_d <= j as u32" };
+            let fallback_other = if bi == Builtin::SubGroupShuffleXor { "0" } else { "v[j]" };
+            self.def(
+                x,
+                format!(
+                    "{{ let _d = ({du}) as u32; match _d {{ {arms}_ => {{ let v = words{p}({xs}); regs{p}(core::array::from_fn(|j| {{ let s = {fallback_src}; if {fallback_ok} && s < {w} {{ v[s] }} else {{ {fallback_other} }} }})) }} }} }}"
+                ),
+            );
+            return Ok(());
+        }
         let ls = self.lanes(i.b, M::U32);
         let (src, ok, keep) = match bi {
             Builtin::SubGroupShuffle => ("(l[j] as usize) % 32", "true", false),
@@ -2627,6 +2897,23 @@ impl<'m, 'a> Fp<'m, 'a> {
         let (m, p, w) = (i.m, self.p, self.w);
         let k = self.mask(i.b);
         let xs = self.lanes(i.a, m);
+        // A5: Fast native SIMD vector reduction when all lanes are active (u32 / i32):
+        // folds `p` registers with vector add/min/max into 1 register + single horizontal reduce!
+        if self.full(i.b) && matches!(m, M::U32 | M::I32) {
+            let expr = match (bi, m) {
+                (Builtin::SubGroupReduceAdd, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vaddq_u32(_a, {xs}.0[_r]); }} vaddvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceAdd, M::I32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vaddq_u32(_a, {xs}.0[_r]); }} vaddvq_u32(_a) as i32 }}"),
+                (Builtin::SubGroupReduceMin, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vminq_u32(_a, {xs}.0[_r]); }} vminvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceMax, M::U32) => format!("{{ let mut _a = {xs}.0[0]; for _r in 1..{p} {{ _a = vmaxq_u32(_a, {xs}.0[_r]); }} vmaxvq_u32(_a) }}"),
+                (Builtin::SubGroupReduceMin, M::I32) => format!("{{ let _s = vdupq_n_u32(0x8000_0000); let mut _a = veorq_u32({xs}.0[0], _s); for _r in 1..{p} {{ _a = vminq_u32(_a, veorq_u32({xs}.0[_r], _s)); }} (vminvq_u32(_a) ^ 0x8000_0000) as i32 }}"),
+                (Builtin::SubGroupReduceMax, M::I32) => format!("{{ let _s = vdupq_n_u32(0x8000_0000); let mut _a = veorq_u32({xs}.0[0], _s); for _r in 1..{p} {{ _a = vmaxq_u32(_a, veorq_u32({xs}.0[_r], _s)); }} (vmaxvq_u32(_a) ^ 0x8000_0000) as i32 }}"),
+                _ => String::new(),
+            };
+            if !expr.is_empty() {
+                self.def(x, expr);
+                return Ok(());
+            }
+        }
         let get = if Self::wide(m) { format!("l64({xs})") } else { format!("words{p}({xs})") };
         let lane = self.of_bits(m, "v[j]")?;
         let (init, f) = match bi {
@@ -2851,6 +3138,22 @@ impl<'m, 'a> Fp<'m, 'a> {
                     } else {
                         format!("R(core::array::from_fn::<_, {n}, _>(|r| vld1q_u32((({at}) as *const u32).add({l} * r))))")
                     }
+                } else if contiguous && !full && m.bytes() == 4 && m != M::B && matches!(self.m.t, Target::Sve2 | Target::Avx2 | Target::Avx512) {
+                    // P2/P3: Hardware fault-free predicated contiguous load (ld1w / vpmaskmovd / vmovdqu32 {k}{z}).
+                    let at = match ix {
+                        None => base.clone(),
+                        Some(v) => {
+                            let (f, _) = self.steps(v).expect("steps");
+                            format!("{base}.wrapping_add({f}.wrapping_mul({scale}))")
+                        }
+                    };
+                    let n = self.regs(m);
+                    format!("R(core::array::from_fn::<_, {n}, _>(|r| load_masked_u32((({at}) as *const u32).add({l} * r), {k}.0[r])))")
+                } else if !contiguous && !full && scale == 4 && m.bytes() == 4 && m != M::B && matches!(self.m.t, Target::Sve2 | Target::Avx2 | Target::Avx512) {
+                    // P2/P3: Hardware predicated 32-bit vector gather (SVE ld1w / AVX2 & AVX-512 vpgatherdd).
+                    let ixs = self.ix(ix);
+                    let n = self.regs(m);
+                    format!("R(core::array::from_fn::<_, {n}, _>(|r| gather_u32(({base}) as *const u32, {ixs}.0[r], {k}.0[r])))")
                 } else {
                     let ixs = self.ix(ix);
                     let (b, ixs) = if full || frame {
@@ -2997,6 +3300,23 @@ impl<'m, 'a> Fp<'m, 'a> {
                     } else {
                         self.line(format!("{{ let v: R<{n}> = {v}; for r in 0..{n} {{ vst1q_u32((({at}) as *mut u32).add({l} * r), v.0[r]); }} }}"));
                     }
+                } else if contiguous && !full && m.bytes() == 4 && m != M::B && matches!(self.m.t, Target::Sve2 | Target::Avx2 | Target::Avx512) {
+                    // P2/P3: Hardware predicated contiguous store (SVE st1w / AVX2 vpmaskmovd / AVX-512 vmovdqu32 {k}).
+                    let at = match ix {
+                        None => base.clone(),
+                        Some(v) => {
+                            let (f, _) = self.steps(v).expect("steps");
+                            format!("{base}.wrapping_add({f}.wrapping_mul({scale}))")
+                        }
+                    };
+                    let n = self.regs(m);
+                    self.line(format!("{{ let v: R<{n}> = {v}; for r in 0..{n} {{ store_masked_u32((({at}) as *mut u32).add({l} * r), v.0[r], {k}.0[r]); }} }}"));
+                } else if !contiguous && scale == 4 && m.bytes() == 4 && m != M::B && matches!(self.m.t, Target::Sve2 | Target::Avx512) {
+                    // P2/P3: Hardware predicated 32-bit vector scatter (SVE st1w / AVX-512 vpscatterdd).
+                    let ixs = self.ix(ix);
+                    let n = self.regs(m);
+                    let km = if full { format!("R([vdupq_n_u32(u32::MAX); {n}])") } else { k.clone() };
+                    self.line(format!("{{ let (v, ix, km): (R<{n}>, R<{n}>, R<{n}>) = ({v}, {ixs}, {km}); for r in 0..{n} {{ scatter_u32(({base}) as *mut u32, ix.0[r], v.0[r], km.0[r]); }} }}"));
                 } else if ix.is_none() && self.m.called {
                     // A frame variable's lanes, its size apart: inlined (a stride, not a scatter).
                     let at = format!("|j| (({base}).wrapping_add(j as u64 * {scale})) as *mut u8");

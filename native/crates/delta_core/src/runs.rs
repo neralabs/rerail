@@ -5,7 +5,7 @@
 //! through a write pin, is `rerail_blocks::layer::RunsW`, over this layout.
 
 use crate::block::BODY_AT;
-use crate::pod::{set_word, word};
+use crate::pod::{set_word, word, words};
 
 /// The most columns a trace's relation has.
 pub const MAX_COLS: usize = 16;
@@ -147,9 +147,16 @@ pub struct RunsHead {
     /// as each pair of positive diff is written (`note_bounds`). A 32-bit column's are exact; a 64-bit column's high
     /// words are, and its low words' are of all its values (bounds still, exact where they share a high word).
     pub bounds: [[u32; 4]; MAX_COLS],
+    /// Its places indexed, from the first: where groups of a dispatch do not share plain data (WebGPU, OpenCL C 1.2's
+    /// devices: `<ukl/msg.h>`'s `UKL_SHARE` 0), a pair's writer cannot read another's cells in its launch, so its
+    /// value is indexed in a launch after (the UKL's `<op>_index` phase: places `indexed..` of the claims). A host's
+    /// writer indexes each place it writes, and moves this past it. `index_from`: where the index phase's places
+    /// start, which its count kernel sets for its lanes.
+    pub indexed: u32,
+    pub index_from: u32,
 }
 
-crate::pod_struct!(RunsHead { len, magic, cap, claimed, needed, shape, col_at, diff_at, slot_at, keys_at, nets_at, mask, digest_lo, digest_hi, changed, kix_at, bounds });
+crate::pod_struct!(RunsHead { len, magic, cap, claimed, needed, shape, col_at, diff_at, slot_at, keys_at, nets_at, mask, digest_lo, digest_hi, changed, kix_at, bounds, indexed, index_from });
 
 /// Where the header's claim count and its count past the capacity lie: the words many writers add to at once.
 pub const CLAIMED_AT: usize = BODY_AT + 16;
@@ -165,6 +172,8 @@ pub const DIGEST_LO_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest
 pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_hi);
 /// Where its count of values changed lies: the word many writers add to at once.
 pub const CHANGED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, changed);
+/// Where `RunsHead::indexed` lies: a host's writers move it past each place they index.
+pub const INDEXED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, indexed);
 const _: () = assert!(core::mem::offset_of!(RunsHead, kix_at) == core::mem::offset_of!(RunsHead, changed) + 4);
 
 /// Where its bounds lie: the words many writers take the min or max into at once.
@@ -342,6 +351,8 @@ pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
         changed: 0,
         kix_at: l.kix_at,
         bounds: [NO_BOUNDS; MAX_COLS],
+        indexed: 0,
+        index_from: 0,
     };
     set_word(bytes, BODY_AT, h);
 }
@@ -414,6 +425,7 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
         }
     }
     set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
+    set_word::<u32>(bytes, INDEXED_AT, word::<u32>(bytes, INDEXED_AT).max(i + 1));
     // Its row's bounds, a row added.
     if diff > 0 {
         for (c, &v) in row.iter().enumerate() {
@@ -437,14 +449,15 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
 #[derive(Clone, Copy)]
 pub struct Runs<'a> {
     bytes: &'a [u8],
-    pub head: RunsHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a RunsHead,
 }
 
 impl<'a> Runs<'a> {
     /// The runs block `bytes`, begun by its first writer (AD-003 A4): a block nothing has begun is not one, and is
     /// never read (its maker knows: `Directory::begun`).
     pub fn new(bytes: &'a [u8]) -> Runs<'a> {
-        let head: RunsHead = word(bytes, BODY_AT);
+        let head: &'a RunsHead = &words(bytes, BODY_AT, 1)[0];
         assert_eq!(head.magic, RUNS_MAGIC, "a runs block, begun by its first writer");
         Runs { bytes, head }
     }
@@ -519,6 +532,11 @@ impl<'a> Runs<'a> {
     /// The first place of the last value linked in key `v`'s bucket on column `c` plus one (0: none), when it indexes
     /// `c` by key (`kix_at`): the head of a walk by `key_next`, each a value's first place, of `v` or another key of
     /// its bucket.
+    /// Whether it keeps a key index on column `c` (`key_first` finds a key's places by it).
+    pub fn keyed(&self, c: usize) -> bool {
+        self.head.kix_at.get(c).is_some_and(|&k| k != 0)
+    }
+
     pub fn key_first(&self, c: usize, v: i64) -> Option<u32> {
         let kix = *self.head.kix_at.get(c)?;
         (kix != 0).then(|| word::<u32>(self.bytes, kix as usize + 4 * key_slot(v, self.head.mask)))

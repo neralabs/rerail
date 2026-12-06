@@ -382,3 +382,78 @@ fn a_frames_digests_are_of_content_whichever_ids_its_atoms_have() {
     let plain = crate::code_rule_dsl::logic::plan::Cells::plain(3);
     assert_ne!(digest(&plain, &ra, 2), digest(&plain, &rb, 2), "ids are no content");
 }
+
+/// A source that reads its rows a value at a time and by ranges, never gathered by id (`Source::gather_in` false):
+/// a view whose rows are made as they are read.
+struct NoGather(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>);
+
+impl crate::code_rule_dsl::facts::vtab::Source for NoGather {
+    fn columns(&self) -> Vec<String> {
+        self.0.columns()
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn estimated_matches(&self, column: usize, batch: bool) -> usize {
+        self.0.estimated_matches(column, batch)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.0.indexed(column)
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        self.0.lookup(column, values)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        self.0.value(row, column)
+    }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.0.laid()
+    }
+}
+
+/// A changed granule's rows (`picked_ids`: an owner's rows in short runs, owners interleaved over the source) read by
+/// the store's writer as columns (`PickedRows::columns_into`) are its rows, whether read by ranges and gathers, by id
+/// where they lie (a source that gathers, where the granules pick most of its rows: nothing decoded whole), or copied
+/// from the source's columns decoded once for all its granules (`PickedRows::whole`, a source that cannot gather), and
+/// the decode is shared: every granule of either read alike.
+#[test]
+fn a_picked_granules_columns_are_its_rows_by_ranges_or_the_whole_decode() {
+    use rerail_blocks::packed::RowsIn as _;
+    // Owners' rows in runs of 1 to 13, 40 owners taking turns; column 0 the owner's node ids (document << 32).
+    let mut rows: Vec<[i64; 3]> = Vec::new();
+    let mut i = 0i64;
+    while rows.len() < 5_000 {
+        let doc = (i * 7) % 40 + 1;
+        for j in 0..(i % 13 + 1) {
+            rows.push([doc << 32 | j, i * 31 - j, (i ^ j) % 5 - 2]);
+        }
+        i += 1;
+    }
+    let gathers = component::columns_source(vec!["n".into(), "a".into(), "b".into()], (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
+    let made: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(NoGather(Arc::clone(&gathers)));
+    let gr = |d: i64| granule(d, None);
+    for (source, every) in [(&gathers, true), (&gathers, false), (&made, true), (&made, false)] {
+        let gather = Arc::ptr_eq(source, &gathers);
+        // Granules by the rows' owners, as `picked_ids` finds them (`document_of`).
+        let changed: BTreeSet<i64> = rows.iter().map(|r| gr(super::super::memo::document_of(r[0]))).filter(|g| every || g % 2 == 0).collect();
+        let (ids, ranges) = picked_ids(source.as_ref(), 0, &changed, &gr);
+        assert!(!ranges.is_empty(), "some granule changed");
+        let whole = Arc::new(std::sync::OnceLock::new());
+        for (_, (lo, hi)) in &ranges {
+            let picked = |whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>| PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo: *lo, hi: *hi, width: 3, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO), whole };
+            let n = (hi - lo) as usize;
+            let want: Vec<i64> = (0..3).flat_map(|c| (0..n).map(move |r| (r, c))).map(|(r, c)| rows[ids.get(lo + r as u32, 0) as usize][c]).collect();
+            for (how, p) in [("by ranges", picked(None)), ("whole", picked(Some(Arc::clone(&whole))))] {
+                let mut got = vec![0i64; n * 3];
+                p.columns_into(&mut got);
+                assert_eq!(got, want, "granule rows {lo}..{hi} read {how} (every granule changed: {every}, gathers: {gather})");
+            }
+        }
+        let decoded = whole.get().map(Vec::len);
+        if gather {
+            assert_eq!(decoded, None, "a source that gathers read by id, nothing decoded whole");
+        } else {
+            assert_eq!(decoded, Some(rows.len() * 3), "the source decoded once, whole");
+        }
+    }
+}

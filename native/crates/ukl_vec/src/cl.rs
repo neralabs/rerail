@@ -79,7 +79,8 @@ pub const H_AGREE: i32 = 2;
 pub const H_FAIL: i32 = 3;
 pub const H_COPY: i32 = 4;
 pub const H_ZERO: i32 = 5;
-pub const HELPERS: usize = 6;
+pub const H_CLOCK: i32 = 6;
+pub const HELPERS: usize = 7;
 
 /// An exchange area's half: the lanes' values (8 bytes a lane), then their bits at `XWORD`.
 pub const XHALF: i32 = 512;
@@ -310,6 +311,30 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
     }
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
+    // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
+    // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
+    let mut can_fail: Vec<bool> = ssa
+        .funcs
+        .iter()
+        .map(|f| {
+            f.insts.iter().any(|i| {
+                i.op == O::Agree
+                    || (i.op == O::Bin && !i.m.float() && matches!(Op::of(u32::from(i.sub)), Op::Div | Op::Rem))
+            })
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (k, f) in ssa.funcs.iter().enumerate() {
+            if !can_fail[k] && f.insts.iter().any(|i| i.op == O::Call && can_fail[i.a as usize]) {
+                can_fail[k] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
     let ps = crate::pressure::of(ssa);
     let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits == 256)?;
@@ -334,51 +359,124 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     let map = std::env::var("RERAIL_UKL_VEC_CL_MAP").ok();
     let mut spans: Vec<(usize, SrcSpans)> = Vec::new();
     let mut listing = Vec::new();
-    let jobs = (0..ssa.funcs.len()).map(|k| (k, false)).chain(std::iter::once((0, true)));
-    for (k, full) in jobs {
-        let f = if full { &ssa.full } else { &ssa.funcs[k] };
-        let fid = if full { full_id } else { ids[k] };
-        ctx.func.signature = sigs[k].clone();
-        ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
-        {
-            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            let refs = Vec::new();
-            let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs);
-            g.full = full;
-            if chunked && k == 0 {
-                g.chunked = true;
-                g.group_dec = crate::ssa::group_decisions(ssa, f);
+    let asm = std::env::var("RERAIL_UKL_VEC_ASM").ok();
+    let jobs: Vec<(usize, bool)> = (0..ssa.funcs.len()).map(|k| (k, false)).chain(std::iter::once((0, true))).collect();
+    let total_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>() + ssa.full.insts.len();
+    if jobs.len() > 1 && total_insts >= 1000 {
+        let mut work: Vec<(usize, bool, FuncId, cranelift_codegen::Context, Vec<ir::FuncRef>)> = jobs
+            .into_iter()
+            .map(|(k, full)| {
+                let fid = if full { full_id } else { ids[k] };
+                let mut c = module.make_context();
+                c.func.signature = sigs[k].clone();
+                c.func.name = ir::UserFuncName::user(0, fid.as_u32());
+                let callees = ids.iter().map(|&id| module.declare_func_in_func(id, &mut c.func)).collect();
+                (k, full, fid, c, callees)
+            })
+            .collect();
+        let isa_ref = module.isa();
+        let compiled: Vec<R<()>> = crate::par_map(&mut work, |(k, full, _, c, callees)| {
+            let f = if *full { &ssa.full } else { &ssa.funcs[*k] };
+            let mut local_fbc = FunctionBuilderContext::new();
+            {
+                let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
+                let mut g = Cg::new(b, ssa, f, *k == 0, r, places, cc, Vec::new(), &can_fail);
+                g.full = *full;
+                if chunked && *k == 0 {
+                    g.chunked = true;
+                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+                }
+                g.callees = std::mem::take(callees);
+                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
+                g.b.seal_all_blocks();
+                g.b.finalize();
             }
-            g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
-            g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
-            g.b.seal_all_blocks();
-            g.b.finalize();
+            c.set_disasm(asm.is_some() || listed);
+            if let Some(dir) = &asm {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if *full { ".full" } else { "" }), c.func.display().to_string());
+            }
+            c.compile(isa_ref, &mut cranelift_codegen::control::ControlPlane::default()).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            Ok(())
+        });
+        for res in compiled {
+            res?;
         }
-        // A development hook: each function's CLIF and machine code, to the directory `RERAIL_UKL_VEC_ASM` names.
-        let asm = std::env::var("RERAIL_UKL_VEC_ASM").ok();
-        ctx.set_disasm(asm.is_some() || listed);
-        if let Some(dir) = &asm {
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
-        }
-        module.define_function(fid, &mut ctx).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
-        if let (Some(dir), Some(v)) = (&asm, ctx.compiled_code().and_then(|c| c.vcode.clone())) {
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
-            let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
-            if let Some(cc) = ctx.compiled_code() {
+        for (k, full, fid, c, _) in work {
+            let f = if full { &ssa.full } else { &ssa.funcs[k] };
+            let cc = c.compiled_code().ok_or_else(|| Error(format!("{name}: {}: no compiled code", f.name)))?;
+            let mut mrelocs = Vec::with_capacity(cc.buffer.relocs().len());
+            for rel in cc.buffer.relocs() {
+                let target = match &rel.target {
+                    cranelift_codegen::FinalizedRelocTarget::ExternalName(ir::ExternalName::User(reff)) => {
+                        let u = &c.func.params.user_named_funcs()[*reff];
+                        cranelift_module::ModuleRelocTarget::user(u.namespace, u.index)
+                    }
+                    cranelift_codegen::FinalizedRelocTarget::ExternalName(ir::ExternalName::LibCall(lc)) => cranelift_module::ModuleRelocTarget::LibCall(*lc),
+                    cranelift_codegen::FinalizedRelocTarget::Func(func_id) => cranelift_module::ModuleRelocTarget::user(0, *func_id),
+                    other => return Err(Error(format!("{name}: {}: unsupported reloc target {other:?}", f.name))),
+                };
+                mrelocs.push(cranelift_module::ModuleReloc { offset: rel.offset, kind: rel.kind, name: target, addend: rel.addend });
+            }
+            module.define_function_bytes(fid, u64::from(cc.buffer.alignment), cc.buffer.data(), &mrelocs).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            if let (Some(dir), Some(v)) = (&asm, cc.vcode.clone()) {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), c.func.display().to_string());
                 let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.bin", if full { ".full" } else { "" }), cc.code_buffer());
             }
+            if listed {
+                listing.push(cc.vcode.clone().unwrap_or_default());
+            }
+            kept = kept.and_then(|kp| kp.add(&c));
+            if map.is_some() {
+                let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
+                ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
+                spans.push((k | usize::from(full) << 31, ls));
+            }
         }
-        if listed {
-            listing.push(ctx.compiled_code().and_then(|c| c.vcode.clone()).unwrap_or_default());
+    } else {
+        for (k, full) in jobs {
+            let f = if full { &ssa.full } else { &ssa.funcs[k] };
+            let fid = if full { full_id } else { ids[k] };
+            ctx.func.signature = sigs[k].clone();
+            ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
+            {
+                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                let refs = Vec::new();
+                let mut g = Cg::new(b, ssa, f, k == 0, r, places, cc, refs, &can_fail);
+                g.full = full;
+                if chunked && k == 0 {
+                    g.chunked = true;
+                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+                }
+                g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
+                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
+                g.b.seal_all_blocks();
+                g.b.finalize();
+            }
+            ctx.set_disasm(asm.is_some() || listed);
+            if let Some(dir) = &asm {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
+            }
+            module.define_function(fid, &mut ctx).map_err(|e| Error(format!("{name}: {}: {e:?}", f.name)))?;
+            if let (Some(dir), Some(v)) = (&asm, ctx.compiled_code().and_then(|c| c.vcode.clone())) {
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.s", if full { ".full" } else { "" }), format!("; {}\n{v}", f.name));
+                let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.opt.clif", if full { ".full" } else { "" }), ctx.func.display().to_string());
+                if let Some(cc) = ctx.compiled_code() {
+                    let _ = std::fs::write(format!("{dir}/{name}.w{w}.{k}{}.bin", if full { ".full" } else { "" }), cc.code_buffer());
+                }
+            }
+            if listed {
+                listing.push(ctx.compiled_code().and_then(|c| c.vcode.clone()).unwrap_or_default());
+            }
+            kept = kept.and_then(|kp| kp.add(&ctx));
+            if map.is_some() && let Some(cc) = ctx.compiled_code() {
+                let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
+                // The whole function, after its instructions' (an address in none of them is its own code's).
+                ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
+                spans.push((k | usize::from(full) << 31, ls));
+            }
+            module.clear_context(&mut ctx);
         }
-        kept = kept.and_then(|kp| kp.add(&ctx));
-        if map.is_some() && let Some(cc) = ctx.compiled_code() {
-            let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
-            // The whole function, after its instructions' (an address in none of them is its own code's).
-            ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
-            spans.push((k | usize::from(full) << 31, ls));
-        }
-        module.clear_context(&mut ctx);
     }
     // The entry: each chunk of the SIMD group's lanes that has a lane, its kernel's function.
     let mut esig = Signature::new(cc);
@@ -442,12 +540,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     Ok((Compiled { _module: module, entry, width: w, chunked, waits, listing }, kept.map(|k| k.out)))
 }
 
-/// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, this back
-/// end's, the runtime's state it reads), so a kept form is loaded only by the compiler that made it.
+/// What the compiled code is: the host's target and features, and the compiler's own source (the SSA's, its
+/// simplifier's, the calls it chooses (`rsa::library`), this back end's, the runtime's state it reads), so a kept form
+/// is loaded only by the compiler that made it.
 pub fn host() -> String {
     // FNV-1a over the sources.
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for src in [include_str!("ssa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
+    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
         for &b in src.as_bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
@@ -881,6 +980,7 @@ struct Cg<'a, 'b> {
     pl: &'a Places,
     cc: cranelift_codegen::isa::CallConv,
     callees: Vec<ir::FuncRef>,
+    can_fail: &'a [bool],
     blocks: Vec<ir::Block>,
     vals: Vec<Rp>,
     sg: Value,
@@ -983,7 +1083,7 @@ struct Cg<'a, 'b> {
 
 impl<'a, 'b> Cg<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
-    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>) -> Self {
+    fn new(b: FunctionBuilder<'b>, ssa: &'a Ssa, f: &'a Func, kernel: bool, r: Regs, pl: &'a Places, cc: cranelift_codegen::isa::CallConv, callees: Vec<ir::FuncRef>, can_fail: &'a [bool]) -> Self {
         let w = r.w;
         // The lanes it runs under: its entry's, or every lane (the kernel's all-lanes function, `Ssa::full`).
         let entry_v = (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::Entry).or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes)).unwrap_or(NONE);
@@ -998,6 +1098,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             pl,
             cc,
             callees,
+            can_fail,
             blocks: Vec::new(),
             vals: vec![Rp::None; f.insts.len()],
             sg: dummy,
@@ -1367,9 +1468,12 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// If mask `x` is `lane == u`'s under every lane (`Func::lane_is`), `u` uniform: `u`.
     fn lane_test(&self, x: V) -> Option<V> {
+        if self.reloaded.contains(&(self.region, x)) {
+            return None;
+        }
         let i = *self.f.inst(x);
         match i.op {
-            O::MaskOf => self.f.lane_is(i.a),
+            O::MaskOf if !self.reloaded.contains(&(self.region, i.a)) => self.f.lane_is(i.a),
             O::MAnd if self.all(i.a) => self.lane_test(i.b),
             O::MAnd if self.all(i.b) => self.lane_test(i.a),
             _ => None,
@@ -1904,6 +2008,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.region = k;
         self.splats.clear();
         self.masks64.clear();
+        self.byte_src.clear();
         for &v in live {
             if self.remade(v) {
                 self.remake(v);
@@ -1967,6 +2072,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.region = k;
         self.splats.clear();
         self.masks64.clear();
+        self.byte_src.clear();
         for (v, rp, st) in self.over[k].clone() {
             let old_st = self.steps.remove(&v);
             let old_raw = self.raw.remove(&v);
@@ -2781,6 +2887,10 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn lin_at(&mut self, x: V, depth: u32) -> Lin {
+        if self.reloaded.contains(&(self.region, x)) {
+            let depth = self.depth[self.block_of[x as usize] as usize];
+            return Lin::leaf(self.u(x), depth);
+        }
         let i = *self.f.inst(x);
         if let Some(&(n, k)) = self.counted.get(&x) {
             return Lin::leaf(n, self.depth[self.block_of[x as usize] as usize]).plus(Lin::konst(k));
@@ -3172,6 +3282,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 Some(self.shifted_parts(a, m, u, per64 * t, false, c))
             }
             (Op::Shl | Op::And, Some(kk)) if bits == 32 && (op == Op::Shl && kk < 32 || op == Op::And && kk == 1) => {
+                if self.reloaded.contains(&(self.region, a)) {
+                    return None;
+                }
                 let ai = *self.f.inst(a);
                 if ai.op != O::Bin || ai.shape != Shape::Lanes || Op::of(u32::from(ai.sub)) != Op::Shr || M(ai.d) != m {
                     return None;
@@ -4566,30 +4679,90 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// One lane's atomic at `ptr` (uniform values): the old value.
     fn atomic_u(&mut self, bi: Builtin, m: M, ptr: Value, x: Value, y: Value) -> Value {
-        let old = self.load_u(m, ptr, 0);
-        let new = match bi {
-            Builtin::AtomicAdd => self.b.ins().iadd(old, x),
-            Builtin::AtomicSub => self.b.ins().isub(old, x),
-            Builtin::AtomicAnd => self.b.ins().band(old, x),
-            Builtin::AtomicOr => self.b.ins().bor(old, x),
-            Builtin::AtomicXor => self.b.ins().bxor(old, x),
-            Builtin::AtomicXchg | Builtin::AtomicStore => x,
-            Builtin::AtomicLoad => old,
-            Builtin::AtomicInc => self.b.ins().iadd_imm(old, 1),
-            Builtin::AtomicDec => self.b.ins().iadd_imm(old, -1),
-            Builtin::AtomicMin | Builtin::AtomicMax => {
-                let less = self.u_bin(Op::Lt, m, x, old);
-                let (p, q) = if bi == Builtin::AtomicMin { (x, old) } else { (old, x) };
-                self.b.ins().select(less, p, q)
-            }
-            _ => {
-                let nx = norm_u(&mut self.b, m, x);
-                let eq = self.b.ins().icmp(IntCC::Equal, old, nx);
-                self.b.ins().select(eq, y, old)
+        let ty = match m.bytes() {
+            1 => I8,
+            2 => I16,
+            4 => I32,
+            _ => I64,
+        };
+        let to_ty = |b: &mut FunctionBuilder, v: Value| {
+            let vt = b.func.dfg.value_type(v);
+            if vt == ty {
+                v
+            } else if vt.bits() > ty.bits() {
+                b.ins().ireduce(ty, v)
+            } else if m.signed() {
+                b.ins().sextend(ty, v)
+            } else {
+                b.ins().uextend(ty, v)
             }
         };
-        self.store_u(m, ptr, new, 0);
-        old
+        let from_ty = |b: &mut FunctionBuilder, v: Value| {
+            if ty == I64 {
+                v
+            } else if m.signed() {
+                b.ins().sextend(I64, v)
+            } else {
+                b.ins().uextend(I64, v)
+            }
+        };
+        let af = MemFlags::new();
+        let old = match bi {
+            Builtin::AtomicLoad => self.b.ins().atomic_load(ty, af, ptr),
+            Builtin::AtomicStore => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_store(af, xv, ptr);
+                xv
+            }
+            Builtin::AtomicAdd => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, xv)
+            }
+            Builtin::AtomicSub => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, xv)
+            }
+            Builtin::AtomicAnd => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::And, ptr, xv)
+            }
+            Builtin::AtomicOr => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Or, ptr, xv)
+            }
+            Builtin::AtomicXor => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xor, ptr, xv)
+            }
+            Builtin::AtomicXchg => {
+                let xv = to_ty(&mut self.b, x);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xchg, ptr, xv)
+            }
+            Builtin::AtomicInc => {
+                let one = self.b.ins().iconst(ty, 1);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, one)
+            }
+            Builtin::AtomicDec => {
+                let one = self.b.ins().iconst(ty, 1);
+                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, one)
+            }
+            Builtin::AtomicMin => {
+                let xv = to_ty(&mut self.b, x);
+                let op = if m.signed() { ir::AtomicRmwOp::Smin } else { ir::AtomicRmwOp::Umin };
+                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+            }
+            Builtin::AtomicMax => {
+                let xv = to_ty(&mut self.b, x);
+                let op = if m.signed() { ir::AtomicRmwOp::Smax } else { ir::AtomicRmwOp::Umax };
+                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+            }
+            _ => {
+                let xv = to_ty(&mut self.b, x);
+                let yv = to_ty(&mut self.b, y);
+                self.b.ins().atomic_cas(af, ptr, xv, yv)
+            }
+        };
+        from_ty(&mut self.b, old)
     }
 
     // The instructions.
@@ -4672,6 +4845,22 @@ impl<'a, 'b> Cg<'a, 'b> {
                         // A left shift its bound keeps in the type (`bound`): normalized already.
                         let held = op == Op::Shr || (!om.signed() && self.bound(x).is_some());
                         return Ok(Rp::U(if held { r } else { norm_u(&mut self.b, om, r) }));
+                    }
+                    if matches!(op, Op::Div | Op::Rem) && !om.float() && i.c != NONE && !self.all(i.c) {
+                        let nonzero = matches!(self.b.func.dfg.value_def(b), ir::ValueDef::Result(di, 0)
+                            if matches!(self.b.func.dfg.insts[di], ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm } if imm.bits() != 0));
+                        if nonzero {
+                            return Ok(Rp::U(self.u_div(op, om, a, b, false)));
+                        }
+                        let km = self.mask(i.c);
+                        let any = self.any(&km);
+                        let z = self.b.ins().icmp_imm(IntCC::Equal, b, 0);
+                        let z64 = self.b.ins().uextend(I64, z);
+                        let bad = self.b.ins().band(z64, any);
+                        self.fail_if(bad, if op == Op::Div { FAIL_DIV } else { FAIL_REM });
+                        let one = self.b.ins().iconst(I64, 1);
+                        let safe = self.b.ins().select(z, one, b);
+                        return Ok(Rp::U(self.u_div(op, om, a, safe, false)));
                     }
                     Rp::U(self.u_bin(op, om, a, b))
                 } else {
@@ -5384,6 +5573,10 @@ impl<'a, 'b> Cg<'a, 'b> {
                 self.helper(H_YIELD, 1, 0, &[sg]);
                 Rp::None
             }
+            O::Clock => {
+                let t = self.helper(H_CLOCK, 0, 1, &[])[0];
+                Rp::U(norm_u(&mut self.b, i.m, t))
+            }
             O::Call => {
                 let callee = &self.ssa.funcs[i.a as usize];
                 // The frame's advance: past the body the call is in (the extra word after its arguments).
@@ -5402,7 +5595,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let fr = self.callees[i.a as usize];
                 let call = self.b.ins().call(fr, &args);
                 let res = self.b.inst_results(call).to_vec();
-                self.check_failed();
+                if self.can_fail[i.a as usize] {
+                    self.check_failed();
+                }
                 match callee.ret.1 {
                     Shape::Uniform => Rp::U(res[0]),
                     Shape::Lanes => Rp::L(res),
@@ -5444,13 +5639,13 @@ impl<'a, 'b> Cg<'a, 'b> {
                 self.b.ins().jump(self.blocks[to], &ba);
                 Rp::None
             }
-            O::Br if self.count_tests.contains_key(&{
+            O::Br if {
                 let mut c = i.a;
-                while self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
+                while !self.reloaded.contains(&(self.region, c)) && self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
                     c = self.f.inst(c).a;
                 }
-                c
-            }) => {
+                !self.reloaded.contains(&(self.region, c)) && self.count_tests.contains_key(&c)
+            } => {
                 // A counted loop's test: its counter's next value (`k + 1 - N`) not 0.
                 let mut c = i.a;
                 while self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
@@ -5476,7 +5671,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                         // On whether a lane of a mask is on, at 4 lanes or more: a test of its lanes themselves.
                         let any = *self.f.inst(i.a);
                         let group = self.chunked && self.group_dec[self.cur_block];
-                        let c = if any.op == O::Any && self.w >= 4 && !group { self.any_nonzero(any.a) } else { c };
+                        let c = if any.op == O::Any && !self.reloaded.contains(&(self.region, i.a)) && self.w >= 4 && !group { self.any_nonzero(any.a) } else { c };
                         self.b.ins().brif(c, self.blocks[i.b as usize], &[], self.blocks[i.c as usize], &[]);
                     }
                 }

@@ -18,6 +18,7 @@
 //! reader that finds neither decodes the stored tape. New paths are pushed in chunks (`push`), so
 //! a cold scan holds a chunk's tapes, not the scope's.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::facts::core::FactsIn;
 use super::Graph;
 use super::core::{self, Facts};
@@ -350,7 +351,7 @@ impl Families {
         }
         let parsed = crate::code_rule_dsl::logic::profile::on_cores(|| {
             sources
-                .into_par_iter()
+                .into_par_iter().carried()
                 .map(|(source_id, language, source)| {
                     let parse = tape::Grammar::new(language).map_err(StoreError::Invalid).map(|grammar| TapeImage::parse(&grammar, &source, &|| false));
                     parse.map(|parse| (source_id, (source, parse)))

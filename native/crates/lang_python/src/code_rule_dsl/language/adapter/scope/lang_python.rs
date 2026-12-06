@@ -34,6 +34,11 @@ impl ScopeRules for Python {
         root: &Node<'_, D>,
         reading: Reading,
     ) -> Result<(), BuildError> {
+        // A tape's document is read directly (`tape::direct`): its nodes' numbers and codes, not ast-grep's nodes.
+        let doc: &dyn std::any::Any = root.get_doc();
+        if let Some(tape) = doc.downcast_ref::<crate::code_rule_dsl::tape::TapeDoc>() {
+            return tape.direct(Direct { builder, at: root.node_id() as u32, reading });
+        }
         python::visit(builder, root, reading)
     }
 
@@ -193,5 +198,22 @@ impl ScopeRules for Python {
             | ScopeFeature::Filter(_)
             | ScopeFeature::SameImport => Ok(()),
         }
+    }
+}
+
+/// Python's scope visit of the subtree at `at`, over a tape read directly.
+struct Direct<'b, 'd> {
+    builder: &'b mut Builder<'d>,
+    at: u32,
+    reading: Reading,
+}
+
+impl rerail_lang::code_rule_dsl::tape::direct::OnDirect for Direct<'_, '_> {
+    type Out = Result<(), BuildError>;
+    fn on<T: rerail_lang::code_rule_dsl::tape::direct::Tape>(
+        self,
+        root: rerail_lang::code_rule_dsl::tape::direct::TNode<'_, T>,
+    ) -> Self::Out {
+        python::visit(self.builder, &root.node(self.at), self.reading)
     }
 }

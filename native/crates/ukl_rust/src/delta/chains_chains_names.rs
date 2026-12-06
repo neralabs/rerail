@@ -21,12 +21,12 @@ pub unsafe fn chains_names_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "chains_names: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 71168);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 71680);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (8, 2560, 8, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(3, 768, 24, true, false), (4, 1536, 8, true, true), (7, 2304, 8, false, true), (8, 2560, 8, false, true), (20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8ff4752f0244fde8(cx);
+		i8a68da351f0e6b93(cx);
 	}
 }

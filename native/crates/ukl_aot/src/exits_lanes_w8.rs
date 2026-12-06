@@ -168,12 +168,15 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..8 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -207,8 +210,8 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 	let mut v11: u64;
 	let mut v12: u32;
 	let mut v16: R<2>;
-	let mut v17: u32;
-	let mut v32: i32;
+	let mut v19: u32;
+	let mut v33: i32;
 	let mut v34: u32;
 	let mut v36: u32;
 	let mut v39: u32;
@@ -360,8 +363,8 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 		v11 = (*cx.argv.add(6) as *const u64).read_unaligned();
 		v12 = (*cx.argv.add(7) as *const u32).read_unaligned();
 		v16 = R([vdupq_n_u32(0); 2]);
-		v17 = 0u32;
-		v32 = 0i32;
+		v19 = 0u32;
+		v33 = 0i32;
 		v34 = (((v10 as u64)) as *const u32).read_unaligned();
 		v36 = (((v10.wrapping_add(4u64) as u64)) as *const u32).read_unaligned();
 		if ((v11 != 0)) {
@@ -402,7 +405,7 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 			v83 = add64(splat64(v9 as u64), mul64(cat_w(v80, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 			if v74 {
 				if ((0u32 < v36)) {
-					(v86, v87, v88, v89) = (v73, 0u32, splat(v17 as u32), v16);
+					(v86, v87, v88, v89) = (v73, 0u32, splat(v19 as u32), v16);
 					'l17: loop {
 						v93 = (((base_on(&v86, (v6.wrapping_add((((v87 as u64)).wrapping_mul(4u64))) as u64)) as u64)) as *const u32).read_unaligned();
 						v95 = ceq_r(splat(v93 as u32), v79);
@@ -431,11 +434,11 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						}
 					}
 				} else {
-					(v102, v103) = (v16, splat(v17 as u32));
+					(v102, v103) = (v16, splat(v19 as u32));
 					break 'b16;
 				}
 			} else {
-				(v102, v103) = (v16, splat(v17 as u32));
+				(v102, v103) = (v16, splat(v19 as u32));
 				break 'b16;
 			}
 		}
@@ -544,7 +547,7 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						(v220, v221, v222, v223, v224) = (v195, 0u32, 0u32, 0u32, v198);
 						break 'b48;
 					} else {
-						(v220, v221, v222, v223, v224) = (v16, v17, v17, v17, splat(1u32 as u32));
+						(v220, v221, v222, v223, v224) = (v16, v19, v19, v19, splat(1u32 as u32));
 						break 'b48;
 					}
 				}
@@ -622,7 +625,7 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 							v313 = 5u32.wrapping_mul(v69).wrapping_add(3u32).checked_rem(v36).unwrap_or(0);
 							if v304 {
 								if ((0u32 < v36)) {
-									(v325, v326, v327, v328) = (v303, 0u32, splat(v32 as u32), v16);
+									(v325, v326, v327, v328) = (v303, 0u32, splat(v33 as u32), v16);
 									'l66: loop {
 										'b69: {
 											v329 = 2u32.wrapping_mul(v326);
@@ -682,11 +685,11 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 										}
 									}
 								} else {
-									(v336, v337) = (v16, splat(v32 as u32));
+									(v336, v337) = (v16, splat(v33 as u32));
 									break 'b65;
 								}
 							} else {
-								(v336, v337) = (v16, splat(v32 as u32));
+								(v336, v337) = (v16, splat(v33 as u32));
 								break 'b65;
 							}
 						}
@@ -724,8 +727,8 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 	let mut v11: u64;
 	let mut v12: u32;
 	let mut v16: R<2>;
-	let mut v17: u32;
-	let mut v32: i32;
+	let mut v19: u32;
+	let mut v33: i32;
 	let mut v34: u32;
 	let mut v36: u32;
 	let mut v39: u32;
@@ -876,8 +879,8 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 		v11 = (*cx.argv.add(6) as *const u64).read_unaligned();
 		v12 = (*cx.argv.add(7) as *const u32).read_unaligned();
 		v16 = R([vdupq_n_u32(0); 2]);
-		v17 = 0u32;
-		v32 = 0i32;
+		v19 = 0u32;
+		v33 = 0i32;
 		v34 = (((v10 as u64)) as *const u32).read_unaligned();
 		v36 = (((v10.wrapping_add(4u64) as u64)) as *const u32).read_unaligned();
 		if ((v11 != 0)) {
@@ -917,7 +920,7 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 			v82 = add64(splat64(v9 as u64), mul64(cat_w(v79, R([vdupq_n_u32(0); 2])), splat64(4u64 as u64)));
 			if v73 {
 				if ((0u32 < v36)) {
-					(v85, v86, v87, v88) = (v72, 0u32, splat(v17 as u32), v16);
+					(v85, v86, v87, v88) = (v72, 0u32, splat(v19 as u32), v16);
 					'l17: loop {
 						v92 = (((base_on(&v85, (v6.wrapping_add((((v86 as u64)).wrapping_mul(4u64))) as u64)) as u64)) as *const u32).read_unaligned();
 						v94 = ceq_r(splat(v92 as u32), v78);
@@ -946,11 +949,11 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						}
 					}
 				} else {
-					(v101, v102) = (v16, splat(v17 as u32));
+					(v101, v102) = (v16, splat(v19 as u32));
 					break 'b16;
 				}
 			} else {
-				(v101, v102) = (v16, splat(v17 as u32));
+				(v101, v102) = (v16, splat(v19 as u32));
 				break 'b16;
 			}
 		}
@@ -1059,7 +1062,7 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						(v219, v220, v221, v222, v223) = (v194, 0u32, 0u32, 0u32, v197);
 						break 'b48;
 					} else {
-						(v219, v220, v221, v222, v223) = (v16, v17, v17, v17, splat(1u32 as u32));
+						(v219, v220, v221, v222, v223) = (v16, v19, v19, v19, splat(1u32 as u32));
 						break 'b48;
 					}
 				}
@@ -1137,7 +1140,7 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 							v312 = 5u32.wrapping_mul(v69).wrapping_add(3u32).checked_rem(v36).unwrap_or(0);
 							if v303 {
 								if ((0u32 < v36)) {
-									(v324, v325, v326, v327) = (v302, 0u32, splat(v32 as u32), v16);
+									(v324, v325, v326, v327) = (v302, 0u32, splat(v33 as u32), v16);
 									'l66: loop {
 										'b69: {
 											v328 = 2u32.wrapping_mul(v325);
@@ -1197,11 +1200,11 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 										}
 									}
 								} else {
-									(v335, v336) = (v16, splat(v32 as u32));
+									(v335, v336) = (v16, splat(v33 as u32));
 									break 'b65;
 								}
 							} else {
-								(v335, v336) = (v16, splat(v32 as u32));
+								(v335, v336) = (v16, splat(v33 as u32));
 								break 'b65;
 							}
 						}

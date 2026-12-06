@@ -107,33 +107,28 @@
         assert_eq!(Syms::default().columns(COVERED, 2), Some(vec![false, false]));
     }
 
+    /// AD-017: a document's key is its path's in the store's registry, the same each time it is asked, whatever other
+    /// paths are asked with it.
     #[test]
     fn keys_are_stable() {
+        let registry = crate::content_store::guest_keys::GuestKeys::in_memory();
         let paths = ["a.py".to_owned(), "b/c.py".to_owned()];
-        let keys = doc_keys(&paths);
-        assert_eq!(keys, doc_keys(&paths));
-        assert_eq!(doc_keys(&paths[1..]), keys[1..], "a key does not depend on the other paths");
+        let keys = doc_keys(&registry, &paths);
+        assert_eq!(keys, doc_keys(&registry, &paths));
+        assert_eq!(doc_keys(&registry, &paths[1..]), keys[1..], "a key does not depend on the other paths");
         assert!(keys.iter().all(|&k| (1..1 << 30).contains(&k)));
         assert_eq!(document_of(keys[0] << 32 | 9), keys[0]);
         assert_eq!(document_of(keys[1]), keys[1]);
     }
 
-    /// Decision 0729 step 5 ("keep probing, sorted"): a key is its path's hash, whatever order the run lists its paths
-    /// in; of two paths of one hash, the lesser keeps it and the other moves, to a key that is no other path's hash.
+    /// AD-017: keys are dense, numbered from 1 as the registry first sees their paths, a run's new paths in path order
+    /// whatever order the run lists them in; a path seen later takes the next, and the earlier keep theirs.
     #[test]
-    fn colliding_paths_are_keyed_in_path_order() {
-        let alone = |p: &str| doc_keys(&[p.to_owned()])[0];
-        let mut seen = std::collections::HashMap::new();
-        let (a, b) = (0..400_000)
-            .map(|i| format!("m{i}.py"))
-            .find_map(|p| seen.insert(alone(&p), p.clone()).map(|q| if q < p { (q, p) } else { (p, q) }))
-            .expect("two paths of one hash");
-        let other = "z/other.py".to_owned();
-        let forward = doc_keys(&[a.clone(), b.clone(), other.clone()]);
-        let backward = doc_keys(&[other.clone(), b.clone(), a.clone()]);
-        assert_eq!(forward[0], alone(&a), "the lesser path keeps its hash");
-        assert_ne!(forward[1], forward[0]);
-        assert_eq!((forward[0], forward[1], forward[2]), (backward[2], backward[1], backward[0]), "the keys do not follow the order of the paths");
-        assert_eq!(forward[2], alone(&other), "a path of its own hash keeps it");
-        assert_eq!(doc_keys(&[b.clone()])[0], alone(&b), "alone, the other path has its own hash");
+    fn keys_are_numbered_densely_in_path_order() {
+        let forward = crate::content_store::guest_keys::GuestKeys::in_memory();
+        let backward = crate::content_store::guest_keys::GuestKeys::in_memory();
+        let (a, b, c) = ("a.py".to_owned(), "m/b.py".to_owned(), "z.py".to_owned());
+        assert_eq!(doc_keys(&forward, &[a.clone(), b.clone(), c.clone()])[..], [1, 2, 3]);
+        assert_eq!(doc_keys(&backward, &[c.clone(), b.clone(), a.clone()])[..], [3, 2, 1], "the keys do not follow the order of the paths");
+        assert_eq!(doc_keys(&forward, &["0.py".to_owned(), b.clone()])[..], [4, 2], "a new path takes the next key");
     }

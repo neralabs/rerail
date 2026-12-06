@@ -168,12 +168,15 @@ unsafe fn zrowg(t: [u64; 32], k: &R<8>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..32 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -377,7 +380,7 @@ unsafe fn b0_mix_lanes_p(cx: Cx, k: R<8>) {
 				}
 			}
 			v117 = add64(splat64(v2 as u64), v57);
-			{ let i = words8(v49); stj_u32(v53, add_r(v85, v116), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v53, add_r(v85, v116), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return;
 		}
 	} else {
@@ -566,7 +569,7 @@ unsafe fn b0_mix_lanes_f(cx: Cx) {
 				}
 			}
 			v116 = add64(splat64(v2 as u64), v56);
-			{ let i = words8(v49); stj_u32(v52, add_r(v84, v115), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+			stj_u32(v52, add_r(v84, v115), |j| ((0u64.wrapping_add((v2 as u64))).wrapping_add(((((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64)) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 			return;
 		}
 	} else {

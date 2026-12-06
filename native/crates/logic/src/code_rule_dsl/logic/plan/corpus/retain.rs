@@ -24,6 +24,7 @@
 //! waves and readers built), and put back into the next run as a native relation (`adopt`), read in place; an input
 //! is kept as its source.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 /// A source's rows where they lie, digested and lent to a keep: the planner's (`plan::source_rows`).
 pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::plan::source_rows::{SourceRows, digest, each_row};
@@ -1443,7 +1444,7 @@ impl Source for Renamed {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.0.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.0.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -2314,7 +2315,7 @@ pub(in crate::code_rule_dsl) fn base_stats(store: &ContentStore, space: [u8; 32]
 /// A blob kept as words (`BlockFlat::of_bytes`: its length, then its bytes eight to a word) read as bytes where it
 /// lies (`statkeep::ReadAt`): `n` bytes from word 1 of column 0.
 struct WordBytes<'a> {
-    words: &'a rerail_blocks::packed::Packed,
+    words: rerail_blocks::packed::PackedRows<'a>,
     n: usize,
 }
 
@@ -2741,7 +2742,7 @@ impl Source for Traced {
     fn range_upper_compatible(&self, lower: usize, upper: usize) -> bool {
         self.inner.range_upper_compatible(lower, upper)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
         self.inner.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -3333,7 +3334,7 @@ impl Retained {
             // In the run and under the span open here, on whichever thread runs it: rayon's loops carry neither.
             let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                whole.into_par_iter().filter_map(|(rel, k)| {
+                whole.into_par_iter().carried().filter_map(|(rel, k)| {
                     let _in = carry.enter();
                     let _span = crate::code_rule_dsl::logic::profile::span_at(carry.under(), || "a relation's rows, digested".into());
                     if k.rel.levels_shape().2 {
@@ -3555,9 +3556,14 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
             }
             None if !changed.is_empty() => {
                 let (ids, ranges) = picked_ids(source.as_ref(), g, &changed, &granule);
+                // Where the picked rows are most of the source's (a cold run's every granule): each granule's read by id
+                // where they lie, or, from a source that cannot, its columns decoded once, whole, for all its granules'
+                // puts (`PickedRows::whole`).
+                let picked: usize = ranges.iter().map(|(_, (lo, hi))| (hi - lo) as usize).sum();
+                let whole = (2 * picked >= source.len()).then(|| Arc::new(std::sync::OnceLock::new()));
                 for (part, (lo, hi)) in ranges {
                     written += (hi - lo) as usize;
-                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO) };
+                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO), whole: whole.clone() };
                     kept.push(kept_picked(name, part, types.clone(), Box::new(picked)));
                 }
             }
@@ -3584,7 +3590,7 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
         // In the run, on whichever thread runs it: its frames' placement reads the machine's device memory.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
         let done: Vec<Option<(u64, usize)>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            rest.par_iter().map(|&k| {
+            rest.par_iter().carried().map(|&k| {
                 let _in = carry.enter();
                 let (rel, source) = &inputs[k];
                 one_input(rel, source)
@@ -3672,6 +3678,12 @@ struct PickedRows {
     hi: u32,
     width: usize,
     memo: std::sync::atomic::AtomicU32,
+    /// Where the granules pick most of the source's rows: each granule's read by id where they lie (`gather_in`, a
+    /// run of ids a chunk found once for every column), or, from a source that cannot, its columns decoded whole,
+    /// column `c`'s rows at `[c * len..][..len]`, shared by the relation's granules and decoded by the first of them
+    /// written. A granule's rows lie in short runs (about 10 rows) scattered over the source: read as ranges, each run
+    /// cost every column a chunk found and a decoder set up, about 40 cycles a value.
+    whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>,
 }
 
 impl crate::content_store::kept_facts::KeptPicked for PickedRows {}
@@ -3727,6 +3739,75 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
         let mut idv = vec![0i64; n];
         self.ids.read_range(0, self.lo, &mut idv);
+        // `RERAIL_KEPT_GATHER_CHECK` (a check, not a mode): every granule gathered, or copied from the whole decode,
+        // and read by ranges too, the two asserted equal.
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
+        if let Some(whole) = &self.whole {
+            // Where the granules pick most of the source's rows: each read by id where it lies (`Source::gather_in`,
+            // a source of rows reading each column's chunks in place), nothing decoded but the rows picked; a source
+            // that cannot (its rows made as they are read) decoded whole once, and each granule's copied from that.
+            if !check {
+                let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
+                if self.source.gather_in(&ids32, &cols, out, n, 0) {
+                    return;
+                }
+            }
+            let len = self.source.len();
+            // Not cleared first (a large allocation's clearing was half the decode's time, m3): `columns_in` writes
+            // each of the `width` columns' `len` values (its range `0..len` at stride `len`) before any is read.
+            let w = whole.get_or_init(|| written(len * self.width, |w| self.source.columns_in(0..len, &cols, w, len, 0)));
+            for (c, o) in out.chunks_exact_mut(n).enumerate() {
+                let col = &w[c * len..][..len];
+                for (o, &id) in o.iter_mut().zip(&idv) {
+                    *o = col[id as usize];
+                }
+            }
+            if check {
+                let mut by_ranges = vec![0i64; out.len()];
+                self.by_ranges(&idv, &cols, &mut by_ranges);
+                assert!(out == &by_ranges[..], "a granule copied from the whole decode reads as by ranges ({n} rows)");
+            }
+            return;
+        }
+        // Rows in runs of a few consecutive ids (a granule's rows scattered among the relation's, an owner's few
+        // together): every row at once by its id, where the source's rows lie as columns (`Source::gather_in`), for
+        // a range read of a run of one or two rows found its part and decoded its chunk again for each. Longer runs
+        // read as ranges (below), a chunk decoded once for many rows.
+        const FEW: usize = 4;
+        let runs = 1 + idv.windows(2).filter(|w| w[1] != w[0] + 1).count();
+        if n < FEW * runs || check {
+            let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
+            if self.source.gather_in(&ids32, &cols, out, n, 0) {
+                if check {
+                    let mut by_ranges = vec![0i64; out.len()];
+                    self.by_ranges(&idv, &cols, &mut by_ranges);
+                    assert!(out == &by_ranges[..], "a granule gathered by id reads as by ranges ({n} rows, {runs} runs)");
+                }
+                return;
+            }
+        }
+        self.by_ranges(&idv, &cols, out);
+    }
+}
+
+/// `m` values, not cleared first: `fill` writes every one of them before anything reads them (its contract).
+fn written(m: usize, fill: impl FnOnce(&mut [i64])) -> Vec<i64> {
+    let mut w: Vec<std::mem::MaybeUninit<i64>> = Vec::with_capacity(m);
+    // SAFETY: room for `m`; a `MaybeUninit` needs no value.
+    unsafe { w.set_len(m) };
+    // SAFETY: the room's `m` values as `i64`s (one layout), each written by `fill` before any read.
+    fill(unsafe { std::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<i64>(), m) });
+    let mut w = std::mem::ManuallyDrop::new(w);
+    // SAFETY: the same allocation, its `m` values written; `MaybeUninit<i64>` has `i64`'s layout.
+    unsafe { Vec::from_raw_parts(w.as_mut_ptr().cast::<i64>(), m, w.capacity()) }
+}
+
+impl PickedRows {
+    /// Rows `idv` (ids) into `out`'s columns, each run of consecutive ids a range of the source
+    /// (`Source::columns_in`: where they lie, a column a range, for a source of rows; a walk of its rows for a view).
+    fn by_ranges(&self, idv: &[i64], cols: &[usize], out: &mut [i64]) {
+        let n = idv.len();
         let id = |j: usize| idv[j] as usize;
         let mut j = 0;
         while j < n {
@@ -3734,9 +3815,7 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
             while e < n && id(e) == first + (e - j) {
                 e += 1;
             }
-            // The run's rows into their columns (`Source::columns_in`: where they lie, a column a range, for a
-            // source of rows; a walk of its rows for a view).
-            self.source.columns_in(first..first + (e - j), &cols, out, n, j);
+            self.source.columns_in(first..first + (e - j), cols, out, n, j);
             j = e;
         }
     }
@@ -3747,6 +3826,8 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
 struct LentRel {
     rel: Arc<InRel>,
     block: crate::code_rule_dsl::facts::rows::InBlock,
+    /// The block its chain's far base lies in (`InBlock::far`), held with it.
+    far: Option<Arc<crate::code_rule_dsl::facts::rows::Facts>>,
 }
 
 impl KeptRows for LentRel {
@@ -3759,6 +3840,12 @@ impl KeptRows for LentRel {
     fn levels(&self) -> &[u32] {
         self.rel.levels()
     }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.rel.laid()
+    }
+    fn far(&self) -> Option<&rerail_blocks::block::Block> {
+        self.far.as_deref().map(|f| &*f.block)
+    }
 }
 
 /// `rel`'s entry: its rows lent whole, dead ones too, its dead bits and levels beside them (`LentRel`). `None` for a
@@ -3767,7 +3854,8 @@ impl KeptRows for LentRel {
 /// unkept, so the next run derived it again.
 pub(in crate::code_rule_dsl) fn kept_rows(name: &KeptRel, digest: u64, reads: Vec<(String, u64)>, types: Vec<u8>, rel: &Arc<InRel>) -> Option<KeptPut> {
     let block = rel.rows_in_block()?;
-    Some(KeptPut { rel: name.name.clone(), ident: name.ident, part: DOCS_PART, digest, reads, types, what: KeptWhat::Rows(Box::new(LentRel { rel: Arc::clone(rel), block })) })
+    let far = block.far();
+    Some(KeptPut { rel: name.name.clone(), ident: name.ident, part: DOCS_PART, digest, reads, types, what: KeptWhat::Rows(Box::new(LentRel { rel: Arc::clone(rel), block, far })) })
 }
 
 /// `rel`'s entry, whatever it holds: its rows lent whole where they lie in a block (`kept_rows`), or, for a relation

@@ -10,6 +10,7 @@
 
 pub mod catalogue;
 pub mod chain;
+pub mod cones;
 pub mod counters;
 pub mod generate;
 pub mod layout;
@@ -70,7 +71,11 @@ pub struct Wave {
     /// The engine of the device that ran it (`device`: the CPU device's is the program): its working memory laid out
     /// for that one. None in a capture that does not name it.
     pub device: Option<Engine>,
-    /// The program's `ProgP`: its phases, its chain's dispatches, the phases its walk takes, 0.
+    /// Whether its device's groups shared plain data within a dispatch (`shares`; a capture that does not say did).
+    /// Where they did not, a phase's finisher ran in a dispatch of its own (`UKL_CHAIN_LATER`): its chain's own words
+    /// (`chain_words`) are not a sharing engine's.
+    pub shares: bool,
+    /// The program's `ProgP`: its phases, its chain's dispatches, the phases its walk takes, its chain's stamp.
     pub args: [u32; 4],
     /// Each dispatch's groups' three words, as byte offsets into its control words.
     pub offsets: Vec<u64>,
@@ -105,13 +110,14 @@ impl Wave {
     pub fn read(dir: &Path) -> io::Result<Wave> {
         let text = read_named(&dir.join("wave.txt")).and_then(|b| String::from_utf8(b).map_err(|e| bad(format!("wave.txt: {e}"))))?;
         let root = dir.parent().and_then(Path::parent).ok_or_else(|| bad(format!("{}: not in a capture's w/", dir.display())))?.to_path_buf();
-        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), blocks: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new() };
+        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, shares: true, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), blocks: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new() };
         let num = |s: &str| s.parse::<u64>().map_err(|e| bad(format!("{}: {s}: {e}", dir.display())));
         for line in text.lines() {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "capture" => {}
                 "format" => w.format = num(rest)? as u32,
+                "shares" => w.shares = rest.trim() != "0",
                 "device" => w.device = Some(Engine::named(rest.trim()).map_err(bad)?),
                 "args" => {
                     for (i, a) in rest.split(' ').enumerate().take(4) {
@@ -361,7 +367,9 @@ fn read_runs(path: &Path, mut put: impl FnMut(usize, &[u8])) -> io::Result<()> {
 
 /// A region's memory in the lab: a reservation of its own (fresh pages read as zero), or a block mapped from a file.
 pub enum Mem {
-    Reserved { p: *mut u8, len: usize },
+    /// Its pages, found by their addresses while it lives (`held`, a ledger as a pool's lease has): a launch that binds
+    /// them (the `metal` engine's) holds them as it holds an engine's blocks (decision 0491 step 2).
+    Reserved { p: *mut u8, len: usize, held: Option<rerail_blocks::ledger::Tracked<()>> },
     Mapped(Block),
     /// A range of region `parent`'s memory (`Region::within`), at `at` there.
     Within { p: *mut u8, len: usize, parent: usize, at: usize },
@@ -370,7 +378,8 @@ pub enum Mem {
 impl Mem {
     fn reserve(len: usize) -> Mem {
         let len = len.max(1).next_multiple_of(PAGE);
-        Mem::Reserved { p: rerail_blocks::mem::reserve(len), len }
+        let p = rerail_blocks::mem::reserve(len);
+        Mem::Reserved { p, len, held: Some(rerail_blocks::ledger::Tracked::new((), p, len)) }
     }
 
     pub fn base(&self) -> usize {
@@ -388,7 +397,7 @@ impl Mem {
     }
 
     fn write(&self, at: usize, bytes: &[u8]) {
-        let (Mem::Reserved { p, len } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
+        let (Mem::Reserved { p, len, .. } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
         assert!(at + bytes.len() <= *len, "a write past a region: {at} + {} of {len}", bytes.len());
         // SAFETY: within the reservation, which only the lab's thread touches while it is loaded.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(at), bytes.len()) };
@@ -403,7 +412,9 @@ impl Mem {
 
 impl Drop for Mem {
     fn drop(&mut self) {
-        if let Mem::Reserved { p, len } = self {
+        if let Mem::Reserved { p, len, held } = self {
+            // Its ledger first: nothing finds the pages by their addresses once they are released.
+            drop(held.take());
             // SAFETY: the reservation's, released once, nothing reading it after.
             unsafe { rerail_blocks::mem::release(*p, *len) };
         }
@@ -527,7 +538,12 @@ impl Loaded {
                 continue;
             }
             // A block's ranges laid out in it (`Region::within`) are compared as their own regions, each by its role.
-            let ranges: Vec<(usize, usize)> = self.wave.regions.iter().filter_map(|c| c.within.as_ref().filter(|(p, _)| *p == r.name).map(|&(_, at)| (at, at + c.len))).collect();
+            let mut ranges: Vec<(usize, usize)> = self.wave.regions.iter().filter_map(|c| c.within.as_ref().filter(|(p, _)| *p == r.name).map(|&(_, at)| (at, at + c.len))).collect();
+            // A launch whose groups did not share within a dispatch took dispatches of their own to finish its phases:
+            // its chain's own words are its own (`chain_words`), what it made held all the same.
+            if !self.wave.shares && r.role == "ctl" {
+                ranges.extend(self.wave.chain_words());
+            }
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {
                 let got = m.bytes(at, want.len());
@@ -936,6 +952,14 @@ impl Engine {
 }
 
 impl Wave {
+    /// Its control words' byte ranges that are its chain's own, not what it makes: the dispatch it is at (`ctl[1]`),
+    /// the dispatches its programs took (`ctl[8]`), and each dispatch's groups (from word `10 + 2 * phases`, `join_run`'s
+    /// `slot`). An engine that finishes a phase in the dispatch that ran it takes fewer (`shares`).
+    pub fn chain_words(&self) -> Vec<(usize, usize)> {
+        let slot = 4 * (10 + 2 * self.args[0] as usize);
+        vec![(4, 8), (32, 36), (slot, usize::MAX)]
+    }
+
     /// Its directory's name: the process and capture number (`<pid>-<id>`).
     pub fn name(&self) -> String {
         self.dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())

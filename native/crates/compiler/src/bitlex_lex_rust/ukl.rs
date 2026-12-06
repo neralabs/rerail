@@ -1762,8 +1762,8 @@ UKL_DEFINE_KERNEL(tier1, {p}carry,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_CARRY);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_CARRY __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}count,
@@ -1775,8 +1775,8 @@ UKL_DEFINE_KERNEL(tier1, {p}count,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_COUNT);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_COUNT __UKL_ARGS);
 }}
 
 // The masks' shape's (`<ukl/warp.h>`'s `UKL_T1_SHAPE` 2) chunks' first records (`<ukl/lex_run.h>`'s BASES).
@@ -1789,8 +1789,8 @@ UKL_DEFINE_KERNEL(tier1, {p}bases,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_BASES);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_BASES __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write,
@@ -1802,8 +1802,8 @@ UKL_DEFINE_KERNEL(tier1, {p}write,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write_g,
@@ -1818,10 +1818,10 @@ UKL_DEFINE_KERNEL(tier1, {p}write_g,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_G);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
     r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
     r.gst = gst + (UKL_T1_STAGE ? (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES : 0u);
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE_G __UKL_ARGS);
 }}
 
 UKL_DEFINE_KERNEL(tier1, {p}write_l,
@@ -1835,9 +1835,9 @@ UKL_DEFINE_KERNEL(tier1, {p}write_l,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_L);
+    ukl_lex_file(&r, files + 6u * file, blk, meet);
     r.stage = stage + lid * UKL_LEX_RING;
-    ukl_lex_thread(&r, gid __UKL_ARGS);
+    ukl_lex_thread(&r, gid, UKL_LEX_PH_WRITE_L __UKL_ARGS);
 }}
 "#
     );
@@ -2077,6 +2077,228 @@ fn short_prefix(rest: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Part 2b in structural form (`<ukl/part2_struct.h>`, decision 0726 §48): its sibling tables, from the step table, and
+/// its kernel. A record's place, among its level's records (its siblings: a level opened between two is the record
+/// that opens it, which steps its level to its kind's return place), is fixed by its level's kind and the two records
+/// before it: `S2_START` each kind's first record's place (the root's the walk's start), `S2_ID` a record's label (its
+/// byte's class, the next record's, whether it bears a token) as the step it is, `S2_LB` the place after two such
+/// steps from any place of the kind (the first a level's start where the record is its level's second), the places'
+/// count where none. An error where two records do not fix it.
+#[allow(clippy::too_many_lines)]
+fn sibling_tables(lines: &[&str], p: &str) -> Result<String, String> {
+    let why = |w: String| format!("Part 2b's sibling tables: {w}");
+    let arr = |name: &str| -> Result<Vec<u32>, String> {
+        let r = lines.iter().find_map(|l| l.strip_prefix(&format!("pub static {name}: ["))).ok_or_else(|| why(format!("no `{name}`")))?;
+        let r = r.split_once("= [").and_then(|(_, r)| r.strip_suffix("];")).ok_or_else(|| why(format!("`{name}`")))?;
+        r.split(", ")
+            .map(|v| {
+                let v = v.replace('_', "");
+                v.strip_prefix("0x").map_or_else(|| v.parse().ok(), |h| u32::from_str_radix(h, 16).ok()).ok_or_else(|| why(format!("`{name}`'s `{v}`")))
+            })
+            .collect()
+    };
+    let konst = |n: &str| -> Result<usize, String> {
+        lines.iter().find_map(|l| l.strip_prefix(&format!("pub const {n}: usize = ")).and_then(|v| v.trim_end_matches(';').parse().ok())).ok_or_else(|| why(format!("no `{n}`")))
+    };
+    let cont: Vec<usize> = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("pub const STEP_CONT: &[u8] = &[").and_then(|r| r.strip_suffix("];")))
+        .ok_or_else(|| why("no `STEP_CONT`".into()))?
+        .split(", ")
+        .map(|v| v.parse().map_err(|_| why(format!("`STEP_CONT`'s `{v}`"))))
+        .collect::<Result<_, _>>()?;
+    let (table, class, bracket) = (arr("STEP_TABLE")?, arr("STEP_CLASS")?, arr("BRACKET")?);
+    let (c, places, kinds) = (konst("STEP_CLASSES")?, konst("STEP_PLACES")?, cont.len());
+    let (root, pop, op_open, op_token) = (kinds - 1, 63usize, 3u32, 5u32);
+    // Each class's bracket: an opener's kind, a closer's kind (every byte of a bracket's class that bracket).
+    let (mut opens, mut closes) = (vec![None; c], vec![None; c]);
+    for (b, &code) in bracket.iter().enumerate() {
+        let cl = class[b] as usize;
+        if code == 0 {
+            if opens[cl].is_some() || closes[cl].is_some() {
+                return Err(why(format!("class {cl} is a bracket's and not")));
+            }
+            continue;
+        }
+        let k = Some(((code - 1) >> 1) as usize);
+        let (mine, other) = if (code - 1) & 1 != 0 { (&mut opens, &closes) } else { (&mut closes, &opens) };
+        if mine[cl].is_some_and(|x| Some(x) != k) || other[cl].is_some() {
+            return Err(why(format!("class {cl} is two brackets'")));
+        }
+        mine[cl] = k;
+    }
+    // The classes a token can start at (`TOKEN_FIRSTS`' bytes'): a record of another bears none.
+    let mut bears = vec![false; c];
+    let firsts = lines.iter().find_map(|l| l.strip_prefix("pub const TOKEN_FIRSTS: &[(u8, u8)] = &[").and_then(|r| r.strip_suffix("];"))).ok_or_else(|| why("no `TOKEN_FIRSTS`".into()))?;
+    for pair in firsts.split("), ") {
+        let (lo, hi) = pair.trim_matches(|ch| ch == '(' || ch == ')').split_once(", ").ok_or_else(|| why(format!("`TOKEN_FIRSTS`' `{pair}`")))?;
+        let byte = |v: &str| u8::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| why(format!("`TOKEN_FIRSTS`' `{v}`")));
+        for b in byte(lo)?..=byte(hi)? {
+            bears[class[b as usize] as usize] = true;
+        }
+    }
+    let entry = |pl: usize, cl: usize, n: usize| table[(pl * c + cl) * c + n];
+    let has = |e: u32, op: u32| (0..4).any(|i| (e >> (16 + 4 * i)) & 15 == op);
+    let labels = 2 * c * c;
+    // The step label `l` takes from place `pl` in a level of kind `k`.
+    let step = |k: usize, pl: usize, l: usize| -> Option<usize> {
+        let (cl, n, tk) = (l / 2 / c, l / 2 % c, l % 2 == 1);
+        let e = entry(pl, cl, n);
+        let nx = (e & 63) as usize;
+        if nx == places || (has(e, op_token) && !tk) || (tk && !bears[cl]) {
+            return None;
+        }
+        if opens[cl].is_some() && closes[n] != opens[cl] {
+            return has(e, op_open).then_some(cont[k]);
+        }
+        (nx < places && nx != pop).then_some(nx)
+    };
+    let mut start = vec![0usize; kinds];
+    for (k, s) in start.iter_mut().enumerate().take(root) {
+        let mut at = std::collections::BTreeSet::new();
+        for pl in 0..places {
+            for cl in (0..c).filter(|&cl| opens[cl] == Some(k)) {
+                for n in (0..c).filter(|&n| closes[n] != Some(k)) {
+                    let e = entry(pl, cl, n);
+                    if has(e, op_open) && ((e & 63) as usize) < places {
+                        at.insert((e & 63) as usize);
+                    }
+                }
+            }
+        }
+        *s = match at.len() {
+            1 => *at.first().unwrap_or(&0),
+            _ => return Err(why(format!("kind {k}'s first places {at:?}"))),
+        };
+    }
+    // Each kind's places, from its start.
+    let reach: Vec<Vec<usize>> = (0..kinds)
+        .map(|k| {
+            let mut seen = vec![false; places];
+            let mut todo = vec![start[k]];
+            seen[start[k]] = true;
+            while let Some(pl) = todo.pop() {
+                for l in 0..labels {
+                    if let Some(q) = step(k, pl, l).filter(|&q| !seen[q]) {
+                        seen[q] = true;
+                        todo.push(q);
+                    }
+                }
+            }
+            (0..places).filter(|&q| seen[q]).collect()
+        })
+        .collect();
+    // A label's id: labels of the same steps from every place of every kind are one.
+    let mut ids: Vec<usize> = Vec::new();
+    let mut reps: Vec<usize> = Vec::new();
+    let mut sigs: Vec<Vec<Option<usize>>> = Vec::new();
+    for l in 0..labels {
+        let sig: Vec<Option<usize>> = (0..kinds).flat_map(|k| (0..places).map(move |pl| (k, pl))).map(|(k, pl)| step(k, pl, l)).collect();
+        let id = sigs.iter().position(|s| *s == sig).unwrap_or_else(|| {
+            sigs.push(sig);
+            reps.push(l);
+            sigs.len() - 1
+        });
+        ids.push(id);
+    }
+    let n_ids = reps.len();
+    let mut lb = Vec::with_capacity(kinds * (n_ids + 1) * n_ids);
+    for k in 0..kinds {
+        for a in 0..=n_ids {
+            for &rb in &reps {
+                let from: Vec<usize> = if a == n_ids { vec![start[k]] } else { reach[k].iter().filter_map(|&q| step(k, q, reps[a])).collect() };
+                let mut to: Vec<usize> = from.iter().filter_map(|&q| step(k, q, rb)).collect();
+                to.sort_unstable();
+                to.dedup();
+                lb.push(match to.as_slice() {
+                    [] => places,
+                    [one] => *one,
+                    _ => return Err(why(format!("kind {k}: places {to:?} after labels {} and {rb}", if a == n_ids { "start".into() } else { reps[a].to_string() }))),
+                });
+            }
+        }
+    }
+    let list = |v: &[usize]| v.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    let of_kind: String = (0..root).map(|k| format!("k == {k}u ? {}u : ", start[k])).collect();
+    Ok(format!(
+        r#"
+// Part 2b in structural form (`<ukl/part2_struct.h>`, decision 0726 §48): a record's place by its level's kind and the
+// two records before it among its siblings (`S2_START`, `S2_ID`, `S2_LB`), its phases a thread an item between the
+// host's scans and sorts, the arrays bound by phase.
+UKL_TABLE uint8_t {p}S2_ID[{labels}] = {{{}}};
+UKL_TABLE uint8_t {p}S2_LB[{}] = {{{}}};
+UKL_INLINE uint32_t {p}s2_start(uint32_t k) {{ return {of_kind}{}u; }}
+#define UKL_S2_IDS {n_ids}u
+#define UKL_S2_START_ID {n_ids}u
+#define UKL_S2_START(k) {p}s2_start(k)
+#define UKL_S2_ID(l) ((uint32_t){p}S2_ID[l])
+#define UKL_S2_LB(k, a, b) ((uint32_t){p}S2_LB[((k) * (UKL_S2_IDS + 1u) + (a)) * UKL_S2_IDS + (b)])
+#include <ukl/part2_struct.h>
+
+UKL_DEFINE_KERNEL(tier2, {p}s2,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               RWBUFFER, uint32_t, a0,     "[n]",
+               RWBUFFER, uint32_t, a1,     "[n]",
+               RWBUFFER, uint32_t, a2,     "[n]",
+               RWBUFFER, uint32_t, a3,     "[n]",
+               RWBUFFER, uint32_t, a4,     "[n]",
+               RWBUFFER, uint32_t, a5,     "[n]",
+               RWBUFFER, uint32_t, a6,     "[n]",
+               RWBUFFER, uint32_t, a7,     "[n]",
+               RWBUFFER, uint32_t, a8,     "[n]",
+               RWBUFFER, uint32_t, a9,     "[n]",
+               RWBUFFER, uint32_t, a10,    "[n]",
+               RWBUFFER, uint32_t, a11,    "[n]",
+               RWBUFFER, uint32_t, a12,    "[n]",
+               RWBUFFER, uint32_t, a13,    "[n]",
+               RWBUFFER, uint32_t, a14,    "[n]",
+               RWBUFFER, uint32_t, a15,    "[n]",
+               GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_s2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, args.n, j, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
+                  a13, a14, a15);
+#endif
+}}
+
+// Part 2b by chunks (`<ukl/part2_chunk.h>`): a SIMD group a chunk of Part 1's, a run a round; its phase pass A (the
+// frames each run leaves open) or B (the cells).
+#include <ukl/part2_chunk.h>
+
+UKL_DEFINE_KERNEL(tier2, {p}c2,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               ROBUFFER, uint32_t, redo,   "[n]",
+               ROBUFFER, uint32_t, rpos,   "[n]",
+               ROBUFFER, uint32_t, rtok,   "[n]",
+               RWBUFFER, uint32_t, hd,     "[n]",
+               SHARED,   uint32_t, sh,     UKL_C2_SHARED,
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_c2_group(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, rpos, rtok, hd, args.phase, c, lane, sh __UKL_ARGS);
+#endif
+}}
+"#,
+        list(&ids),
+        lb.len(),
+        list(&lb),
+        start[root],
+    ))
 }
 
 /// A byte class table of `lines` (`static {name}: [u8; 256]`) as tests of its runs of one class (`b` the byte): its
@@ -2640,9 +2862,13 @@ UKL_DEFINE_KERNEL(tier2, {p}b,
             print_fn_via(&lines, f, &format!("{p}{f}_P1"), "UklP1", via, p, &names, &returns, &mut fns)?;
         }
         out.push_str(&fns);
+        // The sibling tables before Part 1 (which starts each run at its place by them, `UKL_P1_LOOKBACK`), Part 2b in
+        // structural form's kernel with Part 2's.
+        let s2 = sibling_tables(&lines, p)?;
+        let (s2t, s2) = s2.split_at(s2.find("#include <ukl/part2_struct.h>").ok_or("as UKL: the sibling tables")?);
         let _ = write!(
             out,
-            r#"
+            r#"{s2t}
 // Part 1's run (`<ukl/part1_run.h>`): a SIMD group a chunk, a lane a run of records walked from every place by the
 // step's table, then a lane a place composing the chunk's runs; its phases (`UKL_P1_PH_*`) a launch each, the grid
 // the widest file's chunks by the files. `run_step` refinds the byte where a run is refused.
@@ -2744,7 +2970,7 @@ UKL_DEFINE_KERNEL(tier2, {p}p2,
     ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, args.phase, c * UKL_SIMD_WIDTH + lane, args.n * UKL_SIMD_WIDTH, lane __UKL_ARGS);
 #endif
 }}
-
+{s2}
 // The finish (`<ukl/finish_run.h>`): MAKE, F1, F2 + Z1 and Z2, a lane an item (`{p}fin`), and 16z's three, a SIMD
 // group an item with its LZ4 table in threadgroup memory (`{p}zfin`); each phase's items taken by ticket, the grid's
 // rows the files.

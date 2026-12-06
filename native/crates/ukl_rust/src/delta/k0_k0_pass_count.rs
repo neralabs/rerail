@@ -21,12 +21,12 @@ pub unsafe fn k0_pass_count_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "k0_pass_count: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 90112);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 95232);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (11, 3328, 8, true), (12, 3584, 8, true), (13, 3840, 8, true), (14, 4096, 8, true), (20, 5632, 8, true), (23, 6400, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (7, 2304, 8, true, true), (9, 2816, 8, true, true), (10, 3072, 8, true, true), (11, 3328, 8, true, true), (12, 3584, 8, true, true), (13, 3840, 8, true, true), (14, 4096, 8, true, true), (15, 4352, 8, true, true), (16, 4608, 8, true, true), (17, 4864, 8, true, true), (18, 5120, 8, true, true), (19, 5376, 8, true, true), (20, 5632, 8, true, true), (22, 6144, 8, true, true), (23, 6400, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ibf88351abc0db5ce(cx);
+		i94a5c439e5763a6e(cx);
 	}
 }

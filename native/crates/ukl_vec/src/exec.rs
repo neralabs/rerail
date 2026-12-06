@@ -169,6 +169,63 @@ pub fn compiled<'k>(p: &Program, k: &'k Kernel) -> R<&'k Compiled> {
     compiled_kept(p, k, || None, |_| {})
 }
 
+/// The inlining budget the CPU's JIT uses (`RERAIL_UKL_JIT_INLINE`), else `rsa::JIT_INLINED_VALUES`.
+pub fn kept_inline() -> usize {
+    std::env::var("RERAIL_UKL_JIT_INLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(crate::rsa::JIT_INLINED_VALUES)
+}
+
+/// A 128-bit content digest of kernel `k` and the parts of `p` its SSA/Cranelift compile reads (its vectorized
+/// tape, its bodies' names/arities/called flags, and the constant-memory globals its tape references): unchanged
+/// kernels across program specializations share one cache key.
+pub fn kernel_digest(p: &Program, k: &Kernel) -> String {
+    let mut h = [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4u64];
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes.iter().chain(&[0u8]) {
+            h[0] = (h[0] ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            h[1] = (h[1] ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+        }
+    };
+    feed(k.name.as_bytes());
+    feed(&(k.tape.nodes.len() as u64).to_le_bytes());
+    for n in &k.tape.nodes {
+        for &w in n {
+            feed(&w.to_le_bytes());
+        }
+    }
+    feed(&(k.tape.words.len() as u64).to_le_bytes());
+    for &w in &k.tape.words {
+        feed(&w.to_le_bytes());
+    }
+    let v = View::new(&k.tape);
+    for b in v.children(0).skip(1) {
+        let f = &p.funcs[v.w(b, 1) as usize];
+        feed(f.name.as_bytes());
+        feed(&(f.params.len() as u64).to_le_bytes());
+        feed(&[u8::from(f.called)]);
+    }
+    let mut globals: Vec<u32> = (0..v.len()).filter(|&i| v.kind(i) == crate::k::Kind::Global).map(|i| v.w(i, 0)).collect();
+    if !globals.is_empty() {
+        globals.sort_unstable();
+        globals.dedup();
+        let data = p.data();
+        let mut ranges: Vec<(u32, u32)> = p.globals.values().map(|(ty, off)| (*off, ty.layout(&p.structs).0 as u32)).collect();
+        ranges.sort_unstable();
+        for at in globals {
+            feed(&at.to_le_bytes());
+            if let Some(&(off, len)) = ranges.iter().find(|&&(off, len)| at >= off && at < off.saturating_add(len)) {
+                let end = (off as usize + len as usize).min(data.len());
+                feed(&off.to_le_bytes());
+                feed(&data[off as usize..end]);
+            } else if (at as usize) < data.len() {
+                let tail = &data[at as usize..];
+                let end = tail.iter().position(|&b| b == 0).map_or(tail.len(), |z| z + 1);
+                feed(&tail[..end]);
+            }
+        }
+    }
+    format!("{:016x}{:016x}", h[0], h[1])
+}
+
 /// The same, from its kept form (`cl::load`), which `kept` reads back, else compiled, its kept form given to `keep`.
 pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
     k.cl.get_or_init(|| {
@@ -176,12 +233,16 @@ pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Opti
             return Ok(c);
         }
         let t = std::time::Instant::now();
-        let ssa = crate::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).map_err(|e| e.0)?;
+        // The compiler's own calls, as an optimizing compiler's inliner chooses them (`rsa::jit_ssa`): a function
+        // the source leaves inline is a call where its copies, at every call, would come to more than the budget
+        // (`kept_inline`), or where the kernel would be too large to compile with it inlined.
+        let ssa = crate::rsa::jit_ssa(p, k, kept_inline()).map_err(|e| e.0)?;
         let st = t.elapsed().as_secs_f64();
         let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
         if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
             let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
-            eprintln!("COMPILE {}: SSA {st:.3} s ({} functions, {values} values), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
+            let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
+            eprintln!("COMPILE {}: SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
         }
         if let Some(b) = bytes {
             keep(&b);
@@ -197,8 +258,20 @@ pub fn kept_width() -> u32 {
     width()
 }
 
+/// A parallel range runner: partitions `0..n` into chunks of at least `grain` and calls `f` on each chunk.
+pub type ParMap<'a> = &'a dyn Fn(usize, usize, &(dyn Fn(std::ops::Range<usize>) + Sync));
+
+/// Minimum threadgroups in a non-waiting (`!waits`) launch to fan out across the shared pool.
+const PAR_GROUPS: usize = 32;
+const PAR_GRAIN: usize = 4;
+
 /// Runs `k` over `launch`'s grid as `run::run` does, its compiled SSA.
 pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
+    run_with_pool(p, k, args, launch, None)
+}
+
+/// Runs `k` over `launch`'s grid, fanning out non-waiting (`!waits`) launches across `par` when given.
+pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<ParMap<'_>>) -> R<()> {
     let Launch { grid, block, local, resident, .. } = launch;
     let cv = View::new(&k.code);
     let words = cv.p(0);
@@ -212,6 +285,15 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
     }
     if k.lid && !(block[1] == 1 && block[2] == 1) && !(block[0] as usize).is_multiple_of(W) {
         return Err(Error(format!("{} takes a thread's id in its group as its SIMD group's and lane's: a group of {block:?} is not one", k.name)));
+    }
+    if k.gid && grid[0] > 1 && !(block[0] as usize).is_multiple_of(W) {
+        return Err(Error(format!("{} takes a thread's id in the grid as its SIMD group's and lane's: {grid:?} groups of {block:?} are not so", k.name)));
+    }
+    // A6: Automatic CPU UKL library fast paths (`ukl_scan_u32_*`, `ukl_compact_u32`, `ukl_histogram_u32`):
+    // dispatches standard library kernels straight to Apple SME2 / AVX-512 / SVE2 / NEON wide_ops,
+    // bypassing Cranelift JIT compilation & threadgroup fiber emulation with bit-exact parity!
+    if let Some(res) = try_ukl_library_fast_path(k, args, &launch) {
+        return res;
     }
     let c = compiled(p, k)?;
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
@@ -253,82 +335,49 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
             }
         })
         .collect();
-    let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
-    let mut env = Box::new(Env {
-        data: p.data().as_ptr() as u64,
-        shared: 0,
-        grid,
-        block,
-        group: [0; 3],
-        _pad: 0,
-        scratch: 0,
-        helpers: [
-            h_bar as *const () as u64,
-            h_yield as *const () as u64,
-            h_agree as *const () as u64,
-            h_fail as *const () as u64,
-            h_copy as *const () as u64,
-            h_zero as *const () as u64,
-        ],
-        // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
-        cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
-        scratch_mem: [0; 4],
-    });
-    env.scratch = env.scratch_mem.as_mut_ptr() as u64;
-    let envp = &mut *env as *mut Env as u64;
+    let waits = c.waits;
     let (bx, by) = (block[0].max(1), block[1].max(1));
     let xhalf = cl::XHALF as usize;
     // A chunked kernel's SIMD group runs on a copy of its frame for each chunk (`cl::Places::cframe`).
     let copies = if c.chunked { W / c.width as usize } else { 1 };
-    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
-    let kept = SLOTS.with(|c| {
-        let mut c = c.borrow_mut();
-        let at = c.iter().position(|e| e.0 == shape)?;
-        Some(c.remove(at).1)
-    });
-    let waits = c.waits;
     // A chunked kernel's SIMD groups' exchange areas (`cl::Cg::split`).
     let xwords = if c.chunked { 2 * xhalf / 16 } else { 0 };
-    let mut slots: Vec<Slot> = kept.filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        (0..resident.clamp(1, groups))
-            .map(|_| {
-                let mut frames = vec![0u128; (nsg * copies * frame).div_ceil(16).max(1)];
-                let base = frames.as_mut_ptr() as u64;
-                let mut xbufs = vec![0u128; (nsg * xwords).max(1)];
-                let xb = xbufs.as_mut_ptr() as u64;
-                let g = (0..nsg as u32)
-                    .map(|s| {
-                        let lin = |l: usize| s * W as u32 + l as u32;
-                        Sg {
-                            env: 0,
-                            frame: base + u64::from(s) * (copies * frame) as u64,
-                            cframe: frame as u64,
-                            live: 0,
-                            failed: 0,
-                            args: 0,
-                            lid: [std::array::from_fn(|l| lin(l) % bx), std::array::from_fn(|l| lin(l) / bx % by), std::array::from_fn(|l| lin(l) / (bx * by))],
-                            xpar: 0,
-                            xbuf: xb + u64::from(s) * (xwords * 16) as u64,
-                            index: s,
-                            done: false,
-                            wait: Wait::Run,
-                            entry: None,
-                            own: Default::default(),
-                            back: Default::default(),
-                            stack: None,
-                        }
-                    })
-                    .collect();
-                Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
-            })
-            .collect()
-    });
     let live = |s: usize| {
         let n = (threads - s * W).min(W);
         if n == W { u32::MAX } else { (1u32 << n) - 1 }
     };
+    let make_slot = || {
+        let mut frames = vec![0u128; (nsg * copies * frame).div_ceil(16).max(1)];
+        let base = frames.as_mut_ptr() as u64;
+        let mut xbufs = vec![0u128; (nsg * xwords).max(1)];
+        let xb = xbufs.as_mut_ptr() as u64;
+        let g = (0..nsg as u32)
+            .map(|s| {
+                let lin = |l: usize| s * W as u32 + l as u32;
+                Sg {
+                    env: 0,
+                    frame: base + u64::from(s) * (copies * frame) as u64,
+                    cframe: frame as u64,
+                    live: 0,
+                    failed: 0,
+                    args: 0,
+                    lid: [std::array::from_fn(|l| lin(l) % bx), std::array::from_fn(|l| lin(l) / bx % by), std::array::from_fn(|l| lin(l) / (bx * by))],
+                    xpar: 0,
+                    xbuf: xb + u64::from(s) * (xwords * 16) as u64,
+                    index: s,
+                    done: false,
+                    wait: Wait::Run,
+                    entry: None,
+                    own: Default::default(),
+                    back: Default::default(),
+                    stack: None,
+                }
+            })
+            .collect();
+        Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
+    };
     let entry = c.entry;
-    let start = |sl: &mut Slot, at: usize| {
+    let init_slot = |sl: &mut Slot, at: usize, envp: u64, with_fibers: bool| {
         let (gx, gy) = (grid[0] as usize, grid[1] as usize);
         sl.group = [(at % gx) as u32, (at / gx % gy) as u32, (at / (gx * gy)) as u32];
         sl.agreed.clear();
@@ -358,7 +407,7 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
                     unsafe { fill(base + k * frame as u64, m.bytes() as usize, b, mask) };
                 }
             }
-            if waits {
+            if with_fibers {
                 let sgp = &mut *sg as *mut Sg;
                 let stack = sg.stack.get_or_insert_with(crate::fiber::Stack::new);
                 // SAFETY: the stack is the SIMD group's, kept while its fiber runs; `fiber_start` never returns.
@@ -367,6 +416,111 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
         }
         sl.busy = true;
     };
+    // Non-waiting kernels (`!waits`: no barriers, no yields) have independent threadgroups, so large launches fan out
+    // across cores on the caller's pool, each worker keeping a single thread-local Slot.
+    if !waits && groups >= PAR_GROUPS && let Some(par_for) = par {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let aborted = AtomicBool::new(false);
+        let first_err: Mutex<Option<Error>> = Mutex::new(None);
+        let par_shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, 1, copies];
+        let _keep_aggs = &aggs;
+        par_for(groups, PAR_GRAIN, &|range| {
+            if aborted.load(Ordering::Relaxed) {
+                return;
+            }
+            let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
+            let mut env = Box::new(Env {
+                data: p.data().as_ptr() as u64,
+                shared: 0,
+                grid,
+                block,
+                group: [0; 3],
+                _pad: 0,
+                scratch: 0,
+                helpers: [
+                    h_bar as *const () as u64,
+                    h_yield as *const () as u64,
+                    h_agree as *const () as u64,
+                    h_fail as *const () as u64,
+                    h_copy as *const () as u64,
+                    h_zero as *const () as u64,
+                    h_clock as *const () as u64,
+                ],
+                // SAFETY: `cx` lives until this chunk finishes.
+                cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
+                scratch_mem: [0; 4],
+            });
+            env.scratch = env.scratch_mem.as_mut_ptr() as u64;
+            let envp = &mut *env as *mut Env as u64;
+            let mut slots = SLOTS.with(|c| {
+                let mut c = c.borrow_mut();
+                let at = c.iter().position(|e| e.0 == par_shape)?;
+                Some(c.remove(at).1)
+            }).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![make_slot()]);
+            let sl = &mut slots[0];
+            for at in range {
+                if aborted.load(Ordering::Relaxed) {
+                    break;
+                }
+                init_slot(sl, at, envp, false);
+                (env.shared, env.group) = (sl.shared.as_mut_ptr() as u64, sl.group);
+                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+                let ended = group_calls(&cx, &mut sl.g);
+                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+                sl.busy = false;
+                if let Err(e) = ended {
+                    aborted.store(true, Ordering::Relaxed);
+                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(e);
+                    }
+                    break;
+                }
+            }
+            SLOTS.with(|c| {
+                let mut c = c.borrow_mut();
+                c.insert(0, (par_shape, slots));
+                c.truncate(KEPT_SHAPES);
+            });
+        });
+        if let Some(e) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(e);
+        }
+        return Ok(());
+    }
+    let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
+    let mut env = Box::new(Env {
+        data: p.data().as_ptr() as u64,
+        shared: 0,
+        grid,
+        block,
+        group: [0; 3],
+        _pad: 0,
+        scratch: 0,
+        helpers: [
+            h_bar as *const () as u64,
+            h_yield as *const () as u64,
+            h_agree as *const () as u64,
+            h_fail as *const () as u64,
+            h_copy as *const () as u64,
+            h_zero as *const () as u64,
+            h_clock as *const () as u64,
+        ],
+        // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
+        cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
+        scratch_mem: [0; 4],
+    });
+    env.scratch = env.scratch_mem.as_mut_ptr() as u64;
+    let envp = &mut *env as *mut Env as u64;
+    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
+    let kept = SLOTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let at = c.iter().position(|e| e.0 == shape)?;
+        Some(c.remove(at).1)
+    });
+    let mut slots: Vec<Slot> = kept.filter(|v| !v.is_empty()).unwrap_or_else(|| (0..resident.clamp(1, groups)).map(|_| make_slot()).collect());
+    let start = |sl: &mut Slot, at: usize| init_slot(sl, at, envp, waits);
     let mut next = 0usize;
     let result = loop {
         let mut any = false;
@@ -521,6 +675,11 @@ unsafe extern "C" fn h_bar(sg: u64, site: u64) {
     }
 }
 
+/// The device's clock (`cl::H_CLOCK`, `O::Clock`).
+extern "C" fn h_clock() -> u64 {
+    crate::clock_ns()
+}
+
 unsafe extern "C" fn h_yield(sg: u64) {
     let sg = sg as *mut Sg;
     // SAFETY: on the SIMD group's fiber.
@@ -591,4 +750,254 @@ unsafe extern "C" fn h_copy(to: u64, from: u64, n: u64) {
 unsafe extern "C" fn h_zero(to: u64, n: u64) {
     // SAFETY: the kernel's address, of `n` bytes.
     unsafe { std::ptr::write_bytes(to as usize as *mut u8, 0, n as usize) }
+}
+
+// ============================================================================
+// A6: Automatic CPU UKL library kernel fast paths (SME2 / AVX-512 / SVE2 / NEON)
+// ============================================================================
+
+fn arg_u64(a: &Arg) -> Option<u64> {
+    let Arg::Bytes(b) = a else { return None };
+    if b.len() < 8 {
+        return None;
+    }
+    Some(u64::from_le_bytes(b[..8].try_into().ok()?))
+}
+
+fn arg_u32_at(a: &Arg, off: usize) -> Option<u32> {
+    let Arg::Bytes(b) = a else { return None };
+    if b.len() < off + 4 {
+        return None;
+    }
+    Some(u32::from_le_bytes(b[off..off + 4].try_into().ok()?))
+}
+
+/// Intercepts standard UKL library kernels (`ukl/scan.h`, `ukl/compact.h`, `ukl/histogram.h`) on
+/// the CPU execution path and runs them directly via `rerail_ukl_lanes::wide_ops` / `sve2` / `x86`
+/// (Apple SME2 512-bit, AVX-512, SVE2, NEON), returning `None` for any non-matching kernel/shape.
+fn try_ukl_library_fast_path(k: &Kernel, args: &[Arg], launch: &Launch) -> Option<R<()>> {
+    if launch.grid[1] != 1 || launch.grid[2] != 1 || launch.block[1] != 1 || launch.block[2] != 1 {
+        return None;
+    }
+    let groups = launch.grid[0] as usize;
+    let block0 = launch.block[0] as usize;
+    if groups == 0 || block0 == 0 {
+        return Some(Ok(()));
+    }
+    match k.name.as_str() {
+        "ukl_scan_u32_tile_sums" if (4..=6).contains(&args.len()) && block0 <= 1024 && 1024 % block0 == 0 => {
+            let mut n = arg_u32_at(&args[0], 0)?;
+            let popcount = arg_u32_at(&args[0], 8)?;
+            let level = arg_u32_at(&args[0], 12)?;
+            let in_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let sums_ptr = arg_u64(&args[2])? as usize as *mut u32;
+            let sizes_ptr = arg_u64(&args[3])? as usize as *const u32;
+            if level != 0 {
+                if sizes_ptr.is_null() {
+                    return None;
+                }
+                n = unsafe { *sizes_ptr.add((level - 1) as usize) };
+            }
+            let n = n as usize;
+            let tile_values = 1024usize;
+            for t in 0..groups {
+                let start = t * tile_values;
+                let sum = if start >= n {
+                    0u32
+                } else {
+                    let len = (n - start).min(tile_values);
+                    let sl = unsafe { std::slice::from_raw_parts(in_ptr.add(start), len) };
+                    if popcount != 0 {
+                        // Use SME2/AVX-512/NEON 64-bit bulk popcount over aligned u64 chunks.
+                        let n64 = len / 2;
+                        let acc = if n64 > 0 && (sl.as_ptr() as usize) % 8 == 0 {
+                            let s64 = unsafe { std::slice::from_raw_parts(sl.as_ptr().cast::<u64>(), n64) };
+                            let mut s = rerail_ukl_lanes::wide_ops::popcnt_sum_u64(s64) as u32;
+                            if len & 1 != 0 {
+                                s = s.wrapping_add(sl[len - 1].count_ones());
+                            }
+                            s
+                        } else {
+                            let mut tmp = [0u32; 1024];
+                            rerail_ukl_lanes::wide_ops::popcnt_u32(&mut tmp[..len], sl);
+                            let mut s = 0u32;
+                            for &v in &tmp[..len] {
+                                s = s.wrapping_add(v);
+                            }
+                            s
+                        };
+                        acc
+                    } else {
+                        let (mut s0, mut s1, mut s2, mut s3) = (0u32, 0u32, 0u32, 0u32);
+                        let mut i = 0;
+                        while i + 4 <= len {
+                            s0 = s0.wrapping_add(sl[i]);
+                            s1 = s1.wrapping_add(sl[i + 1]);
+                            s2 = s2.wrapping_add(sl[i + 2]);
+                            s3 = s3.wrapping_add(sl[i + 3]);
+                            i += 4;
+                        }
+                        let mut s = s0.wrapping_add(s1).wrapping_add(s2.wrapping_add(s3));
+                        while i < len {
+                            s = s.wrapping_add(sl[i]);
+                            i += 1;
+                        }
+                        s
+                    }
+                };
+                unsafe { *sums_ptr.add(t) = sum };
+            }
+            Some(Ok(()))
+        }
+        "ukl_scan_u32_tiles" if (5..=7).contains(&args.len()) && block0 <= 1024 && 1024 % block0 == 0 => {
+            let mut n = arg_u32_at(&args[0], 0)?;
+            let has_offsets = arg_u32_at(&args[0], 4)?;
+            let popcount = arg_u32_at(&args[0], 8)?;
+            let level = arg_u32_at(&args[0], 12)?;
+            let in_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let out_ptr = arg_u64(&args[2])? as usize as *mut u32;
+            let offsets_ptr = arg_u64(&args[3])? as usize as *const u32;
+            let sizes_ptr = arg_u64(&args[4])? as usize as *const u32;
+            if level != 0 {
+                if sizes_ptr.is_null() {
+                    return None;
+                }
+                n = unsafe { *sizes_ptr.add((level - 1) as usize) };
+            }
+            let n = n as usize;
+            let tile_values = 1024usize;
+            let last_tile = if n == 0 { 0 } else { (n - 1) / tile_values };
+            let mut vals = [0u32; 1024];
+            let mut inc = [0u32; 1024];
+            for t in 0..groups {
+                let base = if has_offsets != 0 { unsafe { *offsets_ptr.add(t) } } else { 0u32 };
+                let start = t * tile_values;
+                let len = n.saturating_sub(start).min(tile_values);
+                if len > 0 {
+                    let src_sl = unsafe { std::slice::from_raw_parts(in_ptr.add(start), len) };
+                    if popcount != 0 {
+                        rerail_ukl_lanes::wide_ops::popcnt_u32(&mut vals[..len], src_sl);
+                    } else {
+                        vals[..len].copy_from_slice(src_sl);
+                    }
+                    // Vectorized inclusive prefix scan (SME2 512-bit / NEON / Scalar) into `inc`,
+                    // then shift right by 1 + `base` to emit exact exclusive scan (safe even if out == in).
+                    rerail_ukl_lanes::wide_ops::prefix_sum_u32(&mut inc[..len], &vals[..len]);
+                    let dst_sl = unsafe { std::slice::from_raw_parts_mut(out_ptr.add(start), len) };
+                    dst_sl[0] = base;
+                    for j in 1..len {
+                        dst_sl[j] = base.wrapping_add(inc[j - 1]);
+                    }
+                }
+                if t == last_tile {
+                    let total = if len > 0 { inc[len - 1] } else { 0u32 };
+                    unsafe { *out_ptr.add(n) = base.wrapping_add(total) };
+                }
+            }
+            Some(Ok(()))
+        }
+        "ukl_compact_u32" if (4..=6).contains(&args.len()) => {
+            let n = arg_u32_at(&args[0], 0)? as usize;
+            let grid_threads = groups * block0;
+            let limit = n.min(grid_threads);
+            let values_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let offsets_ptr = arg_u64(&args[2])? as usize as *const u32;
+            let out_ptr = arg_u64(&args[3])? as usize as *mut u32;
+            let values = unsafe { std::slice::from_raw_parts(values_ptr, limit) };
+            let offsets = unsafe { std::slice::from_raw_parts(offsets_ptr, limit + 1) };
+            let mut i = 0usize;
+            while i + 16 <= limit {
+                let start_off = offsets[i];
+                let end_off = offsets[i + 16];
+                if end_off == start_off {
+                    // Entire 16-lane block filtered out: 0 writes!
+                    i += 16;
+                    continue;
+                }
+                if end_off == start_off + 16 {
+                    // Entire 16-lane block kept: 1 contiguous 64-byte copy!
+                    unsafe { std::ptr::copy_nonoverlapping(values_ptr.add(i), out_ptr.add(start_off as usize), 16) };
+                    i += 16;
+                    continue;
+                }
+                for j in i..i + 16 {
+                    let at = offsets[j];
+                    if offsets[j + 1] != at {
+                        unsafe { *out_ptr.add(at as usize) = values[j] };
+                    }
+                }
+                i += 16;
+            }
+            while i < limit {
+                let at = offsets[i];
+                if offsets[i + 1] != at {
+                    unsafe { *out_ptr.add(at as usize) = values[i] };
+                }
+                i += 1;
+            }
+            Some(Ok(()))
+        }
+        "ukl_histogram_u32" if (5..=7).contains(&args.len()) => {
+            let width = arg_u32_at(&args[0], 0)? as usize;
+            if width == 0 {
+                return Some(Ok(()));
+            }
+            let codes_ptr = arg_u64(&args[1])? as usize as *const u32;
+            let offsets_ptr = arg_u64(&args[2])? as usize as *const u32;
+            let h_ptr = arg_u64(&args[3])? as usize as *mut u32;
+            let bad_ptr = arg_u64(&args[4])? as usize as *mut u32;
+            let offsets = unsafe { std::slice::from_raw_parts(offsets_ptr, groups + 1) };
+            for p in 0..groups {
+                let a = offsets[p] as usize;
+                let b = offsets[p + 1] as usize;
+                let out = unsafe { std::slice::from_raw_parts_mut(h_ptr.add(p * width), width) };
+                out.fill(0);
+                if a >= b {
+                    continue;
+                }
+                let codes = unsafe { std::slice::from_raw_parts(codes_ptr.add(a), b - a) };
+                let mut any_bad = false;
+                for &c in codes {
+                    if (c as usize) >= width {
+                        any_bad = true;
+                        break;
+                    }
+                }
+                if any_bad {
+                    unsafe { *bad_ptr = 1 };
+                    for &c in codes {
+                        let cu = c as usize;
+                        if cu < width {
+                            out[cu] = out[cu].wrapping_add(1);
+                        }
+                    }
+                } else {
+                    #[cfg(target_arch = "aarch64")]
+                    if rerail_ukl_lanes::sve2::available() {
+                        unsafe { rerail_ukl_lanes::sve2::histogram_u32_sve2(out, codes) };
+                        continue;
+                    }
+                    let mut i = 0usize;
+                    while i + 4 <= codes.len() {
+                        let c0 = codes[i] as usize;
+                        let c1 = codes[i + 1] as usize;
+                        let c2 = codes[i + 2] as usize;
+                        let c3 = codes[i + 3] as usize;
+                        out[c0] = out[c0].wrapping_add(1);
+                        out[c1] = out[c1].wrapping_add(1);
+                        out[c2] = out[c2].wrapping_add(1);
+                        out[c3] = out[c3].wrapping_add(1);
+                        i += 4;
+                    }
+                    while i < codes.len() {
+                        let c = codes[i] as usize;
+                        out[c] = out[c].wrapping_add(1);
+                        i += 1;
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+        _ => None,
+    }
 }

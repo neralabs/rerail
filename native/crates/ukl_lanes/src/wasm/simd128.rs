@@ -67,6 +67,17 @@ pub unsafe fn vmulhiq_u32(a: Reg, b: Reg) -> Reg {
     i32x4_shuffle::<1, 3, 5, 7>(lo, hi)
 }
 
+/// Phase 5 (E11): Fused 64-bit multiply sharing one `u64x2_extmul_{low,high}` pair for both low and high halves.
+#[inline(always)]
+pub unsafe fn vmul64_pair(al: Reg, ah: Reg, bl: Reg, bh: Reg) -> (Reg, Reg) {
+    let p0 = u64x2_extmul_low_u32x4(al, bl);
+    let p1 = u64x2_extmul_high_u32x4(al, bl);
+    let lo = i32x4_shuffle::<0, 2, 4, 6>(p0, p1);
+    let hi0 = i32x4_shuffle::<1, 3, 5, 7>(p0, p1);
+    let hi = i32x4_add(i32x4_add(hi0, i32x4_mul(al, bh)), i32x4_mul(bl, ah));
+    (lo, hi)
+}
+
 #[inline(always)]
 pub unsafe fn vandq_u32(a: Reg, b: Reg) -> Reg {
     v128_and(a, b)
@@ -231,4 +242,69 @@ pub unsafe fn vmovn_u32(a: Reg) -> Half {
 #[inline(always)]
 pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
     unsafe { v128_store64_lane::<0>(a, p as *mut u64) }
+}
+
+/// Per-lane 32-bit popcount (`i8x16.popcnt` + 2× `extadd_pairwise`).
+#[inline(always)]
+pub unsafe fn vpopcntq_u32(a: Reg) -> Reg {
+    unsafe { vpaddlq_u16(vpaddlq_u8(vcntq_u8(a))) }
+}
+
+// ============================================================================
+// P9: Native SIMD128 f32 arithmetic/FMA & intra-register shuffles
+// ============================================================================
+
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_add(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_sub(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_mul(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_div(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
+    f32x4_add(f32x4_mul(a, b), c)
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_pmin(a, b)
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
+    f32x4_pmax(a, b)
+}
+/// Swap adjacent 32-bit lanes (`lane ^ 1`): single `i8x16.shuffle`.
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
+    i32x4_shuffle::<1, 0, 3, 2>(a, a)
+}
+/// Swap 64-bit halves (`lane ^ 2`): single `i8x16.shuffle`.
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
+    i32x4_shuffle::<2, 3, 0, 1>(a, a)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    i32x4_shuffle::<3, 4, 5, 6>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    i32x4_shuffle::<0, 0, 1, 2>(cur, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    i32x4_shuffle::<2, 3, 4, 5>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    i32x4_shuffle::<0, 1, 0, 1>(cur, cur)
 }

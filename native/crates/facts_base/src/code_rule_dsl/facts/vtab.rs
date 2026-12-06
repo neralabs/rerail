@@ -384,6 +384,11 @@ pub fn columns_by_rows<S: Source + ?Sized>(src: &S, range: Range<usize>, columns
     assert_eq!(seen, len, "each row of the range read");
 }
 
+/// `Source::gather_in` from rows that lie as columns: each column's rows gathered a batch at a time.
+pub fn gather_by_columns(rows: &crate::code_rule_dsl::facts::rows::Rows, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+    rows.gather_cols(ids, columns, out, stride, at);
+}
+
 /// `Source::columns_in` from rows that lie as columns: each column's range read where it lies.
 pub fn columns_by_ranges(rows: &crate::code_rule_dsl::facts::rows::Rows, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
     let len = range.len();
@@ -392,6 +397,25 @@ pub fn columns_by_ranges(rows: &crate::code_rule_dsl::facts::rows::Rows, range: 
     }
 }
 
+/// How a source's range lookup lists the rows it finds (`Source::range_indexed`): the order a reader's plan takes
+/// them in (the Class Executor plan, §4: a read's listing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RangeListing {
+    /// Ascending: in row order, as its rows lie (`Source::laid`): a view of the tape's nodes by their ids.
+    Rows,
+    /// On the column's values, the rows of one value ascending, in one run: a relation's index of the column.
+    Value,
+}
+
+/// A relation's rows as its readers read them: scanned as they lie (`laid`), or looked up.
+///
+/// How its lookups list their rows, which a reader's plan takes them in (the Class Executor plan, §4: a read's
+/// listing; `RERAIL_ORDER_VERIFY` checks it as they are read): a lookup by key values (`lookup`, `lookup_each`,
+/// `lookup_each_of`, `lookup_seq`, `lookup_read`, `lookup_read_at`, `lookup_all`, `lookup_columns`, `lookup_in`,
+/// `lookup_in_each`, `lookup_eq`, `lookup_eq_each`, `sorted_rows`, `sorted_range`, `sorted_range_at`) lists each
+/// value's rows ascending, in row order; a range lookup (`range_lookup`) as `range_indexed` states. Every source
+/// lists them so, and one that lists them otherwise says how: none leaves its order unsaid (an incremental SQL
+/// statement's old input, `sql_executor::overlay`, lists probe handles, which no native rule's plan reads).
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
@@ -446,6 +470,10 @@ pub trait Source: Send + Sync {
     fn text_column(&self, _column: usize) -> bool { false }
     /// The source as itself, for a caller that reads a kind's own parts (a derived relation's rows).
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
+    /// The record of the held relation whose every row it reads in place (exec's `plan_at::held::HeldRel`), which a
+    /// binder takes as its own type, as `syntax_batch`'s: an input bound whole over it is that relation (the Class
+    /// Executor plan, S4d6a2). None for any other source.
+    fn held(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the
@@ -547,6 +575,12 @@ pub trait Source: Send + Sync {
     /// where it lies (`Rows::read_range`), no row handed on (the kept writer's decode of a granule's rows).
     fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
         columns_by_rows(self, range, columns, out, stride, at);
+    }
+    /// Rows `ids`' values of `columns` laid out as columns (column `k`'s at `out[k * stride + at..][..ids.len()]`),
+    /// read a batch at a time where they lie (`Rows::gather`: a run of ids in one part found once): `false`, nothing
+    /// read, where the source's rows do not lie as columns (a view of documents: read them by ranges instead).
+    fn gather_in(&self, _ids: &[u32], _columns: &[usize], _out: &mut [i64], _stride: usize, _at: usize) -> bool {
+        false
     }
     /// The rows whose `column` holds one of `keys`, each with its values of `columns`, in row order, until `each`
     /// returns false; `false` (nothing given) where the source has no such read. A view of a batch's documents walks
@@ -655,6 +689,18 @@ pub trait Source: Send + Sync {
     /// spans the documents (a kind) where the statement binds the document too. `None`: not kept to one.
     fn lookup_in(&self, _column: usize, _values: &[i64], _doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
+    }
+    /// `lookup_in`'s rows of each value apart: value `values[i]`'s rows given as `(i, row)`, each value's in a
+    /// one-value `lookup_in`'s order, none read back to learn its value; false (some given) where it is not kept to
+    /// one. By default a `lookup_in` a value.
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            match self.lookup_in(column, &[v], doc) {
+                Some(rows) => rows.iter().for_each(|&r| each(i, r)),
+                None => return false,
+            }
+        }
+        true
     }
     /// Whether a lookup on `column` can be kept to one document (`lookup_in`).
     fn kept_to_doc(&self, _column: usize) -> bool {
@@ -814,10 +860,13 @@ pub trait Source: Send + Sync {
     fn range_upper_compatible(&self, _lower: usize, _upper: usize) -> bool {
         false
     }
-    fn range_indexed(&self, _column: usize) -> bool {
-        false
+    /// Whether `range_lookup` reads a range of `column`, and how it lists the rows it finds (`RangeListing`); `None`:
+    /// it does not, and a reader scans. Where it states `Value`, `range_lookup` answers: a scan's rows are in row order.
+    fn range_indexed(&self, _column: usize) -> Option<RangeListing> {
+        None
     }
-    /// The rows whose `column` lies between the bounds (each with its inclusiveness); `None` scans.
+    /// The rows whose `column` lies between the bounds (each with its inclusiveness), listed as `range_indexed` states;
+    /// `None` scans.
     fn range_lookup(&self, _column: usize, _lower: Option<(i64, bool)>, _upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
     }
@@ -834,6 +883,17 @@ pub trait Source: Send + Sync {
             }
             None => false,
         }
+    }
+    /// `lookup_each`'s rows of each value apart: value `values[i]`'s rows given as `(i, row)`, each value's in a
+    /// one-value `lookup_each`'s order, none read back to learn its value (a batch of keys' probe gives each row to
+    /// its keys so); false (some given) where it scans. By default a `lookup_each` a value.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            if !self.lookup_each(column, &[v], &mut |r| each(i, r)) {
+                return false;
+            }
+        }
+        true
     }
     /// `lookup`'s rows for `value`, read by position (`Seq`), in its order; `None` where it scans. A source whose
     /// lookups are runs of rows (a view's document) or a list it holds (a kind's nodes) gives them made into no list
@@ -879,6 +939,17 @@ pub trait Source: Send + Sync {
     /// rather than each row's values read back; `None`: looked up, then filtered.
     fn lookup_eq(&self, _column: usize, _value: i64, _eqs: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
+    }
+    /// `lookup_eq` of each value apart: value `values[i]`'s rows given as `(i, row)`; false (some given) where it is
+    /// looked up, then filtered (`lookup_eq`'s `None`). By default a `lookup_eq` a value.
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            match self.lookup_eq(column, v, eqs) {
+                Some(rows) => rows.iter().for_each(|&r| each(i, r)),
+                None => return false,
+            }
+        }
+        true
     }
     fn value(&self, row: usize, column: usize) -> i64;
     /// `value`, with the caller's memo (`row_at_memo`).
@@ -1006,7 +1077,7 @@ pub fn plan_signature(sources: &BTreeMap<String, Arc<dyn Source>>) -> u64 {
         bucket(source.estimated_len()).hash(&mut hash);
         for column in 0..source.columns().len() {
             source.indexed(column).hash(&mut hash);
-            source.range_indexed(column).hash(&mut hash);
+            source.range_indexed(column).is_some().hash(&mut hash);
             if source.indexed(column) {
                 bucket(source.estimated_matches(column, false)).hash(&mut hash);
                 bucket(source.estimated_matches(column, true)).hash(&mut hash);
@@ -1208,8 +1279,8 @@ impl Source for LeavingChunk {
     fn indexed(&self, column: usize) -> bool {
         self.inner.indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
-        !self.node(column) && self.inner.range_indexed(column)
+    fn range_indexed(&self, column: usize) -> Option<RangeListing> {
+        if self.node(column) { None } else { self.inner.range_indexed(column) }
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<Vector<usize>> {
         if self.node(column) { None } else { self.inner.range_lookup(column, lower, upper) }
@@ -1908,7 +1979,7 @@ unsafe impl<'a> VTab<'a> for Table {
         let selected = probe.map(|(i, col, _, matches)| (i, col as c_int, matches));
         let range = info.constraints().enumerate().find_map(|(i, c)| {
             let col = c.column();
-            if !c.is_usable() || col < 0 || !source.range_indexed(col as usize) || !info.collation(i).is_ok_and(|v| v == "BINARY") {
+            if !c.is_usable() || col < 0 || source.range_indexed(col as usize).is_none() || !info.collation(i).is_ok_and(|v| v == "BINARY") {
                 return None;
             }
             if !matches!(
@@ -2591,7 +2662,7 @@ impl Relation {
         // A row below the last in its producer's order starts a run (`laid`).
         let prev_of = |c: usize| last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
         let joins = last.is_some() && self.order.le(&|c| prev_of(c).expect("a last row"), &|c| row[c]);
-        self.laid.push_joined(1, self.order.clone(), joins);
+        self.laid.push_joined(1, &self.order, joins);
         for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
             let prev = prev_of(c);
             *o = match (*o, prev) {
@@ -2731,8 +2802,9 @@ impl Source for Relation {
     fn indexed(&self, _: usize) -> bool {
         true
     }
-    fn range_indexed(&self, _: usize) -> bool {
-        true
+    /// Its index of the column (`rows_between`): in value order.
+    fn range_indexed(&self, _: usize) -> Option<RangeListing> {
+        Some(RangeListing::Value)
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         let lo = match lower {
@@ -2818,6 +2890,11 @@ impl Source for Relation {
     /// Each column's range read where it lies (`columns_by_ranges`).
     fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
         columns_by_ranges(self.cells(), range, columns, out, stride, at)
+    }
+    /// Each column's rows gathered where they lie (`gather_by_columns`).
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        gather_by_columns(self.cells(), ids, columns, out, stride, at);
+        true
     }
 }
 

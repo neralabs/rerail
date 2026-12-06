@@ -168,6 +168,62 @@ pub unsafe fn vmulhiq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vuzp2q_u32(vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a), vget_low_u32(b))), vreinterpretq_u32_u64(vmull_high_u32(a, b)))
 }
 #[inline(always)]
+pub unsafe fn vpopcntq_u32(a: uint32x4_t) -> uint32x4_t {
+	vpaddlq_u16(vpaddlq_u8(vcntq_u8(vreinterpretq_u8_u32(a))))
+}
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vaddq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vsubq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vminnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: uint32x4_t) -> uint32x4_t {
+	vrev64q_u32(a)
+}
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<2>(a, a)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: uint32x4_t, cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<3>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<3>(vdupq_laneq_u32::<0>(cur), cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: uint32x4_t, cur: uint32x4_t) -> uint32x4_t {
+	vextq_u32::<2>(prev, cur)
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: uint32x4_t) -> uint32x4_t {
+	vcombine_u32(vget_low_u32(cur), vget_low_u32(cur))
+}
+#[inline(always)]
 pub unsafe fn vadcq_u32(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
 	vsubq_u32(vaddq_u32(a, b), c)
 }
@@ -1064,10 +1120,11 @@ pub unsafe fn addrs_w(a: R<4>, k: R<2>) -> [usize; 8] {
 pub unsafe fn bsl_w(k: R<2>, a: R<4>, b: R<4>) -> R<4> {
 	R(core::array::from_fn(|r| vbslq_u32(k[r % 2], a[r], b[r])))
 }
-/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.
+/// Each lane's 64-bit values' sum, difference, product, shifts, order and equality, of their halves.
 #[inline(always)]
 pub unsafe fn add64(a: R<4>, b: R<4>) -> R<4> {
-	R(core::array::from_fn(|r| if r < 2 { vaddq_u32(a[r], b[r]) } else { vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - 2], b[r - 2]), a[r - 2])) }))
+	let lo: R<2> = R(core::array::from_fn(|r| vaddq_u32(a[r], b[r])));
+	R(core::array::from_fn(|r| if r < 2 { lo[r] } else { vadcq_u32(a[r], b[r], vcltq_u32(lo[r - 2], a[r - 2])) }))
 }
 #[inline(always)]
 pub unsafe fn sub64(a: R<4>, b: R<4>) -> R<4> {
@@ -1075,21 +1132,35 @@ pub unsafe fn sub64(a: R<4>, b: R<4>) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn mul64(a: R<4>, b: R<4>) -> R<4> {
-	R(core::array::from_fn(|r| if r < 2 { vmulq_u32(a[r], b[r]) } else { vmlaq_u32(vmlaq_u32(vmulhiq_u32(a[r - 2], b[r - 2]), a[r - 2], b[r]), b[r - 2], a[r]) }))
+	let mut out = Z4;
+	for r in 0..2 {
+		let p0 = vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a[r]), vget_low_u32(b[r])));
+		let p1 = vreinterpretq_u32_u64(vmull_high_u32(a[r], b[r]));
+		out[r] = vuzp1q_u32(p0, p1);
+		out[r + 2] = vmlaq_u32(vmlaq_u32(vuzp2q_u32(p0, p1), a[r], b[r + 2]), b[r], a[r + 2]);
+	}
+	out
 }
 #[inline(always)]
 pub unsafe fn shl64(a: R<4>, c: u32) -> R<4> {
-	let (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));
-	R(core::array::from_fn(|r| if r < 2 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 2], d)) }))
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return R(core::array::from_fn(|r| if r < 2 { Z } else { a[r - 2] })); }
+	let (s, d) = (vdupq_n_s32(c as i32), vdupq_n_s32(c as i32 - 32));
+	R(core::array::from_fn(|r| if r < 2 { vshlq_u32(a[r], s) } else { vorrq_u32(vshlq_u32(a[r], s), vshlq_u32(a[r - 2], d)) }))
 }
 #[inline(always)]
 pub unsafe fn shr64(a: R<4>, c: u32) -> R<4> {
-	let (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return R(core::array::from_fn(|r| if r < 2 { a[r + 2] } else { Z })); }
+	let (n, u) = (vdupq_n_s32(-(c as i32)), vdupq_n_s32(32 - c as i32));
 	R(core::array::from_fn(|r| if r < 2 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 2], u)) } else { vshlq_u32(a[r], n) }))
 }
 #[inline(always)]
 pub unsafe fn sar64(a: R<4>, c: u32) -> R<4> {
 	let c = c & 63;
+	if c == 0 { return a; }
 	let sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));
 	if c >= 32 {
 		return R(core::array::from_fn(|r| if r < 2 { sr(a[r + 2], c as i32 - 32) } else { sr(a[r], 31) }));

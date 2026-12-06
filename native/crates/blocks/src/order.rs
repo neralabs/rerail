@@ -104,7 +104,7 @@ impl Order {
 
 /// How rows `0..len` lie: runs back to back from row 0, each in its `Order`, together every row. A source's rows (each
 /// document's a run of a view of the tape), a relation's (a run a writer's write). Only no rows have no run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Laid {
     /// Each run's end and order: run `i` is rows `ends[i - 1]..ends[i]` (from 0).
     runs: Vec<(u32, Order)>,
@@ -124,15 +124,16 @@ impl Laid {
     }
 
     /// Rows `len()..len() + n` in `order`: joined to the last run where it is in the same order and `joins` (its
-    /// last row is not past the first of these).
-    pub fn push_joined(&mut self, n: u32, order: Order, joins: bool) {
+    /// last row is not past the first of these). The order is copied only where it starts a run: callers push a row
+    /// at a time.
+    pub fn push_joined(&mut self, n: u32, order: &Order, joins: bool) {
         if n == 0 {
             return;
         }
         let end = self.len() + n;
         match self.runs.last_mut() {
-            Some((e, o)) if joins && *o == order => *e = end,
-            _ => self.runs.push((end, order)),
+            Some((e, o)) if joins && o == order => *e = end,
+            _ => self.runs.push((end, order.clone())),
         }
     }
 
@@ -142,14 +143,16 @@ impl Laid {
         let mut l = Laid::no_rows();
         for r in 0..n {
             let joins = r > 0 && order.le(&|c| value(r - 1, c), &|c| value(r, c));
-            l.push_joined(1, order.clone(), joins);
+            l.push_joined(1, &order, joins);
         }
         l
     }
 
     /// Rows `len()..len() + n`, a run in `order`.
     pub fn push(&mut self, n: u32, order: Order) {
-        self.push_joined(n, order, false);
+        if n > 0 {
+            self.runs.push((self.len() + n, order));
+        }
     }
 
     /// Rows `lo..hi`, numbered from 0, as they lie: its runs cut to them.
@@ -175,13 +178,22 @@ impl Laid {
     /// Its rows `ids`, in turn, numbered from 0: each in its run's order, joined to the row before where that row is
     /// of the same run and lay before it.
     pub fn picked(&self, ids: &[u32]) -> Laid {
+        // Rising ids (a relation's live rows): each run's are its rows picked, together, so counted a run at a time.
+        if ids.is_sorted_by(|a, b| a < b) {
+            let mut l = Laid::no_rows();
+            for (a, b, o) in self.runs() {
+                let k = ids.partition_point(|&i| i < b) - ids.partition_point(|&i| i < a);
+                l.push(k as u32, o.clone());
+            }
+            return l;
+        }
         let ends: Vec<u32> = self.runs.iter().map(|r| r.0).collect();
         let mut l = Laid::no_rows();
         let mut last: Option<(usize, u32)> = None;
         for &id in ids {
             let r = ends.partition_point(|&e| e <= id);
             let joins = last.is_some_and(|(lr, lid)| lr == r && lid < id);
-            l.push_joined(1, self.runs[r].1.clone(), joins);
+            l.push_joined(1, &self.runs[r].1, joins);
             last = Some((r, id));
         }
         l
@@ -230,6 +242,20 @@ impl Laid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rising ids keep each run's rows picked as one run of its order, runs with none picked gone; ids out of order
+    /// split where one falls behind the one before.
+    #[test]
+    fn picked_rows_keep_their_runs() {
+        let mut l = Laid::no_rows();
+        l.push(4, Order::on(0, &[]));
+        l.push(3, Order::on(1, &[]));
+        l.push(5, Order::on(0, &[]));
+        let runs = |l: &Laid| l.runs().map(|(a, b, o)| (a, b, o.clone())).collect::<Vec<_>>();
+        assert_eq!(runs(&l.picked(&[0, 2, 3, 8, 9, 11])), vec![(0, 3, Order::on(0, &[])), (3, 6, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[1, 5, 6, 7])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(1, &[])), (3, 4, Order::on(0, &[]))]);
+        assert_eq!(runs(&l.picked(&[3, 1, 2])), vec![(0, 1, Order::on(0, &[])), (1, 3, Order::on(0, &[]))]);
+    }
 
     /// An order of runs of equal keys, searched by fences alone, by fences and prints, and with no fences (AD-005: an
     /// `Order` index may keep none), finds each key's span as a scan does, for keys present and absent, and keys whose

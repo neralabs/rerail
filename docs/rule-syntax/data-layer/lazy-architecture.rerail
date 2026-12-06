@@ -163,6 +163,8 @@ la_flush_wrapper(f) :- la_fact(f, _, _, q, x),
     (la_set("SCHEMA_RECONCILIATION_ALLOWED_FLUSH_WRAPPERS", q) ; la_set("SCHEMA_RECONCILIATION_ALLOWED_FLUSH_WRAPPER_NAMES", x)).
 // Schema-fact absence: `…snapshot… = set()` / frozenset(); `return LazyResult.of(False)` in a fact-check
 // function; `_record_table_exists_result(t, False)`.
+la_ask_en(g) :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
+    (contains("snapshot", x) ; contains("existing", x)), assign_value(a, v), kind(v, "call"), field(v, "function", g).
 la_item(f, "absent", s) :- la_stmt(f, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
     (contains("snapshot", x) ; contains("existing", x)), assign_value(a, v), kind(v, "call"), field(v, "function", g),
     la_ename(g, nm), (nm = "set" ; nm = "frozenset"), la_argc(v, 0), count : { la_kw(v, _, _) } = 0,
@@ -183,6 +185,7 @@ la_item(f, "lr_of", s) :- la_stmt(f, _, s), la_returns(s, v), la_of_call(v).
 .decl la_returns(s: node, v: node)
 la_returns(s, v) :- kind(s, "return_statement"), child(s, v0, _), !kind(v0, "comment"), unparen(v0, v).
 .decl la_of_call(v: node)
+la_ask_en(o) :- la_recv(_, o, "of").
 la_of_call(v) :- la_recv(v, o, "of"), la_ename(o, s), suffix("LazyResult", s).
 // @pure_lazy state mutation: an assignment to `self.…` / `cls.…` (attribute or subscript, inside tuple targets
 // too), or a mutating method (append, update, …) on such a value. A side-queue field is one by itself.
@@ -193,10 +196,17 @@ la_item(s, "mutation", s) :- la_field(s, _, _).
 .decl la_target(s: node, t: node)
 la_target(s, t) :- asgstmt(a, s), assign_target(a, t).
 la_target(s, t) :- kind(s, "expression_statement"), child(s, a, 0), kind(a, "augmented_assignment"), field(a, "left", t).
+// la_leaf_target(t, l): built for the targets asked (la_ask_lt: a pure function's, the mutation item's) and the
+// parts of the patterns among them, not every node.
+.decl la_ask_lt(t: node)
+la_ask_lt(t) :- la_pure(f), la_stmt(f, _, s), la_target(s, t).
+la_ask_lt(e) :- la_ask_lt(t), (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern") ;
+    kind(t, "list_splat_pattern") ; kind(t, "tuple") ; kind(t, "list") ; kind(t, "list_splat") ;
+    kind(t, "parenthesized_expression")), child(t, e, _), !kind(e, "comment").
 .decl la_leaf_target(t: node, l: node)
-la_leaf_target(t, t) :- kind(t, k), k != "pattern_list", k != "tuple_pattern", k != "list_pattern", k != "list_splat_pattern",
+la_leaf_target(t, t) :- la_ask_lt(t), kind(t, k), k != "pattern_list", k != "tuple_pattern", k != "list_pattern", k != "list_splat_pattern",
     k != "tuple", k != "list", k != "list_splat", k != "parenthesized_expression".
-la_leaf_target(t, l) :- (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern") ;
+la_leaf_target(t, l) :- la_ask_lt(t), (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern") ;
     kind(t, "list_splat_pattern") ; kind(t, "tuple") ; kind(t, "list") ; kind(t, "list_splat") ;
     kind(t, "parenthesized_expression")), child(t, e, _), !kind(e, "comment"), la_leaf_target(e, l).
 // ServerPlan services: a callable-tainted payload (closed_post_op=, literal_post_op's argument and keywords,

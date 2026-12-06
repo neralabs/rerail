@@ -636,56 +636,7 @@ impl<'p> Findings<'_, 'p> {
             }
             return Ok(());
         }
-        let bad = |m: String| Error::Syntax(format!(".references: {m}"));
-        let [text] = settings.as_slice() else { return Err(bad("more than one setting".into())) };
-        let value: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| bad(e.to_string()))?;
-        let object = value.as_object().ok_or_else(|| bad("not a JSON object".into()))?;
-        if let Some(key) = object.keys().find(|k| !["siblingLinks", "constructorFields", "scope"].contains(&k.as_str())) {
-            return Err(bad(format!("unknown key {key}")));
-        }
-        let str_at = |v: &serde_json::Value, key: &str, at: &str| -> Result<String, Error> {
-            v.get(key).and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(|| bad(format!("{at}/{key} must be a string")))
-        };
-        let regex = |re: &str, at: &str| regex::Regex::new(re).map(drop).map_err(|e| bad(format!("{at}: {e}")));
-        let s = |t: &str| Value::Str(t.into());
-        let mut rows: Vec<(&str, Vec<Value>)> = vec![("references_given", vec![Value::Int(1)])];
-        let scope = object.get("scope");
-        let globs = |key: &str| -> Result<Vec<String>, Error> {
-            // No scope is every file; a scope names both arrays (`compile::compile_scope`).
-            match scope.map(|s| s.get(key)) {
-                None => Ok(if key == "include" { vec!["**".to_owned()] } else { Vec::new() }),
-                Some(None) => Err(bad(format!("/scope/{key} must be an array"))),
-                Some(Some(v)) => v
-                    .as_array()
-                    .ok_or_else(|| bad(format!("/scope/{key} must be an array")))?
-                    .iter()
-                    .map(|g| g.as_str().map(str::to_owned).ok_or_else(|| bad(format!("/scope/{key} holds a non-string"))))
-                    .collect(),
-            }
-        };
-        rows.extend(globs("include")?.iter().map(|g| ("references_include", vec![s(g)])));
-        rows.extend(globs("exclude")?.iter().map(|g| ("references_exclude", vec![s(g)])));
-        if let Some(links) = object.get("siblingLinks") {
-            let links = links.as_array().filter(|l| (1..=32).contains(&l.len())).ok_or_else(|| bad("siblingLinks must hold 1 to 32 links".into()))?;
-            for (i, link) in links.iter().enumerate() {
-                let at = format!("/siblingLinks/{i}");
-                let decorator = str_at(link, "decorator", &at)?;
-                let name = link.get("name").ok_or_else(|| bad(format!("{at}/name is required")))?;
-                let (replace, by) = (str_at(name, "replace", &format!("{at}/name"))?, str_at(name, "by", &format!("{at}/name"))?);
-                regex(&decorator, &format!("{at}/decorator"))?;
-                regex(&replace, &format!("{at}/name/replace"))?;
-                let (re, by) = first_match(&replace, &by);
-                rows.push(("references_sibling", vec![Value::Int(i as i64), s(&decorator), s(&replace), s(&re), s(&by)]));
-            }
-        }
-        if let Some(fields) = object.get("constructorFields") {
-            let at = "/constructorFields/fieldToParameter";
-            let spec = fields.get("fieldToParameter").ok_or_else(|| bad(format!("{at} is required")))?;
-            let (replace, by) = (str_at(spec, "replace", at)?, str_at(spec, "by", at)?);
-            regex(&replace, at)?;
-            let (re, by) = first_match(&replace, &by);
-            rows.push(("references_field", vec![s(&re), s(&by)]));
-        }
+        let rows = reference_setting_rows(&settings)?;
         for (rel, row) in rows {
             self.b.fields().add_facts(rel, &[crate::code_rule_dsl::logic::front::List::from(row)]);
         }
@@ -1116,6 +1067,63 @@ fn call_at(scoped: bool) -> &'static str {
     } else {
         "`at` is a tool call (a symbol) only in a `.scope tool_calls` policy"
     }
+}
+
+/// The facts of the program's `.references` settings (`settings`, their texts; at least one), by relation
+/// (`REFERENCE_SETTING`): `Findings::references_setting` states them where the program declares them, and the run
+/// states them on its whole program (`corpus::constants::state_references`), its library's modules included.
+pub fn reference_setting_rows(settings: &[String]) -> Result<Vec<(&'static str, Vec<Value>)>, Error> {
+    let bad = |m: String| Error::Syntax(format!(".references: {m}"));
+    let [text] = settings else { return Err(bad("more than one setting".into())) };
+    let value: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| bad(e.to_string()))?;
+    let object = value.as_object().ok_or_else(|| bad("not a JSON object".into()))?;
+    if let Some(key) = object.keys().find(|k| !["siblingLinks", "constructorFields", "scope"].contains(&k.as_str())) {
+        return Err(bad(format!("unknown key {key}")));
+    }
+    let str_at = |v: &serde_json::Value, key: &str, at: &str| -> Result<String, Error> {
+        v.get(key).and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(|| bad(format!("{at}/{key} must be a string")))
+    };
+    let regex = |re: &str, at: &str| regex::Regex::new(re).map(drop).map_err(|e| bad(format!("{at}: {e}")));
+    let s = |t: &str| Value::Str(t.into());
+    let mut rows: Vec<(&'static str, Vec<Value>)> = vec![("references_given", vec![Value::Int(1)])];
+    let scope = object.get("scope");
+    let globs = |key: &str| -> Result<Vec<String>, Error> {
+        // No scope is every file; a scope names both arrays (`compile::compile_scope`).
+        match scope.map(|s| s.get(key)) {
+            None => Ok(if key == "include" { vec!["**".to_owned()] } else { Vec::new() }),
+            Some(None) => Err(bad(format!("/scope/{key} must be an array"))),
+            Some(Some(v)) => v
+                .as_array()
+                .ok_or_else(|| bad(format!("/scope/{key} must be an array")))?
+                .iter()
+                .map(|g| g.as_str().map(str::to_owned).ok_or_else(|| bad(format!("/scope/{key} holds a non-string"))))
+                .collect(),
+        }
+    };
+    rows.extend(globs("include")?.iter().map(|g| ("references_include", vec![s(g)])));
+    rows.extend(globs("exclude")?.iter().map(|g| ("references_exclude", vec![s(g)])));
+    if let Some(links) = object.get("siblingLinks") {
+        let links = links.as_array().filter(|l| (1..=32).contains(&l.len())).ok_or_else(|| bad("siblingLinks must hold 1 to 32 links".into()))?;
+        for (i, link) in links.iter().enumerate() {
+            let at = format!("/siblingLinks/{i}");
+            let decorator = str_at(link, "decorator", &at)?;
+            let name = link.get("name").ok_or_else(|| bad(format!("{at}/name is required")))?;
+            let (replace, by) = (str_at(name, "replace", &format!("{at}/name"))?, str_at(name, "by", &format!("{at}/name"))?);
+            regex(&decorator, &format!("{at}/decorator"))?;
+            regex(&replace, &format!("{at}/name/replace"))?;
+            let (re, by) = first_match(&replace, &by);
+            rows.push(("references_sibling", vec![Value::Int(i as i64), s(&decorator), s(&replace), s(&re), s(&by)]));
+        }
+    }
+    if let Some(fields) = object.get("constructorFields") {
+        let at = "/constructorFields/fieldToParameter";
+        let spec = fields.get("fieldToParameter").ok_or_else(|| bad(format!("{at} is required")))?;
+        let (replace, by) = (str_at(spec, "replace", at)?, str_at(spec, "by", at)?);
+        regex(&replace, at)?;
+        let (re, by) = first_match(&replace, &by);
+        rows.push(("references_field", vec![s(&re), s(&by)]));
+    }
+    Ok(rows)
 }
 
 /// The facts the `.references` setting gives `python/references.rerail` (`Findings::references_setting`): none without

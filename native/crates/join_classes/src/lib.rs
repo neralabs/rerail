@@ -10,17 +10,29 @@
 //! is set up with (its columns, slots, constants) is its `Setup`, made once a run.
 
 pub mod capture;
-pub mod chunk;
+/// The chunk (`rerail-join-chunk`), at its old path.
+pub mod chunk {
+    pub use rerail_join_chunk::*;
+}
 pub mod class;
-mod classes;
+pub mod classes;
 pub mod dedup;
 pub mod device;
 pub mod parts;
 pub mod replay;
-pub mod rowprog;
-pub mod text;
-pub mod view;
+/// The row program (`rerail-jp-rowprog`), at its old path.
+pub mod rowprog {
+    pub use rerail_jp_rowprog::*;
+}
+/// The text parts (`rerail-jp-text`), at their old path.
+pub mod text {
+    pub use rerail_jp_text::*;
+}
+/// The view parts (`rerail-jp-nodes`), at their old path.
+pub mod view {
+    pub use rerail_jp_nodes::*;
+}
 
 pub use chunk::{Boxed, CHUNK, Chunk};
-pub use parts::{Anti, At, Emit, Filter, InPlace, Map, Pass, Join, Probe, ProbeSetup, Probed, Program, STEPS_MOST, Scan, Semi, Site, Source, Step, TextLen, Val};
+pub use parts::{Anti, At, Emit, Filter, Map, Pass, Join, Probe, ProbeSetup, Probed, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};

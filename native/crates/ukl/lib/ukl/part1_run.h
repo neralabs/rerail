@@ -42,6 +42,9 @@
 #ifndef UKL_P1_PROBE
 #define UKL_P1_PROBE 0
 #endif
+#ifndef UKL_P1_LOOKBACK
+#define UKL_P1_LOOKBACK 0
+#endif
 #define UKL_P1_PH_WALK 0u
 #define UKL_P1_PH_SUM 1u
 #define UKL_P1_W 8u
@@ -60,6 +63,8 @@
 // The places a run is walked from: those its first record can be at (`UKL_P1_REACH`), in as many slots as a column has
 // at most. A place's mask is a 32-bit word's.
 #define UKL_P1_SLOTS UKL_P1_REACH_MAX
+// The slots the walk steps: the lookback's one (`UKL_P1_LOOKBACK`), else every one.
+#define UKL_P1_WALKED (UKL_P1_LOOKBACK ? 1u : UKL_P1_SLOTS)
 #if UKL_B_RUN > 2047
 #error "Part 1's rows keep a run's depth in 12 bits"
 #endif
@@ -319,13 +324,11 @@ UKL_INLINE void ukl_p1_levels(UKL_PRIVATE const UklB* b, uint32_t j, uint32_t sg
                 n++;
             }
     }
-    // The rest, open at the group's start: from the highest any lane wants down to the lowest.
+    // The rest, open at the group's start: from the highest any lane wants down to the lowest, the SIMD group's (its
+    // reductions, in the signed order: the sign bit flipped, as unsigned).
     int32_t hi = n < nl ? start - (int32_t)n : -1, lo = n < nl ? start - (int32_t)nl + 1 : 0x7fffffff;
-    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
-        int32_t h2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)hi, d __UKL_ARGS), l2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)lo, d __UKL_ARGS);
-        hi = h2 > hi ? h2 : hi;
-        lo = l2 < lo ? l2 : lo;
-    }
+    hi = (int32_t)(ukl_sg_max((uint32_t)hi ^ 0x80000000u __UKL_ARGS) ^ 0x80000000u);
+    lo = (int32_t)(ukl_sg_min((uint32_t)lo ^ 0x80000000u __UKL_ARGS) ^ 0x80000000u);
     if (hi < 1 || UKL_P1_PROBE == 9)
         return;
     // A level a turn, the group's lanes searching it together (`ukl_b_find_group`).
@@ -349,6 +352,42 @@ UKL_INLINE void ukl_p1_levels(UKL_PRIVATE const UklB* b, uint32_t j, uint32_t sg
 // every place's end into `mw` (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's at its start (less an
 // empty pair's it starts inside), the kinds of those it opens on a stack, those below its start B's (`ukl_p1_levels`,
 // in `lv`); a level a closer closes returns every place to its enclosing level's kind's place.
+#if UKL_P1_LOOKBACK
+// Record `a`'s place by the sibling tables (`UKL_S2_*`, decision 0726 §48), `k` the kind of its level: the two records
+// before it (at `pp` and `p1`; its own at `pos`) among its level's, a level opened between them its opener's step (its
+// kind's return place). A spike: in place of the places a run can start at (`UKL_P1_REACH`), the one it does.
+UKL_INLINE bool ukl_p1_lb_open(uint32_t c, uint32_t n) { return c != 0u && ((c - 1u) & 1u) != 0u && n + 1u != c; }
+UKL_INLINE uint32_t ukl_p1_lb_label(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t i, uint32_t at, uint32_t next)
+{
+    UklP1Recs r;
+    ukl_p1_recs(&r, b, b->count, i, at);
+    uint32_t tn = 0u, tl = 0u, te = 0u;
+    uint32_t tk = ukl_p1_token(&r, tokens, room, at, &tn, &tl, &te) == 1u ? 1u : 0u;
+    return (UKL_P1_CLASS(b->src[at]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[next])) * 2u + tk;
+}
+UKL_INLINE uint32_t ukl_p1_lookback(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t a, uint32_t p1, uint32_t pos, uint32_t k)
+{
+    uint32_t c1 = UKL_B_BRACKET(b->src[p1]), c0 = UKL_B_BRACKET(b->src[pos]);
+    if (ukl_p1_lb_open(c1, c0))
+        return UKL_S2_START((c1 - 1u) >> 1);
+    uint32_t pp = a >= 2u ? ukl_b_locate(b, a - 2u) : 0u, c2 = a >= 2u ? UKL_B_BRACKET(b->src[pp]) : 0u;
+    bool closer1 = c1 != 0u && ((c1 - 1u) & 1u) == 0u;
+    if (closer1 && c2 != c1 + 1u)
+        return UKL_P1_CONT(k);
+    uint32_t id1 = UKL_S2_ID(ukl_p1_lb_label(b, tokens, room, a - 1u, p1, pos)), id2 = UKL_S2_START_ID;
+    if (a >= 2u && !ukl_p1_lb_open(c2, c1)) {
+        bool closer2 = c2 != 0u && ((c2 - 1u) & 1u) == 0u;
+        uint32_t c3 = a >= 3u ? UKL_B_BRACKET(b->src[ukl_b_locate(b, a - 3u)]) : 0u;
+        if (closer2 && c3 != c2 + 1u) {
+            uint32_t e = UKL_P1_TABLE(UKL_P1_CONT(k) * UKL_P1_CLASSES * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[p1]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[pos]));
+            return (e & 63u) < UKL_P1_PLACES ? e & 63u : UKL_P1_REFUSED;
+        }
+        id2 = UKL_S2_ID(ukl_p1_lb_label(b, tokens, room, a - 2u, pp, p1));
+    }
+    return UKL_S2_LB(k, id2, id1);
+}
+#endif
+
 UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_LOCAL uint32_t* out,
                            UKL_LOCAL uint32_t* om, UKL_PRIVATE uint32_t* mw, UKL_LOCAL uint8_t* lv, uint32_t sg __UKL_PARAMS)
 {
@@ -404,7 +443,15 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         int32_t base = depth, start = depth;
         // The places it can start at, into the slots (in order: a place's slot its mask's bits below it).
         uint32_t mask = 1u;
+#if UKL_P1_LOOKBACK
         if (a > 0u) {
+            uint32_t pl0 = ukl_p1_lookback(b, tokens, m[UKL_LEX_ROOM], a, ppos, pos, start > 0 ? (uint32_t)lv[0] : UKL_P1_ROOT);
+            mask = pl0 < UKL_P1_PLACES ? 1u << pl0 : 0u;
+        }
+        if (false) {
+#else
+        if (a > 0u) {
+#endif
             uint32_t r = UKL_P1_REACH(UKL_P1_CLASS(b->src[ppos]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[pos]));
             mask = r & 0x7fffffffu;
             if ((r >> 31) != 0u)
@@ -458,7 +505,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             cur[0] ^= col + popc + tk;
 #else
             UKL_UNROLL
-            for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++) {
+            for (uint32_t p = 0u; p < UKL_P1_WALKED; p++) {
                 uint32_t c = cur[p];
                 if (c >= UKL_P1_PLACES)
                     continue;

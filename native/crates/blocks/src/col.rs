@@ -22,6 +22,7 @@
 
 //! The encoder (the choice by exact size, the packers) is the floor's (`rerail_delta_core::flat::encode`), with no
 //! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
+use rerail_context::CarriedExt;
 use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
 pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
@@ -427,7 +428,7 @@ pub(crate) fn over_pieces<T: Send>(par: bool, n: usize, f: impl Fn(std::ops::Ran
         return (0..k).map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect();
     }
     use rayon::prelude::*;
-    rerail_context::on_cores(|| (0..k).into_par_iter().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect())
+    rerail_context::on_cores(|| (0..k).into_par_iter().carried().map(|p| f(p * PIECE..((p + 1) * PIECE).min(n))).collect())
 }
 
 /// The host's driver of a pass: its pieces in parallel on the engine's cores, joined in order.
@@ -816,6 +817,17 @@ mod tests {
             vec![1, 2],
             vec![5],
         ];
+        // A few values (a small put's columns, `packed::plan_col`'s few): every length to 16, in each shape.
+        let mut cols = cols;
+        for n in 1..=16i64 {
+            cols.push((0..n).map(|_| 42).collect());
+            cols.push((0..n).map(|i| i / 3 * 1000).collect());
+            cols.push((0..n).map(|i| 7 * i - 3).collect());
+            cols.push((0..n).map(|i| 5 * i + (rnd() % 3) as i64).collect());
+            cols.push((0..n).map(|_| (rnd() % 100_000) as i64).collect());
+            cols.push((0..n).map(|_| rnd() as i64).collect());
+            cols.push((0..n).map(|i| (i << 40) - (rnd() % 9) as i64).collect());
+        }
         for v in &cols {
             let n = v.len();
             let parts = over_pieces(true, n, |r| {
@@ -827,6 +839,25 @@ mod tests {
             });
             let got = parts.into_iter().reduce(Stats::join).unwrap().choice(n);
             assert_eq!(format!("{got:?}"), format!("{:?}", choose(&v[..])), "a column of {n} from {}", v[0]);
+            // Gathering only what that encoding takes (`Stats::wants`), a value or a chunk at a time, takes it too;
+            // gathering the range alone takes PACK (or the constant).
+            for (want, tag) in [(Stats::wants(got.tag), got.tag), (0, if got.tag == CONST { CONST } else { PACK })] {
+                let mut by_value = Stats::piece(v[0], v[n - 1], n, None).wanting(want);
+                let mut by_chunk = by_value;
+                for (i, &x) in v.iter().enumerate() {
+                    by_value.push(i, x);
+                }
+                for (k, c) in v.chunks(100).enumerate() {
+                    by_chunk.push_chunk(k * 100, c);
+                }
+                for st in [by_value, by_chunk] {
+                    let c = st.choice(n);
+                    assert_eq!(c.tag, tag, "a column of {n} from {}, gathering {want}", v[0]);
+                    if tag == got.tag {
+                        assert_eq!(c, got, "a column of {n} from {}, gathering {want}", v[0]);
+                    }
+                }
+            }
         }
     }
 

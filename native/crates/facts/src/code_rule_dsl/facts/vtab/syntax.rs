@@ -26,6 +26,7 @@
 //! comments are nodes, `text` is every node's, `op` every anonymous token's, and the source-text, token and literal
 //! relations are made. T's `op` is `op_t` in both.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_tape_format::f16::ZCache;
 use crate::code_rule_dsl::facts::core::FactsIn;
 use rerail_blocks::vector::Vector;
@@ -71,6 +72,8 @@ mod cells;
 pub mod device_chunk;
 pub mod view_docs;
 pub mod forms;
+/// Cone executors (decision 0766): a cone's exits made by Rust, read as forms.
+pub mod cones;
 use guests::GuestRows;
 
 /// Which projection of the tree a batch serves.
@@ -165,7 +168,7 @@ fn compile_spans(patterns: &[(crate::code_rule_dsl::logic::front::ast::SpanIn, S
     let on = std::env::var("RERAIL_SPAN_PREFILTER").map_or(true, |v| v != "off");
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         patterns
-            .par_iter()
+            .par_iter().carried()
             .map(|(within, re)| {
                 let compiled = crate::code_rule_dsl::facts::span_prefilter::unfolded(re);
                 let prefilter = match within {
@@ -838,7 +841,7 @@ impl Source for LongTexts {
     fn indexed(&self, column: usize) -> bool {
         self.nodes.indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
         self.nodes.range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -1257,14 +1260,7 @@ fn mapped_end(pieces: &[normalized::Piece], x: u32) -> i64 {
     }
 }
 
-/// A document's node paths (`paths::DocPaths`), and the whole projection their granules are cut over where the
-/// batch's is not that (`made::Docs::whole`).
-pub struct NodePaths {
-    paths: paths::DocPaths,
-    whole: Option<Projected>,
-}
-
-/// Node paths made ahead of their reads, a chunk's together (`Batch::node_paths_ahead`), over the process.
+/// Node paths asked ahead of their reads, a chunk's together (`Batch::node_paths_ahead`), over the process.
 #[cfg(any(test, feature = "test-hooks"))]
 pub static NODE_PATHS_AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1674,7 +1670,7 @@ pub fn kind_name(f: FactsIn<'_>, id: u32) -> &'static str {
 /// `src/a.rs` are `crate.a`).
 /// A file's `doc` row's module (core.rerail): the one the corpus names, else its path's dotted name for a Python or
 /// Rust file, and "" for any other in the core shape.
-pub(super) fn doc_module(path: &str, named: Option<&str>, core: bool) -> String {
+pub fn doc_module(path: &str, named: Option<&str>, core: bool) -> String {
     let dotted = path.ends_with(".py") || path.ends_with(".pyi") || path.ends_with(".rs");
     match named {
         Some(m) => m.to_owned(),
@@ -1798,6 +1794,10 @@ pub struct Dialect {
     classes: Vec<Class>,
     /// Each kind code's `granules::kind_flags`.
     granule_kinds: Vec<u8>,
+    /// Each kind code's `granules::name_flags`: what a granule's name reads, by code, no kind name compared.
+    name_kinds: Vec<u32>,
+    /// The fields a granule's name reads (`granules::NameField`), their ids found once.
+    name_fields: [Option<u16>; granules::NAME_FIELDS.len()],
     operator: Option<u16>,
     /// The `operators` field: a comparison's operator tokens (`a < b <= c`).
     operators: Option<u16>,
@@ -1836,6 +1836,8 @@ impl Dialect {
         let classes = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(Class::Other, Class::of)).collect();
         let family = Family::of(from_tape_tag(tag).and_then(crate::code_rule_dsl::language::label));
         let granule_kinds = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(0, |kind| granules::kind_flags(kind) | core_rr::name_flags(family, kind))).collect();
+        let name_kinds = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(0, granules::name_flags)).collect();
+        let name_fields = granules::NAME_FIELDS.map(|f| catalog.field_id(f));
         let canonical: Vector<u16> = (0..catalog.kind_count() as u16)
             .map(|k| match catalog.kind_name(k) {
                 Some(name) if catalog.kind_is_named(k) => Some(catalog.kind_id(name)).filter(|&c| c != 0).unwrap_or(k),
@@ -1845,7 +1847,7 @@ impl Dialect {
         let grammar = crate::code_rule_dsl::tape::tokens::TokenGrammar::of_dialect(dialect);
         let path_tables = crate::code_rule_dsl::language::base(crate::code_rule_dsl::language::Family::of(dialect)).path_tables();
         let paths = paths::Codes::new(path_tables, &names, &|f| catalog.field_id(f), catalog.field_count());
-        Ok(Self { tag, family, catalog, names, classes, granule_kinds, operator: catalog.field_id("operator"), operators: catalog.field_id("operators"), canonical, values, paths, path_tables, grammar })
+        Ok(Self { tag, family, catalog, names, classes, granule_kinds, name_kinds, name_fields, operator: catalog.field_id("operator"), operators: catalog.field_id("operators"), canonical, values, paths, path_tables, grammar })
     }
     /// What kind code `code` is to the granules (`granules::kind_flags`); ERROR and an unknown code are nothing.
     /// Its language's family (`core_rr::name_flags`' and `literal`'s).
@@ -1854,6 +1856,15 @@ impl Dialect {
     }
     pub fn granule_kind(&self, code: u16) -> u8 {
         self.granule_kinds.get(usize::from(code)).copied().unwrap_or(0)
+    }
+    /// Node `id`'s `granules::name_flags`; an unknown code's are none.
+    pub(super) fn name_kind(&self, f: FactsIn<'_>, id: u32) -> u32 {
+        self.name_kinds.get(usize::from(self.code(f, id))).copied().unwrap_or(0)
+    }
+    /// The child of `id` in the name field `field` (its id found once, `Dialect::new`).
+    pub(super) fn name_field_child(&self, f: FactsIn<'_>, id: u32, field: granules::NameField) -> Option<u32> {
+        let field = self.name_fields[field as usize]?;
+        f.children(id).iter().copied().find(|&c| f.field(c) == field)
     }
     /// Its family's node path tables (decision 0722): their labels spell a path's steps (`paths::DocPaths::spell`).
     pub fn path_tables(&self) -> &'static rerail_lang::code_rule_dsl::path_tables::PathTables {
@@ -1868,10 +1879,20 @@ impl Dialect {
         kind_code(f.kind(id))
     }
     fn class(&self, f: FactsIn<'_>, id: u32) -> Class {
-        self.classes.get(usize::from(self.code(f, id))).copied().unwrap_or(Class::Other)
+        self.code_class(self.code(f, id))
+    }
+    /// Kind code `code`'s class.
+    fn code_class(&self, code: u16) -> Class {
+        self.classes.get(usize::from(code)).copied().unwrap_or(Class::Other)
     }
     pub fn name(&self, f: FactsIn<'_>, id: u32) -> &'static str {
         self.code_name(self.code(f, id))
+    }
+    /// Node `q`'s node path table as a parent (`paths::Codes::parent`): `None` where the tables list none (tests'
+    /// measures of a step's reads).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn path_parent(&self, f: FactsIn<'_>, q: u32) -> Option<&paths::ParentCode> {
+        self.paths.parent(self.code(f, q))
     }
     /// Kind code `code`'s name; one past the grammar's kinds (ERROR's) is the catalog's.
     fn code_name(&self, code: u16) -> &'static str {
@@ -1973,7 +1994,9 @@ pub struct Projected {
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
-    path_granules: OnceLock<(granules::Table, Vec<String>)>,
+    path_granules: OnceLock<(granules::PathCut, granules::Texts)>,
+    /// Its node paths over those granules (`paths::DocPaths`, TS-001): made the first time a path is asked.
+    doc_paths: OnceLock<Option<paths::DocPaths>>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
     /// base and its tape position, `global`), set where its batch's cells are based (`set_cells`); 0: its ids keyed.
     cells: std::sync::atomic::AtomicU32,
@@ -2222,83 +2245,190 @@ impl Projected {
             }
 
             let mut n = 0usize;
+            // Cache per-code flags/kind/field once per (CodeTable, tag, dialect, shape) per run (decision 0442:
+            // run-local via `profile::shared`) instead of rebuilding ~2,000 entries on every document projection.
+            // bit 0 = named, bit 1 = skip (comment in Shape::T), bit 2 = spread.
+            #[derive(Default)]
+            struct SharedCodeInfo(std::sync::RwLock<rustc_hash::FxHashMap<(usize, u8, usize, u8), Arc<[(u8, u16, u16)]>>>);
+            let code_info: Arc<[(u8, u16, u16)]> = {
+                let key = (
+                    f.code_table_key(),
+                    f.tag,
+                    dialect.map_or(0usize, |d| d as *const Dialect as usize),
+                    u8::from(shape == Shape::T),
+                );
+                let shared = crate::code_rule_dsl::logic::profile::shared::<SharedCodeInfo>();
+                let hit = shared.0.read().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                if let Some(table) = hit {
+                    table
+                } else {
+                    let nc = f.code_count();
+                    let mut table: Vec<(u8, u16, u16)> = Vec::with_capacity(nc);
+                    for tc in 0..nc as u32 {
+                        let named = f.code_flags(tc) & 1 != 0;
+                        if !named {
+                            table.push((0, 0, 0));
+                        } else {
+                            let (atom, field) = f.code_entry(tc);
+                            let kind = kind_code(atom);
+                            let mut flags = 1u8;
+                            if dialect.is_none_or(|d| shape == Shape::T && d.code_class(kind) == Class::Comment) {
+                                flags |= 2;
+                            }
+                            if dialect.is_some_and(|d| d.granule_kind(kind) & granules::SPREAD != 0) {
+                                flags |= 4;
+                            }
+                            table.push((flags, kind, field));
+                        }
+                    }
+                    let arc: Arc<[(u8, u16, u16)]> = Arc::from(table);
+                    shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::clone(&arc));
+                    arc
+                }
+            };
             // The numbered nodes on the walk's path, each with whether a numbered direct child of it was marked yet (a
             // later one is after a sibling: `next_sibling`'s rows), its kind's code and its field (`text`'s gate reads
             // a node's parent's). A node's tape parent comes with the walk, so the path is popped down to it, with no
             // subtree's end read: a node above it on the path is closed.
-            let mut open: Vec<(u32, bool, u16, u16)> = Vec::new();
-            for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
-                if !f.named(id) {
-                    // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
-                    // Any anonymous child of one, zero-width too, is one of `op`'s rows.
-                    if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
-                        marks.mark(Item::Op, id);
-                        if f.end(id) > f.start(id) {
-                            marks.mark(Item::Token, id);
+            let mut open: Vec<(u32, bool, u16, u16)> = Vec::with_capacity(64);
+            let full_doc = ranges.len() == 1 && ranges[0] == (0, f.len() as u32);
+            if full_doc {
+                f.preorder_all_visit(|id, tape_code, tstart, tstop, tpar| {
+                    let above = (tpar != crate::code_rule_dsl::facts::core::NONE).then_some(tpar);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if tstop > tstart {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        return;
+                    }
+                    if flags & 2 != 0 {
+                        return;
+                    }
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        Some(_) => return,
+                    };
+                    if !rooted && n != 0 {
+                        return;
+                    }
+                    marks.mark(Item::Node, id);
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
                         }
                     }
-                    continue;
-                }
-                if dialect.is_none_or(|dialect| shape == Shape::T && dialect.class(f, id) == Class::Comment) {
-                    continue;
-                }
-                // T walks named children from the root: a node under one left out is not reached.
-                let rooted = match above {
-                    _ if id == first => false,
-                    None => false,
-                    Some(q) if marks.has(Item::Node, q) => true,
-                    // An outermost anchor's parent is left out: it hangs from the root.
-                    Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
-                    Some(_) => continue,
-                };
-                if !rooted && n != 0 {
-                    continue;
-                }
-                marks.mark(Item::Node, id);
-                // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
-                if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
-                    marks.mark(Item::Anchor, id);
-                }
-                let field = f.field(id);
-                if n != 0 && field != 0 {
-                    marks.mark(Item::Field, id);
-                }
-                // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
-                // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
-                if id == 0 {
-                    marks.mark(Item::Child, id);
-                }
-                let mut parent = None;
-                if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
-                    marks.mark(Item::Child, id);
-                    while open.last().is_some_and(|&(x, ..)| x != q) {
-                        open.pop();
-                    }
-                    if let Some(top) = open.last_mut() {
-                        if top.1 {
-                            marks.mark(Item::Sibling, id);
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
                         }
-                        top.1 = true;
-                        parent = Some((top.2, top.3));
+                        if let Some((Some(rows), _)) = text {
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
                     }
+                    open.push((id, false, code, field));
+                    n += 1;
+                });
+            } else {
+                for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
+                    let tape_code = f.code(id);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
+                        // Any anonymous child of one, zero-width too, is one of `op`'s rows.
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if f.end(id) > f.start(id) {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        continue;
+                    }
+                    if flags & 2 != 0 {
+                        continue;
+                    }
+                    // T walks named children from the root: a node under one left out is not reached.
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        // An outermost anchor's parent is left out: it hangs from the root.
+                        Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
+                        Some(_) => continue,
+                    };
+                    if !rooted && n != 0 {
+                        continue;
+                    }
+                    marks.mark(Item::Node, id);
+                    // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
+                    if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
+                        marks.mark(Item::Anchor, id);
+                    }
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
+                    // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
+                        }
+                    }
+                    // Its kind's code, read once for the marks below.
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
+                        }
+                        if let Some((Some(rows), _)) = text {
+                            // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
+                    }
+                    open.push((id, false, code, field));
+                    n += 1;
                 }
-                // Its kind's code, read once for the marks below.
-                let mut code = 0;
-                if let Some(d) = dialect {
-                    code = d.code(f, id);
-                    if d.granule_kind(code) & granules::SPREAD != 0 {
-                        marks.mark(Item::Spread, id);
-                    }
-                    // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
-                    let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
-                    if let Some((Some(rows), _)) = text
-                        && rows.has(f, d, id, code, field, parent)
-                    {
-                        marks.mark(Item::Text, id);
-                    }
-                }
-                open.push((id, false, code, field));
-                n += 1;
             }
             // The token order: the lexemes are the tokens and the named leaves with text that are no comment.
             if let Some(dialect) = dialect.filter(|_| token_order && core_tokens) {
@@ -2327,6 +2457,7 @@ impl Projected {
             extra: None,
             tape: node_ids() == NodeIds::Tape,
             path_granules: OnceLock::new(),
+            doc_paths: OnceLock::new(),
             cells: std::sync::atomic::AtomicU32::new(0),
             facts: Arc::clone(&facts),
             cache: cache.clone(),
@@ -2723,12 +2854,17 @@ impl Projected {
     }
     /// The granules node paths are read by (decision 0722): numbered the first time a path is asked for (a derived
     /// fact, written once in the projection). `None` under preorder ids.
-    pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::Table> {
+    pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::PathCut> {
         self.path_keyed(dialect).map(|t| &t.0)
     }
     /// `path_table`, with its granules' keys (`Table::keys`), made of the one cut.
-    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::Table, Vec<String>)> {
-        self.tape.then(|| self.path_granules.get_or_init(|| granules::number_keyed(self, dialect)))
+    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::PathCut, granules::Texts)> {
+        self.tape.then(|| self.path_granules.get_or_init(|| granules::path_keyed(self, dialect)))
+    }
+    /// Its node paths (`paths::DocPaths`), the document's root text `root` (`Batch::path_root`): made the first time
+    /// a path is asked. `None` under preorder ids.
+    pub fn doc_paths(&self, dialect: &Dialect, root: impl FnOnce() -> String) -> Option<&paths::DocPaths> {
+        self.doc_paths.get_or_init(|| paths::DocPaths::new(self, dialect, &root())).as_ref()
     }
     /// The ids' low bits (nodes, then tokens) and the order keys as arrays, numbered again: the reference the table is
     /// checked and measured against, not a reader's path.
@@ -2822,6 +2958,15 @@ impl Projected {
         match self.cells() {
             Some(b) => i64::from(b + x),
             None => rerail_blocks::node_id::NodeId::new(x).located(rerail_blocks::located::DocKey(self.key())).0,
+        }
+    }
+    /// `global` for a node whose tape position `x` is already known: no rank select.
+    #[inline]
+    pub fn global_node(&self, local: u32, x: u32) -> i64 {
+        if self.tape {
+            self.id_of_position(x)
+        } else {
+            rerail_blocks::located::Located::new(self.key(), local).0
         }
     }
     /// Node or span `local`'s id: `key << 32 |` its low bits, its tape position (a span's top slot), else its local
@@ -3013,15 +3158,8 @@ pub struct Batch {
     given_passed: parking_lot::Mutex<HashMap<usize, Vec<i64>>>,
     /// Its documents' keys by their paths' atoms (`keys_of_paths`), once a read by a path asked.
     by_path: OnceLock<Option<HashMap<i64, Vec<u32>>>>,
-    /// Each document's node paths (decision 0722), by its place, made on the first path read of it.
-    node_paths: parking_lot::Mutex<HashMap<usize, Option<Arc<NodePaths>>>>,
     /// The documents by their paths' root text (`path_root`), for a path read back.
     path_roots: OnceLock<HashMap<String, usize>>,
-    /// Each node path read back (`path_at`): its document and node, decoded the first time a rule reads it.
-    path_words: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Option<(usize, u32)>>>,
-    /// Each node's path (`node_path`), made the first time a rule asks: a rule asks in every derivation that reaches
-    /// the node, and its steps from its granule's start and its base's atom are the same each time.
-    node_words: parking_lot::Mutex<rustc_hash::FxHashMap<i64, Option<i64>>>,
     /// Its documents' keys by their `doc` rows' modules' atoms (`keys_of_modules`), once a read by a module asked.
     by_module: OnceLock<Option<HashMap<i64, Vec<u32>>>>,
     /// Each host's guests' keys (`Batch::guests_of`), once a read by a host's node asked.
@@ -3041,6 +3179,9 @@ pub struct Batch {
     /// SPIKE (`spike_strata`, the planner's): the batch's tree by node row and its strata's lookups, made at the first
     /// spiked stratum and dropped with the batch.
     pub spike: OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Each cone executor's value over the batch (`cones::Executor::run`), by its name: made once, at the first read
+    /// of one of its exits or by a cone that calls it.
+    cone_values: std::sync::Mutex<Vec<(String, Arc<std::sync::OnceLock<Result<Arc<dyn std::any::Any + Send + Sync>, String>>>)>>,
 }
 
 /// What a batch's groups share, and the batches it grows into (decision 0431 §6): its vocabulary, and the producers of
@@ -3180,54 +3321,139 @@ struct FieldRows {
 
 impl FieldRows {
     fn new(b: &Batch) -> Self {
-        // The scratch the index is sorted in: the index itself is the block's.
-        let mut all: Vec<(i64, [u32; 4])> = Vec::new();
+        // Count-scatter by field atom in O(N) using a direct per-tag table (zero HashMap lookups per row),
+        // then build `by_up` and `repeated` per `(field, doc)` run without allocating an N-element `keyed` vector.
+        let est: usize = (0..b.docs.len()).map(|doc| b.docs[doc].ranks().count(Item::Field) as usize).sum();
+        let mut raw_bucket: Vec<u16> = Vec::with_capacity(est);
+        let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
+        let mut atoms: Vec<(i64, u32)> = Vec::new();
+        // Fast direct cache for the active dialect tag's field codes (< 256 in all grammars; fallback HashMap otherwise).
+        let mut cur_tag: u8 = u8::MAX;
+        let mut tag_map: Vec<(u8, [u16; 256])> = Vec::new();
+        let mut active_tbl_idx: usize = 0;
+        let mut fallback_map: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
         for doc in 0..b.docs.len() {
             let p = &b.docs[doc];
+            let f = p.f();
+            let tag = p.tag();
+            if tag != cur_tag {
+                cur_tag = tag;
+                active_tbl_idx = match tag_map.iter().position(|&(t, _)| t == tag) {
+                    Some(idx) => idx,
+                    None => {
+                        tag_map.push((tag, [u16::MAX; 256]));
+                        tag_map.len() - 1
+                    }
+                };
+            }
+            let tbl = &mut tag_map[active_tbl_idx].1;
+            let doc_u32 = doc as u32;
             for (r, x) in p.ranks().iter(Item::Field) {
                 let l = p.local_of_node(x);
                 if l == NONE {
                     continue;
                 }
                 let up = if l == 0 { NONE } else { p.parent_of_node(x) };
-                all.push((i64::from(field_atom(p.tag(), p.f().field(x))), [doc as u32, r, l, up]));
+                let fc = f.field(x);
+                let bi = if (fc as usize) < 256 {
+                    let slot = &mut tbl[fc as usize];
+                    if *slot != u16::MAX {
+                        let bi = *slot;
+                        atoms[bi as usize].1 += 1;
+                        bi
+                    } else {
+                        let bi = atoms.len() as u16;
+                        *slot = bi;
+                        atoms.push((i64::from(field_atom(tag, fc)), 1));
+                        bi
+                    }
+                } else {
+                    let atom = i64::from(field_atom(tag, fc));
+                    match fallback_map.get(&atom) {
+                        Some(&bi) => {
+                            atoms[bi as usize].1 += 1;
+                            bi
+                        }
+                        None => {
+                            let bi = atoms.len() as u16;
+                            fallback_map.insert(atom, bi);
+                            atoms.push((atom, 1));
+                            bi
+                        }
+                    }
+                };
+                raw_bucket.push(bi);
+                raw_at.push([doc_u32, r, l, up]);
             }
         }
-        // Stable: within a field, the rows stay in order.
-        all.sort_by_key(|e| e.0);
-        let (mut keys, mut starts) = (Vec::new(), Vec::new());
-        for (i, e) in all.iter().enumerate() {
-            if keys.last() != Some(&e.0) {
-                keys.push(e.0);
-                starts.push(i as u32);
-            }
+        let n = raw_at.len();
+        // Order the ~40-60 distinct field atoms ascending, then scatter into `at` preserving exact document/row order.
+        let mut order: Vec<usize> = (0..atoms.len()).collect();
+        order.sort_unstable_by_key(|&i| atoms[i].0);
+        let mut keys: Vec<i64> = Vec::with_capacity(order.len());
+        let mut starts: Vec<u32> = Vec::with_capacity(order.len() + 1);
+        let mut remap: Vec<u32> = vec![0; atoms.len()];
+        let mut pos = 0u32;
+        for &oi in &order {
+            keys.push(atoms[oi].0);
+            starts.push(pos);
+            remap[oi] = pos;
+            pos += atoms[oi].1;
         }
-        starts.push(all.len() as u32);
-        // A field some parent holds twice: its rows' parents, by document, sorted, a pair alike.
+        starts.push(pos);
+        let mut at: Vec<[u32; 4]> = vec![[0; 4]; n];
+        for (bi, entry) in raw_bucket.into_iter().zip(raw_at) {
+            let dst = &mut remap[bi as usize];
+            at[*dst as usize] = entry;
+            *dst += 1;
+        }
+        // Within each field slice `at[lo..hi]`, `e[0]` (doc) is ALREADY non-decreasing!
+        // Process each `(field, doc)` run independently with a tiny reused scratch buffer, skipping sort when already ordered.
+        let mut by_up: Vec<u32> = (0..n as u32).collect();
         let mut repeated = Vec::new();
-        let mut ups: Vec<(u32, u32)> = Vec::new();
+        let mut scratch: Vec<(u32, u32)> = Vec::new();
         for (k, w) in starts.windows(2).enumerate() {
-            ups.clear();
-            ups.extend(all[w[0] as usize..w[1] as usize].iter().filter(|e| e.1[3] != NONE).map(|e| (e.1[0], e.1[3])));
-            ups.sort_unstable();
-            if ups.windows(2).any(|p| p[0] == p[1]) {
+            let lo = w[0] as usize;
+            let hi = w[1] as usize;
+            let mut is_rep = false;
+            let mut i = lo;
+            while i < hi {
+                let d = at[i][0];
+                let mut j = i + 1;
+                let mut prev_up = at[i][3];
+                let mut sorted = true;
+                while j < hi && at[j][0] == d {
+                    let u = at[j][3];
+                    if u < prev_up {
+                        sorted = false;
+                    } else if u == prev_up && u != NONE {
+                        is_rep = true;
+                    }
+                    prev_up = u;
+                    j += 1;
+                }
+                if !sorted {
+                    scratch.clear();
+                    scratch.extend((i..j).map(|idx| (at[idx][3], idx as u32)));
+                    scratch.sort_unstable();
+                    for (dst, &(_, idx)) in by_up[i..j].iter_mut().zip(&scratch) {
+                        *dst = idx;
+                    }
+                    if !is_rep && scratch.windows(2).any(|p| p[0].0 == p[1].0 && p[0].0 != NONE) {
+                        is_rep = true;
+                    }
+                }
+                i = j;
+            }
+            if is_rep {
                 repeated.push(keys[k]);
             }
         }
-        // Ordered by `(document, parent)`, then the index itself (a parent's rows stay in row order): one 64-bit key
-        // and the index, sorted in place (a stable sort's buffer and its key calls were about as much as the probes
-        // saved). The entries come in document order, and nearly in their parents'.
-        // bits: a sort key, the document's index above the parent's position, no id.
-        let mut keyed: Vec<(u64, u32)> = all.iter().enumerate().map(|(i, e)| ((u64::from(e.1[0]) << 32) | u64::from(e.1[3]), i as u32)).collect();
-        for w in starts.windows(2) {
-            keyed[w[0] as usize..w[1] as usize].sort_unstable();
-        }
-        let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
         FieldRows {
             keys: in_block(&b.block, &keys),
             repeated: in_block(&b.block, &repeated),
             starts: in_block(&b.block, &starts),
-            at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()),
+            at: in_block(&b.block, &at),
             by_up: in_block(&b.block, &by_up),
         }
     }
@@ -3263,6 +3489,25 @@ fn in_block<T: cells::Cell>(block: &Arc<Block>, items: &[T]) -> Cells<T> {
 }
 
 impl Batch {
+    /// A cone executor's value over the batch, by `key` (its name and the reads it is given), made by `make` once
+    /// (`cones`): the first caller makes it, any other waits for it.
+    pub fn cone_value(&self, key: &str, make: impl FnOnce() -> Result<Arc<dyn std::any::Any + Send + Sync>, String>) -> Result<Arc<dyn std::any::Any + Send + Sync>, String> {
+        let cell = {
+            let mut all = self.cone_values.lock().unwrap_or_else(|p| p.into_inner());
+            match all.iter().find(|(n, _)| n == key) {
+                Some((_, c)) => c.clone(),
+                None => {
+                    let c = Arc::new(std::sync::OnceLock::new());
+                    all.push((key.to_owned(), c.clone()));
+                    c
+                }
+            }
+        };
+        cell.get_or_init(make).clone()
+    }
+}
+
+impl Batch {
     /// Document `i`'s paths' root text: its path, and a guest's document key after it (a guest shares its host's
     /// path; its key is a hash of its host node's id, `granules`).
     ///
@@ -3281,138 +3526,91 @@ impl Batch {
         }
     }
 
-    /// Document `i`'s node paths, made on the first read: over its projection where that is core.rerail's whole tree
-    /// numbered by definition, else over the document projected so (`made::Docs::whole`), so a path is the same
-    /// whatever a batch narrowed. `None` where ids are not by definition.
-    fn node_paths(&self, i: usize) -> Option<Arc<NodePaths>> {
-        if let Some(made) = self.node_paths.lock().get(&i) {
-            return made.clone();
-        }
+    /// Document `i`'s node paths (TS-001) and the projection they are over: its own where that is core.rerail's whole
+    /// tree numbered by definition, else the document projected so (`made::Docs::whole`), so a path is the same
+    /// whatever a batch narrowed. Each made the first time a path of the document is asked, held with the projection.
+    /// `None` where ids are not by definition.
+    fn node_paths(&self, i: usize) -> Option<(&Projected, &paths::DocPaths, &Dialect)> {
         let p = &self.docs[i];
         let own = !p.anchored && p.extra.is_some() && p.len() > 0 && p.tape;
-        let whole = if own { None } else { Some(self.docs.whole(i)?) };
-        let q = whole.as_ref().unwrap_or(p);
-        let made = self.dialects.get(q.tag()).and_then(|d| paths::DocPaths::new(q, d, &self.path_root(i))).map(|paths| Arc::new(NodePaths { paths, whole }));
-        self.node_paths.lock().insert(i, made.clone());
-        made
-    }
-
-    /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps. None for a span, an
-    /// extra or a node of a document not in the batch.
-    pub fn node_path(&self, n: i64) -> Option<i64> {
-        if let Some(&word) = self.node_words.lock().get(&n) {
-            return word;
-        }
-        let word = self.node_path_made(n);
-        self.node_words.lock().insert(n, word);
-        word
-    }
-
-    /// `@node_path` of the nodes `ns` made together (`Source::node_reads_ahead`, a join's chunk of rows): each node
-    /// placed, the new bases of all of them interned in one batch (one take of the atoms' lease, not one each: the
-    /// dead-code program's threads queued 10.7 K samples on it), and each word kept for `node_path`.
-    pub fn node_paths_ahead(&self, ns: &[i64]) {
-        let mut todo: Vec<i64> = {
-            let words = self.node_words.lock();
-            ns.iter().copied().filter(|n| !words.contains_key(n)).collect()
+        let q = if own {
+            p
+        } else {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a document projected whole".into());
+            self.docs.whole(i)?
         };
-        todo.sort_unstable();
-        todo.dedup();
-        if todo.len() < 2 {
-            return;
-        }
-        let atoms = RunAtoms(&*self.atoms);
-        let mut done: Vec<(i64, Option<i64>)> = Vec::with_capacity(todo.len());
-        // Nodes whose bases have no atom yet: their paths, the base's place in `texts`, and their low bits.
-        let mut pending: Vec<(i64, Arc<NodePaths>, paths::BaseKey, usize, u32)> = Vec::new();
-        let mut texts: Vec<String> = Vec::new();
-        let mut at_text: rustc_hash::FxHashMap<(usize, paths::BaseKey), usize> = Default::default();
-        for n in todo {
-            let placed = (|| {
-                let (i, low) = self.cell_at(n, &mut 0)?;
-                let p = &self.docs[i];
-                let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
-                let made = self.node_paths(i)?;
-                let q = made.whole.as_ref().unwrap_or(p);
-                let ahead = made.paths.ahead(q, self.dialects.get(q.tag())?, &atoms, x)?;
-                Some((made, ahead))
-            })();
-            match placed {
-                None => done.push((n, None)),
-                Some((_, paths::Ahead::Word(w))) => done.push((n, Some(w as i64))),
-                Some((made, paths::Ahead::Base { key, text, low })) => {
-                    let k = *at_text.entry((Arc::as_ptr(&made) as usize, key)).or_insert_with(|| {
-                        texts.push(text);
-                        texts.len() - 1
-                    });
-                    pending.push((n, made, key, k, low));
-                }
-            }
-        }
-        if !texts.is_empty() {
-            let made = paths::Atoms::atoms(&atoms, &texts.iter().map(String::as_str).collect::<Vec<_>>());
-            for (n, paths, key, k, low) in pending {
-                paths.paths.keep_base(key, made[k]);
-                done.push((n, Some(rerail_blocks::located::path(i64::from(made[k]), low) as i64)));
-            }
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        NODE_PATHS_AHEAD.fetch_add(done.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let mut words = self.node_words.lock();
-        for (n, w) in done {
-            words.insert(n, w);
-        }
+        let d = self.dialects.get(q.tag())?;
+        Some((q, q.doc_paths(d, || self.path_root(i))?, d))
     }
 
-    /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).
-    fn node_path_made(&self, n: i64) -> Option<i64> {
+    /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps, made from its chain on
+    /// each ask, each step a few reads of its tape (TS-001). None for a span, an extra or a node of a document not in
+    /// the batch.
+    pub fn node_path(&self, n: i64) -> Option<i64> {
         let (i, low) = self.cell_at(n, &mut 0)?;
         let p = &self.docs[i];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
-        let made = self.node_paths(i)?;
-        let q = made.whole.as_ref().unwrap_or(p);
-        let word = made.paths.encode(q, self.dialects.get(q.tag())?, &RunAtoms(&*self.atoms), x)?;
+        let (q, paths, d) = self.node_paths(i)?;
+        let word = paths.encode(q, d, &RunAtoms(&*self.atoms), x)?;
         Some(word as i64)
+    }
+
+    /// `@node_path` of the nodes `ns` asked together (`Source::node_reads_ahead`, a join's chunk of rows): the base
+    /// atoms of their documents' granules not yet made, interned in one batch (one take of the atoms' lease, not one
+    /// a document: the dead-code program's threads queued 10.7 K samples on it). Nothing of a node is kept.
+    pub fn node_paths_ahead(&self, ns: &[i64]) {
+        let mut docs: Vec<usize> = ns.iter().filter_map(|&n| self.cell_at(n, &mut 0).map(|(i, _)| i)).collect();
+        docs.sort_unstable();
+        docs.dedup();
+        let mut todo: Vec<(&paths::DocPaths, granules::Texts)> = Vec::new();
+        for i in docs {
+            let Some((q, paths, d)) = self.node_paths(i) else { continue };
+            if let Some(texts) = paths.granule_texts(q, d) {
+                todo.push((paths, texts));
+            }
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        NODE_PATHS_AHEAD.fetch_add(ns.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        if todo.len() < 2 {
+            return;
+        }
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a chunk's granule atoms made ahead".into());
+        let atoms = RunAtoms(&*self.atoms);
+        let texts: Vec<&str> = todo.iter().flat_map(|(_, t)| t.iter()).collect();
+        let made = paths::Atoms::atoms(&atoms, &texts);
+        let mut at = 0;
+        for (paths, t) in todo {
+            paths.set_granule_atoms(paths::Atoms::table(&atoms), made[at..at + t.len()].to_vec());
+            at += t.len();
+        }
     }
 
     /// The node path `w` names (`@path_node`): its document is the one of the batch whose root text its base starts
     /// with; none for another's, or one whose granule or steps the tape no longer has.
     pub fn path_node(&self, w: i64) -> Option<i64> {
-        let known = self.path_words.lock().get(&(w as u64)).copied();
-        let (i, x) = known.unwrap_or_else(|| self.path_at(w).map(|(i, _, x)| (i, x)))?;
+        let (i, x) = self.path_at(w)?;
         let p = &self.docs[i];
         let local = p.local_of_node(x);
         (local != NONE).then(|| p.global(local))
     }
 
-    /// The node path `w` decoded: its document's index, its paths and its node there (in their projection's ids).
-    fn path_at(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
-        if let Some(&at) = self.path_words.lock().get(&(w as u64)) {
-            let (i, x) = at?;
-            return Some((i, self.node_paths(i)?, x));
-        }
-        let at = self.path_decoded(w);
-        self.path_words.lock().insert(w as u64, at.as_ref().map(|(i, _, x)| (*i, *x)));
-        at
-    }
-
-    fn path_decoded(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
+    /// The node path `w` decoded: its document's index and its node there (in its paths' projection's ids).
+    fn path_at(&self, w: i64) -> Option<(usize, u32)> {
         let atoms = RunAtoms(&*self.atoms);
         let text = paths::Atoms::text(&atoms, rerail_blocks::located::path_atom(w))?;
         let root = paths::root_of(&text)?;
         let roots = self.path_roots.get_or_init(|| (0..self.docs.len()).map(|i| (self.path_root(i), i)).collect());
         let i = *roots.get(root)?;
-        let made = self.node_paths(i)?;
-        let q = made.whole.as_ref().unwrap_or(&self.docs[i]);
-        let x = made.paths.decode(q, self.dialects.get(q.tag())?, &atoms, w as u64)?;
-        Some((i, made, x))
+        let (q, paths, d) = self.node_paths(i)?;
+        let x = paths.decode(q, d, &atoms, w as u64)?;
+        Some((i, x))
     }
 
     /// Node path `w` spelled (`@path_spelling`, a message's `{p}`; decision 0722 §4): `pkg/mod.py::C.m/body.return`.
     pub fn path_spelling(&self, w: i64) -> Option<String> {
-        let (i, made, x) = self.path_at(w)?;
-        let q = made.whole.as_ref().unwrap_or(&self.docs[i]);
-        made.paths.spell(q, self.dialects.get(q.tag())?, x)
+        let (i, x) = self.path_at(w)?;
+        let (q, paths, d) = self.node_paths(i)?;
+        paths.spell(q, d, x)
     }
 
     /// The file a node path names (`@path_file`, a message's `{p.file}`): its root's path, a guest's key left out.
@@ -3594,7 +3792,7 @@ impl Source for FamilySource {
     fn indexed(&self, column: usize) -> bool {
         self.rows().indexed(column)
     }
-    fn range_indexed(&self, column: usize) -> bool {
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
         self.rows().range_indexed(column)
     }
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
@@ -4609,7 +4807,7 @@ impl Batch {
 
     /// Document `doc`'s file (decision 0431 §4): a program's is its file's, any other document's its own key. Read
     /// from its input, so no document is made for it.
-    fn file(&self, doc: usize) -> u32 {
+    pub fn file(&self, doc: usize) -> u32 {
         Guest::file_key(self.docs.guest(doc).filter(|_| self.shape == Shape::Core), self.docs.key(doc))
     }
 
@@ -4939,14 +5137,12 @@ impl Batch {
             given_rows: OnceLock::new(),
             given_passed: Default::default(),
             by_path: OnceLock::new(),
-            node_paths: Default::default(),
             path_roots: OnceLock::new(),
-            path_words: Default::default(),
-            node_words: Default::default(),
             guests_of: OnceLock::new(),
             by_file_key: OnceLock::new(),
             spike: OnceLock::new(),
             by_module: OnceLock::new(),
+            cone_values: Default::default(),
             shared: Arc::clone(&grown.shared),
             outer: if alone { last.clone() } else { None },
             keeps_strings: grown.keeps_strings && !alone,
@@ -5957,9 +6153,10 @@ impl Viewed {
         let walk = |laid: &mut rerail_blocks::order::Laid, lo: u32, hi: u32| {
             let p = &self.batch.docs[doc];
             let mut last: Option<i64> = None;
+            let lead = on(0, &[]);
             for i in lo..hi {
                 let v = self.value_at(p, i as usize, 0);
-                laid.push_joined(1, on(0, &[]), last.is_some_and(|l| l <= v));
+                laid.push_joined(1, &lead, last.is_some_and(|l| l <= v));
                 last = Some(v);
             }
         };
@@ -6232,8 +6429,9 @@ impl Source for Viewed {
             || matches!(self.view, View::End) && column == 1
             || matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof)) && column == 1
     }
-    fn range_indexed(&self, column: usize) -> bool {
-        column == self.own()
+    /// Its own column's range (`Batch::between`): each document's rows in it, ascending, documents in row order.
+    fn range_indexed(&self, column: usize) -> Option<super::RangeListing> {
+        (column == self.own()).then_some(super::RangeListing::Rows)
     }
     fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<rerail_blocks::vector::Vector<usize>> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
@@ -6527,31 +6725,37 @@ impl Source for Viewed {
     fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        let &[(1, f)] = eqs else { return None };
-        if !matches!(self.view, View::Field) {
-            return None;
-        }
-        let b = &*self.batch;
-        if column == 2 {
-            let Some((doc, local)) = b.node(value, &mut memo) else { return Some(rerail_blocks::vector::Vector::new()) };
-            let p = &b.docs[doc];
-            let x = p.node(local);
-            let own = i64::from(field_atom(p.tag(), p.f().field(x))) == f;
-            return Some(if own { b.row_of_node(View::Field, doc, local, x).into_iter().collect() } else { rerail_blocks::vector::Vector::new() });
-        }
-        if column != 0 {
-            return None;
-        }
         let mut rows = rerail_blocks::vector::Vector::new();
-        if let Some((doc, local)) = b.node(value, &mut memo) {
-            let p = &b.docs[doc];
-            p.each_child_node(local, |c, x| {
-                if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
-                    rows.extend(b.row_of_node(View::Field, doc, c, x));
+        self.eq_rows(column, value, eqs, &mut memo, &mut |r| rows.push(r)).then_some(rows)
+    }
+    /// `lookup_eq` of each value apart, the directory's searches' memo the batch's (its values' documents in order).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        values.iter().enumerate().all(|(i, &v)| self.eq_rows(column, v, eqs, &mut memo, &mut |r| each(i, r)))
+    }
+    /// `lookup_each` of each value apart (`lookup`'s rows of one value: the field index's, else its runs), the
+    /// directory's searches' memo the batch's.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        if matches!(self.view, View::Field) && column == 1 && let Some(f) = self.batch.fields.get() {
+            let firsts = self.batch.firsts(View::Field);
+            for (i, &v) in values.iter().enumerate() {
+                for e in f.of(v).iter() {
+                    each(i, firsts.at(e[0] as usize) + e[1] as usize);
                 }
-            });
+            }
+            return true;
         }
-        Some(rows)
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        values.iter().enumerate().all(|(i, &v)| self.lookup_runs(column, v, None, &mut memo, &mut |r| r.for_each(|x| each(i, x))))
+    }
+    /// `lookup_in` of each value apart: the document found once, the directory's searches' memo the batch's.
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        if !self.kept_to_doc(column) {
+            return false;
+        }
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        let Some(doc) = self.batch.doc(doc, &mut memo) else { return true };
+        values.iter().enumerate().all(|(i, &v)| self.lookup_runs(column, v, Some(doc), &mut memo, &mut |r| r.for_each(|x| each(i, x))))
     }
     fn doc_column(&self) -> Option<usize> {
         matches!(self.view, View::Node | View::Core).then_some(0)
@@ -6822,6 +7026,37 @@ impl Viewed {
             ENDP => Self::end_id(p, local),
             _ => n,
         }
+    }
+
+    /// `lookup_eq`'s rows of `value` given to `each`, `memo` the directory's searches' (the read's); false where it has
+    /// no such lookup: a field's children by its parent (`column` 0) or its own node (2), its field `eqs`' one.
+    fn eq_rows(&self, column: usize, value: i64, eqs: &[(usize, i64)], memo: &mut u32, each: &mut dyn FnMut(usize)) -> bool {
+        let &[(1, f)] = eqs else { return false };
+        if !matches!(self.view, View::Field) {
+            return false;
+        }
+        let b = &*self.batch;
+        if column == 2 {
+            let Some((doc, local)) = b.node(value, memo) else { return true };
+            let p = &b.docs[doc];
+            let x = p.node(local);
+            if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
+                b.row_of_node(View::Field, doc, local, x).into_iter().for_each(&mut *each);
+            }
+            return true;
+        }
+        if column != 0 {
+            return false;
+        }
+        if let Some((doc, local)) = b.node(value, memo) {
+            let p = &b.docs[doc];
+            p.each_child_node(local, |c, x| {
+                if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
+                    b.row_of_node(View::Field, doc, c, x).into_iter().for_each(&mut *each);
+                }
+            });
+        }
+        true
     }
 
     /// `lookup_docs`' rows for one value, given to `each` as runs of rows, in their order; `false` where it has no
@@ -8393,26 +8628,62 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
     let rows = source.len();
     let names = source.columns();
     let width = names.len();
+    if rows == 0 {
+        return names.into_iter().map(|name| (name, 0, 0, 0, 0)).collect();
+    }
     let all: Vector<usize> = (0..width).collect();
-    // The first walk: each column's strictly increasing, and the documents' order.
-    let (mut increasing, mut ordered) = (vec![true; width], true);
+    // The first walk: each column's strictly increasing, documents' order, and column 0's run stats when non-decreasing
+    // (100% of sorted `retain_cells` outputs, avoiding per-value HashMaps on col 0 completely).
+    let (mut increasing, mut ordered, mut nondec0) = (vec![true; width], true, true);
     let mut last: Option<Vector<i64>> = None;
+    let (mut ndv0, mut sq0, mut sqd0) = (0i64, 0i64, 0i64);
+    let (mut run0, mut run_doc0, mut prev_doc0) = (0i64, 0i64, 0i64);
     source.for_rows(&all, &mut |_, row| {
+        let d = rerail_blocks::located::Located::key_wide(row[0]);
         if let Some(was) = &mut last {
-            ordered &= rerail_blocks::located::Located::key_wide(was[0]) <= rerail_blocks::located::Located::key_wide(row[0]);
+            ordered &= prev_doc0 <= d;
+            nondec0 &= was[0] <= row[0];
+            if nondec0 {
+                if row[0] == was[0] {
+                    run0 += 1;
+                    if d == prev_doc0 {
+                        run_doc0 += 1;
+                    } else {
+                        sqd0 += run_doc0 * run_doc0;
+                        run_doc0 = 1;
+                    }
+                } else {
+                    ndv0 += 1;
+                    sq0 += run0 * run0;
+                    sqd0 += run_doc0 * run_doc0;
+                    run0 = 1;
+                    run_doc0 = 1;
+                }
+            }
             for c in 0..width {
                 increasing[c] &= was[c] < row[c];
             }
             was.copy_from_slice(row);
+            prev_doc0 = d;
         } else {
             last = Some(row.iter().copied().collect::<rerail_blocks::vector::Vector<_>>());
+            prev_doc0 = d;
+            ndv0 = 1;
+            run0 = 1;
+            run_doc0 = 1;
         }
     });
+    if nondec0 {
+        sq0 += run0 * run0;
+        sqd0 += run_doc0 * run_doc0;
+    }
     if !ordered {
         return measured_sorted(source);
     }
+    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let key = (rows as i64, rows as i64, rows as i64, rows as i64);
-    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c]).collect();
+    let col0_done = nondec0 && !increasing[0] && !shadow;
+    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c] && !(c == 0 && col0_done)).collect();
     // The second walk, of the other columns: every value's count, and its count in the document under way.
     struct Count {
         all: rustc_hash::FxHashMap<i64, i64>,
@@ -8443,7 +8714,6 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         });
         counts.iter_mut().for_each(Count::close);
     }
-    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let mut counts = counts.into_iter();
     names
         .into_iter()
@@ -8451,6 +8721,9 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         .map(|(c, name)| {
             if increasing[c] {
                 return (name, key.0, key.1, key.2, key.3);
+            }
+            if c == 0 && col0_done {
+                return (name, rows as i64, ndv0, sq0, sqd0);
             }
             let count = counts.next().expect("a count per counted column");
             let sq = count.all.values().map(|n| n * n).sum::<i64>();
@@ -8573,3 +8846,4 @@ pub mod tree;
 // cratify: `python_core` is rerail-lang-python's (it mounts it)
 // cratify: `ecma_core` is rerail-lang-ecma's (it mounts it)
 // cratify: `rr_core` is rerail-logic's (it mounts it)
+

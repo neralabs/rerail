@@ -25,7 +25,32 @@ impl SortedHash {
     /// bucket's few rows put in order of their hashes in place. Two passes over the rows: a comparison sort of them
     /// was half its build.
     pub(super) fn new(n: usize, key_of: impl Fn(u32) -> u64) -> SortedHash {
-        let hs: Vec<u64> = (0..n as u32).map(&key_of).collect();
+        SortedHash::of_hashes((0..n as u32).map(&key_of).collect())
+    }
+
+    /// `new`'s, of `n` rows of `k` values (`RowData`) by their columns `cols`: each column read where it lies, a range
+    /// of rows at a time (`RowData::values`), and folded into the rows' hashes as `hash_key` folds a row's, column by
+    /// column. A read of each value by its row (`RowData::value`) found its chunk and decoded it once a value: 520
+    /// instructions a row hashed on the slice (17 G of its joins).
+    pub(super) fn of_columns(rows: &impl super::runs::RowData, n: usize, k: usize, cols: &[usize]) -> SortedHash {
+        const CHUNK: usize = 1024;
+        let mut hs = vec![rerail_blocks::SEED; n];
+        let mut buf = [0i64; CHUNK];
+        for &c in cols {
+            for (at, h) in hs.chunks_mut(CHUNK).enumerate() {
+                let vals = &mut buf[..h.len()];
+                rows.values((at * CHUNK) as u32, k, c, vals);
+                for (h, &v) in h.iter_mut().zip(vals.iter()) {
+                    *h = rerail_blocks::mix(*h, v);
+                }
+            }
+        }
+        SortedHash::of_hashes(hs)
+    }
+
+    /// Of rows whose keys' hashes are `hs`, by row id.
+    fn of_hashes(hs: Vec<u64>) -> SortedHash {
+        let n = hs.len();
         if n < 2 {
             return SortedHash { hashes: hs.into_boxed_slice(), ids: (0..n as u32).collect() };
         }
@@ -142,6 +167,20 @@ mod tests {
         }
         assert!(ix.candidates(hash_key([-1, -1])).iter().all(|&c| rows[c as usize] != [-1, -1]));
         assert_eq!(ix.bytes(), 12 * rows.len());
+    }
+
+    /// Built from the rows' columns, a range at a time, it is the sorted hash of each row's key read whole.
+    #[test]
+    fn a_sorted_hash_of_columns_is_its_rows_keys() {
+        for n in [0usize, 1, 2, 1023, 1024, 1025, 3000] {
+            let k = 3;
+            let flat: rerail_blocks::vector::Vector<i64> = (0..n as i64).flat_map(|i| [i % 17, i * 31 % 101, -i]).collect();
+            for cols in [&[1usize][..], &[2, 0], &[0, 1, 2]] {
+                let by_rows = SortedHash::new(n, |id| hash_key(cols.iter().map(|&c| flat[id as usize * k + c])));
+                let by_cols = SortedHash::of_columns(&flat, n, k, cols);
+                assert_eq!((by_cols.hashes.to_vec(), by_cols.ids.to_vec()), (by_rows.hashes.to_vec(), by_rows.ids.to_vec()), "{n} rows by {cols:?}");
+            }
+        }
     }
 
     /// Placed, its rows are in order of their hashes, equal ones in order of their ids: as a sort of them lays them.

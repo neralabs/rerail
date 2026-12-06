@@ -9,6 +9,7 @@
 //! slots read them (`Micro::slot`) by the slot's key (`Micro::slot_key`); a slot the text layer
 //! cannot lower (a Lua pattern) is computed on the text as before.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use crate::code_rule_dsl::tape::TapeDoc;
 use crate::code_rule_dsl::text::{Lowered, scan, vocabulary};
 use crate::content_store::kept_facts::KeptSpace;
@@ -84,7 +85,7 @@ pub fn rows(
     let batch = scan::Batch::of(lowered);
     use rayon::prelude::*;
     crate::code_rule_dsl::logic::profile::on_cores(|| {
-        out.par_iter_mut().enumerate().for_each(|(at, rows)| {
+        out.par_iter_mut().carried().enumerate().for_each(|(at, rows)| {
             let tape = tapes[at].1;
             let len = tape.transducer_len();
             let span = |node: u32| tape.transducer_span(node);

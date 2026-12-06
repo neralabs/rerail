@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `DocSet` is the document set the world's answerers give (P§11.4: path → tape id, grammar; indexed by path,
-//! partitioned by document, each by its key from its path's hash, decision 0052 §3): each read is the load answer
+//! partitioned by document, each by its key, numbered from 1 as its paths come, AD-017): each read is the load answer
 //! (`files::World::load`, a world reader: its leaf recorded, misses too), then for a changed document the parse
 //! answer by content (resident, else loaded from the store's objects, else parsed and put there) and the intern
 //! answer (B5) into the run's globals; the set moves to its next state, the document's old row retracted where the
@@ -397,7 +397,7 @@ fn answered(dir: &Directory, parts: &Parts) -> Result<Vec<i64>, String> {
         return Ok(Vec::new());
     }
     let r = dir.read_range("a parts block's answer", parts.id(), PARTS_AT, 8 * n as usize)?;
-    Ok(r.bytes().chunks_exact(8).map(|w| i64::from_le_bytes(w.try_into().expect("a word"))).collect())
+    Ok(r.bytes().as_chunks::<8>().0.iter().map(|w| i64::from_le_bytes(*w)).collect())
 }
 
 /// Where a run left each trace it read or wrote (B§8's `Pins`): the document set's head, L1's outputs' heads, its
@@ -732,7 +732,7 @@ pub fn chain_versions() -> [String; 4] {
 }
 
 /// What a run of the boot chain must show (0736: Shape and Invariants, §3), whatever runs its launches: cold, ∅ → l0's
-/// 14 rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
+/// rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
 /// a new source and tape and the same program by value (what leaves a module is judged by value, L9); a rule added,
 /// by value exactly that rule's rows added and none gone; and every run's K-form the plain function's on the document
 /// set as the run left it (L1, L3).
@@ -745,7 +745,7 @@ pub fn check_boot_chain(runs: &[Ran], atoms: impl Fn(&str) -> Option<i64>) {
     }
     // Cold.
     assert!(cold.before.is_none() && !cold.doc.is_identity());
-    assert_eq!(cold.kform[0].len(), 14, "l0's 14 rules");
+    assert_eq!(cold.kform[0].len(), crate::L0_RULES, "l0's rules");
     // Unchanged: the identity everywhere.
     assert!(same.doc.is_identity());
     assert_eq!(same.before.as_ref(), Some(&same.after), "an unchanged run leaves every trace where it was");

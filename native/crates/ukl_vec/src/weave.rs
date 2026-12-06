@@ -517,6 +517,11 @@ fn classify(ssa: &Ssa, fi: usize, f: &Func, cs: &mut Classes, unmatched: &mut Ha
                             cs.union(c.node, a);
                         } else {
                             cs.refute(c.node, if takes { "an argument not the lanes' base" } else { "an argument not in lanes" });
+                            // The argument too: an address each lane's own (`cols[k]`, `k` in lanes) is no base.
+                            if takes {
+                                let a = cs.node(Root::Arg(g, k as u32));
+                                cs.refute(a, "an argument not the lanes' base");
+                            }
                         }
                     }
                 }

@@ -332,8 +332,8 @@
             .expect("table builds");
         let usage = Usage::build(&table, &root.root(), usize::MAX, &|| false).expect("usage");
         let mut bindings = Vec::new();
-        for (scope, entry) in table.scopes.iter().enumerate() {
-            for (name, chain) in &entry.bindings {
+        for scope in 0..table.scopes.len() {
+            for (name, chain) in table.bindings.in_scope(scope as u32) {
                 for (index, binding) in chain.iter().enumerate() {
                     let node = binding.name.expect("a SQL binding has a name");
                     let facts = usage.facts(BindingId {

@@ -468,10 +468,27 @@ impl<'p> Encoder<'p> {
     /// stack, in id order.
     pub fn with_ids_of(v: &Version) -> Encoder<'static> {
         let mut e = Encoder::new(None);
-        for a in 0..v.atom_end() {
+        // The atoms of the stack's base: its image's table, as its encoder made it by interning them in id order; the
+        // rest (each layer's own, above it) interned after them, in id order too.
+        fn bottom(v: &Version) -> &Version {
+            match v {
+                Version::Base { .. } => v,
+                Version::View { parent, .. } | Version::Overlay { parent, .. } => bottom(parent),
+                Version::Union { header, .. } => bottom(header),
+            }
+        }
+        let from = match bottom(v) {
+            Version::Base { image, .. } if image.atom_base() == 0 && image.atom_end() <= v.atom_end() => {
+                e.strings = image.strings();
+                image.atom_end()
+            }
+            _ => 0,
+        };
+        for a in from..v.atom_end() {
             let got = e.strings.intern(v.text(AtomId(a)));
             debug_assert_eq!(got, a, "a text twice in a stack");
         }
+        debug_assert!((0..v.atom_end()).all(|a| e.strings.find(v.text(AtomId(a))) == Some(a)), "the table holds each text at its id");
         for r in 0..v.rel_end() {
             let a = v.rel_atom(RelId(r)).0;
             e.rel_of.insert(a, r);

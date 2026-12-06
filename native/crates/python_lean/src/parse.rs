@@ -413,9 +413,17 @@ impl<'a> P<'a> {
         let first = self.toks.first().filter(|t| t.kind != T::Eof).map_or(len, |t| t.start);
         let start = self.extras.first().map_or(first, |x| x.start.min(first));
         let m = self.w.push(key(K::Module, f::NONE, C_NONE, false), start);
+        // The statements' nodes are final at each statement's end, and committed once the window holds `BATCH` of them
+        // past the last commit: a run long enough for format 17's passes (the lean `.rerail` parser's, measured there),
+        // and the rest by the finish.
+        const BATCH: usize = 1024;
+        let mut committed = self.w.len();
         while self.peek() != T::Eof {
             self.statement_or_joined()?;
-            self.w.commit();
+            if self.w.len() - committed >= BATCH {
+                self.w.commit();
+                committed = self.w.len();
+            }
         }
         self.flush(u32::MAX);
         self.w.close(m, len);

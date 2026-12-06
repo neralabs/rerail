@@ -165,16 +165,19 @@ impl Drop for ContentStore {
     fn drop(&mut self) {
         // With a writer, the atoms are its to write: every handle shares them, and its batch's commit appends them (a
         // handle dropped inside a wave writes nothing). The queued writes first: they may name atoms this handle holds.
-        if self.atoms.flush_wanted() && self.write_back.is_some() {
-            self.queue_atoms("the atoms at a handle's close");
-            self.end_writer();
-        } else {
-            self.end_writer();
-            if self.atoms.flush_wanted()
-                && let Err(error) = self.immediate_transaction(|_| Ok(()))
-            {
-                eprintln!("rerail: atoms: writing the pending atoms at close failed: {error}");
+        if self.write_back.is_some() {
+            if self.atoms.flush_wanted() {
+                self.queue_atoms("the atoms at a handle's close");
             }
+            // Pending after the check (another thread's, an instant later): the writer's next batch appends them, or
+            // the next open (nothing durable names them meanwhile). Written here, a handle with a writer that found
+            // none pending, then some, wrote them where it was dropped: a kept gather's job inside another run's waves,
+            // which `RERAIL_SQL_STRICT` refused.
+            self.end_writer();
+        } else if self.atoms.flush_wanted()
+            && let Err(error) = self.immediate_transaction(|_| Ok(()))
+        {
+            eprintln!("rerail: atoms: writing the pending atoms at close failed: {error}");
         }
         // Either way the handle closes: the writer's job runs on its own handle (`sibling`), which keeps the store
         // open until the job is done. A handle left uncounted kept every connection to its store open for good.

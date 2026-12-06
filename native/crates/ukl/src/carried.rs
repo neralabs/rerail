@@ -12,6 +12,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("mldb/builtin/cpu/ukl/ukl_cpu_shim.h", include_str!("../mldb/builtin/cpu/ukl/ukl_cpu_shim.h")),
     ("mldb/builtin/opencl/ukl/ukl_opencl_shim.h", include_str!("../mldb/builtin/opencl/ukl/ukl_opencl_shim.h")),
     ("mldb/builtin/vec/ukl/ukl_vec_shim.h", include_str!("../mldb/builtin/vec/ukl/ukl_vec_shim.h")),
+    ("mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h", include_str!("../mldb/builtin/webgpu/ukl/ukl_webgpu_shim.h")),
 ];
 
 /// The library's headers, by the name a kernel includes them by (`#include <ukl/memory.h>`), each after the ones it
@@ -46,6 +47,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/part1.h", include_str!("../lib/ukl/part1.h")),
     ("ukl/part1_run.h", include_str!("../lib/ukl/part1_run.h")),
     ("ukl/part2_walk.h", include_str!("../lib/ukl/part2_walk.h")),
+    ("ukl/part2_struct.h", include_str!("../lib/ukl/part2_struct.h")),
+    ("ukl/part2_chunk.h", include_str!("../lib/ukl/part2_chunk.h")),
     ("ukl/part2.h", include_str!("../lib/ukl/part2.h")),
     ("ukl/part2_run.h", include_str!("../lib/ukl/part2_run.h")),
     ("ukl/finish_run.h", include_str!("../lib/ukl/finish_run.h")),
@@ -62,10 +65,14 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
     ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // A message, the one form a thread or a group hands data to another in (fenced words, or tagged atomic words
+    // on WebGPU).
+    ("ukl/msg.h", include_str!("../lib/ukl/msg.h")),
     // The blocks a launch binds, and a reference resolved against them (decision 0749).
     ("ukl/blocks.h", include_str!("../lib/ukl/blocks.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
     ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
+    ("ukl/uglycl/gate.h", include_str!("../lib/ukl/uglycl/gate.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/chain.h", include_str!("../lib/ukl/chain.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
@@ -84,6 +91,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The other reads written once in CLIF (decision 0310), as `rerail_clif::ukl` writes them: generated, held here
     // so that every kernel finds them as it finds the rest of the library (`rerail-clif`'s tests write them again).
     ("ukl/reads/relation.h", include_str!("../lib/ukl/reads/relation.h")),
+    // A relation read through its chain's far link (decision 0353 step 6), its base resolved among the bound blocks.
+    ("ukl/rel_far.h", include_str!("../lib/ukl/rel_far.h")),
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
     ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),
@@ -119,4 +128,10 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/delta/rr.h", include_str!("../lib/ukl/delta/rr.h")),
     ("ukl/delta/relw.h", include_str!("../lib/ukl/delta/relw.h")),
     ("ukl/delta/sketch.h", include_str!("../lib/ukl/delta/sketch.h")),
+    ("ukl/delta/price.h", include_str!("../lib/ukl/delta/price.h")),
+    ("ukl/delta/fns.h", include_str!("../lib/ukl/delta/fns.h")),
+    ("ukl/delta/unicode.h", include_str!("../lib/ukl/delta/unicode.h")),
+    ("ukl/delta/rx.h", include_str!("../lib/ukl/delta/rx.h")),
+    ("ukl/delta/rx_tables.h", include_str!("../lib/ukl/delta/rx_tables.h")),
+    ("ukl/delta/rx_compile.h", include_str!("../lib/ukl/delta/rx_compile.h")),
 ];

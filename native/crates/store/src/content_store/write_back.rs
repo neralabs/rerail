@@ -91,8 +91,6 @@ pub(super) enum Kind {
     Memo(Box<super::held::memo_pack::MemoWrite>),
     /// A space's next kept file (`queue_kept`, decisions 0401 F6, 0456 K4).
     Kept(Box<super::kept_facts::KeptWrite>),
-    /// A kept gather's rows written to files of their own as it closes, ahead of its wave (`kept_facts::KeptStage`).
-    KeptStage(Box<super::kept_facts::KeptStage>),
     /// Sources and tapes gathered into segments, or each in its own rows where no segment could be placed.
     Objects(Box<super::object_segments::ObjectsWrite>),
     /// The pending atoms; `queued` clears the flag that keeps a second flush from being queued meanwhile.
@@ -123,7 +121,6 @@ impl Work {
             Kind::Record { text, bytes } => super::record::apply(store, text, bytes),
             Kind::Memo(w) => w.run(store),
             Kind::Kept(w) => w.run(store),
-            Kind::KeptStage(w) => w.run(store),
             Kind::Objects(w) => w.run(store),
             Kind::Atoms { queued } => {
                 if *queued {
@@ -165,6 +162,10 @@ pub trait Gather: Any + Send {
     fn until_end(&self) -> bool {
         false
     }
+    /// Made readable to its keys' readers before its keys are queued (`State::take_gathers`, under the writer's
+    /// lock): a read that finds a key queued finds what it reads meanwhile too (a kept gather's pending waves), and
+    /// never waits for a write it could read from memory.
+    fn reserve(&mut self) {}
     /// Placed and made one job; `None` when it gathered nothing.
     fn close(self: Box<Self>) -> Option<Closed>;
     fn as_any_mut(&mut self) -> &mut dyn Any;
@@ -311,6 +312,8 @@ fn seal_everywhere(run: u64, how: Seal) {
 
 #[derive(Default)]
 struct State {
+    /// What runs once a key is queued no more (`ContentStore::when_written`), by key.
+    after: HashMap<Key, Vec<Box<dyn FnOnce() + Send>>>,
     /// Bytes queued and not yet written.
     bytes: usize,
     /// Of them, in waves sealed: what the writer is taking now, and what back-pressure may wait for.
@@ -355,7 +358,8 @@ impl State {
         ids.sort_by_key(|id| self.gathers[id].until_end());
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let g = self.gathers.remove(&id).expect("a gather");
+            let mut g = self.gathers.remove(&id).expect("a gather");
+            g.reserve();
             let keys = g.keys();
             for (key, held) in &keys {
                 let slot = self.keys.entry(*key).or_insert((0, None, run));
@@ -402,6 +406,11 @@ impl Shared {
     }
 }
 
+thread_local! {
+    /// The writer whose thread this is (`start_writer`): its jobs' handle of the store has none.
+    static OWN_WRITER: std::cell::RefCell<Option<std::sync::Weak<Writer>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// A queued job, the bytes it holds, the keys it writes, and how it runs.
 type Queued = (Job, usize, Vec<Key>, Run, &'static str);
 
@@ -445,6 +454,10 @@ struct Lane {
 pub(crate) struct Writer {
     shared: Shared,
     lane: Mutex<Option<Lane>>,
+    /// Whether `lane` holds the writer's lane (`ContentStore::started`): a gather or a job joining a wave checks this,
+    /// not the lane's lock, which a seal holds while it closes the run's gathers. Cleared as the last handle takes the
+    /// lane; no handle is left to read it meanwhile.
+    started: std::sync::atomic::AtomicBool,
     /// The handles and holds of the store.
     handles: std::sync::atomic::AtomicUsize,
     /// The store's identity (`store_identity`), set by its first handle: a store created again at the path has
@@ -545,14 +558,18 @@ impl Writer {
                 }
                 None => {
                     let mut s = self.shared.state.lock().expect("the writer's state");
+                    let mut after = Vec::new();
                     for key in &keys {
                         if let Some(slot) = s.keys.get_mut(key) {
                             slot.0 -= 1;
                             if slot.0 == 0 {
                                 s.keys.remove(key);
+                                after.extend(s.after.remove(key).unwrap_or_default());
                             }
                         }
                     }
+                    drop(s);
+                    after.into_iter().for_each(|f| f());
                 }
             }
         }
@@ -635,7 +652,11 @@ fn unregister(path: &Path, w: &Arc<Writer>) {
     }
     // Every run's wave still open is sealed: the store's last handle takes no more writes.
     w.seal_all();
-    let lane = w.lane.lock().expect("the writer").take();
+    let lane = {
+        let mut lane = w.lane.lock().expect("the writer");
+        w.started.store(false, std::sync::atomic::Ordering::Release);
+        lane.take()
+    };
     if let Some(Lane { tx, thread }) = lane {
         let (jobs, bytes) = w.shared.state.lock().map(|s| (s.jobs, s.bytes)).unwrap_or_default();
         let t = std::time::Instant::now();
@@ -754,17 +775,22 @@ impl ContentStore {
             super::hazards::warm_fault("a write gathered for the store", || what.to_owned());
         }
         // The writer's lane, started: the gather is closed into a wave sealed from any thread.
-        w.lane.lock().expect("the writer").get_or_insert_with(|| self.start_writer(w));
+        self.started(w);
         let kind = std::any::TypeId::of::<G>();
         let full = {
             let mut s = w.shared.state.lock().expect("the writer's state");
             let g = s.gathers.entry((run, kind)).or_insert_with(|| Box::new(make()));
             add(g.as_any_mut().downcast_mut::<G>().expect("a gather of its type"));
-            if g.weight() >= gather_cap() { s.take_gathers(run, Some(kind), true) } else { Vec::new() }
+            g.weight() >= gather_cap()
         };
-        if !full.is_empty() {
+        if full {
+            // Taken under the lane's lock, as a seal and a read's close take them (`seal`, `queued_for_read`). Taken
+            // before it, a seal between the take and the close (a read's `settle` of a key the gather holds) found
+            // the key queued and its job not yet in the run's wave, sealed the wave without it, and the read waited
+            // for a wave nothing sealed (the Django pack hung in `kept_space`'s settle, 12-03).
             let mut lane = w.lane.lock().expect("the writer");
-            for now in w.close_gathers(run, full) {
+            let gathers = w.shared.state.lock().expect("the writer's state").take_gathers(run, Some(kind), true);
+            for now in w.close_gathers(run, gathers) {
                 w.send(&mut lane, now);
             }
         }
@@ -786,8 +812,17 @@ impl ContentStore {
             }
             return true;
         };
-        let mut job = accounted(what, bytes, job);
+        let job = accounted(what, bytes, job);
         let wave = waves();
+        // In a run, a job joins the run's wave still being written (the lane started, its lock not taken: a seal holds
+        // it while it closes the run's gathers), in the lock its keys are queued in: queued apart, a read's `settle`
+        // between the two sealed the wave without the job (nothing sent), the job joined the wave after, and the read
+        // waited for a key that no seal would write (a run of the 50-file data layer, one in five: `constants::fold`
+        // reading a kept frame, every writer idle).
+        let in_wave = wave != 0 && run == Run::InWave && !cfg!(target_family = "wasm");
+        if in_wave {
+            self.started(w);
+        }
         {
             let mut s = w.shared.state.lock().expect("the writer's state");
             // Back-pressure: past the cap, wait for the writer while it has sealed waves to take (never for waves
@@ -830,7 +865,16 @@ impl ContentStore {
                 slot.1 = held.clone();
                 slot.2 = wave;
             }
+            if in_wave {
+                let keys: Vec<Key> = keys.into_iter().map(|(k, _)| k).collect();
+                s.open.entry(wave).or_default().push((job, bytes, keys, run, what));
+                drop(s);
+                // A read waiting on a key (`settle`) seals the wave it joined.
+                w.shared.changed.notify_all();
+                return true;
+            }
         }
+        let mut job = job;
         let keys: Vec<Key> = keys.into_iter().map(|(k, _)| k).collect();
         // No threads in the browser build: written now, in order.
         if cfg!(target_family = "wasm") {
@@ -841,10 +885,10 @@ impl ContentStore {
             return true;
         }
         let queued: Queued = (job, bytes, keys, run, what);
+        // A job run alone follows its run's wave, a wave of its own. Outside a run, a job is a wave of its own.
         let mut lane = w.lane.lock().expect("the writer");
         let lane = lane.get_or_insert_with(|| self.start_writer(w));
-        // In a run, a job joins the run's wave still being written; a job run alone follows it, a wave of its own.
-        // Outside a run, a job is a wave of its own.
+        w.started.store(true, std::sync::atomic::Ordering::Release);
         let wave = match (wave, run) {
             (0, _) | (_, Run::Alone) => {
                 let mut s = w.shared.state.lock().expect("the writer's state");
@@ -860,10 +904,7 @@ impl ContentStore {
                 waves.push(Wave { jobs: vec![queued], alone: run == Run::Alone, run: wave, finished: false });
                 waves
             }
-            (wave, Run::InWave) => {
-                w.shared.state.lock().expect("the writer's state").open.entry(wave).or_default().push(queued);
-                return true;
-            }
+            (_, Run::InWave) => unreachable!("a job joining a wave is queued above"),
         };
         for wave in wave {
             if let Err(mpsc::SendError(wave)) = lane.tx.send(wave) {
@@ -878,6 +919,14 @@ impl ContentStore {
             }
         }
         true
+    }
+
+    /// `w`'s lane, started where it is not: the lane's lock taken only the first time.
+    fn started(&self, w: &Arc<Writer>) {
+        if !w.started.load(std::sync::atomic::Ordering::Acquire) {
+            w.lane.lock().expect("the writer").get_or_insert_with(|| self.start_writer(w));
+            w.started.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     fn start_writer(&self, w: &Arc<Writer>) -> Lane {
@@ -925,6 +974,9 @@ impl ContentStore {
         let thread = rerail_accel::exec::service("rerail-store-writer", None, move || {
                 // What this thread sends to SQLite no wave waits for.
                 super::hazards::behind_the_run();
+                // Its jobs' handle of the store is its own, with no writer (`sibling`): what they leave until written
+                // (`when_written`) is this writer's.
+                OWN_WRITER.with(|o| *o.borrow_mut() = Some(Arc::downgrade(&w)));
                 // Its commits leave the WAL to the checkpointer (above). Its page cache holds a wave's changed pages
                 // (decision 0308): at the readers' 1 MB, a wave spilled them into the WAL before its commit
                 // (`pagerStress`) and read them back from it as it changed them again.
@@ -1071,6 +1123,23 @@ impl ContentStore {
         w.shared.state.lock().expect("the writer's state").kept.entry(run).or_default().push(Box::new(thing));
     }
 
+    /// Runs `f` once `key` is queued no more: its last queued job finished (now, where none is queued). A queued
+    /// write's job that leaves something for its readers until it is written (a kept wave's `PendingWave`) lets go
+    /// of it so: let go in the job, after its commit, a reader between that and the job's finish found the key
+    /// queued and nothing to read, and waited for the writer (`settle`, a strict run's violation).
+    pub(super) fn when_written(&self, key: &Key, f: Box<dyn FnOnce() + Send>) {
+        // In a job, its writer's (the job's handle has none).
+        let own = OWN_WRITER.with(|o| o.borrow().as_ref().and_then(std::sync::Weak::upgrade));
+        if let Some(w) = self.writer().or(own.as_ref()) {
+            let mut s = w.shared.state.lock().expect("the writer's state");
+            if s.keys.contains_key(key) {
+                s.after.entry(*key).or_default().push(f);
+                return;
+            }
+        }
+        f();
+    }
+
     /// The value a queued job left for `key`, while the job is queued.
     pub fn pending<T: Any + Send + Sync>(&self, key: &Key) -> Option<Arc<T>> {
         let s = self.writer()?.shared.state.lock().expect("the writer's state");
@@ -1089,24 +1158,63 @@ impl ContentStore {
         })
     }
 
+    /// The jobs queued that write `key`, for a read of it ahead of their commits (`ContentStore::kept_row`): a run's
+    /// gather still gathering it closed first, into the run's wave (not sealed), as a full gather is.
+    pub fn queued_for_read(&self, key: &Key) -> usize {
+        let Some(w) = self.writer() else { return 0 };
+        let gathering = {
+            let s = w.shared.state.lock().expect("the writer's state");
+            s.gathers.iter().find(|(_, g)| g.holds(key)).map(|((run, kind), _)| (*run, *kind))
+        };
+        if let Some((run, kind)) = gathering {
+            let mut lane = w.lane.lock().expect("the writer");
+            let gathers = w.shared.state.lock().expect("the writer's state").take_gathers(run, Some(kind), false);
+            for now in w.close_gathers(run, gathers) {
+                w.send(&mut lane, now);
+            }
+        }
+        w.shared.state.lock().expect("the writer's state").keys.get(key).map_or(0, |k| k.0)
+    }
+
     /// Waits for the jobs that write `key`, if any is queued; a read of anything else never waits. A key in a wave
     /// still being written seals that wave: the read is of a value the run left no copy of in memory.
     pub fn settle(&self, key: &Key) {
         let Some(w) = self.writer() else { return };
-        let open = {
-            let s = w.shared.state.lock().expect("the writer's state");
-            match s.keys.get(key) {
-                Some(k) => Some((k.2, Seal::Wave)),
-                None => s.gathered(key).map(|(run, _, record)| (run, if record { Seal::End } else { Seal::Wave })),
+        // The open waves holding `key`, each with how to seal it.
+        let open_of = |s: &State| -> Vec<(u64, Seal)> {
+            let mut open = match s.keys.get(key) {
+                Some(k) => vec![(k.2, Seal::Wave)],
+                None => s.gathered(key).map(|(run, _, record)| (run, if record { Seal::End } else { Seal::Wave })).into_iter().collect(),
+            };
+            // A key's slot names the last run that queued it: another run's open wave may hold it too (a gather closed
+            // for a read, `queued_for_read`), the reader's own among them.
+            for (run, jobs) in &s.open {
+                if jobs.iter().any(|q| q.2.contains(key)) && !open.iter().any(|o| o.0 == *run) {
+                    open.push((*run, Seal::Wave));
+                }
             }
-            .filter(|&(run, _)| run != 0)
+            open.retain(|&(run, _)| run != 0);
+            open
         };
-        if let Some((run, how)) = open {
-            w.seal(run, how);
+        let in_open = |s: &State| s.open.values().any(|jobs| jobs.iter().any(|q| q.2.contains(key)));
+        let mut t = None;
+        loop {
+            let open = open_of(&w.shared.state.lock().expect("the writer's state"));
+            for (run, how) in open {
+                w.seal(run, how);
+            }
+            let s = w.shared.state.lock().expect("the writer's state");
+            if !s.keys.contains_key(key) {
+                break;
+            }
+            t.get_or_insert_with(std::time::Instant::now);
+            // Written, or queued again in a wave still open after the seals above (another thread of a run writing
+            // it meanwhile): that wave is sealed too, or the read waits for a write no seal sends.
+            let s = w.shared.wait_until(s, |s| !s.keys.contains_key(key) || in_open(s));
+            if !s.keys.contains_key(key) {
+                break;
+            }
         }
-        let s = w.shared.state.lock().expect("the writer's state");
-        let t = s.keys.contains_key(key).then(std::time::Instant::now);
-        drop(w.shared.wait_until(s, |s| !s.keys.contains_key(key)));
         if let Some(t) = t {
             super::hazards::wait_in_wave("a read of a queued write (settle)", t.elapsed().as_secs_f64());
         }
@@ -1197,11 +1305,13 @@ fn finish(shared: &Shared, bytes: usize, keys: &[Key], outcome: StoreResult<()>,
     s.sealed_bytes -= bytes;
     s.jobs -= 1;
     s.done = (s.done.0 + usize::from(counted), s.done.1 + bytes, s.done.2 + cpu);
+    let mut after = Vec::new();
     for key in keys {
         if let Some(slot) = s.keys.get_mut(key) {
             slot.0 -= 1;
             if slot.0 == 0 {
                 s.keys.remove(key);
+                after.extend(s.after.remove(key).unwrap_or_default());
             }
         }
     }
@@ -1214,6 +1324,7 @@ fn finish(shared: &Shared, bytes: usize, keys: &[Key], outcome: StoreResult<()>,
         s.error = Some(e.to_string());
     }
     drop(s);
+    after.into_iter().for_each(|f| f());
     shared.changed.notify_all();
 }
 
@@ -1369,6 +1480,59 @@ mod tests {
         assert!(store.written().is_ok());
         assert_eq!(store.written_so_far().jobs, 2);
         drop((store, other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a queued key's job lets go of once it is written (`when_written`) runs when the key is queued no more,
+    /// after the last of its jobs finished: not in the job, where a reader between the job and its finish found the
+    /// key queued and what it reads gone. With the key not queued, it runs at once.
+    #[test]
+    fn what_a_job_lets_go_of_runs_once_its_key_is_queued_no_more() {
+        let (dir, store) = store("when-written");
+        let key = Key::of(&[b"t", b"w"]);
+        let ran = Arc::new(Mutex::new(Vec::<&str>::new()));
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (in_job, seen_in_job) = mpsc::channel::<bool>();
+        let r1 = Arc::clone(&ran);
+        store.write_back("first", 8, vec![(key, None)], job(move |s| {
+            go_rx.recv().unwrap();
+            let r = Arc::clone(&r1);
+            s.when_written(&key, Box::new(move || r.lock().unwrap().push("first")));
+            // Still queued, in the job: let go of later.
+            in_job.send(r1.lock().unwrap().is_empty()).unwrap();
+            Ok(())
+        }));
+        go_tx.send(()).unwrap();
+        assert!(seen_in_job.recv().unwrap(), "let go of in the job");
+        assert!(store.written().is_ok());
+        assert_eq!(*ran.lock().unwrap(), vec!["first"], "let go of once written");
+        let r2 = Arc::clone(&ran);
+        store.when_written(&key, Box::new(move || r2.lock().unwrap().push("now")));
+        assert_eq!(*ran.lock().unwrap(), vec!["first", "now"], "a key not queued: at once");
+        assert!(store.written().is_ok());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a job of the writer's batch leaves for its commit (`connection::after_commit`, a kept write's replaced
+    /// files) runs once the batch has committed, not as the job's savepoint is released; outside a batch, at once.
+    #[test]
+    fn what_a_batch_leaves_for_its_commit_runs_once_it_has_committed() {
+        let (dir, store) = store("after-commit");
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let r = std::rc::Rc::clone(&ran);
+        store
+            .in_one_transaction(|| {
+                let r2 = std::rc::Rc::clone(&r);
+                super::super::connection::after_commit(Box::new(move || r2.borrow_mut().push("batch")));
+                assert!(r.borrow().is_empty(), "run in the batch");
+            })
+            .unwrap();
+        assert_eq!(*ran.borrow(), vec!["batch"], "run once committed");
+        let r3 = std::rc::Rc::clone(&ran);
+        super::super::connection::after_commit(Box::new(move || r3.borrow_mut().push("alone")));
+        assert_eq!(*ran.borrow(), vec!["batch", "alone"], "outside a batch: at once");
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 

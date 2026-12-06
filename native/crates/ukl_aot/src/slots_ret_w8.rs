@@ -168,12 +168,15 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..8 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -223,7 +226,6 @@ unsafe fn b0_slots_ret_p(cx: Cx, k: R<2>) {
 	let mut v70: R<2>;
 	let mut v71: bool;
 	let mut v76: u32;
-	let mut v77: R<2>;
 	let mut v82: R<2>;
 	let mut v85: R<2>;
 	let mut v86: R<2>;
@@ -292,8 +294,7 @@ unsafe fn b0_slots_ret_p(cx: Cx, k: R<2>) {
 			v71 = any(&v70);
 			if v71 {
 				v76 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v77 = add_r(splat(v76 as u32), v48);
-				{ let i = words2(v77); stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v70, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v76 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				v82 = orr_r(v51, v70);
 				v85 = v82;
 				break 'b17;
@@ -363,7 +364,6 @@ unsafe fn b0_slots_ret_f(cx: Cx) {
 	let mut v69: R<2>;
 	let mut v70: bool;
 	let mut v75: u32;
-	let mut v76: R<2>;
 	let mut v81: R<2>;
 	let mut v84: R<2>;
 	let mut v85: R<2>;
@@ -431,8 +431,7 @@ unsafe fn b0_slots_ret_f(cx: Cx) {
 			v70 = any(&v69);
 			if v70 {
 				v75 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v76 = add_r(splat(v75 as u32), v48);
-				{ let i = words2(v76); stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v69, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v75 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				v81 = orr_r(v50, v69);
 				v84 = v81;
 				break 'b17;

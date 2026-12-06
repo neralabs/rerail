@@ -121,6 +121,42 @@ impl ColDir {
         }
     }
 
+    /// The values at `places` of the chunk not sealed whose first row is `first` (its rows `first + place`) into
+    /// `out`, as `get` reads each: the chunk found once, then a load a value at the column's width.
+    ///
+    /// # Safety
+    /// The chunk is made and not sealed, and holds every place.
+    #[inline]
+    pub unsafe fn gather_raw(&self, min_log: u32, first: u32, places: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(places.len(), out.len());
+        let p = self.at(min_log, first);
+        census::note(census::Read::Raw(self as *const _ as usize, self.raw_kind(), census::GATHER, places.len()));
+        // SAFETY: the caller's: each place within the chunk, which `p` starts, at the column's width.
+        unsafe {
+            if self.width == 4 && self.runs == 0 {
+                let p = p.cast::<u32>();
+                for (o, &q) in out.iter_mut().zip(places) {
+                    *o = i64::from(*p.add(q as usize));
+                }
+            } else if self.width == 4 && self.runs == SIGNED {
+                let p = p.cast::<i32>();
+                for (o, &q) in out.iter_mut().zip(places) {
+                    *o = i64::from(*p.add(q as usize));
+                }
+            } else if self.width == 4 {
+                let p = p.cast::<u32>();
+                for (o, &q) in out.iter_mut().zip(places) {
+                    *o = i64::from(self.high(first + q)) << 32 | i64::from(*p.add(q as usize));
+                }
+            } else {
+                let p = p.cast::<i64>();
+                for (o, &q) in out.iter_mut().zip(places) {
+                    *o = *p.add(q as usize);
+                }
+            }
+        }
+    }
+
     /// Row `i`'s 4 bytes as written: a column with runs holds its value's low 32 bits.
     ///
     /// # Safety
@@ -152,6 +188,39 @@ impl ColDir {
                 if *t.add(2 + 2 * m as usize) <= i { lo = m + 1 } else { hi = m }
             }
             *t.add(2 * lo as usize + 1)
+        }
+    }
+
+    /// Rows `first..`'s low bits `low` into `out` with their runs' high bits: the run of row `first` searched once
+    /// (`high`'s search), then the runs walked as the rows pass each next run's first row, not a search a value.
+    ///
+    /// # Safety
+    /// The column has runs, the first from row 0.
+    #[inline]
+    pub unsafe fn with_high(&self, first: u32, low: &[u32], out: &mut [i64]) {
+        // SAFETY: the caller's, as `high`'s: the count, then each run's high bits and the next run's first row.
+        let (t, count) = unsafe { self.runs_table() };
+        let at = |k: usize| unsafe { *t.add(k) };
+        let (mut lo, mut hi) = (0u32, count);
+        while lo < hi {
+            let m = lo + (hi - lo) / 2;
+            if at(2 + 2 * m as usize) <= first { lo = m + 1 } else { hi = m }
+        }
+        let next = |m: u32| if m < count { at(2 + 2 * m as usize) } else { u32::MAX };
+        let (mut bound, mut high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+        let mut j = 0usize;
+        let n = low.len().min(out.len());
+        while j < n {
+            // The rows of this run in one span, then the next run's.
+            let end = (bound.saturating_sub(first) as usize).clamp(j, n);
+            for (o, &v) in out[j..end].iter_mut().zip(&low[j..end]) {
+                *o = high | i64::from(v);
+            }
+            j = end;
+            if j < n {
+                lo += 1;
+                (bound, high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+            }
         }
     }
 
@@ -289,29 +358,46 @@ impl ColRead {
         unsafe { (*self.dir).get(self.min_log, i) }
     }
 
-    /// Rows `ids`' values into `out`, as `get` reads each: a run of them in one sealed chunk read by its kind matched
-    /// once (`IntCol::gather`), the chunk found once for the run.
+    /// Rows `ids`' values into `out`, as `get` reads each: a run of them in one chunk found once for the run, a sealed
+    /// one's read by its kind matched once (`IntCol::gather`), another's a load a value (`ColDir::gather_raw`).
     #[inline]
     pub fn gather(&self, ids: &[u32], out: &mut [i64]) {
         debug_assert_eq!(ids.len(), out.len());
-        // SAFETY: as `get`'s: every row was claimed and reserved.
-        let d = unsafe { &*self.dir };
         let mut places = [0u32; 256];
         let mut i = 0;
         while i < ids.len() {
             let (chunk, place) = chunk_of(ids[i], self.min_log);
-            let Some(sealed) = d.sealed(chunk) else {
-                out[i] = self.get(ids[i]);
-                i += 1;
-                continue;
-            };
             // The chunk's rows, `first..first + len`: the ids after in it found by a compare each, not its search.
             let first = ids[i] - place as u32;
             let len = chunk_rows(chunk, self.min_log).min(u64::from(u32::MAX)) as u32;
             let n = places_in(&ids[i..], first, len, 0, &mut places);
-            sealed.gather(&places[..n], &mut out[i..i + n]);
+            // SAFETY: the chunk is made (its rows reserved, as `get`'s), and holds the places found.
+            unsafe { self.gather_in_chunk(chunk, first, &places[..n], &mut out[i..i + n]) };
             i += n;
         }
+    }
+
+    /// The rows of chunk `chunk` (its first row `first`) at `places` in it into `out`: a sealed chunk's by its kind
+    /// matched once (`IntCol::gather`), another's a load a value (`ColDir::gather_raw`). A reader of several columns
+    /// of the same rows finds their chunks and places once for all of them: every column's chunks hold the same rows.
+    ///
+    /// # Safety
+    /// The chunk is made, and holds every place.
+    #[inline]
+    pub unsafe fn gather_in_chunk(&self, chunk: usize, first: u32, places: &[u32], out: &mut [i64]) {
+        // SAFETY: as `get`'s: the directory is its relation's, which outlives the reader.
+        let d = unsafe { &*self.dir };
+        match d.sealed(chunk) {
+            Some(sealed) => sealed.gather(places, out),
+            // SAFETY: the caller's; not sealed.
+            None => unsafe { d.gather_raw(self.min_log, first, places, out) },
+        }
+    }
+
+    /// Its rows' first chunk is `2^min_log` rows (`chunk_of`'s).
+    #[inline]
+    pub fn min_log(&self) -> u32 {
+        self.min_log
     }
 
     /// Where row `i`'s value lies and the rows of its chunk from it on, each next value 8 bytes on: a reader of a
@@ -396,6 +482,54 @@ impl ColRead {
                 }
             }
             i += n as u32;
+        }
+    }
+
+    /// Rows `lo..lo + out.len()` into `out`: resolves chunk & encoding once per chunk span, using direct
+    /// slice copies for raw 8-byte chunks, widening loops for raw 4-byte chunks, and `IntCol::read_range`
+    /// directly into `out` for sealed chunks.
+    #[inline]
+    pub fn read_slice(&self, lo: u32, out: &mut [i64]) {
+        if out.is_empty() {
+            return;
+        }
+        // SAFETY: as `get`'s: rows `lo..lo + out.len()` were claimed and reserved.
+        let d = unsafe { &*self.dir };
+        if d.has_runs() {
+            for (o, i) in out.iter_mut().zip(lo..) {
+                *o = self.get(i);
+            }
+            return;
+        }
+        let signed = d.runs == SIGNED;
+        let mut at = 0usize;
+        while at < out.len() {
+            let i = lo + at as u32;
+            let (chunk, place) = chunk_of(i, self.min_log);
+            let n = ((chunk_rows(chunk, self.min_log) - place as u64).min((out.len() - at) as u64)) as usize;
+            if let Some(sealed) = d.sealed(chunk) {
+                sealed.read_range(place, &mut out[at..at + n]);
+                at += n;
+                continue;
+            }
+            let p = d.at(self.min_log, i);
+            census::note(census::Read::Raw(d as *const _ as usize, d.raw_kind(), census::RANGE, n));
+            unsafe {
+                if self.width == 4 && signed {
+                    let src = core::slice::from_raw_parts(p.cast::<i32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else if self.width == 4 {
+                    let src = core::slice::from_raw_parts(p.cast::<u32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else {
+                    out[at..at + n].copy_from_slice(core::slice::from_raw_parts(p.cast::<i64>(), n));
+                }
+            }
+            at += n;
         }
     }
 }
@@ -557,9 +691,11 @@ impl Rows {
                     // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
                     let s = unsafe { core::slice::from_raw_parts((p as *const u32).add(place), len) };
                     if d.has_runs() {
-                        for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                            // SAFETY: the column's runs are set (`set_runs`).
-                            *o = i64::from(unsafe { d.high(i + j as u32) }) << 32 | i64::from(v);
+                        // SAFETY: the column's runs are set (`set_runs`).
+                        unsafe { d.with_high(i, s, o) };
+                    } else if d.is_signed() {
+                        for (o, &v) in o.iter_mut().zip(s) {
+                            *o = i64::from(v as i32);
                         }
                     } else {
                         for (o, &v) in o.iter_mut().zip(s) {
@@ -619,10 +755,8 @@ impl Rows {
             } else if w == 4 {
                 let s = unsafe { core::slice::from_raw_parts(p as *const u32, len) };
                 if d.has_runs() {
-                    for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                        // SAFETY: the column's runs are set (`set_runs`).
-                        *o = i64::from(unsafe { d.high(first as u32 + j as u32) }) << 32 | i64::from(v);
-                    }
+                    // SAFETY: the column's runs are set (`set_runs`).
+                    unsafe { d.with_high(first as u32, s, o) };
                 } else if d.is_signed() {
                     for (o, &v) in o.iter_mut().zip(s) {
                         *o = i64::from(v as i32);

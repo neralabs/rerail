@@ -605,8 +605,9 @@ impl<'a, L: Layout> P<'a, L> {
             self.src.len() as u32
         };
         let end = self.src.len() as u32;
-        self.w.plain_set_start(0, first);
-        self.w.plain_close(0, end);
+        // The writer's own calls, not the plain ones (`plain_writer` leaves these): the root is passed on at a commit.
+        Writer::set_start(&mut self.w, 0, first);
+        Writer::close(&mut self.w, 0, end);
         Ok(())
     }
 
@@ -710,10 +711,16 @@ impl<L: Layout> P<'_, L> {
     /// `source_file`.
     fn source_file(&mut self) -> R {
         self.open_root(k::SOURCE_FILE);
+        let mut committed = self.w.len();
         while self.i < self.n {
             let save = self.mark();
             if self.statement().is_err() {
                 self.recover(save)?;
+            }
+            // The statements' nodes are final: passed on a batch at a time, a run long enough for its passes.
+            if self.w.len() - committed >= 1024 {
+                self.w.commit();
+                committed = self.w.len();
             }
         }
         self.close_root(true, false)

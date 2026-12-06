@@ -1819,6 +1819,12 @@ const DESCRIPTION_HEAD: usize = 40;
 const ENQUEUE_BYTES: usize = 3968;
 
 impl CudaComputeFunction {
+    /// Whether its indirect launches are re-dispatched (decision 0674): each a launch of every group the device holds
+    /// at once, whatever its counts, empty ones too. Not where its trampoline launches them (`launch_indirect`).
+    pub fn redispatches(&self) -> bool {
+        self.enqueue.is_none() || crate::device::indirect() == crate::device::Indirect::Redispatch
+    }
+
     /// The groups of `threads` threads and `shared` bytes of dynamic shared memory the device holds at once: its
     /// multiprocessors, each holding as many as the occupancy the driver gives. What the re-dispatcher launches.
     fn resident(&self, threads: u32, shared: u32) -> u32 {
@@ -1969,8 +1975,9 @@ enum Op {
     Memset { dst: u64, bytes: usize },
     Memcpy { dst: u64, src: u64, bytes: usize },
     WaitValue { at: u64, value: u64 },
-    /// A concurrent queue's barrier: the launches after it see the writes of every one before it.
-    Barrier,
+    /// A barrier: the launches after it see the writes of every one before it, and run unordered among themselves up
+    /// to the next where it says so (`set_concurrent`), else each after the last.
+    Barrier { concurrent: bool },
 }
 
 unsafe impl Send for CudaQueueRoot {}
@@ -1999,6 +2006,8 @@ pub struct CudaComputeQueue {
     side: Ptr,
     /// Launches between barriers unordered (`set_concurrent`).
     concurrent: std::cell::Cell<bool>,
+    /// Whether the operations not yet flushed begin unordered: the mode when the last flush took them.
+    begun_concurrent: std::cell::Cell<bool>,
     blit: Option<Arc<Blit>>,
     /// The operations encoded since the last flush, in order (`Op`).
     ops: RefCell<Vec<Op>>,
@@ -2026,7 +2035,7 @@ fn new_event(a: &Api) -> Ptr {
 impl CudaComputeQueue {
     /// A queue on `root`'s stream.
     pub fn new(root: &CudaQueueRoot) -> Self {
-        CudaComputeQueue { device: root.device, stream: root.stream, side: root.side, concurrent: Default::default(), blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
+        CudaComputeQueue { device: root.device, stream: root.stream, side: root.side, concurrent: Default::default(), begun_concurrent: Default::default(), blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
     }
 
     /// Launches from now on unordered between `memory_barrier`s (`true`: the launches between two run on the root's two
@@ -2034,7 +2043,7 @@ impl CudaComputeQueue {
     /// concurrent compute encoders.
     pub fn set_concurrent(&self, on: bool) {
         if self.concurrent.replace(on) != on {
-            self.ops.borrow_mut().push(Op::Barrier);
+            self.ops.borrow_mut().push(Op::Barrier { concurrent: on });
         }
     }
 
@@ -2043,7 +2052,7 @@ impl CudaComputeQueue {
     /// launches, the two streams joined.
     pub fn memory_barrier(&self) {
         if self.concurrent.get() {
-            self.ops.borrow_mut().push(Op::Barrier);
+            self.ops.borrow_mut().push(Op::Barrier { concurrent: true });
         }
     }
 
@@ -2056,7 +2065,7 @@ impl CudaComputeQueue {
         for p in &mut params[n..] {
             *p = vec![0];
         }
-        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops, concurrent: &self.concurrent }
+        CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
     }
 
     /// `enqueueCopyFromHost`: the bytes are staged now, and copied into `dst` at `dst_offset` in queue order.
@@ -2118,14 +2127,15 @@ impl CudaComputeQueue {
         let a = self.device.current();
         let (start, end) = (new_event(a), new_event(a));
         let ops = std::mem::take(&mut *self.ops.borrow_mut());
-        // The work between barriers: where it holds launches unordered, every other one goes to the side stream,
-        // forked from the stream's place and joined back at the group's end (events, destroyed once recorded: the
-        // driver keeps them until the streams pass them).
-        let mut groups: Vec<Vec<Op>> = vec![Vec::new()];
+        // The work between barriers, each group with whether its launches are unordered (`set_concurrent`): where they
+        // are, every other one goes to the side stream, forked from the stream's place and joined back at the group's
+        // end (events, destroyed once recorded: the driver keeps them until the streams pass them). An ordered group
+        // runs on the stream alone: a chain's dispatch forked beside the one before it read its counts unwritten.
+        let mut groups: Vec<(bool, Vec<Op>)> = vec![(self.begun_concurrent.replace(self.concurrent.get()), Vec::new())];
         for op in ops {
             match op {
-                Op::Barrier => groups.push(Vec::new()),
-                op => groups.last_mut().unwrap().push(op),
+                Op::Barrier { concurrent } => groups.push((concurrent, Vec::new())),
+                op => groups.last_mut().unwrap().1.push(op),
             }
         }
         let mut failed = None;
@@ -2138,8 +2148,8 @@ impl CudaComputeQueue {
                 must(unsafe { (a.cu_stream_wait_event)(to, e, 0) }, "cuStreamWaitEvent");
                 unsafe { (a.cu_event_destroy)(e) };
             };
-            'groups: for g in groups {
-                let fork = g.iter().filter(|op| matches!(op, Op::Launch { .. })).count() > 1;
+            'groups: for (concurrent, g) in groups {
+                let fork = concurrent && g.iter().filter(|op| matches!(op, Op::Launch { .. })).count() > 1;
                 if fork {
                     link(self.stream, self.side);
                 }
@@ -2199,7 +2209,7 @@ fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String
             (None, Some(wait)) => ck(unsafe { wait(stream, at as Ptr, value, CU_STREAM_WAIT_VALUE_GEQ, u64::MAX) }, "hipStreamWaitValue64"),
             (None, None) => unreachable!("a driver without a wait on a value"),
         },
-        Op::Barrier => Ok(()),
+        Op::Barrier { .. } => Ok(()),
     }
 }
 
@@ -2300,8 +2310,6 @@ pub struct CudaBindContext<'a> {
     keep: &'a RefCell<Vec<CudaBuffer>>,
     /// The queue's operations, which the launch joins.
     ops: &'a RefCell<Vec<Op>>,
-    /// Whether the queue holds its launches unordered between barriers (`set_concurrent`).
-    concurrent: &'a std::cell::Cell<bool>,
 }
 
 fn words(bytes: &[u8]) -> Vec<u64> {
@@ -2356,10 +2364,6 @@ impl CudaBindContext<'_> {
             params: self.params.clone(),
             name: f.name.clone(),
         });
-        // A serial queue's launches each after the last: a group of its own (`flush` runs a group's launches at once).
-        if !self.concurrent.get() {
-            self.ops.borrow_mut().push(Op::Barrier);
-        }
         Ok(())
     }
 

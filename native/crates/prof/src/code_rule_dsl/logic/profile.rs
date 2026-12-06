@@ -1550,7 +1550,7 @@ pub fn par_pieces<T: Sync, R: Send>(name: &'static str, items: &[T], min: usize,
     // On the machine's pool (decision 0442), whose threads the pieces are sized by.
     let pieces: Vec<Vec<R>> = on_cores(|| {
         let size = items.len().div_ceil(rayon::current_num_threads() * PIECES_PER_THREAD).max(min).max(1);
-        items.par_chunks(size).map(carried(name, f)).collect()
+        items.par_chunks(size).carried().map(carried(name, f)).collect()
     });
     let mut out = Vec::with_capacity(items.len());
     pieces.into_iter().for_each(|p| out.extend(p));
@@ -1805,7 +1805,7 @@ const INSIDE: u8 = 2;
 #[derive(Clone, Copy, Default)]
 struct Stage(u8);
 
-pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, read_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
+pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_join, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, CarriedExt, CoresScope, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, read_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
 
 /// A run starts on this thread (`plan::corpus`): before its first wave, unless it is nested in a run inside its
 /// waves, until the guard drops.
@@ -3485,6 +3485,11 @@ pub struct Report {
     pub room_remaps: u32,
     pub taken: u64,
     pub launch_items: u64,
+    /// Its chains' dispatches as run (past each chain's start), their groups, and those of one group: from each
+    /// launch's dispatch counts (`ctl`'s grids), where `taken` counts its phases.
+    pub chained: u64,
+    pub chained_groups: u64,
+    pub chained_one: u64,
     /// Of those, the ones that grew a lattice head's key map.
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
@@ -3532,6 +3537,9 @@ pub struct Report {
     /// The indexes its join classes built in their own launch (the fixes' "index builds in the classes"): those its
     /// probes read and the rows a head holds, none of them built before.
     pub class_indexes: u32,
+    /// The indexes its join classes read that another launch or batch built (a wave's stratum's, its work committed
+    /// first, Q48): found built, or taken from that build.
+    pub class_indexes_found: u32,
     /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
     pub classes_refused: Option<&'static str>,
     /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).

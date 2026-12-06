@@ -2914,29 +2914,51 @@ fn file_local_reads(v: &Version, f: &Fields<'_>, by_head: &BTreeMap<&str, Vec<Ru
     })
 }
 
-/// A stage's setting (`phases::stage`, decision 0734): `rel col…`, the columns of a relation the stage holds for the
-/// program that the program reads. The stage's projection keeps them as if a rule of its own read them, so the rows
-/// it holds are ones the program's run takes; a relation of no such setting is projected as before.
+/// A stage's setting (`phases::stage`, decision 0734): `rel col…`, a relation the stage holds for the programs after it
+/// and the columns their preparation keeps of it, or `rel` alone where it keeps them all (`rules_read`'s `None`). The
+/// stage's projection keeps them as if a rule of its own read them, so each reader takes its columns of the stage's
+/// rows (`corpus::projection_of`). Kept to the columns the program's rules name, the stage dropped `csa_owner`'s class
+/// column, which every reader writes `_`, while the program, whose count (CONN300's, not an existence count) reads the
+/// relation whole, kept it, and derived `p9_csa_owner` again. Kept whole for every held relation, the stage widened
+/// rows no reader reads whole.
 pub const STAGE_KEEPS: &str = "stage_keeps";
 
 /// The columns each relation's readers read (`project_unread_columns`' first step): `None` where something reads it
-/// whole. A stage's held relation reads the columns the program reads too (`STAGE_KEEPS`), under its name or its keyed
-/// one (decision 0729 rule 2, `doc_key`), found by their names.
+/// whole. A stage's held relation reads what its setting names too (`STAGE_KEEPS`), under its name or its keyed one
+/// (decision 0729 rule 2, `doc_key`), found by their names.
 fn columns_read(v: &Version) -> HashMap<String, Option<BTreeSet<usize>>> {
-    let mut read: HashMap<String, Option<BTreeSet<usize>>> = HashMap::new();
+    let mut read = rules_read(v);
     for line in crate::code_rule_dsl::logic::program_image::fields::ProgramFields::setting_values(v, STAGE_KEEPS) {
         let mut words = line.split_whitespace();
         let Some(rel) = words.next() else { continue };
         let names: BTreeSet<&str> = words.collect();
         for name in [rel.to_owned(), super::doc_key::keyed_name(rel)] {
             let Some(cols) = v.columns_of(&name) else { continue };
+            if names.is_empty() {
+                read.insert(name, None);
+                continue;
+            }
             let e = read.entry(name).or_insert_with(|| Some(BTreeSet::new()));
             if let Some(read) = e {
                 read.extend(cols.iter().enumerate().filter(|(_, (n, _))| names.contains(n.as_str())).map(|(c, _)| c));
             }
         }
     }
-    for r in v.rules() {
+    read
+}
+
+/// The columns each relation is read at by `v`'s rules, as "columns no reader reads" counts them: `None` where an
+/// aggregate other than an existence count reads it whole; an atom's or an existence count's columns not `_` otherwise.
+/// A stage asks it of the program it runs for (`phases::stage`, `STAGE_KEEPS`).
+pub fn rules_read(v: &Version) -> HashMap<String, Option<BTreeSet<usize>>> {
+    rules_read_of(v, v.rules())
+}
+
+/// `rules_read` of `rules` alone, rules of `v`: a relation's entry is its readers' among them, so whole where they are
+/// every rule that reads it.
+pub fn rules_read_of<'a>(v: &'a Version, rules: impl Iterator<Item = crate::code_rule_dsl::logic::program_image::RuleRef<'a>>) -> HashMap<String, Option<BTreeSet<usize>>> {
+    let mut read: HashMap<String, Option<BTreeSet<usize>>> = HashMap::new();
+    for r in rules {
         let exists: BTreeSet<Slot> = existence_counts(v, r).into_iter().collect();
         for l in r.body() {
             match l.view() {

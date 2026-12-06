@@ -168,12 +168,15 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..8 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -228,13 +231,11 @@ unsafe fn b0_slots_chain_p(cx: Cx, k: R<2>) {
 	let mut v85: R<2>;
 	let mut v86: bool;
 	let mut v91: u32;
-	let mut v93: R<2>;
 	let mut v100: bool;
 	let mut v103: R<2>;
 	let mut v104: R<2>;
 	let mut v105: bool;
 	let mut v111: u32;
-	let mut v113: R<2>;
 	'b5: {
 		v0 = k;
 		v1 = (*cx.argv.add(0) as *const u64).read_unaligned();
@@ -304,8 +305,7 @@ unsafe fn b0_slots_chain_p(cx: Cx, k: R<2>) {
 			v86 = any(&v84);
 			if v86 {
 				v91 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v93 = add_r(splat(v91 as u32), sub_r(v48, splat(0u32 as u32)));
-				{ let i = words2(v93); stj_u32(v84, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v84, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v91 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64).wrapping_sub(0u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				break 'b20;
 			} else {
 				break 'b20;
@@ -318,8 +318,7 @@ unsafe fn b0_slots_chain_p(cx: Cx, k: R<2>) {
 			v105 = any(&v104);
 			if v105 {
 				v111 = (((v1.wrapping_add((((v17 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v113 = add_r(splat(v111 as u32), sub_r(v48, splat(v68 as u32)));
-				{ let i = words2(v113); stj_u32(v104, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v104, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v111 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64).wrapping_sub((v68 as u64)))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				return;
 			} else {
 				return;
@@ -365,13 +364,11 @@ unsafe fn b0_slots_chain_f(cx: Cx) {
 	let mut v84: R<2>;
 	let mut v85: bool;
 	let mut v90: u32;
-	let mut v92: R<2>;
 	let mut v99: bool;
 	let mut v102: R<2>;
 	let mut v103: R<2>;
 	let mut v104: bool;
 	let mut v110: u32;
-	let mut v112: R<2>;
 	'b5: {
 		v0 = R([vdupq_n_u32(u32::MAX); 2]);
 		v1 = (*cx.argv.add(0) as *const u64).read_unaligned();
@@ -440,8 +437,7 @@ unsafe fn b0_slots_chain_f(cx: Cx) {
 			v85 = any(&v83);
 			if v85 {
 				v90 = (((v1.wrapping_add((((v15 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v92 = add_r(splat(v90 as u32), sub_r(v48, splat(0u32 as u32)));
-				{ let i = words2(v92); stj_u32(v83, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v83, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v90 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64).wrapping_sub(0u64))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				break 'b20;
 			} else {
 				break 'b20;
@@ -454,8 +450,7 @@ unsafe fn b0_slots_chain_f(cx: Cx) {
 			v104 = any(&v103);
 			if v104 {
 				v110 = (((v1.wrapping_add((((v17 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
-				v112 = add_r(splat(v110 as u32), sub_r(v48, splat(v67 as u32)));
-				{ let i = words2(v112); stj_u32(v103, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(i[j] as u64 * 4)) as *mut u8); }
+				stj_u32(v103, splat(0u32 as u32), |j| ((0u64.wrapping_add((v1 as u64))).wrapping_add(((((v110 as u64).wrapping_add((cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])) as u64).wrapping_sub((v67 as u64)))) as u32).wrapping_add(j as u32 * 1) as u64) * 4)) as *mut u8);
 				return;
 			} else {
 				return;

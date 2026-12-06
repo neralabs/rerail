@@ -11,7 +11,23 @@
 // needed (its length) and the host launches again with the room grown: the only host work besides the binding.
 
 #include <ukl/chain.h>
+// A join class's parts run where plain data is shared within a dispatch (Metal, CUDA, OpenCL, the CPU: `UKL_SHARE`,
+// `<ukl/msg.h>`), never on WebGPU: a stage's finisher is the last group of its dispatch (`cp_chain_last`).
+#if !UKL_SHARE
+#error "a join class's parts need plain data shared within a dispatch (UKL_SHARE)"
+#endif
+// One thread of a group, after the group's writes and a barrier: counts the group finished (`done`) and says whether
+// it is the last of `groups` groups, its dispatch's finisher (`<ukl/chain.h>`'s `ukl_chain_count` where data is
+// shared): the share's release before the count, the finisher's acquire after it.
+UKL_INLINE bool cp_chain_last(UKL_GLOBAL uint32_t* done, uint32_t groups)
+{
+    ukl_share_release();
+    if (ukl_atomic_add(done, 1u) + 1u != groups) return false;
+    ukl_share_acquire();
+    return true;
+}
 #include <ukl/blocks.h>
+#include <ukl/rel_far.h>
 
 #define CP_NONE 0xffffffffu
 // A class's slots (`class::SLOTS`), and a queue item's longs: the slots, then the candidate's place.
@@ -168,7 +184,10 @@ typedef struct ClassPart {
     // blocks through its bound buffers alone, each named by its descriptor): a part's relation's block (`blk`); and
     // the emit's, the head's block (`hblk`), the block of the rows it holds (`hheld`), the atoms' directory's root
     // (`atoms_ref`), the automata's block (`autos_ref`) and the rolling cache (`kept_ref`), each a reference (0 none).
-    uint32_t blk, hblk, hheld, blk_pad;
+    // `flink`: the offset in `blk` of its relation's chain's far link (decision 0353 step 6: rows that continue another
+    // block's, as an export's parts do; `<ukl/rel_far.h>`), whose base the kernel resolves among the launch's bound
+    // blocks; 0 none, its chain in `blk` alone.
+    uint32_t blk, hblk, hheld, flink;
     uint64_t atoms_ref, autos_ref, kept_ref;
     // A view read in place (decision 0353 step 4d, `ClassPart::viewed`; `vdir` 0: a relation's part): its directory's
     // reference, its walk's table's (a `has` axis's set, `node`'s table by kind; 0 none), its read (1 + its number,
@@ -251,7 +270,11 @@ UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c CPV_PARAMS) {
         return vread(AB, has ? 1u : p->vkind, d, row, has ? 1u : p->cols[c], &memo);
     }
 #endif
-    return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], p->rel);
+    if (p->flink == 0u) return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], 0ul);
+    // Its chain's far base (`flink`, decision 0353 step 6): named by block and offset in its link, resolved among the
+    // launch's bound blocks (`<ukl/rel_far.h>`).
+    CPB l = b + p->flink;
+    return (int64_t)ukl_rel_get_far(b, (uint32_t)p->rel, cp_at(AB, ukl_far_block(l)), ukl_far_off(l), ukl_far_rows(l), row, p->cols[c]);
 }
 
 // A read's value (`RowProg::read`): a column of the row, a slot of the binding, or a constant; its top half if `doc`.
@@ -663,50 +686,59 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS 
     return false;
 }
 
+// An `Agg`'s fold so far (`cp_agg`): its matches' count, sum (`over` past 64 bits), least and most.
+typedef struct {
+    int64_t cnt, sum, mn, mx;
+    bool any, over;
+} CPFold;
+
+// Row `row` folded in, where it holds the binding's keys (not `CP_NONE`) and passes the part's tests.
+UKL_INLINE void cp_fold(CPP p, CPB b, uint32_t row, UKL_PRIVATE CPFold* f CPV_PARAMS) {
+    if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS)) return;
+    f->cnt++;
+    if (p->agg_kind == 0u) return;
+    int64_t x = cp_col(p, b, row, p->agg_col CPV_ARGS);
+    int64_t y = (int64_t)((uint64_t)f->sum + (uint64_t)x);
+    f->over = f->over || ((f->sum ^ y) & (x ^ y)) < 0;
+    f->sum = y;
+    f->mn = f->any && f->mn < x ? f->mn : x;
+    f->mx = f->any && f->mx > x ? f->mx : x;
+    f->any = true;
+}
+
 // `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
 // least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
 // past 64 bits (`CTL_OVER` set), no row.
+//
+// Its bucket's walk ends with a step that reads nothing (`k == n`). Without it the M5 (macOS 26.4) lost the fold of
+// the walk's last step now and then: the match at a bucket's last place and there alone, a different few lanes each
+// launch over the same rows at the same addresses, while a second walk of the same places in the same lane found it
+// (idc's `last_start`, 1 to 16 keys of its 79,694 a launch; never on the M1). Written with the step inside the body and
+// a `continue`, or counted to `n`, it lost them alike; ending in a step of no read, 360 launches lost none. Test:
+// `a_keys_greatest_value_each_launch_is_every_keys`.
 UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl, bool screened CPX_PARAMS CPV_PARAMS) {
     // Its keys its screen refuses (`cp_screen`): no match, its fold of none. Its candidates: its bucket's places, each
-    // a row by `cp_holds`; a view's, its walk's (`how` 0: the places `lo..hi` themselves).
-    uint32_t lo = 0u, hi = 0u, how = 0u;
+    // a row by `cp_holds`; a view's, its walk's.
+    CPFold f = {0, 0, 0, 0, false, false};
     bool view = false;
 #ifdef CP_VIEWS
     view = p->vdir != 0ul;
-    if (view && screened) cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
-#endif
-    if (!view) {
-        uint64_t g = screened ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
-        lo = (uint32_t)(g >> 32);
-        hi = lo + (uint32_t)g;
-    }
-    int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
-    bool any = false, over = false;
-    for (uint32_t q = lo; q < hi;) {
-        uint32_t row;
-#ifdef CP_VIEWS
-        if (view) {
-            row = cp_vrow(p, how, q CPV_ARGS);
-            row = cp_vmatch(p, s, row CPV_ARGS) ? row : CP_NONE;
-            q = cp_vnext(p, s, how, q CPV_ARGS);
-        } else
-#endif
-        {
-            row = cp_holds(p, b, q, s CPX_ARGS CPV_ARGS);
-            q++;
-        }
-        if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS)) continue;
-        cnt++;
-        if (p->agg_kind != 0u) {
-            int64_t x = cp_col(p, b, row, p->agg_col CPV_ARGS);
-            int64_t y = (int64_t)((uint64_t)sum + (uint64_t)x);
-            over = over || ((sum ^ y) & (x ^ y)) < 0;
-            sum = y;
-            mn = any && mn < x ? mn : x;
-            mx = any && mx > x ? mx : x;
-            any = true;
+    if (view && screened) {
+        uint32_t lo, hi, how;
+        cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
+        for (uint32_t q = lo; q < hi; q = cp_vnext(p, s, how, q CPV_ARGS)) {
+            uint32_t row = cp_vrow(p, how, q CPV_ARGS);
+            cp_fold(p, b, cp_vmatch(p, s, row CPV_ARGS) ? row : CP_NONE, &f CPV_ARGS);
         }
     }
+#endif
+    if (!view && screened) {
+        uint64_t g = cp_bucket(p, b, s CPX_ARGS);
+        uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+        for (uint32_t k = 0u; k <= n; k++) cp_fold(p, b, k < n ? cp_holds(p, b, at + k, s CPX_ARGS CPV_ARGS) : CP_NONE, &f CPV_ARGS);
+    }
+    int64_t cnt = f.cnt, sum = f.sum, mn = f.mn, mx = f.mx;
+    bool any = f.any, over = f.over;
     int64_t v;
     if (p->agg_kind == 1u && over) {
         ukl_atomic_store(&ctl[CTL_OVER], 1u);
@@ -1140,6 +1172,7 @@ UKL_DEFINE_KERNEL(classes, class_bits,
 #define IW_MARKS 8u
 #define IW_DN 9u
 #define IW_TILES 10u
+#define IW_FLINK 11u
 #define IW_KEY 12u
 #define IW_DONE 24u
 #define IW_DIGITS 4u
@@ -1154,22 +1187,30 @@ UKL_DEFINE_KERNEL(classes, class_bits,
 #define CI_MARK_REACH 8u
 
 // Row `id`'s key's hash (`key_hash`).
-UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const uint32_t* iw)
+// Row `id`'s key column `i` (`IW_KEY`): in its relation's block `b`, or its far base's, `far`, where it lies there
+// (`IW_FLINK`'s link: `frows` its rows).
+UKL_INLINE uint64_t ci_get(CPB b, uint32_t rel, CPB far, uint32_t far_at, uint32_t frows, uint32_t id, UKL_GLOBAL const uint32_t* iw, uint32_t i)
+{
+    return ukl_rel_get_far(b, rel, far, far_at, frows, id, iw[IW_KEY + i]);
+}
+
+UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const uint32_t* iw, CPB far, uint32_t far_at, uint32_t frows)
 {
     uint64_t h = CP_SEED;
-    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) h = clif_rel_key_mix(b, rel, h, clif_rel_get(b, rel, id, iw[IW_KEY + i], (uint64_t)rel));
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) h = clif_rel_key_mix(b, rel, h, ci_get(b, rel, far, far_at, frows, id, iw, i));
     return h;
 }
 
-UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw)
+UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw, CPB far, uint32_t far_at, uint32_t frows)
 {
     bool same = true;
-    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && clif_rel_get(b, rel, x, iw[IW_KEY + i], (uint64_t)rel) == clif_rel_get(b, rel, y, iw[IW_KEY + i], (uint64_t)rel);
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && ci_get(b, rel, far, far_at, frows, x, iw, i) == ci_get(b, rel, far, far_at, frows, y, iw, i);
     return same;
 }
 
 UKL_DEFINE_KERNEL(classes, class_index,
                RWBUFFER, uint8_t,  blk,     "[the relation's block]",
+               ROBUFFER, uint8_t,  fblk,    "[the block its chain's far base lies in (`IW_FLINK`): `blk` again where none]",
                RWBUFFER, uint32_t, iw,      "[IW_WORDS]",
                RWBUFFER, uint64_t, keys,    "[the rows]",
                RWBUFFER, uint32_t, values,  "[the rows]",
@@ -1190,6 +1231,12 @@ UKL_DEFINE_KERNEL(classes, class_index,
     UklTiles t;
     t.tiles = iw[IW_TILES]; t.tile = g; t.lid = l; t.lsz = JOIN_TG;
     CPB b = (CPB)blk;
+    // Its relation's far base (decision 0353 step 6), through its chain's far link `IW_FLINK` bytes into `blk` (0:
+    // none), which names it by its offset in `fblk` (`<ukl/rel_far.h>`).
+    uint32_t fl = iw[IW_FLINK];
+    CPB far = fl != 0u ? (CPB)fblk : b;
+    uint32_t far_at = fl != 0u ? ukl_far_off(b + fl) : 0u;
+    uint32_t frows = fl != 0u ? ukl_far_rows(b + fl) : 0u;
     uint32_t n = iw[IW_N], first = iw[IW_BASE], rel = iw[IW_REL], mask = iw[IW_MASK], dn = iw[IW_DN];
     uint32_t rf = ukl_tiles_first(t, n, g), re = ukl_tiles_first(t, n, g + 1u);
     UklSortRows s;
@@ -1204,7 +1251,7 @@ UKL_DEFINE_KERNEL(classes, class_index,
     UKL_GLOBAL uint32_t* marks = (UKL_GLOBAL uint32_t*)(blk + iw[IW_MARKS]);
     if (stage == IW_KEYS) {
         for (uint32_t r = rf + l; r < re; r += JOIN_TG) {
-            s.keys[r] = ci_hash(b, rel, first + r, iw) & (uint64_t)mask;
+            s.keys[r] = ci_hash(b, rel, first + r, iw, far, far_at, frows) & (uint64_t)mask;
             s.values[r] = r;
         }
     } else if (stage == IW_PLACE) {
@@ -1221,14 +1268,14 @@ UKL_DEFINE_KERNEL(classes, class_index,
     } else if (stage == IW_MARK) {
         for (uint32_t p = rf + l; p < re; p += JOIN_TG) {
             uint32_t id = first + sv[p];
-            uint32_t tag = (uint32_t)(ci_hash(b, rel, id, iw) >> 32) & ~CI_MARK_SAME;
+            uint32_t tag = (uint32_t)(ci_hash(b, rel, id, iw, far, far_at, frows) >> 32) & ~CI_MARK_SAME;
             uint32_t bk = (uint32_t)sk[p], same = 0u;
             for (uint32_t back = 1u; back <= CI_MARK_REACH && back <= p; back++) {
                 uint32_t u = p - back;
                 if ((uint32_t)sk[u] != bk) break;
                 uint32_t uid = first + sv[u];
-                if (((uint32_t)(ci_hash(b, rel, uid, iw) >> 32) & ~CI_MARK_SAME) == tag) {
-                    same = ci_same(b, rel, uid, id, iw) ? CI_MARK_SAME : 0u;
+                if (((uint32_t)(ci_hash(b, rel, uid, iw, far, far_at, frows) >> 32) & ~CI_MARK_SAME) == tag) {
+                    same = ci_same(b, rel, uid, id, iw, far, far_at, frows) ? CI_MARK_SAME : 0u;
                     break;
                 }
             }
@@ -1258,7 +1305,7 @@ UKL_DEFINE_KERNEL(classes, class_index,
     }
     // The stage's end: its finisher moves the chain to the next stage with groups (the host sized them all).
     ukl_tg_barrier();
-    if (l == 0u && ukl_chain_finish(&iw[IW_DONE + stage], iw[IW_GRID + 4u * stage])) {
+    if (l == 0u && cp_chain_last(&iw[IW_DONE + stage], iw[IW_GRID + 4u * stage])) {
         uint32_t next = stage + 1u;
         while (next < IW_STAGES && iw[IW_GRID + 4u * next] == 0u) next++;
         if (next < IW_STAGES) ukl_atomic_store(&iw[IW_STAGE], next);
@@ -1499,7 +1546,7 @@ UKL_DEFINE_KERNEL(classes, class_sort,
     }
     // The stage's end: its finisher (the last of the stage's groups) moves the chain on.
     ukl_tg_barrier();
-    if (l == 0u && ukl_chain_finish(&sw[SW_DONE + stage], sw[SW_GRID + 4u * stage])) cs_next(sw, stage);
+    if (l == 0u && cp_chain_last(&sw[SW_DONE + stage], sw[SW_GRID + 4u * stage])) cs_next(sw, stage);
 }
 #endif
 
@@ -1516,13 +1563,15 @@ UKL_DEFINE_KERNEL(classes, class_sort,
 
 // How a made text is made (`text::Make`): X whole, a cat of X and Y (dotted where X is not empty, or not), X between
 // Y and Z (`str_between`), Y's every place in X by Z (`sql_replace`), a number's digits (Y's first read, zero-padded
-// to Y's second's width where it has one).
+// to Y's second's width where it has one), X before or after its last "." (`split_dot`'s parts).
 #define CPT_COPY 0u
 #define CPT_CAT 1u
 #define CPT_DOT 2u
 #define CPT_BETWEEN 3u
 #define CPT_REPLACE 4u
 #define CPT_DIGITS 5u
+#define CPT_LASTDOT_BEFORE 6u
+#define CPT_LASTDOT_AFTER 7u
 // An operand's kind (`text::Opnd`): a symbol, a cat of two (`str_concat`'s, or dotted: `cat`'s), a made text; none.
 #define CPO_SYM 0u
 #define CPO_CAT 1u
@@ -1823,6 +1872,21 @@ UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
         from = ly;
         n = lx - ly - lz;
         len = n;
+    } else if (m == CPT_LASTDOT_BEFORE || m == CPT_LASTDOT_AFTER) {
+        // Before its last "." ("" where it has none) or after it (X whole where it has none); no row where X's first
+        // byte is its last "." (`text::Make::LastDot`).
+        bool dot = false;
+        uint32_t d = 0u;
+        for (uint32_t i = lx; i > 0u && !dot; i--) {
+            if (cp_txt_byte(x, i - 1u) == (uint8_t)'.') {
+                dot = true;
+                d = i - 1u;
+            }
+        }
+        if (dot && d == 0u) return false;
+        from = m == CPT_LASTDOT_AFTER && dot ? d + 1u : 0u;
+        n = m == CPT_LASTDOT_AFTER ? lx - from : (dot ? d : 0u);
+        len = n;
     } else if (m == CPT_REPLACE) {
         places = cp_places(x, lx, y, ly);
         len = lx - places * ly + places * lz;
@@ -1889,7 +1953,7 @@ UKL_INLINE int64_t cp_canon(UKL_GLOBAL uint32_t* tx, CPB b, uint32_t len) {
         r[4u + k] = b[k];
         h = (h ^ (uint32_t)b[k]) * 0x01000193u;
     }
-    ukl_fence_device();
+    ukl_share_release();
     UKL_GLOBAL uint32_t* t = tx + 4;
     for (uint32_t p = 0u; p < CP_CANON_PROBES && p < slots; p++) {
         uint32_t i = (h + p) & (slots - 1u);
@@ -2801,14 +2865,14 @@ UKL_INLINE void cp_lat_merge(CPP p, CPB h, UKL_GLOBAL const int64_t* q, UKL_GLOB
     cp_insert(p, row, v, maps, rnd, false, false);
 }
 
-// The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
+// The phase's end, each group's: the last group of its dispatch to finish (`cp_chain_last`) sizes the next
 // phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain
 // ends. Every thread calls it.
 UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL int64_t* q, uint32_t phase, uint32_t nphases, uint32_t l) {
     ukl_tg_barrier();
     if (l != 0u) return;
     uint32_t groups = ctl[CTL_GRID + 4u * phase];
-    if (!ukl_chain_finish(&ctl[CTL_DONE + phase], groups)) return;
+    if (!cp_chain_last(&ctl[CTL_DONE + phase], groups)) return;
     uint32_t next = phase + 1u;
     if (next >= nphases) return;
     // The queue this phase filled: where it lies in the pool and what it holds there; the head moved past it, and

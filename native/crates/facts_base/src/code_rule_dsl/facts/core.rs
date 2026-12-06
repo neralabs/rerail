@@ -803,10 +803,19 @@ macro_rules! watched {
 }
 
 /// `$body` over the facts' tape `$t`, monomorphised per format.
+/// `$body` with `$t` the node's tape, lent (`DocTape::tape_ref`, a 16z tape in its batch's cache `z_in`): a reader
+/// is not copied a read.
 macro_rules! on_tape {
-    ($f:expr, |$t:ident| $body:expr) => {
-        rerail_tape_format::with_tape!($f.facts.doc_tape().tape_with($f.cache), |$t| $body)
-    };
+    ($f:expr, |$t:ident| $body:expr) => {{
+        let d = $f.facts.doc_tape();
+        match d.z_in($f.cache) {
+            Some(z) => {
+                let $t = &z;
+                $body
+            }
+            None => rerail_tape_format::with_tape!(d.tape_ref(), |$t| $body),
+        }
+    }};
 }
 
 use rerail_tape_format::tape::Tape as _;
@@ -899,6 +908,14 @@ impl<'a> FactsIn<'a> {
         }
         on_tape!(self, |t| t.table().len())
     }
+    /// Stable address of this tape's immutable `CodeTable` (shared across every file of the same language), for
+    /// caching per-code derived metadata once per language instead of per document.
+    pub fn code_table_key(&self) -> usize {
+        if self.tape.is_none() {
+            return 0;
+        }
+        on_tape!(self, |t| t.table() as *const _ as usize)
+    }
     /// Code `code`'s kind atom and field: what `kind` and `field` answer for a node of that code (the views' derived
     /// table of the tape's codes, decision 0353 step 4c).
     pub fn code_entry(&self, code: u32) -> (u32, u16) {
@@ -917,16 +934,20 @@ impl<'a> FactsIn<'a> {
     }
     /// named | extra<<1 | missing<<2 | error<<3
     pub fn flags(&self, id: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(t.code(id as usize))))
+    }
+    /// `flags` of a node of tape code `code` (`tape_code`): a node's flags are its code's.
+    pub fn code_flags(&self, code: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(code)))
+    }
+    fn entry_flags(&self, e: rerail_tape_format::tape::EntryRef<'_>) -> u8 {
         use rerail_tape_format::{CODE_ERROR, CODE_EXTRA, CODE_MISSING};
-        on_tape!(self, |t| {
-            let e = t.table().entry(t.code(id as usize));
-            let error = e.flags & CODE_ERROR != 0;
-            let named = match &e.alias {
-                Some(alias) => alias.1,
-                None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
-            };
-            u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
-        })
+        let error = e.flags & CODE_ERROR != 0;
+        let named = match &e.alias {
+            Some(alias) => alias.1,
+            None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
+        };
+        u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
     }
     /// The field (grammar field code, 0 = none) under which the node hangs from its parent.
     pub fn field(&self, id: u32) -> u16 {
@@ -977,19 +998,54 @@ impl<'a> FactsIn<'a> {
     /// The node's children, in order: on the stack (a node's children are few; past 16, on the heap). A caller that
     /// reads each once takes `each_child`.
     pub fn children(&self, id: u32) -> rerail_blocks::frame::InlineVec<u32, 16> {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).map(|c| c as u32).collect())
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).map(|c| c as u32).collect())
     }
     /// `id`'s children in order, each handed to `f`, read off the tape with no list made (a probe's).
     pub fn each_child(&self, id: u32, mut f: impl FnMut(u32)) {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32)))
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32)))
     }
     /// `id`'s children in order, each handed to `f` with its field code (`field`), read in one pass of the tape: a
     /// probe of a field by its parent tests each child's field with no dispatch on the tape's format a child.
     pub fn each_child_field(&self, id: u32, mut f: impl FnMut(u32, u16)) {
         on_tape!(self, |t| {
             let table = t.table();
-            rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
+            rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
         })
+    }
+    /// `id`'s children in order, each handed to `f` with its tape code (`tape_code`): what its kind, field and flags
+    /// are read from (`code_entry`, `code_flags`), once a code where a walk reads many nodes.
+    pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, t.code(c))))
+    }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
+    /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
+    pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
+    }
+    /// Visits every node in preorder using the tape's SIMD group reader, passing `(id, code, start, stop, parent)`
+    /// (`parent == NONE` at the root).
+    pub fn preorder_all_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(0, pass) {
+                visit(r.id, r.code, r.start, r.stop, r.parent);
+            }
+        });
     }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
@@ -1022,7 +1078,7 @@ impl<'a> FactsIn<'a> {
     /// the document's index (`DocIndex::place_past_comments`).
     pub fn place_past_comments(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place_past_comments(&t, id))
+        on_tape!(self, |t| index.place_past_comments(t, id))
     }
     /// Node `id`'s code in its tape's table (what its index keys codes by).
     pub fn code(&self, id: u32) -> u32 {
@@ -1032,7 +1088,27 @@ impl<'a> FactsIn<'a> {
     /// document's index (`DocIndex::place`).
     pub fn place(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place(&t, id))
+        on_tape!(self, |t| index.place(t, id))
+    }
+    /// `Tape::held_e` (TS-001).
+    #[inline]
+    pub fn held_e(&self, id: u32) -> Option<Option<u32>> {
+        on_tape!(self, |t| t.held_e(id as usize))
+    }
+    /// `Tape::held_e_escaped` (TS-001).
+    #[inline]
+    pub fn held_e_escaped(&self, id: u32) -> Option<bool> {
+        on_tape!(self, |t| t.held_e_escaped(id as usize))
+    }
+    /// `Tape::held_g_len` (TS-002).
+    #[inline]
+    pub fn held_g_len(&self) -> Option<usize> {
+        on_tape!(self, |t| t.held_g_len())
+    }
+    /// `Tape::held_g` (TS-002).
+    #[inline]
+    pub fn held_g(&self, k: usize) -> (u32, u32) {
+        on_tape!(self, |t| t.held_g(k))
     }
     /// The nodes whose code is in the set `codes` makes of the tape's table, by id. The set is a kind's or a class's
     /// numbers from the table's index (`CodeTable::of_kind`), not a test of every entry: on format 16 the table is the

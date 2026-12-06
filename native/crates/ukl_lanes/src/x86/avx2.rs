@@ -66,6 +66,19 @@ pub unsafe fn vmulhiq_u32(a: Reg, b: Reg) -> Reg {
     }
 }
 
+/// Phase 5 (E11): Fused 64-bit multiply sharing one `_mm256_mul_epu32` pair for both low and high halves.
+#[inline(always)]
+pub unsafe fn vmul64_pair(al: Reg, ah: Reg, bl: Reg, bh: Reg) -> (Reg, Reg) {
+    unsafe {
+        let even = _mm256_mul_epu32(al, bl);
+        let odd = _mm256_mul_epu32(_mm256_srli_epi64::<32>(al), _mm256_srli_epi64::<32>(bl));
+        let lo = _mm256_blend_epi32::<0xAA>(even, _mm256_slli_epi64::<32>(odd));
+        let hi0 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(even), odd);
+        let hi = _mm256_add_epi32(_mm256_add_epi32(hi0, _mm256_mullo_epi32(al, bh)), _mm256_mullo_epi32(bl, ah));
+        (lo, hi)
+    }
+}
+
 #[inline(always)]
 pub unsafe fn vandq_u32(a: Reg, b: Reg) -> Reg {
     unsafe { _mm256_and_si256(a, b) }
@@ -177,6 +190,19 @@ pub unsafe fn vshrq_n_u32<const N: i32>(a: Reg) -> Reg {
 pub unsafe fn vshrq_n_s32<const N: i32>(a: RegI) -> RegI {
     unsafe { _mm256_srai_epi32::<N>(a) }
 }
+/// Single-direction scalar-count shifts (1 `vpslld`/`vpsrld`/`vpsrad` instruction vs 5 in `vshlq_u32`).
+#[inline(always)]
+pub unsafe fn vshl_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_sll_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
+#[inline(always)]
+pub unsafe fn vshr_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_srl_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
+#[inline(always)]
+pub unsafe fn vsar_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_sra_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
 
 /// Each byte's set bits; the sums of each pair of bytes, as 16-bit lanes; of each pair of those, as 32-bit lanes:
 /// with them, each lane's set bits (`vpaddlq_u16(vpaddlq_u8(vcntq_u8(...)))`).
@@ -230,4 +256,132 @@ pub unsafe fn vmovn_u32(a: Reg) -> Half {
 #[inline(always)]
 pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
     unsafe { (p as *mut __m128i).write_unaligned(a) }
+}
+
+// ============================================================================
+// P3: AVX2 hardware gather, fault-free masked load/store, and popcnt helper
+// ============================================================================
+
+/// Per-lane 32-bit popcount (`vpshufb` nibble LUT + pairwise sums).
+#[inline(always)]
+pub unsafe fn vpopcntq_u32(a: Reg) -> Reg {
+    unsafe { vpaddlq_u16(vpaddlq_u8(vcntq_u8(a))) }
+}
+
+/// Hardware fault-free predicated contiguous load of 8 `u32` lanes (`vpmaskmovd`):
+/// lanes with top bit of `mask` set read from `ptr`, others return 0 without faulting.
+#[inline(always)]
+pub unsafe fn load_masked_u32(ptr: *const u32, mask: Reg) -> Reg {
+    unsafe { _mm256_maskload_epi32(ptr as *const i32, mask) }
+}
+
+/// Hardware predicated contiguous store of 8 `u32` lanes (`vpmaskmovd`):
+/// lanes with top bit of `mask` clear do not touch memory.
+#[inline(always)]
+pub unsafe fn store_masked_u32(ptr: *mut u32, val: Reg, mask: Reg) {
+    unsafe { _mm256_maskstore_epi32(ptr as *mut i32, mask, val) }
+}
+
+/// Predicated 8-lane 32-bit gather (scale = 4, unsigned `u32` indices):
+/// uses `vmovmskps` + active-lane scalar loop to avoid microcoded `vpgatherdd` penalties on
+/// AMD Zen 4/5 and Downfall-mitigated Intel CPUs while preserving unsigned `u32` indexing.
+#[inline(always)]
+pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
+    unsafe {
+        let mut m = _mm256_movemask_ps(_mm256_castsi256_ps(mask)) as u32;
+        if m == 0 {
+            return _mm256_setzero_si256();
+        }
+        let mut ixs = [0u32; 8];
+        _mm256_storeu_si256(ixs.as_mut_ptr().cast(), idx);
+        let mut out = [0u32; 8];
+        while m != 0 {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            out[j] = *base.add(ixs[j] as usize);
+        }
+        _mm256_loadu_si256(out.as_ptr().cast())
+    }
+}
+
+// ============================================================================
+// P9: Native SIMD f32 arithmetic/FMA (bit-packed in __m256i) & intra-reg shuffles
+// ============================================================================
+
+#[inline(always)]
+pub unsafe fn vfaddq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_add_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfsubq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_sub_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmulq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_mul_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_div_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
+    unsafe {
+        let (fa, fb, fc) = (_mm256_castsi256_ps(a), _mm256_castsi256_ps(b), _mm256_castsi256_ps(c));
+        #[cfg(target_feature = "fma")]
+        {
+            _mm256_castps_si256(_mm256_fmadd_ps(fa, fb, fc))
+        }
+        #[cfg(not(target_feature = "fma"))]
+        {
+            _mm256_castps_si256(_mm256_add_ps(_mm256_mul_ps(fa, fb), fc))
+        }
+    }
+}
+#[inline(always)]
+pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_min_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_max_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+/// Swap adjacent 32-bit lanes (`lane ^ 1`): single `vpshufd` (0xB1).
+#[inline(always)]
+pub unsafe fn vshuf_xor1_u32(a: Reg) -> Reg {
+    unsafe { _mm256_shuffle_epi32::<0xB1>(a) }
+}
+/// Swap 64-bit pairs within each 128-bit lane (`lane ^ 2`): single `vpshufd` (0x4E).
+#[inline(always)]
+pub unsafe fn vshuf_xor2_u32(a: Reg) -> Reg {
+    unsafe { _mm256_shuffle_epi32::<0x4E>(a) }
+}
+/// Swap low and high 128-bit halves (`lane ^ 4`): single `vperm2i128` (0x01).
+#[inline(always)]
+pub unsafe fn vshuf_xor4_u32(a: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x01>(a, a) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<12>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up1_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_alignr_epi8::<8>(cur, _mm256_permute2x128_si256::<0x21>(prev, cur)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up2_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permutevar8x32_epi32(cur, _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 4, 5)) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x21>(prev, cur) }
+}
+#[inline(always)]
+pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
+    unsafe { _mm256_permute2x128_si256::<0x00>(cur, cur) }
 }

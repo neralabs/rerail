@@ -1,7 +1,8 @@
 # AD-012: recursion that only adds, rounds in batches
 
 Status: R8 of the *Delta Join Ladder* built (2026-12-02), on the CPU's twins, the CPU's vector device, a mixed runner
-and Metal.
+and Metal. Its batches of 32 rounds, and the host's 64-batch bound, are superseded by AD-017: the wave's run is an
+UglyCL program whose loop of rounds the device ends.
 
 ## Why
 

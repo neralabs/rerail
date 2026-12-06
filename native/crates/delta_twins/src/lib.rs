@@ -41,6 +41,7 @@ pub mod cache;
 pub mod chains;
 pub mod house;
 pub mod drop;
+pub mod functions;
 pub mod intern;
 pub mod k0;
 pub mod refs;
@@ -49,6 +50,7 @@ pub mod semi;
 pub mod sort;
 pub mod tape;
 pub mod trace;
+pub mod uglycl;
 pub mod wave;
 
 /// One slot's block as a twin sees it: pinned by the executor, to read or to write (`BlockPin`). A twin reads a

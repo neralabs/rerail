@@ -30,13 +30,15 @@
 .export document, library, source_library by_path
 
 // The observer's facts (decision 0104, rule 1): each source file of the run's tree, its module, its grammar (by its
-// name) and its content's SHA-256, hex. Handed to this phase as an earlier phase's exports are: inputs of the run.
+// name) and its content's SHA-256, hex. `observer__source_meta` omits the content digest so the request cone
+// (`source_language`, `doc_module`, `load`, and import resolution) keeps its `cone_rounds` frames across edits.
 .decl observer__source_file(p: symbol, m: symbol, g: symbol, c: symbol)
+.decl observer__source_meta(p: symbol, m: symbol, g: symbol)
 .decl observer__source_path(path: symbol, loaded_path: symbol)
 
 // ---- the run's own files ---------------------------------------------------------------------------------------
 // The key.
-source_language_request(p) :- observer__source_file(p, _, _, _).
+source_language_request(p) :- observer__source_meta(p, _, _).
 .decl doc_key(p: symbol, c: symbol, g: symbol, parser: symbol, format: number, v: symbol) cross_file
 doc_key(p, c, g, parser, format, "tape-2") :-
     observer__source_file(p, _, g, c), source_language(p, g), source_tape_version(parser, format).
@@ -44,10 +46,10 @@ doc_key(p, c, g, parser, format, "tape-2") :-
 // Each file's module, as the observer names it. (Derived, so that a document's own rules join it, not the observer's
 // rows: those rows are the run's inputs, and each file's memo entry would be taken under all of them.)
 .decl doc_module(p: symbol, m: symbol) staged
-doc_module(p, m) :- observer__source_file(p, m, _, _).
+doc_module(p, m) :- observer__source_meta(p, m, _).
 
 // Each key's file, asked for as a document named by its module: `loaded` gives it by its canonical path.
-load(p, m, g) :- doc_key(p, _, g, _, _, _), doc_module(p, m).
+load(p, m, g) :- observer__source_meta(p, m, g), source_language(p, g), source_tape_version(_, _).
 
 // A loaded file of the run's own tree is the workspace's module: an import of it loads nothing.
 py_own(m) :- doc_module(_, m).
@@ -106,12 +108,12 @@ source_library(l) :- library_key(q, f, _, _, _, _), py_resolves(q, f, "untyped")
 // c/compile-commands.rerail), else each source file that is no header, under one configuration ("default") of the
 // run's language, GNU's 17, with a compiler profile's macros and search path where `c.profile.<lang>` names one.
 .decl c_run_grammar(g: symbol) staged
-c_run_grammar(g) :- observer__source_file(_, _, g, _), (g = "c" ; g = "cpp").
+c_run_grammar(g) :- observer__source_meta(_, _, g), (g = "c" ; g = "cpp").
 .decl c_default(g: symbol) staged
 c_default(g) :- c_run_grammar(g), !c_cc(_).
 .decl c_header_file(p: symbol) staged
-c_header_file(p) :- observer__source_file(p, _, _, _), match(".*\\.(?:h|hh|hpp|hxx|h\\+\\+|inc|inl|ipp|tcc)", p).
-c_tu(p, "default") :- observer__source_file(p, _, g, _), c_default(g), !c_header_file(p).
+c_header_file(p) :- observer__source_meta(p, _, _), match(".*\\.(?:h|hh|hpp|hxx|h\\+\\+|inc|inl|ipp|tcc)", p).
+c_tu(p, "default") :- observer__source_meta(p, _, g), c_default(g), !c_header_file(p).
 c_lang("default", "c", "gnu17") :- c_default("c").
 c_lang("default", "c++", "gnu++17") :- c_default("cpp").
 

@@ -16,6 +16,7 @@
 //! do not inline. Bindings are not carried: a clause where two leaves bind one metavariable is
 //! refused by `matcher::lower`.
 
+use crate::code_rule_dsl::logic::profile::CarriedExt;
 use rerail_blocks::vector::Vector;
 use super::*;
 use crate::code_rule_dsl::matcher::{Axis, MatchTree, Stop};
@@ -344,7 +345,7 @@ pub fn fact_rows<'a>(facts: impl Iterator<Item = &'a Arc<crate::code_rule_dsl::m
     rows.found = crate::code_rule_dsl::prof::time("labels.facts", || {
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             tapes
-                .par_iter()
+                .par_iter().carried()
                 .flat_map_iter(|tape| {
                   let _in = carry.enter("fact_rows.tape");
                   crate::code_rule_dsl::prof::time("fact_rows.tape", || {
@@ -737,8 +738,8 @@ impl LoweredMatcher {
         let entry = Entry::of(program);
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             views
-                .par_iter()
-                .zip(sets.par_iter())
+                .par_iter().carried()
+                .zip(sets.par_iter().carried())
                 .enumerate()
                 .map(crate::code_rule_dsl::logic::profile::carried("root programs (pool)", |(at, (view, sets)): (usize, (&TapeDoc, &Arc<Vec<Vector<u64>>>))| {
                     let texts = walk.as_ref().and_then(|walk| walk.texts(program, view));
@@ -806,8 +807,8 @@ impl LoweredMatcher {
                 use rayon::prelude::*;
                 crate::code_rule_dsl::logic::profile::on_cores(|| {
                     views
-                        .par_iter()
-                        .zip(sets.par_iter())
+                        .par_iter().carried()
+                        .zip(sets.par_iter().carried())
                         .map(crate::code_rule_dsl::logic::profile::carried("label pass (pool)", |(view, sets): (&TapeDoc, &Arc<Vec<Vector<u64>>>)| {
                             let mut bits = empty(view);
                             let mut bindings = AstBindings::default();
@@ -1380,7 +1381,7 @@ impl LoweredWave {
         };
         let got: Vec<Result<(BTreeSet<u32>, bool, u64), Error>> = {
             use rayon::prelude::*;
-            crate::code_rule_dsl::logic::profile::on_cores(|| pairs.par_iter().map(|&(c, t)| one(c, t)).collect())
+            crate::code_rule_dsl::logic::profile::on_cores(|| pairs.par_iter().carried().map(|&(c, t)| one(c, t)).collect())
         };
         let mut limited = Vec::new();
         let mut found: Vec<Vec<BTreeSet<u32>>> = (0..self.clauses.len()).map(|_| Vec::with_capacity(views.len())).collect();
@@ -1534,8 +1535,8 @@ impl LoweredWave {
                 use rayon::prelude::*;
                 let handed = crate::code_rule_dsl::logic::profile::on_cores(|| {
                     tapes
-                        .par_iter()
-                        .zip(sets.par_iter_mut())
+                        .par_iter().carried()
+                        .zip(sets.par_iter_mut().carried())
                         .enumerate()
                         .map(crate::code_rule_dsl::logic::profile::carried("label sweep (pool)", |(at, (tape, sets)): (usize, (&TapeDoc, &mut Arc<Vec<Vector<u64>>>))| {
                             let levels = levels
@@ -1901,7 +1902,7 @@ pub fn to_sets(bits: &[u32], labels: usize, words: usize, tapes: &[TapeDoc]) -> 
         .collect::<Vec<_>>();
     crate::code_rule_dsl::logic::profile::on_cores(|| {
         tapes
-            .par_iter()
+            .par_iter().carried()
             .zip(bases)
             .map(crate::code_rule_dsl::logic::profile::carried("label rows (pool)", |(tape, base): (&TapeDoc, usize)| {
                 let len = tape.transducer_len();
@@ -1939,7 +1940,7 @@ pub fn to_words(sets: &[Arc<Vec<Vector<u64>>>], labels: usize, words: usize, tap
         .collect::<Vec<_>>();
     // Label-major: each label's row is its own (06 S7: one thread, ~10 ms a level).
     crate::code_rule_dsl::logic::profile::on_cores(|| {
-        bits.par_chunks_mut(words).enumerate().for_each(|(label, row)| {
+        bits.par_chunks_mut(words).carried().enumerate().for_each(|(label, row)| {
             for (&base, sets) in bases.iter().zip(sets) {
                 let Some(set) = sets.get(label) else { continue };
                 for (k, &value) in set.iter().enumerate() {
@@ -2126,7 +2127,7 @@ impl Packs {
             let on = (0..views.len()).filter(|&tape| members.iter().any(|&at| active(level[at].0, tape))).collect::<Vec<_>>();
             let found = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 on
-                    .par_iter()
+                    .par_iter().carried()
                     .map(crate::code_rule_dsl::logic::profile::carried("text walk (pool)", |&tape: &usize| {
                         let (view, sets) = (&views[tape], &sets[tape]);
                         let texts = walk.texts(program, view)?;
@@ -2263,7 +2264,7 @@ fn formulas(
     // as one task; a formula's answer on one small file is too little work for a task of its own.
     let answers = crate::code_rule_dsl::logic::profile::on_cores(|| {
         (0..views.len())
-            .into_par_iter()
+            .into_par_iter().carried()
             .map(crate::code_rule_dsl::logic::profile::carried("set formulas (pool)", |tape: usize| {
                 let view = &views[tape];
                 let index = indexes[tape].get_or_init(Index::default);

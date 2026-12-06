@@ -1,7 +1,10 @@
 //! `chains` (decision 0736; the join phase's build, §4, J1): a program's K-form lowered into its chains, the data the
 //! join operators run. It applies the Bootstrap's §3 sentences and nothing else: a rule's steps in key order; a
 //! variable bound at its first occurrence and read at every later one; an `atom` step a join on its bound columns
-//! (a test when it binds nothing), a `not` step a semi-join with `neg`, a `cmp` step a filter.
+//! (a test when it binds nothing), a `not` step a semi-join with `neg`, a `cmp` step a filter. A chain runs its tests
+//! as soon as their variables are bound (the joins design pass's §4.2 and §4.8: every filter, semi-join and anti-join at
+//! the outermost level where its last variable is bound): after its first step, each next step is the first test in
+//! key order (`is_test`), else the first step left in key order. A step's side is its place in key order's.
 //!
 //! A rule whose atoms all read one document's views runs in that document's single-file wave: one chain, every step
 //! on its document's tape. Any other rule runs in the cross-file wave: its chain over every step's after side (a cold
@@ -47,6 +50,7 @@ crate::params! {
         pub k_num: u64,
         pub k_wild: u64,
         pub k_order: u64,
+        pub k_shape: u64,
     }
 }
 
@@ -55,13 +59,13 @@ pub const NONE: u64 = u64::MAX;
 pub const NONE32: u32 = u32::MAX;
 
 /// The slots: the relations' heads, then these.
-pub const ATOMS: usize = 8;
-pub const LANG: usize = 9;
-pub const CHAIN_BLOCK: usize = 10;
+pub const ATOMS: usize = R;
+pub const LANG: usize = R + 1;
+pub const CHAIN_BLOCK: usize = R + 2;
 
 /// The K-form relations, as `kform::RELATIONS` lists them, and their arities.
-const R: usize = 8;
-const ARITY: [usize; R] = [3, 6, 6, 3, 3, 3, 2, 2];
+const R: usize = 9;
+const ARITY: [usize; R] = [3, 6, 6, 3, 3, 3, 2, 2, 6];
 const RULE: usize = 0;
 const STEP: usize = 1;
 const ARG: usize = 2;
@@ -70,24 +74,42 @@ const STR: usize = 4;
 const NUM: usize = 5;
 const WILD: usize = 6;
 const ORDER: usize = 7;
+const SHAPE: usize = 8;
 
 /// The longest body a chain is built for, and the widest step.
 pub const MAX_STEPS: usize = 64;
 pub const MAX_ARITY: usize = 16;
 
 /// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, the K-form's
-/// relations (`kform::RELATIONS`', the heads the single-file wave writes), K-form's step kinds
+/// relations the single-file wave writes (`kform::RELATIONS`' first eight: no rule derives `k_shape`), a join shape
+/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), the regex
+/// relations (`match`, `match_all`, `match_group`: `k0_pass` binds their groups or refuses them), K-form's step kinds
 /// (`intern::STEP_KINDS`). The first `CHAIN_NAMES` are the language's names before its step kinds
 /// (`intern::language_names`).
-pub const CHAIN_NAMES: [&str; 21] = [
-    "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order",
+pub const CHAIN_NAMES: [&str; 27] = [
+    "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
+    "after", "bound", "match", "match_all", "match_group",
 ];
-pub const NAMES: usize = CHAIN_NAMES.len() + 3;
+pub const NAMES: usize = CHAIN_NAMES.len() + 4;
 /// The K-form's relations' first name, and their count.
 pub const N_KFORM: usize = 13;
 pub const KFORM: usize = 8;
+/// A join shape hint's setting (`.shape`), and its waits: a literal of a relation joined (`after`), a variable bound
+/// (`bound`).
+pub const N_SHAPE: usize = 21;
+pub const N_AFTER: usize = 22;
+pub const N_BOUND: usize = 23;
+/// The regex relations (R13 T7): a whole match of a pattern, each match of it, and a group over a span.
+pub const N_MATCH: usize = 24;
+pub const N_MATCH_ALL: usize = 25;
+pub const N_MATCH_GROUP: usize = 26;
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
+/// A function's call (`fn`; R13, the *Incremental Primitives* page §9).
+pub const N_FN: usize = CHAIN_NAMES.len() + 3;
+/// The comparison `=`, which a function's call is read from (`v = @f(…)`).
+pub const N_EQ: usize = 7;
+const _: () = assert!(CHAIN_NAMES[N_EQ].len() == 1 && CHAIN_NAMES[N_EQ].as_bytes()[0] == b'=');
 /// The views: their arities, and the column holding the node a row is (`NONE32`: `doc`, a row the document).
 pub const VIEWS: usize = 7;
 pub const VIEW_DOC: u32 = 6;
@@ -128,16 +150,23 @@ pub const CH_RLIST_AT: usize = BODY_AT + 212;
 /// The round chains (the *Δfix by Levels* page's §4): the terms whose source is their head's own relation, first in the
 /// terms' list, their count here. A round past the first that reads no input's change runs these alone.
 pub const CH_ROUNDS_AT: usize = BODY_AT + 216;
+/// The map steps of the chains lowered (R13): a wave's program runs `map` and `intern_made` at each position only when
+/// there are some.
+pub const CH_MAPS_AT: usize = BODY_AT + 220;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
 pub const CH_LSYMS_AT: usize = BODY_AT + 256;
 const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT);
+/// The names a call of a function may use (`functions::names`, the language's): each one's symbol (0: an atom the
+/// atoms lack), then its words (`functions::name_words`), `CH_FN_BYTES` a name.
+pub const CH_FNS_AT: usize = CH_LSYMS_AT + 4 * (KINDS + FIELDS);
+pub const CH_FN_BYTES: usize = 4 * (1 + crate::functions::NAME_WORDS);
 /// Each rule's item, four words: `count` writes its chain's words, its chains, its steps and its trace steps (the low
 /// and high half), and why it is refused (0: not); `scan` its first chain's number in place of its words; `place`
 /// a refusal its walk found.
-pub const CH_ITEMS_AT: usize = (CH_LSYMS_AT + 4 * (KINDS + FIELDS)).next_multiple_of(16);
+pub const CH_ITEMS_AT: usize = (CH_FNS_AT + CH_FN_BYTES * crate::functions::NAMES).next_multiple_of(16);
 pub const ITEM_BYTES: usize = 16;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
@@ -166,6 +195,11 @@ pub const OP_HEAD: u32 = 6;
 pub const OP_GIVEN: u32 = 7;
 /// A recheck chain's end: its candidate derived.
 pub const OP_CHECK: u32 = 8;
+/// A function's call (R13; the *Incremental Primitives* page §9): its `where` the function (`functions::F`), read
+/// forwards or by an inverse; its entries the function's arguments, then its result. A result it binds is its frame
+/// column's (`adds`): the index of its value in the wave's value room (`SRC_VALUE`). A result bound already, or a
+/// constant, is tested against the value; `_` asks only that it has one.
+pub const OP_MAP: u32 = 9;
 
 /// A chain's wave: the single-file wave's, the cross-file wave's (a cold chain or a term), or a recheck chain (0328: a
 /// head row a lost derivation made a candidate, derived again over the after side or retracted).
@@ -179,8 +213,12 @@ pub const TAG_SAME: u32 = 3;
 pub const TAG_SYM: u32 = 4;
 pub const TAG_NUM: u32 = 5;
 pub const TAG_WILD: u32 = 6;
+/// The empty text: an inverse's argument (`@str_concat` read backwards by `str_between`, `functions::Src::Empty`).
+pub const TAG_EMPTY: u32 = 7;
 
-/// A location's sources past the views: the trace of the step that added its frame column, and the run's document.
+/// A location's sources past the views: a function's value (its frame column the value's index in the wave's value
+/// room), the trace of the step that added its frame column, and the run's document.
+pub const SRC_VALUE: u32 = 0xFD;
 pub const SRC_TRACE: u32 = 0xFE;
 pub const SRC_DOC: u32 = 0xFF;
 /// A frame column of none.
@@ -213,9 +251,14 @@ pub const WHY_BAD_TERM: u32 = 8;
 /// A rule that negates a relation of its own recursive part (its head, or one that reaches it): recursion through
 /// negation, which no stratum order can run (R11).
 pub const WHY_NEG_RECURSIVE: u32 = 9;
+/// A call of a name no function of the table has with that many arguments (`functions::by_name`): the functions that
+/// read the tape are R15's, the world's R19's.
+pub const WHY_FN_UNKNOWN: u32 = 10;
+/// A function's call whose arguments no earlier step binds, and that no inverse reads from its result.
+pub const WHY_FN_UNBOUND: u32 = 11;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 10] = [
+pub const WHY: [&str; 12] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -226,6 +269,8 @@ pub const WHY: [&str; 10] = [
     "a comparison of no known operator",
     "an argument that is no term",
     "a negation of its own recursive part (recursion through negation: not stratified)",
+    "a call of no function the table holds (the tape's are R15's, the world's R19's)",
+    "a function's call whose arguments no earlier step binds",
 ];
 
 /// A location's word.
@@ -258,7 +303,7 @@ struct Kf<'t> {
 
 impl<'t> Kf<'t> {
     fn of(table: &'t Table<'t>, p: &ChainsP) -> Kf<'t> {
-        let heads = [p.k_rule, p.k_step, p.k_arg, p.k_var, p.k_str, p.k_num, p.k_wild, p.k_order];
+        let heads = [p.k_rule, p.k_step, p.k_arg, p.k_var, p.k_str, p.k_num, p.k_wild, p.k_order, p.k_shape];
         Kf { v: core::array::from_fn(|r| (heads[r] != NONE).then(|| View::chain(table, Some(heads[r] as u32), ARITY[r]).expect("a K-form relation's state, its layers reached by reference"))) }
     }
 
@@ -308,9 +353,20 @@ impl<'t> Kf<'t> {
 
     /// Rule `rule`'s argument `i` of step `(k, j)` (the head's: `(-1, -1)`): its term.
     fn arg(&self, m: i64, rule: i64, k: i64, j: i64, i: usize) -> Option<i64> {
+        self.arg_at(m, rule, k, j, i as i64)
+    }
+
+    /// Step `id`'s entry `i`: its argument `i`, but a function's call's last entry its result (argument −1).
+    fn step_arg(&self, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, i: usize) -> Option<i64> {
+        let (k, j) = self.key(id);
+        let last = i + 1 == self.arity(m, rule, k, j);
+        self.arg_at(m, rule, k, j, if last && self.get(STEP, id, 4) == names[N_FN] { -1 } else { i as i64 })
+    }
+
+    fn arg_at(&self, m: i64, rule: i64, k: i64, j: i64, i: i64) -> Option<i64> {
         let mut t = None;
         self.each2(ARG, m, rule, &mut |id| {
-            if t.is_none() && self.get(ARG, id, 2) == k && self.get(ARG, id, 3) == j && self.get(ARG, id, 4) == i as i64 {
+            if t.is_none() && self.get(ARG, id, 2) == k && self.get(ARG, id, 3) == j && self.get(ARG, id, 4) == i {
                 t = Some(self.get(ARG, id, 5));
             }
         });
@@ -349,6 +405,50 @@ fn names_of(bytes: &[u8]) -> [i64; NAMES] {
     core::array::from_fn(|k| i64::from(word::<u32>(bytes, CH_NAMES_AT + 4 * k)))
 }
 
+/// The function a call of the symbol `rel` with `nargs` arguments is, and whether its first two arguments swap: the
+/// first of the chain block's function names that matches (`functions::by_name`'s, by symbol).
+pub fn fn_of(ch: &[u8], rel: i64, nargs: usize) -> Option<(crate::functions::F, bool)> {
+    (0..crate::functions::NAMES).find_map(|k| {
+        let (sym, w) = (word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k), word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4));
+        let (arity, f, swap) = crate::functions::of_word(w)?;
+        (sym != 0 && i64::from(sym) == rel && arity as usize == nargs).then_some((f, swap))
+    })
+}
+
+/// Whether step kind `kind` reads no relation: a comparison or a function's call.
+fn reads_none(names: &[i64; NAMES], kind: i64) -> bool {
+    kind == names[N_CMP] || kind == names[N_FN]
+}
+
+/// A function's argument `i` among a call's: the first two swapped for a function whose call swaps them (`@like`).
+fn perm(i: usize, swap: bool) -> usize {
+    if swap && i < 2 { 1 - i } else { i }
+}
+
+/// A function's step: its function, whether its call swaps its first two arguments, and the pattern it runs by
+/// (`functions::pattern`), its call `rel` of `arity` entries (its arguments, its result last) read by `term` and a
+/// variable's binding by `bound`. `None`: no function, or not yet bound enough.
+fn fn_step(ch: &[u8], rel: i64, arity: usize, term: impl Fn(usize) -> (u32, i64), bound: impl Fn(i64) -> bool) -> Option<(crate::functions::F, bool, crate::functions::Pattern)> {
+    let nargs = arity.checked_sub(1)?;
+    let (f, swap) = fn_of(ch, rel, nargs)?;
+    let (mut mask, mut wild) = (0u8, false);
+    for i in 0..nargs {
+        match term(i) {
+            (TAG_SYM | TAG_NUM, _) => mask |= 1 << perm(i, swap),
+            (TAG_BIND, v) if bound(v) => mask |= 1 << perm(i, swap),
+            (TAG_BIND, _) => {}
+            (TAG_WILD, _) => wild = true,
+            _ => return None,
+        }
+    }
+    let result = match term(nargs) {
+        (TAG_SYM | TAG_NUM, _) => true,
+        (TAG_BIND, v) => bound(v),
+        _ => false,
+    };
+    Some((f, swap, crate::functions::pattern(f, mask, wild, result)?))
+}
+
 /// Which view a step of relation `rel` and `arity` columns reads (`None`: a trace).
 fn view_of(names: &[i64; NAMES], rel: i64, arity: usize) -> Option<u32> {
     (0..VIEWS).find(|&v| names[v] != 0 && names[v] == rel && VIEW_ARITY[v] == arity).map(|v| v as u32)
@@ -383,7 +483,7 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     let (mut any, mut doc, mut at) = (false, None, None);
     while let Some(id) = k.next_step(m, rule, at) {
         at = Some(k.key(id));
-        if k.get(STEP, id, 4) == names[N_CMP] {
+        if reads_none(names, k.get(STEP, id, 4)) {
             continue;
         }
         let (sk, sj) = k.key(id);
@@ -402,8 +502,9 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     any
 }
 
-/// Rule item `item`'s sizes, and why it is refused where its sizes say so.
-fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
+/// Rule item `item`'s sizes, and why it is refused where its sizes say so (a call of no function the chain block `ch`
+/// names among them: a function's step takes the room of the most entries its function or an inverse of it reads).
+fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure {
     let Some((m, rule, _)) = rule_of(k, item) else { return Measure::default() };
     let single = single_file(k, names, m, rule);
     let (mut steps, mut cols, mut traces, mut why) = (0usize, 0usize, 0u32, 0u32);
@@ -413,10 +514,18 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
         let (sk, sj) = k.key(id);
         let arity = k.arity(m, rule, sk, sj);
         steps += 1;
-        cols += arity;
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
         }
+        if k.get(STEP, id, 4) == names[N_FN] {
+            match fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)) {
+                Some((f, _)) => cols += crate::functions::entries(f).max(arity),
+                None if why == 0 => why = WHY_FN_UNKNOWN,
+                None => {}
+            }
+            continue;
+        }
+        cols += arity;
         if k.get(STEP, id, 4) == names[N_CMP] {
             continue;
         }
@@ -432,7 +541,7 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            terms += u32::from(k.get(STEP, id, 4) != names[N_CMP]);
+            terms += u32::from(!reads_none(names, k.get(STEP, id, 4)));
         }
     }
     let head = k.arity(m, rule, -1, -1);
@@ -493,10 +602,71 @@ impl W<'_> {
     }
 }
 
+/// Rule `rule`'s steps in key order, and how many.
+fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
+    let (mut out, mut n, mut at) = ([RowId::new(0); MAX_STEPS], 0, None);
+    while let Some(id) = k.next_step(m, rule, at) {
+        at = Some(k.key(id));
+        if n < MAX_STEPS {
+            out[n] = id;
+        }
+        n += 1;
+    }
+    (out, n)
+}
+
+/// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
+/// the entries before `s` bound): a comparison, a negation or an atom that binds no variable and adds no row (`lower`'s
+/// filter, anti-join or semi-join: an atom with a `_` in a cross-file chain, or of a relation the program derives,
+/// joins). A term that is no test, or refused, is not one.
+#[allow(clippy::too_many_arguments)]
+fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: i64, id: RowId, single: bool, recheck: bool, head: i64) -> bool {
+    let (sk, sj) = k.key(id);
+    let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
+    if kind == names[N_FN] {
+        // A function's call: placed as soon as its pattern's places are bound (it tests its result, or binds it).
+        let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
+        return fn_step(&w.b[..], rel, k.arity(m, rule, sk, sj), term, |v| w.bound(s, v).is_some()).is_some();
+    }
+    let (mut binds, mut wild) = (false, false);
+    for i in 0..k.arity(m, rule, sk, sj) {
+        let Some((tag, name)) = k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) else { return false };
+        if tag == 0 {
+            return false;
+        }
+        binds |= tag == TAG_BIND && w.bound(s, name).is_none();
+        wild |= tag == TAG_WILD;
+    }
+    if binds {
+        false
+    } else if kind == names[N_CMP] {
+        !wild
+    } else {
+        kind == names[N_NOT] || !((wild && !single && !recheck) || (!single && (rel == head || derived(k, rel))))
+    }
+}
+
+/// A chain's order (the *Priced Chain Orders* page, §3): its steps' places in key order, the joins' in the order they
+/// run. `lower` takes each next join as the first left in it; a place past the chain's steps is none of them.
+pub type Order = [u8; MAX_STEPS];
+
+/// Key order: each place its own.
+pub const fn key_order() -> Order {
+    let mut o = [0u8; MAX_STEPS];
+    let mut x = 0;
+    while x < MAX_STEPS {
+        o[x] = x as u8;
+        x += 1;
+    }
+    o
+}
+
 /// Chain `c` of rule item `item` written at byte `o` of `b` (its words `measure` counted): its steps, the term's first
-/// when it is one (`c > 0`: the `c`-th step in key order that reads a relation). Why it is refused (0: not).
+/// when it is one (`c > 0`: the `c`-th step in key order that reads a relation), each test as soon as its variables are
+/// bound (`is_test`), each next join the first left in `ord` (`None`: key order). A comparison or negation first left
+/// in key order and no test is taken there, as key order takes it (its refusal). Why it is refused (0: not).
 #[allow(clippy::too_many_lines)]
-fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize) -> u32 {
+fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o: usize, ord: Option<&Order>) -> u32 {
     let Some((m, rule, head)) = rule_of(k, item) else { return 0 };
     let single = single_file(k, names, m, rule);
     let mut w = W { b, o };
@@ -506,7 +676,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            if k.get(STEP, id, 4) != names[N_CMP] {
+            if !reads_none(names, k.get(STEP, id, 4)) {
                 reads += 1;
                 if c > 0 && reads == c {
                     (term, term_at) = (Some(id), n);
@@ -528,7 +698,9 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
-    let (mut s, mut width, mut at, mut first) = (CHAIN_WORDS, 0u32, None, true);
+    let (mut s, mut width, mut first) = (CHAIN_WORDS, 0u32, true);
+    let (keys, _) = key_steps(k, m, rule);
+    let mut placed = 0u64;
     if recheck {
         // The given step: the candidate's row id in frame column 0, each head column bound there (a repeat tested
         // against its first, a constant against the row).
@@ -562,24 +734,38 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         (width, first) = (1, false);
     }
     for p in 0..n {
-        // The step at place `p`: the term's first, then the rest in key order.
-        let id = if let (0, Some(t)) = (p, term) {
-            t
+        // The step at place `p`: the term's first; then the first test left in key order, once a step has bound a
+        // variable (`is_test`); else the first step left in key order.
+        let left = |x: &usize| placed >> x & 1 == 0;
+        let q = if let (0, Some(_)) = (p, term) {
+            term_at as usize
         } else {
-            let mut id = k.next_step(m, rule, at).expect("a step counted");
-            if Some(id) == term {
-                at = Some(k.key(id));
-                id = k.next_step(m, rule, at).expect("a step counted");
-            }
-            at = Some(k.key(id));
-            id
+            let lead = p > 0 || term.is_some() || recheck;
+            let test = (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head));
+            test.or_else(|| {
+                let kq = (0..n as usize).find(left)?;
+                let joins = |x: usize| ![names[N_CMP], names[N_NOT], names[N_FN]].contains(&k.get(STEP, keys[x], 4));
+                match ord {
+                    Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x)),
+                    _ => Some(kq),
+                }
+            })
+            .expect("a step left")
         };
+        placed |= 1 << q;
+        let id = keys[q];
+        let q = q as u32;
         let (sk, sj) = k.key(id);
         let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
         let arity = k.arity(m, rule, sk, sj);
+        if kind == names[N_FN] {
+            match lower_fn(k, names, &mut w, s, m, rule, id, width) {
+                Ok((next, wide)) => (s, width) = (next, wide),
+                Err(why) => return why,
+            }
+            continue;
+        }
         let source = p == 0 && term.is_some();
-        // Its place in key order: the term's first, the rest around it.
-        let q = if term.is_none() || p == 0 { p } else { p - 1 + u32::from(p > term_at) };
         let side = if term.is_none() || kind == names[N_CMP] {
             SIDE_AFTER
         } else if source {
@@ -736,6 +922,66 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     0
 }
 
+/// Function step `id` written at word `s` (`OP_MAP`): its function, forwards or by an inverse (`fn_step`), its
+/// entries the arguments it is called with, then its result: one it binds a frame column it adds (`width`, the next),
+/// at `SRC_VALUE`. Its next word and the frame's width, or why it is refused.
+#[allow(clippy::too_many_arguments)]
+fn lower_fn(k: &Kf<'_>, names: &[i64; NAMES], w: &mut W<'_>, s: usize, m: i64, rule: i64, id: RowId, mut width: u32) -> Result<(usize, u32), u32> {
+    use crate::functions::{Pattern, Src};
+    let (sk, sj) = k.key(id);
+    let (rel, n) = (k.get(STEP, id, 5), k.arity(m, rule, sk, sj));
+    let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
+    let Some((f, swap, pat)) = fn_step(&w.b[..], rel, n, term, |v| w.bound(s, v).is_some()) else {
+        return Err(if fn_of(&w.b[..], rel, n.saturating_sub(1)).is_none() { WHY_FN_UNKNOWN } else { WHY_FN_UNBOUND });
+    };
+    let nargs = n - 1;
+    // The function's argument `i`'s term (the call's, its first two swapped where the call swaps them), its result's.
+    let arg = |i: usize| term(perm(i, swap));
+    let (via, srcs, last) = match pat {
+        Pattern::Forward => (f, [Src::Arg(0), Src::Arg(1), Src::Arg(2)], term(nargs)),
+        Pattern::Inverse(inv) => (inv.via, inv.args, arg(inv.binds as usize)),
+    };
+    let nv = via.sig().args.len();
+    for (x, v) in [OP_MAP, rel as u32, nv as u32 + 1, via as u32, sk as u32, sj as u32, NONE32, 0].into_iter().enumerate() {
+        w.set(s + x, v);
+    }
+    let (mut adds, mut mask) = (NONE32, 0u32);
+    for x in 0..=nv {
+        let e = s + STEP_WORDS + COL_WORDS * x;
+        w.set(e, 0);
+        let (tag, val) = match srcs.get(x) {
+            _ if x == nv => last,
+            Some(Src::Arg(i)) => arg(*i as usize),
+            Some(Src::Result) => term(nargs),
+            Some(Src::Empty) | None => (TAG_EMPTY, 0),
+        };
+        let (tag, l) = match tag {
+            TAG_BIND => match w.bound(e, val) {
+                Some(b) => (TAG_READ, w.get(b + 1)),
+                None if x == nv => {
+                    adds = width;
+                    width += 1;
+                    (TAG_BIND, loc(adds, SRC_VALUE, 0))
+                }
+                None => return Err(WHY_FN_UNBOUND),
+            },
+            TAG_WILD if x == nv => (TAG_WILD, 0),
+            TAG_WILD => return Err(WHY_FN_UNBOUND),
+            0 => return Err(WHY_BAD_TERM),
+            other => (other, 0),
+        };
+        if matches!(tag, TAG_READ | TAG_SYM | TAG_NUM | TAG_EMPTY) {
+            mask |= 1 << x;
+        }
+        w.set(e, tag);
+        w.set(e + 1, l);
+        w.set64(e + 2, val);
+    }
+    w.set(s + 6, adds);
+    w.set(s + 7, mask);
+    Ok((s + STEP_WORDS + COL_WORDS * (nv + 1), width))
+}
+
 fn launch<'c, 't>(c: &Ctx<'c, '_, 't>) -> (ChainsP, &'c Table<'t>) {
     (<ChainsP as crate::Params>::read(c.params), c.table)
 }
@@ -760,7 +1006,14 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
         set_word::<u32>(ch, CH_LSYMS_AT + 4 * k, find(n));
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT] {
+    // The names a call of a function may use, each one's symbol and words (the language's, `intern::write_language`).
+    for (k, (n, arity, f, swap)) in crate::functions::names().enumerate() {
+        set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k, find(n));
+        for (x, v) in crate::functions::name_words(arity, f, swap).into_iter().enumerate() {
+            set_word::<u32>(ch, CH_FNS_AT + CH_FN_BYTES * k + 4 + 4 * x, v);
+        }
+    }
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT, CH_MAPS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -775,7 +1028,7 @@ fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
     let names = names_of(ch);
     for item in tile.items() {
-        let r = measure(&k, &names, item);
+        let r = measure(&k, &names, ch, item);
         let at = CH_ITEMS_AT + ITEM_BYTES * item;
         set_word::<u32>(ch, at, r.words);
         set_word::<u32>(ch, at + 4, r.chains);
@@ -813,7 +1066,9 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             probes += n * (st >> 16) as usize;
         }
     }
-    let pcap = (2 * probes).max(16).next_power_of_two();
+    // Twice the patterns a program can insert (a probe a step, and a negation's key a chain), so the table keeps a
+    // free entry.
+    let pcap = (2 * (probes + chains)).max(16).next_power_of_two();
     let (ptable, dir, slist, first, end) = layout(rules, chains, words, pcap);
     if !c.reach(CHAIN_BLOCK, end) {
         return;
@@ -850,7 +1105,7 @@ fn place(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let (first, n) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4));
         for x in 0..n {
             let o = word::<u32>(ch, dir + 4 * (first + x as usize)) as usize;
-            let why = lower(&k, &names, item, x, ch, o);
+            let why = lower(&k, &names, item, x, ch, o, None);
             if why != 0 {
                 set_word::<u32>(ch, at + 12, why);
                 break;
@@ -883,6 +1138,126 @@ fn pattern_insert(ch: &mut [u8], ptable: usize, pcap: usize, rel: u32, am: u32) 
     }
 }
 
+/// A join's group (the *Priced Chain Orders* page, §5a): bits 17 to 24 of its `wh`, a bit an offset (1 to 8) of a step
+/// after it that proposes with it, each binding's proposer the one with the fewest matches.
+pub const WH_GROUP_SHIFT: u32 = 17;
+pub const WH_GROUP_MASK: u32 = 0xFF << WH_GROUP_SHIFT;
+
+/// A step's operator, arity and `wh` at `s`, and where the next step begins.
+fn step_words(ch: &[u8], s: usize) -> (u32, u32, u32, usize) {
+    let arity = word::<u32>(ch, s + 8);
+    (word::<u32>(ch, s), arity, word::<u32>(ch, s + 12), s + 4 * (STEP_WORDS + COL_WORDS * arity as usize))
+}
+
+/// Step `s`'s columns read from frame column `f`, a bit a column of the relation that added it (its `loc_col`).
+pub fn reads_from(ch: &[u8], s: usize, f: u32) -> u32 {
+    (0..word::<u32>(ch, s + 8) as usize).fold(0, |m, c| {
+        let e = s + 4 * (STEP_WORDS + COL_WORDS * c);
+        if word::<u32>(ch, e) == TAG_READ && loc_fcol(word::<u32>(ch, e + 4)) == f { m | 1 << loc_col(word::<u32>(ch, e + 4)) } else { m }
+    })
+}
+
+/// Step `s`'s columns read from frame column `f`, a bit a column of its own.
+pub fn own_reads_from(ch: &[u8], s: usize, f: u32) -> u32 {
+    (0..word::<u32>(ch, s + 8) as usize).fold(0, |m, c| {
+        let e = s + 4 * (STEP_WORDS + COL_WORDS * c);
+        if word::<u32>(ch, e) == TAG_READ && loc_fcol(word::<u32>(ch, e + 4)) == f { m | 1 << c } else { m }
+    })
+}
+
+/// Chain `o`'s joins' groups (§5a), each in its `wh` (`WH_GROUP_*`). A join of a trace with no free column (its rows by
+/// its whole key are one at most) is grouped with each positive semi of a trace with no free column after it, before
+/// the next join, that reads its frame column for every variable it binds and probes by a column bound before it: they
+/// bind the same next variables, a member's matches by the variables bound before give each binding once (a free
+/// column would repeat it), and its probe is by a key (none would walk its relation whole, its state's size).
+fn mark_groups(ch: &mut [u8], o: usize) {
+    let steps = word::<u32>(ch, o + 24) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    for i in 0..steps {
+        let (op, arity, wh, next) = step_words(ch, s);
+        if op == OP_JOIN {
+            let f = word::<u32>(ch, s + 24);
+            let tag = |c: usize| word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c));
+            let free = |q: usize| (0..word::<u32>(ch, q + 8) as usize).any(|c| word::<u32>(ch, q + 4 * (STEP_WORDS + COL_WORDS * c)) == TAG_WILD);
+            let binds = (0..arity as usize).filter(|&c| tag(c) == TAG_BIND).fold(0u32, |m, c| m | 1 << c);
+            let mut group = 0u32;
+            if wh & 0xFF == WHERE_TRACE && !free(s) && binds != 0 && f != NONE32 {
+                let mut q = next;
+                for d in 1..=(steps - 1 - i).min(8) {
+                    let (qop, _, qwh, qnext) = step_words(ch, q);
+                    if !matches!(qop, OP_SEMI | OP_ANTI | OP_FILTER) {
+                        break;
+                    }
+                    let pre = word::<u32>(ch, q + 28) & !own_reads_from(ch, q, f);
+                    if qop == OP_SEMI && qwh >> 16 & 1 == 0 && qwh & 0xFF == WHERE_TRACE && !free(q) && pre != 0 && reads_from(ch, q, f) & binds == binds {
+                        group |= 1 << (d - 1);
+                    }
+                    q = qnext;
+                }
+            }
+            set_word::<u32>(ch, s + 12, wh & !WH_GROUP_MASK | group << WH_GROUP_SHIFT);
+        }
+        s = next;
+    }
+}
+
+/// Each rule not refused (of the first `rules`): its chains' joins' groups marked (`mark_groups`), and its chains' trace
+/// steps' patterns into the patterns' table (those that bind a column: one that binds none reads the whole side, by no
+/// index; a negation's key, the flip its change probes by; and a group's member's pattern before the group, which it
+/// proposes by), each once; a counted rule's recheck chains (never run) skipped. The patterns inserted (`finish`'s, and
+/// `plan_order`'s `patterns` over the chains as planned).
+fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
+    let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
+    let mut patterns = 0u32;
+    for i in 0..rules {
+        let at = CH_ITEMS_AT + ITEM_BYTES * i;
+        let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
+        if why != 0 {
+            continue;
+        }
+        let counted = counted(ch, rules, dir, i);
+        for x in 0..n as usize {
+            let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
+            if counted && list_of(ch, o) == 3 {
+                continue;
+            }
+            mark_groups(ch, o);
+            let steps = word::<u32>(ch, o + 24) as usize;
+            let mut s = o + 4 * CHAIN_WORDS;
+            for _ in 0..steps {
+                let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
+                // A group's members' patterns before it: each proposes by it.
+                if op == OP_JOIN && wh & WH_GROUP_MASK != 0 {
+                    let f = word::<u32>(ch, s + 24);
+                    let mut q = s + 4 * (STEP_WORDS + COL_WORDS * arity as usize);
+                    for d in 0..8 {
+                        let (_, qarity, _, qnext) = step_words(ch, q);
+                        if wh >> (WH_GROUP_SHIFT + d) & 1 != 0 {
+                            let pre = word::<u32>(ch, q + 28) & !own_reads_from(ch, q, f);
+                            if pre != 0 && pattern_insert(ch, ptable, pcap, word::<u32>(ch, q + 4), qarity | pre << 16) {
+                                patterns += 1;
+                            }
+                        }
+                        if wh >> (WH_GROUP_SHIFT + d + 1) == 0 {
+                            break;
+                        }
+                        q = qnext;
+                    }
+                }
+                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                    patterns += 1;
+                }
+                let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
+                if op == OP_SOURCE && wh >> 16 & 1 != 0 && wh & 0xFF == WHERE_TRACE && vars != 0 && pattern_insert(ch, ptable, pcap, rel, arity | vars << 16) {
+                    patterns += 1;
+                }
+                s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
+            }
+        }
+    }
+    patterns
+}
+
 /// `finish`: one item. Each rule not refused: its chains' trace steps' patterns (those that bind a column: one that binds
 /// none reads the whole side, by no index), each once; each chain's head's K-form relation (its port in the
 /// single-file wave), the widest frame and the single-file chains listed; the refused rules counted, the first by
@@ -892,7 +1267,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let (p, table) = launch(c);
     let (refused, why) = {
         let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
-        let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
+        let dir = word::<u32>(ch, CH_DIR_AT) as usize;
         let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
         // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, which `scan`
         // has read).
@@ -949,8 +1324,8 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         // The terms past the round chains: from `rounds` on.
         let mut filled = [0u32; 4];
         let mut filled_rounds = 0u32;
-        let (mut refused, mut patterns, mut first): (u32, u32, Option<(i32, u32, u32)>) = (0, 0, None);
-        let (mut widest, mut unported) = (0u32, 0u32);
+        let (mut refused, mut first): (u32, Option<(i32, u32, u32)>) = (0, None);
+        let (mut widest, mut unported, mut maps) = (0u32, 0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -975,6 +1350,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
+                maps += maps_in(ch, o);
                 if l == 2 && round_chain(ch, rules, dir, o) {
                     set_word::<u32>(ch, places[l] + 4 * filled_rounds as usize, (chain + x) as u32);
                     filled_rounds += 1;
@@ -983,21 +1359,14 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                     set_word::<u32>(ch, places[l] + 4 * at as usize, (chain + x) as u32);
                     filled[l] += 1;
                 }
-                let steps = word::<u32>(ch, o + 24) as usize;
-                let mut s = o + 4 * CHAIN_WORDS;
-                for _ in 0..steps {
-                    let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
-                    if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
-                        patterns += 1;
-                    }
-                    s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
-                }
                 // Past the steps, its head: counted when its relation is.
                 if counted {
+                    let s = head_of(ch, o);
                     set_word::<u32>(ch, s + 12, word::<u32>(ch, s + 12) | COUNTED);
                 }
             }
         }
+        let patterns = insert_patterns(ch, rules);
         set_word::<u32>(ch, CH_PATTERNS_AT, patterns);
         set_word::<u32>(ch, CH_REFUSED_AT, refused);
         set_word::<u32>(ch, CH_WIDEST_AT, widest);
@@ -1007,6 +1376,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         set_word::<u32>(ch, CH_ROUNDS_AT, rounds);
+        set_word::<u32>(ch, CH_MAPS_AT, maps);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -1021,7 +1391,29 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
 }
 
-/// Whether the chain at byte `o` (a cold chain) binds a body variable its head does not read: its rule projects.
+/// Whether the chain at byte `o` (a cold chain) projects a body column away: a variable it binds that its head does not
+/// read, or a `_` of a positive atom (a join's column, each of its rows a derivation: `h(x) :- e(x, _)` counted, the
+/// *Delta Join Ladder*'s R1). A negation's `_` multiplies nothing.
+/// The byte of the head step of the chain at byte `o`: past its steps.
+fn head_of(ch: &[u8], o: usize) -> usize {
+    let mut head = o + 4 * CHAIN_WORDS;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        head += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, head + 8) as usize);
+    }
+    head
+}
+
+/// The chain at byte `o`'s map steps.
+fn maps_in(ch: &[u8], o: usize) -> u32 {
+    let mut s = o + 4 * CHAIN_WORDS;
+    let mut n = 0;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        n += u32::from(word::<u32>(ch, s) == OP_MAP);
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+    n
+}
+
 fn projects(ch: &[u8], o: usize) -> bool {
     let steps = word::<u32>(ch, o + 24) as usize;
     let mut s = o + 4 * CHAIN_WORDS;
@@ -1033,10 +1425,11 @@ fn projects(ch: &[u8], o: usize) -> bool {
     let head_arity = word::<u32>(ch, head + 8) as usize;
     let read = |name: i64| (0..head_arity).any(|c| entry(head + 4 * (STEP_WORDS + COL_WORDS * c)) == (TAG_READ, name));
     for _ in 0..steps {
-        let arity = word::<u32>(ch, s + 8) as usize;
+        let (op, arity) = (word::<u32>(ch, s), word::<u32>(ch, s + 8) as usize);
         for c in 0..arity {
             let (tag, name) = entry(s + 4 * (STEP_WORDS + COL_WORDS * c));
-            if tag == TAG_BIND && !read(name) {
+            // A function's value is its bound places' (one at most): no projection.
+            if (tag == TAG_BIND && !read(name) && op != OP_MAP) || (tag == TAG_WILD && (op == OP_SOURCE || op == OP_JOIN)) {
                 return true;
             }
         }
@@ -1183,6 +1576,8 @@ pub struct Answer {
     /// The single-file chains, and the chains whose head is no K-form relation.
     pub single: u32,
     pub unported: u32,
+    /// The map steps (`CH_MAPS_AT`).
+    pub maps: u32,
 }
 
 /// The answer a chain block holds.
@@ -1196,6 +1591,7 @@ pub fn answer(ch: &[u8]) -> Answer {
         first: (why != 0).then(|| (i64::from(word::<i32>(ch, CH_MODULE_AT)), i64::from(word::<u32>(ch, CH_RULE_AT)), WHY[why as usize])),
         single: word::<u32>(ch, CH_SINGLE_AT),
         unported: word::<u32>(ch, CH_UNPORTED_AT),
+        maps: word::<u32>(ch, CH_MAPS_AT),
     }
 }
 
@@ -1241,3 +1637,904 @@ pub fn chain_words_at(ch: &[u8], o: usize) -> impl Iterator<Item = u32> + '_ {
     }
     (o..s).step_by(4).map(move |at| word::<u32>(ch, at))
 }
+
+// ---- plan_order: each line's joins in their priced order (the *Priced Chain Orders* page, §3–§4) -------------------
+
+crate::params! {
+    /// `plan_order`'s launch: the K-form relations' heads (as `chains`' own), and a test's seed (0: none; else each
+    /// line's joins in an order drawn from it, `drawn_order`, every order held to the same answers).
+    pub struct PlanP {
+        pub k_rule: u64,
+        pub k_step: u64,
+        pub k_arg: u64,
+        pub k_var: u64,
+        pub k_str: u64,
+        pub k_num: u64,
+        pub k_wild: u64,
+        pub k_order: u64,
+        pub k_shape: u64,
+        pub seed: u64,
+        /// 1: the lines `plan_lines` listed due, each in its mode; 0: every line, greedy (searched when its priced
+        /// work is a search's).
+        pub listed: u64,
+    }
+}
+
+impl PlanP {
+    fn kform(&self) -> ChainsP {
+        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order, k_shape: self.k_shape }
+    }
+}
+
+crate::params! {
+    /// `plan_lines`' launch: the K-form relations' heads (as `chains`' own), and whether it makes the memo's entries
+    /// (1: each its first words, nothing measured or planned).
+    pub struct LinesP {
+        pub k_rule: u64,
+        pub k_step: u64,
+        pub k_arg: u64,
+        pub k_var: u64,
+        pub k_str: u64,
+        pub k_num: u64,
+        pub k_wild: u64,
+        pub k_order: u64,
+        pub k_shape: u64,
+        pub init: u64,
+    }
+}
+
+impl LinesP {
+    fn kform(&self) -> ChainsP {
+        ChainsP { k_rule: self.k_rule, k_step: self.k_step, k_arg: self.k_arg, k_var: self.k_var, k_str: self.k_str, k_num: self.k_num, k_wild: self.k_wild, k_order: self.k_order, k_shape: self.k_shape }
+    }
+}
+
+/// `plan_order`'s slots past `chains`' own: the relations a wave binds (`wave::rels_block`: each relation's heads), and
+/// the memo (the operator's cache, 0686 §6.1).
+pub const RELS: usize = R + 3;
+pub const MEMO: usize = R + 4;
+/// `plan_order`'s scratch: a line's search's subsets (`DP_BYTES` a chain, by its number; sparse, touched only by the
+/// lines searched).
+pub const SCRATCH: usize = R + 5;
+
+/// The memo: an entry a chain, by its number (`chain_at`'s), `MEMO_ENTRY` bytes from `MEMO_AT`.
+pub const MEMO_AT: usize = BODY_AT + 16;
+/// An entry: the chosen order's price and key order's (u64s, in the counters' units); its state (`PLANNED_*`); the
+/// joins it priced; the order (a byte a place in key order: the joins' places in the order they run, then the rest);
+/// each key place's basis (`BASIS_*`, `BASIS_TEST` added for a step priced as a test); each key place's rows priced at.
+pub const ME_PRICE: usize = 0;
+pub const ME_KEY_PRICE: usize = 8;
+pub const ME_STATE: usize = 16;
+pub const ME_JOINS: usize = 20;
+pub const ME_ORDER: usize = 24;
+pub const ME_BASIS: usize = ME_ORDER + MAX_STEPS;
+pub const ME_ROWS: usize = ME_BASIS + MAX_STEPS;
+/// Then what the line measured: the work it did when it last ran (u64, the counters' units: each step's bindings and
+/// the rows its probe walked); whether it is due (`DUE_*`) and its first step's rows when it last ran; each run step's
+/// bindings (its head's past the last) and rows walked since `plan_lines` last read them (u32s, added by the frame
+/// operators' `scan`); each key place's observed fan-out (u64, the fixed point: the next step's bindings over its
+/// own) and the pattern it was observed under (`NO_OBS`: none).
+pub const ME_RAN: usize = ME_ROWS + 4 * MAX_STEPS;
+pub const ME_DUE: usize = ME_RAN + 8;
+pub const ME_FIRST: usize = ME_DUE + 4;
+pub const ME_SEEN: usize = ME_FIRST + 4;
+pub const ME_FOUND: usize = ME_SEEN + 4 * MAX_STEPS;
+pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
+pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
+pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
+/// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
+/// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
+/// word, past it (`memo_folds_at`: at most one a pattern).
+pub const MH_DUE_AT: usize = BODY_AT;
+pub const MH_FOLDS_AT: usize = BODY_AT + 4;
+/// And its chains (written by `plan_lines`' `list`, every launch).
+pub const MH_CHAINS_AT: usize = BODY_AT + 8;
+pub const fn memo_list_at(chains: usize) -> usize {
+    MEMO_AT + MEMO_ENTRY * chains
+}
+pub const fn memo_folds_at(chains: usize) -> usize {
+    memo_list_at(chains) + 4 * chains
+}
+/// A memo's bytes past the block's header for `chains` chains and a patterns' table of `pcap` entries.
+pub const fn memo_bytes(chains: usize, pcap: usize) -> usize {
+    memo_folds_at(chains) + 4 * pcap - BODY_AT
+}
+
+/// A line not due; due greedy (its change's first rows, 0123 §9; its work grown past a search's, 0122 §1); due to be
+/// searched (it ran over its price: a search's work while priced under one, 0123 §7, or past 8× its price, 0203 §3).
+pub const DUE_NONE: u32 = 0;
+pub const DUE_GREEDY: u32 = 1;
+pub const DUE_SEARCH: u32 = 2;
+/// No fan-out observed at a key place.
+pub const NO_OBS: u32 = u32::MAX;
+/// What a search costs, in rows of work (0122 §1's `SEARCH_WORK`): a kept order stands while its work, grown, is
+/// under it; an order priced under it is taken greedily (0123 §7).
+pub const SEARCH_WORK: u64 = 250;
+/// A line past this many times its price is mispriced (0203 §3).
+pub const MISPRICED: u64 = 8;
+/// The most joins a search takes (a DP over their subsets); past it, greedy.
+pub const DP_JOINS: usize = 12;
+/// A subset's words in the scratch: its cost and bindings (u64s, the fixed point) and the steps placed (u64); then a
+/// word a subset, the one it came from and the join added (`DP_NONE`: the start).
+pub const DP_SUBSET: usize = 24;
+pub const DP_BACK_AT: usize = DP_SUBSET << DP_JOINS;
+/// Then the joins searched, a key place a byte (the UKL's: no lane array indexed by a loop, 0540).
+pub const DP_JX_AT: usize = DP_BACK_AT + (4 << DP_JOINS);
+pub const DP_BYTES: usize = DP_JX_AT + 16;
+pub const DP_NONE: u32 = u32::MAX;
+
+/// An entry's state: not planned (a single-file chain, or a line not yet due); key order, priced and kept; another
+/// order, priced cheaper; not priced (a step reads a view or a relation the wave does not bind), key order kept; an
+/// order drawn by a test; an order a search found, cheaper than greedy's and key order's.
+pub const PLANNED_NONE: u32 = 0;
+pub const PLANNED_KEY: u32 = 1;
+pub const PLANNED_PRICED: u32 = 2;
+pub const PLANNED_UNPRICED: u32 = 3;
+pub const PLANNED_DRAWN: u32 = 4;
+pub const PLANNED_SEARCHED: u32 = 5;
+
+/// What a step's fan-out was priced by (§4's sequence): a constant's postings (the sketch's exact count); sq / rows of
+/// the most selective bound column, the others dividing by their distinct values; nothing bound (a cross product); no
+/// statistics (a trace with no layer: its rows, as a scan); a comparison (no estimate: 1); the line's first step.
+pub const BASIS_POSTINGS: u8 = 1;
+pub const BASIS_SQ: u8 = 2;
+pub const BASIS_CROSS: u8 = 3;
+pub const BASIS_NO_STATS: u8 = 4;
+pub const BASIS_CMP: u8 = 5;
+pub const BASIS_FIRST: u8 = 6;
+/// Observed: the line's own fan-out at the step, under the same pattern, when it last ran (first in the sequence).
+pub const BASIS_OBSERVED: u8 = 7;
+pub const BASIS_TEST: u8 = 0x80;
+
+/// One, in the price's fixed point: a fan-out and a binding count are in 1/65536ths.
+pub const Q: u64 = 1 << 16;
+
+/// `a * b` in the fixed point, saturating (the UKL's `po_qmul`): exact while both fit 32 bits, else the larger taken
+/// to whole units first.
+pub const fn qmul(a: u64, b: u64) -> u64 {
+    if a <= 0xFFFF_FFFF && b <= 0xFFFF_FFFF {
+        return (a * b) >> 16;
+    }
+    let (x, y) = if a >= b { (a, b) } else { (b, a) };
+    (x >> 16).saturating_mul(y)
+}
+
+/// The order drawn for chain `chain` from `seed` (a test of the lowering; the UKL's `po_drawn`): key order shuffled,
+/// a splitmix64 draw a place.
+pub fn drawn_order(seed: u64, chain: u32) -> Order {
+    let mut o = key_order();
+    let mut x = seed ^ u64::from(chain).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for i in (1..MAX_STEPS).rev() {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        o.swap(i, (z % (i as u64 + 1)) as usize);
+    }
+    o
+}
+
+/// A line being priced: its rule and its head's relation, its steps in key order, the relations bound, the launch's
+/// table, and its memo entry (the memo, its entry's byte: its observed fan-outs).
+struct Line<'k, 't> {
+    k: &'k Kf<'t>,
+    names: &'k [i64; NAMES],
+    /// The chain block: the function names' symbols and words (`fn_of`).
+    ch: &'k [u8],
+    table: &'t Table<'t>,
+    rels: &'k [u8],
+    memo: &'k [u8],
+    e: usize,
+    m: i64,
+    rule: i64,
+    head: i64,
+    recheck: bool,
+    keys: [RowId; MAX_STEPS],
+    n: usize,
+}
+
+/// A step's price at a place: its probe and its fan-out (both in the fixed point), its basis and its trace's rows.
+struct Priced {
+    probe: u64,
+    fan: u64,
+    /// The rows walked a binding: its fan-out, or a join's group's (§5a) fewest, its members' probes added.
+    walk: u64,
+    basis: u8,
+    rows: u64,
+    /// Its index's build, when no index answers its probe yet (§5): the rows of the members it is not built in, once.
+    build: u64,
+}
+
+impl Priced {
+    /// The price `price` so far (the fixed point) with this step run over `b` bindings: its probe and fan-out a
+    /// binding, its index's build once.
+    fn added(&self, price: u64, b: u64) -> u64 {
+        price.saturating_add(qmul(b, self.probe.saturating_mul(Q).saturating_add(self.walk))).saturating_add(self.build.saturating_mul(Q))
+    }
+}
+
+impl Line<'_, '_> {
+    fn kind(&self, x: usize) -> i64 {
+        self.k.get(STEP, self.keys[x], 4)
+    }
+    fn rel(&self, x: usize) -> i64 {
+        self.k.get(STEP, self.keys[x], 5)
+    }
+    fn joins(&self, x: usize) -> bool {
+        ![self.names[N_CMP], self.names[N_NOT], self.names[N_FN]].contains(&self.kind(x))
+    }
+    fn arity(&self, x: usize) -> usize {
+        let (sk, sj) = self.k.key(self.keys[x]);
+        self.k.arity(self.m, self.rule, sk, sj)
+    }
+    /// Step `x`'s column `i`: its tag and value (the UKL's `ch_term` of `ch_arg`).
+    fn term(&self, x: usize, i: usize) -> (u32, i64) {
+        self.k.step_arg(self.names, self.m, self.rule, self.keys[x], i).map_or((0, 0), |t| self.k.term(self.m, t))
+    }
+    /// Whether variable `v` is bound once the steps `placed` ran: a step that joins binds its variables; a recheck's
+    /// head binds its own.
+    fn bound(&self, v: i64, placed: u64) -> bool {
+        if self.recheck {
+            let ha = self.k.arity(self.m, self.rule, -1, -1);
+            if (0..ha).any(|i| self.k.arg(self.m, self.rule, -1, -1, i).is_some_and(|t| self.k.term(self.m, t) == (TAG_BIND, v))) {
+                return true;
+            }
+        }
+        // Every placed step's variables: a join binds its own; a test (a negation, a comparison) is placed only once
+        // its variables are bound; a negated term, placed at the start, binds its change's (the lowering reads them
+        // from the change's frame, as a positive term's).
+        (0..self.n).any(|y| placed >> y & 1 != 0 && (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, v)))
+    }
+    /// Whether the join shape hints of the line's head (`k_shape`, decision 0137; the page's P8) let step `x` run once
+    /// the steps `placed` ran. An atom of a hint's relation waits until a literal of its `after` relation has joined,
+    /// or its `bound` variable is bound. A wait no other step of the line can meet (no other atom of that relation, no
+    /// other atom binding that variable) is not this line's: the hint is its head's, and a rule of it may lack them.
+    /// The term's source is placed at the walk's start, so the side that changed is never held back.
+    fn admitted(&self, x: usize, placed: u64) -> bool {
+        if !self.joins(x) || self.k.v[SHAPE].is_none() {
+            return true;
+        }
+        let rel = self.rel(x);
+        let mut ok = true;
+        self.k.each2(SHAPE, self.m, self.head, &mut |id| {
+            if !ok || self.k.get(SHAPE, id, 2) != rel {
+                return;
+            }
+            let (wait, name) = (self.k.get(SHAPE, id, 3), self.k.get(SHAPE, id, 4));
+            let others = |placed_only: bool| {
+                (0..self.n).any(|y| {
+                    y != x
+                        && (!placed_only || placed >> y & 1 != 0)
+                        && self.joins(y)
+                        && if wait == self.names[N_AFTER] { self.rel(y) == name } else { (0..self.arity(y)).any(|i| self.term(y, i) == (TAG_BIND, name)) }
+                })
+            };
+            let met = if wait == self.names[N_BOUND] { self.bound(name, placed) } else { others(true) };
+            let meetable = others(false) || (wait == self.names[N_BOUND] && met);
+            ok = met || !meetable;
+        });
+        ok
+    }
+    /// Step `x`'s bound columns once `placed` ran (a constant's, a bound variable's): a bit a column; and whether every
+    /// variable of it is bound (a test).
+    fn cols(&self, x: usize, placed: u64) -> (u32, bool) {
+        let (mut mask, mut all) = (0u32, true);
+        if self.kind(x) == self.names[N_FN] {
+            // A function's call: its bound places, and whether its pattern's are (it then runs: a test, or a map).
+            for i in 0..self.arity(x).min(MAX_ARITY) {
+                if matches!(self.term(x, i), (TAG_SYM | TAG_NUM, _)) || matches!(self.term(x, i), (TAG_BIND, v) if self.bound(v, placed)) {
+                    mask |= 1 << i;
+                }
+            }
+            let ready = fn_step(self.ch, self.rel(x), self.arity(x), |i| self.term(x, i), |v| self.bound(v, placed)).is_some();
+            return (mask, ready);
+        }
+        for i in 0..self.arity(x).min(MAX_ARITY) {
+            match self.term(x, i) {
+                (TAG_SYM | TAG_NUM, _) => mask |= 1 << i,
+                (TAG_BIND, v) if self.bound(v, placed) => mask |= 1 << i,
+                (TAG_BIND, _) => all = false,
+                _ => {}
+            }
+        }
+        (mask, all)
+    }
+    /// Step `x`'s relation's entry among the relations bound: its before and after heads and its arity (`None`: no
+    /// entry, or a view).
+    fn entry(&self, x: usize) -> Option<(u32, u32, usize)> {
+        if view_of(self.names, self.rel(x), self.arity(x)).is_some() {
+            return None;
+        }
+        let sym = self.rel(x) as u32;
+        let n = word::<u32>(self.rels, crate::wave::RL_N_AT) as usize;
+        let e = (0..n).find(|&e| sym != 0 && crate::wave::rel(self.rels, e, crate::wave::RL_SYM) == sym)?;
+        let r = |w: usize| crate::wave::rel(self.rels, e, w);
+        Some((r(crate::wave::RL_BEFORE), r(crate::wave::RL_AFTER), r(crate::wave::RL_ARITY) as usize))
+    }
+    /// The head step `x` is read through (the relations' entry's after state, else its before; `None`: a view, not
+    /// priced). A relation the run binds no entry to is empty, as the wave reads it (`wave::rel_find`'s callers): a
+    /// relation no edit and no rule has written, as `r` in `!r(5, _)`.
+    fn head(&self, x: usize) -> Option<(Option<u32>, usize)> {
+        if view_of(self.names, self.rel(x), self.arity(x)).is_some() {
+            return None;
+        }
+        let Some((b, a, arity)) = self.entry(x) else { return Some((None, self.arity(x))) };
+        let h = if a != NONE32 { a } else { b };
+        Some(((h != NONE32).then_some(h), arity))
+    }
+    /// Step `x`'s relation's rows now (0: empty, or not priced).
+    fn rows(&self, x: usize) -> u64 {
+        match self.head(x) {
+            Some((Some(h), arity)) => rerail_blocks::layer::State::chain(self.table, Some(h), arity).map_or(0, |st| st.probe_price(&[])),
+            _ => 0,
+        }
+    }
+    /// Step `x`'s fan-out observed under the bound columns `mask`, when the line last ran.
+    fn observed(&self, x: usize, mask: u32) -> Option<u64> {
+        (word::<u32>(self.memo, self.e + ME_OBS_MASK + 4 * x) == mask).then(|| word::<u64>(self.memo, self.e + ME_OBS + 8 * x))
+    }
+    /// Step `x`'s price once `placed` ran (`priced`), a join's group's (§5a) walk its fewest: the join's and each
+    /// member's fan-out before the group by the sketches (observed fan-outs are the group's), each member's probe added.
+    /// A member: a trace atom with rows and no free column, not placed, whose variables are all bound once `x` runs,
+    /// holding every variable `x` binds, a column of it bound before `x`; `x` a trace atom with no free column.
+    fn price(&self, x: usize, placed: u64) -> Option<Priced> {
+        let mut p = self.priced(x, placed, true)?;
+        let after = placed | 1 << x;
+        let free = |y: usize| (0..self.arity(y)).any(|i| self.term(y, i).0 == TAG_WILD);
+        if !self.joins(x) || self.cols(x, placed).1 || free(x) {
+            return Some(p);
+        }
+        let new = |v: i64| !self.bound(v, placed);
+        let holds = |y: usize, v: i64| (0..self.arity(y)).any(|j| self.term(y, j) == (TAG_BIND, v));
+        let (mut fewest, mut probes, mut any) = (u64::MAX, 0u64, false);
+        for y in 0..self.n {
+            if y == x || placed >> y & 1 != 0 || !self.joins(y) || free(y) || !matches!(self.head(y), Some((Some(_), _))) || !self.cols(y, after).1 || self.cols(y, placed).0 == 0 {
+                continue;
+            }
+            if (0..self.arity(x)).any(|i| matches!(self.term(x, i), (TAG_BIND, v) if new(v) && !holds(y, v))) {
+                continue;
+            }
+            let q = self.priced(y, placed, false)?;
+            (fewest, probes, any) = (fewest.min(q.fan), probes.saturating_add(q.probe), true);
+        }
+        if any {
+            p.walk = self.priced(x, placed, false)?.fan.min(fewest).saturating_add(probes.saturating_mul(Q));
+        }
+        Some(p)
+    }
+
+    /// Step `x`'s price once `placed` ran (§4): its probe by its bound columns (`State::probe_price`), its fan-out by
+    /// the first rule of the sequence that applies (an observed one only with `seen`), at most one for a test. `None`:
+    /// not priced.
+    fn priced(&self, x: usize, placed: u64, seen: bool) -> Option<Priced> {
+        if !self.joins(x) && reads_none(self.names, self.kind(x)) {
+            // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it
+            // passed.
+            let (fan, basis) = self.observed(x, self.cols(x, placed).0).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
+            return Some(Priced { probe: 0, fan, walk: fan, basis: basis | BASIS_TEST, rows: 0, build: 0 });
+        }
+        let (h, arity) = self.head(x)?;
+        let st = rerail_blocks::layer::State::chain(self.table, h, arity).expect("a bound relation's state, its layers reached by reference");
+        let (mask, test) = self.cols(x, placed);
+        let mut cols = [0u16; MAX_ARITY];
+        let mut nc = 0;
+        for i in 0..arity.min(MAX_ARITY) {
+            if mask >> i & 1 != 0 {
+                cols[nc] = i as u16;
+                nc += 1;
+            }
+        }
+        let rows = st.probe_price(&[]);
+        // Its probe as its index answers it once built, and the build (§5: an index a chosen order needs is built
+        // before the order runs).
+        let (probe, build) = st.probe_built(&cols[..nc]);
+        if !self.joins(x) {
+            // A negation probes; it binds nothing: fan-out one, or what it passed.
+            let (fan, basis) = self.observed(x, mask).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
+            return Some(Priced { probe, fan, walk: fan, basis: basis | BASIS_TEST, rows, build });
+        }
+        let (mut fan, mut basis) = (rows.saturating_mul(Q), BASIS_CROSS);
+        if let Some(f) = self.observed(x, mask).filter(|_| seen) {
+            (fan, basis) = (f, BASIS_OBSERVED);
+        } else if mask != 0 {
+            // The most selective bound column's estimate, then each other's distinct values dividing it.
+            let mut best: Option<(u64, u8, usize)> = None;
+            for (i, &c) in cols.iter().enumerate().take(nc) {
+                let c = c as usize;
+                let (tag, v) = self.term(x, c);
+                let exact = matches!(tag, TAG_SYM | TAG_NUM).then(|| st.count(c, v)).flatten();
+                let r = st.reading(c);
+                let (est, b) = match exact {
+                    Some(k) => (k.saturating_mul(Q), BASIS_POSTINGS),
+                    None if r.rows == 0 => (rows.saturating_mul(Q), BASIS_NO_STATS),
+                    None => (r.sq.saturating_mul(Q) / r.rows, BASIS_SQ),
+                };
+                if best.is_none_or(|(e, _, _)| est < e) {
+                    best = Some((est, b, i));
+                }
+            }
+            let (est, b, at) = best.expect("a bound column");
+            fan = est;
+            basis = b;
+            for (i, &c) in cols.iter().enumerate().take(nc) {
+                if i != at {
+                    fan /= st.reading(c as usize).ndv.max(1);
+                }
+            }
+        }
+        if test {
+            fan = fan.min(Q);
+            basis |= BASIS_TEST;
+        }
+        Some(Priced { probe, fan, walk: fan, basis, rows, build })
+    }
+}
+
+/// A walk's answer: its price (`Q` a row: orders are compared before it is rounded to rows), the order, its joins, each key place's basis and rows, and its cross products (joins
+/// placed with no column bound).
+type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS], u32);
+
+/// Whether walk `a` is cheaper than `b`: fewer cross products, then a lower price. A cross product reads its relation
+/// whole, so its work grows with the state, and a keyed probe's does not (0137: joins that share a bound column before
+/// a cross product); a price is the state's now, and two orders priced alike at one size are not alike at twice it.
+fn cheaper(a: &Walked, b: &Walked) -> bool {
+    (a.5, a.0) < (b.5, b.0)
+}
+
+/// How a walk picks its next join: key order's first left; the cheapest a binding (joins that share a bound column
+/// before a cross product, 0137); the first left in a given order (a search's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Key,
+    Greedy,
+    Given,
+}
+
+/// Line `l`'s steps run in an order picked by `mode` (`given` the order a `Pick::Given` walk takes), from the steps
+/// `placed` at its start: its price, the joins in the order chosen, each key place's basis and rows. `None`: a step
+/// not priced.
+fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<Walked> {
+    let (mut price, mut b) = (0u64, Q);
+    let (mut order, mut joins) = (key_order(), 0usize);
+    let (mut basis, mut rows, mut crosses) = ([0u8; MAX_STEPS], [0u64; MAX_STEPS], 0u32);
+    let full = if l.n == 64 { u64::MAX } else { (1u64 << l.n) - 1 };
+    while placed != full {
+        // The tests first, in key order: every step whose variables are all bound, and its hints met.
+        let mut tested = false;
+        for x in 0..l.n {
+            if placed >> x & 1 != 0 || !l.cols(x, placed).1 || !l.admitted(x, placed) {
+                continue;
+            }
+            let p = l.price(x, placed)?;
+            price = p.added(price, b);
+            b = qmul(b, p.fan);
+            (basis[x], rows[x]) = (p.basis, p.rows);
+            placed |= 1 << x;
+            tested = true;
+        }
+        if tested {
+            continue;
+        }
+        // The next join: key order's first left, the cheapest a binding (ties to key order), or the given order's
+        // first left; among the joins its hints admit, else (hints that wait on each other) among them all.
+        let mut pick: Option<(usize, Priced, bool)> = None;
+        let any = (0..l.n).any(|x| placed >> x & 1 == 0 && l.joins(x) && l.admitted(x, placed));
+        let candidates = (0..MAX_STEPS).map(|y| if mode == Pick::Given { given[y] as usize } else { y });
+        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x) && (!any || l.admitted(x, placed))) {
+            let p = l.price(x, placed)?;
+            let shares = l.cols(x, placed).0 != 0;
+            let better = match &pick {
+                None => true,
+                Some(_) if mode != Pick::Greedy => false,
+                Some((_, q, s)) => (shares && !s) || (shares == *s && p.probe.saturating_mul(Q).saturating_add(p.fan) < q.probe.saturating_mul(Q).saturating_add(q.fan)),
+            };
+            if better {
+                pick = Some((x, p, shares));
+            }
+        }
+        let (x, p, shares) = pick?;
+        crosses += u32::from(!shares);
+        price = p.added(price, b);
+        b = qmul(b, p.fan);
+        (basis[x], rows[x]) = (p.basis, p.rows);
+        placed |= 1 << x;
+        order[joins] = x as u8;
+        joins += 1;
+    }
+    // The rest of the places after the joins, in key order (`lower` reads the joins' alone).
+    let mut at = joins;
+    for x in 0..MAX_STEPS {
+        if !order[..joins].contains(&(x as u8)) {
+            order[at] = x as u8;
+            at += 1;
+        }
+    }
+    Some((price, order, joins, basis, rows, crosses))
+}
+
+/// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound and whose hints
+/// are met, in key order, until none is left), from the price and bindings so far: the steps placed, the price and the
+/// bindings.
+fn close(l: &Line<'_, '_>, mut placed: u64, mut price: u64, mut b: u64) -> Option<(u64, u64, u64)> {
+    loop {
+        let mut tested = false;
+        for x in 0..l.n {
+            if placed >> x & 1 != 0 || !l.cols(x, placed).1 || !l.admitted(x, placed) {
+                continue;
+            }
+            let p = l.price(x, placed)?;
+            price = p.added(price, b);
+            b = qmul(b, p.fan);
+            placed |= 1 << x;
+            tested = true;
+        }
+        if !tested {
+            return Some((placed, price, b));
+        }
+    }
+}
+
+/// The search (0123 §7's, a DP over subsets): line `l`'s joins left at its start `start` (at most `DP_JOINS`), each
+/// subset of them placed at its cheapest, a join added to it at a time (its tests closed after it; joins that share a
+/// bound column before a cross product, 0137), in the scratch `sc` from byte `at`. The cheapest order of all of them
+/// (the joins in the order they run, then the rest of the places in key order). `None`: too many joins, too few, or
+/// a step not priced.
+fn search(l: &Line<'_, '_>, start: u64, sc: &mut [u8], at: usize) -> Option<Order> {
+    let (mut jx, mut jn) = ([0usize; DP_JOINS], 0usize);
+    for x in (0..l.n).filter(|&x| start >> x & 1 == 0 && l.joins(x)) {
+        if jn == DP_JOINS {
+            return None;
+        }
+        jx[jn] = x;
+        jn += 1;
+    }
+    if jn < 2 {
+        return None;
+    }
+    let subset = |placed: u64| (0..jn).filter(|&i| placed >> jx[i] & 1 != 0).fold(0usize, |s, i| s | 1 << i);
+    let (s_at, back_at) = (|s: usize| at + DP_SUBSET * s, |s: usize| at + DP_BACK_AT + 4 * s);
+    let subsets = 1usize << jn;
+    for s in 0..subsets {
+        set_word::<u64>(sc, s_at(s), u64::MAX);
+    }
+    let (p0, c0, b0) = close(l, start, 0, Q)?;
+    let first = subset(p0);
+    set_word::<u64>(sc, s_at(first), c0);
+    set_word::<u64>(sc, s_at(first) + 8, b0);
+    set_word::<u64>(sc, s_at(first) + 16, p0);
+    set_word::<u32>(sc, back_at(first), DP_NONE);
+    // A subset's successors are its supersets: in increasing order, each is reached before it is left.
+    for s in first..subsets {
+        let cost = word::<u64>(sc, s_at(s));
+        if cost == u64::MAX {
+            continue;
+        }
+        let (b, placed) = (word::<u64>(sc, s_at(s) + 8), word::<u64>(sc, s_at(s) + 16));
+        // The joins left that the hints admit, else (hints that wait on each other) them all.
+        let free = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0;
+        let any = (0..jn).filter(free).any(|i| l.admitted(jx[i], placed));
+        let left = |i: &usize| free(i) && (!any || l.admitted(jx[*i], placed));
+        let any_shares = (0..jn).filter(left).any(|i| l.cols(jx[i], placed).0 != 0);
+        for i in (0..jn).filter(left) {
+            let x = jx[i];
+            if any_shares && l.cols(x, placed).0 == 0 {
+                continue;
+            }
+            let p = l.price(x, placed)?;
+            let c = p.added(cost, b);
+            let (np, c, nb) = close(l, placed | 1 << x, c, qmul(b, p.fan))?;
+            let ns = subset(np);
+            if c < word::<u64>(sc, s_at(ns)) {
+                set_word::<u64>(sc, s_at(ns), c);
+                set_word::<u64>(sc, s_at(ns) + 8, nb);
+                set_word::<u64>(sc, s_at(ns) + 16, np);
+                set_word::<u32>(sc, back_at(ns), (s as u32) | (i as u32) << 16);
+            }
+        }
+    }
+    let full = subsets - 1;
+    if word::<u64>(sc, s_at(full)) == u64::MAX {
+        return None;
+    }
+    // The joins back from the whole set to the start, then in the order they run.
+    let (mut seq, mut k, mut s) = ([0u8; DP_JOINS], 0usize, full);
+    while word::<u32>(sc, back_at(s)) != DP_NONE {
+        let bk = word::<u32>(sc, back_at(s));
+        seq[k] = jx[(bk >> 16) as usize] as u8;
+        k += 1;
+        s = (bk & 0xFFFF) as usize;
+    }
+    let mut order = key_order();
+    for (y, x) in seq[..k].iter().rev().enumerate() {
+        order[y] = *x;
+    }
+    let mut y = k;
+    for x in 0..MAX_STEPS as u8 {
+        if !seq[..k].contains(&x) {
+            order[y] = x;
+            y += 1;
+        }
+    }
+    Some(order)
+}
+
+/// `plan_order`'s items: every chain, or the lines `plan_lines` listed due.
+fn plan_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    let p = <PlanP as crate::Params>::read(c.params);
+    if p.listed != 0 {
+        return word::<u32>(c.read(MEMO), MH_DUE_AT);
+    }
+    word::<u32>(c.read(CHAIN_BLOCK), CH_CHAINS_AT)
+}
+
+/// `order`: a lane a chain. A cross-file chain's (a cold chain's, a term's, a recheck's) joins priced in key order and
+/// greedily (§4); the cheaper kept, key order on a tie; the entry written; the chain rewritten in place through
+/// `lower`. Under a test's seed, an order drawn instead.
+fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let p = <PlanP as crate::Params>::read(c.params);
+    let table = c.table;
+    let k = Kf::of(table, &p.kform());
+    let ([rels], [ch, memo, sc]) = c.views([RELS], [CHAIN_BLOCK, MEMO, SCRATCH]);
+    let names = names_of(ch);
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    for i in tile.items() {
+        let x = if p.listed != 0 { word::<u32>(memo, memo_list_at(chains) + 4 * i) as usize } else { i };
+        let o = chain_at(ch, x);
+        let w = |i: usize| word::<u32>(ch, o + 4 * i);
+        let (m, rule, term_at, wave, it, cn) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(10));
+        let e = MEMO_AT + MEMO_ENTRY * x;
+        let due = word::<u32>(memo, e + ME_DUE);
+        set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
+        if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
+            set_word::<u32>(memo, e + ME_STATE, PLANNED_NONE);
+            continue;
+        }
+        let (keys, n) = key_steps(&k, m, rule);
+        let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
+        let (state, order, kp, price, joins, basis, rows) = {
+            let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
+        let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+            let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
+            if p.seed != 0 {
+                (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
+            } else {
+                let ko = key_order();
+                match (walk(&line, start, Pick::Key, &ko), walk(&line, start, Pick::Greedy, &ko)) {
+                    (Some(key), Some(g)) => {
+                        // Greedy first (0123 §7): searched only when due to be, or priced at a search's work.
+                        let mut best = if cheaper(&g, &key) { (PLANNED_PRICED, g) } else { (PLANNED_KEY, key) };
+                        if due == DUE_SEARCH || (g.0 >> 16).saturating_mul(first) >= SEARCH_WORK {
+                            let found = search(&line, start, sc, BODY_AT + DP_BYTES * x).and_then(|o| walk(&line, start, Pick::Given, &o));
+                            if let Some(d) = found.filter(|d| cheaper(d, &best.1)) {
+                                best = (PLANNED_SEARCHED, d);
+                            }
+                        }
+                        let (s, b) = best;
+                        (s, b.1, key.0 >> 16, b.0 >> 16, b.2, b.3, b.4)
+                    }
+                    _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS]),
+                }
+            }
+        };
+        set_word::<u64>(memo, e + ME_PRICE, price);
+        set_word::<u64>(memo, e + ME_KEY_PRICE, kp);
+        set_word::<u32>(memo, e + ME_STATE, state);
+        set_word::<u32>(memo, e + ME_JOINS, joins as u32);
+        for y in 0..MAX_STEPS {
+            memo[e + ME_ORDER + y] = order[y];
+            memo[e + ME_BASIS + y] = basis[y];
+            set_word::<u32>(memo, e + ME_ROWS + 4 * y, rows[y].min(u64::from(u32::MAX)) as u32);
+        }
+        // The chain rewritten where it lies: its size its rule's, whatever the order (one lowering).
+        let mut ord = [0u8; MAX_STEPS];
+        ord.copy_from_slice(&memo[e + ME_ORDER..e + ME_ORDER + MAX_STEPS]);
+        // An order that would not lower (none does, P1) keeps key order. What `finish` wrote on it kept: its port (word
+        // 11) and its head's mark that its relation is counted (the head past the steps, where it was: the steps the
+        // same, reordered).
+        let (port, head) = (word::<u32>(ch, o + 44), head_of(ch, o));
+        let counted = word::<u32>(ch, head + 12) & COUNTED;
+        if lower(&k, &names, it, cn, ch, o, Some(&ord)) != 0 {
+            lower(&k, &names, it, cn, ch, o, None);
+            set_word::<u32>(memo, e + ME_STATE, PLANNED_UNPRICED);
+        }
+        set_word::<u32>(ch, o + 44, port);
+        set_word::<u32>(ch, head + 12, word::<u32>(ch, head + 12) | counted);
+    }
+}
+
+/// `patterns`: one item (§5). The patterns' table rebuilt from the chains as planned: emptied, then every rule's
+/// chains' patterns inserted (`insert_patterns`, `finish`'s), so a pattern no line reads any more is gone and a
+/// reordered line's new one is in it. Then each relation bound whose state a pattern of it finds unserved (a member no
+/// index answers it by: `State::serves`) listed for its whole fold, by symbol (`memo_folds_at`; `MH_FOLDS_AT` its
+/// count): the fold builds the table's patterns (`trace::spec`), before the wave reads the reordered chain.
+fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let table = c.table;
+    let ([rels], [ch, memo]) = c.views([RELS], [CHAIN_BLOCK, MEMO]);
+    let (ptable, pcap) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize);
+    for e in 0..pcap {
+        set_word::<u32>(ch, ptable + 8 * e, 0);
+        set_word::<u32>(ch, ptable + 8 * e + 4, 0);
+    }
+    let rules = word::<u32>(ch, CH_RULES_AT) as usize;
+    let n = insert_patterns(ch, rules);
+    set_word::<u32>(ch, CH_PATTERNS_AT, n);
+    // The widest frame: a planned line's order can add a frame column key order did not (a join where key order had a
+    // test), so the wave's stride is its widest chain's again, the planned lines' widths among them.
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    let mut widest = word::<u32>(ch, CH_WIDEST_AT);
+    for x in (0..chains).filter(|&x| word::<u32>(memo, MEMO_AT + MEMO_ENTRY * x + ME_STATE) != PLANNED_NONE) {
+        widest = widest.max(word::<u32>(ch, chain_at(ch, x) + 28));
+    }
+    set_word::<u32>(ch, CH_WIDEST_AT, widest);
+    let at = memo_folds_at(chains);
+    let mut folds = 0usize;
+    for q in 0..word::<u32>(rels, crate::wave::RL_N_AT) as usize {
+        let r = |w: usize| crate::wave::rel(rels, q, w);
+        let (sym, h) = (r(crate::wave::RL_SYM), if r(crate::wave::RL_AFTER) != NONE32 { r(crate::wave::RL_AFTER) } else { r(crate::wave::RL_BEFORE) });
+        if sym == 0 || h == NONE32 {
+            continue;
+        }
+        let st = rerail_blocks::layer::State::chain(table, Some(h), r(crate::wave::RL_ARITY) as usize).expect("a bound relation's state, its layers reached by reference");
+        let unserved = patterns(ch).any(|(rel, _, mask)| {
+            let mut cols = [0u16; MAX_ARITY];
+            let mut nc = 0;
+            for i in (0..MAX_ARITY).filter(|&i| mask >> i & 1 != 0) {
+                cols[nc] = i as u16;
+                nc += 1;
+            }
+            rel == sym && !st.serves(&cols[..nc])
+        });
+        if unserved {
+            set_word::<u32>(memo, at + 4 * folds, sym);
+            folds += 1;
+        }
+    }
+    set_word::<u32>(memo, MH_FOLDS_AT, folds as u32);
+}
+
+pub const PLAN_ORDER_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "order", items: plan_items, run: plan_order, again: None },
+    TwinPhase { name: "patterns", items: |_| 1, run: plan_patterns, again: None },
+];
+
+// ---- plan_lines: each line's measures folded, and the lines due listed (the *Priced Chain Orders* page, §3) ---------
+
+/// `fold`: a line an item. With `init`, its entry's first words (key order, nothing measured). Else what it measured
+/// since it was last read (the frame operators' counts a run step): its work, its first step's bindings, and each
+/// step's fan-out at its key place under the pattern it ran with, the counts read again from none; a line that did
+/// nothing observes nothing (0122 §1). Then whether it is due, and how: a line not yet planned when its change has
+/// rows (a term's source changed; another line, a relation it joins has rows: 0123 §9); a planned one that ran past
+/// its price (a search's work priced under one, 0123 §7; 8× its price, 0203 §3) to be searched; one whose work grown
+/// by its relations' growth since it was priced passed a search's (0122 §1), greedy.
+fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let p = <LinesP as crate::Params>::read(c.params);
+    let table = c.table;
+    let k = Kf::of(table, &p.kform());
+    let ([rels, ch], [memo]) = c.views([RELS, CHAIN_BLOCK], [MEMO]);
+    let names = names_of(ch);
+    for x in tile.items() {
+        let e = MEMO_AT + MEMO_ENTRY * x;
+        if p.init != 0 {
+            for (at, v) in [(ME_PRICE, 0u64), (ME_KEY_PRICE, 0), (ME_RAN, 0)] {
+                set_word::<u64>(memo, e + at, v);
+            }
+            for (at, v) in [(ME_STATE, PLANNED_NONE), (ME_JOINS, 0), (ME_DUE, DUE_NONE), (ME_FIRST, 0)] {
+                set_word::<u32>(memo, e + at, v);
+            }
+            for y in 0..MAX_STEPS {
+                memo[e + ME_ORDER + y] = y as u8;
+                memo[e + ME_BASIS + y] = 0;
+                for at in [ME_ROWS, ME_SEEN, ME_FOUND] {
+                    set_word::<u32>(memo, e + at + 4 * y, 0);
+                }
+                set_word::<u64>(memo, e + ME_OBS + 8 * y, 0);
+                set_word::<u32>(memo, e + ME_OBS_MASK + 4 * y, NO_OBS);
+            }
+            continue;
+        }
+        set_word::<u32>(memo, e + ME_DUE, DUE_NONE);
+        let o = chain_at(ch, x);
+        let w = |i: usize| word::<u32>(ch, o + 4 * i);
+        let (m, rule, term_at, wave, it, steps) = (w(0) as i32 as i64, w(1) as i32 as i64, w(4), w(5), w(9) as usize, w(6) as usize);
+        if wave == WAVE_SINGLE || item(ch, it).2 != 0 {
+            continue;
+        }
+        let (keys, n) = key_steps(&k, m, rule);
+        // The counts, folded: each run step's key place found by its key.
+        let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
+        // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's
+        // change, a recheck's candidates, a cold chain's first relation) the second's.
+        let seen = |memo: &[u8], q: usize| if q < MAX_STEPS { u64::from(word::<u32>(memo, e + ME_SEEN + 4 * q)) } else { 0 };
+        let (ran_now, first) = (seen(memo, 0) != 0, seen(memo, 1));
+        for q in 0..steps.min(MAX_STEPS) {
+            let (sn, fd) = (seen(memo, q), u64::from(word::<u32>(memo, e + ME_FOUND + 4 * q)));
+            if sn > 0 {
+                ran = ran.saturating_add(sn + fd);
+                let (sk, sj, pattern) = (word::<u32>(ch, s + 16), word::<u32>(ch, s + 20), word::<u32>(ch, s + 28));
+                if let Some(kp) = (0..n).find(|&y| k.key(keys[y]) == (i64::from(sk as i32), i64::from(sj as i32))) {
+                    set_word::<u64>(memo, e + ME_OBS + 8 * kp, seen(memo, q + 1).saturating_mul(Q) / sn);
+                    set_word::<u32>(memo, e + ME_OBS_MASK + 4 * kp, pattern);
+                }
+            }
+            s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+        }
+        for q in 0..(steps + 1).min(MAX_STEPS) {
+            set_word::<u32>(memo, e + ME_SEEN + 4 * q, 0);
+            set_word::<u32>(memo, e + ME_FOUND + 4 * q, 0);
+        }
+        if ran_now {
+            set_word::<u32>(memo, e + ME_FIRST, first as u32);
+            set_word::<u64>(memo, e + ME_RAN, ran);
+        }
+        let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
+        let line = Line { k: &k, names: &names, ch, table, rels, memo: &*memo, e, m, rule, head, recheck: wave == WAVE_RECHECK, keys, n };
+        let state = word::<u32>(memo, e + ME_STATE);
+        let due = if state == PLANNED_NONE {
+            // Planned once its change has rows, or a relation it joins has: a plan runs at a step's end, for the next,
+            // so a term whose change comes first at an edit runs priced (a line over empty relations walks nothing,
+            // and is priced again as they fill: `doubled`).
+            let changed = term_at != NONE32 && line.entry(term_at as usize).is_some_and(|(b, a, _)| a != NONE32 && a != b);
+            let filled = (0..n).any(|y| y as u32 != term_at && line.joins(y) && line.rows(y) > 0);
+            if changed || filled { DUE_GREEDY } else { DUE_NONE }
+        } else if state == PLANNED_DRAWN {
+            DUE_NONE
+        } else {
+            // Its work when it last ran (one that did nothing, one row: an order kept from an empty input is planned
+            // once it fills), grown; held to its price only when it ran since (0123 §7: until a line runs again, a new
+            // plan is not held to its old work). And priced again once a relation its order was priced over (a key
+            // place with a basis) has doubled since: its price was made over half the rows. The line's next run is
+            // driven by its change, which its work when it last ran does not bound (a recheck that has not run yet: its
+            // candidates are the next edit's removals). A relation doubles a logarithm of its rows' times, so the
+            // prices are paid for by the rows that doubled it.
+            let (ran, price) = (word::<u64>(memo, e + ME_RAN), word::<u64>(memo, e + ME_PRICE));
+            let priced = price.saturating_mul(u64::from(word::<u32>(memo, e + ME_FIRST)).max(1));
+            let mut grown = ran.max(1);
+            for y in (0..n).filter(|&y| line.joins(y)) {
+                let then = u64::from(word::<u32>(memo, e + ME_ROWS + 4 * y));
+                let now = line.rows(y);
+                if then > 0 && now > then {
+                    grown = grown.saturating_mul(now) / then;
+                }
+            }
+            let doubled = ran == 0 && (0..n).filter(|&y| line.joins(y) && memo[e + ME_BASIS + y] != 0).any(|y| line.rows(y) >= 2 * u64::from(word::<u32>(memo, e + ME_ROWS + 4 * y)).max(1));
+            if ran_now && ((priced < SEARCH_WORK && ran >= SEARCH_WORK) || ran > MISPRICED.saturating_mul(priced)) {
+                DUE_SEARCH
+            } else if grown >= SEARCH_WORK || doubled {
+                DUE_GREEDY
+            } else {
+                DUE_NONE
+            }
+        };
+        set_word::<u32>(memo, e + ME_DUE, due);
+    }
+}
+
+/// `list`: one item. The lines due, by number, into the list past the entries; its length in the header; the fold list
+/// emptied and the chains noted.
+fn plan_list(c: &mut Ctx<'_, '_, '_>, _: Tile) {
+    let ([ch], [memo]) = c.views([CHAIN_BLOCK], [MEMO]);
+    let chains = word::<u32>(ch, CH_CHAINS_AT) as usize;
+    let mut at = 0usize;
+    for x in 0..chains {
+        if word::<u32>(memo, MEMO_AT + MEMO_ENTRY * x + ME_DUE) != DUE_NONE {
+            set_word::<u32>(memo, memo_list_at(chains) + 4 * at, x as u32);
+            at += 1;
+        }
+    }
+    set_word::<u32>(memo, MH_DUE_AT, at as u32);
+    // The fold list emptied (`plan_order`'s `patterns` fills it, for this step's whole folds), the chains noted.
+    set_word::<u32>(memo, MH_FOLDS_AT, 0);
+    set_word::<u32>(memo, MH_CHAINS_AT, chains as u32);
+}
+
+/// `plan_lines`' items: the chains.
+fn lines_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    word::<u32>(c.read(CHAIN_BLOCK), CH_CHAINS_AT)
+}
+
+pub const PLAN_LINES_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "fold", items: lines_items, run: plan_fold, again: None },
+    TwinPhase { name: "list", items: |_| 1, run: plan_list, again: None },
+];

@@ -2,17 +2,17 @@
 //! and packed into a 64-bit mask, one bit a byte. simdjson writes its stage 1 once over these
 //! operations and compiles it for each implementation; so does a kernel here (`dispatch!`).
 //!
-//! The backends are simdjson's implementations:
+//! The backends:
 //!
-//! - `Arm64`: NEON, four 16-byte registers, packed into a mask by pairwise adds (every aarch64 CPU);
-//! - `Haswell`: AVX2, two 32-byte registers (x86_64 with AVX2, BMI1/2, LZCNT, PCLMULQDQ);
-//! - `Westmere`: SSE, four 16-byte registers (x86_64 with SSE4.2, PCLMULQDQ);
-//! - `Fallback`: the 64 bytes as an array, byte by byte (any CPU; simdjson's fallback is scalar too).
+//! - `Vector`: `std::simd`'s interface (`rerail-simd`, its operations `portable`'s), the target's vector code at build
+//!   time: NEON's four 16-byte registers on aarch64, AVX2's two 32-byte ones on x86-64 (the engine's x86-64-v3
+//!   build), SSE's four elsewhere;
+//! - `Fallback`: the 64 bytes as an array, byte by byte (simdjson's fallback is scalar too), for tests.
 //!
-//! The best one the CPU runs is chosen at run time on x86_64 (`best`), as simdjson chooses; on
-//! aarch64 NEON is always there. A kernel is a generic function over `Simd8x64`, marked
-//! `#[inline(always)]`: `dispatch!` compiles it inside a function that enables the backend's CPU
-//! features, so every operation inlines into one loop.
+//! A kernel is a generic function over `Simd8x64`, marked `#[inline(always)]`: `dispatch!` runs it on `Vector`, so
+//! every operation inlines into one loop. Nothing is chosen at run time: the build's target features are the
+//! vector code's (simdjson chose an implementation at run time; its NEON, Haswell and Westmere ones were here by hand
+//! until `std::simd`'s interface matched each).
 //!
 //! The operations' results are vectors of `0xff` (true) and `0` (false) bytes, as simdjson's
 //! `simd8<bool>`; `to_bitmask` packs one into the mask.
@@ -26,6 +26,66 @@ pub mod lane;
 pub use lane::{lane16, lane32, lane64};
 pub mod warp;
 pub mod words;
+
+/// Bulk slice-level byte classification & scanning (`A3`): automatically dispatches to 512-bit
+/// Apple SME2 (`svtbl2_u8` / `svcmpeq_n_u8`), Apple AMX (`GENLUT` Mode 13), AVX-512 (`vpermi2b` /
+/// `vpshufb`), ARM64 SVE2 (`MATCH`), or NEON/AVX2 via `rerail_ukl_lanes::wide_ops`.
+pub mod slice {
+    pub use rerail_ukl_lanes::wide_ops::{
+        classify_ascii128 as classify_ascii128_slice,
+        classify_u4 as classify_u4_slice,
+        count_eq_u8 as count_byte_slice,
+        find_crlf_masks_u8,
+        find_eq_masks_u8,
+        try_stage1_ascii128_masks,
+        try_stage1_ascii128_masks_hi,
+        try_stage1_ascii128_masks_u16,
+        try_stage1_ascii128_masks_utf8_cont,
+    };
+
+    /// Scan `src` for any byte in `delims` (`delims.len() <= 16`), writing matched offsets into `out`.
+    /// Automatically dispatches to ARM64 SVE2 hardware `MATCH` when available.
+    pub fn scan_delimiters_slice(src: &[u8], delims: &[u8], out: &mut Vec<u32>) {
+        out.clear();
+        #[cfg(target_arch = "aarch64")]
+        if !delims.is_empty() && delims.len() <= 16 && rerail_ukl_lanes::sve2::available() {
+            let mut pad = [delims[0]; 16];
+            for (i, &d) in delims.iter().enumerate() {
+                pad[i] = d;
+            }
+            let mut tmp = vec![0u32; src.len()];
+            let n = unsafe { rerail_ukl_lanes::sve2::scan_delimiters_u8_sve2(src, &pad, &mut tmp) };
+            tmp.truncate(n);
+            *out = tmp;
+            return;
+        }
+        // Fast 256-entry LUT or wide_ops ASCII-128 scan for non-SVE2 hosts:
+        if delims.iter().all(|&b| b < 128) && src.len() >= 1024 {
+            let mut lut = [0u8; 128];
+            for &d in delims {
+                lut[d as usize] = 1;
+            }
+            let mut flags = vec![0u8; src.len()];
+            classify_ascii128_slice(&mut flags, src, &lut);
+            let mut masks = vec![0u64; flags.len().div_ceil(64)];
+            find_eq_masks_u8(&mut masks, &flags, 1);
+            for (w, &m0) in masks.iter().enumerate() {
+                let mut m = m0;
+                while m != 0 {
+                    let j = m.trailing_zeros();
+                    m &= m - 1;
+                    out.push((w * 64) as u32 + j);
+                }
+            }
+            return;
+        }
+        for (i, &b) in src.iter().enumerate() {
+            if delims.contains(&b) {
+                out.push(i as u32);
+            }
+        }
+    }
+}
 
 /// A backend: the 64-byte vector type and its operations.
 ///
@@ -150,60 +210,62 @@ pub unsafe trait Simd8x64 {
     }
 }
 
-/// simdjson's implementations, as `best` names the one the CPU runs.
+/// The backends: `Avx512` (512-bit AVX-512BW, runtime-dispatched on x86-64 CPUs that have it),
+/// `Vector` (compile-time `rerail-simd`: NEON on aarch64, AVX2/SSE on x86-64), and `Fallback` for tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Backend {
-    Arm64 = 1,
-    Haswell = 2,
-    Westmere = 3,
-    Fallback = 4,
+    #[cfg(target_arch = "x86_64")]
+    Avx512 = 0,
+    Vector = 1,
+    Fallback = 2,
+}
+
+/// Cached runtime check for AVX-512F + AVX-512BW on x86-64.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub fn avx512_available() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    match CACHED.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let ok = std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw");
+            CACHED.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+            ok
+        }
+    }
 }
 
 impl Backend {
     /// Every backend, best first.
-    pub const ALL: [Backend; 4] = [Backend::Arm64, Backend::Haswell, Backend::Westmere, Backend::Fallback];
+    #[cfg(target_arch = "x86_64")]
+    pub const ALL: [Backend; 3] = [Backend::Avx512, Backend::Vector, Backend::Fallback];
+    /// Every backend, best first.
+    #[cfg(not(target_arch = "x86_64"))]
+    pub const ALL: [Backend; 2] = [Backend::Vector, Backend::Fallback];
 
     /// Whether this CPU runs the backend.
     pub fn runs(self) -> bool {
         match self {
-            Backend::Arm64 => cfg!(target_arch = "aarch64"),
             #[cfg(target_arch = "x86_64")]
-            Backend::Haswell => {
-                std::arch::is_x86_feature_detected!("avx2")
-                    && std::arch::is_x86_feature_detected!("bmi1")
-                    && std::arch::is_x86_feature_detected!("bmi2")
-                    && std::arch::is_x86_feature_detected!("lzcnt")
-                    && std::arch::is_x86_feature_detected!("pclmulqdq")
-            }
-            #[cfg(target_arch = "x86_64")]
-            Backend::Westmere => std::arch::is_x86_feature_detected!("sse4.2") && std::arch::is_x86_feature_detected!("pclmulqdq"),
-            #[cfg(not(target_arch = "x86_64"))]
-            Backend::Haswell | Backend::Westmere => false,
-            Backend::Fallback => true,
+            Backend::Avx512 => avx512_available(),
+            Backend::Vector | Backend::Fallback => true,
         }
     }
 }
 
-/// The best backend this CPU runs (found once).
+/// The best backend on this CPU.
 pub fn best() -> Backend {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static BEST: AtomicU8 = AtomicU8::new(0);
-    match BEST.load(Ordering::Relaxed) {
-        1 => Backend::Arm64,
-        2 => Backend::Haswell,
-        3 => Backend::Westmere,
-        4 => Backend::Fallback,
-        _ => {
-            let b = Backend::ALL.into_iter().find(|b| b.runs()).unwrap_or(Backend::Fallback);
-            BEST.store(b as u8, Ordering::Relaxed);
-            b
-        }
+    #[cfg(target_arch = "x86_64")]
+    if avx512_available() {
+        return Backend::Avx512;
     }
+    Backend::Vector
 }
 
-/// A kernel, compiled for each backend and run on the best the CPU runs (simdjson's run-time
-/// choice of implementation).
+/// A kernel, compiled for `Avx512` (runtime-dispatched on x86-64), `Vector`, and `Fallback` (for tests).
 ///
 /// ```ignore
 /// #[inline(always)]
@@ -214,410 +276,262 @@ pub fn best() -> Backend {
 /// }
 /// ```
 ///
-/// gives `count_x(src, x)` on `best()`, and `count_x_on(backend, src, x)` on a given one (for
-/// tests; `None` where the CPU does not run it). The kernel must be `#[inline(always)]`: it is
-/// inlined into a function with the backend's features enabled, and its operations with it.
-/// Whether the dispatched function is inlined where it is called is the caller's: an attribute
-/// before it (`#[inline(always)]` for a loop's step, `#[inline(never)]` for a rare construct, so
-/// the loop's registers stay its own).
+/// gives `count_x(src, x)` on the CPU's best backend (`Avx512` on AVX-512BW x86-64 CPUs, else `Vector`),
+/// and `count_x_on(backend, src, x)` on a given one (for tests). The kernel must be `#[inline(always)]`,
+/// so its operations inline into it.
 #[macro_export]
 macro_rules! dispatch {
     ($(#[$m:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty = $kernel:ident, on $on:ident;) => {
         $(#[$m])*
         $vis fn $name($($arg: $ty),*) -> $ret {
-            #[cfg(target_arch = "aarch64")]
-            {
-                // SAFETY: NEON is part of every aarch64 target.
-                unsafe { $kernel::<$crate::Arm64>($($arg),*) }
+            #[cfg(target_arch = "x86_64")]
+            if $crate::avx512_available() {
+                #[target_feature(enable = "avx512f,avx512bw")]
+                unsafe fn __avx512($($arg: $ty),*) -> $ret {
+                    // SAFETY: `avx512_available()` checked AVX-512F + AVX-512BW.
+                    unsafe { $kernel::<$crate::Avx512>($($arg),*) }
+                }
+                // SAFETY: `avx512_available()` checked AVX-512F + AVX-512BW.
+                return unsafe { __avx512($($arg),*) };
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                $on($crate::best(), $($arg),*).expect("the best backend runs")
-            }
+            // SAFETY: `Vector` is the build's code, which this CPU runs.
+            unsafe { $kernel::<$crate::Vector>($($arg),*) }
         }
 
-        /// As the kernel's dispatched function, on `backend`: `None` where the CPU does not run it.
+        /// As the kernel's dispatched function, on `backend`.
         #[allow(dead_code)]
         $vis fn $on(backend: $crate::Backend, $($arg: $ty),*) -> Option<$ret> {
-            // (`best` runs: its features are not detected again.)
-            if backend != $crate::best() && !backend.runs() {
-                return None;
-            }
             match backend {
-                #[cfg(target_arch = "aarch64")]
-                // SAFETY: the CPU runs NEON (checked above).
-                $crate::Backend::Arm64 => Some(unsafe { $kernel::<$crate::Arm64>($($arg),*) }),
                 #[cfg(target_arch = "x86_64")]
-                $crate::Backend::Haswell => {
-                    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt,pclmulqdq")]
-                    unsafe fn haswell($($arg: $ty),*) -> $ret {
-                        unsafe { $kernel::<$crate::Haswell>($($arg),*) }
+                $crate::Backend::Avx512 => {
+                    if !$crate::avx512_available() {
+                        return None;
                     }
-                    // SAFETY: the CPU runs AVX2 and the rest (checked above).
-                    Some(unsafe { haswell($($arg),*) })
-                }
-                #[cfg(target_arch = "x86_64")]
-                $crate::Backend::Westmere => {
-                    #[target_feature(enable = "sse4.2,popcnt,pclmulqdq")]
-                    unsafe fn westmere($($arg: $ty),*) -> $ret {
-                        unsafe { $kernel::<$crate::Westmere>($($arg),*) }
+                    #[target_feature(enable = "avx512f,avx512bw")]
+                    unsafe fn __avx512($($arg: $ty),*) -> $ret {
+                        unsafe { $kernel::<$crate::Avx512>($($arg),*) }
                     }
-                    // SAFETY: the CPU runs SSE4.2 and PCLMULQDQ (checked above).
-                    Some(unsafe { westmere($($arg),*) })
+                    // SAFETY: `avx512_available()` checked above.
+                    Some(unsafe { __avx512($($arg),*) })
                 }
+                // SAFETY: `Vector` is the build's code, which this CPU runs.
+                $crate::Backend::Vector => Some(unsafe { $kernel::<$crate::Vector>($($arg),*) }),
                 // SAFETY: the fallback is plain Rust.
                 $crate::Backend::Fallback => Some(unsafe { $kernel::<$crate::Fallback>($($arg),*) }),
-                #[allow(unreachable_patterns)]
-                _ => None,
             }
         }
     };
 }
 
-#[cfg(target_arch = "aarch64")]
-pub use arm64::Arm64;
+/// 512-bit AVX-512BW `Simd8x64` backend: 64 bytes in ONE `zmm` register (`_mm512_shuffle_epi8`,
+/// `_mm512_cmpeq_epi8_mask`, `_mm512_test_epi8_mask`, `_mm512_movepi8_mask`), automatically
+/// runtime-dispatched by `dispatch!` across all 17 language lexers and format-16 tape scanning.
 #[cfg(target_arch = "x86_64")]
-pub use x86::{Haswell, Westmere};
+pub struct Avx512;
 
-/// simdjson's arm64 implementation: NEON.
-#[cfg(target_arch = "aarch64")]
-mod arm64 {
-    use std::arch::aarch64::*;
+#[cfg(target_arch = "x86_64")]
+unsafe impl Simd8x64 for Avx512 {
+    type V = core::arch::x86_64::__m512i;
+    const BACKEND: Backend = Backend::Avx512;
 
-    pub struct Arm64;
-
-    unsafe impl super::Simd8x64 for Arm64 {
-        type V = [uint8x16_t; 4];
-        const BACKEND: super::Backend = super::Backend::Arm64;
-
-        #[inline(always)]
-        unsafe fn load(b: &[u8; 64]) -> Self::V {
-            let p = b.as_ptr();
-            unsafe { [vld1q_u8(p), vld1q_u8(p.add(16)), vld1q_u8(p.add(32)), vld1q_u8(p.add(48))] }
+    #[inline(always)]
+    unsafe fn load(b: &[u8; 64]) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_loadu_si512(b.as_ptr().cast()) }
+    }
+    #[inline(always)]
+    unsafe fn splat(x: u8) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_set1_epi8(x as i8) }
+    }
+    #[inline(always)]
+    unsafe fn eq(a: Self::V, b: Self::V) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_movm_epi8(_mm512_cmpeq_epi8_mask(a, b)) }
+    }
+    #[inline(always)]
+    unsafe fn and(a: Self::V, b: Self::V) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_and_si512(a, b) }
+    }
+    #[inline(always)]
+    unsafe fn or(a: Self::V, b: Self::V) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_or_si512(a, b) }
+    }
+    #[inline(always)]
+    unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_xor_si512(a, b) }
+    }
+    #[inline(always)]
+    unsafe fn high_nibbles(a: Self::V) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_and_si512(_mm512_srli_epi16::<4>(a), _mm512_set1_epi8(0x0f)) }
+    }
+    #[inline(always)]
+    unsafe fn low_nibbles(a: Self::V) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_and_si512(a, _mm512_set1_epi8(0x0f)) }
+    }
+    #[inline(always)]
+    unsafe fn lookup_16(idx: Self::V, table: &[u8; 16]) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe {
+            let t = _mm512_broadcast_i32x4(_mm_loadu_si128(table.as_ptr().cast()));
+            _mm512_shuffle_epi8(t, _mm512_and_si512(idx, _mm512_set1_epi8(0x0f)))
         }
-        #[inline(always)]
-        unsafe fn splat(x: u8) -> Self::V {
-            unsafe { [vdupq_n_u8(x); 4] }
+    }
+    #[inline(always)]
+    unsafe fn nonzero(a: Self::V) -> u64 {
+        unsafe { core::arch::x86_64::_mm512_test_epi8_mask(a, a) }
+    }
+    #[inline(always)]
+    unsafe fn to_bitmask(a: Self::V) -> u64 {
+        unsafe { core::arch::x86_64::_mm512_movepi8_mask(a) }
+    }
+    #[inline(always)]
+    unsafe fn test(a: Self::V, b: Self::V) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_movm_epi8(_mm512_test_epi8_mask(a, b)) }
+    }
+    #[inline(always)]
+    unsafe fn ge(a: Self::V, x: u8) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_movm_epi8(_mm512_cmpge_epu8_mask(a, _mm512_set1_epi8(x as i8))) }
+    }
+    #[inline(always)]
+    unsafe fn shift_in(a: Self::V, next: u8) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe {
+            let next_v = _mm512_set1_epi8(next as i8);
+            let hi = _mm512_alignr_epi32::<4>(next_v, a);
+            _mm512_alignr_epi8::<1>(hi, a)
         }
-        #[inline(always)]
-        unsafe fn eq(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vceqq_u8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn and(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vandq_u8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn or(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vorrq_u8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn high_nibbles(a: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vshrq_n_u8::<4>(a[i])) }
-        }
-        #[inline(always)]
-        unsafe fn low_nibbles(a: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vandq_u8(a[i], vdupq_n_u8(15))) }
-        }
-        #[inline(always)]
-        unsafe fn lookup_16(idx: Self::V, table: &[u8; 16]) -> Self::V {
-            unsafe {
-                let t = vld1q_u8(table.as_ptr());
-                std::array::from_fn(|i| vqtbl1q_u8(t, idx[i]))
+    }
+    #[inline(always)]
+    unsafe fn prev(a: Self::V, before: Self::V, k: usize) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe {
+            let lo = _mm512_alignr_epi32::<12>(a, before);
+            match k {
+                1 => _mm512_alignr_epi8::<15>(a, lo),
+                2 => _mm512_alignr_epi8::<14>(a, lo),
+                3 => _mm512_alignr_epi8::<13>(a, lo),
+                _ => unreachable!("prev of 1, 2 or 3 bytes"),
             }
         }
-        #[inline(always)]
-        unsafe fn nonzero(a: Self::V) -> u64 {
-            unsafe { Self::to_bitmask(std::array::from_fn(|i| vtstq_u8(a[i], a[i]))) }
+    }
+    #[inline(always)]
+    unsafe fn gt_bits(a: Self::V, b: Self::V) -> Self::V {
+        unsafe { core::arch::x86_64::_mm512_subs_epu8(a, b) }
+    }
+    #[inline(always)]
+    unsafe fn marks32(b: &[u8; 32], x: u8, y: u8) -> (u32, u32) {
+        use core::arch::x86_64::*;
+        unsafe {
+            let v = _mm256_loadu_si256(b.as_ptr().cast());
+            let mx = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_set1_epi8(x as i8))) as u32;
+            let my = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_set1_epi8(y as i8))) as u32;
+            (mx, my)
         }
-        #[inline(always)]
-        unsafe fn test(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vtstq_u8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn ge(a: Self::V, x: u8) -> Self::V {
-            unsafe { std::array::from_fn(|i| vcgeq_u8(a[i], vdupq_n_u8(x))) }
-        }
-        #[inline(always)]
-        unsafe fn shift_in(a: Self::V, next: u8) -> Self::V {
-            unsafe { [vextq_u8::<1>(a[0], a[1]), vextq_u8::<1>(a[1], a[2]), vextq_u8::<1>(a[2], a[3]), vextq_u8::<1>(a[3], vdupq_n_u8(next))] }
-        }
-        #[inline(always)]
-        unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| veorq_u8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn gt_bits(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| vqsubq_u8(a[i], b[i])) }
-        }
-        /// As simdjson's arm64 `copy_and_find`: two loads, each compare's bytes ANDed with their bits, pairwise adds.
-        #[inline(always)]
-        unsafe fn marks32(b: &[u8; 32], x: u8, y: u8) -> (u32, u32) {
-            const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-            unsafe {
-                let p = b.as_ptr();
-                let (v0, v1) = (vld1q_u8(p), vld1q_u8(p.add(16)));
-                let bits = vld1q_u8(BITS.as_ptr());
-                let (vx, vy) = (vdupq_n_u8(x), vdupq_n_u8(y));
-                let ab = vpaddq_u8(vandq_u8(vceqq_u8(v0, vx), bits), vandq_u8(vceqq_u8(v1, vx), bits));
-                let cd = vpaddq_u8(vandq_u8(vceqq_u8(v0, vy), bits), vandq_u8(vceqq_u8(v1, vy), bits));
-                let s = vpaddq_u8(ab, cd);
-                let s = vpaddq_u8(s, s);
-                let m = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s));
-                (m as u32, (m >> 32) as u32)
-            }
-        }
-        /// As simdjson's `prev<N>`: `vext` of the chunk before and this one.
-        #[inline(always)]
-        unsafe fn prev(a: Self::V, before: Self::V, k: usize) -> Self::V {
-            let p = [before[3], a[0], a[1], a[2]];
-            unsafe {
-                match k {
-                    1 => std::array::from_fn(|i| vextq_u8::<15>(p[i], a[i])),
-                    2 => std::array::from_fn(|i| vextq_u8::<14>(p[i], a[i])),
-                    _ => std::array::from_fn(|i| vextq_u8::<13>(p[i], a[i])),
-                }
-            }
-        }
-        /// simdjson's `to_bitmask`: each byte ANDed with its bit, then pairwise adds.
-        #[inline(always)]
-        unsafe fn to_bitmask(a: Self::V) -> u64 {
-            const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-            unsafe {
-                let bits = vld1q_u8(BITS.as_ptr());
-                let ab = vpaddq_u8(vandq_u8(a[0], bits), vandq_u8(a[1], bits));
-                let cd = vpaddq_u8(vandq_u8(a[2], bits), vandq_u8(a[3], bits));
-                let s = vpaddq_u8(ab, cd);
-                let s = vpaddq_u8(s, s);
-                vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s))
-            }
+    }
+    #[inline(always)]
+    unsafe fn eq_mask(a: Self::V, x: u8) -> u64 {
+        use core::arch::x86_64::*;
+        unsafe { _mm512_cmpeq_epi8_mask(a, _mm512_set1_epi8(x as i8)) }
+    }
+    #[inline(always)]
+    unsafe fn classify(a: Self::V, lo: &[u8; 16], hi: &[u8; 16]) -> Self::V {
+        use core::arch::x86_64::*;
+        unsafe {
+            let mask = _mm512_set1_epi8(0x0f);
+            let lo_t = _mm512_broadcast_i32x4(_mm_loadu_si128(lo.as_ptr().cast()));
+            let hi_t = _mm512_broadcast_i32x4(_mm_loadu_si128(hi.as_ptr().cast()));
+            let l = _mm512_shuffle_epi8(lo_t, _mm512_and_si512(a, mask));
+            let h = _mm512_shuffle_epi8(hi_t, _mm512_and_si512(_mm512_srli_epi16::<4>(a), mask));
+            _mm512_and_si512(l, h)
         }
     }
 }
 
-/// simdjson's haswell (AVX2) and westmere (SSE) implementations.
-#[cfg(target_arch = "x86_64")]
-mod x86 {
-    use std::arch::x86_64::*;
+/// `std::simd`'s interface (`rerail-simd`): each operation `portable`'s, the build's target's vector code.
+pub struct Vector;
 
-    pub struct Haswell;
+unsafe impl Simd8x64 for Vector {
+    type V = portable::V;
+    const BACKEND: Backend = Backend::Vector;
 
-    unsafe impl super::Simd8x64 for Haswell {
-        type V = [__m256i; 2];
-        const BACKEND: super::Backend = super::Backend::Haswell;
-
-        #[inline(always)]
-        unsafe fn load(b: &[u8; 64]) -> Self::V {
-            let p = b.as_ptr().cast::<__m256i>();
-            unsafe { [_mm256_loadu_si256(p), _mm256_loadu_si256(p.add(1))] }
-        }
-        #[inline(always)]
-        unsafe fn splat(x: u8) -> Self::V {
-            unsafe { [_mm256_set1_epi8(x as i8); 2] }
-        }
-        #[inline(always)]
-        unsafe fn eq(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { [_mm256_cmpeq_epi8(a[0], b[0]), _mm256_cmpeq_epi8(a[1], b[1])] }
-        }
-        #[inline(always)]
-        unsafe fn and(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { [_mm256_and_si256(a[0], b[0]), _mm256_and_si256(a[1], b[1])] }
-        }
-        #[inline(always)]
-        unsafe fn or(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { [_mm256_or_si256(a[0], b[0]), _mm256_or_si256(a[1], b[1])] }
-        }
-        /// As simdjson: a 16-bit shift, then the low nibble (x86 has no byte shift).
-        #[inline(always)]
-        unsafe fn high_nibbles(a: Self::V) -> Self::V {
-            unsafe {
-                let m = _mm256_set1_epi8(15);
-                [_mm256_and_si256(_mm256_srli_epi16::<4>(a[0]), m), _mm256_and_si256(_mm256_srli_epi16::<4>(a[1]), m)]
-            }
-        }
-        #[inline(always)]
-        unsafe fn low_nibbles(a: Self::V) -> Self::V {
-            unsafe {
-                let m = _mm256_set1_epi8(15);
-                [_mm256_and_si256(a[0], m), _mm256_and_si256(a[1], m)]
-            }
-        }
-        /// `pshufb` looks up within each 16-byte lane: the table is in both.
-        #[inline(always)]
-        unsafe fn lookup_16(idx: Self::V, table: &[u8; 16]) -> Self::V {
-            unsafe {
-                let t = _mm256_broadcastsi128_si256(_mm_loadu_si128(table.as_ptr().cast()));
-                [_mm256_shuffle_epi8(t, idx[0]), _mm256_shuffle_epi8(t, idx[1])]
-            }
-        }
-        #[inline(always)]
-        unsafe fn nonzero(a: Self::V) -> u64 {
-            unsafe { !Self::to_bitmask(Self::eq(a, Self::splat(0))) }
-        }
-        #[inline(always)]
-        unsafe fn to_bitmask(a: Self::V) -> u64 {
-            unsafe { u64::from(_mm256_movemask_epi8(a[0]) as u32) | u64::from(_mm256_movemask_epi8(a[1]) as u32) << 32 }
-        }
-        /// `a & b` compared with zero, inverted.
-        #[inline(always)]
-        unsafe fn test(a: Self::V, b: Self::V) -> Self::V {
-            unsafe {
-                let (zero, ones) = (_mm256_setzero_si256(), _mm256_set1_epi8(-1));
-                std::array::from_fn(|i| _mm256_xor_si256(_mm256_cmpeq_epi8(_mm256_and_si256(a[i], b[i]), zero), ones))
-            }
-        }
-        /// As simdjson: `max(a, x) == a`.
-        #[inline(always)]
-        unsafe fn ge(a: Self::V, x: u8) -> Self::V {
-            unsafe {
-                let s = _mm256_set1_epi8(x as i8);
-                std::array::from_fn(|i| _mm256_cmpeq_epi8(_mm256_max_epu8(a[i], s), a[i]))
-            }
-        }
-        /// As simdjson's `prev`: `alignr` shifts within 16-byte lanes, so the lane after comes in
-        /// by a lane permute.
-        #[inline(always)]
-        unsafe fn shift_in(a: Self::V, next: u8) -> Self::V {
-            unsafe {
-                let after = [a[1], _mm256_set1_epi8(next as i8)];
-                std::array::from_fn(|i| _mm256_alignr_epi8::<1>(_mm256_permute2x128_si256::<0x21>(a[i], after[i]), a[i]))
-            }
-        }
-        #[inline(always)]
-        unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { [_mm256_xor_si256(a[0], b[0]), _mm256_xor_si256(a[1], b[1])] }
-        }
-        #[inline(always)]
-        unsafe fn gt_bits(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { [_mm256_subs_epu8(a[0], b[0]), _mm256_subs_epu8(a[1], b[1])] }
-        }
-        /// As simdjson's haswell `copy_and_find`: one load, two compares, two `movemask`s.
-        #[inline(always)]
-        unsafe fn marks32(b: &[u8; 32], x: u8, y: u8) -> (u32, u32) {
-            unsafe {
-                let v = _mm256_loadu_si256(b.as_ptr().cast::<__m256i>());
-                let mx = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_set1_epi8(x as i8))) as u32;
-                let my = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_set1_epi8(y as i8))) as u32;
-                (mx, my)
-            }
-        }
-        /// As simdjson's `prev<N>`: the lane before by a lane permute, then `alignr`.
-        #[inline(always)]
-        unsafe fn prev(a: Self::V, before: Self::V, k: usize) -> Self::V {
-            unsafe {
-                let p = [_mm256_permute2x128_si256::<0x21>(before[1], a[0]), _mm256_permute2x128_si256::<0x21>(a[0], a[1])];
-                match k {
-                    1 => std::array::from_fn(|i| _mm256_alignr_epi8::<15>(a[i], p[i])),
-                    2 => std::array::from_fn(|i| _mm256_alignr_epi8::<14>(a[i], p[i])),
-                    _ => std::array::from_fn(|i| _mm256_alignr_epi8::<13>(a[i], p[i])),
-                }
-            }
-        }
+    #[inline(always)]
+    unsafe fn load(b: &[u8; 64]) -> Self::V {
+        portable::load(b)
     }
-
-    pub struct Westmere;
-
-    unsafe impl super::Simd8x64 for Westmere {
-        type V = [__m128i; 4];
-        const BACKEND: super::Backend = super::Backend::Westmere;
-
-        #[inline(always)]
-        unsafe fn load(b: &[u8; 64]) -> Self::V {
-            let p = b.as_ptr().cast::<__m128i>();
-            unsafe { [_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)), _mm_loadu_si128(p.add(2)), _mm_loadu_si128(p.add(3))] }
-        }
-        #[inline(always)]
-        unsafe fn splat(x: u8) -> Self::V {
-            unsafe { [_mm_set1_epi8(x as i8); 4] }
-        }
-        #[inline(always)]
-        unsafe fn eq(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_cmpeq_epi8(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn and(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_and_si128(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn or(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_or_si128(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn high_nibbles(a: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_and_si128(_mm_srli_epi16::<4>(a[i]), _mm_set1_epi8(15))) }
-        }
-        #[inline(always)]
-        unsafe fn low_nibbles(a: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_and_si128(a[i], _mm_set1_epi8(15))) }
-        }
-        #[inline(always)]
-        unsafe fn lookup_16(idx: Self::V, table: &[u8; 16]) -> Self::V {
-            unsafe {
-                let t = _mm_loadu_si128(table.as_ptr().cast());
-                std::array::from_fn(|i| _mm_shuffle_epi8(t, idx[i]))
-            }
-        }
-        #[inline(always)]
-        unsafe fn nonzero(a: Self::V) -> u64 {
-            unsafe { !Self::to_bitmask(Self::eq(a, Self::splat(0))) }
-        }
-        #[inline(always)]
-        unsafe fn to_bitmask(a: Self::V) -> u64 {
-            unsafe {
-                (0..4).fold(0, |m, i| m | u64::from(_mm_movemask_epi8(a[i]) as u16) << (16 * i))
-            }
-        }
-        #[inline(always)]
-        unsafe fn test(a: Self::V, b: Self::V) -> Self::V {
-            unsafe {
-                let (zero, ones) = (_mm_setzero_si128(), _mm_set1_epi8(-1));
-                std::array::from_fn(|i| _mm_xor_si128(_mm_cmpeq_epi8(_mm_and_si128(a[i], b[i]), zero), ones))
-            }
-        }
-        #[inline(always)]
-        unsafe fn ge(a: Self::V, x: u8) -> Self::V {
-            unsafe {
-                let s = _mm_set1_epi8(x as i8);
-                std::array::from_fn(|i| _mm_cmpeq_epi8(_mm_max_epu8(a[i], s), a[i]))
-            }
-        }
-        #[inline(always)]
-        unsafe fn shift_in(a: Self::V, next: u8) -> Self::V {
-            unsafe {
-                let n = _mm_set1_epi8(next as i8);
-                [_mm_alignr_epi8::<1>(a[1], a[0]), _mm_alignr_epi8::<1>(a[2], a[1]), _mm_alignr_epi8::<1>(a[3], a[2]), _mm_alignr_epi8::<1>(n, a[3])]
-            }
-        }
-        #[inline(always)]
-        unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_xor_si128(a[i], b[i])) }
-        }
-        #[inline(always)]
-        unsafe fn gt_bits(a: Self::V, b: Self::V) -> Self::V {
-            unsafe { std::array::from_fn(|i| _mm_subs_epu8(a[i], b[i])) }
-        }
-        /// As simdjson's westmere `copy_and_find`: two loads, two compares each, `movemask`s.
-        #[inline(always)]
-        unsafe fn marks32(b: &[u8; 32], x: u8, y: u8) -> (u32, u32) {
-            unsafe {
-                let p = b.as_ptr().cast::<__m128i>();
-                let (v0, v1) = (_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)));
-                let m = |v: __m128i, c: u8| _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(c as i8))) as u32 & 0xffff;
-                (m(v0, x) | m(v1, x) << 16, m(v0, y) | m(v1, y) << 16)
-            }
-        }
-        /// As simdjson's `prev<N>`: `alignr` of this chunk and the one before.
-        #[inline(always)]
-        unsafe fn prev(a: Self::V, before: Self::V, k: usize) -> Self::V {
-            let p = [before[3], a[0], a[1], a[2]];
-            unsafe {
-                match k {
-                    1 => std::array::from_fn(|i| _mm_alignr_epi8::<15>(a[i], p[i])),
-                    2 => std::array::from_fn(|i| _mm_alignr_epi8::<14>(a[i], p[i])),
-                    _ => std::array::from_fn(|i| _mm_alignr_epi8::<13>(a[i], p[i])),
-                }
-            }
-        }
+    #[inline(always)]
+    unsafe fn splat(x: u8) -> Self::V {
+        portable::splat(x)
+    }
+    #[inline(always)]
+    unsafe fn eq(a: Self::V, b: Self::V) -> Self::V {
+        portable::eq(a, b)
+    }
+    #[inline(always)]
+    unsafe fn and(a: Self::V, b: Self::V) -> Self::V {
+        portable::and(a, b)
+    }
+    #[inline(always)]
+    unsafe fn or(a: Self::V, b: Self::V) -> Self::V {
+        portable::or(a, b)
+    }
+    #[inline(always)]
+    unsafe fn high_nibbles(a: Self::V) -> Self::V {
+        portable::high_nibbles(a)
+    }
+    #[inline(always)]
+    unsafe fn low_nibbles(a: Self::V) -> Self::V {
+        portable::low_nibbles(a)
+    }
+    #[inline(always)]
+    unsafe fn lookup_16(idx: Self::V, table: &[u8; 16]) -> Self::V {
+        portable::lookup_16(idx, table)
+    }
+    #[inline(always)]
+    unsafe fn nonzero(a: Self::V) -> u64 {
+        portable::nonzero(a)
+    }
+    #[inline(always)]
+    unsafe fn to_bitmask(a: Self::V) -> u64 {
+        portable::to_bitmask(a)
+    }
+    #[inline(always)]
+    unsafe fn test(a: Self::V, b: Self::V) -> Self::V {
+        portable::test(a, b)
+    }
+    #[inline(always)]
+    unsafe fn ge(a: Self::V, x: u8) -> Self::V {
+        portable::ge(a, x)
+    }
+    #[inline(always)]
+    unsafe fn shift_in(a: Self::V, next: u8) -> Self::V {
+        portable::shift_in(a, next)
+    }
+    #[inline(always)]
+    unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
+        portable::xor(a, b)
+    }
+    #[inline(always)]
+    unsafe fn prev(a: Self::V, before: Self::V, k: usize) -> Self::V {
+        portable::prev(a, before, k)
+    }
+    #[inline(always)]
+    unsafe fn gt_bits(a: Self::V, b: Self::V) -> Self::V {
+        portable::gt_bits(a, b)
+    }
+    #[inline(always)]
+    unsafe fn marks32(b: &[u8; 32], x: u8, y: u8) -> (u32, u32) {
+        portable::marks32(b, x, y)
+    }
+    #[inline(always)]
+    unsafe fn eq_mask(a: Self::V, x: u8) -> u64 {
+        portable::eq_mask(a, x)
+    }
+    #[inline(always)]
+    unsafe fn classify(a: Self::V, lo: &[u8; 16], hi: &[u8; 16]) -> Self::V {
+        portable::classify(a, lo, hi)
     }
 }
 
@@ -789,5 +703,43 @@ mod tests {
         }
         eprintln!("backends run: {ran:?}, best {:?}", best());
         assert!(ran.contains(&best()));
+    }
+
+    #[test]
+    fn a3_slice_classify_and_scan_delimiters_match_scalar() {
+        let mut src = Vec::with_capacity(65_555);
+        for i in 0..65_555usize {
+            src.push(match i % 37 {
+                0 => b'{',
+                5 => b'}',
+                11 => b'(',
+                17 => b')',
+                23 => b';',
+                29 => b'\n',
+                31 => 0xC3, // non-ASCII UTF-8 lead byte
+                _ => b'a' + (i % 26) as u8,
+            });
+        }
+        let mut lut128 = [0u8; 128];
+        for &b in b"{}();,\n" {
+            lut128[b as usize] = 1;
+        }
+        for b in b'a'..=b'z' {
+            lut128[b as usize] = 2;
+        }
+        let mut got_cls = vec![0u8; src.len()];
+        crate::slice::classify_ascii128_slice(&mut got_cls, &src, &lut128);
+        let want_cls: Vec<u8> = src.iter().map(|&b| if b < 128 { lut128[b as usize] } else { 0 }).collect();
+        assert_eq!(got_cls, want_cls);
+
+        let delims = b"{}();\n";
+        let mut got_pos = Vec::new();
+        crate::slice::scan_delimiters_slice(&src, delims, &mut got_pos);
+        let want_pos: Vec<u32> = src
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| delims.contains(b).then_some(i as u32))
+            .collect();
+        assert_eq!(got_pos, want_pos);
     }
 }

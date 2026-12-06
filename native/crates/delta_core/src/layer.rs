@@ -7,7 +7,7 @@
 use crate::block::{BODY_AT, Id};
 use crate::bloom::{self, Bloom};
 use crate::hash::row_digest;
-use crate::pod::{set_word, word};
+use crate::pod::{set_word, word, words};
 use crate::relation::{Relation, leading};
 use crate::runs::{MAX_IX, ShapeW};
 use core::cmp::Ordering;
@@ -202,7 +202,8 @@ impl<'a> OwnRows<'a> {
 #[derive(Clone, Copy)]
 pub struct Layer<'a> {
     pub bytes: &'a [u8],
-    pub head: LayerHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a LayerHead,
     pub rows: &'a Relation,
     pub parts: &'a Relation,
     pub gone: &'a Relation,
@@ -215,7 +216,7 @@ impl<'a> Layer<'a> {
         if bytes.len() < BODY_AT + LAYER_BODY {
             return Err("not a layer block");
         }
-        let head: LayerHead = word(bytes, BODY_AT);
+        let head: &'a LayerHead = &words(bytes, BODY_AT, 1)[0];
         if head.magic != LAYER_MAGIC {
             return Err("not a layer block");
         }
@@ -226,7 +227,7 @@ impl<'a> Layer<'a> {
         let rows = rel(head.rows, "the layer's rows, frozen")?;
         let parts = rel(head.parts, "the layer's parts, frozen")?;
         let gone = rel(head.gone, "the layer's gone, frozen")?;
-        Ok(Layer { bytes, head, rows, parts, gone, own: OwnRows::of(bytes, &head, rows) })
+        Ok(Layer { bytes, head, rows, parts, gone, own: OwnRows::of(bytes, head, rows) })
     }
 
     /// Its first own row's id: every id the layer below reads.
@@ -362,6 +363,66 @@ impl<'a> Layer<'a> {
         Some(s + lo as u32..s + hi as u32)
     }
 
+    /// The own rows among `within` whose `cols` equal `key` and whose column `lc` is below `cap`, where the canonical
+    /// order begins with `cols` then `lc` (a recursive relation's level, last in it: 0364): the key's range
+    /// (`prefix_range_counted`), cut where `lc` reaches `cap` by a bisection (the joins design pass's §4.8: a comparison
+    /// on an indexed column narrows the run). `None` when the order does not begin so.
+    pub fn below_prefix_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64, within: core::ops::Range<u32>, read: &dyn Fn()) -> Option<core::ops::Range<u32>> {
+        let order = self.head.shape.order();
+        let n = cols.len();
+        if n >= order.len() || order[..n].iter().zip(cols).any(|(&o, &c)| u16::from(o) != c) || u16::from(order[n]) != lc {
+            return None;
+        }
+        let r = if n == 0 { within } else { self.prefix_range_counted(cols, key, within, read)? };
+        let cut = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) < cap);
+        Some(r.start..r.start + cut as u32)
+    }
+
+    /// The own rows whose `cols` equal `key` and whose column `lc` is below `cap`, by the first sorted order whose key
+    /// starts with `cols` then `lc`: the key's run (`order::find`; all of it, of no key), cut where `lc` reaches `cap` by
+    /// a bisection (as `below_prefix_range`). `None` without such an order.
+    pub fn below_order_range(&self, cols: &[u16], key: &[i64], lc: u16, cap: i64) -> Option<&'a [u32]> {
+        let rows = self.rows;
+        let n = cols.len();
+        let x = rows.orders().find(|&x| {
+            let ix = rows.index_at(x);
+            let k = &ix.key[..ix.ncols as usize];
+            n < k.len() && k[..n] == *cols && k[n] == lc
+        })?;
+        let ix = rows.index_at(x);
+        let ids = ix.rows.as_slice();
+        let run = if n == 0 {
+            ids
+        } else {
+            let cmp = |p: usize, m: usize| self.cmp_key(ids[p], &cols[..m], &key[..m]);
+            let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
+            &ids[lo..hi]
+        };
+        Some(&run[..partition_point(run.len(), |i| self.get(run[i], lc as usize) < cap)])
+    }
+
+    /// Whether an index of its own rows answers a key on `cols` (`State::probe_price`; `ukl/delta/trace.h`'s
+    /// `layer_serves`): the canonical order beginning with them, a sorted order whose key begins with them, a packed
+    /// layer's permutation index on its one column, or a hashed index on exactly them.
+    pub fn serves(&self, cols: &[u16]) -> bool {
+        if cols.is_empty() {
+            return false;
+        }
+        let order = self.head.shape.order();
+        let rows = self.rows;
+        let leads = |k: &[u16]| cols.len() <= k.len() && k[..cols.len()] == *cols;
+        (cols.len() <= order.len() && order[..cols.len()].iter().zip(cols).all(|(&o, &c)| u16::from(o) == c))
+            || rows.orders().any(|x| {
+                let ix = rows.index_at(x);
+                leads(&ix.key[..ix.ncols as usize])
+            })
+            || (cols.len() == 1 && self.own.packed().is_some_and(|p| p.indexes.as_slice().iter().any(|ix| ix.col == u32::from(cols[0]))))
+            || (0..(rows.nindex.load(core::sync::atomic::Ordering::Acquire) as usize).min(rows.indexes.len())).any(|x| {
+                let ix = rows.index_at(x);
+                ix.ordered == crate::relation::HASHED && ix.ncols as usize == cols.len() && ix.key[..cols.len()] == *cols
+            })
+    }
+
     /// The own rows whose `cols` equal `key` by a sorted order whose key starts with `cols` (`Relation::add_order`):
     /// its ids, found by `order::find` (fences, prints, then bisection). `None` without such an order.
     pub fn order_range(&self, cols: &[u16], key: &[i64]) -> Option<&'a [u32]> {
@@ -415,6 +476,12 @@ impl<'a> Layer<'a> {
     /// (`sketch::reading`); `None` when it keeps none.
     pub fn reading(&self, c: usize) -> Option<crate::sketch::Reading> {
         crate::sketch::reading(crate::sketch::kept(self.rows, c)?)
+    }
+
+    /// Value `v`'s rows in column `c`, as its kept sketch counts them exactly (`sketch::count`): `None` when it keeps
+    /// no sketch, or no exact counts.
+    pub fn count(&self, c: usize, v: i64) -> Option<u64> {
+        crate::sketch::count(crate::sketch::kept(self.rows, c)?, v)
     }
 }
 

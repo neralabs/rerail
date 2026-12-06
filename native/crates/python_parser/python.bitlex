@@ -204,7 +204,7 @@ token string_start = start str_at read string
 keywords identifier {
   "False" "None" "True" "and" "as" "assert" "break" "class" "continue" "def" "del" "elif" "else"
   "except" "finally" "for" "from" "global" "if" "import" "in" "is" "lambda" "nonlocal" "not" "or"
-  "pass" "raise" "return" "try" "while" "with" "yield"
+  "pass" "raise" "return" "try" "while" "with" "yield" -> yield_keyword
 } soft {
   "async" "await" "match" "case" "type" "print" "exec" "__future__" "_"
 }
@@ -347,8 +347,9 @@ tree python {
   choice trail_eq       = trail ','
 
   choice target_item supertype pattern = pattern | list_splat_pattern
-  # `yield`: its keyword (and `from`) leaves, then what it yields.
-  node yield            = 'yield' ['from' expression | expressions]
+  # `yield`: its keyword (and `from`) leaves, then what it yields. The keyword's kind is named apart from the node's
+  # (`yield_keyword`, the anonymous `yield`: `lean_kind`), as a kind's name finds the node's first.
+  node yield            = yield_keyword ['from' expression | expressions]
   choice assign_tail    = wrap assignment left in pattern assign_rest
                         | wrap augmented_assignment left in pattern operator: aug_op right: rhs
   choice assign_rest    = '=' right: rhs | ':' type: types ['=' right: rhs]

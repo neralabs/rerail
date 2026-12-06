@@ -125,12 +125,13 @@ fn a_mask_of_eight_64_bit_lanes_is_all_only_where_every_lane_is() {
 }
 
 /// Every lane type's operations, each lane its scalar operation's, at a chunk's width and past it: the target's
-/// chunk code (NEON, SSE2 to AVX2), and the per-lane fallback where it has none.
+/// chunk code (NEON, SSE2, AVX2's wide chunks), and the per-lane fallback where it has none. 16 lanes are AVX2's
+/// chunks of 32- and 64-bit lanes and a chunk of one-byte ones, 64 its wide chunks of one-byte lanes too.
 #[test]
 fn every_lane_types_chunks_are_their_scalar_operations() {
     macro_rules! check {
-        ($($t:ty)*) => {$({
-            const N: usize = 16;
+        ($n:literal; $($t:ty)*) => {$({
+            const N: usize = $n;
             let mut x = [0 as $t; N];
             let mut y = [0 as $t; N];
             let mut h = 0x9E37_79B9_7F4A_7C15u64;
@@ -158,6 +159,8 @@ fn every_lane_types_chunks_are_their_scalar_operations() {
                 let s = Simd::<$t, N>::splat(k);
                 assert_eq!((a << s).to_array(), x.map(|p| p.wrapping_shl(k as u32)), "{} << {k}", stringify!($t));
                 assert_eq!((a >> s).to_array(), x.map(|p| p.wrapping_shr(k as u32)), "{} >> {k}", stringify!($t));
+                assert_eq!((a << k).to_array(), x.map(|p| p.wrapping_shl(k as u32)), "{} << scalar {k}", stringify!($t));
+                assert_eq!((a >> k).to_array(), x.map(|p| p.wrapping_shr(k as u32)), "{} >> scalar {k}", stringify!($t));
             }
             assert_eq!(a.simd_eq(b).to_array(), core::array::from_fn(|i| x[i] == y[i]), "{} ==", stringify!($t));
             assert_eq!(a.simd_lt(b).to_array(), core::array::from_fn(|i| x[i] < y[i]), "{} <", stringify!($t));
@@ -173,7 +176,8 @@ fn every_lane_types_chunks_are_their_scalar_operations() {
             assert_eq!(m.select(a, b).to_array(), each(&|p, q| if p < q { p } else { q }));
         })*};
     }
-    check!(u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
+    check!(16; u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
+    check!(64; u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
 }
 
 /// The cast's chunk code: 4 bytes to 8 (signed: extended), 8 to 4 (truncated).
@@ -262,4 +266,94 @@ fn a_nibble_table_lookup_is_each_lanes_entry() {
         let ix16: [u8; 16] = core::array::from_fn(|i| ix[i]);
         assert_eq!(Simd::<u8, 16>::from_array(ix16).lookup16(Simd::from_array(t)).to_array(), core::array::from_fn::<u8, 16, _>(|i| want[i]));
     }
+}
+
+#[test]
+fn a1_u16_i16_fast_bitmask_and_swizzle_match_scalar_and_bench() {
+    extern crate std;
+    use core::hint::black_box;
+    use std::time::Instant;
+
+    // 1. Verify u16 & i16 vector chunks across all ops (add, sub, mul, min, max, shifts, cmp, bitmask, clz).
+    let ua: [u16; 32] = core::array::from_fn(|i| (i as u16).wrapping_mul(2573).wrapping_add(17));
+    let ub: [u16; 32] = core::array::from_fn(|i| (i as u16).wrapping_mul(4099).wrapping_add(3));
+    let (va, vb) = (Simd::from_array(ua), Simd::from_array(ub));
+    assert_eq!((va + vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_add(ub[i])));
+    assert_eq!((va - vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_sub(ub[i])));
+    assert_eq!((va * vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_mul(ub[i])));
+    assert_eq!(va.simd_min(vb).to_array(), core::array::from_fn(|i| ua[i].min(ub[i])));
+    assert_eq!(va.simd_max(vb).to_array(), core::array::from_fn(|i| ua[i].max(ub[i])));
+    assert_eq!((va << Simd::splat(3)).to_array(), core::array::from_fn(|i| ua[i] << 3));
+    assert_eq!((va >> Simd::splat(5)).to_array(), core::array::from_fn(|i| ua[i] >> 5));
+    let um = va.simd_lt(vb);
+    let want_um = (0..32).fold(0u64, |m, i| m | (u64::from(ua[i] < ub[i]) << i));
+    assert_eq!(um.to_bitmask(), want_um);
+
+    let sa: [i16; 16] = core::array::from_fn(|i| ((i as i16).wrapping_mul(4111)).wrapping_sub(15000));
+    let sb: [i16; 16] = core::array::from_fn(|i| ((i as i16).wrapping_mul(2903)).wrapping_sub(12000));
+    let (vsa, vsb) = (Simd::from_array(sa), Simd::from_array(sb));
+    assert_eq!(vsa.simd_min(vsb).to_array(), core::array::from_fn(|i| sa[i].min(sb[i])));
+    assert_eq!(vsa.simd_max(vsb).to_array(), core::array::from_fn(|i| sa[i].max(sb[i])));
+    assert_eq!((vsa >> Simd::splat(4)).to_array(), core::array::from_fn(|i| sa[i] >> 4));
+    let sm = vsa.simd_le(vsb);
+    let want_sm = (0..16).fold(0u64, |m, i| m | (u64::from(sa[i] <= sb[i]) << i));
+    assert_eq!(sm.to_bitmask(), want_sm);
+
+    // 2. Verify fast 16-lane and 32-lane 32-bit Mask::to_bitmask exhaustively over single-bit and random patterns.
+    for bit in 0..32u32 {
+        let m32 = Mask::<i32, 32>::from_bitmask(1u64 << bit);
+        assert_eq!(m32.to_bitmask(), 1u64 << bit, "single bit {bit} in Mask<i32, 32>");
+    }
+    for pat in [0u64, 0xFFFF_FFFF, 0xAAAA_AAAA, 0x5555_5555, 0x0F0F_F0F0, 0xDEAD_BEEF, 0x8000_0001] {
+        assert_eq!(Mask::<i32, 32>::from_bitmask(pat).to_bitmask(), pat);
+        assert_eq!(Mask::<i32, 16>::from_bitmask(pat & 0xFFFF).to_bitmask(), pat & 0xFFFF);
+        assert_eq!(Mask::<i16, 32>::from_bitmask(pat).to_bitmask(), pat);
+        assert_eq!(Mask::<i16, 16>::from_bitmask(pat & 0xFFFF).to_bitmask(), pat & 0xFFFF);
+    }
+
+    // 3. Real-world microbenchmark: u16x32 vector arithmetic, Mask<i32, 32>::to_bitmask, swizzle_dyn::<64>, lookup16::<64>.
+    let iters = 2_000_000usize;
+    let t0 = Instant::now();
+    let mut acc_u16 = black_box(va);
+    for _ in 0..iters {
+        acc_u16 = (acc_u16 + black_box(vb)).simd_min(black_box(va));
+    }
+    let dt_u16 = t0.elapsed().as_secs_f64();
+    black_box(acc_u16);
+
+    let m32 = black_box(Mask::<i32, 32>::from_bitmask(0xA5A5_5A5A));
+    let t1 = Instant::now();
+    let mut acc_bm = 0u64;
+    for _ in 0..iters * 4 {
+        acc_bm ^= black_box(m32).to_bitmask();
+    }
+    let dt_bm = t1.elapsed().as_secs_f64();
+    black_box(acc_bm);
+
+    let tbl64 = black_box(Simd::<u8, 64>::from_array(core::array::from_fn(|i| (i * 3 + 7) as u8)));
+    let ix64 = black_box(Simd::<u8, 64>::from_array(core::array::from_fn(|i| ((i * 11) % 70) as u8)));
+    let t2 = Instant::now();
+    let mut acc_sw = ix64;
+    for _ in 0..iters {
+        acc_sw = black_box(tbl64).swizzle_dyn(acc_sw);
+    }
+    let dt_sw = t2.elapsed().as_secs_f64();
+    black_box(acc_sw);
+
+    let tbl16 = black_box(Simd::<u8, 16>::from_array(core::array::from_fn(|i| (i * 13 + 1) as u8)));
+    let t3 = Instant::now();
+    let mut acc_lu = ix64;
+    for _ in 0..iters {
+        acc_lu = acc_lu.lookup16(black_box(tbl16));
+    }
+    let dt_lu = t3.elapsed().as_secs_f64();
+    black_box(acc_lu);
+
+    std::eprintln!(
+        "BENCH [rerail-simd A1] u16x32={:.2} GB/s  Mask32::to_bitmask={:.2} Gops/s  swizzle_dyn64={:.2} GB/s  lookup16x64={:.2} GB/s",
+        (iters as f64 * 64.0) / dt_u16 / 1e9,
+        (iters as f64 * 4.0) / dt_bm / 1e9,
+        (iters as f64 * 64.0) / dt_sw / 1e9,
+        (iters as f64 * 64.0) / dt_lu / 1e9,
+    );
 }

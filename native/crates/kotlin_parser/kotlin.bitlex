@@ -395,10 +395,10 @@ keywords simple_identifier {
   "val" "var" "fun" "object" "class" "interface" "typealias" "for" "while" "do"
 } soft {
   "package" "import" "by" "file" "out" "L" "u" "U" "uL" "UL"
-  "sealed" "annotation" "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual"
+  "sealed" "annotation" -> annotation_keyword "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual"
   "get" "set" "field" "property" "receiver" "param" "setparam" "delegate" "reified" "dynamic" "where" "catch" "finally" "init" "companion" "constructor" "enum"
 }
-keywords interpolated_identifier { } soft { "sealed" "annotation" "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual" "get" "set" "field" "property" "receiver" "param" "setparam" "delegate" "reified" "dynamic" "where" "catch" "finally" "init" "companion" "constructor" "enum" "out" }
+keywords interpolated_identifier { } soft { "sealed" "annotation" -> annotation_keyword "data" "inner" "value" "override" "lateinit" "public" "private" "internal" "protected" "tailrec" "operator" "infix" "inline" "external" "suspend" "const" "abstract" "final" "open" "vararg" "noinline" "crossinline" "expect" "actual" "get" "set" "field" "property" "receiver" "param" "setparam" "delegate" "reified" "dynamic" "where" "catch" "finally" "init" "companion" "constructor" "enum" "out" }
 # By class too: `*` `/` `%` together, the equality operators together, and last a postfix's tokens, then a prefix's,
 # then the others that may start an expression: each set a run.
 keywords punct { "," ":" ")" "}" "]" ";" "*" "/" "%" "=" "?" "->" "<" ">" "<=" ">=" "&" "&&" "||" "+=" "-=" "*=" "/=" "%=" "?." "?:" ".." "..<" "==" "!=" "===" "!==" "." "!!" "(" "[" "::" "++" "--" "+" "-" "!" "{" "@" } required
@@ -650,7 +650,7 @@ tree kotlin {
   node soft_name        = retag simple_identifier soft_word
   choice type_name      = simple_identifier as type_identifier | backtick_name as type_identifier | soft_type_name | 'file' as type_identifier
   node soft_type_name   = retag type_identifier soft_word
-  choice soft_word      = 'constructor' | 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | 'annotation' | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum'
+  choice soft_word      = 'constructor' | 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | annotation_keyword | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum'
   node package_header   = 'package' identifier (semi | ';' | imp_same)
   node identifier       = name ('.' name)*
   node import_list      = import_header+
@@ -759,7 +759,9 @@ tree kotlin {
   node modifiers        = (annotation | decl_mod modifier)+
   node class_parameter_modifiers = retag modifiers (annotation | cp_mod modifier)+
   choice modifier       = class_modifier | member_modifier | visibility_modifier | function_modifier | property_modifier | inheritance_modifier | parameter_modifier | platform_modifier
-  node class_modifier   = 'sealed' | 'annotation' | 'data' | 'inner' | 'value'
+  # `annotation`'s keyword is named apart from the `annotation` node (`annotation_keyword`, the anonymous `annotation`:
+  # `lean_kind`), as a kind's name finds the node's first.
+  node class_modifier   = 'sealed' | annotation_keyword | 'data' | 'inner' | 'value'
   node member_modifier  = 'override' | 'lateinit'
   node visibility_modifier = 'public' | 'private' | 'internal' | 'protected'
   node function_modifier = 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'suspend'
@@ -910,7 +912,7 @@ tree kotlin {
                         | integer_literal | hex_literal | bin_literal | real_literal
   choice interp_id      = interpolated_identifier | soft_interp
   node soft_interp      = retag interpolated_identifier interp_soft
-  choice interp_soft    = 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | 'annotation' | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'constructor' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum' | 'out'
+  choice interp_soft    = 'expect' | 'data' | 'inner' | 'value' | 'actual' | 'set' | 'get' | 'override' | 'suspend' | annotation_keyword | 'sealed' | 'lateinit' | 'tailrec' | 'operator' | 'infix' | 'inline' | 'external' | 'public' | 'private' | 'internal' | 'protected' | 'abstract' | 'final' | 'open' | 'const' | 'vararg' | 'noinline' | 'crossinline' | 'reified' | 'field' | 'property' | 'receiver' | 'param' | 'setparam' | 'delegate' | 'companion' | 'constructor' | 'init' | 'dynamic' | 'where' | 'catch' | 'finally' | 'enum' | 'out'
   # A raw string's `""` after its first quote, and its closing run's quotes before its last
   # three: implied, no leaves.
   node string_literal   = [string_prefix] '"' (string_content | '""' | interpolation_identifier_start interp_id

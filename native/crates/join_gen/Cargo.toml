@@ -1,0 +1,12 @@
+[package]
+name = "rerail-join-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The class generator (Join Class Crates, crate 15): a chain of parts in their forms (`Probe<Search<KeyLed>>`) to its class's source, the dispatch (`join_classes/src/classes.rs`) and the class crates (`native/crates/jc`). It depends on nothing it generates."
+
+[dependencies]
+
+[[bin]]
+name = "join-gen"
+path = "src/main.rs"

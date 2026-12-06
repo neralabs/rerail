@@ -110,8 +110,9 @@ impl Source for Shared {
     fn indexed(&self, _: usize) -> bool {
         true
     }
-    fn range_indexed(&self, _: usize) -> bool {
-        true
+    /// Every column, for SQL's plan; no range lookup (`range_lookup`'s `None`): read as a scan, in row order.
+    fn range_indexed(&self, _: usize) -> Option<crate::code_rule_dsl::facts::vtab::RangeListing> {
+        Some(crate::code_rule_dsl::facts::vtab::RangeListing::Rows)
     }
     fn lookup(&self, c: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
         Some(

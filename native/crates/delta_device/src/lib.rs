@@ -18,7 +18,7 @@
 
 use rerail_blocks::ledger::Fence;
 use rerail_delta_exec::dir::{BlockId, Directory, Launch};
-use rerail_delta_exec::op::{DevicePhase, Devices, Instance, Kernels, MAX_SLOTS, Meter, OnDevice};
+use rerail_delta_exec::op::{DevicePhase, Devices, Guard, Instance, Kernels, MAX_GUARD, MAX_SLOTS, Meter, OnDevice};
 use rerail_gpu::device::{Buffer, ComputeQueue, Device, alloc_uninitialized_array_sync, transfer_to_host_sync};
 use rerail_gpu::kernels::{Program, launch};
 use rerail_gpu::shared::Shared;
@@ -50,6 +50,7 @@ unsafe impl rerail_gpu::Pod for PhaseP {}
 /// The phases a launch runs at most, and the control words (`<ukl/delta/op.h>`: `DELTA_PHASES`, `DELTA_CTL_WORDS`:
 /// each phase's count, whether it runs, its grid, its turns run).
 const PHASES: usize = 32;
+const _: () = assert!(rerail_delta_exec::op::INDEX_PHASE as usize == PHASES - 1, "the index phase is the last slot");
 const CTL_WORDS: usize = 6 * PHASES;
 const TURNS_AT: usize = 5 * PHASES;
 /// The meter's words: each slot's capacity, need and front, the refusal and whether it overflowed; then the control
@@ -130,6 +131,33 @@ struct BatchP {
 
 // SAFETY: u32s, no padding.
 unsafe impl rerail_gpu::Pod for BatchP {}
+
+/// A guarded launch's guard (`<ukl/delta/op.h>`'s `delta_guard`): the control block's id, its words, which are
+/// negated (a bit each), the launch's width, and each word's place.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GuardP {
+    ctl: u32,
+    n: u32,
+    negated: u32,
+    w: u32,
+    words: [u32; MAX_GUARD],
+}
+
+// SAFETY: u32s, no padding.
+unsafe impl rerail_gpu::Pod for GuardP {}
+
+impl GuardP {
+    fn of(g: &Guard, w: usize) -> GuardP {
+        let mut words = [0u32; MAX_GUARD];
+        let mut negated = 0u32;
+        for (k, &(at, neg)) in g.words.iter().take(MAX_GUARD).enumerate() {
+            words[k] = at;
+            negated |= u32::from(neg) << k;
+        }
+        GuardP { ctl: g.ctl.0, n: g.words.len().min(MAX_GUARD) as u32, negated, w: w as u32, words }
+    }
+}
 
 impl Gpu {
     /// The process's device in the host's memory domain (0): each block read where it lies.
@@ -323,7 +351,9 @@ impl GpuBound {
             return Ok(*p);
         }
         let text = program_text(source, group_on(&self.shared.device));
-        let p = rerail_gpu::kernels::program(&format!("delta_{entry}.uglykl"), &text)?;
+        // Named by its module (every operation of it is given the module's source): one compile for all of them.
+        let name = rerail_delta_exec::ukl::module_of(source).unwrap_or(entry);
+        let p = rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?;
         self.programs.insert(source.as_ptr() as usize, p);
         Ok(p)
     }
@@ -353,7 +383,7 @@ impl GpuBound {
     /// `delta_batch_in` first and `delta_batch_out` last. With
     /// `split` (a measurement), each phase its own command, waited for, its time printed (the same work, in order).
     #[allow(clippy::too_many_arguments)]
-    fn queue(&self, q: &mut ComputeQueue, program: &'static Program, entry: &str, phases: &[DevicePhase], state: &[u32], batch: Option<(&Buffer, BatchP)>, split: bool) -> Result<(), String> {
+    fn queue(&self, q: &mut ComputeQueue, program: &'static Program, entry: &str, phases: &[DevicePhase], state: &[u32], batch: Option<(&Buffer, BatchP)>, split: bool, guard: Option<&Guard>) -> Result<(), String> {
         let (w, ns, ps) = self.wide;
         q.enqueue_copy_from_host(&self.state, 0, as_bytes(state));
         q.enqueue_copy_from_host(&self.slots, 0, as_bytes(&self.args.0));
@@ -368,8 +398,22 @@ impl GpuBound {
             launch(q, program.function(name)?).value("bp", &bp).buffer_at("meter", &self.state, meter_at).buffer("batch", words).run(&[1], &[one]).map_err(|e| format!("{entry} {name}: {e}"))
         };
         edge(q, "delta_batch_in")?;
+        if let Some(g) = guard {
+            let mut run = launch(q, program.function("delta_guard")?).buffer_at("tab", &self.table, self.at).value("gp", &GuardP::of(g, w)).buffer_at("ctl", &self.state, ctl_at);
+            // Its blocks bound as the phases' are (decision 0749).
+            for k in 0..rerail_blocks::descriptor::BLOCK_SLOTS {
+                let b = self.blocks.buffers.get(k).or(self.blocks.buffers.first()).unwrap_or(&self.table);
+                run = run.buffer(&format!("blk{k}"), b);
+            }
+            run = run.buffer("blkd", &self.descs);
+            run.run(&[1], &[one]).map_err(|e| format!("{entry} delta_guard: {e}"))?;
+        }
+        // Where groups of a dispatch do not share plain data, the operation's index phase after each dispatch that may
+        // write pairs (`op::INDEX`): a pair's value indexed a launch after its cells were written.
+        let index = !rerail_gpu::device::shares_within_dispatch() && program.function(&format!("{entry}_{}", rerail_delta_exec::op::INDEX)).is_ok();
         for (k, ph) in phases.iter().enumerate() {
             let name = format!("{entry}_{}", ph.name);
+            let indexes = index && ph.name != rerail_delta_exec::op::HEADER && ph.name != rerail_delta_exec::op::CLEAR;
             let at = std::time::Instant::now();
             {
                 let qr: &ComputeQueue = q;
@@ -392,6 +436,12 @@ impl GpuBound {
                 kernel(&format!("{name}_items"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_items: {e}"))?;
                 for _ in 0..ph.turns {
                     kernel(&name, k, ph.group)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{name}: {e}"))?;
+                    if indexes {
+                        let (ix, at) = (rerail_delta_exec::op::INDEX_PHASE as usize, format!("{entry}_{}", rerail_delta_exec::op::INDEX));
+                        kernel(&format!("{at}_items"), ix, false)?.run(&[1], &[one]).map_err(|e| format!("{at}_items: {e}"))?;
+                        let grid = 4 * (w * STATE_WORDS + ix * WIDE_WORDS) as u64;
+                        kernel(&at, ix, false)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{at}: {e}"))?;
+                    }
                     if ph.rounds {
                         kernel(&format!("{name}_again"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_again: {e}"))?;
                     }
@@ -407,14 +457,14 @@ impl GpuBound {
 }
 
 impl OnDevice for GpuBound {
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String> {
+    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;
         let began = std::time::Instant::now();
         let mut q = ComputeQueue::new(&self.shared.queue);
         let split = std::env::var_os("RERAIL_DELTA_SPLIT").is_some();
-        self.queue(&mut q, program, entry, phases, &state, None, split)?;
+        self.queue(&mut q, program, entry, phases, &state, None, split, guard)?;
         let encoded = began.elapsed();
         q.flush().await_().map_err(|e| format!("{entry}: {e}"))?;
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
@@ -423,7 +473,7 @@ impl OnDevice for GpuBound {
         self.read_back(entry, phases, rooms)
     }
 
-    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool]) -> Result<(), String> {
+    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;
@@ -465,7 +515,7 @@ impl OnDevice for GpuBound {
         b.launches += 1;
         b.maps_at += (w * ns) as u32;
         let words = b.words.clone();
-        self.queue(&mut b.q, program, entry, phases, &state, Some((&words, bp)), false)
+        self.queue(&mut b.q, program, entry, phases, &state, Some((&words, bp)), false, guard)
     }
 
     fn read_back(&mut self, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String> {
@@ -513,6 +563,10 @@ impl GpuBound {
     fn check(&self, entry: &str, phases: &[DevicePhase], rooms: &[Meter]) -> Result<(), String> {
         if phases.len() > PHASES {
             return Err(format!("{entry}: {} phases, past the device's {PHASES}", phases.len()));
+        }
+        // The last phase slot is the index phase's (`op::INDEX_PHASE`) where groups do not share plain data.
+        if phases.len() > rerail_delta_exec::op::INDEX_PHASE as usize && !rerail_gpu::device::shares_within_dispatch() {
+            return Err(format!("{entry}: {} phases, past the device's {} beside its index phase", phases.len(), rerail_delta_exec::op::INDEX_PHASE));
         }
         if rooms.len() != self.wide.0 {
             return Err(format!("{entry}: {} meters for {} instances", rooms.len(), self.wide.0));

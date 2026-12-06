@@ -21,7 +21,7 @@ use super::runs::RowData;
 use std::sync::Arc;
 
 /// A slot no key holds.
-pub const EMPTY: u32 = u32::MAX;
+pub const EMPTY: u32 = rerail_join_classes::parts::ROW_EMPTY;
 /// Words a slot: the key's live row, its changes, its round.
 pub const SLOT: usize = 3;
 /// The fewest slots a map holds.
@@ -204,24 +204,10 @@ pub struct RowSet {
 }
 
 /// Words a row set's slot: the row's id, its hash's tag.
-const ROW_SLOT: usize = 2;
+const ROW_SLOT: usize = rerail_join_classes::parts::ROW_SLOT;
 
-/// A hint that the cache line at `p` is read soon: nothing is read, and a stale or wild `p` does no harm.
-#[inline(always)]
-pub(super) fn prefetch<T>(p: *const T) {
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: a hint; `prfm` faults on no address.
-    unsafe {
-        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags));
-    }
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: a hint; `prefetcht0` faults on no address.
-    unsafe {
-        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    let _ = p;
-}
+/// A hint that the cache line at `p` is read soon (`join_site`'s).
+pub(super) use rerail_join_classes::parts::prefetch;
 
 impl RowSet {
     /// Its slots.
@@ -246,8 +232,12 @@ impl RowSet {
 
     #[inline]
     pub(super) fn tag(h: u64) -> u32 {
-        // Never `EMPTY`'s value: a tag is any but one.
-        (h >> 32) as u32 & !1 // bits: a hash's high half
+        rerail_join_classes::parts::row_tag(h)
+    }
+
+    /// It read in place, as a class's emit reads it (`join_site::Members`).
+    pub(super) fn members(&self) -> rerail_join_classes::parts::Members<'_> {
+        rerail_join_classes::parts::Members::new(&self.slots[..], self.rows)
     }
 
     /// A held row equal to `row` and not `skip`'s (rows of `data`, `k` columns a row).
@@ -303,7 +293,7 @@ impl RowSet {
     /// A tag's first slot (of every slot, before the mask): from the tag alone, so a table grows with no row read.
     #[inline]
     fn home(tag: u32) -> usize {
-        (u64::from(tag).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 24) as usize
+        rerail_join_classes::parts::row_home(tag)
     }
 
     fn place(&mut self, tag: u32, id: u32) {
@@ -346,7 +336,7 @@ mod tests {
     /// full, and holds each key's live row, its changes and its round: the fold's answers, no `HashMap` beside it.
     #[test]
     fn a_lattices_key_map_lies_in_its_relations_block() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         rel.set_lattice("min", 1, Arc::new(crate::code_rule_dsl::logic::native::Min), None).unwrap();
         // 3,000 keys a wave, each key's value lower in the next wave for every third key.
         let mut want: std::collections::HashMap<i64, (i64, u32)> = std::collections::HashMap::new();
@@ -419,7 +409,7 @@ mod tests {
     /// a table in its block, grown there: each found, a row not pushed not found, a dead one skipped.
     #[test]
     fn a_relations_pending_rows_lie_in_its_block() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         for i in 0..5000i64 {
             assert!(rel.push(&[i, i * 7]));
         }

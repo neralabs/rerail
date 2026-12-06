@@ -1241,6 +1241,18 @@ fn spec_narrow(k: usize, narrow: u64) -> Spec {
     Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), sort: None, indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
 }
 
+/// A key's measure filed with a part (`Part::note_key_one`): the key's columns, the measured relation's rows, dead rows
+/// and parts, the part's own rows then, and whether each value names at most one live row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyOne {
+    pub cols: Vec<u16>,
+    pub n: u32,
+    pub ndead: u32,
+    pub parts: u32,
+    pub len: u32,
+    pub one: bool,
+}
+
 /// One relation of a block: a segment or a tail, shared by its holders; its chunks given back to the block's free
 /// list when the last lets go (decision 0342). A reader in place holds it too (`InBlock::part`).
 #[derive(Clone)]
@@ -1305,6 +1317,10 @@ pub struct Held {
     /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
     /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
     keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
+    /// Whether a key names at most one live row, as a reader measured it over a relation's rows this part is one of
+    /// (`Part::note_key_one`): by its columns, the relation's rows, dead rows and parts, this part's rows then, and the
+    /// answer. The run's record a planner reads (`Part::key_one`), whichever rule's read measured it.
+    keys_one_by: Mutex<Vec<KeyOne>>,
     /// The keys its making stratum checked over every row it wrote (decision 0361 step 6, `InBlock::key_held`): each
     /// key's columns and the rows it was checked over. Every holder's, so a reader of the rows asks it, not an index.
     keys_held: Mutex<Vec<(Vec<u16>, u32)>>,
@@ -1898,7 +1914,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -2011,6 +2027,42 @@ impl Part {
     pub fn range(&self, lo: u32, hi: u32) -> Part {
         debug_assert!(lo <= hi && hi <= self.len(), "rows {lo}..{hi} of a part of {}", self.len());
         Part { held: self.held.clone(), cap: self.cap, skip: self.skip + lo, end: self.skip + hi }
+    }
+
+    /// Its first row's row in its relation: its row `i` is the relation's `skip() + i` (a range's first, else 0).
+    pub fn skip(&self) -> u32 {
+        self.skip
+    }
+
+    /// Whether some key its maker checked over its `n` rows (`InBlock::note_key_held`) is among columns `cols`
+    /// (`InBlock::key_held`, read off the part).
+    pub fn key_held(&self, cols: &[u16], n: u32) -> bool {
+        self.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
+    }
+
+    /// Notes that key `cols` names at most one live row (`one`) of a relation's `n` rows, `ndead` of them dead, in
+    /// `parts` parts this one of them, as a reader measured it (`Held::keys_one_by`): kept with each part where it lies,
+    /// its own rows then beside it.
+    pub fn note_key_one(&self, cols: &[u16], n: u32, ndead: u32, parts: u32, one: bool) {
+        let e = KeyOne { cols: cols.to_vec(), n, ndead, parts, len: self.len(), one };
+        let mut k = self.held.keys_one_by.lock().unwrap_or_else(|e| e.into_inner());
+        if !k.iter().any(|x| (&x.cols, x.n, x.ndead, x.parts, x.len) == (&e.cols, e.n, e.ndead, e.parts, e.len)) {
+            k.push(e);
+        }
+    }
+
+    /// The part's record of key `cols` over a relation of `n` rows, `ndead` of them dead, in `parts` parts, its own rows
+    /// as many as now (`note_key_one`): `Some(true)` where a key among its columns was measured one, `Some(false)` where
+    /// it was measured many, `None` where none measured it. A relation's measure holds where every part of it says so
+    /// (`key_one_of`): its parts, and each part's rows, are then the ones measured.
+    pub fn key_one(&self, cols: &[u16], n: u32, ndead: u32, parts: u32) -> Option<bool> {
+        let k = self.held.keys_one_by.lock().unwrap_or_else(|e| e.into_inner());
+        let len = self.len();
+        let over = |e: &KeyOne| (e.n, e.ndead, e.parts, e.len) == (n, ndead, parts, len);
+        if k.iter().any(|e| e.one && over(e) && e.cols.iter().all(|x| cols.contains(x))) {
+            return Some(true);
+        }
+        k.iter().any(|e| over(e) && e.cols.len() == cols.len() && e.cols.iter().all(|x| cols.contains(x))).then_some(false)
     }
 
     /// Whether it is a range of its relation (`range`).
@@ -2149,7 +2201,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let life = beside.held.life;
-        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX })
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).
@@ -2376,7 +2428,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2391,7 +2443,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_one_by: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2417,6 +2469,20 @@ impl Part {
                 return Some(base.facts.clone());
             }
             p = base;
+        }
+    }
+
+    /// The offset in its block of its chain's far link (`link`: the relation whose base lies in another block,
+    /// `FAR_BASE`), which a kernel reads the far base through (`<ukl/rel_far.h>`): none when its chain lies in its
+    /// block alone. A chain has one far link at most (`Rows::links`, `far_link`), in its own block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        let mut p = self;
+        loop {
+            if p.rel().far_base() {
+                debug_assert!(Arc::ptr_eq(&p.facts, &self.facts), "a far link in another block than its chain's top");
+                return Some(p.rel_at());
+            }
+            p = p.base.as_ref()?;
         }
     }
 
@@ -2633,6 +2699,11 @@ impl InBlock {
         self.part.as_ref().and_then(Part::far_facts)
     }
 
+    /// Its chain's far link's offset in its block (`Part::far_link_at`): none when it reads only its block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        self.part.as_ref().and_then(Part::far_link_at)
+    }
+
     /// The relation it binds, where it lies.
     pub fn relation(&self) -> &Relation {
         // SAFETY: `at` is a relation's descriptor in `facts`' block, whose pages `own` keeps.
@@ -2742,16 +2813,24 @@ impl InBlock {
         if self.dead != 0 || (r.base_rows != 0 && !r.continues()) || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY || self.far().is_some() {
             return None;
         }
-        let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = r.find_index(cols, self.rows) {
-            return Some(i);
-        }
         if !build {
-            return None;
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            return r.find_index(cols, self.rows);
         }
-        // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        let room = unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?;
-        // SAFETY: the room was just reserved under the lock, and nothing reads it until it is marked built.
+        // The block's lock is held to find the index and reserve its room, not while it is built: built under it, every
+        // other relation of the block waited for the build (the 50-file data layer's strata, 96 samples). Its
+        // relation's build lock keeps a second reader of the same relation from building it again meanwhile.
+        let _b = building(r).lock();
+        let room = {
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = r.find_index(cols, self.rows) {
+                return Some(i);
+            }
+            // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
+            unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?
+        };
+        // SAFETY: the room was reserved under the lock and is this caller's: no reader finds it until it is marked
+        // built (`find_index` skips it), and no other builder of the relation runs (its build lock).
         unsafe {
             r.build_index(&room);
             r.index_built(&room);
@@ -2759,6 +2838,13 @@ impl InBlock {
         count_index(0, self.rows);
         Some(room.index)
     }
+}
+
+/// The build lock of relation `r`'s indexes (`InBlock::own_index_if`), one of a few shared by address: held while
+/// its index is built outside its block's lock, so that one relation's index is built once.
+fn building(r: &Relation) -> &'static parking_lot::Mutex<()> {
+    static LOCKS: [parking_lot::Mutex<()>; 64] = [const { parking_lot::Mutex::new(()) }; 64];
+    &LOCKS[(std::ptr::from_ref(r) as usize >> 6) % LOCKS.len()]
 }
 
 impl Clone for Rows {
@@ -3107,6 +3193,14 @@ impl Rows {
         Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
     }
 
+    /// `in_one_block` by how the rows lie alone: the one part, or segments that read as one relation (`one_unmerged`),
+    /// never the links a reader made (`links`). A read's form is chosen by this, so it is the same whichever reader
+    /// linked the parts first (the Class Executor plan, S3: the same facts give the same plan).
+    pub fn in_one_block_unlinked(&self) -> Option<InBlock> {
+        let (one, rows) = self.one_unmerged()?;
+        Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows, dead: 0, kills: None, part: Some(one.clone()) })
+    }
+
     /// The relation that holds its last rows, in its block, whatever its parts: where its sorted orders' directory
     /// is (decision 0478 step 5b). Its rows are that part's own, not the relation's.
     pub fn last_in_block(&self) -> Option<InBlock> {
@@ -3242,6 +3336,13 @@ impl Rows {
         }
     }
 
+    /// Its last part with rows: the one a reader's chain of its parts lies in (`links`, its home block), beside
+    /// which a writer other than its own makes a relation of its rows (`Part::for_writes_beside`), so a reader reads
+    /// them all as one. None for no rows.
+    pub fn last_part(&self) -> Option<&Part> {
+        self.tail.iter().chain(self.segs.iter().rev().map(|(_, p)| p)).find(|p| p.len() > 0)
+    }
+
     /// `tail_room`, when the tail's block has no room: the tail moved into a relation with room for them
     /// (`Part::moved_room`), which the claim makes the tail. `None` with no tail that has rows, or one lent already.
     pub fn tail_moved(&self, n: usize) -> Option<Lent> {
@@ -3312,6 +3413,30 @@ impl Rows {
     /// (`append_part`) holds the rows where they lie.
     pub fn parts(&self) -> impl Iterator<Item = &Part> {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
+    }
+
+    /// Files a reader's measure of key `cols` over these rows, `ndead` of them dead (`Part::note_key_one`), with each
+    /// part.
+    pub fn note_key_one(&self, cols: &[u16], ndead: u32, one: bool) {
+        let (n, parts) = (self.parts().map(Part::len).sum::<u32>(), self.parts().count() as u32);
+        for p in self.parts() {
+            p.note_key_one(cols, n, ndead, parts, one);
+        }
+    }
+
+    /// The record of key `cols` over these rows, `ndead` of them dead (`note_key_one`): every part's, where each says
+    /// the same; `None` where a part holds none, or they differ.
+    pub fn key_one_of(&self, cols: &[u16], ndead: u32) -> Option<bool> {
+        let (n, parts) = (self.parts().map(Part::len).sum::<u32>(), self.parts().count() as u32);
+        let mut said = self.parts().map(|p| p.key_one(cols, n, ndead, parts));
+        let first = said.next()??;
+        said.all(|s| s == Some(first)).then_some(first)
+    }
+
+    /// Its parts as a reader in place takes them (`join_site::Segs`), in id order: each part's first id, the row of
+    /// its relation that id is, and its columns' readers (its own, resolved once).
+    pub fn segs(&self) -> impl Iterator<Item = (u32, u32, &[rerail_blocks::rows::ColRead])> {
+        self.segs.iter().map(|(first, p)| (*first, p.skip, &p.cols[..])).chain(self.tail.iter().filter(|t| t.len() > 0).map(|t| (self.from, t.skip, &t.cols[..])))
     }
 
     /// Column `c`'s values at ids `lo..lo + out.len()`, each part's run read as a range of it (`Part::read_range`).
@@ -3431,6 +3556,38 @@ impl Rows {
             // The part's rows found by a compare each, eight at a time (`places_in`), their places by a subtract.
             let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
             p.cols[c].gather(&places[..n], &mut out[i..i + n]);
+            i += n;
+        }
+    }
+
+    /// Rows `ids`' columns `columns` into `out` (column `k`'s values at `k * stride + at`), as `gather` reads each: a
+    /// run of the ids in one part and one chunk found once, its places found once, for every column; the columns'
+    /// loads then. A gather a column found every id's part and chunk again for each.
+    pub fn gather_cols(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        let mut places = [0u32; 256];
+        let mut in_chunk = [0u32; 256];
+        let mut i = 0;
+        while i < ids.len() {
+            let (p, pat) = self.part_of(ids[i]);
+            let first = ids[i] - pat;
+            let len = if ids[i] >= self.from { u32::MAX - first } else { p.len().min(u32::MAX - first) };
+            // The part's rows found by a compare each (`places_in`), their places in its relation by a subtract.
+            let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
+            let Some(c0) = columns.first() else { return };
+            let min_log = p.cols[*c0].min_log();
+            let mut j = 0;
+            while j < n {
+                let (chunk, place) = rerail_blocks::rows::chunk_of(places[j], min_log);
+                let cfirst = places[j] - place as u32;
+                let clen = rerail_blocks::rows::chunk_rows(chunk, min_log).min(u64::from(u32::MAX)) as u32;
+                let m = rerail_blocks::rows::places_in(&places[j..n], cfirst, clen, 0, &mut in_chunk);
+                for (k, &c) in columns.iter().enumerate() {
+                    let o = &mut out[k * stride + at + i + j..][..m];
+                    // SAFETY: the rows are the part's, so reserved: their chunk is made, and holds the places found.
+                    unsafe { p.cols[c].gather_in_chunk(chunk, cfirst, &in_chunk[..m], o) };
+                }
+                j += m;
+            }
             i += n;
         }
     }
@@ -3860,6 +4017,34 @@ mod tests {
             rows.gather(c, &ids, &mut got);
             assert_eq!(got.to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered");
         }
+        // Every column at once (`gather_cols`), the places found once for both, into a stride with an offset.
+        let mut all = [-1i64; 2 * 12];
+        rows.gather_cols(&ids, &[1, 0], &mut all, 12, 1);
+        for (k, c) in [1usize, 0].into_iter().enumerate() {
+            assert_eq!(all[k * 12 + 1..k * 12 + 11].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered with the other");
+            assert_eq!((all[k * 12], all[k * 12 + 11]), (-1, -1), "nothing written past column {c}'s values");
+        }
+    }
+
+    /// Many rows gathered every column at once (`gather_cols`) across a frozen part and a tail, its chunks of more than
+    /// one size, ids scattered and in runs: as `get` reads each.
+    #[test]
+    fn rows_gathered_every_column_at_once_are_the_rows_got() {
+        let k = 3;
+        let kept = Rows::frozen(k, (0..(5_000 * k) as i64).map(|v| v * 7 - 900).collect(), 5_000);
+        let mut rows = kept.shared(5_000);
+        let tail: Vec<i64> = (0..(3_000 * k) as i64).map(|v| v ^ 0x5555).collect();
+        rows.extend_from_slice(&tail);
+        let n = 8_000u32;
+        let scattered: Vec<u32> = (0..2_000u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let runs: Vec<u32> = (0..n).filter(|i| i % 13 < 9).collect();
+        for ids in [scattered, runs] {
+            let mut out = vec![0i64; k * ids.len()];
+            rows.gather_cols(&ids, &[0, 1, 2], &mut out, ids.len(), 0);
+            for c in 0..k {
+                assert_eq!(out[c * ids.len()..(c + 1) * ids.len()].to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}");
+            }
+        }
     }
 
     /// Rows read a chunk of columns at a time across their parts (`for_rows_in`) are the rows `get` reads, in
@@ -3892,6 +4077,15 @@ mod tests {
                     let col: Vec<i64> = want.iter().map(|(_, row)| row[j]).collect();
                     assert_eq!(out[j * stride + 3..j * stride + 3 + len], col[..], "width {k}, rows {range:?}, column {j}");
                 }
+            }
+            // Rows by id, scattered across the parts and repeated (`Source::gather_in` of rows), as columns.
+            let ids: Vec<u32> = (0..n as u32).rev().step_by(7).chain([3, 3, 650, 0]).collect();
+            let stride = ids.len() + 2;
+            let mut out = vec![-1i64; cols.len() * stride];
+            crate::code_rule_dsl::facts::vtab::gather_by_columns(&rows, &ids, &cols, &mut out, stride, 2);
+            for (j, &c) in cols.iter().enumerate() {
+                let want: Vec<i64> = ids.iter().map(|&id| rows.get(id, c)).collect();
+                assert_eq!(out[j * stride + 2..j * stride + 2 + ids.len()], want[..], "width {k}, column {c}, gathered");
             }
             let mut seen = 0;
             rows.for_rows_in(0..n, &cols, &mut |_, _| {
@@ -4071,6 +4265,33 @@ mod tests {
         for (i, want) in [[1i64, 2], [3, 4], [5, 6], [7, 8]].iter().enumerate() {
             assert_eq!(&*next.row(i as u32, k), &want[..], "row {i}, read where it lies");
         }
+    }
+
+    /// A reader's measure of a key is filed with each part of the rows (`Rows::note_key_one`) and read back where
+    /// every part says the same of the same rows (`key_one_of`), a key among its columns too: not with other dead rows,
+    /// nor of other rows that share a part.
+    #[test]
+    fn a_keys_measure_is_read_back_over_the_same_parts() {
+        let k = 2;
+        let row = |i: i64| [i, i % 3];
+        let mut kept = Rows::living(k, Life::Kept);
+        // A test's rows
+        kept.extend_from_slice(&(0..10).flat_map(row).collect::<Vec<i64>>());
+        let mut rows = kept.freeze(10);
+        let first = rows.clone();
+        let mut run = Rows::living(k, Life::Run);
+        // A test's rows
+        run.extend_from_slice(&(10..16).flat_map(row).collect::<Vec<i64>>());
+        rows.append_part(run.last_in_block().unwrap().part.unwrap());
+        assert_eq!(rows.parts().count(), 2);
+        assert_eq!(rows.key_one_of(&[0], 0), None, "none measured");
+        rows.note_key_one(&[0], 0, true);
+        rows.note_key_one(&[1], 0, false);
+        assert_eq!(rows.key_one_of(&[0], 0), Some(true));
+        assert_eq!(rows.key_one_of(&[1, 0], 0), Some(true), "a key among its columns");
+        assert_eq!(rows.key_one_of(&[1], 0), Some(false));
+        assert_eq!(rows.key_one_of(&[0], 1), None, "other dead rows");
+        assert_eq!(first.key_one_of(&[0], 0), None, "its first part alone: other rows");
     }
 
     /// Decision 0353 step 6: a relation of parts in two blocks (a kept relation, then rows of a run's block after

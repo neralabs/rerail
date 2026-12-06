@@ -52,6 +52,9 @@ struct Entry {
     /// Its whole-block region's handle, kept while it has a replica (`replicate`, `place`): the region holds the
     /// replica. Set through `&self`, as a launch places the blocks it reaches (AD-003's residency).
     placed: RefCell<Option<rerail_blocks::region::Shared<u8>>>,
+    /// Its whole-block region's handle, kept from its first pin while the directory holds the block (`keep_whole`):
+    /// a pin then finds it, and does not make it again (its access lists, its locks) each launch.
+    whole: RefCell<Option<rerail_blocks::region::Shared<u8>>>,
     /// The blocks it refers to, each held while it does.
     held: Vec<(BlockId, Held)>,
     /// A slab's (`slab_room`): how far its rooms are sealed, each written once and never again (0: no slab).
@@ -139,6 +142,8 @@ pub struct Directory {
     residency: crate::residency::Residency,
     /// The `.rerail` language's table for `intern` (`intern::language`), made once.
     pub(crate) language: Option<BlockId>,
+    /// The waves' scratch blocks (`wave::Scratch::kept`), kept between runs at the capacity the runs grew them to.
+    pub(crate) wave_scratch: Option<crate::wave::Scratch>,
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
     /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block
@@ -177,6 +182,11 @@ pub struct Directory {
     regions_made: RefCell<Vec<(u64, Weak<DirRegion>)>>,
     /// The group its new blocks are made in (`set_group`): 0, the shared regions.
     group: Cell<u64>,
+    /// The launches' descriptor tables' blocks kept for the next launches (`table_block`): each with where its table
+    /// starts and the bytes it holds.
+    tables: RefCell<Vec<(Arc<Block>, usize, usize)>>,
+    /// The blocks let go and not yet gone (`sweep`'s): what it visits, its cost the blocks live, not every block made.
+    released: Vec<BlockId>,
 }
 
 /// The group of the blocks that become traces' layers (`Directory::set_group`): long-lived, they lie in regions apart
@@ -241,6 +251,9 @@ impl Drop for Chunk {
     }
 }
 
+/// The descriptor tables' blocks a directory keeps for its launches: a run of launches one after another reuses one.
+const TABLES: usize = 8;
+
 /// An open batch (AD-001): its device, the launches queued (in order) and every block they pin, and the checks of
 /// what they wrote (AD-002), each after the launches queued before it.
 pub(crate) struct Batch {
@@ -273,6 +286,17 @@ impl Later {
     }
 }
 
+/// What one turn of a phase did, for `Directory::account`: `first`, its launch's first turn; `items`, the items it
+/// took; `reads`, its state reads; `walked`, the items it walked; `stopped`, whether it stopped short.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Turn {
+    pub first: bool,
+    pub items: u64,
+    pub reads: u64,
+    pub walked: u64,
+    pub stopped: bool,
+}
+
 /// One operation's phase's work over the launches since the ledger was last taken (`Directory::take_work`): its
 /// launches and turns, its items, and its state reads (each row, liveness word and kill a twin's reads of a trace's
 /// state touch, counted by the launch's table: `gens::Table::counting`).
@@ -284,6 +308,50 @@ pub struct PhaseWork {
     pub turns: u64,
     pub items: u64,
     pub reads: u64,
+    /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
+    pub walked: u64,
+    /// The versions its probes read that no fold had removed yet (a row of the key killed above): the traces'
+    /// log-structured work, which the run's total amortizes, not the edit's.
+    pub unfolded: u64,
+    /// Its turns stopped at a slot's capacity and run again over it grown (or the launch from its first phase): their
+    /// items and rows walked are the room's sizing (what the runs before it needed), not the program's, and are not
+    /// in `items` and `walked`.
+    pub stopped: u64,
+}
+
+/// A turn's work, as the turn log keeps it (`log_turns`): its operation and phase, its launch's first four params words
+/// (a wave's position, whether it opens, its mode and its group), its items and rows walked.
+#[derive(Clone, Debug)]
+pub struct TurnWork {
+    pub op: &'static str,
+    pub phase: &'static str,
+    pub params: [u32; 4],
+    pub items: u64,
+    pub walked: u64,
+}
+
+std::thread_local! {
+    /// The turn log, where it is on: every turn the ledger counts, in the order run, on the thread that runs it (the
+    /// ladder's trace mode: where an edit's work goes, launch by launch). A twin's tiles run on the launching thread.
+    static TURNS: RefCell<Option<Vec<TurnWork>>> = const { RefCell::new(None) };
+    /// The params of the launch whose turns are being counted.
+    static PARAMS: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
+}
+
+/// The turn log turned on (emptied) or off, on this thread.
+pub fn log_turns(on: bool) {
+    TURNS.with(|t| *t.borrow_mut() = on.then(Vec::new));
+}
+
+/// The turns logged since last taken, on this thread (none where the log is off).
+pub fn take_turns() -> Vec<TurnWork> {
+    TURNS.with(|t| t.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// The params of the launch whose turns follow, for the turn log.
+pub(crate) fn turn_params(params: &[u8]) {
+    let w = |i: usize| params.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
+    PARAMS.with(|p| p.set([w(0), w(1), w(2), w(3)]));
 }
 
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
@@ -291,6 +359,8 @@ pub struct PhaseWork {
 struct Work {
     on: Cell<bool>,
     reads: std::sync::atomic::AtomicU64,
+    walked: std::sync::atomic::AtomicU64,
+    unfolded: std::sync::atomic::AtomicU64,
     ledger: RefCell<Vec<PhaseWork>>,
     /// The word a device launch's kernels count their state reads into (`kind::WORK`): made when the mode is first
     /// turned on.
@@ -490,7 +560,7 @@ impl Directory {
     /// (`work_word`).
     pub fn validate(&mut self, on: bool) {
         if on && self.work.word.is_none() {
-            self.work.word = Some(self.make(kind::WORK, 8));
+            self.work.word = Some(self.make(kind::WORK, 12));
         }
         self.work.on.set(on);
     }
@@ -501,11 +571,13 @@ impl Directory {
         Ok(self.work.word.filter(|_| self.validating()))
     }
 
-    /// The state reads a device launch's kernels counted into the validation mode's word.
-    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<u64, String> {
-        // Its count's 4 bytes alone, from where the device left them.
-        let r = self.read_range("the validation mode's count", id, BODY_AT, 4)?;
-        Ok(u64::from(u32::from_le_bytes(r.bytes().try_into().expect("4 bytes"))))
+    /// The state reads, the rows walked and the versions no fold had removed read (`unfolded`) a device launch's
+    /// kernels counted into the validation mode's words.
+    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64, u64), String> {
+        // Its three counts' 12 bytes alone, from where the device left them.
+        let r = self.read_range("the validation mode's count", id, BODY_AT, 12)?;
+        let w = |k: usize| u64::from(u32::from_le_bytes(r.bytes()[4 * k..4 * k + 4].try_into().expect("4 bytes")));
+        Ok((w(0), w(1), w(2)))
     }
 
     /// Whether the validation mode is on.
@@ -518,8 +590,19 @@ impl Directory {
         &self.work.reads
     }
 
-    /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64) {
+    /// The count a validating launch's walked rows go into (`gens::Table::walking`).
+    pub(crate) fn state_walked(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.walked
+    }
+
+    /// The count a validating launch's reads of versions no fold has removed go into (`gens::Table::unfolding`).
+    pub(crate) fn state_unfolded(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.unfolded
+    }
+
+    /// One turn of `op`'s phase `phase` (`Turn`).
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, turn: Turn) {
+        let Turn { first, items, reads, walked, stopped } = turn;
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],
@@ -532,6 +615,45 @@ impl Directory {
         w.turns += 1;
         w.items += items;
         w.reads += reads;
+        w.walked += walked;
+        w.stopped += u64::from(stopped);
+        if items > 0 || walked > 0 {
+            TURNS.with(|t| {
+                if let Some(log) = t.borrow_mut().as_mut() {
+                    log.push(TurnWork { op, phase, params: PARAMS.with(Cell::get), items, walked });
+                }
+            });
+        }
+    }
+
+    /// The versions no fold had removed that a turn of `op`'s phase `phase` read (`PhaseWork::unfolded`).
+    pub(crate) fn account_unfolded(&self, op: &'static str, phase: &'static str, unfolded: u64) {
+        if unfolded == 0 {
+            return;
+        }
+        let mut l = self.work.ledger.borrow_mut();
+        match l.iter_mut().find(|w| w.op == op && w.phase == phase) {
+            Some(w) => w.unfolded += unfolded,
+            None => l.push(PhaseWork { op, phase, unfolded, ..PhaseWork::default() }),
+        }
+    }
+
+    /// A phase's run's items, rows walked and versions unfolded moved to its stopped runs: the launch stopped at a
+    /// capacity and runs again from its first phase (`op::drive`).
+    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64, unfolded: u64) {
+        if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
+            w.items -= items;
+            w.walked -= walked;
+            w.unfolded -= unfolded;
+            w.stopped += 1;
+        }
+        TURNS.with(|t| {
+            if let Some(log) = t.borrow_mut().as_mut()
+                && let Some(i) = log.iter().rposition(|w| w.op == op && w.phase == phase && w.items == items && w.walked == walked)
+            {
+                log.remove(i);
+            }
+        });
     }
 
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.
@@ -559,7 +681,7 @@ impl Directory {
             let b = Block::map_file(path, kind, true).map_err(|e| format!("{}: {e}", path.display()))?;
             let b = Arc::new(b);
             let weak = Arc::downgrade(&b);
-            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
+            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
             return Ok((BlockId(self.entries.len() as u32 - 1), false));
         }
         let b = Block::file(path, kind, reserve.max(BODY_AT + body + rerail_blocks::block::PAGE)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -602,7 +724,7 @@ impl Directory {
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
         let mut dir = Directory::default().with_kept(folder);
-        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
+        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
             let f = Block::open_file(p, kind)?;
             let e = &mut dir.entries[*id as usize];
@@ -651,7 +773,7 @@ impl Directory {
         unsafe { std::ptr::copy_nonoverlapping(EMPTY_REFS.as_ptr(), b.base_ptr().add(gens::REFS_AT), EMPTY_REFS.len()) };
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
-        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
+        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
     }
 
@@ -772,6 +894,7 @@ impl Directory {
         // The residency holds it, not the directory: retired, or dropped, it goes once no reader holds it.
         let e = &mut self.entries[id.0 as usize];
         let Own::Open(held) = std::mem::replace(&mut e.own, Own::Released) else { unreachable!("just made") };
+        self.released.push(id);
         self.residency.hold(id, held);
         self.slab = Some(id);
         Ok((id, b))
@@ -998,6 +1121,8 @@ impl Directory {
         // replicas are never invalidated), so a frozen layer is not brought back to be frozen, nor sent again.
         let carried = self.entries[id.0 as usize].placed.borrow_mut().take().map(|w| w.region().carry());
         let e = &mut self.entries[id.0 as usize];
+        // Its open region goes: a frozen block's is its own.
+        e.whole.borrow_mut().take();
         let Own::Open(b) = std::mem::replace(&mut e.own, Own::Released) else {
             return Err(format!("{id} is not open"));
         };
@@ -1220,6 +1345,8 @@ impl Directory {
         }
         if let Some(e) = self.entries.get_mut(id.0 as usize) {
             e.own = Own::Released;
+            e.whole.borrow_mut().take();
+            self.released.push(id);
         }
         // Its copies go with its last holder (`sweep`): a check or a queued launch that still holds it may read what
         // only a device's copy has (a launch's writes not yet brought to the host).
@@ -1232,8 +1359,17 @@ impl Directory {
     pub fn sweep(&mut self) {
         loop {
             let mut gone = false;
-            for e in &mut self.entries {
-                if matches!(e.own, Own::Released) && e.weak.strong_count() == 0 {
+            let mut left = Vec::with_capacity(self.released.len());
+            for id in std::mem::take(&mut self.released) {
+                let e = &mut self.entries[id.0 as usize];
+                if !matches!(e.own, Own::Released) {
+                    continue;
+                }
+                if e.weak.strong_count() != 0 {
+                    left.push(id);
+                    continue;
+                }
+                {
                     *e.placed.borrow_mut() = None;
                     // A kept block gone: its file too (the trace's folder holds the blocks it reaches, and no others).
                     if let Some(p) = e.file.take() {
@@ -1245,6 +1381,8 @@ impl Directory {
                     }
                 }
             }
+            // A block whose referrer went may be gone now: those left are visited again.
+            self.released = left;
             if !gone {
                 return;
             }
@@ -1255,9 +1393,10 @@ impl Directory {
     /// a launch's descriptor table is the table's to order, `gens::write_table`).
     pub fn reach(&self, ids: &[BlockId]) -> Vec<BlockId> {
         let mut seen: Vec<BlockId> = Vec::new();
+        let mut met: std::collections::HashSet<BlockId> = std::collections::HashSet::with_capacity(ids.len() * 2);
         let mut todo: Vec<BlockId> = ids.to_vec();
         while let Some(id) = todo.pop() {
-            if seen.contains(&id) {
+            if !met.insert(id) {
                 continue;
             }
             seen.push(id);
@@ -1433,6 +1572,10 @@ impl Directory {
                 self.to_host(op, id);
             }
         }
+        // Each block's region kept from its first pin (`keep_whole`).
+        for &id in &all {
+            self.keep_whole(id);
+        }
         // A device's pins are its uses' (`pin_block_queued`): its bytes need not be the host's.
         let pin_one = |b: &Arc<Block>, write: bool| if how == Pins::Host { pin_block(b, op, write) } else { rerail_blocks::region::pin_block_queued(b, op, write) };
         let mut pins = Vec::with_capacity(slots.len());
@@ -1456,15 +1599,53 @@ impl Directory {
             rows.push(Desc { id: id.0, kind: b.header().kind, version: p.version(), addr: p.addr() as u64, len: p.len() as u64 });
             reach.push(p);
         }
-        // The table: a block of its own, written, then read by the launch.
-        let table = Arc::new(Block::anon(kind::DESC, BODY_AT + gens::table_bytes(&rows) + rerail_blocks::block::PAGE));
-        let at = table.alloc(gens::table_bytes(&rows), 64);
+        // The table: a block of its own (one no launch holds now, kept from an earlier launch), written, then read by
+        // the launch.
+        let (table, at) = self.table_block(gens::table_bytes(&rows));
         {
             let mut w = pin_block(&table, "descriptor table", true).expect("a new block is unused");
             gens::write_table(&mut w.bytes_mut().expect("a write pin")[at..], &rows);
         }
         let table_pin = pin_block(&table, op, false).expect("the table is the launch's");
         Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec(), ids })
+    }
+}
+
+impl Directory {
+    /// Block `id`'s whole region kept in its entry while the directory holds the block (open or frozen), so that its
+    /// pins find it (`region::whole`) and do not make it again each launch; it goes when the directory lets the block
+    /// go (`release`), or freezes it.
+    fn keep_whole(&self, id: BlockId) {
+        let Some(e) = self.entries.get(id.0 as usize) else { return };
+        if e.whole.borrow().is_some() {
+            return;
+        }
+        let b = match &e.own {
+            Own::Open(b) => Arc::clone(b),
+            Own::Frozen(f) => Arc::clone(f.arc()),
+            Own::Released => return,
+        };
+        *e.whole.borrow_mut() = Some(rerail_blocks::region::whole(&b));
+    }
+
+    /// A block for a launch's descriptor table of `bytes`, and where the table starts in it: the smallest kept one no
+    /// launch holds that has room (none holds it: its only reference is the directory's), else a new one (its room
+    /// `bytes` to the next power of two, kept while fewer than `TABLES` are). A table's block is made and let go once a
+    /// run, not once a launch: a launch's cost is its rows, not a mapping of its own.
+    fn table_block(&self, bytes: usize) -> (Arc<Block>, usize) {
+        let mut kept = self.tables.borrow_mut();
+        if let Some(t) = kept.iter().filter(|t| Arc::strong_count(&t.0) == 1 && t.2 >= bytes).min_by_key(|t| t.2) {
+            return (Arc::clone(&t.0), t.1);
+        }
+        let room = bytes.next_power_of_two().max(4096);
+        let table = Arc::new(Block::anon(kind::DESC, BODY_AT + room + rerail_blocks::block::PAGE));
+        let at = table.alloc(room, 64);
+        if kept.len() < TABLES {
+            kept.push((Arc::clone(&table), at, room));
+        } else if let Some(k) = kept.iter().position(|t| Arc::strong_count(&t.0) == 1 && t.2 < room) {
+            kept[k] = (Arc::clone(&table), at, room);
+        }
+        (table, at)
     }
 }
 

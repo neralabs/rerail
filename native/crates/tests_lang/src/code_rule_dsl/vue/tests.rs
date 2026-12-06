@@ -67,10 +67,7 @@
                 table.resolve(reference, name).is_some(),
                 "{name} resolves in {source}"
             );
-            let scope = table
-                .scopes
-                .iter()
-                .position(|scope| scope.bindings.contains_key(name))
+            let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, name).is_some())
                 .expect("the name is bound") as u32;
             let usage = Usage::build(&table, &doc.root(), usize::MAX, &|| false).expect("usage");
             let facts = usage.facts(BindingId {
@@ -112,10 +109,7 @@
             table.resolve(reference, "ariaLabel").is_some(),
             "it resolves"
         );
-        let scope = table
-            .scopes
-            .iter()
-            .position(|scope| scope.bindings.contains_key("ariaLabel"))
+        let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, "ariaLabel").is_some())
             .expect("the slot binding") as u32;
         let usage = Usage::build(&table, &doc.root(), usize::MAX, &|| false).expect("usage");
         let facts = usage.facts(BindingId {
@@ -170,10 +164,7 @@
             ScopeTable::build(doc.root(), dialect, usize::MAX, &|| false).expect("table builds");
         let usage = Usage::build(&table, &doc.root(), usize::MAX, &|| false).expect("usage");
         let facts = |name: &'static str| {
-            let scope = table
-                .scopes
-                .iter()
-                .position(|scope| scope.bindings.contains_key(name))
+            let scope = (0..table.scopes.len()).position(|scope| table.bindings.of(scope as u32, name).is_some())
                 .unwrap_or_else(|| panic!("{name} is bound")) as u32;
             let facts = usage.facts(BindingId {
                 scope,
