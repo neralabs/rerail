@@ -29,6 +29,6 @@ pub unsafe fn consolidate_encwords_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true, true), (10, 3072, 8, true, true), (18, 5120, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, true, true), (25, 6912, 8, true, true), (26, 7168, 8, true, true), (27, 7424, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ib4a3233f0ee040dd(cx);
+		i0c189befb1c67037(cx);
 	}
 }

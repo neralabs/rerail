@@ -2518,7 +2518,7 @@ fn the_libraries_write_structures_by_value_and_constant_memory() {
 #[test]
 fn the_preludes_are_the_checked_in_ones() {
     use super::rs::Target;
-    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2, Target::Scalar].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
         let text = super::rs::prelude(t, w);
         let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
@@ -2575,7 +2575,10 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
         assert!(n >= at_least, "{n} atomics `{op}` where the kernel makes {at_least} in each function:\n{rust}");
     }
     // The store where some lanes run: of those lanes alone.
-    assert!(own.lines().any(|l| l.contains(".swap(") && l.contains("if b >> j & 1 != 0")), "no store of some lanes:\n{rust}");
+    assert!(
+        own.lines().any(|l| l.contains(".swap(") && (l.contains("if b >> j & 1 != 0") || l.contains("while b != 0"))),
+        "no store of some lanes:\n{rust}"
+    );
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("bsl_r(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }

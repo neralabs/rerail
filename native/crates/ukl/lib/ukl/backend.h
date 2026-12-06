@@ -517,7 +517,9 @@ UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b) { return __ukl_mulhi(a,
 UKL_INLINE uint32_t ukl_ctz32(uint32_t x) { return x == 0u ? 32u : 31u - __ukl_clz(x & (0u - x)); }
 UKL_INLINE uint32_t ukl_ctz64(uint64_t x) { return x == 0ul ? 64u : 63u - (uint32_t)__ukl_clz(x & (0ul - x)); }
 // A multiply-add rounded once, by OpenCL C's and MSL's name (`<ukl/dot.h>`).
+#ifndef __UKL_VEC_SHIM_FMA
 UKL_INLINE float fma(float a, float b, float c) { return __ukl_fma(a, b, c); }
+#endif
 
 UKL_INLINE void ukl_tg_barrier() { __ukl_barrier(); }
 UKL_INLINE void ukl_tg_barrier_device() { __ukl_barrier(); }

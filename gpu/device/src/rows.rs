@@ -30,6 +30,7 @@ pub fn arguments(
         let buffer = |access| ComputeKernelType { base_type: element(), dims: 1, access };
         let (disposition, kt, param) = match access {
             "ROBUFFER" | "CONSTBUFFER" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::Read), 8),
+            "RTACCEL" => (GridComputeFunctionArgumentDisposition::Buffer, ComputeKernelType { base_type: KernelBaseType::Basic { ty: BasicType { name: "u64", width: 8 }, simd: vec![1] }, dims: 0, access: MemoryRegionAccess::Read }, 8),
             // The contract's outputs, rooms, words and scratch (decision 0731) are read-write buffers.
             "RWBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::ReadWrite), 8),
             "WOBUFFER" => (GridComputeFunctionArgumentDisposition::Buffer, buffer(MemoryRegionAccess::Write), 8),

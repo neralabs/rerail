@@ -27,8 +27,8 @@ pub unsafe fn wave_filter_count_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true, true), (2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (7, 2304, 8, true, true), (10, 3072, 8, true, true), (11, 3328, 8, true, true), (12, 3584, 8, false, true), (18, 5120, 8, true, true), (20, 5632, 8, true, true), (21, 5888, 8, true, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true), (26, 7168, 8, true, true), (27, 7424, 8, true, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (7, 2304, 8, true, true), (10, 3072, 8, true, true), (11, 3328, 8, true, true), (12, 3584, 8, false, true), (18, 5120, 8, true, true), (20, 5632, 8, true, true), (21, 5888, 8, true, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true), (26, 7168, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6d679e2ae60037a0(cx);
+		i9a6af67e60331e85(cx);
 	}
 }

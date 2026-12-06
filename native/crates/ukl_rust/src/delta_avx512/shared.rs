@@ -12,11 +12,17 @@ use rerail_ukl_lanes::x86::avx512_w16::*;
 #[inline(always)]
 pub(super) unsafe fn l64(a: R<2>) -> [u64; 16] {
 	let x = words2(a);
-	core::array::from_fn(|j| x[j] as u64 | (x[j + 16] as u64) << 32)
+	let mut _o = [0u64; 16];
+	let mut j = 0usize;
+	while j < 16 { _o[j] = x[j] as u64 | (x[j + 16] as u64) << 32; j += 1; }
+	_o
 }
 #[inline(always)]
 pub(super) unsafe fn r64(a: [u64; 16]) -> R<2> {
-	regs2(core::array::from_fn(|j| if j < 16 { a[j] as u32 } else { (a[j - 16] >> 32) as u32 }))
+	let mut _o = [0u32; 32];
+	let mut j = 0usize;
+	while j < 16 { _o[j] = a[j] as u32; _o[j + 16] = (a[j] >> 32) as u32; j += 1; }
+	regs2(_o)
 }
 /// The first lane mask `k` has on (none: 0).
 #[inline(always)]
@@ -39,13 +45,19 @@ pub(super) unsafe fn base_on(k: &R<1>, b: u64) -> *const u8 {
 #[inline(always)]
 pub(super) unsafe fn at(b: u64, i: R<1>, s: u64) -> [u64; 16] {
 	let i = words1(i);
-	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
+	let mut _o = [0u64; 16];
+	let mut j = 0usize;
+	while j < 16 { _o[j] = b.wrapping_add((i[j] as u64).wrapping_mul(s)); j += 1; }
+	_o
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 pub(super) unsafe fn ld64n(b: u64) -> R<2> {
-	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
+	let mut _o = [0u64; 16];
+	let mut j = 0usize;
+	while j < 16 { _o[j] = (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned(); j += 1; }
+	r64(_o)
 }
 #[inline(always)]
 pub(super) unsafe fn st64n(b: u64, v: R<2>) {
@@ -57,7 +69,10 @@ pub(super) unsafe fn st64n(b: u64, v: R<2>) {
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 pub(super) unsafe fn fla(b: u64, s: u64) -> R<2> {
-	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
+	let mut _o = [0u64; 16];
+	let mut j = 0usize;
+	while j < 16 { _o[j] = b.wrapping_add((j as u64).wrapping_mul(s)); j += 1; }
+	r64(_o)
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -130,8 +145,8 @@ pub(super) unsafe fn scratch(need: usize) -> *mut u8 {
 pub(super) unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
-		let a: R<1> = R(core::array::from_fn(|r| vld1q_u32(s.add(16 * r))));
-		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(16 * r))));
+		let a: R<1> = R([{ let r = 0usize; vld1q_u32(s.add(16 * r)) }]);
+		let o: R<1> = R([{ let r = 0usize; vld1q_u32(d.add(16 * r)) }]);
 		let v: R<1> = bsl_r(*k, a, o);
 		for r in 0..1 {
 			vst1q_u32(d.add(16 * r), v.0[r]);
@@ -144,7 +159,7 @@ pub(super) unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 pub(super) unsafe fn zrow(t: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let d = (t as usize + 32 * c) as *mut u32;
-		let o: R<1> = R(core::array::from_fn(|r| vld1q_u32(d.add(16 * r))));
+		let o: R<1> = R([{ let r = 0usize; vld1q_u32(d.add(16 * r)) }]);
 		let v: R<1> = bsl_r(*k, R([vdupq_n_u32(0); 1]), o);
 		for r in 0..1 {
 			vst1q_u32(d.add(16 * r), v.0[r]);
@@ -283,4 +298,3 @@ pub(super) use super::shared_75::*;
 pub(super) use super::shared_76::*;
 pub(super) use super::shared_77::*;
 pub(super) use super::shared_78::*;
-pub(super) use super::shared_79::*;

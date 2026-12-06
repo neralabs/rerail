@@ -23,6 +23,9 @@ pub mod compute_kernel_metal;
 #[cfg(not(target_os = "macos"))]
 #[path = "mldb/builtin/cuda/compute_kernel_cuda.rs"]
 pub mod compute_kernel_cuda;
+#[cfg(not(target_os = "macos"))]
+#[path = "mldb/builtin/cuda/optix_rt.rs"]
+pub mod optix_rt;
 #[path = "mldb/builtin/cpu/compute_kernel_cpu.rs"]
 pub mod compute_kernel_cpu;
 #[path = "mldb/builtin/opencl/compute_kernel_opencl.rs"]

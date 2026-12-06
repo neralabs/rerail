@@ -1685,8 +1685,11 @@ struct Fb<'a, 't> {
     visiting: HashMap<(u32, u64), Option<V>>,
     /// Each variable's type.
     var_m: HashMap<u64, M>,
-    /// The frame's variables kept as values: offset to size.
-    promoted: std::collections::HashSet<(u32, u32)>,
+    /// The frame's variables kept as values: `(offset, size, owner)` to a unique `LOCAL`-range SSA variable ID, so
+    /// sibling inlined calls sharing `base + region` never collide on floatness or aggregate overlap.
+    promoted: HashMap<(u32, u32, usize), u64>,
+    /// The inlined call node currently being lowered (`OWN_BODY` for the function's own body).
+    owner: usize,
     /// The frame's structures kept as a value per field (offset and size): each field's value its own variable
     /// (`field_var`), its shape its own, whatever the others' (one written in lanes leaves the rest uniform).
     split: HashMap<(u32, u32), Fields>,
@@ -1862,7 +1865,8 @@ impl<'a, 't> Fb<'a, 't> {
             repl: Vec::new(),
             visiting: HashMap::new(),
             var_m: HashMap::new(),
-            promoted: std::collections::HashSet::new(),
+            promoted: HashMap::new(),
+            owner: OWN_BODY,
             split: HashMap::new(),
             written: std::collections::HashSet::new(),
             alias_ok: true,
@@ -1930,7 +1934,7 @@ impl<'a, 't> Fb<'a, 't> {
     fn promote(&mut self, root: usize, args: &[(u32, M)]) {
         // Each variable (its offset and size: variables of disjoint scopes share places) and whether it may be kept,
         // and whether as a float. A variable is one size, so another size at its offset is another variable.
-        let mut seen: HashMap<(u32, u32), (bool, Option<bool>)> = HashMap::new();
+        let mut seen: HashMap<(u32, u32, usize), (bool, Option<bool>)> = HashMap::new();
         let mut written = std::collections::HashSet::new();
         let (mut whole, mut other) = (HashMap::new(), std::collections::HashSet::new());
         self.scan(root, 0, self.region, OWN_BODY, &mut seen, &mut written, &mut whole, &mut other);
@@ -1950,12 +1954,14 @@ impl<'a, 't> Fb<'a, 't> {
         self.aliasable = a;
         self.escaped = other;
         for &(off, m) in args {
-            let e = seen.entry((off, m.bytes())).or_insert((true, Some(m.float())));
+            let e = seen.entry((off, m.bytes(), OWN_BODY)).or_insert((true, Some(m.float())));
             if m.is_agg() {
                 e.0 = false;
             }
         }
-        self.promoted = seen.into_iter().filter(|(_, e)| e.0).map(|(k, _)| k).collect();
+        let mut promoted_keys: Vec<(u32, u32, usize)> = seen.into_iter().filter(|(_, e)| e.0).map(|(k, _)| k).collect();
+        promoted_keys.sort_unstable();
+        self.promoted = promoted_keys.into_iter().enumerate().map(|(idx, k)| (k, LOCAL + idx as u64)).collect();
         let mut fields = HashMap::new();
         let mut params = std::collections::HashSet::new();
         for &(off, m) in args {
@@ -1974,7 +1980,7 @@ impl<'a, 't> Fb<'a, 't> {
         self.split = fields
             .into_iter()
             .filter_map(|(k, f)| f.map(|f| (k, f)))
-            .filter(|(k, f)| !params.contains(k) && !self.aliasable.contains(k) && !self.promoted.contains(k) && !f.at.is_empty() && Self::fields_apart(k.1, &f.at) && Self::regions_apart(k.1, &f.regions))
+            .filter(|(k, f)| !params.contains(k) && !self.aliasable.contains(k) && !self.promoted.contains_key(&(k.0, k.1, OWN_BODY)) && !f.at.is_empty() && Self::fields_apart(k.1, &f.at) && Self::regions_apart(k.1, &f.regions))
             .collect();
     }
 
@@ -2130,7 +2136,7 @@ impl<'a, 't> Fb<'a, 't> {
         base: u32,
         region: u32,
         owner: usize,
-        seen: &mut HashMap<(u32, u32), (bool, Option<bool>)>,
+        seen: &mut HashMap<(u32, u32, usize), (bool, Option<bool>)>,
         written: &mut std::collections::HashSet<(u32, u32, usize)>,
         whole: &mut Copies,
         other: &mut std::collections::HashSet<(u32, u32, usize)>,
@@ -2145,7 +2151,7 @@ impl<'a, 't> Fb<'a, 't> {
                     self.scan(v.child(body, 0), at, crate::vector::region(bp[2], M(bp[4])), i, seen, written, whole, other);
                     for a in 0..bp[6] as usize {
                         let (off, m) = (bp[7 + 2 * a], M(bp[8 + 2 * a]));
-                        let e = seen.entry((at + off, m.bytes())).or_insert((true, Some(m.float())));
+                        let e = seen.entry((at + off, m.bytes(), i)).or_insert((true, Some(m.float())));
                         if m.is_agg() {
                             e.0 = false;
                         }
@@ -2176,7 +2182,7 @@ impl<'a, 't> Fb<'a, 't> {
                     other.insert((off, size, owner));
                 }
             }
-            let e = seen.entry((off, size)).or_insert((true, None));
+            let e = seen.entry((off, size, owner)).or_insert((true, None));
             if inner != 0 || parent_ok.is_none() {
                 e.0 = false;
             }
@@ -3285,8 +3291,7 @@ impl<'a, 't> Fb<'a, 't> {
             let x = xs[a];
             let shape = arg_shapes[a].1;
             let am = args[a].1;
-            if self.promoted.contains(&(off, am.bytes())) {
-                let var = local(off, am.bytes());
+            if let Some(&var) = self.promoted.get(&(off, am.bytes(), OWN_BODY)) {
                 self.var_m.insert(var, am);
                 self.write(var, x);
             } else if self.kernel {
@@ -3902,8 +3907,8 @@ impl<'a, 't> Fb<'a, 't> {
         let mut seen = HashMap::new();
         let mut written = std::collections::HashSet::new();
         let (mut whole, mut other) = (HashMap::new(), std::collections::HashSet::new());
-        self.scan(n, self.base, self.region, OWN_BODY, &mut seen, &mut written, &mut whole, &mut other);
-        let mut w: std::collections::HashSet<u64> = written.iter().map(|&(o, s, _)| local(o, s)).collect();
+        self.scan(n, self.base, self.region, self.owner, &mut seen, &mut written, &mut whole, &mut other);
+        let mut w: std::collections::HashSet<u64> = written.iter().filter_map(|&(o, s, own)| self.promoted.get(&(o, s, own)).copied()).collect();
         // A structure kept per field (`split`): each of its fields.
         for &(o, s, _) in &written {
             if let Some(f) = self.split.get(&(o, s)) {
@@ -3929,7 +3934,9 @@ impl<'a, 't> Fb<'a, 't> {
             let bp = v.p(body);
             let at = base + region;
             for a in 0..bp[6] as usize {
-                out.insert(local(at + bp[7 + 2 * a], M(bp[8 + 2 * a]).bytes()));
+                if let Some(&var) = self.promoted.get(&(at + bp[7 + 2 * a], M(bp[8 + 2 * a]).bytes(), i)) {
+                    out.insert(var);
+                }
             }
             self.inlined_params(v.child(body, 0), at, crate::vector::region(bp[2], M(bp[4])), out);
         }
@@ -4059,7 +4066,7 @@ impl<'a, 't> Fb<'a, 't> {
         }
         let p = self.v.p(a);
         let o = p[0] + self.base;
-        (p[2] == 0 && self.promoted.contains(&(o, p[1]))).then_some(local(o, p[1]))
+        if p[2] == 0 { self.promoted.get(&(o, p[1], self.owner)).copied() } else { None }
     }
 
     /// The address node `a` gives (a frame variable's directly).
@@ -4905,9 +4912,10 @@ impl<'a, 't> Fb<'a, 't> {
         }
         let at = self.base + self.region;
         let mut aliased = Vec::new();
-        let saved = (self.base, self.region, self.rv, self.res);
+        let saved = (self.base, self.region, self.rv, self.res, self.owner);
         self.base = at;
         self.region = crate::vector::region(bp[2], ret);
+        self.owner = n;
         // No lane has returned from this call yet (a call in a loop is made again each time).
         self.rv = self.temp(M::VOID);
         let none = self.none();
@@ -4915,9 +4923,8 @@ impl<'a, 't> Fb<'a, 't> {
         self.res = if ret == M::VOID || ret.is_agg() { RESULT } else { self.temp(ret) };
         for (a, &x) in vals.iter().enumerate() {
             let (off, pm) = (bp[7 + 2 * a], M(bp[8 + 2 * a]));
-            if self.promoted.contains(&(at + off, pm.bytes())) {
+            if let Some(&var) = self.promoted.get(&(at + off, pm.bytes(), n)) {
                 // A parameter begins at its call: its argument in every lane (no lane's earlier value kept).
-                let var = local(at + off, pm.bytes());
                 self.var_m.entry(var).or_insert(pm);
                 let vm = self.var_type(var);
                 let x = self.fit(x, pm);
@@ -4970,7 +4977,7 @@ impl<'a, 't> Fb<'a, 't> {
         } else {
             Some(self.read(res))
         };
-        (self.base, self.region, self.rv, self.res) = saved;
+        (self.base, self.region, self.rv, self.res, self.owner) = saved;
         Ok(r)
     }
 
@@ -5789,7 +5796,7 @@ pub fn leaves_word(f: &Func, bi: Builtin, b: V) -> bool {
     let c = f.inst(b);
     let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
     match bi {
-        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
+        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::AtomicXor => v == 0,
         Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
         _ => false,
     }

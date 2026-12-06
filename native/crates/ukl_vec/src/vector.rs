@@ -40,8 +40,24 @@ pub struct Kernel {
     pub gid: bool,
     /// Its code tape compiled (`jit`), on its first launch that asks for it, or why it could not be.
     pub jit: std::sync::OnceLock<Result<crate::jit::Jit, String>>,
-    /// Its SSA compiled (`cl`), on its first launch that asks for it, or why it could not be.
+    /// Its SSA compiled (`cl`) for a full 32-lane SIMD group (or a test's explicit width), on its first launch.
     pub cl: std::sync::OnceLock<Result<crate::cl::Compiled, String>>,
+    /// Its SSA compiled (`cl`) specialized for narrower SIMD groups (`sg_lanes` = 1, 2, 4, 8, 16 at index `log2`).
+    pub cl_sg: [std::sync::OnceLock<Result<crate::cl::Compiled, String>>; 5],
+}
+
+impl Kernel {
+    /// The compiled-SSA slot for a SIMD group of `sg_lanes` lanes (`1, 2, 4, 8, 16, 32`).
+    pub fn cl_slot(&self, sg_lanes: u32) -> &std::sync::OnceLock<Result<crate::cl::Compiled, String>> {
+        match sg_lanes {
+            1 => &self.cl_sg[0],
+            2 => &self.cl_sg[1],
+            4 => &self.cl_sg[2],
+            8 => &self.cl_sg[3],
+            16 => &self.cl_sg[4],
+            _ => &self.cl,
+        }
+    }
 }
 
 type R<T> = Result<T, Error>;
@@ -100,7 +116,7 @@ impl Kernel {
         }
         let code = tapes.pop()?;
         let tape = tapes.pop()?;
-        Some(Kernel { tape, code, name, lid, gid, jit: Default::default(), cl: Default::default() })
+        Some(Kernel { tape, code, name, lid, gid, jit: Default::default(), cl: Default::default(), cl_sg: Default::default() })
     }
 }
 
@@ -187,7 +203,7 @@ fn vectorize_with(p: &Program, kernel: u32, join_nodes: usize, gid: bool) -> R<K
     }
     let tape = b.finish();
     let code = crate::code::compile(&tape)?;
-    Ok(Kernel { tape, code, name: f.name.clone(), lid: lid || gid, gid, jit: Default::default(), cl: Default::default() })
+    Ok(Kernel { tape, code, name: f.name.clone(), lid: lid || gid, gid, jit: Default::default(), cl: Default::default(), cl_sg: Default::default() })
 }
 
 /// The nodes past which a function is written once for its calls (`joins`).
@@ -726,7 +742,7 @@ fn identity(b: &Builder, op: Builtin, x: usize) -> bool {
     }
     let (m, v) = (M(b.word(x, 0)), u64::from(b.word(x, 1)) | u64::from(b.word(x, 2)) << 32);
     match op {
-        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => crate::ops::norm(m, v) == 0,
+        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::AtomicXor => crate::ops::norm(m, v) == 0,
         Builtin::AtomicAnd => crate::ops::norm(m, v) == crate::ops::norm(m, u64::MAX),
         _ => false,
     }
@@ -746,6 +762,10 @@ pub fn is_atomic(b: Builtin) -> bool {
             | Builtin::AtomicCmpxchg
             | Builtin::AtomicInc
             | Builtin::AtomicDec
+            | Builtin::LocalAtomicAdd
+            | Builtin::LocalAtomicSub
+            | Builtin::LocalAtomicInc
+            | Builtin::LocalAtomicDec
             | Builtin::AtomicLoad
             | Builtin::AtomicStore
     )

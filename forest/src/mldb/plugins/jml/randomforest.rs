@@ -33,11 +33,54 @@ use crate::compute_kernel_grid::{GridComputeKernelSpecialization, GridLaunchPlan
 use crate::randomforest_kernels_metal::kernel;
 use crate::bucket::{BucketList, WritableBucketList};
 use crate::memory_region::{MappedSerializer, MemorySerializer};
-use crate::randomforest_recursive::{extract_tree, side_of, split_and_recurse_partitioned, test_all};
+#[cfg(test)]
+use crate::randomforest_recursive::test_all;
+use crate::randomforest_recursive::{extract_tree, side_of, split_and_recurse_partitioned};
 use crate::randomforest_types::*;
 use crate::tree::{Ptr, Tree};
 use crate::device::Buffer;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+static KERNEL_PROFILE_ON: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default, Clone, Debug)]
+pub struct ForestProfileSnapshot {
+    /// `(kernel_name, depth)` -> `(calls, gpu_seconds, wall_seconds)`
+    pub kernels: BTreeMap<(&'static str, u32), (u64, f64, f64)>,
+    pub trees_total: u64,
+    pub trees_host_continued: u64,
+    pub host_continue_s: f64,
+    pub flat_build_s: f64,
+    pub device_depth_sum: u64,
+    pub active_parts_at_stop_sum: u64,
+}
+
+static KERNEL_PROFILE: Mutex<Option<ForestProfileSnapshot>> = Mutex::new(None);
+
+pub fn set_kernel_profiling(on: bool) {
+    if on {
+        *KERNEL_PROFILE.lock().unwrap() = Some(ForestProfileSnapshot::default());
+    }
+    KERNEL_PROFILE_ON.store(on, Ordering::SeqCst);
+}
+
+pub fn take_kernel_profile() -> ForestProfileSnapshot {
+    KERNEL_PROFILE_ON.store(false, Ordering::SeqCst);
+    KERNEL_PROFILE.lock().unwrap().take().unwrap_or_default()
+}
+
+fn record_kernel(name: &'static str, depth: u32, gpu_s: f64, wall_s: f64) {
+    if let Ok(mut g) = KERNEL_PROFILE.lock()
+        && let Some(ref mut snap) = *g
+    {
+        let e = snap.kernels.entry((name, depth)).or_default();
+        e.0 += 1;
+        e.1 += gpu_s;
+        e.2 += wall_s;
+    }
+}
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -290,24 +333,756 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
     }
 
     /// `train_partitioned`, with the depth the device reached in each tree.
-    pub fn train_partitioned_with_depths(&self, feature_vector_sampling: i32, debug_name_in: &str, all_active_features_in: &[Vec<i32>]) -> Result<Vec<(Tree, u32)>, String> {
-        let debug_name = format!("{debug_name_in}-{feature_vector_sampling}");
-        let mut partition = FeatureSamplingTrainerPartition::allocate(self, all_active_features_in, &debug_name)?;
-        let mut outputs = Vec::new();
-        for (i, af) in all_active_features_in.iter().enumerate() {
-            let bag_debug_name = format!("{debug_name}-{i}");
-            let data = partition.init(i as i32, feature_vector_sampling, &bag_debug_name, af).map_err(|e| format!("Error training {debug_name} partition {i}: {e}"))?;
-            let scheduled = partition.schedule_training(&bag_debug_name, &data).map_err(|e| format!("Error training {debug_name} partition {i}: {e}"))?;
-            outputs.push((scheduled, data));
-        }
-        let mut result = Vec::new();
-        for (i, (scheduled, data)) in outputs.into_iter().enumerate() {
-            scheduled.event.await_()?;
-            result.push(partition.finish_with_depth(i as i32, &format!("{debug_name}-{i}"), &data, &scheduled).map_err(|e| format!("Error training {debug_name} partition {i}: {e}"))?);
-            partition.release(&scheduled);
-        }
-        Ok(result)
+    pub fn train_partitioned_with_depths(&self, _feature_vector_sampling: i32, _debug_name_in: &str, all_active_features_in: &[Vec<i32>]) -> Result<Vec<(Tree, u32)>, String> {
+        let bags: Vec<(u32, &[i32])> = all_active_features_in.iter().map(|af| (0u32, af.as_slice())).collect();
+        let src = ForestBagSource {
+            num_bags: 1,
+            device_draw: None,
+            host_decoded_rows: Some(&self.expanded_row_data),
+            host_w_all_per_bag: std::slice::from_ref(&self.rows.w_all),
+        };
+        let trained = self.train_forest_uglycl(&bags, &src, None)?;
+        Ok(trained.into_iter().map(|(t, d, _)| match t {
+            UglyclTree::Tree(tree) => (tree, d),
+            UglyclTree::Flat(_) => unreachable!(),
+        }).collect())
     }
+
+    /// Trains a full forest of `(bag_idx, active_features)` trees through the UglyCL `train-forest` program
+    /// (`randomforest_train.scm`) and `rerail_gpu::uglycl::DeviceRun`: batches trees in lockstep on one queue,
+    /// allocates working pools via UglyCL `(buffer ...)`, and finishes trees (including host continuation if any
+    /// tree stopped early on width or `device_levels`).
+    pub fn train_forest_uglycl(
+        &self,
+        trees: &[(u32, &[i32])],
+        bags: &ForestBagSource<'_>,
+        flat_cols: Option<&crate::randomforest_predict::FlatColumns>,
+    ) -> Result<Vec<(UglyclTree, u32, W)>, String> {
+        match self.train_forest_uglycl_inner(trees, bags, trees.len().max(1), flat_cols)? {
+            UglyclForestResult::Trees(v) => Ok(v),
+            UglyclForestResult::FlatForests(_) => unreachable!("single-tree return requested"),
+        }
+    }
+
+    /// Trains one or more `FlatForest`s in a single batched UglyCL run, building `PredictNode[]`, `leaf_preds[]`,
+    /// `subsets[]`, and `roots[]` directly on the GPU (`buildFlatTreesBatchKernel`) with zero host `FlatBuilder`
+    /// work whenever all trees finish on the device.
+    pub fn train_flat_forests_uglycl(
+        &self,
+        trees: &[(u32, &[i32])],
+        bags: &ForestBagSource<'_>,
+        trees_per_forest: usize,
+        cols: &crate::randomforest_predict::FlatColumns,
+    ) -> Result<Vec<crate::randomforest_predict::FlatForest>, String> {
+        match self.train_forest_uglycl_inner(trees, bags, trees_per_forest, Some(cols))? {
+            UglyclForestResult::FlatForests(v) => Ok(v),
+            UglyclForestResult::Trees(_) => unreachable!("flat forests return requested"),
+        }
+    }
+
+    fn train_forest_uglycl_inner(
+        &self,
+        trees: &[(u32, &[i32])],
+        bags: &ForestBagSource<'_>,
+        trees_per_forest: usize,
+        flat_cols: Option<&crate::randomforest_predict::FlatColumns>,
+    ) -> Result<UglyclForestResult, String> {
+        use crate::randomforest_kernels_metal::function;
+        use rerail_gpu::uglycl::{DeviceRun, KeptRooms};
+        let total_trees = trees.len();
+        if total_trees == 0 {
+            return Ok(if flat_cols.is_some() {
+                UglyclForestResult::FlatForests(Vec::new())
+            } else {
+                UglyclForestResult::Trees(Vec::new())
+            });
+        }
+        let build_flat = flat_cols.is_some();
+        let trees_per_forest = trees_per_forest.max(1);
+        let shared = shared()?;
+        let device = &shared.device;
+        let nf = self.nf as usize;
+        let nr = self.num_rows as usize;
+        let mut max_naf = 1usize;
+        let mut max_sub_naf = 0usize;
+        let mut max_nab = 1usize;
+        let mut per_tree_af: Vec<Vec<i32>> = Vec::with_capacity(total_trees);
+        let mut per_tree_bn: Vec<Vec<u32>> = Vec::with_capacity(total_trees);
+        let mut per_tree_fia: Vec<Vec<u32>> = Vec::with_capacity(total_trees);
+        let mut per_tree_nab: Vec<u32> = Vec::with_capacity(total_trees);
+        let mut per_tree_sub: Vec<Vec<u32>> = Vec::with_capacity(total_trees);
+        let mut has_subsets = false;
+        let mut active_mask = vec![false; nf];
+        for &(_bag_idx, af_in) in trees {
+            let mut af = af_in.to_vec();
+            af.sort_unstable();
+            af.dedup();
+            if af.is_empty() {
+                return Err("no active features".into());
+            }
+            active_mask.fill(false);
+            let mut sub_fidx = Vec::new();
+            for (fidx, &f) in af.iter().enumerate() {
+                let fu = f as usize;
+                active_mask[fu] = true;
+                if self.features[fu].subsets {
+                    has_subsets = true;
+                    sub_fidx.push(fidx as u32);
+                }
+            }
+            let mut bn = Vec::with_capacity(nf + 1);
+            let mut fia = vec![0u32; nf];
+            bn.push(0);
+            let mut nab = 0u32;
+            for i in 0..nf {
+                if active_mask[i] {
+                    nab += self.features[i].buckets.num_buckets as u32;
+                    fia[i] = 1;
+                }
+                bn.push(nab);
+            }
+            max_naf = max_naf.max(af.len());
+            max_sub_naf = max_sub_naf.max(sub_fidx.len());
+            max_nab = max_nab.max(nab as usize);
+            per_tree_af.push(af);
+            per_tree_bn.push(bn);
+            per_tree_fia.push(fia);
+            per_tree_nab.push(nab);
+            per_tree_sub.push(sub_fidx);
+        }
+        let max_sub_naf_buf = max_sub_naf.max(1);
+
+        let single_width = device_width(self.max_partition_count, max_nab);
+        let max_possible = self.max_partition_count.min(self.num_rows.max(2));
+        let width = if total_trees > 1 {
+            let cap = if nr <= 25_000 { 512 } else { 1024 };
+            single_width.min(max_possible).min(cap).max(2)
+        } else {
+            single_width
+        };
+        let (splits_pool, all_splits_fit) = device_splits_pool(self.device_levels, width);
+        let can_stop = !all_splits_fit || (width as u64) < (1u64 << self.device_levels.min(40));
+        let depth_continues = self.device_levels < self.tree_max_depth;
+        let continues = depth_continues || can_stop;
+
+        let mask_words = max_nab.div_ceil(32).div_ceil(32).max(1);
+        let active_row_words = nr.div_ceil(32).div_ceil(32).max(1);
+        let init_len = max_nab.max((width as usize) * mask_words).max(active_row_words);
+        let max_packed_splits = total_trees * splits_pool;
+        let max_packed_subsets = if has_subsets { total_trees * splits_pool } else { 1 };
+
+        let is_cpu = rerail_gpu::vec::on(device);
+        let simd_w: i64 = if is_cpu { i64::from(crate::randomforest_kernels_metal::forest_cpu_group()) } else { 32 };
+        let assign_threads: i64 = if is_cpu { simd_w } else { 128 };
+        let upn_threads: i64 = if is_cpu { simd_w } else { 256 };
+        let clear_block: i64 = if is_cpu { 1024 } else { 256 };
+        let clear_threads: i64 = if is_cpu { simd_w } else { 256 };
+        let upn_blocks: i64 = if is_cpu {
+            ((nr as i64 + 255) / 256).clamp(4, 256)
+        } else {
+            ((nr as i64 + 1023) / 1024).clamp(4, 96)
+        };
+        // Pick batch size so working buffers fit comfortably within cache/VRAM budget:
+        // on GPU <= 240 MB and <= 100 trees/batch; on CPU <= 96 MB and 20..50 trees/batch to amortize launches across cores.
+        let batch_budget: usize = if is_cpu { 96 << 20 } else { 240 << 20 };
+        let max_batch_cap: usize = if is_cpu { 50 } else { 100 };
+        let min_batch_floor: usize = if is_cpu { total_trees.min(20) } else { 1 };
+        let per_tree_bytes = (width as usize)
+            * (max_nab * std::mem::size_of::<W>()
+                + max_naf * std::mem::size_of::<CompactPartitionSplit>()
+                + mask_words * 4
+                + 40)
+            + nr * (std::mem::size_of::<RowPartitionInfo>() + 9);
+        let default_batch = (batch_budget / per_tree_bytes.max(1)).clamp(min_batch_floor, total_trees.min(max_batch_cap));
+        let raw_batch = std::env::var("RERAIL_RF_BATCH_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&b| b >= 1)
+            .map_or(default_batch, |b| b.min(total_trees));
+        let num_batches = total_trees.div_ceil(raw_batch);
+        let batch_size = total_trees.div_ceil(num_batches);
+        let use_dynamic_grid: i64 = std::env::var("RERAIL_RF_DYNAMIC_GRID")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(if is_cpu { 1 } else { 0 });
+
+        // Pack all trees' metadata once.
+        let mut all_tti = Vec::with_capacity(total_trees);
+        let mut all_bn = vec![0u32; total_trees * (nf + 1)];
+        let mut all_afl = vec![0u32; total_trees * max_naf];
+        let mut all_sub_fidx = vec![0xffff_ffffu32; total_trees * max_sub_naf_buf];
+        let mut host_init_w = vec![W::default(); total_trees];
+        let criterion = SplitCriterion::of(self.fs).0;
+        for t in 0..total_trees {
+            let bag_idx = trees[t].0;
+            all_tti.push(TreeTrainingInfo {
+                num_rows: self.num_rows,
+                max_depth: self.max_depth as u16,
+                num_active_features: per_tree_af[t].len() as u16,
+                num_features: nf as u16,
+                max_num_active_partitions: width as u16,
+                num_active_buckets: per_tree_nab[t],
+                feature_sampling: t as u16,
+                feature_vector_sampling: bag_idx as u16,
+                max_num_finished_partitions: splits_pool as u32,
+                split_criterion: criterion,
+            });
+            all_bn[t * (nf + 1)..(t + 1) * (nf + 1)].copy_from_slice(&per_tree_bn[t]);
+            for (k, &f) in per_tree_af[t].iter().enumerate() {
+                all_afl[t * max_naf + k] = f as u32;
+            }
+            for (k, &fidx) in per_tree_sub[t].iter().enumerate() {
+                all_sub_fidx[t * max_sub_naf_buf + k] = fidx;
+            }
+            if bags.device_draw.is_none() {
+                host_init_w[t] = bags.host_w_all_per_bag[bag_idx as usize];
+            }
+        }
+
+        // Reuse UglyCL working & output buffers (KeptRooms) plus the bag decoded-rows buffer across trainings.
+        // Pop from a free-list instead of holding a mutex across execution: holding a mutex across
+        // `rerail_context::on_cores` / `cores_map` deadlocks if rayon work-steals another training job onto
+        // the same worker thread.
+        #[derive(Default)]
+        struct ForestKept {
+            rooms: KeptRooms,
+            decoded_rows: Option<(crate::device::Buffer, usize)>,
+            dummy_base: Option<crate::device::Buffer>,
+        }
+        static KEPT: std::sync::OnceLock<Mutex<Vec<ForestKept>>> = std::sync::OnceLock::new();
+        struct KeptLease(Option<ForestKept>);
+        impl Drop for KeptLease {
+            fn drop(&mut self) {
+                if let Some(kept) = self.0.take() {
+                    let mut pool = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+                    if pool.len() < 8 {
+                        pool.push(kept);
+                    }
+                }
+            }
+        }
+        let mut kept_lease = KeptLease(Some(
+            KEPT.get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop()
+                .unwrap_or_default(),
+        ));
+        let ForestKept { rooms: kept_rooms, decoded_rows: kept_decoded_rows, dummy_base: kept_dummy_base } =
+            kept_lease.0.as_mut().unwrap();
+
+        let d_all_tti = transfer_to_device_immutable(device, &all_tti);
+        let d_all_bn = transfer_to_device_immutable(device, &all_bn);
+        let d_all_afl = transfer_to_device_immutable(device, &all_afl);
+        let d_all_sub_fidx = transfer_to_device_immutable(device, &all_sub_fidx);
+        let d_host_init_w = transfer_to_device_immutable(device, &host_init_w);
+        let flat_cols_meta_vec: Vec<u32> = match flat_cols {
+            Some(c) => (0..nf)
+                .map(|f| u32::from(c.column[f]) | (u32::from(c.bits[f]) << 16) | (u32::from(c.kind[f]) << 24))
+                .collect(),
+            None => vec![0u32; nf.max(1)],
+        };
+        let d_flat_cols_meta = transfer_to_device_immutable(device, &flat_cols_meta_vec);
+
+        let (draw_bags, bags_per_forest, seed_base, keep24, sample, scale_bits);
+        let base_rows_ref: &crate::device::BufferRef;
+        let decoded_rows_ref: &crate::device::BufferRef;
+        if let Some(draw) = &bags.device_draw {
+            draw_bags = 1i64;
+            bags_per_forest = i64::from(draw.bags_per_forest.max(1));
+            seed_base = i64::from(draw.seed_base);
+            keep24 = i64::from(draw.keep24);
+            sample = i64::from(draw.sample);
+            scale_bits = i64::from(draw.scale.to_bits());
+            base_rows_ref = draw.base_rows;
+            let need = (bags.num_bags as usize) * nr * 2;
+            if kept_decoded_rows.as_ref().is_none_or(|(_, have)| *have < need) {
+                *kept_decoded_rows = Some((alloc_uninitialized_array_sync::<f32>(device, need), need));
+            }
+            decoded_rows_ref = &kept_decoded_rows.as_ref().unwrap().0;
+        } else {
+            draw_bags = 0;
+            bags_per_forest = i64::from(bags.num_bags.max(1));
+            seed_base = 0;
+            keep24 = 0;
+            sample = 0;
+            scale_bits = 0;
+            if kept_dummy_base.is_none() {
+                *kept_dummy_base = Some(alloc_uninitialized_array_sync::<f32>(device, 2));
+            }
+            base_rows_ref = kept_dummy_base.as_ref().unwrap();
+            decoded_rows_ref = bags.host_decoded_rows.ok_or("missing host decoded_rows buffer")?;
+        }
+
+        let program = train_forest_program()?;
+        let named_bufs: [(&str, &crate::device::BufferRef); 12] = [
+            ("base-rows", base_rows_ref),
+            ("decoded-rows", decoded_rows_ref),
+            ("bucket-data", &self.bucket_data),
+            ("bucket-data-offsets", &self.device_bucket_data_offsets),
+            ("bucket-entry-bits", &self.device_bucket_entry_bits),
+            ("feature-is-ordinal", &self.device_feature_is_ordinal),
+            ("flat-cols-meta", &d_flat_cols_meta),
+            ("all-tree-training-info", &d_all_tti),
+            ("all-bucket-numbers", &d_all_bn),
+            ("all-active-feature-list", &d_all_afl),
+            ("all-subset-fidx", &d_all_sub_fidx),
+            ("host-init-w-all", &d_host_init_w),
+        ];
+        let mut params: Vec<Option<&crate::device::BufferRef>> = vec![None; program.program.params.len()];
+        for (name, b) in named_bufs {
+            let idx = program.param(name).ok_or_else(|| format!("train-forest has no parameter {name}"))?;
+            params[idx] = Some(b);
+        }
+        let scalars = [
+            ("num-bags", i64::from(bags.num_bags)),
+            ("bags-per-forest", bags_per_forest),
+            ("total-trees", total_trees as i64),
+            ("trees-per-forest", trees_per_forest as i64),
+            ("batch-size", batch_size as i64),
+            ("num-batches", num_batches as i64),
+            ("levels", i64::from(self.device_levels)),
+            ("tree-max-depth", i64::from(self.tree_max_depth)),
+            ("num-rows", nr as i64),
+            ("nf", nf as i64),
+            ("max-naf", max_naf as i64),
+            ("max-sub-naf", max_sub_naf_buf as i64),
+            ("max-nab", max_nab as i64),
+            ("width", i64::from(width)),
+            ("mask-words", mask_words as i64),
+            ("active-row-words", active_row_words as i64),
+            ("init-len", init_len as i64),
+            ("max-packed-splits", max_packed_splits as i64),
+            ("max-packed-subsets", max_packed_subsets as i64),
+            ("build-flat", i64::from(build_flat)),
+            ("draw-bags", draw_bags),
+            ("has-subsets", i64::from(has_subsets)),
+            ("continues", i64::from(continues)),
+            ("depth-continues", i64::from(depth_continues)),
+            ("use-dynamic-grid", use_dynamic_grid),
+            ("simd-w", simd_w),
+            ("assign-threads", assign_threads),
+            ("upn-threads", upn_threads),
+            ("upn-blocks", upn_blocks),
+            ("clear-block", clear_block),
+            ("clear-threads", clear_threads),
+            ("seed-base", seed_base),
+            ("keep24", keep24),
+            ("sample", sample),
+            ("scale", scale_bits),
+        ];
+
+        let profiling = KERNEL_PROFILE_ON.load(Ordering::Relaxed);
+        let mut prof_depth = 0u32;
+        let mut prof_hook = |name: &'static str, gpu_s: f64, wall_s: f64| {
+            if name == "initBatchTreesKernel" {
+                prof_depth = 0;
+            }
+            record_kernel(name, prof_depth, gpu_s, wall_s);
+            if name == "fixupBucketsBatchKernel" {
+                prof_depth += 1;
+            }
+        };
+        {
+            let run_program = || -> Result<(), String> {
+                let mut queue = ComputeQueue::new(&shared.queue);
+                let mut run = DeviceRun::new(&mut queue, &function, forest_structs(), params)
+                    .keeping(kept_rooms)
+                    .with_batch(|done| if done == 0 { 14 } else { 6 });
+                if profiling {
+                    run = run.with_profile(&mut prof_hook);
+                }
+                rerail_uglycl::run(program, &scalars, &mut run).map(|_| ())
+            };
+            if is_cpu {
+                // Keep all CPU kernel launches inside the machine's pool so `cores_map` uses lock-free
+                // `cores_scope` (~5 us) instead of spawning tasks via `offered()` (~600 us/call).
+                rerail_context::on_cores(run_program)?;
+            } else {
+                run_program()?;
+            }
+        }
+
+        // Read results directly from UglyCL's kept output buffers (one sync already done by DeviceRun::end).
+        let buf_of = |name: &str| -> Result<&crate::device::Buffer, String> {
+            let idx = program.buffer(name).ok_or_else(|| format!("train-forest has no buffer {name}"))?;
+            kept_rooms.buffer(idx).ok_or_else(|| format!("train-forest buffer {name} was not kept"))
+        };
+        let d_packed_splits = buf_of("packed-splits")?;
+        let d_packed_subsets = buf_of("packed-subsets")?;
+        let d_level_ranges = buf_of("level-ranges")?;
+        let d_all_tdi = buf_of("all-tree-depth-info")?;
+        let d_all_root_w = buf_of("all-root-w-all")?;
+        let d_cont_partitions = buf_of("cont-partitions")?;
+        let d_cont_w_all = buf_of("cont-w-all")?;
+        let d_cont_indexes = buf_of("cont-partition-indexes")?;
+
+        let tdis = transfer_to_host_sync::<TreeDepthInfo>(d_all_tdi, total_trees);
+        let root_ws = transfer_to_host_sync::<W>(d_all_root_w, total_trees);
+        let levels_usize = self.device_levels as usize;
+        let level_ranges = unsafe {
+            std::slice::from_raw_parts(d_level_ranges.contents().cast::<LevelSplitRange>(), total_trees * levels_usize)
+        };
+        let packed_splits = unsafe {
+            std::slice::from_raw_parts(d_packed_splits.contents().cast::<CompactIndexedSplit>(), max_packed_splits)
+        };
+        let packed_subsets_len = if has_subsets { 16 + max_packed_subsets * 16 } else { 16 };
+        let packed_subsets = unsafe {
+            std::slice::from_raw_parts(d_packed_subsets.contents().cast::<u32>(), packed_subsets_len)
+        };
+
+        // Fast path: when building FlatForests on GPU, copy completed forests directly out of flat-nodes/leaf-preds/subsets!
+        if flat_cols.is_some() {
+            let t0_flat = std::time::Instant::now();
+            let d_flat_meta = buf_of("flat-meta")?;
+            let d_flat_nodes = buf_of("flat-nodes")?;
+            let d_flat_leaf_preds = buf_of("flat-leaf-preds")?;
+            let d_flat_subsets = buf_of("flat-subsets")?;
+            let metas = transfer_to_host_sync::<FlatTreeMeta>(d_flat_meta, total_trees);
+            for t in 0..total_trees {
+                let tdi = tdis[t];
+                let stopped = tdi.status == TREE_DEPTH_STATUS_STOPPED;
+                if tdi.status != 0 && !stopped {
+                    return Err(format!("tree {t}: device stopped with status {}: {}", tdi.status as i32, print_tree_depth_info(&tdi)));
+                }
+                let finished_early = !stopped && tdi.num_active_partitions == 0 && tdi.depth <= self.device_levels;
+                if !finished_early && ((!stopped && tdi.depth != self.device_levels) || (stopped && tdi.depth >= self.device_levels)) {
+                    return Err(format!("tree {t}: device reached depth {} of {} (status {}, active {})", tdi.depth, self.device_levels, tdi.status, tdi.num_active_partitions));
+                }
+            }
+            let total_nodes = metas.last().map_or(0, |m| (m.node_offset + m.node_count) as usize);
+            let total_leaves = metas.last().map_or(0, |m| (m.leaf_offset + m.leaf_count) as usize);
+            let total_subsets = metas.last().map_or(0, |m| (m.subset_offset + m.subset_count) as usize);
+            let all_nodes = unsafe {
+                std::slice::from_raw_parts(d_flat_nodes.contents().cast::<crate::randomforest_predict::PredictNode>(), total_nodes)
+            };
+            let all_leaves = unsafe {
+                std::slice::from_raw_parts(d_flat_leaf_preds.contents().cast::<f32>(), total_leaves * 2)
+            };
+            let all_subsets = unsafe {
+                std::slice::from_raw_parts(d_flat_subsets.contents().cast::<u32>(), total_subsets * 16)
+            };
+
+            let nf_cols = self.fs.column_info.len();
+            let feature_bits: Vec<u32> = (0..nf_cols)
+                .map(|i| self.fs.column(i).map_or(0, crate::randomforest_predict::prediction_bucket_bits))
+                .collect();
+            let num_forests = total_trees.div_ceil(trees_per_forest);
+            let mut decoded_cache: Vec<Option<Vec<RowWeights>>> = vec![None; bags.num_bags as usize];
+            let mut forests = Vec::with_capacity(num_forests);
+            for f_idx in 0..num_forests {
+                let f0 = f_idx * trees_per_forest;
+                let f1 = (f0 + trees_per_forest).min(total_trees);
+                let count = f1 - f0;
+                let all_built = metas[f0..f1].iter().all(|m| m.built());
+                if all_built {
+                    let n_start = metas[f0].node_offset as usize;
+                    let n_end = (metas[f1 - 1].node_offset + metas[f1 - 1].node_count) as usize;
+                    let l_start = metas[f0].leaf_offset as usize * 2;
+                    let l_end = (metas[f1 - 1].leaf_offset + metas[f1 - 1].leaf_count) as usize * 2;
+                    let s_start = metas[f0].subset_offset as usize * 16;
+                    let s_end = (metas[f1 - 1].subset_offset + metas[f1 - 1].subset_count) as usize * 16;
+                    let roots: Vec<i32> = metas[f0..f1].iter().map(|m| m.root).collect();
+                    let max_depth = metas[f0..f1].iter().map(|m| m.depth()).max().unwrap_or(0);
+                    forests.push(crate::randomforest_predict::FlatForest {
+                        nodes: all_nodes[n_start..n_end].to_vec(),
+                        roots,
+                        weights: vec![1.0 / count as f32; count],
+                        leaf_preds: all_leaves[l_start..l_end].to_vec(),
+                        subsets: all_subsets[s_start..s_end].to_vec(),
+                        max_depth,
+                        num_features: nf_cols,
+                        feature_bits: feature_bits.clone(),
+                    });
+                    if profiling
+                        && let Ok(mut g) = KERNEL_PROFILE.lock()
+                        && let Some(ref mut snap) = *g
+                    {
+                        snap.trees_total += count as u64;
+                        snap.flat_build_s += t0_flat.elapsed().as_secs_f64();
+                        snap.device_depth_sum += tdis[f0..f1].iter().map(|t| t.depth as u64).sum::<u64>();
+                    }
+                } else {
+                    let f_node_base = metas[f0].node_offset;
+                    let f_leaf_base = metas[f0].leaf_offset;
+                    let f_sub_base = metas[f0].subset_offset;
+                    let mut flat_trees = Vec::with_capacity(count);
+                    for t in f0..f1 {
+                        let m = metas[t];
+                        let tdi = tdis[t];
+                        if m.built() {
+                            let rel_n = (m.node_offset - f_node_base) as i32;
+                            let rel_l = (m.leaf_offset - f_leaf_base) as i32;
+                            let rel_s = m.subset_offset - f_sub_base;
+                            let unmove = |c: i32| if c >= 0 { c - rel_n } else { c + rel_l };
+                            let n0 = m.node_offset as usize;
+                            let n1 = n0 + m.node_count as usize;
+                            let nodes: Vec<crate::randomforest_predict::PredictNode> = all_nodes[n0..n1]
+                                .iter()
+                                .map(|n| crate::randomforest_predict::PredictNode {
+                                    child_true: unmove(n.child_true),
+                                    child_false: unmove(n.child_false),
+                                    split_bucket: if n.ordinal == 2 { n.split_bucket - rel_s } else { n.split_bucket },
+                                    ..*n
+                                })
+                                .collect();
+                            let l0 = m.leaf_offset as usize * 2;
+                            let l1 = l0 + m.leaf_count as usize * 2;
+                            let s0 = m.subset_offset as usize * 16;
+                            let s1 = s0 + m.subset_count as usize * 16;
+                            flat_trees.push(crate::randomforest_predict::FlatTree {
+                                nodes,
+                                leaf_preds: all_leaves[l0..l1].to_vec(),
+                                subsets: all_subsets[s0..s1].to_vec(),
+                                root: unmove(m.root),
+                                depth: m.depth(),
+                            });
+                            if profiling
+                                && let Ok(mut g) = KERNEL_PROFILE.lock()
+                                && let Some(ref mut snap) = *g
+                            {
+                                snap.trees_total += 1;
+                                snap.device_depth_sum += tdi.depth as u64;
+                            }
+                        } else {
+                            if !continues {
+                                return Err(format!("tree {t}: stopped at depth {} with nothing to continue from", tdi.depth));
+                            }
+                            let t0 = std::time::Instant::now();
+                            let nap = tdi.num_active_partitions as usize;
+                            let bag_idx = trees[t].0 as usize;
+                            let decoded_rows = decoded_cache[bag_idx].get_or_insert_with(|| {
+                                let all_dec = unsafe {
+                                    std::slice::from_raw_parts(decoded_rows_ref.contents().cast::<RowWeights>(), (bags.num_bags as usize) * nr)
+                                };
+                                all_dec[bag_idx * nr..(bag_idx + 1) * nr].to_vec()
+                            });
+                            let cont_parts = unsafe {
+                                let s = std::slice::from_raw_parts(d_cont_partitions.contents().cast::<RowPartitionInfo>(), total_trees * nr);
+                                &s[t * nr..(t + 1) * nr]
+                            };
+                            let cont_w = unsafe {
+                                let s = std::slice::from_raw_parts(d_cont_w_all.contents().cast::<W>(), total_trees * width as usize);
+                                &s[t * width as usize..t * width as usize + nap]
+                            };
+                            let cont_idx = unsafe {
+                                let s = std::slice::from_raw_parts(d_cont_indexes.contents().cast::<PartitionIndex>(), total_trees * width as usize);
+                                &s[t * width as usize..t * width as usize + nap]
+                            };
+                            let mut features = self.features.to_vec();
+                            for (i, f) in features.iter_mut().enumerate() {
+                                f.active = per_tree_fia[t][i] != 0;
+                            }
+                            let tree_ranges = &level_ranges[t * levels_usize..t * levels_usize + tdi.depth as usize];
+                            let mut tree = Tree::new();
+                            let mut leaves = finished_leaves_compact(&mut tree, tree_ranges, packed_splits, packed_subsets);
+                            let new_leaves = split_and_recurse_partitioned(
+                                tdi.depth as i32,
+                                self.tree_max_depth as i32,
+                                &mut tree,
+                                None,
+                                per_tree_nab[t],
+                                &per_tree_bn[t],
+                                &features,
+                                &per_tree_af[t],
+                                decoded_rows,
+                                cont_parts,
+                                cont_w,
+                                cont_idx,
+                                self.fs,
+                            )?;
+                            leaves.1.extend(new_leaves);
+                            tree.root = extract_tree(0, &mut tree, PartitionIndex::root(), &leaves.0, &leaves.1, self.features, self.fs)?;
+                            if !tree.root.is_some() {
+                                tree.root = get_leaf(&mut tree, &root_ws[t]);
+                            }
+                            flat_trees.push(crate::randomforest_predict::FlatTree::from_tree(self.fs, &tree)?);
+                            if profiling
+                                && let Ok(mut g) = KERNEL_PROFILE.lock()
+                                && let Some(ref mut snap) = *g
+                            {
+                                snap.trees_total += 1;
+                                snap.trees_host_continued += 1;
+                                snap.host_continue_s += t0.elapsed().as_secs_f64();
+                                snap.device_depth_sum += tdi.depth as u64;
+                                snap.active_parts_at_stop_sum += tdi.num_active_partitions as u64;
+                            }
+                        }
+                    }
+                    forests.push(crate::randomforest_predict::FlatForest::from_trees(self.fs, flat_trees, vec![1.0 / count as f32; count]));
+                }
+            }
+            return Ok(UglyclForestResult::FlatForests(forests));
+        }
+
+        let mut decoded_cache: Vec<Option<Vec<RowWeights>>> = vec![None; bags.num_bags as usize];
+        let mut out = Vec::with_capacity(total_trees);
+        for t in 0..total_trees {
+            let tdi = tdis[t];
+            let stopped = tdi.status == TREE_DEPTH_STATUS_STOPPED;
+            if tdi.status != 0 && !stopped {
+                return Err(format!("tree {t}: device stopped with status {}: {}", tdi.status as i32, print_tree_depth_info(&tdi)));
+            }
+            let finished_early = !stopped && tdi.num_active_partitions == 0 && tdi.depth <= self.device_levels;
+            if !finished_early && ((!stopped && tdi.depth != self.device_levels) || (stopped && tdi.depth >= self.device_levels)) {
+                return Err(format!("tree {t}: device reached depth {} of {} (status {}, active {})", tdi.depth, self.device_levels, tdi.status, tdi.num_active_partitions));
+            }
+            let n = tdi.num_finished_partitions as usize;
+            if n > splits_pool {
+                return Err(format!("tree {t}: {n} finished partitions past splits pool {splits_pool}"));
+            }
+            let tree_ranges = &level_ranges[t * levels_usize..t * levels_usize + tdi.depth as usize];
+            let needs_cont = tdi.depth < self.tree_max_depth && tdi.num_active_partitions > 0;
+            if needs_cont {
+                if !continues {
+                    return Err(format!("tree {t}: stopped at depth {} with nothing to continue from", tdi.depth));
+                }
+                let t0 = std::time::Instant::now();
+                let nap = tdi.num_active_partitions as usize;
+                let bag_idx = trees[t].0 as usize;
+                let decoded_rows = decoded_cache[bag_idx].get_or_insert_with(|| {
+                    let all_dec = unsafe {
+                        std::slice::from_raw_parts(decoded_rows_ref.contents().cast::<RowWeights>(), (bags.num_bags as usize) * nr)
+                    };
+                    all_dec[bag_idx * nr..(bag_idx + 1) * nr].to_vec()
+                });
+                let cont_parts = unsafe {
+                    let s = std::slice::from_raw_parts(d_cont_partitions.contents().cast::<RowPartitionInfo>(), total_trees * nr);
+                    &s[t * nr..(t + 1) * nr]
+                };
+                let cont_w = unsafe {
+                    let s = std::slice::from_raw_parts(d_cont_w_all.contents().cast::<W>(), total_trees * width as usize);
+                    &s[t * width as usize..t * width as usize + nap]
+                };
+                let cont_idx = unsafe {
+                    let s = std::slice::from_raw_parts(d_cont_indexes.contents().cast::<PartitionIndex>(), total_trees * width as usize);
+                    &s[t * width as usize..t * width as usize + nap]
+                };
+                let mut features = self.features.to_vec();
+                for (i, f) in features.iter_mut().enumerate() {
+                    f.active = per_tree_fia[t][i] != 0;
+                }
+                let mut tree = Tree::new();
+                let mut leaves = finished_leaves_compact(&mut tree, tree_ranges, packed_splits, packed_subsets);
+                let new_leaves = split_and_recurse_partitioned(
+                    tdi.depth as i32,
+                    self.tree_max_depth as i32,
+                    &mut tree,
+                    None,
+                    per_tree_nab[t],
+                    &per_tree_bn[t],
+                    &features,
+                    &per_tree_af[t],
+                    decoded_rows,
+                    cont_parts,
+                    cont_w,
+                    cont_idx,
+                    self.fs,
+                )?;
+                leaves.1.extend(new_leaves);
+                tree.root = extract_tree(0, &mut tree, PartitionIndex::root(), &leaves.0, &leaves.1, self.features, self.fs)?;
+                if profiling
+                    && let Ok(mut g) = KERNEL_PROFILE.lock()
+                    && let Some(ref mut snap) = *g
+                {
+                    snap.trees_total += 1;
+                    snap.trees_host_continued += 1;
+                    snap.host_continue_s += t0.elapsed().as_secs_f64();
+                    snap.device_depth_sum += tdi.depth as u64;
+                    snap.active_parts_at_stop_sum += tdi.num_active_partitions as u64;
+                }
+                out.push((UglyclTree::Tree(tree), tdi.depth, root_ws[t]));
+            } else {
+                let mut tree = Tree::new();
+                let leaves = finished_leaves_compact(&mut tree, tree_ranges, packed_splits, packed_subsets);
+                tree.root = extract_tree(0, &mut tree, PartitionIndex::root(), &leaves.0, &leaves.1, self.features, self.fs)?;
+                out.push((UglyclTree::Tree(tree), tdi.depth, root_ws[t]));
+            }
+        }
+        Ok(UglyclForestResult::Trees(out))
+    }
+}
+
+enum UglyclForestResult {
+    Trees(Vec<(UglyclTree, u32, W)>),
+    FlatForests(Vec<crate::randomforest_predict::FlatForest>),
+}
+
+/// Device-side bag drawing parameters for `train_forest_uglycl`.
+pub struct DeviceBagSpec<'b> {
+    pub base_rows: &'b crate::device::BufferRef,
+    pub bags_per_forest: u32,
+    pub seed_base: u32,
+    pub keep24: u32,
+    pub sample: u32,
+    pub scale: f32,
+}
+
+/// Bag source for `train_forest_uglycl`: either device-drawn (`device_draw: Some`) or host-uploaded (`host_decoded_rows`).
+pub struct ForestBagSource<'b> {
+    pub num_bags: u32,
+    pub device_draw: Option<DeviceBagSpec<'b>>,
+    pub host_decoded_rows: Option<&'b Buffer>,
+    pub host_w_all_per_bag: &'b [W],
+}
+
+/// A tree returned by `train_forest_uglycl`.
+pub enum UglyclTree {
+    Tree(Tree),
+    Flat(crate::randomforest_predict::FlatTree),
+}
+
+/// All `DeclaredStruct`s for `randomforest_kernels`: the reflected `ARGS` structs plus the forest's buffer element
+/// structs (so UglyCL `(buffer ...)` and `(slice ...)` know every element size).
+pub(crate) fn forest_structs() -> &'static [rerail_ukl::declared::DeclaredStruct] {
+    use crate::randomforest_kernels_metal::declared;
+    use rerail_ukl::declared::DeclaredStruct;
+    static STRUCTS: std::sync::OnceLock<Vec<DeclaredStruct>> = std::sync::OnceLock::new();
+    STRUCTS.get_or_init(|| {
+        const U32_24: [&str; 24] = ["uint32_t"; 24];
+        const U32_25: [&str; 25] = ["uint32_t"; 25];
+        const F_24: [&str; 24] = ["w"; 24];
+        const F_25: [&str; 25] = ["w"; 25];
+        const U32_8: [&str; 8] = ["uint32_t"; 8];
+        const U32_10: [&str; 10] = ["uint32_t"; 10];
+        const F_8: [&str; 8] = ["w"; 8];
+        const F_10: [&str; 10] = ["w"; 10];
+        let extra: [DeclaredStruct; 16] = [
+            DeclaredStruct { name: "W32", fields: &["v0", "v1", "count"], types: &["int32_t", "int32_t", "int32_t"] },
+            DeclaredStruct { name: "WIndexed", fields: &["v0", "v1", "count", "index"], types: &["int32_t", "int32_t", "int32_t", "int32_t"] },
+            DeclaredStruct { name: "PartitionIndex", fields: &["index"], types: &["uint32_t"] },
+            DeclaredStruct { name: "PartitionInfo", fields: &["left", "right"], types: &["int32_t", "int32_t"] },
+            DeclaredStruct { name: "RowPartitionInfo", fields: &["num"], types: &["int16_t"] },
+            DeclaredStruct { name: "UpdateWorkEntry", fields: &["row", "partition", "smallSideIndex", "d0", "d1"], types: &["uint32_t", "uint16_t", "uint16_t", "float", "float"] },
+            DeclaredStruct { name: "TreeDepthInfo", fields: &["depth", "prevNumFinishedPartitions", "prevNumActivePartitions", "numFinishedPartitions", "numActivePartitions", "numSmallSideRows", "status"], types: &["uint32_t"; 7] },
+            DeclaredStruct { name: "TreeTrainingInfo", fields: &["numRows", "maxDepth", "numActiveFeatures", "numFeatures", "maxNumActivePartitions", "numActiveBuckets", "featureSampling", "featureVectorSampling", "maxNumFinishedPartitions", "splitCriterion"], types: &["uint32_t", "uint16_t", "uint16_t", "uint16_t", "uint16_t", "uint32_t", "uint16_t", "uint16_t", "uint32_t", "uint32_t"] },
+            DeclaredStruct { name: "PartitionSplit", fields: &F_24, types: &U32_24 },
+            DeclaredStruct { name: "IndexedPartitionSplit", fields: &F_25, types: &U32_25 },
+            DeclaredStruct { name: "CompactPartitionSplit", fields: &F_8, types: &U32_8 },
+            DeclaredStruct { name: "CompactIndexedSplit", fields: &F_10, types: &U32_10 },
+            DeclaredStruct { name: "LevelSplitRange", fields: &["offset", "count"], types: &["uint32_t", "uint32_t"] },
+            DeclaredStruct { name: "SplitChildren", fields: &["leftSlot", "rightSlot"], types: &["int16_t", "int16_t"] },
+            DeclaredStruct { name: "FlatTreeMeta", fields: &["nodeOffset", "nodeCount", "leafOffset", "leafCount", "subsetOffset", "subsetCount", "root", "depthFlags"], types: &["uint32_t", "uint32_t", "uint32_t", "uint32_t", "uint32_t", "uint32_t", "int32_t", "uint32_t"] },
+            DeclaredStruct { name: "PredictNode", fields: &["feature", "bucketBits", "ordinal", "splitBucket", "childTrue", "childFalse"], types: &["uint16_t", "uint8_t", "uint8_t", "uint32_t", "int32_t", "int32_t"] },
+        ];
+        let mut all = declared::STRUCTS.to_vec();
+        all.extend_from_slice(&extra);
+        all
+    })
+}
+
+/// The full outer forest training program (`train-forest` in `randomforest_train.scm`), linked and checked once.
+pub(crate) fn train_forest_program() -> Result<&'static rerail_uglycl::Checked, String> {
+    use crate::randomforest_kernels_metal::declared;
+    static PROGRAM: std::sync::OnceLock<Result<rerail_uglycl::Checked, String>> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            let programs = rerail_uglycl::parse_programs(include_str!("randomforest_train.scm"))?;
+            let p = rerail_uglycl::link(&programs, "train-forest")?;
+            rerail_uglycl::check(p, declared::KERNELS, forest_structs()).map_err(|e| e.join("\n"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Enqueues grid kernel `name` on the queue.
@@ -338,11 +1113,15 @@ struct Levels<'t, 'o, 'a, 'b> {
     part: &'t FeatureSamplingTrainerPartition<'o, 'a>,
     buffers: Vec<Option<ComputeKernelArgument<'b>>>,
     params: &'static [String],
+    depth: u32,
+    has_subsets: bool,
 }
 
 impl rerail_uglycl::Launcher for Levels<'_, '_, '_, '_> {
     /// The levels are decided by the host (`begin` refuses a program with words, gates or queues): every launch is
-    /// direct, its buffers the program's parameters.
+    /// direct, its buffers the program's parameters. Partition-parallel kernels bound their grid by the maximum
+    /// active partitions at `self.depth` (at most `2^depth`), and trees without CART subset features use the lean
+    /// 2 KB-shared-memory `getPartitionSplitsOrdinalKernel`.
     fn launch(&mut self, l: &rerail_uglycl::Launch) -> Result<(), String> {
         let mut named = Vec::with_capacity(l.buffers.len());
         for &(row, a) in l.buffers {
@@ -350,7 +1129,35 @@ impl rerail_uglycl::Launcher for Levels<'_, '_, '_, '_> {
             let b = self.buffers[p].ok_or_else(|| format!("#:{row}: no buffer for {}", self.params[p]))?;
             named.push((row, b));
         }
-        self.part.launch_site(l.kernel.name, &named, l.scalars)
+        let name = if l.kernel.name == "getPartitionSplitsKernel" && !self.has_subsets {
+            "getPartitionSplitsOrdinalKernel"
+        } else {
+            l.kernel.name
+        };
+        let mut scalars_buf = [("", 0i64); 4];
+        let n = l.scalars.len();
+        scalars_buf[..n].copy_from_slice(l.scalars);
+        let max_parts = |d: u32| -> i64 { (1i64 << d.min(16)).min(self.part.width as i64).min(256) };
+        let len = match l.kernel.name {
+            "getPartitionSplitsKernel" => {
+                scalars_buf[n] = ("numPartitionsInParallel", max_parts(self.depth));
+                n + 1
+            }
+            "bestPartitionSplitKernel" | "fixupBucketsKernel" => {
+                scalars_buf[n] = ("numPartitionsAtOnce", max_parts(self.depth));
+                n + 1
+            }
+            "clearBucketsKernel" => {
+                scalars_buf[n] = ("numPartitionsAtOnce", max_parts(self.depth + 1));
+                n + 1
+            }
+            _ => n,
+        };
+        let res = self.part.launch_site(name, &named, &scalars_buf[..len]);
+        if l.kernel.name == "fixupBucketsKernel" {
+            self.depth += 1;
+        }
+        res
     }
 }
 
@@ -440,7 +1247,7 @@ pub struct FeatureSamplingTrainerPartition<'o, 'a> {
     pub splits_pool: usize,
     /// Whether the device can stop before its levels (on width or on the splits pool).
     pub can_stop: bool,
-    pub depth_queue: ComputeQueue,
+    pub depth_queue: std::cell::RefCell<ComputeQueue>,
     pub device_tree_training_info: Buffer,
     pub device_bucket_numbers: Buffer,
     pub device_feature_is_active: Buffer,
@@ -466,6 +1273,7 @@ pub struct FeatureSamplingTrainerPartition<'o, 'a> {
     /// The launches planned so far (`launch`): a tree's launches are the last tree's, so after the first tree each
     /// replays its plan, binding only buffers.
     plans: std::cell::RefCell<Vec<(PlanKey, &'static GridComputeKernelSpecialization, GridLaunchPlan)>>,
+    profile_depth: std::cell::Cell<u32>,
 }
 
 /// A planned launch: its kernel's name (by address: a literal), grid, and value arguments' bits.
@@ -575,7 +1383,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             width,
             splits_pool,
             can_stop,
-            depth_queue: ComputeQueue::new(&shared.queue),
+            depth_queue: std::cell::RefCell::new(ComputeQueue::new(&shared.queue)),
             device_tree_training_info: alloc_uninitialized_array_sync::<TreeTrainingInfo>(d, 1),
             device_bucket_numbers: alloc_uninitialized_array_sync::<u32>(d, nf + 1),
             device_feature_is_active: alloc_uninitialized_array_sync::<u32>(d, nf),
@@ -593,6 +1401,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             small_side_index_to_partition_numbers: alloc_uninitialized_array_sync::<u16>(d, 256),
             device_feature_partition_splits_pool: alloc_uninitialized_array_sync::<PartitionSplit>(d, mpc * nf),
             plans: Default::default(),
+            profile_depth: std::cell::Cell::new(0),
             slots: Default::default(),
             table: Default::default(),
         })
@@ -633,8 +1442,8 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
     /// Enqueues grid kernel `name` on the tree's queue, from its plan (made the first time this launch is seen):
     /// no solve, no lookup by name.
     pub fn launch(&self, name: &'static str, args: &[(&str, ComputeKernelArgument)], grid: &[u32]) -> Result<(), String> {
-        let q = &self.depth_queue;
-        let Some(key) = plan_key(name, args, grid) else { return run(q, name, args, grid) };
+        let mut q = self.depth_queue.borrow_mut();
+        let Some(key) = plan_key(name, args, grid) else { return run(&q, name, args, grid) };
         let mut plans = self.plans.borrow_mut();
         let at = match plans.iter().position(|(k, _, _)| *k == key) {
             Some(at) => at,
@@ -647,7 +1456,14 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         };
         let (_, k, plan) = &plans[at];
         let mut ctx = q.new_bind_context(k.function);
-        k.launch_plan_in_order(plan, args, &mut ctx)
+        k.launch_plan_in_order(plan, args, &mut ctx)?;
+        if KERNEL_PROFILE_ON.load(Ordering::Relaxed) {
+            let t0 = std::time::Instant::now();
+            let ev = q.flush();
+            ev.await_()?;
+            record_kernel(name, 0, ev.gpu_seconds(), t0.elapsed().as_secs_f64());
+        }
+        Ok(())
     }
 
     /// Enqueues kernel `name` (a declared name: by address) with these host scalars as its knowns, from its plan (made
@@ -669,8 +1485,20 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             }
         };
         let (_, k, plan) = &plans[at];
-        let mut ctx = self.depth_queue.new_bind_context(k.function);
-        k.launch_plan_in_order(plan, args, &mut ctx)
+        let mut q = self.depth_queue.borrow_mut();
+        let mut ctx = q.new_bind_context(k.function);
+        k.launch_plan_in_order(plan, args, &mut ctx)?;
+        if KERNEL_PROFILE_ON.load(Ordering::Relaxed) {
+            let d = self.profile_depth.get();
+            let t0 = std::time::Instant::now();
+            let ev = q.flush();
+            ev.await_()?;
+            record_kernel(name, d, ev.gpu_seconds(), t0.elapsed().as_secs_f64());
+            if name == "fixupBucketsKernel" {
+                self.profile_depth.set(d + 1);
+            }
+        }
+        Ok(())
     }
 
     /// Sets up one tree: its training info, active features and bucket numbering, the root's wAll and buckets, and
@@ -681,6 +1509,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
 
     /// `init`, the tree weighing the rows as `rows` does (else as the trainer's rows are).
     pub fn init_with_rows(&mut self, feature_sampling: i32, feature_vector_sampling: i32, _debug_name: &str, active_features_in: &[i32], rows: Option<TreeRows>) -> Result<PartitionControlData, String> {
+        self.profile_depth.set(0);
         let o = self.owner;
         let nf = o.nf as usize;
         // In feature order: the kernels take the first of equal scores in this list's order, and the tree of a set of
@@ -719,15 +1548,18 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         };
         data.tree_depth_info0.num_active_partitions = 1;
 
-        let q = &self.depth_queue;
-        q.enqueue_copy_from_host(&self.device_tree_training_info, 0, bytes_of(std::slice::from_ref(&data.tree_training_info)));
-        q.enqueue_copy_from_host(&self.device_bucket_numbers, 0, bytes_of(&data.bucket_numbers));
-        q.enqueue_copy_from_host(&self.device_feature_is_active, 0, bytes_of(&data.feature_is_active));
-        q.enqueue_copy_from_host(&self.device_active_feature_list, 0, bytes_of(&data.active_feature_list));
+        {
+            let q = self.depth_queue.borrow();
+            q.enqueue_copy_from_host(&self.device_tree_training_info, 0, bytes_of(std::slice::from_ref(&data.tree_training_info)));
+            q.enqueue_copy_from_host(&self.device_bucket_numbers, 0, bytes_of(&data.bucket_numbers));
+            q.enqueue_copy_from_host(&self.device_feature_is_active, 0, bytes_of(&data.feature_is_active));
+            q.enqueue_copy_from_host(&self.device_active_feature_list, 0, bytes_of(&data.active_feature_list));
+            let host_w_all = data.w_all(o);
+            q.enqueue_fill_array(&self.device_w_all_pool, &host_w_all.unwrap_or_default(), 0, Some(1));
+            q.enqueue_fill_array(&self.device_partition_bucket_pool, &W::default(), 0, Some(num_active_buckets as usize));
+            q.enqueue_fill_array(&self.device_tree_depth_info, &data.tree_depth_info0, 0, Some(1));
+        }
         let host_w_all = data.w_all(o);
-        q.enqueue_fill_array(&self.device_w_all_pool, &host_w_all.unwrap_or_default(), 0, Some(1));
-        q.enqueue_fill_array(&self.device_partition_bucket_pool, &W::default(), 0, Some(num_active_buckets as usize));
-        q.enqueue_fill_array(&self.device_tree_depth_info, &data.tree_depth_info0, 0, Some(1));
         self.launch("testFeatureKernel", &[
             ("decodedRows", B(data.decoded_rows(o))),
             ("numRows", Int(o.num_rows as i64)),
@@ -747,7 +1579,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
                 ("wAllOut", B(&self.device_w_all_pool)),
             ], &[])?;
             let root_w = alloc_uninitialized_array_sync::<W>(&shared()?.device, 1);
-            q.enqueue_copy_between_device_regions(&self.device_w_all_pool, &root_w, 0, 0, std::mem::size_of::<W>() as u64);
+            self.depth_queue.borrow().enqueue_copy_between_device_regions(&self.device_w_all_pool, &root_w, 0, 0, std::mem::size_of::<W>() as u64);
             data.root_w = Some(root_w);
         }
         Ok(data)
@@ -774,7 +1606,6 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
                 (own.splits.clone(), own.depth_info.clone(), own.continuation.clone())
             }
         };
-        let q = &self.depth_queue;
         let program = train_levels()?;
         let buffers = [
             ("tree-training-info", B(&self.device_tree_training_info)),
@@ -805,8 +1636,10 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         for (name, b) in buffers {
             *bound.get_mut(program.param(name).ok_or_else(|| format!("train-levels has no parameter {name}"))?).unwrap() = Some(b);
         }
-        let mut launcher = Levels { part: self, buffers: bound, params };
+        let has_subsets = data.active_features_in.iter().any(|&f| o.features[f as usize].subsets);
+        let mut launcher = Levels { part: self, buffers: bound, params, depth: 0, has_subsets };
         rerail_uglycl::run(program, &scalars, &mut launcher)?;
+        let mut q = self.depth_queue.borrow_mut();
         q.enqueue_copy_between_device_regions(&self.device_tree_depth_info, &result_tree_depth_info, 0, 0, std::mem::size_of::<TreeDepthInfo>() as u64);
         let continuation = continuation_to.map(|(a, b, c)| {
             for (src, dst) in [(&self.device_partitions, &a), (&self.device_w_all_pool, &b), (&self.device_partition_index_pool, &c)] {
@@ -814,7 +1647,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             }
             (a, b, c)
         });
-        Ok(ScheduledTree { event: self.depth_queue.flush(), partition_splits: splits_pool, tree_depth_info: result_tree_depth_info, continuation, slot })
+        Ok(ScheduledTree { event: q.flush(), partition_splits: splits_pool, tree_depth_info: result_tree_depth_info, continuation, slot })
     }
 
     /// Builds the tree from the finished partitions' splits (the work must have completed), continuing on the host
@@ -878,16 +1711,38 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
         }
         // Partitions left active short of the tree's depth: the host continues them, on a `Tree`.
         if tree_depth_info.depth < o.tree_max_depth && tree_depth_info.num_active_partitions > 0 {
+            let t0 = std::time::Instant::now();
             let tree = self.finish(0, "flat", data, scheduled)?;
-            return tree.root.is_some().then(|| crate::randomforest_predict::FlatTree::from_tree(o.fs, &tree)).transpose();
+            let out = tree.root.is_some().then(|| crate::randomforest_predict::FlatTree::from_tree(o.fs, &tree)).transpose();
+            if KERNEL_PROFILE_ON.load(Ordering::Relaxed)
+                && let Ok(mut g) = KERNEL_PROFILE.lock()
+                && let Some(ref mut snap) = *g
+            {
+                snap.trees_total += 1;
+                snap.trees_host_continued += 1;
+                snap.host_continue_s += t0.elapsed().as_secs_f64();
+                snap.device_depth_sum += tree_depth_info.depth as u64;
+                snap.active_parts_at_stop_sum += tree_depth_info.num_active_partitions as u64;
+            }
+            return out;
         }
         // Read in place: the tree's work is done, and its slot is not reused before `release`.
         let n = tree_depth_info.num_finished_partitions as usize;
         if n * std::mem::size_of::<IndexedPartitionSplit>() > scheduled.partition_splits.length() as usize {
             return Err(format!("{n} finished partitions past the splits pool"));
         }
+        let t0 = std::time::Instant::now();
         let splits = unsafe { std::slice::from_raw_parts(scheduled.partition_splits.contents().cast::<IndexedPartitionSplit>(), n) };
-        FlatBuilder::new(splits, self.table.borrow_mut(), cols).build()
+        let res = FlatBuilder::new(splits, &mut self.table.borrow_mut(), cols).build();
+        if KERNEL_PROFILE_ON.load(Ordering::Relaxed)
+            && let Ok(mut g) = KERNEL_PROFILE.lock()
+            && let Some(ref mut snap) = *g
+        {
+            snap.trees_total += 1;
+            snap.flat_build_s += t0.elapsed().as_secs_f64();
+            snap.device_depth_sum += tree_depth_info.depth as u64;
+        }
+        res
     }
 }
 
@@ -896,7 +1751,7 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
 /// removes its leaf, its sides insert their leaves, as the maps did), and the tree emitted in preorder from the root.
 struct FlatBuilder<'s> {
     splits: &'s [IndexedPartitionSplit],
-    table: std::cell::RefMut<'s, PartitionTable>,
+    table: &'s mut PartitionTable,
     cols: &'s crate::randomforest_predict::FlatColumns,
     tree: crate::randomforest_predict::FlatTree,
 }
@@ -960,7 +1815,7 @@ impl PartitionTable {
 }
 
 impl<'s> FlatBuilder<'s> {
-    fn new(all: &'s [IndexedPartitionSplit], mut table: std::cell::RefMut<'s, PartitionTable>, cols: &'s crate::randomforest_predict::FlatColumns) -> Self {
+    fn new(all: &'s [IndexedPartitionSplit], table: &'s mut PartitionTable, cols: &'s crate::randomforest_predict::FlatColumns) -> Self {
         // Each valid split and its two sides: at most three partitions a split.
         table.start(3 * all.len());
         for (at, s) in all.iter().enumerate() {
@@ -1043,6 +1898,48 @@ impl<'s> FlatBuilder<'s> {
     }
 }
 
+/// Same as `finished_leaves`, over packed `CompactIndexedSplit` level ranges + `packed_subsets`.
+pub fn finished_leaves_compact(
+    tree: &mut Tree,
+    ranges: &[LevelSplitRange],
+    packed_splits: &[CompactIndexedSplit],
+    packed_subsets: &[u32],
+) -> (BTreeMap<PartitionIndex, PartitionSplit>, BTreeMap<PartitionIndex, Ptr>) {
+    let mut all_splits: BTreeMap<PartitionIndex, PartitionSplit> = BTreeMap::new();
+    let mut leaves: BTreeMap<PartitionIndex, Ptr> = BTreeMap::new();
+    for r in ranges {
+        let start = r.offset as usize;
+        let end = start + r.count as usize;
+        for s in &packed_splits[start..end] {
+            if s.index == PartitionIndex::none() || !s.valid() {
+                continue;
+            }
+            let mut subset = [0u32; 16];
+            if s.subset_idx != u32::MAX {
+                let src = (s.subset_idx as usize) * 16;
+                subset.copy_from_slice(&packed_subsets[src..src + 16]);
+            }
+            let full = PartitionSplit {
+                score: s.score,
+                feature: s.feature,
+                value: s.value,
+                left: s.left,
+                right: s.right,
+                subset,
+            };
+            let index = s.index;
+            all_splits.insert(index, full);
+            leaves.remove(&index);
+            if s.left.count() == 0 && s.right.count() == 0 {
+                continue;
+            }
+            leaves.insert(index.left_child(), get_leaf(tree, &s.left));
+            leaves.insert(index.right_child(), get_leaf(tree, &s.right));
+        }
+    }
+    (all_splits, leaves)
+}
+
 /// `finish`'s reading of the finished partitions: each one's split, and leaves for its sides until a deeper split
 /// replaces them.
 pub fn finished_leaves(tree: &mut Tree, all_partition_splits: &[IndexedPartitionSplit]) -> (BTreeMap<PartitionIndex, PartitionSplit>, BTreeMap<PartitionIndex, Ptr>) {
@@ -1076,8 +1973,13 @@ pub fn tree_from_splits(tree_depth_info: &TreeDepthInfo, all_partition_splits: &
 /// Trains a tree over the rows on the device, from the root.
 #[allow(clippy::too_many_arguments)]
 pub fn train_partitioned_end_to_end(feature_vector_sampling: i32, _feature_sampling: i32, debug_name: &str, depth: i32, max_depth: i32, tree: &mut Tree, rows: &Rows, features: &[Feature], bucket_memory: FrozenMemoryRegionT<u32>, fs: &DatasetFeatureSpace) -> Result<Ptr, String> {
+    #[cfg(test)]
     if depth != 0 {
         return crate::randomforest_recursive::train_partitioned_end_to_end_cpu(depth, max_depth, tree, rows, features, fs);
+    }
+    #[cfg(not(test))]
+    if depth != 0 {
+        return Err("train_partitioned_end_to_end requires depth == 0 (device/UglyKL path)".into());
     }
     let features_active: Vec<i32> = features.iter().enumerate().filter(|(_, f)| f.active).map(|(i, _)| i as i32).collect();
     let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, rows, features, bucket_memory, fs)?;
@@ -1310,8 +2212,8 @@ impl PartitionData {
         Ok(if use_ratio < 0.25 { self.split_and_reindex(feature_to_split_on as usize, split_value, subset, serializer) } else { self.split_without_reindex(feature_to_split_on as usize, split_value, subset, serializer) })
     }
 
-    /// Trains the tree under this data: partitioned (from the root, on the device), or recursively (the best split
-    /// over all features, the rows split, each side trained), or both, compared.
+    /// Trains the tree under this data: partitioned (from the root, on the device), or recursively (test oracle only).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn train(&self, feature_vector_sampling: i32, feature_sampling: i32, debug_name: &str, depth: i32, max_depth: i32, tree: &mut Tree, training_scheme: TrainingScheme) -> Result<Ptr, String> {
         if self.rows.row_count() == 0 {
@@ -1378,25 +2280,28 @@ impl PartitionData {
     }
 
     fn train_multiple_samplings_raw(&self, feature_vector_sampling: i32, debug_name: &str, max_depth: i32, features_active: &[Vec<i32>], training_scheme: TrainingScheme) -> Result<Vec<Tree>, String> {
-        if training_scheme == TrainingScheme::Partitioned {
-            let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, &self.rows, &self.features, self.bucket_memory.clone(), &self.fs).map_err(|e| format!("Error training partition {debug_name}: {e}"))?;
-            return trainer.train_partitioned(feature_vector_sampling, debug_name, features_active).map_err(|e| format!("Error training partition {debug_name}: {e}"));
+        #[cfg(not(test))]
+        let _ = training_scheme;
+        #[cfg(test)]
+        if training_scheme != TrainingScheme::Partitioned {
+            use rayon::prelude::*;
+            return rerail_context::on_cores(|| {
+                features_active.par_iter().carried().enumerate().map(|(i, af)| {
+                    let mut my_data = self.clone();
+                    for f in my_data.features.iter_mut() {
+                        f.active = false;
+                    }
+                    for &f in af {
+                        my_data.features[f as usize].active = true;
+                    }
+                    let mut tree = Tree::new();
+                    tree.root = my_data.train(feature_vector_sampling, i as i32, debug_name, 0, max_depth, &mut tree, training_scheme).map_err(|e| format!("Error training tree {i}: {e}"))?;
+                    Ok(tree)
+                }).collect()
+            });
         }
-        use rayon::prelude::*;
-        rerail_context::on_cores(|| {
-            features_active.par_iter().carried().enumerate().map(|(i, af)| {
-                let mut my_data = self.clone();
-                for f in my_data.features.iter_mut() {
-                    f.active = false;
-                }
-                for &f in af {
-                    my_data.features[f as usize].active = true;
-                }
-                let mut tree = Tree::new();
-                tree.root = my_data.train(feature_vector_sampling, i as i32, debug_name, 0, max_depth, &mut tree, training_scheme).map_err(|e| format!("Error training tree {i}: {e}"))?;
-                Ok(tree)
-            }).collect()
-        })
+        let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, &self.rows, &self.features, self.bucket_memory.clone(), &self.fs).map_err(|e| format!("Error training partition {debug_name}: {e}"))?;
+        trainer.train_partitioned(feature_vector_sampling, debug_name, features_active).map_err(|e| format!("Error training partition {debug_name}: {e}"))
     }
 }
 

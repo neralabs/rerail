@@ -331,6 +331,83 @@ pub fn delta_files(programs: &[(String, String)], t: rs::Target) -> Result<(File
     Ok((files, wide.into_iter().collect()))
 }
 
+/// The files of `rerail-ukl-rust`'s `forest` / `forest_avx2` / `forest_avx512` (the CPU device's AOT Rust for
+/// `randomforest_kernels_ukl.h` specialized for SIMD width `w`): each selected kernel's module, what they share
+/// (`rs::share_parts`), and `mod.rs` keyed by `delta_digest(text)`.
+pub fn forest_files(path: &str, text: &str, w: u32, t: rs::Target, names: &[&str]) -> Result<Files, Error> {
+    let prog = program(&preprocess().file(path, text), path)?;
+    let mut jobs: Vec<usize> = Vec::with_capacity(names.len());
+    for &name in names {
+        let k = prog.kernel(name).ok_or_else(|| Error(format!("forest_files: no kernel {name}")))?;
+        jobs.push(k as usize);
+    }
+    let made = par_map(&mut jobs, |&mut k| {
+        let f = &prog.funcs[k];
+        let vk = vector::vectorize(&prog, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?;
+        Ok::<_, Error>((f.name.clone(), vk))
+    });
+    let mut kernels: Vec<(String, vector::Kernel)> = Vec::with_capacity(made.len());
+    for m in made {
+        kernels.push(m?);
+    }
+    let all: Vec<(&lower::Program, &vector::Kernel)> = kernels.iter().map(|(_, vk)| (&prog, vk)).collect();
+    let lib = rsa::library(&all, rsa::INLINED_VALUES, false)?;
+    let mut idxs: Vec<usize> = (0..kernels.len()).collect();
+    let mut ssas = par_map(&mut idxs, |&mut j| rsa::kernel_ssa(&prog, &kernels[j].1, w, t, &lib, false));
+    let mut pre = weave::Refuted::new();
+    loop {
+        let got = par_map(&mut ssas, |s| s.as_ref().map(|s| weave::refuted(s, &pre)).unwrap_or_default());
+        let n = pre.len();
+        pre.extend(got.into_iter().flatten());
+        if pre.len() == n {
+            break;
+        }
+    }
+    let mut jobs: Vec<(usize, Result<ssa::Ssa, Error>)> = idxs.into_iter().zip(ssas).collect();
+    let written = par_map(&mut jobs, |(j, s)| {
+        let s = s.as_mut().map_err(|e| Error(e.0.clone()))?;
+        weave::weave(s, &pre);
+        rsa::kernel_text(&prog, &kernels[*j].1, w, t, s, false)
+    });
+    let mut files: Vec<(String, String)> = Vec::with_capacity(kernels.len());
+    let (mut mods, mut arms) = (String::new(), String::new());
+    for ((name, _), rust) in kernels.iter().zip(written) {
+        let rust = rust.map_err(|e| Error(format!("{name}: {}", e.0)))?;
+        let rust = rust.replacen(
+            "`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes",
+            "`UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes",
+            1,
+        );
+        mods.push_str(&format!("mod {name};\n"));
+        arms.push_str(&format!("            (\"{name}\", {name}::{name}_w{w} as Kernel),\n"));
+        files.push((name.clone(), rust));
+    }
+    let doc = "//! What the random-forest kernels (`mod.rs`) share, each once: their prelude and shared instances\n\
+               //! (`rs::share_parts`). Written by `rerail-forest`'s tests: do not edit;\n\
+               //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.\n";
+    let (shared, kernels_out) = rs::share_parts(&files, "shared", doc, SHARED_PART_BYTES).map_err(|e| Error(e.0))?;
+    let mut out_files: Vec<(String, String)> = kernels_out.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)).collect();
+    let mods = format!("{}{mods}", shared.iter().map(|(m, _)| format!("mod {m};\n")).collect::<String>());
+    out_files.extend(shared.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)));
+    let d = delta_digest(text);
+    let index = format!(
+        "//! Random-forest UKL kernels as AOT SIMD Rust ({w} lanes, {t:?}), written by `rerail-forest`'s tests: do not edit;\n\
+         //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes them again.\n\
+         \n\
+         use crate::Kernel;\n\
+         \n\
+         {mods}\n\
+         /// The digest (`crate::digest` of `ukl_cpu_text({w})`, no defines) these kernels were written from.\n\
+         pub const DIGEST: u64 = {d:#018x};\n\
+         \n\
+         /// The forest kernels of digest `d`, each its name and Rust; none for another.\n\
+         pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    if d == DIGEST {{\n        vec![\n{arms}        ]\n    }} else {{\n        Vec::new()\n    }}\n}}\n"
+    );
+    out_files.push(("mod.rs".into(), index));
+    let out_files = out_files.into_iter().map(|(f, text)| (f, rs::for_target(&text, t))).collect();
+    Ok(out_files)
+}
+
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.
 pub fn c_tape(source: &Source) -> Result<Tape, Error> {
     let x = &source.expanded;

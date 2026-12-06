@@ -13,7 +13,7 @@ use crate::code::HEADER;
 use crate::k::{M, View};
 use crate::lower::Program;
 use crate::ops;
-use crate::run::{Arg, Launch, W};
+use crate::run::{Arg, ArgRef, Launch, W};
 use crate::vector::Kernel;
 
 type R<T> = Result<T, Error>;
@@ -80,6 +80,8 @@ struct Slot {
     /// The SIMD groups' exchange areas (two halves of `cl::XHALF` bytes each), for chunks.
     xbufs: Vec<u128>,
     shared: Vec<u128>,
+    /// Per-slot argument table (copy of launch `argv`, with `Arg::Local` entries pointing into this slot's `shared`).
+    argv: Vec<u64>,
     g: Vec<Sg>,
     agreed: Agreed,
     group: [u32; 3],
@@ -164,9 +166,21 @@ fn width() -> u32 {
 /// The most threads a group has in each dimension: the compiled code bounds a thread's id by it (`cl`'s `bound`).
 pub const MAX_DIM: u32 = 65_535;
 
+/// The SIMD-group lane specialization (`1, 2, 4, 8, 16, 32`) for a launch's threadgroup `block`:
+/// a group with `threads <= 8` never needs a 32-lane SIMD group, and `threads == 1` compiles scalar.
+pub fn sg_lanes_for(block: [u32; 3]) -> u32 {
+    let threads = block.iter().map(|&b| b as usize).product::<usize>();
+    threads.clamp(1, W).next_power_of_two() as u32
+}
+
 /// Kernel `k`'s SSA compiled: on its first launch, then kept with it.
 pub fn compiled<'k>(p: &Program, k: &'k Kernel) -> R<&'k Compiled> {
-    compiled_kept(p, k, || None, |_| {})
+    compiled_kept_sg(p, k, 32, || None, |_| {})
+}
+
+/// Kernel `k`'s SSA compiled for a SIMD group of `sg_lanes` lanes (`1, 2, 4, 8, 16, 32`).
+pub fn compiled_sg<'k>(p: &Program, k: &'k Kernel, sg_lanes: u32) -> R<&'k Compiled> {
+    compiled_kept_sg(p, k, sg_lanes, || None, |_| {})
 }
 
 /// The inlining budget the CPU's JIT uses (`RERAIL_UKL_JIT_INLINE`), else `rsa::JIT_INLINED_VALUES`.
@@ -228,34 +242,41 @@ pub fn kernel_digest(p: &Program, k: &Kernel) -> String {
 
 /// The same, from its kept form (`cl::load`), which `kept` reads back, else compiled, its kept form given to `keep`.
 pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
-    k.cl.get_or_init(|| {
-        if let Some(c) = kept().and_then(|b| cl::load(&b)) {
-            return Ok(c);
-        }
-        let t = std::time::Instant::now();
-        // The compiler's own calls, as an optimizing compiler's inliner chooses them (`rsa::jit_ssa`): a function
-        // the source leaves inline is a call where its copies, at every call, would come to more than the budget
-        // (`kept_inline`), or where the kernel would be too large to compile with it inlined.
-        let ssa = crate::rsa::jit_ssa(p, k, kept_inline()).map_err(|e| e.0)?;
-        // A development hook: the SSA the JIT compiles, to the directory `RERAIL_UKL_VEC_SSA` names (as the tests'
-        // `ssa_of` writes theirs).
-        if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
-            let _ = std::fs::write(format!("{dir}/{}.ssa", k.name), ssa.listing());
-        }
-        let st = t.elapsed().as_secs_f64();
-        let (c, bytes) = cl::compile(&ssa, &k.name, width(), &places()).map_err(|e| e.0)?;
-        if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
-            let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
-            let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
-            eprintln!("COMPILE {}: SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
-        }
-        if let Some(b) = bytes {
-            keep(&b);
-        }
-        Ok(c)
-    })
-    .as_ref()
-    .map_err(|e| Error(format!("{}: {e}", k.name)))
+    compiled_kept_sg(p, k, 32, kept, keep)
+}
+
+/// `compiled_kept`, specialized for a SIMD group of `sg_lanes` lanes (`1, 2, 4, 8, 16, 32`).
+pub fn compiled_kept_sg<'k>(p: &Program, k: &'k Kernel, sg_lanes: u32, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
+    let sg_lanes = sg_lanes.clamp(1, 32).next_power_of_two();
+    k.cl_slot(sg_lanes)
+        .get_or_init(|| {
+            if let Some(c) = kept().and_then(|b| cl::load(&b)) {
+                return Ok(c);
+            }
+            let t = std::time::Instant::now();
+            // The compiler's own calls, as an optimizing compiler's inliner chooses them (`rsa::jit_ssa`): a function
+            // the source leaves inline is a call where its copies, at every call, would come to more than the budget
+            // (`kept_inline`), or where the kernel would be too large to compile with it inlined.
+            let ssa = crate::rsa::jit_ssa(p, k, kept_inline()).map_err(|e| e.0)?;
+            // A development hook: the SSA the JIT compiles, to the directory `RERAIL_UKL_VEC_SSA` names (as the tests'
+            // `ssa_of` writes theirs).
+            if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
+                let _ = std::fs::write(format!("{dir}/{}.ssa", k.name), ssa.listing());
+            }
+            let st = t.elapsed().as_secs_f64();
+            let (c, bytes) = cl::compile_sg(&ssa, &k.name, width(), sg_lanes, &places()).map_err(|e| e.0)?;
+            if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
+                let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
+                let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
+                eprintln!("COMPILE {} (sg={sg_lanes}): SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
+            }
+            if let Some(b) = bytes {
+                keep(&b);
+            }
+            Ok(c)
+        })
+        .as_ref()
+        .map_err(|e| Error(format!("{}: {e}", k.name)))
 }
 
 /// The width a kernel compiled for this process runs at, for its kept form's key.
@@ -277,6 +298,18 @@ pub fn run(p: &Program, k: &Kernel, args: &[Arg], launch: Launch) -> R<()> {
 
 /// Runs `k` over `launch`'s grid, fanning out non-waiting (`!waits`) launches across `par` when given.
 pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par: Option<ParMap<'_>>) -> R<()> {
+    let refs: Vec<ArgRef<'_>> = args
+        .iter()
+        .map(|a| match a {
+            Arg::Bytes(b) => ArgRef::Bytes(b.as_slice()),
+            Arg::Local(o) => ArgRef::Local(*o),
+        })
+        .collect();
+    run_with_pool_ref(p, k, &refs, launch, par)
+}
+
+/// Zero-allocation variant of `run_with_pool`, borrowing each argument's bytes directly.
+pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: Launch, par: Option<ParMap<'_>>) -> R<()> {
     let Launch { grid, block, local, resident, .. } = launch;
     let cv = View::new(&k.code);
     let words = cv.p(0);
@@ -300,7 +333,14 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
     if let Some(res) = try_ukl_library_fast_path(k, args, &launch) {
         return res;
     }
-    let c = compiled(p, k)?;
+    let sg_lanes = sg_lanes_for(block);
+    let c = if let Some(res) = k.cl_slot(sg_lanes).get() {
+        res.as_ref().map_err(|e| Error(format!("{}: {e}", k.name)))?
+    } else if let Some(res) = k.cl.get() {
+        res.as_ref().map_err(|e| Error(format!("{}: {e}", k.name)))?
+    } else {
+        compiled_sg(p, k, sg_lanes)?
+    };
     let threads = block.iter().map(|&b| b as usize).product::<usize>();
     let nsg = threads.div_ceil(W);
     let frame = frame_bytes.next_multiple_of(16) * W;
@@ -308,43 +348,67 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
     if groups == 0 {
         return Ok(());
     }
-    // An aggregate argument's bytes, at its type's size.
-    let aggs: Vec<Vec<u8>> = args
-        .iter()
-        .enumerate()
-        .map(|(j, a)| match a {
-            Arg::Bytes(b) if M(params[2 * j + 1]).is_agg() => {
-                let mut x = b.clone();
-                x.resize(M(params[2 * j + 1]).bytes() as usize, 0);
-                x
-            }
-            _ => Vec::new(),
-        })
-        .collect();
-    // The arguments as the compiled code reads a kernel's (a `u64` each, as its type holds it).
-    let argv: Vec<u64> = args
-        .iter()
-        .enumerate()
-        .map(|(j, a)| {
+    let has_agg = args.iter().enumerate().any(|(j, a)| matches!(a, ArgRef::Bytes(_)) && M(params[2 * j + 1]).is_agg());
+    let has_local = args.iter().any(|a| matches!(a, ArgRef::Local(_)));
+    let aggs: Vec<Vec<u8>> = if has_agg {
+        args.iter()
+            .enumerate()
+            .map(|(j, a)| match a {
+                ArgRef::Bytes(b) if M(params[2 * j + 1]).is_agg() => {
+                    let mut x = b.to_vec();
+                    x.resize(M(params[2 * j + 1]).bytes() as usize, 0);
+                    x
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Stack-inline `argv` up to 24 parameters (zero heap allocation on the common path).
+    const INLINE_ARGV: usize = 24;
+    let mut stack_argv = [0u64; INLINE_ARGV];
+    let mut heap_argv = Vec::new();
+    let argv_slice: &[u64] = if args.len() <= INLINE_ARGV {
+        for (j, a) in args.iter().enumerate() {
             let m = M(params[2 * j + 1]);
-            match a {
-                Arg::Bytes(b) if !m.is_agg() => {
+            stack_argv[j] = match a {
+                ArgRef::Bytes(b) if !m.is_agg() => {
                     let mut x = [0u8; 8];
                     let n = b.len().min(8);
                     x[..n].copy_from_slice(&b[..n]);
                     ops::norm(m, u64::from_le_bytes(x))
                 }
-                // An aggregate's bytes (its type's, padded), where the code reads a read-only one.
-                Arg::Bytes(_) => aggs[j].as_ptr() as u64,
-                _ => 0,
-            }
-        })
-        .collect();
+                ArgRef::Bytes(_) => aggs[j].as_ptr() as u64,
+                ArgRef::Local(_) => 0,
+            };
+        }
+        &stack_argv[..args.len()]
+    } else {
+        heap_argv.reserve(args.len());
+        for (j, a) in args.iter().enumerate() {
+            let m = M(params[2 * j + 1]);
+            heap_argv.push(match a {
+                ArgRef::Bytes(b) if !m.is_agg() => {
+                    let mut x = [0u8; 8];
+                    let n = b.len().min(8);
+                    x[..n].copy_from_slice(&b[..n]);
+                    ops::norm(m, u64::from_le_bytes(x))
+                }
+                ArgRef::Bytes(_) => aggs[j].as_ptr() as u64,
+                ArgRef::Local(_) => 0,
+            });
+        }
+        &heap_argv
+    };
     let waits = c.waits;
+    let yields = c.yields;
+    let needs_frame_params = c.needs_frame_params;
+    let shared_bytes = own + local;
     let (bx, by) = (block[0].max(1), block[1].max(1));
     let xhalf = cl::XHALF as usize;
     // A chunked kernel's SIMD group runs on a copy of its frame for each chunk (`cl::Places::cframe`).
-    let copies = if c.chunked { W / c.width as usize } else { 1 };
+    let copies = if c.chunked { (c.sg_lanes / c.width) as usize } else { 1 };
     // A chunked kernel's SIMD groups' exchange areas (`cl::Cg::split`).
     let xwords = if c.chunked { 2 * xhalf / 16 } else { 0 };
     let live = |s: usize| {
@@ -379,37 +443,57 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
                 }
             })
             .collect();
-        Slot { _frames: frames, xbufs, shared: vec![0u128; (own + local).div_ceil(16) as usize + 1], g, agreed: HashMap::new(), group: [0; 3], busy: false }
+        Slot { _frames: frames, xbufs, shared: vec![0u128; shared_bytes.div_ceil(16) as usize + 1], argv: Vec::new(), g, agreed: HashMap::new(), group: [0; 3], busy: false }
     };
     let entry = c.entry;
     let init_slot = |sl: &mut Slot, at: usize, envp: u64, with_fibers: bool| {
         let (gx, gy) = (grid[0] as usize, grid[1] as usize);
         sl.group = [(at % gx) as u32, (at / gx % gy) as u32, (at / (gx * gy)) as u32];
-        sl.agreed.clear();
-        sl.shared.fill(0);
-        sl.xbufs.fill(0);
+        if !sl.agreed.is_empty() {
+            sl.agreed.clear();
+        }
+        if shared_bytes != 0 {
+            sl.shared.fill(0);
+        }
+        if c.chunked {
+            sl.xbufs.fill(0);
+        }
         let sh = sl.shared.as_mut_ptr() as u64;
+        let argv_ptr = if has_local {
+            sl.argv.clear();
+            sl.argv.extend_from_slice(argv_slice);
+            for (j, a) in args.iter().enumerate() {
+                if let ArgRef::Local(o) = *a {
+                    sl.argv[j] = sh + own + o;
+                }
+            }
+            sl.argv.as_ptr() as u64
+        } else {
+            argv_slice.as_ptr() as u64
+        };
         for sg in sl.g.iter_mut() {
             let mask = live(sg.index as usize);
             sg.env = envp;
             sg.live = mask;
-            sg.args = argv.as_ptr() as u64;
+            sg.args = argv_ptr;
             (sg.xpar, sg.failed) = (0, 0);
             (sg.done, sg.wait, sg.entry) = (false, Wait::Run, Some(entry));
-            for (j, a) in args.iter().enumerate() {
-                let (off, m) = (u64::from(params[2 * j]), M(params[2 * j + 1]));
-                let base = sg.frame + off * W as u64;
-                let local;
-                let b: &[u8] = match a {
-                    Arg::Bytes(b) => b,
-                    Arg::Local(o) => {
-                        local = (sh + own + o).to_le_bytes();
-                        &local
+            if needs_frame_params {
+                for (j, a) in args.iter().enumerate() {
+                    let (off, m) = (u64::from(params[2 * j]), M(params[2 * j + 1]));
+                    let base = sg.frame + off * W as u64;
+                    let local_bytes;
+                    let b: &[u8] = match a {
+                        ArgRef::Bytes(b) => b,
+                        ArgRef::Local(o) => {
+                            local_bytes = (sh + own + o).to_le_bytes();
+                            &local_bytes
+                        }
+                    };
+                    // SAFETY: the parameter's places in the lanes' frame (each chunk's copy), its type's bytes each.
+                    for k in 0..copies as u64 {
+                        unsafe { fill(base + k * frame as u64, m.bytes() as usize, b, mask) };
                     }
-                };
-                // SAFETY: the parameter's places in the lanes' frame (each chunk's copy), its type's bytes each.
-                for k in 0..copies as u64 {
-                    unsafe { fill(base + k * frame as u64, m.bytes() as usize, b, mask) };
                 }
             }
             if with_fibers {
@@ -421,81 +505,151 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         }
         sl.busy = true;
     };
-    // Non-waiting kernels (`!waits`: no barriers, no yields) have independent threadgroups, so large launches fan out
-    // across cores on the caller's pool, each worker keeping a single thread-local Slot.
-    if !waits && groups >= PAR_GROUPS && let Some(par_for) = par {
+    // Ultra-fast inner range runner for independent single-SIMD-group register-only kernels (zero shared mem,
+    // zero frame-param fills, zero fibers): initializes `Sg` once outside the loop and updates only `env.group`.
+    let fast_single_sg = !waits && !yields && !c.chunked && !needs_frame_params && shared_bytes == 0 && !has_local && nsg == 1;
+    let run_range_in = |range: std::ops::Range<usize>, sl: &mut Slot| -> R<()> {
+        let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
+        let mut env = Env {
+            data: p.data().as_ptr() as u64,
+            shared: sl.shared.as_mut_ptr() as u64,
+            grid,
+            block,
+            group: [0; 3],
+            _pad: 0,
+            scratch: 0,
+            helpers: [
+                h_bar as *const () as u64,
+                h_yield as *const () as u64,
+                h_agree as *const () as u64,
+                h_fail as *const () as u64,
+                h_copy as *const () as u64,
+                h_zero as *const () as u64,
+                h_clock as *const () as u64,
+            ],
+            // SAFETY: `cx` lives until this call returns.
+            cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
+            scratch_mem: [0; 4],
+        };
+        let env_ptr: *mut Env = &raw mut env;
+        unsafe { (*env_ptr).scratch = (*env_ptr).scratch_mem.as_mut_ptr() as u64 };
+        let envp = env_ptr as u64;
+        if fast_single_sg {
+            let sg = &mut sl.g[0];
+            sg.env = envp;
+            sg.live = live(0);
+            sg.args = argv_slice.as_ptr() as u64;
+            sg.xpar = 0;
+            sg.entry = Some(entry);
+            let sgp = sg as *mut Sg;
+            if grid[1] == 1 && grid[2] == 1 {
+                for at in range {
+                    // SAFETY: `env` and `sg` stay pinned in place on stack / `sl` for the duration of the loop.
+                    unsafe {
+                        (*env_ptr).group = [at as u32, 0, 0];
+                        (*sgp).failed = 0;
+                        entry(sgp as *mut u8);
+                        if (*sgp).failed != 0 {
+                            if let Some(e) = cx.fault.borrow_mut().take() {
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let (gx, gy) = (grid[0] as usize, grid[1] as usize);
+                for at in range {
+                    unsafe {
+                        (*env_ptr).group = [(at % gx) as u32, (at / gx % gy) as u32, (at / (gx * gy)) as u32];
+                        (*sgp).failed = 0;
+                        entry(sgp as *mut u8);
+                        if (*sgp).failed != 0 {
+                            if let Some(e) = cx.fault.borrow_mut().take() {
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        for at in range {
+            init_slot(sl, at, envp, waits);
+            unsafe {
+                (*env_ptr).shared = sl.shared.as_mut_ptr() as u64;
+                (*env_ptr).group = sl.group;
+            }
+            std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+            let ended = if waits { group_run(&cx, &mut sl.g) } else { group_calls(&cx, &mut sl.g) };
+            std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
+            sl.busy = false;
+            ended?;
+        }
+        Ok(())
+    };
+    // Non-yielding kernels (`!yields`: no cross-group polls; threadgroup barriers are strictly intra-group) have
+    // independent threadgroups, so launches fan out across cores on the caller's pool, each worker keeping a
+    // thread-local Slot.
+    let should_par = !yields && groups >= 2 && (groups >= PAR_GROUPS || groups * threads >= 256);
+    if should_par && let Some(par_for) = par {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, Ordering};
         let aborted = AtomicBool::new(false);
         let first_err: Mutex<Option<Error>> = Mutex::new(None);
-        let par_shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, 1, copies];
+        let par_shape = [nsg, frame, shared_bytes as usize, threads, bx as usize, by as usize, 1, copies];
+        let grain = if groups < 64 { 1 } else { (groups / 128).clamp(PAR_GRAIN, 64) };
         let _keep_aggs = &aggs;
-        par_for(groups, PAR_GRAIN, &|range| {
+        par_for(groups, grain, &|range| {
             if aborted.load(Ordering::Relaxed) {
                 return;
             }
-            let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
-            let mut env = Box::new(Env {
-                data: p.data().as_ptr() as u64,
-                shared: 0,
-                grid,
-                block,
-                group: [0; 3],
-                _pad: 0,
-                scratch: 0,
-                helpers: [
-                    h_bar as *const () as u64,
-                    h_yield as *const () as u64,
-                    h_agree as *const () as u64,
-                    h_fail as *const () as u64,
-                    h_copy as *const () as u64,
-                    h_zero as *const () as u64,
-                    h_clock as *const () as u64,
-                ],
-                // SAFETY: `cx` lives until this chunk finishes.
-                cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
-                scratch_mem: [0; 4],
-            });
-            env.scratch = env.scratch_mem.as_mut_ptr() as u64;
-            let envp = &mut *env as *mut Env as u64;
-            let mut slots = SLOTS.with(|c| {
-                let mut c = c.borrow_mut();
-                let at = c.iter().position(|e| e.0 == par_shape)?;
-                Some(c.remove(at).1)
-            }).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![make_slot()]);
-            let sl = &mut slots[0];
-            for at in range {
-                if aborted.load(Ordering::Relaxed) {
-                    break;
-                }
-                init_slot(sl, at, envp, false);
-                (env.shared, env.group) = (sl.shared.as_mut_ptr() as u64, sl.group);
-                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
-                let ended = group_calls(&cx, &mut sl.g);
-                std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
-                sl.busy = false;
-                if let Err(e) = ended {
-                    aborted.store(true, Ordering::Relaxed);
-                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.is_none() {
-                        *guard = Some(e);
-                    }
-                    break;
-                }
-            }
+            let mut slots = SLOTS
+                .with(|c| {
+                    let mut c = c.borrow_mut();
+                    let at = c.iter().position(|e| e.0 == par_shape)?;
+                    Some(c.remove(at).1)
+                })
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| vec![make_slot()]);
+            let res = run_range_in(range, &mut slots[0]);
             SLOTS.with(|c| {
                 let mut c = c.borrow_mut();
                 c.insert(0, (par_shape, slots));
                 c.truncate(KEPT_SHAPES);
             });
+            if let Err(e) = res {
+                aborted.store(true, Ordering::Relaxed);
+                let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_none() {
+                    *guard = Some(e);
+                }
+            }
         });
         if let Some(e) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(e);
         }
         return Ok(());
     }
+    if !yields {
+        let par_shape = [nsg, frame, shared_bytes as usize, threads, bx as usize, by as usize, 1, copies];
+        let mut slots = SLOTS
+            .with(|c| {
+                let mut c = c.borrow_mut();
+                let at = c.iter().position(|e| e.0 == par_shape)?;
+                Some(c.remove(at).1)
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![make_slot()]);
+        let result = run_range_in(0..groups, &mut slots[0]);
+        SLOTS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.insert(0, (par_shape, slots));
+            c.truncate(KEPT_SHAPES);
+        });
+        return result;
+    }
     let cx = Cx { p, kernel: &k.name, agreed: RefCell::new(HashMap::new()), fault: RefCell::new(None) };
-    let mut env = Box::new(Env {
+    let mut env = Env {
         data: p.data().as_ptr() as u64,
         shared: 0,
         grid,
@@ -515,10 +669,11 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
         // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
         cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
         scratch_mem: [0; 4],
-    });
-    env.scratch = env.scratch_mem.as_mut_ptr() as u64;
-    let envp = &mut *env as *mut Env as u64;
-    let shape = [nsg, frame, (own + local) as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
+    };
+    let env_ptr: *mut Env = &raw mut env;
+    unsafe { (*env_ptr).scratch = (*env_ptr).scratch_mem.as_mut_ptr() as u64 };
+    let envp = env_ptr as u64;
+    let shape = [nsg, frame, shared_bytes as usize, threads, bx as usize, by as usize, resident.clamp(1, groups), copies];
     let kept = SLOTS.with(|c| {
         let mut c = c.borrow_mut();
         let at = c.iter().position(|e| e.0 == shape)?;
@@ -540,7 +695,10 @@ pub fn run_with_pool(p: &Program, k: &Kernel, args: &[Arg], launch: Launch, par:
                     next += 1;
                 }
                 any = true;
-                (env.shared, env.group) = (sl.shared.as_mut_ptr() as u64, sl.group);
+                unsafe {
+                    (*env_ptr).shared = sl.shared.as_mut_ptr() as u64;
+                    (*env_ptr).group = sl.group;
+                }
                 std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
                 let ended = if waits { group_run(&cx, &mut sl.g) } else { group_calls(&cx, &mut sl.g) };
                 std::mem::swap(&mut *cx.agreed.borrow_mut(), &mut sl.agreed);
@@ -761,16 +919,16 @@ unsafe extern "C" fn h_zero(to: u64, n: u64) {
 // A6: Automatic CPU UKL library kernel fast paths (SME2 / AVX-512 / SVE2 / NEON)
 // ============================================================================
 
-fn arg_u64(a: &Arg) -> Option<u64> {
-    let Arg::Bytes(b) = a else { return None };
+fn arg_u64(a: &ArgRef<'_>) -> Option<u64> {
+    let ArgRef::Bytes(b) = a else { return None };
     if b.len() < 8 {
         return None;
     }
     Some(u64::from_le_bytes(b[..8].try_into().ok()?))
 }
 
-fn arg_u32_at(a: &Arg, off: usize) -> Option<u32> {
-    let Arg::Bytes(b) = a else { return None };
+fn arg_u32_at(a: &ArgRef<'_>, off: usize) -> Option<u32> {
+    let ArgRef::Bytes(b) = a else { return None };
     if b.len() < off + 4 {
         return None;
     }
@@ -780,7 +938,7 @@ fn arg_u32_at(a: &Arg, off: usize) -> Option<u32> {
 /// Intercepts standard UKL library kernels (`ukl/scan.h`, `ukl/compact.h`, `ukl/histogram.h`) on
 /// the CPU execution path and runs them directly via `rerail_ukl_lanes::wide_ops` / `sve2` / `x86`
 /// (Apple SME2 512-bit, AVX-512, SVE2, NEON), returning `None` for any non-matching kernel/shape.
-fn try_ukl_library_fast_path(k: &Kernel, args: &[Arg], launch: &Launch) -> Option<R<()>> {
+fn try_ukl_library_fast_path(k: &Kernel, args: &[ArgRef<'_>], launch: &Launch) -> Option<R<()>> {
     if launch.grid[1] != 1 || launch.grid[2] != 1 || launch.block[1] != 1 || launch.block[2] != 1 {
         return None;
     }

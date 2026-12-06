@@ -138,6 +138,13 @@ impl Keeper {
         self.failed.get_or_insert_with(|| why.into());
     }
 
+    /// Records an unchanged file already counted under the same content and key (served via `CorpusMemoLayer`) as seen.
+    pub fn mark_seen(&mut self, path: &str) {
+        if self.failed.is_none() {
+            self.seen.insert(path.to_owned());
+        }
+    }
+
     /// File `path`'s rows in this run (`entry`, under `content`, its document `key`): counted in if its content is new to the keeper,
     /// the content it counted before counted out first (read back by `old`).
     pub fn file(&mut self, path: &str, content: Option<memo::Content>, key: i64, entry: &memo::Entry, old: &dyn Fn(memo::Content, i64) -> Option<memo::Entry>) {

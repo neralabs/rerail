@@ -32,6 +32,6 @@ pub unsafe fn intern_scan_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (6, 2048, 8, true, true), (7, 2304, 8, true, true), (8, 2560, 8, true, true), (9, 2816, 8, true, true), (10, 3072, 8, true, true), (12, 3584, 8, true, true), (13, 3840, 8, true, true), (14, 4096, 8, true, true), (18, 5120, 8, true, true), (19, 5376, 8, true, true), (20, 5632, 8, true, true), (22, 6144, 8, true, true), (26, 7168, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i23943b3755474b71(cx);
+		i78fbfeabefb2ea3b(cx);
 	}
 }

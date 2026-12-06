@@ -615,3 +615,265 @@ impl<'a> View<'a> {
         self.state().changed_parts_since(b.as_ref(), out)
     }
 }
+
+/// Writes a single-layer committed `Layer` block (decision 0736, `Encoding::Open`) from `n` rows accessed via
+/// `get_cell(row, col)`.
+///
+/// - When `path` is `Some(p)`, writes to a sibling temporary file, freezes (truncating to exact used bytes), and
+///   atomically renames to `p` (`Placement::KeptFile`).
+/// - When `path` is `None`, allocates an anonymous block and freezes it in memory (`Placement::RunBlock`).
+/// - When `already_sorted` is `false`, sorts row indices into `shape.order` (which starts with `shape.partition` if
+///   partitioned) and deduplicates identical adjacent rows so the layer obeys canonical set semantics.
+/// - Populates `parts(part, digest, added, gone=0, first, kills_at=0)`, column `ColStats`, column `SketchW` sketches,
+///   `head.digest`/`head.state_digest`, and (when `build_indexes` is `true`) every `Hash`, `Order`, and `Bloom` index
+///   declared on `shape`.
+/// Wrapping-sum row hash used by `LayerHead::digest` and `LayerHead::state_digest`.
+#[inline]
+pub fn row_digest(cells: impl IntoIterator<Item = i64>) -> u64 {
+    rerail_delta_core::hash::row_digest(cells.into_iter())
+}
+
+pub fn write_open_layer(
+    path: Option<&std::path::Path>,
+    shape: &Shape,
+    n: usize,
+    already_sorted: bool,
+    build_indexes: bool,
+    get_cell: &(impl Fn(usize, usize) -> i64 + Sync),
+) -> Result<crate::block::Frozen, String> {
+    use crate::block::{Block, PAGE, kind};
+    use crate::bloom::BloomW;
+    use crate::relation::{RelationW, layer_write};
+    use rerail_delta_core::hash::row_digest;
+    use rerail_delta_core::pod::set_word;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    if shape.encoding != Encoding::Open {
+        return Err(format!("write_open_layer requires Encoding::Open, got {:?}", shape.encoding));
+    }
+    let shape_w = shape.encode()?;
+    let arity = shape.columns.len();
+    let order_cols = &shape.order;
+    let part_col = shape.partition.map(usize::from);
+
+    // Order (and deduplicate when unsorted) row indices into `shape.order`.
+    let row_ids: Option<Vec<u32>> = if already_sorted || n <= 1 {
+        None
+    } else {
+        let mut ids: Vec<u32> = (0..n as u32).collect();
+        ids.sort_unstable_by(|&a, &b| {
+            for &c in order_cols {
+                let c = c as usize;
+                match get_cell(a as usize, c).cmp(&get_cell(b as usize, c)) {
+                    std::cmp::Ordering::Equal => {}
+                    ord => return ord,
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        ids.dedup_by(|a, b| (0..arity).all(|c| get_cell(*a as usize, c) == get_cell(*b as usize, c)));
+        Some(ids)
+    };
+    let live_n = row_ids.as_ref().map_or(n, Vec::len);
+    let src_row = |i: usize| -> usize { row_ids.as_ref().map_or(i, |ids| ids[i] as usize) };
+
+    // Pre-scan partition runs `(part, digest, added, first)` in canonical order.
+    let mut part_entries: Vec<(i64, u64, u32, u32)> = Vec::new();
+    if live_n > 0 {
+        if let Some(pc) = part_col {
+            let mut cur_part = get_cell(src_row(0), pc);
+            let mut cur_first = 0u32;
+            let mut cur_added = 0u32;
+            let mut cur_digest = 0u64;
+            for i in 0..live_n {
+                let r = src_row(i);
+                let p = get_cell(r, pc);
+                if p != cur_part {
+                    part_entries.push((cur_part, cur_digest, cur_added, cur_first));
+                    cur_part = p;
+                    cur_first = i as u32;
+                    cur_added = 0;
+                    cur_digest = 0;
+                }
+                let d = row_digest((0..arity).map(|c| get_cell(r, c)));
+                cur_digest = cur_digest.wrapping_add(d);
+                cur_added += 1;
+            }
+            part_entries.push((cur_part, cur_digest, cur_added, cur_first));
+        } else {
+            let mut total_digest = 0u64;
+            for i in 0..live_n {
+                let r = src_row(i);
+                total_digest = total_digest.wrapping_add(row_digest((0..arity).map(|c| get_cell(r, c))));
+            }
+            part_entries.push((0, total_digest, live_n as u32, 0));
+        }
+    }
+    let n_parts = part_entries.len();
+
+    // Size block generously; `Block::freeze()` trims the mapping/file to exact used bytes.
+    let width_bytes: usize = (0..arity).map(|c| shape_w.width(c)).sum();
+    let row_chunk_bytes = live_n.max(1).next_power_of_two() * width_bytes.max(8) * 2;
+    let index_bytes = if build_indexes {
+        layer_room(&shape_w, live_n)
+    } else {
+        (1 << 20) + n_parts * 64 + arity * (64 << 10)
+    };
+    let reserved = (BODY_AT + LAYER_BODY + row_chunk_bytes + index_bytes + PAGE).next_multiple_of(PAGE);
+
+    let tmp_path = path.map(|p| {
+        let mut name = p.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".tmp.{}.{:?}", std::process::id(), std::thread::current().id()));
+        p.with_file_name(name)
+    });
+    if let Some(p) = path
+        && let Some(parent) = p.parent()
+    {
+        crate::mapped::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let block = match &tmp_path {
+        Some(tmp) => Block::file(tmp, kind::FACTS, reserved).map_err(|e| format!("{}: {e}", tmp.display()))?,
+        None => Block::anon(kind::FACTS, reserved),
+    };
+    // Reserve reference table and `LayerHead` body exactly as `delta_exec::Directory::adopt_new`.
+    let (refs, fresh_refs) = block.try_alloc_fresh(BODY_AT - crate::gens::REFS_AT, 64).ok_or("layer block: no room for reference table")?;
+    assert_eq!(refs, crate::gens::REFS_AT);
+    let (body_at, fresh_body) = block.try_alloc_fresh(LAYER_BODY, 64).ok_or("layer block: no room for LayerHead")?;
+    assert_eq!(body_at, BODY_AT);
+    unsafe {
+        block.zero_where_used(refs, BODY_AT - crate::gens::REFS_AT, fresh_refs);
+        block.zero_where_used(body_at, LAYER_BODY, fresh_body);
+    }
+
+    let block = Arc::new(block);
+    let mut blooms = [0u64; MAX_IX];
+    {
+        let mut pin = crate::region::pin_block(&block, "write_open_layer", true)?;
+        let rp = layer_write::Part::Rows(shape_w);
+        let rows_rel = layer_write::create(&block, rp, live_n, None).ok_or("layer block: no room for rows relation")?;
+        let parts_rel = layer_write::create(&block, layer_write::Part::Parts, n_parts, None).ok_or("layer block: no room for parts relation")?;
+        let gone_rel = layer_write::create(&block, layer_write::Part::Gone, 0, None).ok_or("layer block: no room for gone relation")?;
+        if !layer_write::open_part(&mut pin, rows_rel, rp, live_n, true)
+            || !layer_write::open_part(&mut pin, parts_rel, layer_write::Part::Parts, n_parts, false)
+            || !layer_write::open_part(&mut pin, gone_rel, layer_write::Part::Gone, 0, false)
+        {
+            return Err("layer block: no room for freeze directories".into());
+        }
+        rows_rel.claim_own(&mut pin, live_n as u32).ok_or("layer block: no room for rows data")?;
+        parts_rel.claim_own(&mut pin, n_parts as u32).ok_or("layer block: no room for parts data")?;
+        gone_rel.claim_own(&mut pin, 0).ok_or("layer block: no room for gone data")?;
+
+        for i in 0..live_n {
+            let r = src_row(i);
+            for c in 0..arity {
+                rows_rel.put_own(&mut pin, i as u32, c, get_cell(r, c));
+            }
+        }
+        for (pi, &(part, digest, added, first)) in part_entries.iter().enumerate() {
+            let id = pi as u32;
+            parts_rel.put_own(&mut pin, id, 0, part);
+            parts_rel.put_own(&mut pin, id, 1, digest as i64);
+            parts_rel.put_own(&mut pin, id, 2, i64::from(added));
+            parts_rel.put_own(&mut pin, id, 3, 0);
+            parts_rel.put_own(&mut pin, id, 4, i64::from(first));
+            parts_rel.put_own(&mut pin, id, 5, 0);
+        }
+
+        let own = OwnRows::Open(rows_rel);
+        for c in 0..arity {
+            layer_write::stat(&mut pin, rows_rel, c, &own);
+        }
+        let parts_own = OwnRows::Open(parts_rel);
+        for c in 0..6 {
+            layer_write::stat(&mut pin, parts_rel, c, &parts_own);
+        }
+
+        if build_indexes {
+            let spec = LayerSpec::rows(&shape_w, live_n);
+            let scratch_bytes = (live_n * 32 + (1 << 20)).max(2 << 20);
+            let mut scratch_mem = vec![0u8; scratch_bytes];
+            for x in 0..spec.nkeys() {
+                crate::scratch::Scratch::lend(&mut scratch_mem, |s| {
+                    layer_write::index_part(&mut pin, rows_rel, rp, live_n, x, s, &own);
+                });
+            }
+            layer_write::seal_part(&mut pin, rows_rel, rp, live_n as u32);
+        } else {
+            // Seal with 0 hash indexes (all directories zeroed; `Layer::new` and `InBlock` read directly).
+            layer_write::seal_part(&mut pin, rows_rel, rp, live_n as u32);
+            rows_rel.nindex.store(0, Relaxed);
+        }
+        layer_write::seal_part(&mut pin, parts_rel, layer_write::Part::Parts, n_parts as u32);
+        layer_write::seal_part(&mut pin, gone_rel, layer_write::Part::Gone, 0);
+
+        if build_indexes {
+            let scratch_bytes = (live_n * 16 + (1 << 20)).max(2 << 20);
+            let mut scratch_mem = vec![0u8; scratch_bytes];
+            for x in 0..shape_w.nidx as usize {
+                let (ix_kind, key) = (shape_w.index_kind(x), shape_w.index_key(x));
+                let cols: Vec<u16> = key.iter().map(|&c| u16::from(c)).collect();
+                if ix_kind & IX_BLOOM != 0 {
+                    let at = crate::bloom::Bloom::try_create(&block, bloom_words(live_n)).ok_or("layer block: no room for bloom")?;
+                    let b = crate::bloom::Bloom::in_block(&block, at).ok_or("layer block: bloom")?;
+                    for id in own.ids() {
+                        b.add_hashed(crate::bloom::hash(bloom_key(cols.iter().map(|&c| own.get(id, c as usize)))));
+                    }
+                    blooms[x] = at as u64;
+                } else if ix_kind & IX_ORDER != 0 {
+                    crate::scratch::Scratch::lend(&mut scratch_mem, |s| {
+                        let ids: &mut [u32] = s.take(live_n);
+                        for (k, id) in own.ids().enumerate() {
+                            ids[k] = id;
+                        }
+                        ids.sort_unstable_by(|&p, &q| {
+                            cols.iter()
+                                .map(|&c| own.get(p, c as usize))
+                                .cmp(cols.iter().map(|&c| own.get(q, c as usize)))
+                                .then(p.cmp(&q))
+                        });
+                        let fences: &mut [i64] = s.take(if ix_kind & IX_FENCES != 0 { live_n.div_ceil(crate::order::FENCE) } else { 0 });
+                        for (f, &id) in fences.iter_mut().zip(ids.iter().step_by(crate::order::FENCE)) {
+                            *f = own.get(id, cols[0] as usize);
+                        }
+                        let prints: &mut [u8] = s.take(if ix_kind & IX_PRINTS != 0 { live_n } else { 0 });
+                        for (p, &id) in prints.iter_mut().zip(ids.iter()) {
+                            *p = rerail_delta_core::order::print_vals(cols.iter().map(|&c| own.get(id, c as usize)));
+                        }
+                        rows_rel.add_order(&mut pin, &cols, ids, fences, prints).expect("layer block: room for order");
+                    });
+                }
+            }
+        }
+
+        // Write column sketches so `LayerSource::statistics()` is O(1).
+        let mut work = vec![0u64; rerail_delta_core::sketch::WORK_BYTES.div_ceil(8)];
+        let work_bytes = unsafe { std::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u8>(), work.len() * 8) };
+        for c in 0..arity {
+            work_bytes.fill(0);
+            let mut added = own.ids().map(|id| own.get(id, c));
+            let mut removed = std::iter::empty::<i64>();
+            if !layer_write::sketch_change(&mut pin, rows_rel, c, None, &mut added, &mut removed, work_bytes) {
+                return Err("layer block: no room for column sketch".into());
+            }
+        }
+
+        let at = |r: &Relation| block.offset_of(std::ptr::from_ref(r));
+        let mut head = LayerHead::open(shape_w, at(rows_rel), at(parts_rel), at(gone_rel));
+        head.added = live_n as u32;
+        head.ngone = 0;
+        head.nparts = n_parts as u32;
+        head.digest = part_entries.iter().fold(0u64, |d, &(_, pd, _, _)| d.wrapping_add(pd));
+        head.state_digest = head.digest;
+        head.blooms = blooms;
+        set_word(pin.bytes_mut().ok_or("layer block: write pin")?, BODY_AT, head);
+        head.commit(pin.bytes_mut().ok_or("layer block: write pin")?);
+    }
+
+    let block = Arc::try_unwrap(block).map_err(|_| "layer block still held at freeze".to_string())?;
+    let frozen = block.freeze();
+    if let (Some(tmp), Some(final_path)) = (&tmp_path, path) {
+        std::fs::rename(tmp, final_path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), final_path.display()))?;
+    }
+    Ok(frozen)
+}
