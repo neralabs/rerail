@@ -330,7 +330,18 @@ impl Facts {
     /// Where `self` and `other` differ, for a refusal: a few rows each holds more times than the other.
     pub fn differ(&self, other: &Facts) -> String {
         let more = |a: &Facts, b: &Facts| a.0.iter().filter(|&(r, &n)| n > b.count(r)).map(|(r, _)| format!("{r:?}")).take(3).collect::<Vec<_>>().join(", ");
-        format!("{} rows against {}; held more here: [{}]; there: [{}]", self.len(), other.len(), more(self, other), more(other, self))
+        // Each kind (a row's first value) where the two differ: its rows here, there, and those held more here.
+        let mut kinds = std::collections::BTreeMap::<i64, (usize, usize, usize)>::new();
+        for (r, &n) in &self.0 {
+            let k = kinds.entry(r.first().copied().unwrap_or(-1)).or_default();
+            k.0 += n as usize;
+            k.2 += n.saturating_sub(other.count(r)) as usize;
+        }
+        for (r, &n) in &other.0 {
+            kinds.entry(r.first().copied().unwrap_or(-1)).or_default().1 += n as usize;
+        }
+        let kinds = kinds.iter().filter(|(_, k)| k.2 > 0 || k.0 != k.1).map(|(c, k)| format!("{c}: {} against {}, {} more here", k.0, k.1, k.2)).collect::<Vec<_>>().join("; ");
+        format!("{} rows against {} (by kind: {kinds}); held more here: [{}]; there: [{}]", self.len(), other.len(), more(self, other), more(other, self))
     }
 }
 

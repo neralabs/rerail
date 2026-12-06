@@ -2068,6 +2068,7 @@ unsafe extern "C" fn b4_wv_fn_holds(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: 
 }
 
 /// `wv_fn_call`, called.
+#[inline(never)]
 unsafe extern "C" fn b5_wv_fn_call(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t, a1_2: uint32x4_t, a1_3: uint32x4_t, a2_0: uint32x4_t, a2_1: uint32x4_t, a2_2: uint32x4_t, a2_3: uint32x4_t, a3_0: uint32x4_t, a3_1: uint32x4_t, a3_2: uint32x4_t, a3_3: uint32x4_t, a4_0: uint32x4_t, a4_1: uint32x4_t, a5_0: uint32x4_t, a5_1: uint32x4_t, a6_0: uint32x4_t, a6_1: uint32x4_t, a6_2: uint32x4_t, a6_3: uint32x4_t, a7_0: uint32x4_t, a7_1: uint32x4_t, a7_2: uint32x4_t, a7_3: uint32x4_t) -> R<2> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -5180,6 +5181,7 @@ unsafe extern "C" fn b10_wv_value(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: ui
 }
 
 /// `wv_xvalue`, called.
+#[inline(never)]
 unsafe extern "C" fn b11_wv_xvalue(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -10953,6 +10955,7 @@ unsafe extern "C" fn b40_rr_view(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uin
 }
 
 /// `wv_cell`, called.
+#[inline(never)]
 unsafe extern "C" fn b41_wv_cell(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t, a1_2: uint32x4_t, a1_3: uint32x4_t, a2_0: uint32x4_t, a2_1: uint32x4_t, a2_2: uint32x4_t, a2_3: uint32x4_t, a3_0: uint32x4_t, a3_1: uint32x4_t, a4_0: uint32x4_t, a4_1: uint32x4_t, a5_0: uint32x4_t, a5_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -11952,6 +11955,7 @@ unsafe extern "C" fn b48_wv_rhead(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: ui
 }
 
 /// `rl_cell`, called.
+#[inline(never)]
 unsafe extern "C" fn b49_rl_cell(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t, a1_2: uint32x4_t, a1_3: uint32x4_t, a2_0: uint32x4_t, a2_1: uint32x4_t, a3_0: uint32x4_t, a3_1: uint32x4_t, a4_0: uint32x4_t, a4_1: uint32x4_t, a5_0: uint32x4_t, a5_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -12733,6 +12737,7 @@ unsafe extern "C" fn b51_text_utf8(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: u
 }
 
 /// `ft_char`, called.
+#[inline(never)]
 unsafe extern "C" fn b52_ft_char(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t, a1_2: uint32x4_t, a1_3: uint32x4_t) -> R<2> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -14616,6 +14621,7 @@ unsafe extern "C" fn b67_state_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: u
 }
 
 /// `blob_find`, called.
+#[inline(never)]
 unsafe extern "C" fn b68_blob_find(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0_0: uint32x4_t, a0_1: uint32x4_t, a0_2: uint32x4_t, a0_3: uint32x4_t, a1_0: uint32x4_t, a1_1: uint32x4_t, a2: u64, a3: u64) -> R<2> {
 	let k = R([k_0, k_1]);
 	let a0 = R([a0_0, a0_1, a0_2, a0_3]);
@@ -26974,6 +26980,7 @@ unsafe extern "C" fn b153_wv_doc(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uin
 }
 
 /// `wv_xvalue`, called.
+#[inline(never)]
 unsafe extern "C" fn b154_wv_xvalue(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1_0: uint32x4_t, a1_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a1 = R([a1_0, a1_1]);
@@ -29849,6 +29856,7 @@ unsafe extern "C" fn b169_rr_view(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: ui
 }
 
 /// `wv_cell`, called.
+#[inline(never)]
 unsafe extern "C" fn b170_wv_cell(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u64, a2_0: uint32x4_t, a2_1: uint32x4_t, a2_2: uint32x4_t, a2_3: uint32x4_t, a3_0: uint32x4_t, a3_1: uint32x4_t, a4_0: uint32x4_t, a4_1: uint32x4_t, a5_0: uint32x4_t, a5_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a2 = R([a2_0, a2_1, a2_2, a2_3]);
@@ -30708,6 +30716,7 @@ unsafe extern "C" fn b177_wv_rhead(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: u
 }
 
 /// `rl_cell`, called.
+#[inline(never)]
 unsafe extern "C" fn b178_rl_cell(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u64, a2_0: uint32x4_t, a2_1: uint32x4_t, a3_0: uint32x4_t, a3_1: uint32x4_t, a4_0: uint32x4_t, a4_1: uint32x4_t, a5_0: uint32x4_t, a5_1: uint32x4_t) -> R<4> {
 	let k = R([k_0, k_1]);
 	let a2 = R([a2_0, a2_1]);
@@ -30961,6 +30970,7 @@ unsafe extern "C" fn b179_text_utf8(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: 
 }
 
 /// `ft_char`, called.
+#[inline(never)]
 unsafe extern "C" fn b180_ft_char(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a0: u64, a1: u64) -> u32 {
 	let k = R([k_0, k_1]);
 	let mut v3: R<2>;

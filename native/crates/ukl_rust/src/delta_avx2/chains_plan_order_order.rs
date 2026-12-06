@@ -23,12 +23,12 @@ pub unsafe fn plan_order_order_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "plan_order_order: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 346624);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 376320);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (21, 5888, 8, true), (23, 6400, 8, true), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true), (27, 7424, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4dc5357b251c989c(cx);
+		iaf48a6e1f4b03a0b(cx);
 	}
 }
