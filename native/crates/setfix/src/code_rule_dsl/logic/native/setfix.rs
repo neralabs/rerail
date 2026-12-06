@@ -7935,6 +7935,9 @@ pub enum Ver {
 pub struct View {
     held: Arc<rerail_exec::plan_at::held::HeldView>,
     orders: OnceLock<runs::Sorted>,
+    /// Zero-copy `Rows` wrapper when this whole identity view is backed by a `Facts` block (`in_block_made`),
+    /// allowing CPU join classes (`class_site::rel_rows`) to read block-backed views directly without bailing out.
+    block_rows: OnceLock<Option<Rows>>,
 }
 
 impl std::ops::Deref for View {
@@ -7951,7 +7954,24 @@ impl View {
     }
     /// A view the run bound (`plan_at::held::Held::bind`), held as setfix's.
     fn of_held(held: Arc<rerail_exec::plan_at::held::HeldView>) -> View {
-        View { held, orders: OnceLock::new() }
+        View { held, orders: OnceLock::new(), block_rows: OnceLock::new() }
+    }
+    /// Zero-copy `Rows` view of this view's underlying block when it is a whole, unfiltered identity projection of a
+    /// block-backed source (`in_block_made`), enabling CPU join classes to scan/probe it directly.
+    pub(super) fn block_rows(&self, k: usize) -> Option<&Rows> {
+        self.block_rows
+            .get_or_init(|| {
+                if !self.whole() || !self.eqs.is_empty() || self.cols.len() != k || !self.cols.iter().enumerate().all(|(i, &c)| i == c) {
+                    return None;
+                }
+                let ib = self.src.in_block_made()?;
+                if ib.dead != 0 {
+                    return None;
+                }
+                let part = ib.part?;
+                Some(Rows::of_parts(k, crate::code_rule_dsl::facts::rows::Life::default(), vec![part]))
+            })
+            .as_ref()
     }
     /// The run's record of it, shared.
     pub fn held(&self) -> &Arc<rerail_exec::plan_at::held::HeldView> {

@@ -758,8 +758,11 @@ fn rel_rows<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> std::result:
         }
         Src::In(r, _) => {
             let rel = j.bound(r);
-            if rel.view.is_some() {
-                return Err("a view's rows: no form reads a view yet");
+            if let Some(view) = &rel.view {
+                if let Some(rows) = view.block_rows(rel.k) {
+                    return Ok((segs(rows), 0, rel.len() as u32, SiteDead::bits(&rel.dead[..]), None, None));
+                }
+                return Err("a view's rows: no form reads a non-block view yet");
             }
             (segs(&rel.rows), 0, rel.len() as u32, SiteDead::bits(&rel.dead[..]), None, None)
         }

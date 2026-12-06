@@ -1580,7 +1580,7 @@ fn probe_source<R: RunAt + ?Sized>(
     key_cols: &[usize],
     key_vals: &[i64],
     matches: &mut Vec<u32>,
-    memo: &mut u32,
+    _memo: &mut u32,
 ) -> bool {
     matches.clear();
     match src {
@@ -3651,7 +3651,6 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
     }
 
     let mut matches = Vec::new();
-    let mut memo = NO_MEMO;
     let mut child = ChunkBuf::new(child_slots);
     let mut out_lane = 0usize;
     let mut probes = 0u64;
