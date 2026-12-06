@@ -486,9 +486,43 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     /// Reusable per-chunk scratch `Vec<u32>` / `Vec<i64>` pools so probe joins and semi/anti steps avoid per-chunk malloc churn.
     u32_pool: Vec<Vec<u32>>,
     i64_pool: Vec<Vec<i64>>,
+    /// Cached per-`(pi, op_idx)` `ViewProbePlan`s so `HeldView` probes build their plan once per cone instead of once per 256-row chunk.
+    view_probe_plans: Vec<Vec<Option<ViewProbePlan>>>,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
+    fn init_view_probe_plans(plan: &ConePlan) -> Vec<Vec<Option<ViewProbePlan>>> {
+        plan.pipelines
+            .iter()
+            .map(|p| (0..p.ops.len()).map(|_| None).collect())
+            .collect()
+    }
+
+    #[inline]
+    fn take_view_plan(
+        &mut self,
+        pi: usize,
+        op_idx: usize,
+        rel: &HeldRel,
+        view: &HeldView,
+        key_cols: &[usize],
+        binds: &[(usize, usize)],
+        tests: &[(usize, usize)],
+        range: Option<RangePlan>,
+    ) -> ViewProbePlan {
+        if let Some(cached) = self.view_probe_plans.get_mut(pi).and_then(|v| v.get_mut(op_idx)).and_then(Option::take) {
+            cached
+        } else {
+            ViewProbePlan::new(rel, view, key_cols, binds, tests, range)
+        }
+    }
+
+    #[inline]
+    fn put_view_plan(&mut self, pi: usize, op_idx: usize, plan: ViewProbePlan) {
+        if let Some(slot) = self.view_probe_plans.get_mut(pi).and_then(|v| v.get_mut(op_idx)) {
+            *slot = Some(plan);
+        }
+    }
     #[inline]
     fn take_u32(&mut self) -> Vec<u32> {
         let mut v = self.u32_pool.pop().unwrap_or_default();
@@ -530,6 +564,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         let input_view_indexes = (0..inputs.len()).map(|_| Vec::new()).collect();
         let input_view_cursors = init_view_cursors(inputs.len());
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+        let view_probe_plans = Self::init_view_probe_plans(plan);
         Ok(ConeRuntimeCtx {
             plan,
             at,
@@ -544,6 +579,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             scan_window: ScanWindow::ALL,
             u32_pool: Vec::new(),
             i64_pool: Vec::new(),
+            view_probe_plans,
         })
     }
 }
@@ -720,6 +756,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 scan_window,
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
+                view_probe_plans: ConeRuntimeCtx::<R>::init_view_probe_plans(plan),
             };
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
@@ -803,6 +840,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 scan_window,
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
+                view_probe_plans: ConeRuntimeCtx::<R>::init_view_probe_plans(plan),
             };
             let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
             let mut chunk_buf = ChunkBuf::new(max_slots);
@@ -851,6 +889,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         scan_window,
         u32_pool: Vec::new(),
         i64_pool: Vec::new(),
+        view_probe_plans: ConeRuntimeCtx::<R>::init_view_probe_plans(plan),
     };
 
     while state.stage_idx < plan.stages.len() {
@@ -1745,7 +1784,7 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             }
             OpPlan::Probe { src, form, keys, binds, tests, range, neg, semi } => {
                 if *neg || *semi {
-                    exec_semi_or_anti(ctx, *src, *form, keys, tests, *range, *neg, chunk);
+                    exec_semi_or_anti(ctx, pi, idx, *src, *form, keys, tests, *range, *neg, chunk);
                     idx += 1;
                 } else {
                     // Expanding inner join: collect matches into a child `ChunkBuf` and recurse to `idx + 1`.
@@ -2434,6 +2473,7 @@ fn lookup_view_hash<'a>(
 fn exec_semi_or_anti_view(
     rel: &HeldRel,
     view: &HeldView,
+    plan: &mut ViewProbePlan,
     cursor: &mut ProbeCursor,
     view_indexes: &mut Vec<ViewHashIndex>,
     keys: &[(usize, KeyPlan)],
@@ -2443,7 +2483,6 @@ fn exec_semi_or_anti_view(
     neg: bool,
     chunk: &mut FlatChunk,
 ) -> (u64, u64) {
-    let mut plan = ViewProbePlan::new(rel, view, key_cols, &[], tests, range);
     let nk = keys.len();
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
@@ -3424,8 +3463,11 @@ fn read_src_val<R: RunAt + ?Sized>(ctx: &ConeRuntimeCtx<'_, R>, src: ProbeSrc, i
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_semi_or_anti<R: RunAt + ?Sized>(
     ctx: &mut ConeRuntimeCtx<'_, R>,
+    pi: usize,
+    op_idx: usize,
     src: ProbeSrc,
     form: Form,
     keys: &[(usize, KeyPlan)],
@@ -3452,9 +3494,11 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
     {
         let rel = Arc::clone(&ctx.inputs[inp_idx]);
         let view = Arc::clone(rel.view.as_ref().unwrap());
+        let mut plan = ctx.take_view_plan(pi, op_idx, &rel, &view, key_cols, &[], tests, range);
         let (probes, found_total) = exec_semi_or_anti_view(
             &rel,
             &view,
+            &mut plan,
             &mut ctx.input_view_cursors[inp_idx],
             &mut ctx.input_view_indexes[inp_idx],
             keys,
@@ -3464,6 +3508,7 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
             neg,
             chunk,
         );
+        ctx.put_view_plan(pi, op_idx, plan);
         observe_probe(ctx, src, key_cols, probes, found_total, true);
         return;
     }
@@ -3542,7 +3587,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
     {
         let rel = Arc::clone(&ctx.inputs[inp_idx]);
         let view = Arc::clone(rel.view.as_ref().unwrap());
-        let mut plan = ViewProbePlan::new(&rel, &view, key_cols, binds, tests, range);
+        let mut plan = ctx.take_view_plan(pi, op_idx, &rel, &view, key_cols, binds, tests, range);
         let mut kv_stack = [0i64; 8];
         let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
         let mut row_stack = [0i64; 16];
@@ -3665,6 +3710,9 @@ fn exec_probe_join<R: RunAt + ?Sized>(
                         }
                     }
                     observe_probe(ctx, src, key_cols, probes, found_total, false);
+                    ctx.put_view_plan(pi, op_idx, plan);
+                    ctx.put_u32(hash_hits);
+                    ctx.put_i64(out_binds);
                     if out_lane > 0 {
                         run_steps(ctx, pi, op_idx + 1, child.as_chunk_mut(), jit)?;
                     }
@@ -3724,6 +3772,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
             }
         }
         observe_probe(ctx, src, key_cols, probes, found_total, false);
+        ctx.put_view_plan(pi, op_idx, plan);
         ctx.put_u32(hash_hits);
         ctx.put_i64(out_binds);
         if out_lane > 0 {
@@ -4148,20 +4197,32 @@ fn emit_sink<R: RunAt + ?Sized>(
                         const_bufs.push([v; CHUNK]);
                     }
                 }
-                let mut slices: Vec<&[i64]> = Vec::with_capacity(k);
+                let mut slices_stack = [&[][..]; 16];
+                let mut slices_dyn = if k > 16 { Vec::with_capacity(k) } else { Vec::new() };
                 let mut ci = 0usize;
-                for term in out {
-                    match *term {
-                        TermPlan::Slot(s) => slices.push(chunk.col(s)),
+                for (si, term) in out.iter().enumerate() {
+                    let sl: &[i64] = match *term {
+                        TermPlan::Slot(s) => chunk.col(s),
                         TermPlan::Const(_) => {
-                            slices.push(&const_bufs[ci]);
+                            let b = &const_bufs[ci];
                             ci += 1;
+                            b
                         }
                         TermPlan::Cat(..) => unreachable!(),
+                    };
+                    if k <= 16 {
+                        slices_stack[si] = sl;
+                    } else {
+                        slices_dyn.push(sl);
                     }
                 }
+                let slices: &[&[i64]] = if k <= 16 { &slices_stack[..k] } else { &slices_dyn[..] };
                 if let Some(loc) = ctx.locals.get_mut(*head) {
-                    loc.push_chunk_unique(&slices, &chunk.live);
+                    if chunk.live.iter().all(|&w| w == u64::MAX) {
+                        loc.push_dense_unique(slices, CHUNK);
+                    } else {
+                        loc.push_chunk_unique(slices, &chunk.live);
+                    }
                 }
             } else {
                 let mut stack_row = [0i64; 32];
@@ -4354,7 +4415,7 @@ unsafe extern "C" fn jit_semi_anti<R: RunAt + ?Sized>(
         return 0;
     };
     debug_assert!(*neg || *semi);
-    exec_semi_or_anti(ctx, *src, *form, keys, tests, *range, *neg, chunk);
+    exec_semi_or_anti(ctx, pi as usize, op_idx as usize, *src, *form, keys, tests, *range, *neg, chunk);
     chunk.live_count() as i32
 }
 
@@ -4396,15 +4457,18 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
     let key_cols: &[usize] = if nk <= 8 { &kc_stack[..nk] } else { &kc_dyn[..nk] };
     // Fast path for `HeldView` probes inside Tier 2 JIT cones (`lookup_read_at` / `ProbeCursor`, single pass).
     let view_fast = if let ProbeSrc::Input(inp_idx) = src {
-        let ctx = unsafe { &*ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
         if let Some(view) = &ctx.inputs[inp_idx].view {
-            let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
-                return -1;
-            };
             let rel = Arc::clone(&ctx.inputs[inp_idx]);
             let v = Arc::clone(view);
-            let plan = ViewProbePlan::new(&rel, &v, key_cols, binds, tests, range);
-            let bind_slots: Vec<usize> = binds.iter().map(|&(_, s)| s).collect();
+            let (binds_clone, tests_clone): (Vec<(usize, usize)>, Vec<(usize, usize)>) = {
+                let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+                    return -1;
+                };
+                (binds.clone(), tests.clone())
+            };
+            let plan = ctx.take_view_plan(pi as usize, op_idx as usize, &rel, &v, key_cols, &binds_clone, &tests_clone, range);
+            let bind_slots: Vec<usize> = binds_clone.iter().map(|&(_, s)| s).collect();
             Some((inp_idx, rel, v, plan, bind_slots))
         } else {
             None
@@ -4490,6 +4554,7 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
             }
         }
         let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
+        ctx.put_view_plan(pi as usize, op_idx as usize, plan);
         observe_probe(ctx, src, key_cols, probes, found_total, false);
         return 0;
     }

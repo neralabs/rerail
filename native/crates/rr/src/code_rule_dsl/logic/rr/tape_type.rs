@@ -60,11 +60,23 @@ impl Seen<'_> {
     fn add(&mut self, v: &str, t: &str) {
         self.1.entry(v.to_owned()).or_default().insert(t.to_owned());
     }
-    fn args(&mut self, cols: Option<&Vec<String>>, args: &[At]) {
+    fn args(&mut self, cols: Option<&[String]>, args: &[At]) {
         for (i, a) in args.iter().enumerate() {
             match self.0.tv(a) {
                 T::Var(v) => {
                     if let Some(t) = cols.and_then(|c| c.get(i)) {
+                        self.add(&v, t);
+                    }
+                }
+                _ => self.term(a),
+            }
+        }
+    }
+    fn args_static(&mut self, cols: &[&str], args: &[At]) {
+        for (i, a) in args.iter().enumerate() {
+            match self.0.tv(a) {
+                T::Var(v) => {
+                    if let Some(&t) = cols.get(i) {
                         self.add(&v, t);
                     }
                 }
@@ -101,29 +113,34 @@ pub(super) fn check(statements: &Statements) -> Result<(), Error> {
 
 /// `check`, with the column types `given` declares besides the statements' own (a module's includes').
 pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<String>>) -> Result<(), Error> {
-    let mut decls: BTreeMap<String, Vec<String>> = given.clone();
+    let mut own_decls: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in statements.iter().filter(|s| matches!(s.what(), Some(S::Decl(_)))) {
         let (t, n) = s.tape();
         if let Ok((name, cols, _)) = t.decl(n) {
-            decls.insert(name, cols.into_iter().map(|(_, t)| t).collect());
+            own_decls.insert(name, cols.into_iter().map(|(_, t)| t).collect());
         }
     }
-    // The guest relations' tapes (`core.rerail`), for a program read without it.
-    for (rel, cols) in BUILT_IN {
-        decls.entry((*rel).to_owned()).or_insert_with(|| cols.iter().map(|t| (*t).to_owned()).collect());
-    }
+    let check_args = |seen: &mut Seen<'_>, rel: &str, args: &[At]| {
+        if let Some(cols) = own_decls.get(rel).or_else(|| given.get(rel)) {
+            seen.args(Some(cols.as_slice()), args);
+        } else if let Some(&(_, cols)) = BUILT_IN.iter().find(|&&(r, _)| r == rel) {
+            seen.args_static(cols, args);
+        } else {
+            seen.args(None, args);
+        }
+    };
     for s in statements.iter().filter(|s| s.what() == Some(S::Clause)) {
         let (f, n) = (s.file(), s.node());
         f.check_clause(n)?;
         let line = s.line();
         let mut seen = Seen(f, BTreeMap::new());
         for h in f.heads_at(n) {
-            seen.args(decls.get(&h.rel), &h.args);
+            check_args(&mut seen, &h.rel, &h.args);
         }
         let mut stack: Vec<LitAt> = f.tape().get(n, Field::Body).map_or_else(Vec::new, |b| f.body_at(b, 0));
         while let Some(l) = stack.pop() {
             match f.lit(&l) {
-                L::Atom { rel, args, .. } => seen.args(decls.get(&rel), &args),
+                L::Atom { rel, args, .. } => check_args(&mut seen, &rel, &args),
                 L::Group { alts, .. } => stack.extend(alts.into_iter().flatten()),
                 L::Cmp { l, op, r } => {
                     // `t = @parse(…)`: t is a tape.

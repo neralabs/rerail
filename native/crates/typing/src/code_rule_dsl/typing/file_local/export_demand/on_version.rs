@@ -798,7 +798,7 @@ impl ProgramPass for DemandExports {
                 ),
             );
             self.lines = lines;
-            write(w.derive()?, v, &plan, false)?;
+            write(w.on()?, v, &plan, true)?;
             return Ok(());
         }
         self.lines = vec![format!("undone: still not file-local after {ROUNDS} rounds ({} cuts, {} supersets left out)", excluded.len(), forced.len())];

@@ -3,11 +3,11 @@
 //! rules are read by their handles, each variable by its name; the program's other fields by `Fields`.
 
 use rerail_blocks::vector::Vector;
-use super::super::super::program_image::{AtomRef, CmpOp, Lit, LitRef, RuleRef, Slot, TermRef, Version};
+use super::super::super::program_image::{AtomRef, CmpOp, Lit, LitRef, RelId, RuleRef, Slot, TermRef, Version};
 use super::super::body::{Placed, lit_vars, term_vars, VarSet};
 use super::super::fields::Fields;
 use super::Split;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A rule of the version, its variables by name.
 pub struct R<'v> {
@@ -30,11 +30,18 @@ impl<'v> R<'v> {
     fn lit_vars(&self, i: usize) -> BTreeSet<String> {
         self.names(&lit_vars(self.lits[i]))
     }
-    /// The head's variables, those inside a call too.
-    fn head_vars(&self) -> BTreeSet<String> {
+    fn lit_slots(&self, i: usize) -> VarSet {
+        lit_vars(self.lits[i])
+    }
+    /// The head's variables as a compact `VarSet` (zero heap allocation).
+    fn head_slots(&self) -> VarSet {
         let mut vs = VarSet::new();
         self.r.head().args().for_each(|t| term_vars(t, &mut vs));
-        self.names(&vs)
+        vs
+    }
+    /// The head's variables, those inside a call too.
+    fn head_vars(&self) -> BTreeSet<String> {
+        self.names(&self.head_slots())
     }
     pub fn rel(&self, a: AtomRef<'_>) -> &'v str {
         self.v.rel_name(a.rel())
@@ -74,29 +81,45 @@ pub fn view_of<'v>(f: &Fields<'v>, a: AtomRef<'_>) -> Option<(String, Vector<usi
     super::super::input_view_shape(f.v, r, |x| f.is_input(x))
 }
 
+/// Cached `view_of` lookup per `RelId` so hot loops (`base`, `base_rows`, `base_fan`) do not recompute
+/// `input_view_shape` and allocate `(String, Vector<usize>)` thousands of times per chunk.
+#[derive(Default)]
+struct ViewCache {
+    entries: HashMap<RelId, Option<(String, Vector<usize>)>>,
+}
+
+impl ViewCache {
+    fn get<'a>(&'a mut self, f: &Fields<'_>, a: AtomRef<'_>) -> Option<&'a (String, Vector<usize>)> {
+        let rel_id = a.rel();
+        self.entries.entry(rel_id).or_insert_with(|| view_of(f, a)).as_ref()
+    }
+    fn is_base(&mut self, f: &Fields<'_>, rel: &str, a: AtomRef<'_>) -> bool {
+        f.is_input(rel) || super::super::super::front::is_transduced(rel) || self.get(f, a).is_some()
+    }
+}
+
 /// The rows a base atom reaches: its relation's, or, with constants, the fewest postings of one of them (a view's
 /// those of its input's columns).
-fn base_rows(f: &Fields<'_>, model: &super::super::Model, rel: &str, a: AtomRef<'_>) -> f64 {
-    let view = view_of(f, a);
-    let (rel, at): (&str, Option<&[usize]>) = match &view {
+fn base_rows_with(f: &Fields<'_>, model: &super::super::Model, rel: &str, a: AtomRef<'_>, view: Option<&(String, Vector<usize>)>) -> f64 {
+    let (rel, at): (&str, Option<&[usize]>) = match view {
         Some((input, at)) => (input.as_str(), Some(at.as_slice())),
         None => (rel, None),
     };
     let all = if super::super::super::front::is_transduced(rel) { model.stats.nodes } else { model.card(rel) };
-    let names: Option<Vec<&str>> = f.v.decl_of(rel).map(|d| d.cols().map(|(n, _)| f.v.text(n)).collect());
+    let decl = f.v.decl_of(rel);
     a.args()
         .enumerate()
         .filter_map(|(c, t)| {
-            let c = match at {
-                Some(at) => *at.get(c)?,
-                None => c,
-            };
             let v = match t {
                 TermRef::Int(i) => super::super::Constant::Int(i),
                 TermRef::Branded(a) => super::super::Constant::Int(a.value()),
                 _ => return None,
             };
-            let name = *names.as_ref()?.get(c)?;
+            let c = match at {
+                Some(at) => *at.get(c)?,
+                None => c,
+            };
+            let name = decl.as_ref().and_then(|d| d.cols().nth(c)).map(|(n, _)| f.v.text(n))?;
             // A value missing from estimated postings (`Stats::estimated`) is rare here: the demand's bar (`large`)
             // asks whether a scan is big, and a value the counted sample lacks is not, so it counts none, as before
             // estimates were marked. The join pricer takes such a value as unknown instead. Taken as the whole
@@ -110,9 +133,8 @@ fn base_rows(f: &Fields<'_>, model: &super::super::Model, rel: &str, a: AtomRef<
 
 /// The rows a probe of base atom `a` by its column `c` meets: its relation's posting-weighted fan (a view's, its
 /// input's column's), else its rows over the column's distinct values.
-fn base_fan(f: &Fields<'_>, model: &super::super::Model, rel: &str, a: AtomRef<'_>, c: usize) -> f64 {
-    let view = view_of(f, a);
-    let (rel, c) = match &view {
+fn base_fan_with(model: &super::super::Model, rel: &str, view: Option<&(String, Vector<usize>)>, c: usize) -> f64 {
+    let (rel, c) = match view {
         Some((input, at)) => match at.get(c) {
             Some(&c) => (input.as_str(), c),
             None => return f64::INFINITY,
@@ -128,11 +150,16 @@ fn base_fan(f: &Fields<'_>, model: &super::super::Model, rel: &str, a: AtomRef<'
 /// `node(_, $n, 1025, _, _)`).
 /// A derived relation of a row per node (`per_node_relations`) restricts nothing: two of its atoms joined off their
 /// key (`mf_def($c, $f), mf_def($a, $f)`) are every pair of nodes in a def, 22M rows of `pre_292` on 91 files.
-fn anchor(f: &Fields<'_>, model: &super::super::Model, per_node: &BTreeSet<String>, rel: &str, a: AtomRef<'_>) -> bool {
+fn anchor(f: &Fields<'_>, model: &super::super::Model, per_node: &HashSet<&str>, views: &mut ViewCache, rel: &str, a: AtomRef<'_>) -> bool {
     if rel.starts_with("strtest_") || rel.starts_with("demand_") {
         return false;
     }
-    if base(f, rel, a) { base_rows(f, model, rel, a) < model.stats.nodes / 32.0 } else { !per_node.contains(rel) }
+    if views.is_base(f, rel, a) {
+        let view = views.get(f, a);
+        base_rows_with(f, model, rel, a, view) < model.stats.nodes / 32.0
+    } else {
+        !per_node.contains(rel)
+    }
 }
 
 /// The derived relations of a row per node: one of their rules reads its head's key only at the key of a per-node
@@ -140,7 +167,11 @@ fn anchor(f: &Fields<'_>, model: &super::super::Model, per_node: &BTreeSet<Strin
 /// over `mf_up(n, o) :- nearest(n, o, mf_mark), ..`). A rule whose positive atom tests the key otherwise
 /// (`kind(c, "call")`) restricts it. Structural: no estimate is read.
 pub fn per_node_relations(rules: &[R<'_>]) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = BTreeSet::new();
+    per_node_relations_borrowed(rules).into_iter().map(str::to_owned).collect()
+}
+
+fn per_node_relations_borrowed<'v>(rules: &[R<'v>]) -> HashSet<&'v str> {
+    let mut out: HashSet<&'v str> = HashSet::new();
     loop {
         let before = out.len();
         for r in rules {
@@ -159,15 +190,24 @@ pub fn per_node_relations(rules: &[R<'_>]) -> BTreeSet<String> {
                         }
                     }
                     Lit::Atom(a) if !a.neg() => {
-                        let at: Vector<usize> = a.args().enumerate().filter(|(_, t)| t.var() == Some(key)).map(|(c, _)| c).collect();
-                        if at.is_empty() {
+                        let mut count = 0usize;
+                        let mut first_col = 0usize;
+                        for (c, t) in a.args().enumerate() {
+                            if t.var() == Some(key) {
+                                if count == 0 {
+                                    first_col = c;
+                                }
+                                count += 1;
+                            }
+                        }
+                        if count == 0 {
                             continue;
                         }
                         let rel = r.rel(a);
                         let source = if super::super::super::front::is_transduced(rel) || out.contains(rel) {
-                            at == [0]
+                            count == 1 && first_col == 0
                         } else {
-                            rel == "node" && at == [1] && matches!(a.args().nth(2), Some(TermRef::Wild))
+                            rel == "node" && count == 1 && first_col == 1 && matches!(a.args().nth(2), Some(TermRef::Wild))
                         };
                         if source { sourced = true } else { restricted = true }
                     }
@@ -177,7 +217,7 @@ pub fn per_node_relations(rules: &[R<'_>]) -> BTreeSet<String> {
                 }
             }
             if sourced && !restricted {
-                out.insert(r.head().to_owned());
+                out.insert(r.head());
             }
         }
         if out.len() == before {
@@ -230,25 +270,32 @@ pub fn candidates<'v>(f: &Fields<'v>, p: &'v Placed, model: &super::super::Model
     // the few dotted names' children, not from every `child` row. Taken as `child`'s rows, `pat_tail` was demanded:
     // `nameref`'s split made a `pre_` relation of every identifier, a demand of 236 k rows and a second pass, 0.45 s
     // of a cold hogql run's strata CPU against 0.22 s for `nameref` whole.
-    let scan = |r: &R<'_>| -> Option<f64> {
-        let rows = var_rows(f, model, r, None, None);
-        r.r.head().args().filter_map(|t| t.var()).filter_map(|v| rows.get(&v).copied()).reduce(f64::max)
+    let mut views = ViewCache::default();
+    let scan = |r: &R<'_>, views: &mut ViewCache| -> Option<f64> {
+        let rows = var_rows(f, model, views, r, None, None);
+        r.r.head().args().filter_map(|t| t.var()).filter_map(|v| slot_row(&rows, v)).reduce(f64::max)
     };
     // A scan is worth demanding when it reaches at least this many rows: the rows not built must outweigh the strata
     // the split adds (`pre_<i>` and `demand_<r>`, opened in every chunk). Its other rules (a join of derived relations,
     // `m132(n) :- pre(n), m131(n)`) take the demand too, which only narrows them.
     let large = model.stats.nodes / 32.0;
-    let demandable = |rs: &[&R<'_>]| rs.iter().all(|r| per_node(r)) || rs.iter().filter_map(|r| scan(r)).sum::<f64>() >= large;
     let recursive = |rel: &str, rs: &[&R<'_>]| rs.iter().any(|r| (0..r.lits.len()).any(|i| r.atom(i).is_some_and(|a| r.rel(a) == rel)));
     let reads_demand = |r: &R<'_>| (0..r.lits.len()).any(|i| r.plain(i).is_some_and(|a| r.rel(a).starts_with("demand_")));
-    let mut candidates: BTreeSet<&'v str> = by_rel
-        .iter()
-        .filter(|(rel, rs)| !kept(rel) && !recursive(rel, rs) && rs.iter().all(|r| !reads_demand(r)) && (demandable(rs) || f.qualified(rel, "magic")))
-        .map(|(rel, _)| *rel)
-        .collect();
+    let mut candidates: BTreeSet<&'v str> = BTreeSet::new();
+    for (&rel, rs) in &by_rel {
+        if kept(rel) || recursive(rel, rs) || rs.iter().any(|r| reads_demand(r)) {
+            continue;
+        }
+        if f.qualified(rel, "magic")
+            || rs.iter().all(|r| per_node(r))
+            || rs.iter().filter_map(|r| scan(r, &mut views)).sum::<f64>() >= large
+        {
+            candidates.insert(rel);
+        }
+    }
     // Read only by atoms (negated or positive) whose arguments are variables or constants; and read somewhere: a
     // relation nothing reads stays as it is.
-    let mut read: BTreeSet<&str> = BTreeSet::new();
+    let mut read: HashSet<&str> = HashSet::new();
     for r in &rules {
         for i in 0..r.lits.len() {
             match r.lits[i].view() {
@@ -269,9 +316,9 @@ pub fn candidates<'v>(f: &Fields<'v>, p: &'v Placed, model: &super::super::Model
     // relation's, the demand saved no row, and each of its rules joined the demand first (t57 §8, E4: 19,527 units
     // for 932 rows). Both sizes are the scan's, a derived atom bounded by its relation's own size (`Sizes`); a
     // relation of a row per node, or one either size is unknown for, is demanded as before.
-    let mut sizes = Sizes { f, model, by_rel: &by_rel, memo: BTreeMap::new(), visiting: BTreeSet::new() };
+    let mut sizes = Sizes { f, model, by_rel: &by_rel, views: &mut views, memo: HashMap::new(), visiting: HashSet::new() };
     // Each candidate's atom reads (rule, literal), in the rules' order: one walk of the program, not one a candidate.
-    let mut atom_reads: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut atom_reads: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for (k, r) in rules.iter().enumerate() {
         for i in 0..r.lits.len() {
             if let Lit::Atom(a) = r.lits[i].view() {
@@ -292,10 +339,13 @@ pub fn candidates<'v>(f: &Fields<'v>, p: &'v Placed, model: &super::super::Model
             let r = &rules[k];
             let Lit::Atom(a) = r.lits[i].view() else { continue };
             let Some(key) = a.args().next().and_then(|t| t.var()) else { return true };
-            let got = var_rows(f, model, r, Some(i), Some(&mut sizes)).get(&key).copied();
-            match got.as_ref() {
+            let got = {
+                let rows = var_rows_with_sizes(f, model, r, Some(i), &mut sizes);
+                slot_row(&rows, key)
+            };
+            match got {
                 Some(n) => asked += n,
-                None => return true
+                None => return true,
             }
         }
         // Demanded, each of its rules joins the keys asked first: its work is at least those keys a rule, against at
@@ -311,21 +361,41 @@ pub fn candidates<'v>(f: &Fields<'v>, p: &'v Placed, model: &super::super::Model
     candidates
 }
 
+#[inline]
+fn slot_row(rows: &[f64], s: Slot) -> Option<f64> {
+    let x = *rows.get(s.0 as usize)?;
+    x.is_finite().then_some(x)
+}
+
+#[inline]
+fn set_min_row(rows: &mut [f64], s: Slot, n: f64) -> bool {
+    let idx = s.0 as usize;
+    if idx < rows.len() && n < rows[idx] {
+        rows[idx] = n;
+        true
+    } else {
+        false
+    }
+}
+
 /// Per variable of rule `r`, the fewest rows a positive atom that binds it reaches: a base atom's measured rows (and
 /// its constants' postings), and another variable's rows times the fan of a base atom they share
 /// (`pat_tail(n) :- kind(d, "dotted_name"), child(d, n, i), …` binds `n` from the few dotted names' children, not
 /// from every `child` row). With `sizes`, a derived atom's relation's own size bounds its variables too. `skip`: a
 /// literal left out (a reader's read of the relation it asks about).
-fn var_rows(f: &Fields<'_>, model: &super::super::Model, r: &R<'_>, skip: Option<usize>, mut sizes: Option<&mut Sizes<'_, '_>>) -> BTreeMap<Slot, f64> {
-    let mut atoms: Vec<(AtomRef<'_>, f64)> = Vec::new();
-    let mut rows: BTreeMap<Slot, f64> = BTreeMap::new();
+fn var_rows(f: &Fields<'_>, model: &super::super::Model, views: &mut ViewCache, r: &R<'_>, skip: Option<usize>, _unused: Option<()>) -> Vec<f64> {
+    var_rows_inner(f, model, views, r, skip, None)
+}
+
+fn var_rows_with_sizes<'v>(f: &Fields<'_>, model: &super::super::Model, r: &R<'v>, skip: Option<usize>, sizes: &mut Sizes<'_, 'v>) -> Vec<f64> {
+    // Split borrow: evaluate derived atom sizes first via `sizes` (which owns `&mut views`), then run the fixpoint.
+    let mut rows = vec![f64::INFINITY; r.r.var_count()];
+    let mut base_atoms: Vec<(AtomRef<'_>, &str, Vec<Option<Slot>>)> = Vec::new();
     for i in (0..r.lits.len()).filter(|&i| Some(i) != skip) {
-        // An `ast` literal (decision 0106): its node is one of its matcher's root kind's nodes.
         if let Lit::Ast { node, matcher, .. } = r.lits[i].view()
             && let Some(n) = ast_rows(f, model, matcher)
         {
-            let e = rows.entry(node).or_insert(n);
-            *e = e.min(n);
+            set_min_row(&mut rows, node, n);
             continue;
         }
         let Lit::Atom(a) = r.lits[i].view() else { continue };
@@ -333,21 +403,55 @@ fn var_rows(f: &Fields<'_>, model: &super::super::Model, r: &R<'_>, skip: Option
             continue;
         }
         let rel = r.rel(a);
-        if base(f, rel, a) {
-            atoms.push((a, base_rows(f, model, rel, a)));
-        } else if let Some(n) = sizes.as_deref_mut().and_then(|s| s.rows(rel)) {
+        if sizes.views.is_base(f, rel, a) {
+            let view = sizes.views.get(f, a);
+            let n = base_rows_with(f, model, rel, a, view);
+            let vars: Vec<Option<Slot>> = a.args().map(|t| t.var()).collect();
+            for v in vars.iter().flatten() {
+                set_min_row(&mut rows, *v, n);
+            }
+            base_atoms.push((a, rel, vars));
+        } else if let Some(n) = sizes.rows(rel) {
             for v in a.args().filter_map(|t| t.var()) {
-                let e = rows.entry(v).or_insert(n);
-                *e = e.min(n);
+                set_min_row(&mut rows, v, n);
             }
         }
     }
-    for &(a, n) in &atoms {
-        for v in a.args().filter_map(|t| t.var()) {
-            let e = rows.entry(v).or_insert(n);
-            *e = e.min(n);
+    finish_var_rows(f, model, sizes.views, r, skip, &mut rows, &base_atoms);
+    rows
+}
+
+fn var_rows_inner(f: &Fields<'_>, model: &super::super::Model, views: &mut ViewCache, r: &R<'_>, skip: Option<usize>, _unused: Option<()>) -> Vec<f64> {
+    let mut rows = vec![f64::INFINITY; r.r.var_count()];
+    let mut base_atoms: Vec<(AtomRef<'_>, &str, Vec<Option<Slot>>)> = Vec::new();
+    for i in (0..r.lits.len()).filter(|&i| Some(i) != skip) {
+        // An `ast` literal (decision 0106): its node is one of its matcher's root kind's nodes.
+        if let Lit::Ast { node, matcher, .. } = r.lits[i].view()
+            && let Some(n) = ast_rows(f, model, matcher)
+        {
+            set_min_row(&mut rows, node, n);
+            continue;
+        }
+        let Lit::Atom(a) = r.lits[i].view() else { continue };
+        if a.neg() {
+            continue;
+        }
+        let rel = r.rel(a);
+        if views.is_base(f, rel, a) {
+            let view = views.get(f, a);
+            let n = base_rows_with(f, model, rel, a, view);
+            let vars: Vec<Option<Slot>> = a.args().map(|t| t.var()).collect();
+            for v in vars.iter().flatten() {
+                set_min_row(&mut rows, *v, n);
+            }
+            base_atoms.push((a, rel, vars));
         }
     }
+    finish_var_rows(f, model, views, r, skip, &mut rows, &base_atoms);
+    rows
+}
+
+fn finish_var_rows(f: &Fields<'_>, model: &super::super::Model, views: &mut ViewCache, r: &R<'_>, skip: Option<usize>, rows: &mut [f64], base_atoms: &[(AtomRef<'_>, &str, Vec<Option<Slot>>)]) {
     // A variable a comparison computes from others (`$x = @rr_node_text_any($n)`, `$s = $a`): a value for each of
     // their rows at most.
     let computed: Vec<(Slot, VarSet)> = (0..r.lits.len())
@@ -364,24 +468,25 @@ fn var_rows(f: &Fields<'_>, model: &super::super::Model, r: &R<'_>, skip: Option
             (!from.contains(v)).then_some((v, from))
         })
         .collect();
-    for _ in 0..atoms.len() + computed.len() {
+    if base_atoms.is_empty() && computed.is_empty() {
+        return;
+    }
+    for _ in 0..base_atoms.len() + computed.len() {
         let mut changed = false;
         for (v, from) in &computed {
-            let Some(n) = from.iter().try_fold(1.0f64, |n, u| rows.get(&u).map(|&m| n * m)) else { continue };
-            if rows.get(v).is_none_or(|&x| n < x) {
-                rows.insert(*v, n);
+            let Some(n) = from.iter().try_fold(1.0f64, |n, u| slot_row(rows, u).map(|m| n * m)) else { continue };
+            if set_min_row(rows, *v, n) {
                 changed = true;
             }
         }
-        for &(a, _) in &atoms {
-            let vars: Vec<Option<Slot>> = a.args().map(|t| t.var()).collect();
+        for (a, rel, vars) in base_atoms {
+            let view = views.get(f, *a);
             for (c, u) in vars.iter().enumerate() {
                 let Some(u) = u else { continue };
-                let Some(&ru) = rows.get(u) else { continue };
-                let reach = ru * base_fan(f, model, r.rel(a), a, c);
+                let Some(ru) = slot_row(rows, *u) else { continue };
+                let reach = ru * base_fan_with(model, rel, view, c);
                 for v in vars.iter().flatten().filter(|v| *v != u) {
-                    if rows.get(v).is_none_or(|&x| reach < x) {
-                        rows.insert(*v, reach);
+                    if set_min_row(rows, *v, reach) {
                         changed = true;
                     }
                 }
@@ -391,7 +496,6 @@ fn var_rows(f: &Fields<'_>, model: &super::super::Model, r: &R<'_>, skip: Option
             break;
         }
     }
-    rows
 }
 
 /// The rows an `ast` literal of `matcher` reaches: its root kind's nodes (`TreeStats`, by the kind's name as its
@@ -409,34 +513,35 @@ struct Sizes<'a, 'v> {
     f: &'a Fields<'v>,
     model: &'a super::super::Model,
     by_rel: &'a BTreeMap<&'v str, Vec<&'a R<'v>>>,
-    memo: BTreeMap<String, Option<f64>>,
-    visiting: BTreeSet<String>,
+    views: &'a mut ViewCache,
+    memo: HashMap<&'v str, Option<f64>>,
+    visiting: HashSet<&'v str>,
 }
 
-impl Sizes<'_, '_> {
-    fn rows(&mut self, rel: &str) -> Option<f64> {
+impl<'v> Sizes<'_, 'v> {
+    fn rows(&mut self, rel: &'v str) -> Option<f64> {
         if let Some(n) = self.memo.get(rel) {
             return *n;
         }
         // A relation another part derives (`Fields::given`): its measured rows, where the statistics have them.
-        let Some(rules) = self.by_rel.get(rel).cloned() else {
+        let Some(rules) = self.by_rel.get(rel) else {
             return self.model.stats.card.get(rel).copied();
         };
-        if !self.visiting.insert(rel.to_owned()) {
+        if !self.visiting.insert(rel) {
             return None;
         }
         let (f, model) = (self.f, self.model);
         let mut total = Some(0.0);
-        for r in rules {
-            let rows = var_rows(f, model, r, None, Some(self));
-            let head = r.r.head().args().filter_map(|t| t.var()).map(|v| rows.get(&v).copied()).try_fold(0.0f64, |m, x| x.map(|x| m.max(x)));
+        for &r in rules {
+            let rows = var_rows_with_sizes(f, model, r, None, self);
+            let head = r.r.head().args().filter_map(|t| t.var()).map(|v| slot_row(&rows, v)).try_fold(0.0f64, |m, x| x.map(|x| m.max(x)));
             total = total.zip(head).map(|(t, h)| t + h);
             if total.is_none() {
                 break;
             }
         }
         self.visiting.remove(rel);
-        self.memo.insert(rel.to_owned(), total);
+        self.memo.insert(rel, total);
         total
     }
 }
@@ -451,7 +556,7 @@ pub fn disconnected(r: &R<'_>, cut: &dyn Fn(usize) -> bool) -> bool {
         _ => false,
     };
     let tied = tied(r, &documents, &joins);
-    let mut groups: Vec<BTreeSet<String>> = Vec::new();
+    let mut groups: Vec<VarSet> = Vec::new();
     for j in (0..r.lits.len()).filter(|&j| joins(j)) {
         let vars = joining_vars(r, j, &documents, &tied);
         if !vars.is_empty() {
@@ -465,15 +570,25 @@ pub fn disconnected(r: &R<'_>, cut: &dyn Fn(usize) -> bool) -> bool {
 /// document variable does not connect: a document has a row for each of its nodes, so atoms joined only by their
 /// documents (`docof($s, $e9), rr_cx_reach($d9, $e9)` and a row of `$d9`'s) are a product per pair of documents.
 /// 4,719 `anc` rows times the annotations of every document they reach made 24M rows (O136).
-fn documents(r: &R<'_>) -> BTreeSet<String> {
-    let columns = |a: AtomRef<'_>| -> Vec<Option<Slot>> {
+fn documents(r: &R<'_>) -> VarSet {
+    let mut out = VarSet::new();
+    for i in 0..r.lits.len() {
+        let Some(a) = r.atom(i).filter(|a| !a.neg()) else { continue };
         match r.rel(a) {
-            "docof" => a.args().nth(1).map(|t| t.var()).into_iter().collect(),
-            x if x.starts_with("rr_cx_") => a.args().map(|t| t.var()).collect(),
-            _ => Vec::new(),
+            "docof" => {
+                if let Some(s) = a.args().nth(1).and_then(|t| t.var()) {
+                    out.insert(s);
+                }
+            }
+            x if x.starts_with("rr_cx_") => {
+                for s in a.args().filter_map(|t| t.var()) {
+                    out.insert(s);
+                }
+            }
+            _ => {}
         }
-    };
-    (0..r.lits.len()).filter_map(|i| r.atom(i).filter(|a| !a.neg())).flat_map(columns).flatten().map(|s| r.name(s).to_owned()).collect()
+    }
+    out
 }
 
 /// The documents the kept atoms (`joins`) tie to nodes: read beside a node (`docof($n, $d)`, `node($d, $n, …)`), or
@@ -481,37 +596,78 @@ fn documents(r: &R<'_>) -> BTreeSet<String> {
 /// meets the rest only at a document nothing kept ties is a row for every document: with `docof($n, $d)` cut,
 /// simplify's `exists_0($d)` (`modnode($d, $m), !star($m)`) made python/calls' `builtin_ref` split every builtin
 /// reference times every document (129.7M rows on edx-platform's 4,459 files).
-fn tied(r: &R<'_>, documents: &BTreeSet<String>, joins: &dyn Fn(usize) -> bool) -> BTreeSet<String> {
-    let kept = (0..r.lits.len()).filter(|&j| matches!(r.lits[j].view(), Lit::Atom(_)) && joins(j)).map(|j| r.lit_vars(j));
-    let (beside, only): (Vec<_>, Vec<_>) = kept.partition(|vs| vs.iter().any(|v| !documents.contains(v)));
-    let mut tied: BTreeSet<String> = beside.into_iter().flatten().filter(|v| documents.contains(v)).collect();
+fn tied(r: &R<'_>, documents: &VarSet, joins: &dyn Fn(usize) -> bool) -> VarSet {
+    let mut tied = VarSet::new();
+    let mut only: Vec<VarSet> = Vec::new();
+    for j in 0..r.lits.len() {
+        if matches!(r.lits[j].view(), Lit::Atom(_)) && joins(j) {
+            let vs = r.lit_slots(j);
+            if vs.iter().any(|v| !documents.contains(v)) {
+                for v in vs.iter() {
+                    if documents.contains(v) {
+                        tied.insert(v);
+                    }
+                }
+            } else if !vs.is_empty() {
+                only.push(vs);
+            }
+        }
+    }
+    if only.is_empty() {
+        return tied;
+    }
     loop {
-        let more: Vec<String> = only.iter().filter(|vs| !vs.is_disjoint(&tied)).flatten().filter(|v| !tied.contains(*v)).cloned().collect();
-        if more.is_empty() {
+        let mut changed = false;
+        for vs in &only {
+            if !vs.is_disjoint(&tied) {
+                for v in vs.iter() {
+                    if !tied.contains(v) {
+                        tied.insert(v);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
             return tied;
         }
-        tied.extend(more);
     }
 }
 
 /// The variables literal `j` joins the rest by: its own less the documents; for an atom of documents only, those no
 /// kept atom ties (`tied`), so such a part is a group of its own.
-fn joining_vars(r: &R<'_>, j: usize, documents: &BTreeSet<String>, tied: &BTreeSet<String>) -> BTreeSet<String> {
-    let own = r.lit_vars(j);
-    let vars: BTreeSet<String> = own.iter().filter(|v| !documents.contains(*v)).cloned().collect();
+fn joining_vars(r: &R<'_>, j: usize, documents: &VarSet, tied: &VarSet) -> VarSet {
+    let own = r.lit_slots(j);
+    let mut vars = VarSet::new();
+    for v in own.iter() {
+        if !documents.contains(v) {
+            vars.insert(v);
+        }
+    }
     if !vars.is_empty() || !matches!(r.lits[j].view(), Lit::Atom(_)) {
         return vars;
     }
-    own.into_iter().filter(|v| !tied.contains(v)).collect()
+    let mut untied = VarSet::new();
+    for v in own.iter() {
+        if !tied.contains(v) {
+            untied.insert(v);
+        }
+    }
+    untied
 }
 
 /// `vars` into `groups`: one group of them and every group they meet.
-fn join_group(groups: &mut Vec<BTreeSet<String>>, vars: BTreeSet<String>) {
-    let (joined, rest): (Vec<_>, Vec<_>) = std::mem::take(groups).into_iter().partition(|g| !g.is_disjoint(&vars));
-    let mut all = vars;
-    joined.into_iter().for_each(|mut g| all.append(&mut g));
-    *groups = rest;
-    groups.push(all);
+fn join_group(groups: &mut Vec<VarSet>, mut vars: VarSet) {
+    let mut i = 0;
+    while i < groups.len() {
+        if !groups[i].is_disjoint(&vars) {
+            let g = groups.swap_remove(i);
+            vars.extend(&g);
+        } else {
+            i += 1;
+        }
+    }
+    groups.push(vars);
 }
 
 /// Whether the body of `rule` less its demanded reads (`cut(j)`) is small: every kept positive literal is reached
@@ -522,11 +678,11 @@ fn join_group(groups: &mut Vec<BTreeSet<String>>, vars: BTreeSet<String>) {
 /// estimate of a derived relation is read, and an axis read from its ancestor end (every descendant) is not a
 /// lookup. Decision 0048's extension, since axes are made per looked-up node (decision 0057).
 /// Also the variables so bound.
-fn reached(f: &Fields<'_>, model: &super::super::Model, per_node: &BTreeSet<String>, r: &R<'_>, own: bool, cut: &dyn Fn(usize) -> bool) -> (BTreeSet<String>, bool) {
-    let mut bound: BTreeSet<String> = if own { r.head_vars() } else { BTreeSet::new() };
-    let lookup = |a: AtomRef<'_>, bound: &BTreeSet<String>| {
+fn reached(f: &Fields<'_>, model: &super::super::Model, per_node: &HashSet<&str>, views: &mut ViewCache, r: &R<'_>, own: bool, cut: &dyn Fn(usize) -> bool) -> (VarSet, bool) {
+    let mut bound: VarSet = if own { r.head_slots() } else { VarSet::new() };
+    let lookup = |a: AtomRef<'_>, bound: &VarSet| {
         let on = |c: usize| match a.args().nth(c) {
-            Some(TermRef::Var(s)) => bound.contains(r.name(s)),
+            Some(TermRef::Var(s)) => bound.contains(s),
             Some(TermRef::Wild) | None => false,
             Some(_) => true,
         };
@@ -549,12 +705,12 @@ fn reached(f: &Fields<'_>, model: &super::super::Model, per_node: &BTreeSet<Stri
         let before = todo.len();
         todo.retain(|&j| {
             let hit = match r.lits[j].view() {
-                Lit::Atom(b) => anchor(f, model, per_node, r.rel(b), b) || lookup(b, &bound),
-                Lit::Nearest { n, .. } => bound.contains(r.name(n)),
+                Lit::Atom(b) => anchor(f, model, per_node, views, r.rel(b), b) || lookup(b, &bound),
+                Lit::Nearest { n, .. } => bound.contains(n),
                 _ => true,
             };
             if hit {
-                bound.extend(r.lit_vars(j));
+                bound.extend(&r.lit_slots(j));
             }
             !hit
         });
@@ -572,17 +728,18 @@ pub(super) type Analysis = (BTreeMap<usize, Split>, Vec<(String, Vec<(String, St
 pub(super) fn analyse(f: &Fields<'_>, p: &Placed, model: &super::super::Model, candidates: &BTreeSet<&str>) -> Result<Analysis, BTreeSet<String>> {
     let n = p.len();
     let rules: Vec<R<'_>> = (0..n).map(|k| R::of(p, k)).collect();
-    let per_node = per_node_relations(&rules);
+    let per_node = per_node_relations_borrowed(&rules);
     if std::env::var_os("RERAIL_DEMAND_TRACE").is_some() {
         eprintln!("demand: relations of a row per node: {per_node:?}");
     }
+    let mut views = ViewCache::default();
     let negated = |r: &R<'_>, i: usize| r.plain(i).is_some_and(|a| candidates.contains(r.rel(a)));
     let readers: Vector<usize> = (0..n).filter(|&k| (0..rules[k].lits.len()).any(|i| negated(&rules[k], i))).collect();
     // A positive read is cut only where one kept anchor binds all its variables (the module's guard). Every reader is
     // checked before any is split, so one round drops every candidate a guard refuses.
     let mut refused = BTreeSet::new();
     // Each relation's reads, its rules' atoms (`depends`).
-    let mut reads_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut reads_of: HashMap<&str, HashSet<&str>> = HashMap::new();
     for r in &rules {
         let e = reads_of.entry(r.head()).or_default();
         for i in 0..r.lits.len() {
@@ -593,7 +750,7 @@ pub(super) fn analyse(f: &Fields<'_>, p: &Placed, model: &super::super::Model, c
     }
     // Whether `from` reads `to`, through any chain of rules.
     let depends = |from: &str, to: &str| -> bool {
-        let (mut seen, mut todo) = (BTreeSet::from([from]), vec![from]);
+        let (mut seen, mut todo) = (HashSet::from([from]), vec![from]);
         while let Some(x) = todo.pop() {
             for &y in reads_of.get(x).into_iter().flatten() {
                 if y == to {
@@ -634,24 +791,26 @@ pub(super) fn analyse(f: &Fields<'_>, p: &Placed, model: &super::super::Model, c
             refused.extend((0..r.lits.len()).filter_map(|i| r.atom(i)).map(|a| r.rel(a).to_owned()));
             continue;
         }
+        let mut cached_reach: Option<(VarSet, bool)> = None;
+        let mut cached_disconn: Option<bool> = None;
+        let own = candidates.contains(r.head());
         for i in 0..r.lits.len() {
             let Some(a) = r.plain(i) else { continue };
             if a.neg() || !negated(r, i) {
                 continue;
             }
-            let vars = r.lit_vars(i);
-            let anchors = |demanded: bool| {
+            let vars = r.lit_slots(i);
+            let has_anchor = |demanded: bool, views: &mut ViewCache| {
                 (0..r.lits.len()).find_map(|j| match r.plain(j) {
-                    Some(b) if j != i && !b.neg() && negated(r, j) == demanded && anchor(f, model, &per_node, r.rel(b), b) && vars.is_subset(&r.lit_vars(j)) => Some(r.rel(b)),
+                    Some(b) if j != i && !b.neg() && negated(r, j) == demanded && vars.is_subset(&r.lit_slots(j)) && anchor(f, model, &per_node, views, r.rel(b), b) => Some(r.rel(b)),
                     _ => None,
                 })
             };
             // Bound by the kept anchors through bounded lookups; or anchored only by another demanded read, which then
             // stays in the body instead (its relation is built whole).
-            let own = candidates.contains(r.head());
-            let (reach, small) = reached(f, model, &per_node, r, own, &cut);
-            if anchors(false).is_none() && !vars.is_subset(&reach) {
-                match anchors(true) {
+            let (ref reach, small) = *cached_reach.get_or_insert_with(|| reached(f, model, &per_node, &mut views, r, own, &cut));
+            if has_anchor(false, &mut views).is_none() && !vars.is_subset(reach) {
+                match has_anchor(true, &mut views) {
                     Some(b) => refused.insert(b.to_owned()),
                     None => refused.insert(r.rel(a).to_owned()),
                 };
@@ -666,7 +825,7 @@ pub(super) fn analyse(f: &Fields<'_>, p: &Placed, model: &super::super::Model, c
             // The body less the demanded reads must be one join: kept atoms that only a demanded read connects
             // (`p13_er_body(f, n)` and `p13_unparen(e, m)`, joined by the read alone) would make `pre_<i>` their
             // cross product.
-            if !own && disconnected(r, &cut) {
+            if !own && *cached_disconn.get_or_insert_with(|| disconnected(r, &cut)) {
                 refused.insert(r.rel(a).to_owned());
             }
         }

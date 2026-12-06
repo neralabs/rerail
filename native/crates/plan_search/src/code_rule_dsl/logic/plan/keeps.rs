@@ -413,6 +413,16 @@ fn price_all(
             scc_of.insert(r, si);
         }
     }
+    // Collect candidates that need unfolded copies priced, then unfold them all into one shared overlay of `base`
+    // instead of creating a fresh `Builder::on` + `Version::over_image` per candidate.
+    struct Pending<'a> {
+        rel: &'a str,
+        reads: &'a [(usize, usize)],
+        rows: f64,
+        work: f64,
+    }
+    let mut pending: Vec<Pending<'_>> = Vec::new();
+    let mut batches: Vec<(Vec<(RuleId, usize)>, Vec<RuleId>)> = Vec::new();
     for (rel, ks) in read.ids_of {
         let rel = *rel;
         if !need.contains(rel) || reasons.contains_key(rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -431,16 +441,32 @@ fn price_all(
             out.insert(rel.to_owned(), Priced::Small(rows, planned));
             continue;
         }
+        let read_ids: Vec<(RuleId, usize)> = reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect();
+        batches.push((read_ids, defs));
+        pending.push(Pending { rel, reads: reads.as_slice(), rows, work });
+    }
+    if pending.is_empty() {
+        return out;
+    }
+    let Ok((cv, batch_results)) = inline::copies_batch(&read.base.v, &batches, &below) else {
+        for p in pending {
+            out.insert(p.rel.to_owned(), Priced::Unplanned);
+        }
+        return out;
+    };
+    for (p, res) in pending.into_iter().zip(batch_results) {
+        let rel = p.rel;
+        let reads = p.reads;
+        let (rows, work) = (p.rows, p.work);
+        let Ok(made) = res else {
+            out.insert(rel.to_owned(), Priced::Unplanned);
+            continue;
+        };
         // Each reader term priced: the reader as it is, and its copies together, each by its plan (`calibrated`)
         // and by what it did where it ran (the copies: what the rules unfolded from that reader did, `copied`).
         let mut own: Vec<(f64, Option<f64>)> = Vec::new();
         let mut inl: Vec<(f64, Option<f64>)> = Vec::new();
         let mut priced = true;
-        // Every reader's copies, an overlay of the program's version made for the pricing alone.
-        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs, &below) else {
-            out.insert(rel.to_owned(), Priced::Unplanned);
-            continue;
-        };
         let reader_copies: Vec<Vec<Body<'_>>> = made
             .iter()
             .map(|ids| ids.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect())
@@ -468,10 +494,11 @@ fn price_all(
                     break;
                 };
                 own_est += o;
+                let first_shown = first.map(|k| reader.show(k));
                 for copy in copies {
                     // The delta atom in the copy: the reader's literal, which unfolding leaves as it is.
-                    let at = match first {
-                        Some(k) => match (0..copy.len()).position(|j| copy.show(j) == reader.show(k)) {
+                    let at = match first_shown.as_deref() {
+                        Some(shown) => match (0..copy.len()).position(|j| copy.show(j) == shown) {
                             Some(at) => Some(at),
                             None => {
                                 priced = false;
@@ -530,6 +557,7 @@ fn shown(rel: &str, v: &Verdict) -> String {
 pub fn key_lost(reader: &Body<'_>, i: usize, copies: &[Body<'_>]) -> Option<String> {
     let read: Vec<&str> = reader.args(i).iter().filter_map(|t| t.var()).map(|v| reader.var(v)).collect();
     let joined = |x: &str| (0..reader.len()).any(|j| j != i && reader.is_join(j) && reader.plain_atom(j).is_some_and(|a| !a.neg()) && reader.args(j).iter().any(|t| t.var().is_some_and(|v| reader.var(v) == x)));
+    let mut reader_shown: Option<Vec<String>> = None;
     copies.iter().find_map(|c| {
         (0..c.len()).find_map(|l| {
             let Lit::Cmp { l: a, op: CmpOp::Eq, r: b } = c.view(l) else { return None };
@@ -538,9 +566,13 @@ pub fn key_lost(reader: &Body<'_>, i: usize, copies: &[Body<'_>]) -> Option<Stri
                 _ => return None,
             };
             let x = c.var(v);
+            if !read.contains(&x) || !joined(x) {
+                return None;
+            }
             // Bound in the copy by no atom but the reader's own.
-            let by_atom = (0..c.len()).any(|j| c.plain_atom(j).is_some_and(|at| !at.neg()) && c.args(j).iter().any(|t| t.var() == Some(v)) && !(0..reader.len()).any(|k| k != i && reader.show(k) == c.show(j)));
-            (read.contains(&x) && joined(x) && !by_atom).then(|| x.to_owned())
+            let shown = reader_shown.get_or_insert_with(|| (0..reader.len()).filter(|&k| k != i).map(|k| reader.show(k)).collect());
+            let by_atom = (0..c.len()).any(|j| c.plain_atom(j).is_some_and(|at| !at.neg()) && c.args(j).iter().any(|t| t.var() == Some(v)) && !shown.iter().any(|s| *s == c.show(j)));
+            (!by_atom).then(|| x.to_owned())
         })
     })
 }
