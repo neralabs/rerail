@@ -202,12 +202,12 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     }
     #[cfg(target_arch = "x86_64")]
     if d == LABEL_PASSES_16 {
-        // Real-silicon EPYC 9R45 measurement: `label_parents_avx2_w8` runs 3.2x faster than w16
-        // (165-180 Mnodes/s vs 55 Mnodes/s) because tree-parent walks diverge across 16 lockstep lanes.
-        if x86::avx2() {
-            out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
-        } else if x86::avx512() {
+        // Post-E11 live EPYC 9R45 measurement: AVX-512 w16 jumped 3.56x (55.5 -> 197.2 Mnodes/s on
+        // records), beating AVX2 w8 (158.6 Mnodes/s), so AVX-512 w16 is preferred again on AVX-512 CPUs.
+        if x86::avx512() {
             out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+        } else if x86::avx2() {
+            out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
         }
     }
     #[cfg(target_arch = "wasm32")]

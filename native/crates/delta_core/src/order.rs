@@ -78,20 +78,55 @@ fn first_print(prints: &[u8], from: usize, to: usize, p: u8, eq: bool) -> usize 
             }
         }
     }
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        use core::arch::x86_64::{_mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8};
-        unsafe {
-            let needle = _mm256_set1_epi8(p as i8);
-            while at + 32 <= to {
-                let v = _mm256_loadu_si256(prints.as_ptr().add(at).cast());
-                let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, needle)) as u32;
-                let hit = if eq { m } else { !m };
-                if hit != 0 {
-                    return at + hit.trailing_zeros() as usize;
+        if to - at >= 64 && crate::col::cpu::has_avx512() {
+            #[target_feature(enable = "avx512f,avx512bw")]
+            unsafe fn find_avx512(prints: &[u8], mut at: usize, to: usize, p: u8, eq: bool) -> (usize, bool) {
+                use core::arch::x86_64::*;
+                unsafe {
+                    let needle = _mm512_set1_epi8(p as i8);
+                    while at + 64 <= to {
+                        let v = _mm512_loadu_si512(prints.as_ptr().add(at).cast());
+                        let m = _mm512_cmpeq_epi8_mask(v, needle);
+                        let hit = if eq { m } else { !m };
+                        if hit != 0 {
+                            return (at + hit.trailing_zeros() as usize, true);
+                        }
+                        at += 64;
+                    }
+                    (at, false)
                 }
-                at += 32;
             }
+            let (pos, found) = unsafe { find_avx512(prints, at, to, p, eq) };
+            if found {
+                return pos;
+            }
+            at = pos;
+        }
+        if to - at >= 32 && crate::col::cpu::has_avx2() {
+            #[target_feature(enable = "avx2")]
+            unsafe fn find_avx2(prints: &[u8], mut at: usize, to: usize, p: u8, eq: bool) -> (usize, bool) {
+                use core::arch::x86_64::*;
+                unsafe {
+                    let needle = _mm256_set1_epi8(p as i8);
+                    while at + 32 <= to {
+                        let v = _mm256_loadu_si256(prints.as_ptr().add(at).cast());
+                        let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, needle)) as u32;
+                        let hit = if eq { m } else { !m };
+                        if hit != 0 {
+                            return (at + hit.trailing_zeros() as usize, true);
+                        }
+                        at += 32;
+                    }
+                    (at, false)
+                }
+            }
+            let (pos, found) = unsafe { find_avx2(prints, at, to, p, eq) };
+            if found {
+                return pos;
+            }
+            at = pos;
         }
     }
     #[cfg(target_arch = "x86_64")]

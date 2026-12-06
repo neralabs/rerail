@@ -7479,6 +7479,7 @@ dependencies = [
  "rerail-run",
  "rerail-tape-format",
  "rerail-transducer",
+ "rerail-ukl-lanes",
  "rerail-workspace",
  "ruff_python_ast",
  "ruff_python_parser",
