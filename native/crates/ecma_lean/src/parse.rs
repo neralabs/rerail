@@ -3015,12 +3015,20 @@ impl<'a> P<'a> {
             let n = self.open_in(K::UpdateExpression, s);
             let k = if t.kind == T::PlusPlus { K::TPlusPlus } else { K::TMinusMinus };
             self.leaf(k, f::OPERATOR, C_NONE)?;
-            let arg = self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
-            // `update_expression` is left-associative in tree-sitter-javascript (`--x--` is
-            // `(--x)--`); refuse stacked updates like `--x--` or `++--x` and fall back.
-            if arg.kind == K::UpdateExpression {
-                self.depth -= 1;
-                return self.refuse();
+            if self.is_word(w::YIELD) {
+                if !self.yield_ends() {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
+                self.yield_expression(slot(f::ARGUMENT, Ctx::Expr))?;
+            } else {
+                let arg = self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+                // `update_expression` is left-associative in tree-sitter-javascript (`--x--` is
+                // `(--x)--`); refuse stacked updates like `--x--` or `++--x` and fall back.
+                if arg.kind == K::UpdateExpression {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
             }
             self.close(n);
             self.depth -= 1;

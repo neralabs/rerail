@@ -542,6 +542,9 @@ impl<'a> P<'a> {
                 Ok(())
             }
             T::DotDotDot | T::DotDotLt => {
+                if self.kind_at(1) == T::Hash {
+                    return self.refuse();
+                }
                 if t.kind == T::DotDotDot && !self.range_end_follows() {
                     let n = self.open(K::FullyOpenRange);
                     self.tk(K::TDotDotDot)?;
@@ -1129,7 +1132,7 @@ impl<'a> P<'a> {
                 let n = self.open(K::MacroInvocation);
                 self.tk(K::THash)?;
                 self.simple_identifier()?;
-                if matches!(self.peek(), T::Lt | T::LBracket) && self.touching() {
+                if (self.peek() == T::Lt && self.touching()) || (self.peek() == T::LBracket && !self.tok().nl) {
                     return self.refuse();
                 }
                 if matches!(self.peek(), T::LParen) && self.touching() || self.peek() == T::LBrace && !self.no_lambda {

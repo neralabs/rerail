@@ -721,6 +721,9 @@ impl<'a> P<'a> {
     }
 
     fn control_transfer(&mut self, top: bool) -> R<()> {
+        if top {
+            return self.refuse();
+        }
         let n = self.open(K::ControlTransferStatement);
         let word = self.word();
         if word == w::THROW {
@@ -729,7 +732,6 @@ impl<'a> P<'a> {
             self.close(n);
             return Ok(());
         }
-        let _ = top;
         let k = match word {
             w::RETURN => K::TReturn,
             w::BREAK => K::TBreak,
@@ -737,8 +739,11 @@ impl<'a> P<'a> {
             _ => K::TYield,
         };
         self.tk(k)?;
-        // A result: on the same line, an expression's start.
+        // A result: on the same line, an expression's start (`break`/`continue` take a label).
         if !self.ends() && self.expression_starts() {
+            if matches!(word, w::BREAK | w::CONTINUE) && self.peek() != T::Name {
+                return self.refuse();
+            }
             let m = self.mark();
             self.expression()?;
             self.t.field_since(m, f::RESULT);
