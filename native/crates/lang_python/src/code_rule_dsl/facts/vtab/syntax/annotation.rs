@@ -41,6 +41,56 @@ pub(crate) struct Found {
     pub(crate) outer: Option<usize>,
 }
 
+/// Sound, allocation-free AST prefilter: returns `false` when it is mathematically impossible for Ruff's
+/// `ScopeTable::build_in` to record any string type annotation for this file (avoiding full semantic scope
+/// construction on files with no string literals inside type annotations or typing call/subscript constructs).
+fn may_have_string_annotations(p: &Projected, dialect: &Dialect) -> bool {
+    let f = p.f();
+    let n = f.len() as u32;
+    let mut has_assignment_str = false;
+    let mut has_call_str = false;
+    let mut has_subscript_str = false;
+    for id in 0..n {
+        let kind = dialect.name(f, id);
+        if kind == "string" || kind == "concatenated_string" {
+            let mut cur = f.parent(id);
+            while let Some(p) = cur {
+                match dialect.name(f, p) {
+                    "type" | "type_alias_statement" | "type_parameter" | "generic_type" => return true,
+                    "assignment" => has_assignment_str = true,
+                    "call" => has_call_str = true,
+                    "subscript" => has_subscript_str = true,
+                    _ => {}
+                }
+                cur = f.parent(p);
+            }
+        }
+    }
+    if !has_assignment_str && !has_call_str && !has_subscript_str {
+        return false;
+    }
+    let src: &str = &f.source;
+    let callables = crate::code_rule_dsl::scope::python::typedefs::TYPING_CALLABLES;
+    let subscripts = crate::code_rule_dsl::scope::python::typedefs::SUBSCRIPT_MEMBERS;
+    for id in 0..n {
+        if dialect.name(f, id) != "identifier" {
+            continue;
+        }
+        let (s, e) = (f.start(id) as usize, f.end(id) as usize);
+        let Some(name) = src.get(s..e) else { continue };
+        if has_assignment_str && name.ends_with("TypeAlias") {
+            return true;
+        }
+        if has_call_str && callables.contains(&name) {
+            return true;
+        }
+        if has_subscript_str && subscripts.contains(&name) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The string type definitions of a Python file, sorted by the scope table's order (the source's first, then nested
 /// ones), each nested one's range in its outer annotation's tree's text.
 pub(crate) fn string_annotations(tape: &crate::code_rule_dsl::tape::TapeDoc) -> Result<Vec<Found>, String> {
@@ -124,6 +174,10 @@ impl Annotations {
             crate::code_rule_dsl::facts::layer_source::RunDocCache::get::<CachedAnn>("py.string_ann", d.digest, 0)
         {
             hit
+        } else if !may_have_string_annotations(p, dialect) {
+            let arc: Arc<CachedAnn> = Arc::new(Vec::new());
+            crate::code_rule_dsl::facts::layer_source::RunDocCache::put("py.string_ann", d.digest, 0, Arc::clone(&arc), 64);
+            arc
         } else {
             // A file whose scope table cannot be built (nesting past the build's depth or stack) gives no rows, and the
             // run goes on: one file ended a 30k-file run before. Its strings' names are then read as plain strings.

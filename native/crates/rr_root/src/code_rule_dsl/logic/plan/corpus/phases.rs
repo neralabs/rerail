@@ -200,6 +200,70 @@ impl RoundsMeasured {
     }
 }
 
+/// In-memory `CorpusMemoLayer` carried from Round 1 to Round 2 of a cold asked phase so Round 1 avoids writing a
+/// throwaway `.blk` snapshot to disk and builds it asynchronously during Round 1's `stats`/`cross` while Round 2
+/// reads it directly from RAM. If Round 1 unexpectedly converges with 0 asks, `flush_if_unconsumed` joins and flushes
+/// it to disk so subsequent runs still get warm hits.
+type RoundsMemoBuilt = (std::sync::Arc<dyn std::any::Any + Send + Sync>, Box<dyn FnOnce() + Send>);
+type RoundsMemoSlot = std::thread::JoinHandle<Option<RoundsMemoBuilt>>;
+
+#[derive(Clone, Default)]
+pub struct RoundsMemoLayer(Option<std::sync::Arc<parking_lot::Mutex<Option<RoundsMemoSlot>>>>);
+
+/// Bound during Round 1 of an asked phase when the starting asks are empty (cold run).
+#[derive(Clone, Default)]
+struct ColdFirstRound(bool);
+
+impl RoundsMemoLayer {
+    /// Whether the run is currently inside Round 1 of a cold asked phase (starting asks empty).
+    pub fn in_cold_first_round() -> bool {
+        crate::code_rule_dsl::logic::profile::bound::<ColdFirstRound>().0
+            && crate::code_rule_dsl::logic::profile::bound::<RoundsMemoLayer>().0.is_some()
+    }
+
+    /// Spawns a background builder for Round 1's in-memory `CorpusMemoLayer` so it overlaps with Round 1's
+    /// `stats`/`cross` and Round 2's prepare.
+    pub fn spawn<T, F, Fl>(build: F)
+    where
+        T: Send + Sync + 'static,
+        F: FnOnce() -> Option<(T, Fl)> + Send + 'static,
+        Fl: FnOnce() + Send + 'static,
+    {
+        if let Some(slot) = crate::code_rule_dsl::logic::profile::bound::<RoundsMemoLayer>().0 {
+            let handle = std::thread::Builder::new()
+                .name("rerail-memo-r1".into())
+                .spawn(move || {
+                    build().map(|(val, flush)| {
+                        let boxed_val: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(val);
+                        let boxed_flush: Box<dyn FnOnce() + Send> = Box::new(flush);
+                        (boxed_val, boxed_flush)
+                    })
+                });
+            if let Ok(h) = handle {
+                *slot.lock() = Some(h);
+            }
+        }
+    }
+
+    /// Takes the previous round's in-memory `CorpusMemoLayer` (joining its background builder if still running).
+    pub fn take<T: Clone + Send + Sync + 'static>() -> Option<T> {
+        let slot = crate::code_rule_dsl::logic::profile::bound::<RoundsMemoLayer>().0?;
+        let handle = slot.lock().take()?;
+        let built = handle.join().ok()??;
+        built.0.downcast_ref::<T>().cloned()
+    }
+
+    /// Joins and flushes any unconsumed in-memory layer to disk (called after the asked-phase loop converges).
+    fn flush_if_unconsumed() {
+        if let Some(slot) = crate::code_rule_dsl::logic::profile::bound::<RoundsMemoLayer>().0
+            && let Some(handle) = slot.lock().take()
+            && let Ok(Some((_, flush))) = handle.join()
+        {
+            flush();
+        }
+    }
+}
+
 /// The programs of a run's phases prepared ahead (decision 0734): each phase that reads another is prepared on a thread
 /// of its own as the run's phases start, handed the relations it reads with no rows, since a program's preparation
 /// reads its inputs' names, never their rows (the phases' exports are bound as relations once it is prepared). Its
@@ -2393,25 +2457,39 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
     // it starts changes no answer.
     let kept_rows: Option<Vec<u8>> = kept_key.as_ref().and_then(|k| super::observe(|o| o.run_record(k))).map(|(_, rows)| rows);
     let mut asks: BTreeMap<String, Vec<Vec<Value>>> = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
+    let mut asks_blocks: super::memo::BlockFacts = BTreeMap::new();
     let mut rounds: Vec<Round> = Vec::new();
     let _measured = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMeasured(Some(Default::default()))));
+    let _rounds_layer = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMemoLayer(Some(Default::default()))));
     let block_handoff = std::env::var("RERAIL_PHASE_BLOCK_HANDOFF").map_or(true, |v| v != "off");
-    let mut block_wanted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut block_wanted_all: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut block_wanted_rounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if block_handoff {
-        for export in wanted.iter().filter(|e| !rounds_of.contains(*e)) {
+        for export in &made {
             let internal = declared.relation(export).to_owned();
-            block_wanted.entry(internal).or_default().push(export.clone());
+            block_wanted_all.entry(internal.clone()).or_default().push(export.clone());
+            if rounds_of.contains(export) {
+                block_wanted_rounds.entry(internal).or_default().push(export.clone());
+            }
         }
     }
     let (report, rows, blocks) = loop {
+        let cold_first_round = rounds.is_empty() && !rounds_of.is_empty() && asks.values().all(Vec::is_empty);
         let mut down = upstream.clone();
-        let down_blocks = upstream_blocks.clone();
+        let mut down_blocks = upstream_blocks.clone();
         for (r, own) in &own_reads {
-            down.insert(own.clone(), asks.get(r).cloned().unwrap_or_default());
+            if let Some(blk) = asks_blocks.get(r) {
+                down.insert(own.clone(), Vec::new());
+                down_blocks.insert(own.clone(), blk.clone());
+            } else {
+                down.insert(own.clone(), asks.get(r).cloned().unwrap_or_default());
+            }
         }
         let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys.clone()));
         let _down = HandingDown::enter(&name, down, down_blocks);
-        let capture = (!block_wanted.is_empty()).then(|| CapturingBlocks::enter(block_wanted.clone()));
+        let _cold_r1 = cold_first_round.then(|| crate::code_rule_dsl::logic::profile::bind(ColdFirstRound(true)));
+        let capture_map = if cold_first_round { &block_wanted_rounds } else { &block_wanted_all };
+        let capture = (!capture_map.is_empty()).then(|| CapturingBlocks::enter(capture_map.clone()));
         let mut image = Vec::new();
         let report = {
             // The phase's own run, its jobs' spans under it (`profile::span_at`).
@@ -2450,40 +2528,121 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
                 b
             })
             .unwrap_or_default();
-        let missing: Vec<String> = made.iter().filter(|e| !captured_blocks.contains_key(*e)).cloned().collect();
-        let rows = if missing.is_empty() {
+        if rounds_of.is_empty() {
+            let missing: Vec<String> = made.iter().filter(|e| !captured_blocks.contains_key(*e)).cloned().collect();
+            let rows = if missing.is_empty() {
+                BTreeMap::new()
+            } else {
+                let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read"));
+                read_exports(&name, &*node.program, declared, &missing, &image)?
+            };
+            break (report, rows, captured_blocks);
+        }
+        // Check round convergence using `rounds_of` only (in O(1) via `BlockExport` `(row_count, state_digest)` when
+        // captured, avoiding `read_exports` + `format!("{r:?}")` on non-round exports and intermediate rounds).
+        let missing_rounds: Vec<String> = rounds_of.iter().filter(|r| !captured_blocks.contains_key(*r)).cloned().collect();
+        let mut round_rows: BTreeMap<String, Vec<Vec<Value>>> = if missing_rounds.is_empty() {
             BTreeMap::new()
         } else {
             let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read"));
-            read_exports(&name, &*node.program, declared, &missing, &image)?
+            read_exports(&name, &*node.program, declared, &missing_rounds, &image)?
         };
-        if rounds_of.is_empty() {
-            break (report, rows, captured_blocks);
-        }
-        let got: BTreeMap<String, Vec<Vec<Value>>> = rounds_of.iter().map(|r| (r.clone(), rows.get(r).cloned().unwrap_or_default())).collect();
-        rounds.push(Round { asks: got.values().map(Vec::len).sum(), files: report.files, memo: report.memo, partial_rules: report.memo_partial_rules, constants_measured: report.constants_measured });
-        let changed: Vec<(&String, BTreeSet<String>)> = rounds_of
+        let asks_count: usize = rounds_of
             .iter()
-            .filter_map(|r| {
-                let (was, now) = (row_set(asks.get(r).map_or(&[][..], Vec::as_slice)), row_set(&got[r]));
-                (was != now).then(|| (r, now.difference(&was).cloned().collect()))
-            })
-            .collect();
-        if changed.is_empty() {
-            break (report, rows, captured_blocks);
+            .map(|r| captured_blocks.get(r).map_or_else(|| round_rows.get(r).map_or(0, Vec::len), |b| b.row_count()))
+            .sum();
+        rounds.push(Round { asks: asks_count, files: report.files, memo: report.memo, partial_rules: report.memo_partial_rules, constants_measured: report.constants_measured });
+        let mut changed_rels: Vec<&String> = Vec::new();
+        for r in &rounds_of {
+            let same = if let Some(now_b) = captured_blocks.get(r) {
+                if let Some(prev_b) = asks_blocks.get(r) {
+                    prev_b.row_count() == now_b.row_count() && prev_b.state_digest() == now_b.state_digest()
+                } else {
+                    let prev_rows = asks.get(r).map_or(&[][..], Vec::as_slice);
+                    if prev_rows.is_empty() {
+                        now_b.row_count() == 0
+                    } else if prev_rows.len() != now_b.row_count() {
+                        false
+                    } else if let Some(store) = reading_store() {
+                        let decoded = now_b.to_values(&store.atoms_handle());
+                        row_set(prev_rows) == row_set(&decoded)
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                let prev_rows = asks.get(r).map_or(&[][..], Vec::as_slice);
+                let now_rows = round_rows.get(r).map_or(&[][..], Vec::as_slice);
+                row_set(prev_rows) == row_set(now_rows)
+            };
+            if !same {
+                changed_rels.push(r);
+            }
+        }
+        if changed_rels.is_empty() {
+            // Converged: only now read any missing non-round exports from `image`.
+            let missing_other: Vec<String> = made.iter().filter(|e| !captured_blocks.contains_key(*e) && !round_rows.contains_key(*e)).cloned().collect();
+            if !missing_other.is_empty() {
+                let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read"));
+                round_rows.extend(read_exports(&name, &*node.program, declared, &missing_other, &image)?);
+            }
+            for r in &rounds_of {
+                if let Some(b) = captured_blocks.get(r) {
+                    asks_blocks.insert(r.clone(), b.clone());
+                } else if let Some(rows) = round_rows.get(r) {
+                    asks.insert(r.clone(), rows.clone());
+                }
+            }
+            break (report, round_rows, captured_blocks);
         }
         if rounds.len() >= MAX_ROUNDS {
-            let added = changed.iter().map(|(r, added)| format!("{} asks of {r}, {:?}", added.len(), added.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>().join("; ");
+            let store_atoms = reading_store().map(|s| s.atoms_handle());
+            let added = changed_rels
+                .iter()
+                .map(|r| {
+                    let was = row_set(asks.get(*r).map_or(&[][..], Vec::as_slice));
+                    let now_vec = captured_blocks
+                        .get(*r)
+                        .and_then(|b| store_atoms.as_ref().map(|a| b.to_values(a)))
+                        .or_else(|| round_rows.get(*r).cloned())
+                        .unwrap_or_default();
+                    let now = row_set(&now_vec);
+                    let diff: Vec<String> = now.difference(&was).cloned().collect();
+                    format!("{} asks of {r}, {:?}", diff.len(), diff.iter().take(8).collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
             return Err(Error::Plan(format!("phase {name}: its asks still grow after {MAX_ROUNDS} rounds (decision 0705): the last round added {added}; a rule that makes a new ask from an answer of its own never ends")));
         }
-        asks = got;
+        for r in &rounds_of {
+            if let Some(b) = captured_blocks.get(r) {
+                asks_blocks.insert(r.clone(), b.clone());
+                asks.remove(r);
+            } else {
+                asks_blocks.remove(r);
+                asks.insert(r.clone(), round_rows.remove(r).unwrap_or_default());
+            }
+        }
     };
+    // If Cold Round 1 unexpectedly converged with 0 asks, flush its in-memory CorpusMemoLayer to disk now.
+    RoundsMemoLayer::flush_if_unconsumed();
     // Written only when the asks changed: a run that ends with the asks it started from writes nothing (`RERAIL_WARM`).
     if let Some(k) = &kept_key {
-        let was = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
-        let same = kept_rows.is_some() && rounds_of.iter().all(|r| row_set(was.get(r).map_or(&[][..], Vec::as_slice)) == row_set(asks.get(r).map_or(&[][..], Vec::as_slice)));
-        if !same {
-            super::observe(|o| o.put_run_record(k, &super::reuse::encode_lists::<&str>(&[]), &encode_rows(&tagged(&asks))));
+        let converged_unchanged = rounds.len() == 1 && kept_rows.is_some();
+        if !converged_unchanged {
+            if !asks_blocks.is_empty()
+                && let Some(store) = reading_store()
+            {
+                let atoms = store.atoms_handle();
+                for (r, b) in &asks_blocks {
+                    asks.insert(r.clone(), b.to_values(&atoms));
+                }
+            }
+            let was = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
+            let same = kept_rows.is_some() && rounds_of.iter().all(|r| row_set(was.get(r).map_or(&[][..], Vec::as_slice)) == row_set(asks.get(r).map_or(&[][..], Vec::as_slice)));
+            if !same {
+                super::observe(|o| o.put_run_record(k, &super::reuse::encode_lists::<&str>(&[]), &encode_rows(&tagged(&asks))));
+            }
         }
     }
     let exports: Vec<(String, usize)> = wanted

@@ -243,6 +243,40 @@ impl BlockExport {
         let max = max_atom.load(std::sync::atomic::Ordering::Relaxed);
         Ok((lb, (max > 0).then_some(max)))
     }
+
+    /// Decodes all live rows into `Vec<Vec<Value>>` using `atoms` (only needed when persisting round asks or
+    /// falling back to legacy `Facts`).
+    pub fn to_values(&self, atoms: &crate::content_store::atoms::Atoms) -> Vec<Vec<crate::code_rule_dsl::logic::front::Value>> {
+        use crate::code_rule_dsl::logic::front::Value;
+        use crate::code_rule_dsl::logic::plan::lower::Domain;
+        let k = self.arity();
+        let live = self.live_ids();
+        let mut out = Vec::with_capacity(live.len());
+        let mut buf = vec![0i64; k];
+        atoms.with_interner(|interner| {
+            for id in live {
+                self.row_into(id, &mut buf);
+                let mut row = Vec::with_capacity(k);
+                for (&v, &d) in buf.iter().zip(self.domains.iter()) {
+                    match d {
+                        Domain::Name => {
+                            let s = interner.str(v as u32).unwrap_or("");
+                            row.push(Value::Str(s.into()));
+                        }
+                        Domain::Path => {
+                            let base = rerail_blocks::located::path_atom(v);
+                            let s = interner.str(base).unwrap_or("");
+                            let p = rerail_lang::code_rule_dsl::path_tables::path_text(s, v);
+                            row.push(Value::Str(p.into()));
+                        }
+                        _ => row.push(Value::Int(v)),
+                    }
+                }
+                out.push(row);
+            }
+        });
+        out
+    }
 }
 
 /// Hash a single block-export row identically to `rel_rows_digest` / `StageDigests::of` (`Value` encoding).
