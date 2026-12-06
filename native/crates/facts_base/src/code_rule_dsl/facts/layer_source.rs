@@ -1004,7 +1004,7 @@ impl RunDocCache {
         if !inner.writing.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let cap = rerail_accel::budget::share(256 << 20);
+        let cap = rerail_accel::budget::share(256 << 20).min(128 << 20);
         let cur = inner.bytes.load(std::sync::atomic::Ordering::Relaxed);
         if cur.saturating_add(est_bytes) > cap {
             return;

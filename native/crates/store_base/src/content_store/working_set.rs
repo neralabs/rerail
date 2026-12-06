@@ -15,9 +15,10 @@ use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-/// The working set's bytes (estimated): 96 MB of the default 1 GB budget, scaled with it (decision 0126).
+/// The working set's bytes (estimated): 96 MB of the default 1 GB budget, scaled with it (decision 0126) and capped
+/// at 128 MB so large `RERAIL_MEMORY_MB` ceilings do not retain gigabytes of decoded tapes in RAM.
 fn cap_bytes() -> usize {
-    rerail_accel::budget::share(96 << 20)
+    rerail_accel::budget::share(96 << 20).min(128 << 20)
 }
 
 /// A tape's kind image: its language, node count and per kind atom its postings, by atom.
