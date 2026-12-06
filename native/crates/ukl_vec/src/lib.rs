@@ -30,6 +30,7 @@ pub mod run;
 pub mod ssa;
 pub mod ty;
 pub mod vector;
+pub mod weave;
 
 /// A failure on the way: the preprocessor's errors, or the parser's refusal, with where.
 #[derive(Debug)]
@@ -187,7 +188,25 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, w
     // delta programs' on the CPU: `delta_group`), so a chunk is every lane.
     wide.clear();
     let mut each: Vec<(usize, usize)> = kernels.iter().enumerate().flat_map(|(i, ks)| (0..ks.len()).map(move |j| (i, j))).collect();
-    let mut written = par_map(&mut each, |&mut (i, j)| rsa::kernel_in(&progs[i], &kernels[i][j].1, w, t, &lib, true)).into_iter();
+    // Each kernel's SSA, then its frames woven (`weave`) where no kernel refutes a place of a function they share: to
+    // a fixed point, as a place refuted in one may refute others in another.
+    let mut ssas = par_map(&mut each, |&mut (i, j)| rsa::kernel_ssa(&progs[i], &kernels[i][j].1, w, t, &lib, true));
+    let mut pre = weave::Refuted::new();
+    loop {
+        let got = par_map(&mut ssas, |s| s.as_ref().map(|s| weave::refuted(s, &pre)).unwrap_or_default());
+        let n = pre.len();
+        pre.extend(got.into_iter().flatten());
+        if pre.len() == n {
+            break;
+        }
+    }
+    let mut jobs: Vec<(usize, usize, Result<ssa::Ssa, Error>)> = each.iter().zip(ssas).map(|(&(i, j), s)| (i, j, s)).collect();
+    let mut written = par_map(&mut jobs, |(i, j, s)| {
+        let s = s.as_mut().map_err(|e| Error(e.0.clone()))?;
+        weave::weave(s, &pre);
+        rsa::kernel_text(&progs[*i], &kernels[*i][*j].1, w, t, s, true)
+    })
+    .into_iter();
     let mut out = Vec::new();
     for ks in &kernels {
         let mut o = Vec::new();
