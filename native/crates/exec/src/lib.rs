@@ -399,6 +399,10 @@ pub trait RunAt {
     fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
         None
     }
+    /// Upper bound on document keys present in dense cells (`None` when the run has no dense cells).
+    fn cell_max_doc(&self) -> Option<i64> {
+        self.has_cells().then_some(i64::MAX)
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

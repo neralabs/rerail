@@ -843,6 +843,12 @@ impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
         use crate::code_rule_dsl::facts::vtab::Cells as _;
         self.base.range(doc).or_else(|| self.values.batches.read().iter().find_map(|b| b.range(doc)))
     }
+    fn max_doc(&self) -> i64 {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        let base = self.base.max_doc();
+        let vals = self.values.batches.read().iter().map(|b| b.max_doc()).max().unwrap_or(0);
+        base.max(vals)
+    }
     fn located(&self, cell: i64) -> i64 {
         use crate::code_rule_dsl::facts::vtab::Cells as _;
         if !rerail_blocks::located::is_based_cell(cell) || self.base.document(cell).is_some() {

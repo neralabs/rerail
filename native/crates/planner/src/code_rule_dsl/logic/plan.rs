@@ -362,6 +362,9 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
             None => (-1, i64::MAX, i64::MIN),
         }))
     }
+    fn cell_max_doc(&self) -> Option<i64> {
+        Some(crate::code_rule_dsl::facts::vtab::cells_of(self.db)?.max_doc())
+    }
     fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
         let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
