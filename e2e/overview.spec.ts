@@ -151,8 +151,8 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
     for (const key of ["steered", "sessions", "fired", "on"]) {
       const tile = content(page).locator(`[data-tile="${key}"]`);
       await expect(tile).toBeDisabled();
-      await expect(tileValue(page, key)).toBeEmpty();
-      await expect(tile.locator(".s")).toHaveText("Loading…");
+      await expect(tile).toContainText("Loading…");
+      await expect(tile).not.toContainText(/\p{Decimal_Number}/u);
     }
   } finally {
     release();
@@ -199,10 +199,11 @@ test("activity tiles wait for their first read after Settings", async ({ page, r
 
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
-  await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+  await expect(content(page).getByRole("button", { name: "Violations steered" })).toBeEnabled();
+  const sinceInstall = content(page).getByRole("button", { name: "Since install", exact: true });
 
   // The range click queues a render before the browser dispatches hashchange.
-  await rangeButton(page, 9999).evaluate(button => {
+  await sinceInstall.evaluate(button => {
     if (!(button instanceof HTMLButtonElement)) throw new Error("Expected a range button");
     location.hash = "#history";
     button.click();
@@ -210,7 +211,7 @@ test("redrawing Overview does not undo a History link", async ({ page, rerail })
 
   await expect(page).toHaveURL(/#history$/u);
   await expect(content(page)).toHaveAttribute("data-view", "history");
-  await expect(content(page).locator('.rangectl button[data-i="9999"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(sinceInstall).toHaveAttribute("aria-pressed", "true");
 
   await page.goBack();
   await expect(content(page)).toHaveAttribute("data-view", "overview");

@@ -165,12 +165,14 @@ function renderChanges(root) {
 
 /* ---------- tiles ---------- */
 
-/** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
+const RULES_ON = "on";
+
+/** Each tile lands on the list that produced its number; Rules on opens the first rule source (`rulesOnHash`). */
 const TILES = [
   { key: "steered", label: "Violations steered", title: "Open History by rule, steered only" },
   { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
   { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
-  { key: "on", label: "Rules on", title: "Open your rule packs" },
+  { key: RULES_ON, label: "Rules on", title: "Open your rule packs" },
 ];
 
 const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key, title: spec.title },
@@ -178,6 +180,11 @@ const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key
 
 /** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
 function setTile(el, hash, big, of, line) {
+  // The range's rule and session figures arrive together. Settings can load rules without reading either figure.
+  if (el.dataset.tile !== RULES_ON && data.activitySessions === null) {
+    waitingTile(el);
+    return;
+  }
   el.disabled = false;
   setAttr(el, "data-i", hash);
   setText(el.querySelector(".big"), fmt(big));
@@ -185,7 +192,7 @@ function setTile(el, hash, big, of, line) {
   setText(el.querySelector(".s"), line);
 }
 
-/** Until the dashboard has data, a zero would look like a result and Rules on would send people to the catalog. */
+/** An unread tile shows neither a figure nor a link the user can follow. */
 function waitingTile(el) {
   el.disabled = true;
   setText(el.querySelector(".big"), "");

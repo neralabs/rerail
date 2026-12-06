@@ -1,1 +1,1 @@
-Overview waits for the first read before showing tile counts or accepting clicks, so Rules on no longer opens the pack catalog before it knows where your rules are. Redrawing the dashboard no longer cancels a History link before it opens.
+Overview hides activity counts and disables their links until it reads activity, even when you open Overview from Settings. Rules on waits for your rule sources instead of opening the pack catalog too early. Redrawing Overview no longer cancels a History link before it opens.
