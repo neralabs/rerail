@@ -2653,11 +2653,64 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
         return Ok((f, b, Vec::new()));
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref().map(|(f, _)| f))?;
+    facts_with_plan(plan, handed, root, modes, binding, chunk_nodes, typing, options)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_prepare_ahead(state: &std::sync::Arc<AheadState>, node: &std::sync::Arc<Planned>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) {
+    {
+        let mut slots = state.slots.lock();
+        if slots.contains_key(&node.name) {
+            return;
+        }
+        slots.insert(node.name.clone(), AheadSlot::UnderWay);
+    }
+    let mut down = Facts::new();
+    for reads in node.ups.values() {
+        for (rel, _) in reads {
+            down.entry(rel.clone()).or_default();
+        }
+    }
+    let node = std::sync::Arc::clone(node);
+    let (root, modes, typing, options, state) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(state));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let thread = format!("rerail-prepare {}", node.name);
+    let name = node.name.clone();
+    let job = {
+        let (name, state) = (name.clone(), std::sync::Arc::clone(&state));
+        move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _in = carry.enter("a phase prepared ahead");
+                let _state = state_here.enter();
+                // The run's work ahead of it: no store write here, the symbols it makes included
+                // (`Atoms::due`); the store's writer appends them (decision 0104).
+                crate::code_rule_dsl::logic::profile::ahead_of_the_run();
+                prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
+            }));
+            let mut slots = state.slots.lock();
+            // A run that ended before its program was prepared, and why: its run stops on it (`take`).
+            let failed = match r {
+                Ok(Ok(())) => matches!(slots.get(&name), Some(AheadSlot::UnderWay)).then(|| "its preparation ahead ended before its program was prepared".to_owned()),
+                Ok(Err(e)) => Some(format!("its preparation ahead failed: {e}")),
+                Err(panic) => Some(format!("its preparation ahead panicked: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())),
+            };
+            if let Some(why) = failed {
+                slots.insert(name.clone(), AheadSlot::Done(Err(why)));
+            }
+        }
+    };
+    if rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), job).is_err() {
+        state.slots.lock().insert(name, AheadSlot::Done(Err("its preparation ahead's thread did not start".to_owned())));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn facts_with_plan(plan: Plan, handed: Option<(Facts, super::memo::BlockFacts)>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, super::memo::BlockFacts, Vec<PhaseRun>)> {
     // The run's stages made once (`StageMemo`): bound by the run's own `facts`, read by every phase's run under it.
     let _memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(StageMemo(Some(Default::default()))));
     // And what each stage's run held for the programs that read it (decision 0734), as long.
     let _held = crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(SharedInners(Some(Default::default()))));
-    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref().map(|(f, _)| f))?;
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.
     let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
@@ -2700,44 +2753,7 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     let _ahead_join = ahead.as_ref().map(|s| AheadJoin(std::sync::Arc::clone(s)));
     if let Some(state) = &ahead {
         for i in (0..n).filter(|&i| !ready(i, &ran)) {
-            let mut down = Facts::new();
-            for reads in plan.nodes[i].ups.values() {
-                for (rel, _) in reads {
-                    down.entry(rel.clone()).or_default();
-                }
-            }
-            let node = std::sync::Arc::clone(&plan.nodes[i]);
-            state.slots.lock().insert(node.name.clone(), AheadSlot::UnderWay);
-            let (root, modes, typing, options, state) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(state));
-            let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
-            let thread = format!("rerail-prepare {}", node.name);
-            let name = node.name.clone();
-            let job = {
-                let (name, state) = (name.clone(), std::sync::Arc::clone(&state));
-                move || {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _in = carry.enter("a phase prepared ahead");
-                        let _state = state_here.enter();
-                        // The run's work ahead of it: no store write here, the symbols it makes included
-                        // (`Atoms::due`); the store's writer appends them (decision 0104).
-                        crate::code_rule_dsl::logic::profile::ahead_of_the_run();
-                        prepare_planned(&node, down, &root, &modes, binding, chunk_nodes, &typing, &options)
-                    }));
-                    let mut slots = state.slots.lock();
-                    // A run that ended before its program was prepared, and why: its run stops on it (`take`).
-                    let failed = match r {
-                        Ok(Ok(())) => matches!(slots.get(&name), Some(AheadSlot::UnderWay)).then(|| "its preparation ahead ended before its program was prepared".to_owned()),
-                        Ok(Err(e)) => Some(format!("its preparation ahead failed: {e}")),
-                        Err(panic) => Some(format!("its preparation ahead panicked: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())),
-                    };
-                    if let Some(why) = failed {
-                        slots.insert(name.clone(), AheadSlot::Done(Err(why)));
-                    }
-                }
-            };
-            if rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), job).is_err() {
-                state.slots.lock().insert(name, AheadSlot::Done(Err("its preparation ahead's thread did not start".to_owned())));
-            }
+            spawn_prepare_ahead(state, &plan.nodes[i], root, modes, binding, chunk_nodes, typing, options);
         }
     }
     let mut started = vec![false; n];
@@ -2874,7 +2890,8 @@ impl Plan {
 /// whose run then prepared its program after its upstream phases (`points_to`, and the data layer's chain of four
 /// stages, each prepared on the run's critical path). `None` where `facts` plans nothing: no preparation ahead, a phase
 /// with no stage of its own (handed its facts), or the constants' run.
-pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serde_json::Value) -> Result<Option<(BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>)>> {
+#[allow(clippy::too_many_arguments)]
+pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Option<(BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>)>> {
     if !Ahead::only() || options.get(super::constants::OWN).is_some() {
         return Ok(None);
     }
@@ -2884,7 +2901,17 @@ pub fn planned_ahead(prog: &Version, shape: &super::shape::Shape, options: &serd
         return Ok(None);
     }
     // What `facts` hands its run: the relations the phase was handed, and its stages' exports over them.
-    let (mut names, keys) = plan(prog, shape, dir.as_deref(), handed.as_ref())?.read();
+    let plan = plan(prog, shape, dir.as_deref(), handed.as_ref())?;
+    // Prepare the phase's inner cut stages ahead too, while upstream phases are still running, so they do not pay a
+    // cold prepare + constants fold on the critical path once this phase starts.
+    if prepare_ahead()
+        && let Some(state) = crate::code_rule_dsl::logic::profile::bound::<Ahead>().0
+    {
+        for node in &plan.nodes {
+            spawn_prepare_ahead(&state, node, root, modes, binding, chunk_nodes, typing, options);
+        }
+    }
+    let (mut names, keys) = plan.read();
     names.extend(handed.into_iter().flat_map(|h| h.into_keys()));
     Ok(Some((names, keys)))
 }
@@ -2912,13 +2939,13 @@ pub fn start(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape
     }
     let (names, keys) = plan.read();
     let slot: std::sync::Arc<parking_lot::Mutex<Option<_>>> = Default::default();
-    let (prog, shape, root, modes, typing, options, left) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
+    let (root, modes, typing, options, left) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
     let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
     let started = rerail_accel::exec::service("rerail-phases", Some(rerail_accel::exec::POOL_STACK), move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _in = carry.enter("the run's phases, beside its preparation");
             let _state = state_here.enter();
-            facts(&*prog, &shape, &root, &modes, binding, chunk_nodes, &typing, &options)
+            facts_with_plan(plan, None, &root, &modes, binding, chunk_nodes, &typing, &options)
         }));
         *left.lock() = Some(r);
     });

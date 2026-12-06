@@ -783,7 +783,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                     }
                     for &h in heads {
                         if let Some(loc) = ctx.locals.get_mut(h) {
-                            let _ = loc.advance_round();
+                            let _ = loc.advance_round_lazy();
                         }
                     }
                     state.seeded = true;
@@ -827,7 +827,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                     let mut grew = false;
                     for &h in heads {
                         if let Some(loc) = ctx.locals.get_mut(h) {
-                            if loc.advance_round() {
+                            if loc.advance_round_lazy() {
                                 grew = true;
                             }
                         }
@@ -870,7 +870,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                                         for row in rows_to_copy {
                                             done_loc.push_unique(&row);
                                         }
-                                        let _ = done_loc.advance_round();
+                                        let _ = done_loc.advance_round_lazy();
                                     }
                                 }
                                 // Run `after` rules now that this gate opened!
@@ -886,7 +886,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                                 }
                                 for &h in heads {
                                     if let Some(loc) = ctx.locals.get_mut(h) {
-                                        if loc.advance_round() {
+                                        if loc.advance_round_lazy() {
                                             grew = true;
                                         }
                                     }
@@ -943,7 +943,7 @@ fn drain_answers<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, heads: &[us
                         any = true;
                     }
                 }
-                let _ = loc.advance_round();
+                let _ = loc.advance_round_lazy();
             }
         }
     }

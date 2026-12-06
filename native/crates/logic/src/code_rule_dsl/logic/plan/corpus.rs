@@ -2311,7 +2311,7 @@ fn run_observed_within(
     // A phase's preparation ahead runs none of its stages: it takes what they hand it from their plan, as the run does
     // here (`phases::planned_ahead`), and ends once prepared, before any row is read.
     let started = if options.get(constants::OWN).is_some() { None } else { phases::start(&v, &shape, root, modes, binding, chunk_nodes, typing, options)? };
-    let planned_ahead = phases::planned_ahead(&v, &shape, options)?;
+    let planned_ahead = phases::planned_ahead(&v, &shape, root, modes, binding, chunk_nodes, typing, options)?;
     let (mut phased, mut phased_blocks, mut phase_runs, phases_under_way, planned_keys) = match (started, planned_ahead) {
         _ if options.get(constants::OWN).is_some() => (Default::default(), Default::default(), Vec::new(), None, None),
         (Some((under_way, names, keys)), _) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Default::default(), Vec::new(), Some(under_way), Some(keys)),
@@ -7041,10 +7041,11 @@ fn run_observed_within(
         if let (false, Some((made, docs)), Some(values), Some(grower)) = (asked_before.is_empty(), kept_guests.as_mut(), values.as_ref(), grower.as_mut()) {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "tape values asked before, admitted".into());
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
             for asked in &asked_before {
                 // Its value, the keys of the nodes its rows hold, and whether it was made here, as `parse_answer` admits it.
                 let entry = match asked {
-                    memo::Answered::Embed { at, grammar, .. } => match made.admit(docs, *at, grammar, &guest_parses).map_err(Error::Plan)? {
+                    memo::Answered::Embed { at, grammar, .. } => match made.admit_indexed(docs, &mut by_key, *at, grammar, &guest_parses).map_err(Error::Plan)? {
                         guests::Got::New(d) => {
                             values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             tape_text_made(&tape_texts, grammar, &d);
@@ -7057,7 +7058,7 @@ fn run_observed_within(
                         guests::Got::Not => continue,
                     },
                     memo::Answered::Value(request) => {
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let owner = match request {
                             guests::Request::Parse { .. } => None,
@@ -7083,6 +7084,7 @@ fn run_observed_within(
             let mut given_rows: BTreeMap<String, Vec<Vector<i64>>> = given.iter().map(|g| (g.clone(), Vec::new())).collect();
             // Every row's value asked, answered (`made.admit`), then all of them admitted at once (`admit_values`).
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            let mut by_key: HashMap<u32, usize> = docs.iter().enumerate().map(|(i, d)| (d.key, i)).collect();
             // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells. A
             // parse's asker is its document's key (`rr::lower`'s `demand`), no cell: a key is in the cells' range.
             let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
@@ -7097,7 +7099,7 @@ fn run_observed_within(
                 let entry = match (req, &row[..]) {
                     (guests::DEMAND, &[at, g]) => {
                         let Some(grammar) = text(g)? else { continue };
-                        let (key, fresh) = match made.admit(docs, at, &grammar, &guest_parses).map_err(Error::Plan)? {
+                        let (key, fresh) = match made.admit_indexed(docs, &mut by_key, at, &grammar, &guest_parses).map_err(Error::Plan)? {
                             guests::Got::New(d) => {
                                 values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 tape_text_made(&tape_texts, &grammar, &d);
@@ -7115,7 +7117,7 @@ fn run_observed_within(
                     (guests::PARSE, &[at, g, x]) => {
                         let (Some(grammar), Some(text)) = (text(g)?, text(x)?) else { continue };
                         let request = guests::Request::Parse { at, grammar, text };
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         answered.push(memo::Answered::Value(request));
                         (d.key, None, false)
@@ -7123,7 +7125,7 @@ fn run_observed_within(
                     (guests::SPLICE, &[node, t2]) => {
                         let Some(with) = text(t2)? else { continue };
                         let request = guests::Request::Splice { node, with };
-                        let Some(d) = made.admit_value(docs, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
+                        let Some(d) = made.admit_value_indexed(docs, &mut by_key, request.clone(), &guest_parses).map_err(Error::Plan)? else { continue };
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         answered.push(memo::Answered::Value(request));
                         (d.key, Some(rerail_blocks::located::Located(node).key()), false)
