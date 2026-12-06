@@ -1085,8 +1085,8 @@ impl<'a> P<'a> {
                     return self.refuse();
                 }
                 if next == b',' {
-                    if values {
-                        // Kept after a value: the gap's state decides (just as in `call`).
+                    if values && kind == K::PseudoClassArguments {
+                        // Kept after a value in pseudo_class_arguments: the gap's state decides (just as in `call`).
                         self.stored(K::TComma, 1)?;
                     } else {
                         self.tok(kind, K::TComma, 1)?;

@@ -197,6 +197,15 @@ impl<'a> P<'a> {
                     }
                     self.close(s);
                     self.close(n);
+                    // `a.b<T> .c` (space before `.c`): generic member navigation, not comparison; refuse.
+                    if self.peek() == T::Lt
+                        && self.touching()
+                        && let Some(close) = self.type_args_end(0)
+                        && self.kind_at(close + 1) == T::Dot
+                        && !self.adjacent(close)
+                    {
+                        return self.refuse();
+                    }
                 }
                 T::Real if self.src[t.start as usize] == b'.' => return self.refuse(),
                 T::Question if self.touching() => {
@@ -415,7 +424,7 @@ impl<'a> P<'a> {
         if next.nl {
             return false;
         }
-        !matches!(next.kind, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon | T::Eof | T::Semi | T::LBrace)
+        !matches!(next.kind, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon | T::Eof | T::Semi) && !(next.kind == T::LBrace && self.no_lambda)
     }
 
     /// The type after `is` or `as`. Where a dotted name ends at a `)` (`(x is A.B)`), the check
@@ -587,6 +596,9 @@ impl<'a> P<'a> {
                 let n = self.open(K::OpenStartRangeExpression);
                 self.tk(super::punct(t.kind).expect("an operator"))?;
                 self.expr_f(Cx { prec: -2, right: true, hack: false, stop: 0, split: false }, f::END)?;
+                if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                    return self.refuse();
+                }
                 self.close(n);
                 Ok(())
             }
@@ -624,6 +636,9 @@ impl<'a> P<'a> {
                             // A property's value splits a trailing closure off the call in `try`'s operand too.
                             self.try_bang = self.peek() == T::Bang;
                             self.expr_f(Cx { split: cx.split, ..TRY }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }
@@ -631,6 +646,9 @@ impl<'a> P<'a> {
                             let n = self.open(K::AwaitExpression);
                             self.tk(K::TAwait)?;
                             self.expr_f(Cx { split: cx.split, ..AWAIT }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }
@@ -642,6 +660,9 @@ impl<'a> P<'a> {
                             let n = self.open(K::UnsafeExpression);
                             self.tk(K::TUnsafe)?;
                             self.expr_f(Cx { split: cx.split, ..TRY }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }

@@ -695,7 +695,7 @@ impl<'a> P<'a> {
                     part = 1;
                     continue;
                 }
-                1 if c == b'[' => {
+                1 if c == b'[' && lexed != Lexed::Word => {
                     self.gap.clear();
                     return Ok(None);
                 }
@@ -908,6 +908,9 @@ impl<'a> P<'a> {
             }
             self.at = end;
             self.last = end;
+            if self.at >= self.src.len() || matches!(self.byte(self.at), b'\n' | b'\r') {
+                return self.refuse();
+            }
             let (n, _) = self.paragraph()?;
             let close = self.blocks(Ctx::Container, n)?;
             return self.end_container(close);

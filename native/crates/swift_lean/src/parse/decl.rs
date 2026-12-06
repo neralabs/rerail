@@ -771,13 +771,38 @@ impl<'a> P<'a> {
             T::Custom => {
                 self.leaf(K::CustomOperator, f::NAME)?;
             }
-            t if super::punct(t).is_some() && (!matches!(t, T::LParen | T::Lt) || t == T::Lt && self.kind_at(1) == T::LParen) => {
+            t @ (T::Plus
+            | T::Minus
+            | T::Star
+            | T::Slash
+            | T::Percent
+            | T::Eq
+            | T::EqEq
+            | T::EqEqEq
+            | T::PlusEq
+            | T::MinusEq
+            | T::StarEq
+            | T::SlashEq
+            | T::PercentEq
+            | T::PlusPlus
+            | T::MinusMinus
+            | T::Bang
+            | T::Tilde
+            | T::Pipe
+            | T::Caret
+            | T::LtLt
+            | T::GtGt
+            | T::Amp
+            | T::Gt) => {
                 let k = super::punct(t).expect("an operator");
                 if t == T::Bang {
                     self.leaf(K::Bang, f::NAME)?;
                 } else {
                     self.tkf(k, f::NAME)?;
                 }
+            }
+            T::Lt if self.kind_at(1) == T::LParen => {
+                self.tkf(K::TLt, f::NAME)?;
             }
             _ => return self.refuse(),
         }

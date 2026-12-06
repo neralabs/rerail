@@ -400,6 +400,7 @@ class BackgroundFuzzerTest(unittest.TestCase):
                     "python",
                     "--target",
                     "rust",
+                    "--export-corpus",
                     "--json-events",
                 ],
                 env=env,
@@ -457,6 +458,38 @@ class BackgroundFuzzerTest(unittest.TestCase):
             self.assertEqual(len(collected["hosts"]), 1)
             self.assertGreaterEqual(collected["corpus_added"], 3)
             self.assertEqual((central / "json/corpus" / pushed_sha1).read_bytes(), pushed)
+
+            # Default `idle` (without --export-corpus) must prune legacy `out/*/corpus` hardlinks
+            # while preserving `state/*/corpus` and continuing to export `summary.json`.
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    str(cli),
+                    "idle",
+                    "--work",
+                    str(work),
+                    "--binary",
+                    str(driver),
+                    "--no-diversify",
+                    "--target",
+                    "json",
+                    "--json-events",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as proc2:
+                started_ev2 = json.loads(proc2.stdout.readline())
+                self.assertEqual(started_ev2["event"], "started")
+                (work / "shutdown").write_text(f"{time.time()}\n")
+                _, err2 = proc2.communicate(timeout=5.0)
+                self.assertEqual(proc2.returncode, 0, msg=err2)
+            self.assertFalse((work / "out/json/corpus").exists())
+            self.assertFalse((work / "out/python/corpus").exists())
+            self.assertTrue((work / "out/summary.json").is_file())
+            self.assertEqual((work / "state/json/corpus" / pushed_sha1).read_bytes(), pushed)
 
     def test_killpg_sigterm_race_marks_rc72_worker_paused_not_failed(self):
         """A libFuzzer child exiting with rc=72 on group SIGTERM must pause, never fail."""
