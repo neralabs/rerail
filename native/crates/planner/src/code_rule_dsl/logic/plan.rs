@@ -3639,6 +3639,38 @@ impl<'a> Run<'a, '_> {
             input_held.push(r.clone());
         }
         let release = |given: &[String]| super::native::component::take_versions(self.db, given);
+        // Estimate candidate rows for rechecks across all changed reads (both changed base inputs in `ins`
+        // and changed derived relations in `moved`): positive reads' removals (`Minus`), negated reads' additions
+        // (`Plus`), and aggregates' both sides. Previously summing `ins` alone left `recheck_rows = 1.0` whenever
+        // a cross-file stratum's removals came from derived reads (e.g. `py_names` round-2 `asks_at`).
+        let stratum_recheck_rows: f64 = moved
+            .iter()
+            .map(|rel| {
+                let (gone, added) = match ins.get(rel) {
+                    Some(([_, mi, pl, _], _)) => (mi.len(), pl.len()),
+                    None => held(rel).map_or((0, 0), |x| {
+                        (
+                            x.version_ids(super::native::component::Ver::Minus).map_or(0, |v| v.len()),
+                            x.version_ids(super::native::component::Ver::Plus).map_or(0, |v| v.len()),
+                        )
+                    }),
+                };
+                let pos = bodies.iter().any(|b| {
+                    (0..b.len()).any(|k| {
+                        matches!(b.view(k), Lit::Atom(a) if !a.neg() && b.rel(a) == rel.as_str())
+                            || matches!(b.view(k), Lit::Agg { atom: a, .. } if b.rel(a) == rel.as_str())
+                    })
+                });
+                let neg = bodies.iter().any(|b| {
+                    (0..b.len()).any(|k| {
+                        matches!(b.view(k), Lit::Atom(a) if a.neg() && b.rel(a) == rel.as_str())
+                            || matches!(b.view(k), Lit::Agg { atom: a, .. } if b.rel(a) == rel.as_str())
+                    })
+                });
+                usize::from(pos) * gone + usize::from(neg) * added
+            })
+            .sum::<usize>()
+            .max(1) as f64;
         for (bi, b) in bodies.iter().enumerate() {
             let head_i = ri[vs.head_at(rules[bi])];
             // The items of `spec` made for literal `at` of the plan `order` (`JoinSpec::from`: its step).
@@ -3905,7 +3937,7 @@ impl<'a> Run<'a, '_> {
             // rule's own order: correct with the head bound too, its binds then tests (0364 R7 counts it).
             let bound = b.with_head_bound();
             // Its candidates, about: the rows its stratum's changed reads lost (`Stats::recheck_rows`).
-            self.model.stats.recheck_rows = ins.values().map(|(v, _)| v[1].len()).sum::<usize>().max(1) as f64;
+            self.model.stats.recheck_rows = stratum_recheck_rows;
             self.model.late(pf, &bound, None, false)?;
             plan_site("the maintain mode's recheck");
             let mut recheck_shown = String::new();

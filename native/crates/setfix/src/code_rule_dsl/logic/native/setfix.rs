@@ -9832,12 +9832,20 @@ pub fn each_held_batch(src: &dyn crate::code_rule_dsl::facts::vtab::Source, widt
 /// A native relation's rows as a source; `live`, a relation with dead rows' live row ids (dense, as a source's are);
 /// `orders`, each column's rows (the source's) sorted by value, built on first probe: SQL that reads a kept relation
 /// (a session's, or one a new process read back, t32 4.1) probes it as it probes any held source, not by a scan.
-struct Derived(Arc<InRel>, Option<Vec<String>>, Option<Vector<u32>>, Vec<std::sync::OnceLock<Vector<u32>>>);
+/// `shared` caches one `Arc<InRel>` per `(base, types)` so all chunk workers reading a phase export share its
+/// `idx` (`SortedHash`, `Order`, block indexes, etc.) instead of rebuilding them once per chunk.
+struct Derived(
+    Arc<InRel>,
+    Option<Vec<String>>,
+    Option<Vector<u32>>,
+    Vec<std::sync::OnceLock<Vector<u32>>>,
+    parking_lot::Mutex<Vec<(bool, Vec<u8>, Arc<InRel>)>>,
+);
 impl Derived {
     fn source(rel: Arc<InRel>, names: Option<Vec<String>>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
         let live = (rel.ndead > 0).then(|| (0..rel.len() as u32).filter(|&id| !is_dead(&rel.dead, id)).collect());
         let orders = (0..rel.k).map(|_| std::sync::OnceLock::new()).collect();
-        Arc::new(Derived(rel, names, live, orders))
+        Arc::new(Derived(rel, names, live, orders, parking_lot::Mutex::new(Vec::new())))
     }
     /// Column `c`'s rows, sorted by value.
     fn order(&self, c: usize) -> &[u32] {
@@ -11685,29 +11693,54 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         && let Some(view) = view(conn, table, cols) {
             cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), view.src.as_ref());
             // A held relation bound whole (an export the chunks handed on): its rows bound where they lie, as the
-            // relation's own, not read a value at a time through its source.
+            // relation's own, not read a value at a time through its source. Cached on `Derived` by `(base, types)` so
+            // all chunk workers reading the same phase export share its `idx` (`SortedHash`, `Order`, etc.).
             if view.ids.is_none() && view.eqs.is_empty() && view.cols.iter().enumerate().all(|(i, &c)| i == c)
-                && let Some(held) = held_rel(view.src.as_ref(), types.len())
+                && let Some(d) = view.src.as_any().and_then(|a| a.downcast_ref::<Derived>())
+                && d.0.view.is_none() && d.0.k == types.len()
             {
-                // Another name of the same held rows (decision 0611: an export read as the export of its source) is
-                // that one's relation, not a second one over the same parts.
-                let parts = |r: &InRel| r.rows.parts().map(|p| std::ptr::from_ref(p.rel()) as usize).collect::<Vec<_>>();
-                let mine = parts(held);
-                let same = on.inputs.lock().values().find(|r| r.view.is_none() && r.base == base && r.types == types && r.n == held.n && r.dead == held.dead && parts(r) == mine).cloned();
-                if let Some(rel) = same {
+                let held = &d.0;
+                let rel = {
+                    let mut cache = d.4.lock();
+                    if let Some((_, _, cached)) = cache.iter().find(|(b, t, _)| *b == base && t.as_slice() == types) {
+                        Arc::clone(cached)
+                    } else {
+                        // Another name of the same held rows (decision 0611: an export read as the export of its source) is
+                        // that one's relation, not a second one over the same parts.
+                        let parts = |r: &InRel| r.rows.parts().map(|p| std::ptr::from_ref(p.rel()) as usize).collect::<Vec<_>>();
+                        let mine = parts(held);
+                        let same = on.inputs.lock().values().find(|r| r.view.is_none() && r.base == base && r.types == types && r.n == held.n && r.dead == held.dead && parts(r) == mine).cloned();
+                        let rel = same.unwrap_or_else(|| {
+                            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: held.sorted.clone(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+                            let _ = rel.name.set(table.clone());
+                            // Held rows bound here are frozen here: the forms its recorded reads were planned (P4).
+                            if !base {
+                                serving::build_at_freeze(std::slice::from_ref(&rel));
+                            }
+                            rel
+                        });
+                        cache.push((base, types.to_vec(), Arc::clone(&rel)));
+                        rel
+                    }
+                };
+                loaded(0, thread_cpu() - c0, 0);
+                keep(&rel);
+                return Ok(rel);
+            }
+            // A `LayerSource` bound whole (Option A canonical `.blk` phase export): share one `Arc<InRel>` across
+            // all chunk workers so `SortedHash` / `Order` are built once per run, not once per chunk.
+            if view.ids.is_none() && view.eqs.is_empty() && view.cols.iter().enumerate().all(|(i, &c)| i == c) {
+                let src_arc = Arc::clone(&view.src);
+                if let Some(ls) = src_arc.as_any().and_then(|a| a.downcast_ref::<crate::code_rule_dsl::facts::layer_source::LayerSource>()) {
+                    let rel = ls.shared_inrel(base, types, || {
+                        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n: 0, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+                        let _ = rel.name.set(table.clone());
+                        rel
+                    });
                     loaded(0, thread_cpu() - c0, 0);
                     keep(&rel);
                     return Ok(rel);
                 }
-                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: held.sorted.clone(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
-                loaded(0, thread_cpu() - c0, 0);
-                let _ = rel.name.set(table.clone());
-                // Held rows bound here are frozen here: the forms its recorded reads were planned (P4).
-                if !base {
-                    serving::build_at_freeze(std::slice::from_ref(&rel));
-                }
-                keep(&rel);
-                return Ok(rel);
             }
             // A filtered view's rows are counted on its first scan (`InRel::len`), not here.
             let n = 0;

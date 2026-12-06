@@ -286,7 +286,7 @@ pub struct Value {
 }
 
 /// One document's rows of `python.scopes`' exits, its nodes by local id (`Projected::node`'s), sorted and each once.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DocScopes {
     /// The document's index in the batch.
     pub doc: usize,
@@ -312,6 +312,22 @@ pub struct DocScopes {
 pub const BINDING_FORMS: &[&str] = FORMS;
 
 impl DocScopes {
+    fn est_bytes(&self) -> usize {
+        self.nameref.len() * 8
+            + self.param.len() * 12
+            + self.param_list.len() * 8
+            + self.defn.len() * 12
+            + self.asg.len() * 16
+            + self.tp_ref.len() * 8
+            + self.bind_only.len() * 4
+            + self.look.len() * 12
+            + self.binding.len() * 16
+            + self.del_site.len() * 12
+            + self.del_unbinds.len() * 8
+            + self.impmod.len() * 8
+            + self.import_alias.len() * 20
+            + 256
+    }
     fn finish(&mut self) {
         fn tidy<T: Ord>(v: &mut Vec<T>) {
             v.sort_unstable();
@@ -733,6 +749,31 @@ impl Executor for Scopes {
         phase("documents");
         let for_refs = call.caller() == Some("python.refs");
         let active: Vec<usize> = (0..batch.docs.len()).filter(|&di| !batch.docs.withheld(di) && batch.docs[di].len() > 0).collect();
+        // Fingerprint `Projected`'s local->tape mapping so cached local node IDs are only reused across identical
+        // projections (same `Shape` and `node_anchors`), with zero extra crate plumbing.
+        let proj_fingerprint = |p: &Projected| -> u64 {
+            let n = p.len();
+            let mut h = rerail_blocks::mix(rerail_blocks::SEED, i64::from(n));
+            if n > 0 {
+                for idx in [0u32, 1, n / 4, n / 2, (3 * n) / 4, n - 1] {
+                    if idx < n {
+                        h = rerail_blocks::mix(h, i64::from(p.node(idx)));
+                    }
+                }
+            }
+            h
+        };
+        let pkg_key = |pkgs: &[&str]| -> u64 {
+            let mut h = rerail_blocks::SEED;
+            for p in pkgs {
+                h = rerail_blocks::mix(h, p.len() as i64);
+                for b in p.as_bytes() {
+                    h = rerail_blocks::mix(h, i64::from(*b));
+                }
+            }
+            h
+        };
+        let write_cache = !for_refs && crate::code_rule_dsl::facts::layer_source::RunDocCache::is_writing();
         let mut handoff_trees: Option<Vec<SharedTree>> = for_refs.then(|| Vec::with_capacity(active.len()));
         if active.len() >= 4 {
             use rayon::prelude::*;
@@ -744,12 +785,24 @@ impl Executor for Scopes {
                         || UnifiedNames::new(for_refs),
                         |names, &di| {
                             let p = &batch.docs[di];
+                            let pkgs = pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice);
+                            let cache_key = (!for_refs && batch.docs.guest(di).is_none()).then(|| {
+                                let extra = rerail_blocks::mix(proj_fingerprint(p), pkg_key(pkgs) as i64);
+                                (batch.docs.digest(di), extra)
+                            });
+                            if let Some((dig, extra)) = cache_key
+                                && let Some(hit) = crate::code_rule_dsl::facts::layer_source::RunDocCache::get::<(DocScopes, Vec<String>)>("python.scopes", dig, extra)
+                            {
+                                let mut out = hit.0.clone();
+                                out.doc = di;
+                                return (out, None, hit.1.clone());
+                            }
                             let st = SharedTree::read(p, names);
                             let d = Doc::over(p, &st);
                             let mut local = Interner::default();
                             let local_magic = (local.sym("__qualname__"), local.sym("__module__"));
                             let mut out = DocScopes { doc: di, ..DocScopes::default() };
-                            imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut local, &mut out);
+                            imports(&d, pkgs, &mut local, &mut out);
                             let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
                             let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                             for &(_, a, _, _, l) in &out.import_alias {
@@ -758,6 +811,18 @@ impl Executor for Scopes {
                             document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
                             out.finish();
                             drop(d);
+                            if write_cache
+                                && let Some((dig, extra)) = cache_key
+                            {
+                                let bytes = out.est_bytes() + local.syms.iter().map(|s| s.len() + 24).sum::<usize>();
+                                crate::code_rule_dsl::facts::layer_source::RunDocCache::put(
+                                    "python.scopes",
+                                    dig,
+                                    extra,
+                                    Arc::new((out.clone(), local.syms.clone())),
+                                    bytes,
+                                );
+                            }
                             (out, for_refs.then_some(st), local.syms)
                         },
                     )
@@ -777,11 +842,54 @@ impl Executor for Scopes {
             v.docs.reserve(active.len());
             for di in active {
                 let p = &batch.docs[di];
+                let pkgs = pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice);
+                let cache_key = (!for_refs && batch.docs.guest(di).is_none()).then(|| {
+                    let extra = rerail_blocks::mix(proj_fingerprint(p), pkg_key(pkgs) as i64);
+                    (batch.docs.digest(di), extra)
+                });
+                if let Some((dig, extra)) = cache_key
+                    && let Some(hit) = crate::code_rule_dsl::facts::layer_source::RunDocCache::get::<(DocScopes, Vec<String>)>("python.scopes", dig, extra)
+                {
+                    let mut out = hit.0.clone();
+                    out.doc = di;
+                    let map: Vec<Sym> = hit.1.iter().map(|s| syms.sym(s)).collect();
+                    out.remap_syms(&map);
+                    v.docs.push(out);
+                    continue;
+                }
                 let st = SharedTree::read(p, &mut names);
                 let d = Doc::over(p, &st);
+                if write_cache
+                    && let Some((dig, extra)) = cache_key
+                {
+                    let mut local = Interner::default();
+                    let local_magic = (local.sym("__qualname__"), local.sym("__module__"));
+                    let mut out = DocScopes { doc: di, ..DocScopes::default() };
+                    imports(&d, pkgs, &mut local, &mut out);
+                    let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
+                    let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
+                    for &(_, a, _, _, l) in &out.import_alias {
+                        site_of.entry(d.cell(a)).or_default().push(l);
+                    }
+                    document(&d, &mut local, &with_module, &site_of, local_magic, &mut out);
+                    out.finish();
+                    drop(d);
+                    let bytes = out.est_bytes() + local.syms.iter().map(|s| s.len() + 24).sum::<usize>();
+                    crate::code_rule_dsl::facts::layer_source::RunDocCache::put(
+                        "python.scopes",
+                        dig,
+                        extra,
+                        Arc::new((out.clone(), local.syms.clone())),
+                        bytes,
+                    );
+                    let map: Vec<Sym> = local.syms.iter().map(|s| syms.sym(s)).collect();
+                    out.remap_syms(&map);
+                    v.docs.push(out);
+                    continue;
+                }
                 let mut out = DocScopes { doc: di, ..DocScopes::default() };
                 // python/imports first: scopes reads what the imports bind (`impmod`'s statements, `import_site`'s names).
-                imports(&d, pkg_of.get(&i64::from(batch.file(di))).map_or(&[][..], Vec::as_slice), &mut syms, &mut out);
+                imports(&d, pkgs, &mut syms, &mut out);
                 let with_module: FxHashSet<i64> = out.impmod.iter().map(|&(i, _)| d.cell(i)).collect();
                 let mut site_of: FxHashMap<i64, Vec<Sym>> = FxHashMap::default();
                 for &(_, a, _, _, l) in &out.import_alias {

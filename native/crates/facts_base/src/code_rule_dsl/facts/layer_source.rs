@@ -147,7 +147,7 @@ impl LayerBlock {
     /// Zero-copy `Source` over this `LayerBlock` with column names `names`.
     pub fn source(&self, names: Vec<String>) -> Arc<dyn Source> {
         debug_assert_eq!(names.len(), self.arity);
-        Arc::new(LayerSource { block: self.clone(), names })
+        Arc::new(LayerSource { block: self.clone(), names, shared_inrels: parking_lot::Mutex::new(Vec::new()) })
     }
 
     /// `InBlock` pointing at the `Layer`'s open `Relation` for CPU/GPU in-place binding.
@@ -170,11 +170,27 @@ impl LayerBlock {
 pub struct LayerSource {
     block: LayerBlock,
     names: Vec<String>,
+    /// Shared per-`(base, types)` `Arc<InRel>` cache so all chunk workers reading a phase export
+    /// share its `idx` (`SortedHash`, `Order`, block indexes) instead of rebuilding them per chunk.
+    shared_inrels: parking_lot::Mutex<Vec<(bool, Vec<u8>, Arc<dyn std::any::Any + Send + Sync>)>>,
 }
 
 impl LayerSource {
     pub fn block(&self) -> &LayerBlock {
         &self.block
+    }
+
+    /// Look up or build a shared `Arc<T>` keyed by `(base, types)` for concurrent chunk workers.
+    pub fn shared_inrel<T: Send + Sync + 'static>(&self, base: bool, types: &[u8], make: impl FnOnce() -> Arc<T>) -> Arc<T> {
+        let mut cache = self.shared_inrels.lock();
+        if let Some((_, _, any)) = cache.iter().find(|(b, t, _)| *b == base && t.as_slice() == types)
+            && let Some(got) = Arc::clone(any).downcast::<T>().ok()
+        {
+            return got;
+        }
+        let built = make();
+        cache.push((base, types.to_vec(), Arc::clone(&built) as Arc<dyn std::any::Any + Send + Sync>));
+        built
     }
 }
 
@@ -347,6 +363,103 @@ impl Source for LayerSource {
             .unwrap_or(1);
         let one = self.block.len.div_ceil(ndv);
         if batch { one * 8 } else { one }
+    }
+}
+
+/// Run-scoped, sharded per-document cache shared across phases of the same outer corpus run
+/// (e.g., `sources` -> `py_names` -> `main`): shares `python.scopes` cone outputs and Python string annotations
+/// without recomputing identical per-file analysis across phases. Automatically dropped when the outer run ends.
+#[derive(Clone, Default)]
+pub struct RunDocCache(Option<Arc<RunDocCacheInner>>);
+
+struct RunDocCacheInner {
+    shards: [parking_lot::Mutex<rustc_hash::FxHashMap<(&'static str, [u8; 32], u64), (Arc<dyn std::any::Any + Send + Sync>, usize)>>; 16],
+    bytes: std::sync::atomic::AtomicUsize,
+    writing: std::sync::atomic::AtomicBool,
+}
+
+impl Default for RunDocCacheInner {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| parking_lot::Mutex::new(rustc_hash::FxHashMap::default())),
+            bytes: std::sync::atomic::AtomicUsize::new(0),
+            writing: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+impl RunDocCache {
+    /// Binds a fresh `RunDocCache` for the outer corpus run if none is already bound.
+    pub fn enter() -> Option<rerail_prof::code_rule_dsl::logic::profile::Bound> {
+        let cur = crate::code_rule_dsl::logic::profile::bound::<Self>();
+        if cur.0.is_some() {
+            return None;
+        }
+        Some(crate::code_rule_dsl::logic::profile::bind(Self(Some(Arc::new(RunDocCacheInner::default())))))
+    }
+
+    /// Disables further writes (called once upstream phases finish and `main` begins, so `main` only reads).
+    pub fn stop_writing() {
+        if let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<Self>().0 {
+            inner.writing.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Returns whether the cache is currently accepting writes (true during upstream phases).
+    pub fn is_writing() -> bool {
+        crate::code_rule_dsl::logic::profile::bound::<Self>()
+            .0
+            .is_some_and(|inner| inner.writing.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Looks up a cached value for `(kind, digest, extra)`.
+    pub fn get<T: Send + Sync + 'static>(kind: &'static str, digest: [u8; 32], extra: u64) -> Option<Arc<T>> {
+        let inner = crate::code_rule_dsl::logic::profile::bound::<Self>().0?;
+        let shard = usize::from(digest[0]) & 15;
+        let map = inner.shards[shard].lock();
+        let (val, _) = map.get(&(kind, digest, extra))?;
+        Arc::clone(val).downcast::<T>().ok()
+    }
+
+    /// Inserts a value if writing is active and total cache bytes stay within the budget-scaled cap.
+    pub fn put<T: Send + Sync + 'static>(kind: &'static str, digest: [u8; 32], extra: u64, val: Arc<T>, est_bytes: usize) {
+        let Some(inner) = crate::code_rule_dsl::logic::profile::bound::<Self>().0 else { return };
+        if !inner.writing.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let cap = rerail_accel::budget::share(256 << 20);
+        let cur = inner.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        if cur.saturating_add(est_bytes) > cap {
+            return;
+        }
+        let shard = usize::from(digest[0]) & 15;
+        let mut map = inner.shards[shard].lock();
+        if map.insert((kind, digest, extra), (val, est_bytes)).is_none() {
+            inner.bytes.fetch_add(est_bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Run-scoped shared `WorkingSet` of parsed `(Arc<core::Facts>, Option<TapeDoc>)` across phases (`sources`,
+/// `py_names`, `main`), bounded automatically by `WorkingSet`'s budget cap and dropped when the outer run ends.
+#[derive(Clone, Default)]
+pub struct SharedBuiltSources(Option<Arc<crate::content_store::working_set::WorkingSet>>);
+
+impl SharedBuiltSources {
+    pub fn enter() -> Option<rerail_prof::code_rule_dsl::logic::profile::Bound> {
+        let cur = crate::code_rule_dsl::logic::profile::bound::<Self>();
+        if cur.0.is_some() {
+            return None;
+        }
+        Some(crate::code_rule_dsl::logic::profile::bind(Self(Some(Arc::new(
+            crate::content_store::working_set::WorkingSet::default(),
+        )))))
+    }
+
+    pub fn current() -> Arc<crate::content_store::working_set::WorkingSet> {
+        crate::code_rule_dsl::logic::profile::bound::<Self>()
+            .0
+            .unwrap_or_else(|| Arc::new(crate::content_store::working_set::WorkingSet::default()))
     }
 }
 

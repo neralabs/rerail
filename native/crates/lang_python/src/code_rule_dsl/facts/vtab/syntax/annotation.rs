@@ -95,15 +95,14 @@ impl Annotations {
     /// guest's strings wait for `relations`, as its host may be a guest the batch holds after it.
     pub(super) fn document(&mut self, p: &Projected, d: &Document, dialect: Option<&Dialect>, python: bool) -> StoreResult<()> {
         let (true, true, Some(dialect)) = (self.string_annotation, python, dialect) else { return Ok(()) };
-        // The string hosts of the projection, by range.
         let f = p.f();
-        let by_range: ByRange = p
-            .node_ids()
-            .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
-            .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
-            .collect();
         if let Some(g) = d.guest.as_deref() {
             if g.grammar == GRAMMAR {
+                let by_range: ByRange = p
+                    .node_ids()
+                    .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
+                    .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
+                    .collect();
                 // A tape value (decision 0431) is at each string holding its text.
                 match &g.made {
                     super::Made::Tape { places } => self.guests.extend(places.iter().map(|at| (at.at, by_range.clone()))),
@@ -118,29 +117,56 @@ impl Annotations {
         if tape.transducer_len() != f.len() {
             return Err(StoreError::Invalid(format!("{}: the tape is not the one the facts were read off", d.path)));
         }
-        // A file whose scope table cannot be built (nesting past the build's depth or stack) gives no rows, and the
-        // run goes on: one file ended a 30k-file run before. Its strings' names are then read as plain strings.
-        let found = match string_annotations(tape) {
-            Ok(found) => found,
-            Err(e) => {
-                eprintln!("rerail: {}: its string annotations are not read ({e})", d.path);
-                return Ok(());
+        // Cache outermost string-annotation byte ranges (and nested ranges) per file digest across phases (`py_names`
+        // -> `main`) so Ruff's `ScopeTable::build_in` runs once per file per corpus run instead of once per phase.
+        type CachedAnn = Vec<(u32, u32, Vec<Nested>)>;
+        let cached: Arc<CachedAnn> = if let Some(hit) =
+            crate::code_rule_dsl::facts::layer_source::RunDocCache::get::<CachedAnn>("py.string_ann", d.digest, 0)
+        {
+            hit
+        } else {
+            // A file whose scope table cannot be built (nesting past the build's depth or stack) gives no rows, and the
+            // run goes on: one file ended a 30k-file run before. Its strings' names are then read as plain strings.
+            let found = match string_annotations(tape) {
+                Ok(found) => found,
+                Err(e) => {
+                    eprintln!("rerail: {}: its string annotations are not read ({e})", d.path);
+                    return Ok(());
+                }
+            };
+            // Each annotation's nested ones: an outer one comes before its nested ones, so the innermost are placed first.
+            let mut nested: Vec<Vec<Nested>> = vec![Vec::new(); found.len()];
+            for k in (0..found.len()).rev() {
+                if let Some(o) = found[k].outer {
+                    let inner = std::mem::take(&mut nested[k]);
+                    nested[o].push(Nested { start: found[k].start, end: found[k].end, inner });
+                }
             }
+            let out: CachedAnn = found
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.outer.is_none())
+                .map(|(k, a)| (a.start as u32, a.end as u32, std::mem::take(&mut nested[k])))
+                .collect();
+            let est_bytes = 64 + out.len() * 48;
+            let arc = Arc::new(out);
+            crate::code_rule_dsl::facts::layer_source::RunDocCache::put("py.string_ann", d.digest, 0, Arc::clone(&arc), est_bytes);
+            arc
         };
-        // Each annotation's nested ones: an outer one comes before its nested ones, so the innermost are placed first.
-        let mut nested: Vec<Vec<Nested>> = vec![Vec::new(); found.len()];
-        for k in (0..found.len()).rev() {
-            if let Some(o) = found[k].outer {
-                let inner = std::mem::take(&mut nested[k]);
-                nested[o].push(Nested { start: found[k].start, end: found[k].end, inner });
-            }
+        // Fast path: 95%+ of Python files have zero string annotations; skip scanning every node for `by_range`.
+        if cached.is_empty() {
+            return Ok(());
         }
-        for (k, a) in found.iter().enumerate().filter(|(_, a)| a.outer.is_none()) {
-            if let Some(&(s, at)) = by_range.get(&(a.start as u32, a.end as u32)) {
+        let by_range: ByRange = p
+            .node_ids()
+            .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
+            .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
+            .collect();
+        for (start, end, inner) in cached.iter() {
+            if let Some(&(s, at)) = by_range.get(&(*start, *end)) {
                 self.hosts.push(s);
-                let inner = std::mem::take(&mut nested[k]);
                 if !inner.is_empty() {
-                    self.nested.insert(at, inner);
+                    self.nested.insert(at, inner.clone());
                 }
             }
         }

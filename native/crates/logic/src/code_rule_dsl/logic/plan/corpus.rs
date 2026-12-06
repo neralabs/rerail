@@ -2250,6 +2250,11 @@ fn run_observed_within(
     // borrows them.
     let own_sources = texts::Sources::default();
     let source_texts = texts::Given { own: &own_sources, handed: given.sources };
+    // Run-scoped caches shared across phases (`sources` -> `py_names` -> `main`), dropped when the outer run ends:
+    // - `RunDocCache`: shares `python.scopes` cone outputs and Python string annotations across phases;
+    // - `SharedBuiltSources`: shares parsed `(Arc<core::Facts>, Option<TapeDoc>)` tapes across phases.
+    let _run_doc_cache = crate::code_rule_dsl::facts::layer_source::RunDocCache::enter();
+    let _shared_built_sources = crate::code_rule_dsl::facts::layer_source::SharedBuiltSources::enter();
     // Phase 1's waves read the store: no run reading ahead writes beside them (`phases::read_ahead`).
     drop(phases_read);
     let phase_one = (|| {
@@ -4532,14 +4537,37 @@ fn run_observed_within(
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
         && std::env::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
+    let has_own_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::OwnFile);
+    let has_all_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::All);
+    let own_file_rels: BTreeSet<String> = settings_scopes
+        .iter()
+        .filter_map(|(r, s)| (*s == memo::SettingsScope::OwnFile).then(|| r.clone()))
+        .collect();
+    let own_settings_of_atom = |atom: i64| -> i64 {
+        if has_own_settings {
+            memo_layer::own_settings_hash(Some(settings.digest(memo::SettingsScope::OwnFile, atom)))
+        } else {
+            0
+        }
+    };
+    let memo_layer_all_settings = has_all_settings.then(|| settings.all());
     let memo_layer_key = memo_layer_enabled.then(|| memo_layer::layer_key(&canonical_root, &memo_program, phases::current().as_deref()));
-    let memo_layer_tag = memo_layer_enabled.then(|| memo_layer::tag_digest(&memo_whole, (!settings_scopes.is_empty()).then(|| settings.all())));
+    let memo_layer_tag = memo_layer_enabled.then(|| memo_layer::tag_digest(&memo_whole, memo_layer_all_settings));
+    let memo_layer_settings_tag = memo_layer_enabled.then(|| memo_layer::settings_tag(memo_layer_all_settings));
     let memo_layer_ids_dig = memo_layer_enabled.then(|| memo_layer::memo_ids_digest(&memo_ids));
     let loaded_memo_layer: Option<memo_layer::LoadedMemoLayer> = if kept_route
         && let (Some(key), Some(tag), Some(ids_dig)) = (memo_layer_key, memo_layer_tag, memo_layer_ids_dig)
     {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "memo layer: open and invalidate".into());
         memo_layer::LoadedMemoLayer::open_and_invalidate(store, key, &tag, &ids_dig, &phased, &phased_blocks, &stage_digests)
+    } else {
+        None
+    };
+    let loaded_partial_layer: Option<memo_layer::LoadedMemoLayer> = if loaded_memo_layer.is_none()
+        && let (Some(key), Some(s_tag)) = (memo_layer_key, memo_layer_settings_tag)
+    {
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "memo layer: open partial".into());
+        memo_layer::LoadedMemoLayer::open_partial(store, key, &s_tag, &phased, &phased_blocks, &stage_digests)
     } else {
         None
     };
@@ -4674,7 +4702,8 @@ fn run_observed_within(
             }).collect());
             if !aliases.is_empty() {
                 let digests: Vec<_> = aliases.iter().map(|(_, digest)| *digest).collect();
-                for ((i, _), content) in aliases.into_iter().zip(memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?) {
+                for ((i, d), content) in aliases.into_iter().zip(memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?) {
+                    observed[i] = Some(d);
                     known[i] = content.and_then(|c| c.stored());
                 }
             }
@@ -4682,7 +4711,24 @@ fn run_observed_within(
         let mut content: Vec<Option<memo::Content>> = known.iter().map(|k| k.map(memo::Content::Stored)).collect();
         let mut found: Vec<Option<memo::Found>> = (0..window.len()).map(|_| None).collect();
         // A known file's digest is the observer's: its entry's write needs it, and no read gives it.
+        // When a `CorpusMemoLayer` is loaded and some `known` sources lack an observer digest (e.g. from the stat
+        // index without an active observer), batch-resolve their SHA-256 digests so cold `CONTENT_UNSTORED` rows match.
         let mut digest: Vec<Option<[u8; 32]>> = observed;
+        if reading && (loaded_memo_layer.is_some() || loaded_partial_layer.is_some()) {
+            let need: Vec<(usize, crate::content_store::SourceId)> = (0..window.len())
+                .filter_map(|i| (digest[i].is_none()).then_some(known[i]).flatten().map(|sid| (i, sid)))
+                .collect();
+            if !need.is_empty() {
+                let sids: Vec<crate::content_store::SourceId> = need.iter().map(|&(_, sid)| sid).collect();
+                if let Ok(resolved) = store.source_digests(&sids) {
+                    for ((i, _), d) in need.into_iter().zip(resolved) {
+                        if let Some(sha) = d {
+                            digest[i] = Some(sha);
+                        }
+                    }
+                }
+            }
+        }
         let mut outputs = vec![false; window.len()];
         let mut layer_hit: Vec<Option<(u64, i64)>> = vec![None; window.len()];
         if let (true, true, Some(memo)) = (memoised, reading, memo) {
@@ -4711,7 +4757,8 @@ fn run_observed_within(
                         let mut fallback = Vector::new();
                         for (idx, &i) in light.iter().enumerate() {
                             let c = memo::Content::Stored(known[i].expect("known"));
-                            if let Some(hit) = ml.check_doc(window[i].0, c, i64::from(path_atoms[idx])) {
+                            let atom = i64::from(path_atoms[idx]);
+                            if let Some(hit) = ml.check_doc(window[i].0, c, digest[i], atom, own_settings_of_atom(atom)) {
                                 layer_hit[i] = Some(hit);
                                 outputs[i] = true;
                             } else {
@@ -4726,21 +4773,63 @@ fn run_observed_within(
                     light
                 };
                 if !light.is_empty() {
-                    let keys: Vec<(memo::Content, &str)> = light.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
-                    for (i, f) in light.into_iter().zip(memo.found_outputs_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
-                        match f {
-                            Some(f) => {
-                                found[i] = Some(f);
-                                outputs[i] = true;
+                    // If `CorpusMemoLayer` holds these docs (just invalidated for a stage delta), skip legacy
+                    // `found_outputs_all` and let them proceed directly to `CorpusMemoLayer::partial_entry`.
+                    let legacy_light: Vector<usize> = if let Some(ref ml) = loaded_memo_layer {
+                        let refs: Vec<&str> = light.iter().map(|&i| window[i].1.as_str()).collect();
+                        if let Ok(path_atoms) = store.intern_atoms(&refs) {
+                            let mut rem = Vector::new();
+                            for (idx, &i) in light.iter().enumerate() {
+                                let c = memo::Content::Stored(known[i].expect("known"));
+                                if ml.has_doc(window[i].0, c, digest[i], i64::from(path_atoms[idx])) {
+                                    // Served by `loaded_memo_layer.partial_entry` in waves; no SQLite lookup needed.
+                                } else {
+                                    rem.push(i);
+                                }
                             }
-                            None => asked.push(i),
+                            rem
+                        } else {
+                            light
+                        }
+                    } else {
+                        light
+                    };
+                    if !legacy_light.is_empty() {
+                        let keys: Vec<(memo::Content, &str)> = legacy_light.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
+                        for (i, f) in legacy_light.into_iter().zip(memo.found_outputs_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
+                            match f {
+                                Some(f) => {
+                                    found[i] = Some(f);
+                                    outputs[i] = true;
+                                }
+                                None => asked.push(i),
+                            }
                         }
                     }
                 }
             }
-            let keys: Vec<(memo::Content, &str)> = asked.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
-            for (i, f) in asked.into_iter().zip(memo.found_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
-                found[i] = f;
+            let legacy_asked: Vector<usize> = if let Some(ml) = loaded_memo_layer.as_ref().or(loaded_partial_layer.as_ref()) {
+                let refs: Vec<&str> = asked.iter().map(|&i| window[i].1.as_str()).collect();
+                if let Ok(path_atoms) = store.intern_atoms(&refs) {
+                    asked
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(idx, i)| {
+                            let c = memo::Content::Stored(known[i].expect("known"));
+                            (!ml.has_doc(window[i].0, c, digest[i], i64::from(path_atoms[idx]))).then_some(i)
+                        })
+                        .collect()
+                } else {
+                    asked
+                }
+            } else {
+                asked
+            };
+            if !legacy_asked.is_empty() {
+                let keys: Vec<(memo::Content, &str)> = legacy_asked.iter().map(|i| (memo::Content::Stored(known[*i].expect("known")), world::store_path(&window[*i].1))).collect();
+                for (i, f) in legacy_asked.into_iter().zip(memo.found_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?) {
+                    found[i] = f;
+                }
             }
         }
         // Stat only files that did not hit `CorpusMemoLayer` directly (waves only read `Before::stat` for non-layer files).
@@ -4841,7 +4930,8 @@ fn run_observed_within(
                             for (idx, &r) in light.iter().enumerate() {
                                 let i = rest[r];
                                 let c = contents[r].expect("a content");
-                                if let Some(hit) = ml.check_doc(window[i].0, c, i64::from(path_atoms[idx])) {
+                                let atom = i64::from(path_atoms[idx]);
+                                if let Some(hit) = ml.check_doc(window[i].0, c, digest[i], atom, own_settings_of_atom(atom)) {
                                     layer_hit[i] = Some(hit);
                                     outputs[i] = true;
                                 } else {
@@ -4988,7 +5078,19 @@ fn run_observed_within(
     // dropped): the keeper counts it out against the entry it was counted under. (Not a new build's: its keeper
     // starts empty, `memo_whole` being of the build too.)
     drop(psec.take()); psec = Some(crate::code_rule_dsl::logic::profile::span(|| "the parse, before its waves: the counted entries".into()));
-    let counted_before: HashMap<String, Option<memo::Found>> = match (memo, keeper.borrow().as_ref()) {
+    enum CountedBefore {
+        Found(memo::Found),
+        Entry(memo::Entry),
+    }
+    impl CountedBefore {
+        fn entry(&self, key: i64) -> std::result::Result<Option<memo::Entry>, String> {
+            match self {
+                Self::Found(f) => f.entry(key).map_err(|e| e.to_string()),
+                Self::Entry(e) => Ok((e.key == key).then(|| e.clone())),
+            }
+        }
+    }
+    let counted_before: HashMap<String, Option<CountedBefore>> = match (memo, keeper.borrow().as_ref()) {
         (Some(memo @ memo::Memo::Stored(_)), Some(k)) if looking => {
             let _before = crate::code_rule_dsl::logic::profile::span(|| "memo lookup, before the first wave".into());
             let now = before.lock();
@@ -5000,11 +5102,37 @@ fn run_observed_within(
                 (Some(b), Some(&d)) => (b.found.is_some() || b.layer_hit.is_some()) && b.content.is_some_and(|content| keptstats::same((c, k), (content, d))),
                 _ => false,
             };
-            let changed: Vec<(String, memo::Content)> = k.counted_files().into_iter().filter(|(p, c, k)| !kept(p, *c, *k)).map(|(p, c, _)| (p, c)).collect();
+            let changed: Vec<(String, memo::Content, i64)> = k.counted_files().into_iter().filter(|(p, c, k)| !kept(p, *c, *k)).collect();
             drop(now);
-            let keys: Vec<(memo::Content, &str)> = changed.iter().map(|(p, c)| (*c, world::store_path(p))).collect();
-            let found = memo.found_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?;
-            changed.iter().map(|(p, _)| p.clone()).zip(found).collect()
+            let mut map: HashMap<String, Option<CountedBefore>> = HashMap::with_capacity(changed.len());
+            let mut missing: Vec<(String, memo::Content)> = Vec::new();
+            if let Some(ml) = loaded_memo_layer.as_ref().or(loaded_partial_layer.as_ref())
+                && !changed.is_empty()
+            {
+                let refs: Vec<&str> = changed.iter().map(|(p, _, _)| p.as_str()).collect();
+                let atoms = store.intern_atoms(&refs).ok();
+                for (idx, (p, c, k_doc)) in changed.into_iter().enumerate() {
+                    let from_layer = atoms
+                        .as_ref()
+                        .and_then(|a| a.get(idx).copied())
+                        .and_then(|pa| ml.full_entry_for_doc(k_doc, i64::from(pa), &store_atoms));
+                    if let Some(entry) = from_layer {
+                        map.insert(p, Some(CountedBefore::Entry(entry)));
+                    } else {
+                        missing.push((p, c));
+                    }
+                }
+            } else {
+                missing = changed.into_iter().map(|(p, c, _)| (p, c)).collect();
+            }
+            if !missing.is_empty() {
+                let keys: Vec<(memo::Content, &str)> = missing.iter().map(|(p, c)| (*c, world::store_path(p))).collect();
+                let found = memo.found_all(&memo_plan, &keys).map_err(|e| Error::Plan(e.to_string()))?;
+                for ((p, _), f) in missing.into_iter().zip(found) {
+                    map.insert(p, f.map(CountedBefore::Found));
+                }
+            }
+            map
         }
         _ => HashMap::new(),
     };
@@ -5098,6 +5226,27 @@ fn run_observed_within(
                     }
                 }
             }
+            let exported: BTreeSet<&str> = rels.iter().map(String::as_str).collect();
+            let mut entries: HashMap<i64, memo::Entry> = HashMap::new();
+            if !missing_needed.is_empty()
+                && let Some(ref ml) = loaded_memo_layer
+            {
+                let exported_owned: BTreeSet<String> = rels.iter().cloned().collect();
+                missing_needed.retain(|&(d, _, _)| {
+                    if !ml.has_doc_key(d) {
+                        return true;
+                    }
+                    let rows = ml.export_rows_for_doc(d, &exported_owned);
+                    if !rows.is_empty() {
+                        let mut e = memo::Entry { key: d, ..Default::default() };
+                        for (r, w, vals) in rows {
+                            e.rows.insert(r, (w, vals));
+                        }
+                        entries.insert(d, e);
+                    }
+                    false
+                });
+            }
             if !missing_needed.is_empty()
                 && let Some(memo) = memo
             {
@@ -5108,8 +5257,6 @@ fn run_observed_within(
                     }
                 }
             }
-            let exported: BTreeSet<&str> = rels.iter().map(String::as_str).collect();
-            let mut entries: HashMap<i64, memo::Entry> = HashMap::new();
             for (d, f) in found {
                 if let Some(e) = f.projected(d, &|r| exported.contains(r)).map_err(|e| e.to_string())? {
                     entries.insert(d, e);
@@ -5376,7 +5523,15 @@ fn run_observed_within(
         match counted_before.get(path) {
             Some(Some(found)) => found.entry(key).ok().flatten(),
             Some(None) => None,
-            None => memo.and_then(|m| m.lookup(c, world::store_path(path), key, &memo_plan).ok().flatten()),
+            None => {
+                if let Some(ml) = loaded_memo_layer.as_ref().or(loaded_partial_layer.as_ref())
+                    && let Some(pa) = store.intern_atoms(&[path]).ok().and_then(|v| v.first().copied())
+                    && let Some(e) = ml.full_entry_for_doc(key, i64::from(pa), &store_atoms)
+                {
+                    return Some(e);
+                }
+                memo.and_then(|m| m.lookup(c, world::store_path(path), key, &memo_plan).ok().flatten())
+            }
         }
     };
     // The keeper's end, once every file of the run was seen: the files gone counted out, and the statistics as kept
@@ -5681,8 +5836,8 @@ fn run_observed_within(
                 taken[i] = Some(b);
             }
         }
-        // Batch-intern window paths once when per-file settings are active, avoiding per-file atom-table lock acquisitions.
-        let path_atoms: Vec<i64> = if memoised && !settings_scopes.is_empty() {
+        // Batch-intern window paths once when per-file settings or `CorpusMemoLayer` partial replay are active.
+        let path_atoms: Vec<i64> = if memoised && (!settings_scopes.is_empty() || loaded_memo_layer.is_some() || loaded_partial_layer.is_some()) {
             let refs: Vec<&str> = window.iter().map(|(_, p, _)| p.as_str()).collect();
             store.intern_atoms(&refs).map(|v| v.into_iter().map(i64::from).collect()).unwrap_or_else(|_| vec![i64::MIN; window.len()])
         } else {
@@ -5710,12 +5865,19 @@ fn run_observed_within(
             }
             // A file evaluated again whose entry is found (a rule's edit reached some of its relations, or all):
             // its matchers' roots, read for themselves alone (`matcher_roots`).
-            if let (true, Some(found)) = (memoised && syntax::matcher_roots::saved(), b.found.as_ref()) {
-                let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the matchers' roots".into());
-                if let Some(e) = found.projected(*d, &|r| r == syntax::matcher_roots::ROOTS).map_err(|e| Error::Plan(e.to_string()))?
-                    && let Some((1, rows)) = e.rows.get(syntax::matcher_roots::ROOTS)
-                {
-                    syntax::matcher_roots::load(path, rows);
+            if memoised && syntax::matcher_roots::saved() {
+                if let Some(found) = b.found.as_ref() {
+                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the matchers' roots".into());
+                    if let Some(e) = found.projected(*d, &|r| r == syntax::matcher_roots::ROOTS).map_err(|e| Error::Plan(e.to_string()))?
+                        && let Some((1, rows)) = e.rows.get(syntax::matcher_roots::ROOTS)
+                    {
+                        syntax::matcher_roots::load(path, rows);
+                    }
+                } else if let (Some(ml), Some(c)) = (loaded_partial_layer.as_ref().or(loaded_memo_layer.as_ref()), b.content) {
+                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo layer: the matchers' roots".into());
+                    if let Some(rows) = ml.matcher_roots_for_doc(*d, c, b.digest, atom, syntax::matcher_roots::ROOTS) {
+                        syntax::matcher_roots::load(path, &rows);
+                    }
                 }
             }
             let mut partial = None;
@@ -5738,6 +5900,30 @@ fn run_observed_within(
                         Some(e) => format!("all {} relations missing: {:?}", memo_ids.len(), missing_of(e, path)),
                         None => "its projection held none of the relations".to_owned(),
                     }),
+                }
+            } else if memoised
+                && let (Some(ml), Some(c)) = (loaded_memo_layer.as_ref().or(loaded_partial_layer.as_ref()), b.content)
+            {
+                let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo layer: partial entry".into());
+                let ids = ids_of_atom(atom);
+                if let Some(entry) = ml.partial_entry(
+                    *d,
+                    c,
+                    b.digest,
+                    atom,
+                    own_settings_of_atom(atom),
+                    &memo_ids,
+                    &ids,
+                    &own_file_rels,
+                    &phases::is_probe,
+                    &stage_digests,
+                    &store_atoms,
+                ) {
+                    if has_counts(&entry) && is_complete_atom(&entry, atom) {
+                        return Ok((Some((b.content, Ok(entry))), None));
+                    } else if missing_of(&entry, path).len() < memo_ids.len() {
+                        partial = Some(entry);
+                    }
                 }
             }
             let (text, content, digest, tape) = match b.text {
@@ -5894,7 +6080,11 @@ fn run_observed_within(
     // A file's facts and tape, built once for the run's paths of one text and grammar (a host file's own grammar is
     // its path's): the paths that share them take them. The durable store keys them by the full tape key.
     type BuiltSource = (Arc<core::Facts>, Option<crate::code_rule_dsl::tape::TapeDoc>);
-    let built_sources = crate::content_store::working_set::WorkingSet::default();
+    // Upstream phases are done once `main` starts its own waves: stop writing to `RunDocCache` so `main` is read-only.
+    if !phases::in_phase() {
+        crate::code_rule_dsl::facts::layer_source::RunDocCache::stop_writing();
+    }
+    let built_sources = crate::code_rule_dsl::facts::layer_source::SharedBuiltSources::current();
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -5940,8 +6130,15 @@ fn run_observed_within(
         };
         let held = {
             let _claim = claims[usize::from(shared[0]) % claims.len()].lock();
-            if let Some(held) = built_sources.tape(shared) {
-                held.downcast::<BuiltSource>().expect("the corpus's built source")
+            if let Some(held) = built_sources
+                .tape(shared)
+                .map(|h| h.downcast::<BuiltSource>().expect("the corpus's built source"))
+                .filter(|h| !keep_tapes || h.1.is_some())
+            {
+                if tapes.is_some() {
+                    file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                held
             } else {
                 // Tapes kept across runs where the run has the persistent store (`tape_cache`).
                 let (built, tape) = match &tapes {
@@ -7407,7 +7604,9 @@ fn run_observed_within(
                         if memo_layer_enabled
                             && let Some(c) = content
                         {
-                            memo_layer_collector.lock().record_entry(store, entry.key, c, &path, &entry, stage_digests.probe_specs(), &phases::is_probe);
+                            let pa = store.intern_atoms(&[path.as_str()]).ok().and_then(|v| v.first().copied());
+                            let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
+                            memo_layer_collector.lock().record_entry(store, entry.key, c, None, &path, pa, own_s, &entry, stage_digests.probe_specs(), &phases::is_probe, Some(&memo_plan.syms));
                         }
                         // Read for its outputs alone: its export and base rows are the kept inputs' (decision 0117 step 1).
                         if kept_route && kept_hits.lock().contains_key(&path) {
@@ -8064,13 +8263,48 @@ fn run_observed_within(
                 }
             }
             if memo_layer_enabled {
+                let path_refs: Vec<&str> = chunk_docs.iter().map(|(_, p, ..)| p.as_str()).collect();
+                let path_atoms = store.intern_atoms(&path_refs).ok();
                 let mut col = memo_layer_collector.lock();
-                for (d, path, source_id, _, _, _) in &chunk_docs {
+                for (idx, (d, path, source_id, _, _, digest)) in chunk_docs.iter().enumerate() {
                     if let (Some(entry), Some(c)) = (entries.get(d), *source_id) {
-                        col.record_entry(store, *d, c, path, entry, stage_digests.probe_specs(), &phases::is_probe);
+                        let pa = path_atoms.as_ref().and_then(|v| v.get(idx).copied());
+                        let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
+                        col.record_entry(store, *d, c, *digest, path, pa, own_s, entry, stage_digests.probe_specs(), &phases::is_probe, Some(&memo_plan.syms));
                     }
                 }
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            let stop_after_entries = STOP_AFTER_ENTRIES.with(std::cell::Cell::get);
+            #[cfg(not(any(test, feature = "test-hooks")))]
+            let stop_after_entries = false;
+            // When `CorpusMemoLayer` is canonical (`memo_layer_only`), drop redundant per-file `RRIM` encoding and
+            // segment writes: all warm hits, code-edit deltas, per-file settings (`OwnFile`), matcher roots,
+            // multi-round / rule-edit partial hits, and `kept_hits` fallbacks are served directly from canonical
+            // `.blk` `Layer` files (`docs.blk`, `out-*.blk`, `row-*.blk`, `probe-*.blk`).
+            let memo_layer_only = memo_layer_enabled
+                && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
+                && !stop_after_entries
+                && (keeper.borrow().is_some() || split.exports.is_empty())
+                && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
+            if memo_layer_only {
+                crate::code_rule_dsl::logic::profile::decision("memo layer canonical (skipping per-file RRIM)", || format!("{} docs", chunk_docs.len()));
+                if let Some(memo::Memo::Stored(store)) = memo
+                    && !entries.is_empty()
+                    && last_unmarked.replace(false)
+                {
+                    memo::set_under_way(store, &memo_program, memo_whole);
+                }
+                if let Some(m) = memo
+                    && !kept_values.is_empty()
+                {
+                    for (key, grammar, text, entry) in kept_values {
+                        let (content, path) = value_entry(m, &grammar, &text, key);
+                        publish.push((content, path, key, entry, false, None));
+                    }
+                    m.remember_all_but(&memo_plan, publish).map_err(|e| Error::Plan(format!("memo publication of values: {e}")))?;
+                }
+            } else {
             let work: Vec<(i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
                 .iter()
                 .filter_map(|(d, path, source_id, _, _, digest)| entries.remove(d).map(|entry| (*d, path.as_str(), *source_id, *digest, entry)))
@@ -8128,6 +8362,7 @@ fn run_observed_within(
                     store.written().map_err(|e| Error::Plan(e.to_string()))?;
                     return Err(Error::Plan("stopped after its first entries (a test's)".into()));
                 }
+            }
             }
         } else if memoised {
             memo_unattributed += 1;
@@ -9872,10 +10107,26 @@ fn run_observed_within(
                     let memo = memo.ok_or_else(|| Error::Plan("kept hits without a memo".to_owned()))?;
                     let memo::Memo::Stored(memo_store) = memo;
                     exports.borrow_mut().clear_bases();
-                    // Lazily batch-fetch `memo::Found` for any `CorpusMemoLayer` hit that needs whole fallback decode.
+                    // Read exported rows for any `CorpusMemoLayer` hit directly from `row-*.blk`; lazily batch-fetch
+                    // `memo::Found` only for any remaining non-layer hits.
+                    let mut layer_served: rustc_hash::FxHashSet<i64> = Default::default();
+                    if let Some(ml) = loaded_memo_layer.as_ref().or(loaded_partial_layer.as_ref()) {
+                        let wanted_exports: BTreeSet<String> = split.exports.iter().cloned().collect();
+                        for (_, (_, key, _found)) in kept_hits.iter().filter(|(_, (_, key, found))| !withdrawn.contains(key) && found.is_none()) {
+                            layer_served.insert(*key);
+                            for (rel, width, values) in ml.export_rows_for_doc(*key, &wanted_exports) {
+                                if width > 0 && values.is_empty() {
+                                    continue;
+                                }
+                                let cols: Vec<Option<Vector<i64>>> = (0..width).map(|c| Some(values.iter().skip(c).step_by(width).copied().collect())).collect();
+                                let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols, rerail_blocks::order::Order::on(0, &[]));
+                                exports.borrow_mut().add(&rel, width, rows.as_ref());
+                            }
+                        }
+                    }
                     let missing: Vec<(String, memo::Content, i64)> = kept_hits
                         .iter()
-                        .filter(|(_, (_, key, found))| !withdrawn.contains(key) && found.is_none())
+                        .filter(|(_, (_, key, found))| !withdrawn.contains(key) && found.is_none() && !layer_served.contains(key))
                         .map(|(path, (c, key, _))| (path.clone(), *c, *key))
                         .collect();
                     let mut fetched: HashMap<String, memo::Found> = HashMap::new();
@@ -9897,7 +10148,7 @@ fn run_observed_within(
                             }
                         }
                     }
-                    for (path, (_, key, found)) in kept_hits.iter().filter(|(_, (_, key, _))| !withdrawn.contains(key)) {
+                    for (path, (_, key, found)) in kept_hits.iter().filter(|(_, (_, key, _))| !withdrawn.contains(key) && !layer_served.contains(key)) {
                         let found = found
                             .as_ref()
                             .or_else(|| fetched.get(path))
@@ -10021,21 +10272,32 @@ fn run_observed_within(
         // Persist updated `CorpusMemoLayer` `.blk` snapshot asynchronously (joined before store drain via `frame::wait_pending`).
         if memo_layer_enabled
             && memo_unattributed == 0
-            && kept.is_some()
-            && let (Some(key), Some(tag), Some(ids_dig)) = (memo_layer_key, memo_layer_tag, memo_layer_ids_dig)
+            && let (Some(key), Some(tag), Some(s_tag), Some(ids_dig)) = (memo_layer_key, memo_layer_tag, memo_layer_settings_tag, memo_layer_ids_dig)
             && let Some(now_exports) = memo_layer::current_export_metas(&phased, &phased_blocks, &stage_digests)
         {
             let live_doc_keys: rustc_hash::FxHashSet<i64> = docs.iter().map(|(d, _)| *d).collect();
             let collector = std::mem::take(&mut *memo_layer_collector.lock());
+            let probe_key_digests = memo_layer::compute_probe_key_digests(
+                stage_digests.probe_specs(),
+                loaded_memo_layer.as_ref(),
+                &now_exports,
+                !collector.is_empty(),
+                &phased,
+                &phased_blocks,
+                &store_atoms,
+            );
             let persist_args = memo_layer::PersistArgs {
                 key,
                 table_tag: tag,
+                settings_tag: s_tag,
                 memo_ids_digest: ids_dig,
+                memo_ids: memo_ids.clone(),
                 prior: loaded_memo_layer,
                 live_doc_keys,
                 collector,
                 probe_specs: stage_digests.probe_specs().to_vec(),
                 now_exports,
+                probe_key_digests,
             };
             if let Some(arc_store) = phases::reading_store() {
                 memo_layer::persist_async(arc_store, persist_args);

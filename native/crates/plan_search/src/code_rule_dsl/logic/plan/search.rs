@@ -5252,13 +5252,22 @@ impl Model {
                     placed |= 1 << i;
                 }
                 if b.is_join(l) {
-                    if tail.is_none() && head_vars.is_subset(&bound) {
-                        tail = Some((work, rows));
-                    }
+                    let live = bound.minus(&pinned);
+                    let crossed = !live.is_empty() && b.vars(l).is_disjoint(&live);
+                    let head_bound = head_vars.is_subset(&bound);
                     let (w, out, mode) = step_all(l, rows, &bound).ok_or_else(|| Error::Plan("a kept step cannot run".into()))?;
                     *candidates += 1;
-                    work += w;
-                    rows = out;
+                    if crossed && (tail.is_some() || head_bound) {
+                        work += w;
+                        rows = out;
+                        tail = Some((work, rows));
+                    } else {
+                        if tail.is_none() && head_bound {
+                            tail = Some((work, rows));
+                        }
+                        work += w;
+                        rows = out;
+                    }
                     order.push(Step { at: s.at, mode });
                 } else {
                     if !b.ready(l, &bound) {
@@ -5367,14 +5376,21 @@ impl Model {
                     }
                 }
                 let Some((i, w, out, mode)) = best else { break };
-                if tail.is_none() && head_vars.is_subset(&bound) {
-                    tail = Some((work, rows));
-                }
+                let live = bound.minus(&pinned);
+                let crossed = !live.is_empty() && b.vars(joins[i]).is_disjoint(&live);
+                let head_bound = head_vars.is_subset(&bound);
+                let prev_work = work;
+                let prev_rows = rows;
                 order.push(Step { at: joins[i], mode });
                 bound.extend(b.vars(joins[i]));
                 let (closed, filtered) = close(&mut order, out, &mut bound, &mut rest);
                 rows = closed;
                 work += w + filtered;
+                if crossed && (tail.is_some() || head_bound) {
+                    tail = Some((work, rows));
+                } else if tail.is_none() && head_bound {
+                    tail = Some((prev_work, prev_rows));
+                }
                 done |= 1 << i;
             }
             (done == full_mask).then_some((witnessed(work, tail, rows), rows, order, bound, rest))
@@ -5727,7 +5743,9 @@ impl Model {
                     // with it (7.1 M rows where 2,455 came), where `kind` first and `doc_role` probed by `@doc` was
                     // as cheap as priced. A cross product multiplies rows no row of the relations it follows vouched
                     // for: priced from a search's rows at least, it is taken only where it is cheap even so.
-                    let crossed = prev != 0 && jmask[i] & *bound == 0;
+                    // A cross product with what is already bound (including a recheck's pre-bound head at `prev == 0`,
+                    // where `handed_sym(q)` shares no variable with the bound head `(p, k)`): not discounted by `witnessed`.
+                    let crossed = (prev != 0 || !pre.is_empty()) && jmask[i] & *bound == 0;
                     let left = if crossed && from.unfounded { from.rows.max(SEARCH_WORK) } else { from.rows };
                     let p = price(i, *bound);
                     let by = match p { Price::Atom(_, _, by, _) => by, _ => "" };
