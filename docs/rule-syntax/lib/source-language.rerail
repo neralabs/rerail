@@ -39,12 +39,14 @@ source_language_classification(k, g) :-
 // characters are s (both count characters, and a suffix of UTF-8 text starts at a character), so each name is cut at
 // each suffix length the registry has and looked up, not tested against every suffix: a path added to a run of 28
 // tested 28 paths against 46 suffixes (decision 0094 §8).
-.decl sl_suffix_length(length: number) staged
+.decl sl_suffix_length(length: number) staged no_inline
 sl_suffix_length(strlen(s)) :- sl_suffix(s, _, _, _).
+.decl sl_known_suffix(suffix: symbol) staged no_inline
+sl_known_suffix(s) :- sl_suffix(s, _, _, _).
 .decl sl_match(path: symbol, suffix: symbol, length: number) staged
 sl_match(p, s, n) :-
     sl_basename(p, name), !sl_named(p, _, _), sl_suffix_length(n), n < strlen(name),
-    s = substr(name, strlen(name) - n, n), sl_suffix(s, _, _, _).
+    s = substr(name, strlen(name) - n, n), sl_known_suffix(s).
 
 .decl sl_placement(path: symbol, kind: symbol, selector: symbol) staged
 sl_placement(p, "name", name) :- sl_named(p, name, _).

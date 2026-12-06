@@ -2364,7 +2364,9 @@ fn eval_step(
                             return;
                         }
                         let sub_span = a_end.saturating_sub(ai);
-                        if st.len().saturating_mul(4) < sub_span {
+                        // Checking `cur > ai && cur < a_end` over dense `u32` node lists costs ~1 ns/entry vs
+                        // ~20 ns/node for calling `eval_step` + `ProbeRel` across every AST node in `ai+1..a_end`.
+                        if st.len() < sub_span.saturating_mul(2) {
                             match st.kind {
                                 StoreKind::NodeBits => {
                                     for &cand in &st.node_list {
@@ -2387,7 +2389,6 @@ fn eval_step(
                                         }
                                         return;
                                     } else {
-                                        // `!head_indexed` only happens for tiny stores (<= 16 rows): dedup col 0 inline.
                                         let w = st.width;
                                         let nrows = st.rows.len() / w;
                                         for r in 0..nrows {

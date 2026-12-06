@@ -5173,6 +5173,12 @@ fn run_observed_within(
                 Self::Entry(e) => Ok((e.key == key).then(|| e.clone())),
             }
         }
+        fn entry_cow(&self, key: i64) -> std::result::Result<Option<std::borrow::Cow<'_, memo::Entry>>, String> {
+            match self {
+                Self::Found(f) => Ok(f.entry(key).map_err(|e| e.to_string())?.map(std::borrow::Cow::Owned)),
+                Self::Entry(e) => Ok((e.key == key).then_some(std::borrow::Cow::Borrowed(e))),
+            }
+        }
     }
     let counted_before: HashMap<String, Option<CountedBefore>> = match (memo, keeper.borrow().as_ref()) {
         (Some(memo @ memo::Memo::Stored(_)), Some(k)) if looking => {
@@ -10383,11 +10389,12 @@ fn run_observed_within(
                 };
                 let _s1 = crate::code_rule_dsl::logic::profile::span(|| "the changed files' old and new rows".into());
                 // The changed files' entries as the kept inputs hold them: the keeper's, found before the first wave.
-                let mut old_entries = Vec::new();
+                // Borrow `CountedBefore::Entry` in place via `Cow` to avoid deep-cloning 14k+ `memo::Entry`s (~184 MB).
+                let mut old_entries: Vec<std::borrow::Cow<'_, memo::Entry>> = Vec::with_capacity(counted_before.len());
                 for (path, found) in &counted_before {
                     let Some((_, key)) = counted_now.get(path) else { continue };
-                    let entry = found.as_ref().ok_or_else(|| format!("{path}: its counted entry is not in the memo"))?.entry(*key).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path}: its counted entry is another document's"))?;
-                    old_entries.push((path.clone(), entry));
+                    let entry = found.as_ref().ok_or_else(|| format!("{path}: its counted entry is not in the memo"))?.entry_cow(*key).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path}: its counted entry is another document's"))?;
+                    old_entries.push(entry);
                 }
                 let no_holders = rustc_hash::FxHashMap::default();
                 let mut changed = 0usize;
@@ -10407,8 +10414,8 @@ fn run_observed_within(
                         return Err(format!("{rel}: its rows are kept by column {g}, the memo attributes them by {:?} (declared {:?})", split.locations.get(rel), fields.columns(rel)));
                     }
                     // Each changed file's old rows, as its entry holds them (flat, the input's width a row).
-                    let mut old: Vec<&[i64]> = Vec::new();
-                    for (_, e) in &old_entries {
+                    let mut old: Vec<&[i64]> = Vec::with_capacity(old_entries.len());
+                    for e in &old_entries {
                         match e.rows.get(rel) {
                             Some((w, _)) if *w != width => return Err(format!("{rel}: an entry's rows are {w} wide, the input {width}")),
                             Some((_, flat)) => old.push(&flat[..]),
