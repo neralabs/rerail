@@ -80,20 +80,20 @@ pub struct CodeInfo {
 }
 
 /// Per-worker cache of decoded `CodeInfo` tables keyed by `(code_table_key, tag)`.
-pub struct TapeCodeCache<'a> {
-    schema: &'a TapeSchema,
+#[derive(Default)]
+pub struct TapeCodeCache {
     cached_key: (usize, u8),
     cached_info: Vec<CodeInfo>,
     /// Extra kind-set membership when `schema.kind_sets.len() > 64`: `[code][word]`.
     extra_ks: Vec<Vec<u64>>,
 }
 
-impl<'a> TapeCodeCache<'a> {
-    pub fn new(schema: &'a TapeSchema) -> Self {
-        TapeCodeCache { schema, cached_key: (0, 0), cached_info: Vec::new(), extra_ks: Vec::new() }
+impl TapeCodeCache {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn info_for(&mut self, f: FactsIn<'_>) -> (&[CodeInfo], &[Vec<u64>]) {
+    pub fn info_for(&mut self, schema: &TapeSchema, f: FactsIn<'_>) -> (&[CodeInfo], &[Vec<u64>]) {
         let key = (f.code_table_key(), f.tag);
         if key.0 != 0 && self.cached_key == key && !self.cached_info.is_empty() {
             return (&self.cached_info, &self.extra_ks);
@@ -101,7 +101,7 @@ impl<'a> TapeCodeCache<'a> {
         let nc = f.code_count();
         self.cached_info.clear();
         self.cached_info.reserve(nc);
-        let extra_words = self.schema.kind_sets.len().saturating_sub(64).div_ceil(64);
+        let extra_words = schema.kind_sets.len().saturating_sub(64).div_ceil(64);
         self.extra_ks.clear();
         if extra_words > 0 {
             self.extra_ks.reserve(nc);
@@ -116,11 +116,11 @@ impl<'a> TapeCodeCache<'a> {
             };
             let kname = ktable.and_then(|k| k.kind_name(kind_code(atom))).unwrap_or("");
             let fname = if fc == 0 { "" } else { ktable.and_then(|k| k.field_name(fc)).unwrap_or("") };
-            let kind_id = self.schema.kind_index.get(kname).copied().unwrap_or(NO_ID);
-            let field_id = if fname.is_empty() { NO_ID } else { self.schema.field_index.get(fname).copied().unwrap_or(NO_ID) };
+            let kind_id = schema.kind_index.get(kname).copied().unwrap_or(NO_ID);
+            let field_id = if fname.is_empty() { NO_ID } else { schema.field_index.get(fname).copied().unwrap_or(NO_ID) };
             let mut ks_mask = 0u64;
             let mut extra = if extra_words > 0 { vec![0u64; extra_words] } else { Vec::new() };
-            for (ksi, (names, _)) in self.schema.kind_sets.iter().enumerate() {
+            for (ksi, (names, _)) in schema.kind_sets.iter().enumerate() {
                 if names.binary_search_by(|s| s.as_str().cmp("*")).is_ok()
                     || names.binary_search_by(|s| s.as_str().cmp(kname)).is_ok()
                 {
@@ -221,11 +221,11 @@ impl<'a> DocTape<'a> {
         p: &'a Projected,
         doc_key: i64,
         schema: &TapeSchema,
-        cache: &mut TapeCodeCache<'_>,
+        cache: &mut TapeCodeCache,
     ) -> Self {
         let cap = p.len() as usize;
         let f = p.f();
-        let (code_info, extra_ks) = cache.info_for(f);
+        let (code_info, extra_ks) = cache.info_for(schema, f);
         let nk = schema.kinds.len();
         let nks = schema.kind_sets.len();
         let skip_comments = p.place_kind() == PlaceAmong::PastComments;

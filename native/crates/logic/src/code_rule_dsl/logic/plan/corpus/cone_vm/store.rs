@@ -55,6 +55,26 @@ impl SymInterner {
     pub fn get(&self, id: u32) -> &str {
         self.syms.get(id as usize).map_or("", String::as_str)
     }
+
+    /// Takes the shard's interned strings (for `ShardOut`) and resets this interner back to `const_strs`,
+    /// preserving `of` table capacity for pooled `WorkerState` reuse across chunks.
+    pub fn take_and_reset(&mut self, const_strs: &[String]) -> Vec<String> {
+        let taken = std::mem::replace(&mut self.syms, Vec::with_capacity(const_strs.len().max(256)));
+        self.of.clear();
+        self.dyn_matchers.clear();
+        for s in const_strs {
+            self.intern(s);
+        }
+        taken
+    }
+}
+
+/// Read-only global external relation built ONCE per source across all chunks and worker threads,
+/// avoiding O(chunks * workers * |global_rel|) memory and CPU blowup for Stage 2+ phase exports.
+pub struct SharedGlobalRel {
+    pub cols: Vec<super::ir::ColType>,
+    pub syms: SymInterner,
+    pub store: RelStore,
 }
 
 /// Compact key representation for hash indexes (1, 2, 3, or N columns, zero heap alloc for <= 3 cols!).
@@ -223,6 +243,8 @@ pub struct RelStore {
     pub indexes: Vec<KeyIndex>,
     /// Lazy aggregate indexes (for `Count`, `Min`, `Max`, `Sum`, `Bounded`).
     pub agg_indexes: FxHashMap<AggIndexKey, AggIndexData>,
+    /// Optional shared read-only global store bound for `ExtRows::Global` inputs (zero per-worker copies).
+    pub shared_global: Option<std::sync::Arc<SharedGlobalRel>>,
 }
 
 impl RelStore {
@@ -245,6 +267,7 @@ impl RelStore {
             has_empty_row: false,
             indexes: Vec::new(),
             agg_indexes: FxHashMap::default(),
+            shared_global: None,
         }
     }
 
@@ -316,6 +339,9 @@ impl RelStore {
 
     #[inline]
     pub fn len(&self) -> usize {
+        if let Some(g) = &self.shared_global {
+            return g.store.len();
+        }
         match self.kind {
             StoreKind::NodeBits => self.node_list.len(),
             _ if self.width == 0 => usize::from(self.has_empty_row),

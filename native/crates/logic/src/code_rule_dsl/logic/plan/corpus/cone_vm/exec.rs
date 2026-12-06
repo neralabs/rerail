@@ -1,8 +1,9 @@
 //! Per-document compiled-cone VM executor (`Executor` implementation for `CompiledCone`).
 
 use super::ir::*;
-use super::store::{AggIndexData, RelStore, SmallKey, StoreKind, SymInterner};
+use super::store::{AggIndexData, RelStore, SharedGlobalRel, SmallKey, StoreKind, SymInterner};
 use super::tape::{DocTape, DocTapeBuf, NO_ID, NONE, TapeCodeCache};
+use crate::code_rule_dsl::facts::vtab::Source as VtabSource;
 use crate::code_rule_dsl::facts::vtab::syntax::cones::{ExecCall, Executor};
 use crate::code_rule_dsl::facts::vtab::syntax::Batch;
 use crate::code_rule_dsl::facts::vtab::syntax::forms::FormRows;
@@ -11,9 +12,9 @@ use crate::code_rule_dsl::logic::program_image::CmpOp;
 use crate::code_rule_dsl::logic::strings;
 use crate::code_rule_dsl::logic::strings::functions as sfn;
 use rusqlite::types::Value as SqlVal;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 /// Number of batch executions of compiled `cone_vm` executors (checked by oracle parity tests).
 pub static CONE_VM_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -79,21 +80,29 @@ pub struct ConeValue {
     shards: Vec<ShardOut>,
 }
 
-/// External batch input decoded once per batch (strings resolved in one batch call).
+/// Single-flight cache entry for a read-only `SharedGlobalRel` (at most 1 entry per `rel_id` on `CompiledCone`).
+pub(super) struct GlobalCacheSlot {
+    rel_id: usize,
+    rev: u64,
+    nrows: usize,
+    src: Weak<dyn VtabSource>,
+    cell: Arc<OnceLock<Result<Arc<SharedGlobalRel>, String>>>,
+}
+
+/// External batch input decoded once per batch (strings resolved in one batch call, flat-packed with zero per-row Vecs).
 enum ExtRows {
-    /// Partitioned by `file_key` (e.g. `doc`, `pkg`, `unpackaged`, `tape_error`, `*_rr_dk`).
-    ByDoc(FxHashMap<i64, Vec<Vec<i64>>>),
-    /// Partitioned by `doc_idx` in O(rows) via `Batch::cell_at`, with `ColType::Node` already mapped to local ID!
-    ByDocIdx(Vec<Vec<Vec<i64>>>),
-    /// Shared across all documents (e.g. `builtin`, `strtest_*`, `references_*`, global symbol exports):
-    /// populated ONCE per worker shard!
-    Global(Vec<Vec<i64>>),
+    /// Partitioned by `file_key` (e.g. `doc`, `pkg`, `unpackaged`, `tape_error`, `*_rr_dk`), flat `nrows * w` per doc.
+    ByDoc(FxHashMap<i64, Vec<i64>>),
+    /// Partitioned by `doc_idx` in O(rows) via `Batch::cell_at`, flat `nrows * w` per doc, `ColType::Node` already local.
+    ByDocIdx(Vec<Vec<i64>>),
+    /// Shared read-only global store built ONCE across all chunks and worker threads (zero per-worker copies!).
+    Global(Arc<SharedGlobalRel>),
 }
 
 struct BatchExternal {
     rel_id: usize,
     cols: Vec<ColType>,
-    /// Batch-local strings referenced by `ColType::Sym` cells in `rows`.
+    /// Batch-local strings referenced by `ColType::Sym` cells in `ByDoc`/`ByDocIdx` rows.
     strs: Vec<String>,
     rows: ExtRows,
 }
@@ -105,9 +114,9 @@ struct ExecScratch {
     regs: Vec<i64>,
 }
 
-/// Reusable per-worker scratch buffers across documents in a shard (eliminates per-doc Vec/RelStore allocations!).
-struct WorkerState<'a> {
-    tape_cache: TapeCodeCache<'a>,
+/// Reusable per-worker scratch buffers pooled on `CompiledCone` across chunks & documents.
+pub(super) struct WorkerState {
+    tape_cache: TapeCodeCache,
     tape_buf: DocTapeBuf,
     stores: Vec<RelStore>,
     is_static_rel: Vec<bool>,
@@ -118,8 +127,8 @@ struct WorkerState<'a> {
     stratum_rows: Option<Vec<u64>>,
 }
 
-impl<'a> WorkerState<'a> {
-    fn new(cone: &'a CompiledCone, externals: &[BatchExternal], prof: bool) -> Self {
+impl WorkerState {
+    fn new(cone: &CompiledCone) -> Self {
         let mut syms = SymInterner::default();
         for s in cone.const_strs.iter().skip(1) {
             let id = syms.intern(s);
@@ -131,7 +140,7 @@ impl<'a> WorkerState<'a> {
             .map(|rm| RelStore::new(rm.cols.len(), rm.store_kind, 0))
             .collect();
         let mut is_static_rel = vec![false; cone.rels.len()];
-        // Populate immutable static fact tables ONCE per worker (Sym IDs already match 0..const_strs.len()!).
+        // Populate immutable static fact tables ONCE per pooled worker (Sym IDs already match 0..const_strs.len()!).
         for sf in &cone.static_facts {
             is_static_rel[sf.rel_id] = true;
             let st = &mut stores[sf.rel_id];
@@ -139,46 +148,232 @@ impl<'a> WorkerState<'a> {
                 st.insert(row);
             }
         }
-        // Populate global external inputs ONCE per worker (zero per-doc re-insertion!).
-        let mut row_buf = [0i64; 16];
-        for ext in externals {
-            let ExtRows::Global(rows) = &ext.rows else { continue };
-            is_static_rel[ext.rel_id] = true;
-            let st = &mut stores[ext.rel_id];
-            let w = ext.cols.len();
-            for src_row in rows {
-                if w <= row_buf.len() {
-                    for (c, &ct) in ext.cols.iter().enumerate() {
-                        let v = src_row[c];
-                        row_buf[c] = if ct == ColType::Sym { i64::from(syms.intern(&ext.strs[v as usize])) } else { v };
-                    }
-                    st.insert(&row_buf[..w]);
-                } else {
-                    let mut vrow = Vec::with_capacity(w);
-                    for (c, &ct) in ext.cols.iter().enumerate() {
-                        let v = src_row[c];
-                        vrow.push(if ct == ColType::Sym { i64::from(syms.intern(&ext.strs[v as usize])) } else { v });
-                    }
-                    st.insert(&vrow);
-                }
-            }
-        }
         let delta_ranges = vec![(0, 0); stores.len()];
         WorkerState {
-            tape_cache: TapeCodeCache::new(&cone.tape_schema),
+            tape_cache: TapeCodeCache::new(),
             tape_buf: DocTapeBuf::default(),
             stores,
             is_static_rel,
             delta_ranges,
             scratch: ExecScratch { syms, pending: Vec::with_capacity(1024), regs: vec![0i64; 64] },
             tape_ns: 0,
-            stratum_ns: prof.then(|| vec![0u64; cone.strata.len()]),
-            stratum_rows: prof.then(|| vec![0u64; cone.strata.len()]),
+            stratum_ns: None,
+            stratum_rows: None,
+        }
+    }
+
+    fn acquire(cone: &CompiledCone, externals: &[BatchExternal], prof: bool) -> Self {
+        let mut ws = {
+            let mut pool = cone.worker_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.pop()
+        }
+        .unwrap_or_else(|| WorkerState::new(cone));
+        for ext in externals {
+            if let ExtRows::Global(shared) = &ext.rows {
+                ws.is_static_rel[ext.rel_id] = true;
+                ws.stores[ext.rel_id].shared_global = Some(Arc::clone(shared));
+            }
+        }
+        ws.tape_ns = 0;
+        if prof {
+            if let Some(v) = &mut ws.stratum_ns {
+                v.fill(0);
+            } else {
+                ws.stratum_ns = Some(vec![0u64; cone.strata.len()]);
+            }
+            if let Some(v) = &mut ws.stratum_rows {
+                v.fill(0);
+            } else {
+                ws.stratum_rows = Some(vec![0u64; cone.strata.len()]);
+            }
+        } else {
+            ws.stratum_ns = None;
+            ws.stratum_rows = None;
+        }
+        ws
+    }
+
+    fn finish_and_recycle(
+        mut self,
+        cone: &CompiledCone,
+        externals: &[BatchExternal],
+    ) -> (Vec<String>, u64, Option<Vec<u64>>, Option<Vec<u64>>) {
+        for ext in externals {
+            if matches!(&ext.rows, ExtRows::Global(_)) {
+                self.stores[ext.rel_id].shared_global = None;
+            }
+        }
+        let syms = self.scratch.syms.take_and_reset(&cone.const_strs);
+        let tns = self.tape_ns;
+        let sns = self.stratum_ns.clone();
+        let srows = self.stratum_rows.clone();
+        let mut pool = cone.worker_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.len() < 32 {
+            pool.push(self);
+        }
+        (syms, tns, sns, srows)
+    }
+}
+
+/// Pre-builds every `KeyIndex` and `AggIndex` referenced by `cone.strata` for global relation `rel_id`.
+fn prebuild_global_indexes(cone: &CompiledCone, rel_id: usize, store: &mut RelStore) {
+    if store.is_empty() {
+        return;
+    }
+    let mut scan_ops = |ops: &[Op]| {
+        for op in ops {
+            match op {
+                Op::ProbeRel { rel_id: r, delta_only: false, key_cols, eq_checks, .. } if *r == rel_id => {
+                    if !key_cols.is_empty() && !(key_cols.len() == store.width && eq_checks.is_empty()) {
+                        store.ensure_index(key_cols);
+                    }
+                }
+                Op::AntiRel { rel_id: r, key_cols, .. } if *r == rel_id => {
+                    if !key_cols.is_empty() && key_cols.len() != store.width {
+                        store.ensure_index(key_cols);
+                    }
+                }
+                Op::AggRel { rel_id: r, index_key, .. } if *r == rel_id => {
+                    store.ensure_agg_index(index_key);
+                }
+                _ => {}
+            }
+        }
+    };
+    for stratum in &cone.strata {
+        match stratum {
+            StratumPlan::NonRecursive { rules, .. } => {
+                for rule in rules {
+                    scan_ops(&rule.ops);
+                }
+            }
+            StratumPlan::Recursive { seed_rules, rec_rules, .. } => {
+                for rule in seed_rules {
+                    scan_ops(&rule.ops);
+                }
+                for rule in rec_rules {
+                    scan_ops(&rule.ops);
+                    for (_, d_ops) in &rule.delta_variants {
+                        scan_ops(d_ops);
+                    }
+                }
+            }
+            StratumPlan::KeyedWalk(kw) => {
+                for rule in &kw.seed_rules {
+                    scan_ops(&rule.ops);
+                }
+                for rule in &kw.post_rules {
+                    scan_ops(&rule.ops);
+                }
+            }
         }
     }
 }
 
-/// Decodes all external batch reads ONCE per batch, resolving symbol atoms in one call per external.
+/// Builds or retrieves the cross-chunk shared read-only `SharedGlobalRel` for an `ExtRows::Global` external.
+fn get_or_build_global_rel(
+    cone: &CompiledCone,
+    ext: &ExternalRead,
+    src: Arc<dyn VtabSource>,
+    call: &ExecCall<'_>,
+) -> Result<Arc<SharedGlobalRel>, String> {
+    let nrows = src.len();
+    let rev = src.revision().unwrap_or(0);
+    let weak_src = Arc::downgrade(&src);
+    let cell = {
+        let mut cache = cone.global_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hit = cache.iter().find(|s| {
+            s.rel_id == ext.rel_id
+                && s.nrows == nrows
+                && if rev != 0 {
+                    s.rev == rev
+                } else {
+                    s.rev == 0 && s.src.strong_count() > 0 && Weak::ptr_eq(&s.src, &weak_src)
+                }
+        });
+        if let Some(s) = hit {
+            Arc::clone(&s.cell)
+        } else {
+            let cell = Arc::new(OnceLock::new());
+            if let Some(existing) = cache.iter_mut().find(|s| s.rel_id == ext.rel_id) {
+                *existing = GlobalCacheSlot {
+                    rel_id: ext.rel_id,
+                    rev,
+                    nrows,
+                    src: weak_src,
+                    cell: Arc::clone(&cell),
+                };
+            } else {
+                cache.push(GlobalCacheSlot {
+                    rel_id: ext.rel_id,
+                    rev,
+                    nrows,
+                    src: weak_src,
+                    cell: Arc::clone(&cell),
+                });
+            }
+            cell
+        }
+    };
+    let built = cell.get_or_init(|| {
+        let w = ext.cols.len();
+        let all_cols: Vec<usize> = (0..w).collect();
+        let has_sym = ext.cols.contains(&ColType::Sym);
+        let mut flat = Vec::with_capacity(nrows * w);
+        let mut atom_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
+        let mut unique_atoms: Vec<i64> = Vec::new();
+        src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
+            for (c, &ct) in ext.cols.iter().enumerate() {
+                let v = row[c];
+                if has_sym && ct == ColType::Sym {
+                    let idx = *atom_to_idx.entry(v).or_insert_with(|| {
+                        let next = unique_atoms.len();
+                        unique_atoms.push(v);
+                        next
+                    });
+                    flat.push(idx as i64);
+                } else {
+                    flat.push(v);
+                }
+            }
+            true
+        });
+        let mut syms = SymInterner::default();
+        for s in cone.const_strs.iter().skip(1) {
+            syms.intern(s);
+        }
+        let sym_map: Vec<i64> = if unique_atoms.is_empty() {
+            Vec::new()
+        } else {
+            let strs = (call.call.texts)(&unique_atoms)?;
+            strs.iter().map(|s| i64::from(syms.intern(s))).collect()
+        };
+        let mut store = RelStore::new(w, StoreKind::Table, 0);
+        if w == 0 {
+            if nrows > 0 {
+                store.insert(&[]);
+            }
+        } else if !has_sym {
+            for row in flat.chunks_exact(w) {
+                store.insert(row);
+            }
+        } else {
+            let mut row_buf = vec![0i64; w];
+            for raw in flat.chunks_exact(w) {
+                for (c, &ct) in ext.cols.iter().enumerate() {
+                    row_buf[c] = if ct == ColType::Sym { sym_map[raw[c] as usize] } else { raw[c] };
+                }
+                store.insert(&row_buf);
+            }
+        }
+        prebuild_global_indexes(cone, ext.rel_id, &mut store);
+        Ok(Arc::new(SharedGlobalRel { cols: ext.cols.clone(), syms, store }))
+    });
+    built.clone()
+}
+
+/// Decodes all external batch reads ONCE per batch, pre-filtering per-doc inputs BEFORE resolving symbol atoms,
+/// packing rows flat (zero per-row Vecs), and sharing `Global` externals via `SharedGlobalRel` across all chunks!
 fn load_batch_externals(cone: &CompiledCone, call: &ExecCall<'_>) -> Result<Vec<BatchExternal>, String> {
     let batch = call.batch();
     let ndocs = batch.docs.len();
@@ -192,80 +387,124 @@ fn load_batch_externals(cone: &CompiledCone, call: &ExecCall<'_>) -> Result<Vec<
             continue;
         }
         let w = ext.cols.len();
-        // Collect all unique symbol atoms in this external source.
+        let all_cols: Vec<usize> = (0..w).collect();
         let has_sym = ext.cols.contains(&ColType::Sym);
-        let mut atom_to_idx: FxHashMap<i64, i64> = FxHashMap::default();
-        let mut unique_atoms: Vec<i64> = Vec::new();
-        if has_sym {
-            for r in 0..nrows {
+
+        if let Some(nc) = ext.node_col {
+            // 1. Pre-filter rows belonging to this batch's documents FIRST (skips ~99% of cross-chunk corpus rows!).
+            let mut matched: Vec<(usize, u32, usize)> = Vec::new();
+            let mut memo = 0u32;
+            src.for_rows_in(0..nrows, &[nc], &mut |r, vals| {
+                let raw_n = vals[0];
+                if let Some((di, low)) = batch.cell_at(raw_n, &mut memo)
+                    && di < ndocs
+                {
+                    let p = &batch.docs[di];
+                    if let Some(local) = p.local_of(low)
+                        && local < p.len()
+                    {
+                        matched.push((di, local, r));
+                    }
+                }
+                true
+            });
+            if matched.is_empty() {
+                continue;
+            }
+            let mut by_doc: Vec<Vec<i64>> = vec![Vec::new(); ndocs];
+            let mut atom_to_idx: FxHashMap<i64, i64> = FxHashMap::default();
+            let mut unique_atoms: Vec<i64> = Vec::new();
+            let mut rbuf = vec![0i64; w];
+            let mut row_memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            for (di, local, r) in matched {
+                src.row_at_memo(r, &all_cols, &mut rbuf, &mut row_memo);
+                let dst = &mut by_doc[di];
                 for (c, &ct) in ext.cols.iter().enumerate() {
-                    if ct == ColType::Sym {
-                        let a = src.value(r, c);
-                        let next_id = unique_atoms.len() as i64;
-                        if atom_to_idx.entry(a).or_insert_with(|| {
+                    if c == nc {
+                        dst.push(i64::from(local));
+                    } else if has_sym && ct == ColType::Sym {
+                        let a = rbuf[c];
+                        let idx = *atom_to_idx.entry(a).or_insert_with(|| {
+                            let next = unique_atoms.len() as i64;
                             unique_atoms.push(a);
-                            next_id
-                        }) == &next_id
-                        {}
+                            next
+                        });
+                        dst.push(idx);
+                    } else {
+                        dst.push(rbuf[c]);
                     }
                 }
             }
-        }
-        let strs = if unique_atoms.is_empty() {
-            Vec::new()
-        } else {
-            (call.call.texts)(&unique_atoms)?
-        };
-
-        let build_row = |r: usize| -> Vec<i64> {
-            let mut row = Vec::with_capacity(w);
-            for (c, &ct) in ext.cols.iter().enumerate() {
-                let v = src.value(r, c);
-                if ct == ColType::Sym {
-                    row.push(atom_to_idx[&v]);
-                } else {
-                    row.push(v);
-                }
-            }
-            row
-        };
-
-        let rows = if let Some(nc) = ext.node_col {
-            // Partition single-node external input by `doc_idx` in O(rows) via `batch.cell_at`, pre-converting the
-            // node column to its local node ID!
-            let mut by_doc: Vec<Vec<Vec<i64>>> = vec![Vec::new(); ndocs];
-            let mut memo = 0u32;
-            for r in 0..nrows {
-                let raw_n = src.value(r, nc);
-                let Some((di, low)) = batch.cell_at(raw_n, &mut memo) else { continue };
-                if di >= ndocs {
-                    continue;
-                }
-                let p = &batch.docs[di];
-                let Some(local) = p.local_of(low) else { continue };
-                if local >= p.len() {
-                    continue;
-                }
-                let mut row = build_row(r);
-                row[nc] = i64::from(local);
-                by_doc[di].push(row);
-            }
-            ExtRows::ByDocIdx(by_doc)
+            let strs = if unique_atoms.is_empty() { Vec::new() } else { (call.call.texts)(&unique_atoms)? };
+            out.push(BatchExternal { rel_id: ext.rel_id, cols: ext.cols.clone(), strs, rows: ExtRows::ByDocIdx(by_doc) });
         } else if let Some(dc) = ext.doc_col {
-            let mut map: FxHashMap<i64, Vec<Vec<i64>>> = FxHashMap::default();
-            for r in 0..nrows {
-                let dk = src.value(r, dc);
-                map.entry(dk).or_default().push(build_row(r));
+            // 2. Pre-filter by this batch's document file keys (using `src.lookup` when indexed & selective!).
+            let mut key_set: FxHashSet<i64> = FxHashSet::default();
+            let mut key_vec: Vec<i64> = Vec::with_capacity(ndocs);
+            for di in 0..ndocs {
+                if !batch.docs.withheld(di) && batch.docs[di].len() > 0 {
+                    let fk = i64::from(batch.docs[di].file());
+                    if key_set.insert(fk) {
+                        key_vec.push(fk);
+                    }
+                }
             }
-            ExtRows::ByDoc(map)
+            if key_vec.is_empty() {
+                continue;
+            }
+            let mut map: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
+            let mut atom_to_idx: FxHashMap<i64, i64> = FxHashMap::default();
+            let mut unique_atoms: Vec<i64> = Vec::new();
+            let mut push_row = |row: &[i64]| {
+                let dk = row[dc];
+                let dst = map.entry(dk).or_default();
+                for (c, &ct) in ext.cols.iter().enumerate() {
+                    if has_sym && ct == ColType::Sym {
+                        let a = row[c];
+                        let idx = *atom_to_idx.entry(a).or_insert_with(|| {
+                            let next = unique_atoms.len() as i64;
+                            unique_atoms.push(a);
+                            next
+                        });
+                        dst.push(idx);
+                    } else {
+                        dst.push(row[c]);
+                    }
+                }
+            };
+            if src.indexed(dc)
+                && key_vec.len() * 4 < nrows
+                && let Some(cand_rows) = src.lookup(dc, &key_vec)
+            {
+                let mut rbuf = vec![0i64; w];
+                let mut row_memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                for r in cand_rows {
+                    src.row_at_memo(r, &all_cols, &mut rbuf, &mut row_memo);
+                    push_row(&rbuf);
+                }
+            } else {
+                src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
+                    if key_set.contains(&row[dc]) {
+                        push_row(row);
+                    }
+                    true
+                });
+            }
+            if map.is_empty() {
+                continue;
+            }
+            let strs = if unique_atoms.is_empty() { Vec::new() } else { (call.call.texts)(&unique_atoms)? };
+            out.push(BatchExternal { rel_id: ext.rel_id, cols: ext.cols.clone(), strs, rows: ExtRows::ByDoc(map) });
         } else {
-            let mut all = Vec::with_capacity(nrows);
-            for r in 0..nrows {
-                all.push(build_row(r));
-            }
-            ExtRows::Global(all)
-        };
-        out.push(BatchExternal { rel_id: ext.rel_id, cols: ext.cols.clone(), strs, rows });
+            // 3. Shared read-only global external built ONCE across all chunks and workers!
+            let shared = get_or_build_global_rel(cone, ext, Arc::clone(src), call)?;
+            out.push(BatchExternal {
+                rel_id: ext.rel_id,
+                cols: ext.cols.clone(),
+                strs: Vec::new(),
+                rows: ExtRows::Global(shared),
+            });
+        }
     }
     Ok(out)
 }
@@ -276,7 +515,7 @@ fn run_doc(
     batch: &Batch,
     doc_idx: usize,
     externals: &[BatchExternal],
-    ws: &mut WorkerState<'_>,
+    ws: &mut WorkerState,
 ) -> DocOut {
     let p = &batch.docs[doc_idx];
     let doc_key = i64::from(batch.docs.key(doc_idx));
@@ -287,7 +526,7 @@ fn run_doc(
         ws.tape_ns += t0.elapsed().as_nanos() as u64;
     }
 
-    // Reset reusable per-document stores in O(|rows|) time (static fact tables stay populated!).
+    // Reset reusable per-document stores in O(|rows|) time (static fact tables & shared globals stay intact!).
     let tape_n = tape.n;
     for (rid, st) in ws.stores.iter_mut().enumerate() {
         if !ws.is_static_rel[rid] {
@@ -295,13 +534,13 @@ fn run_doc(
         }
     }
 
-    // Populate per-document external inputs (`ExtRows::Global` was already populated once per worker!).
+    // Populate per-document external inputs (`ExtRows::Global` is already bound via zero-copy `shared_global`).
     let mut row_buf = [0i64; 16];
     for ext in externals {
-        let (rows_slice, node_already_local): (&[Vec<i64>], bool) = match &ext.rows {
+        let (rows_slice, node_already_local): (&[i64], bool) = match &ext.rows {
             ExtRows::ByDoc(map) => match map.get(&tape.file_key) {
-                Some(v) => (v.as_slice(), false),
-                None => continue,
+                Some(v) if !v.is_empty() => (v.as_slice(), false),
+                _ => continue,
             },
             ExtRows::ByDocIdx(by_doc) => {
                 let v = &by_doc[doc_idx];
@@ -314,7 +553,10 @@ fn run_doc(
         };
         let st = &mut ws.stores[ext.rel_id];
         let w = ext.cols.len();
-        for src_row in rows_slice {
+        if w == 0 {
+            continue;
+        }
+        for src_row in rows_slice.chunks_exact(w) {
             let mut valid = true;
             for (c, &ct) in ext.cols.iter().enumerate() {
                 let v = src_row[c];
@@ -503,27 +745,29 @@ fn run_keyed_walk(
         &mut stores[kw.walk_rel],
         RelStore::new(0, StoreKind::Table, 0),
     );
-    let can_step = |row: &[i64], stores: &[RelStore], gbuf: &mut [i64; 16]| -> bool {
+    let n_const = cone.const_strs.len();
+    let can_step = |row: &[i64], stores: &[RelStore], syms: &SymInterner, gbuf: &mut [i64; 16]| -> bool {
+        let holds = |st: &RelStore, cols: &[usize], gbuf: &mut [i64; 16]| -> bool {
+            if st.is_empty() {
+                return false;
+            }
+            if let Some(g) = &st.shared_global {
+                for (i, &wc) in cols.iter().enumerate() {
+                    let Some(gv) = to_global_val(row[wc], g.cols[i], n_const, syms, &g.syms) else {
+                        return false;
+                    };
+                    gbuf[i] = gv;
+                }
+                return g.store.contains_exact(&gbuf[..cols.len()]);
+            }
+            for (i, &wc) in cols.iter().enumerate() {
+                gbuf[i] = row[wc];
+            }
+            st.contains_exact(&gbuf[..cols.len()])
+        };
         kw.step_guards.iter().any(|clause| {
-            clause.pos_guards.iter().all(|(rid, cols)| {
-                let st = &stores[*rid];
-                if st.is_empty() {
-                    return false;
-                }
-                for (i, &wc) in cols.iter().enumerate() {
-                    gbuf[i] = row[wc];
-                }
-                st.contains_exact(&gbuf[..cols.len()])
-            }) && clause.neg_guards.iter().all(|(rid, cols)| {
-                let st = &stores[*rid];
-                if st.is_empty() {
-                    return true;
-                }
-                for (i, &wc) in cols.iter().enumerate() {
-                    gbuf[i] = row[wc];
-                }
-                !st.contains_exact(&gbuf[..cols.len()])
-            })
+            clause.pos_guards.iter().all(|(rid, cols)| holds(&stores[*rid], cols, gbuf))
+                && clause.neg_guards.iter().all(|(rid, cols)| !holds(&stores[*rid], cols, gbuf))
         })
     };
 
@@ -531,7 +775,7 @@ fn run_keyed_walk(
         cur_row.copy_from_slice(&seeds[s_idx * walk_w..(s_idx + 1) * walk_w]);
         let mut depth = 0usize;
         loop {
-            if depth >= max_depth || !can_step(&cur_row, stores, &mut gbuf) {
+            if depth >= max_depth || !can_step(&cur_row, stores, &ws.syms, &mut gbuf) {
                 break;
             }
             depth += 1;
@@ -562,7 +806,7 @@ fn run_keyed_walk(
         while let Some(mut branch) = worklist.pop() {
             let mut bdepth = 0usize;
             loop {
-                if bdepth >= max_depth || !can_step(&branch, stores, &mut gbuf) {
+                if bdepth >= max_depth || !can_step(&branch, stores, &ws.syms, &mut gbuf) {
                     break;
                 }
                 bdepth += 1;
@@ -604,7 +848,7 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
         match op {
             Op::ProbeRel { rel_id, delta_only: false, key_cols, eq_checks, .. } => {
                 let st = &mut stores[*rel_id];
-                if st.is_empty() || st.kind == StoreKind::NodeBits {
+                if st.shared_global.is_some() || st.is_empty() || st.kind == StoreKind::NodeBits {
                     continue;
                 }
                 if key_cols.len() == st.width && eq_checks.is_empty() {
@@ -621,7 +865,7 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
             }
             Op::AntiRel { rel_id, key_cols, .. } => {
                 let st = &mut stores[*rel_id];
-                if st.is_empty() || st.kind == StoreKind::NodeBits || key_cols.is_empty() {
+                if st.shared_global.is_some() || st.is_empty() || st.kind == StoreKind::NodeBits || key_cols.is_empty() {
                     continue;
                 }
                 if key_cols.len() == st.width {
@@ -637,10 +881,75 @@ fn prepare_indexes(ops: &[Op], stores: &mut [RelStore]) {
                 st.ensure_index(key_cols);
             }
             Op::AggRel { rel_id, index_key, .. } => {
-                stores[*rel_id].ensure_agg_index(index_key);
+                if stores[*rel_id].shared_global.is_none() {
+                    stores[*rel_id].ensure_agg_index(index_key);
+                }
             }
             _ => {}
         }
+    }
+}
+
+#[inline]
+fn to_global_val(v: i64, ct: ColType, n_const: usize, worker_syms: &SymInterner, g_syms: &SymInterner) -> Option<i64> {
+    if ct != ColType::Sym || (v as usize) < n_const {
+        return Some(v);
+    }
+    g_syms.lookup(worker_syms.get(v as u32)).map(i64::from)
+}
+
+#[inline]
+fn from_global_val(v: i64, ct: ColType, n_const: usize, worker_syms: &mut SymInterner, g_syms: &SymInterner) -> i64 {
+    if ct != ColType::Sym || (v as usize) < n_const {
+        return v;
+    }
+    i64::from(worker_syms.intern(g_syms.get(v as u32)))
+}
+
+#[inline]
+fn apply_global_col_bind(
+    bind: ColBind,
+    raw_val: i64,
+    ct: ColType,
+    n_const: usize,
+    regs: &mut [i64],
+    worker_syms: &mut SymInterner,
+    g_syms: &SymInterner,
+) -> bool {
+    match bind {
+        ColBind::Wild | ColBind::Key(_) => true,
+        ColBind::Check(rc) => to_global_val(read_rc(rc, regs), ct, n_const, worker_syms, g_syms) == Some(raw_val),
+        ColBind::Bind(r) => {
+            regs[r as usize] = from_global_val(raw_val, ct, n_const, worker_syms, g_syms);
+            true
+        }
+    }
+}
+
+#[inline]
+fn make_global_small_key(
+    key_cols: &[u8],
+    key_srcs: &[RegOrConst],
+    g: &SharedGlobalRel,
+    n_const: usize,
+    regs: &[i64],
+    worker_syms: &SymInterner,
+) -> Option<SmallKey> {
+    let k = key_srcs.len();
+    if k <= 8 {
+        let mut buf = [0i64; 8];
+        for i in 0..k {
+            let v = read_rc(key_srcs[i], regs);
+            buf[i] = to_global_val(v, g.cols[key_cols[i] as usize], n_const, worker_syms, &g.syms)?;
+        }
+        Some(SmallKey::from_slice(&buf[..k]))
+    } else {
+        let mut v = Vec::with_capacity(k);
+        for i in 0..k {
+            let rv = read_rc(key_srcs[i], regs);
+            v.push(to_global_val(rv, g.cols[key_cols[i] as usize], n_const, worker_syms, &g.syms)?);
+        }
+        Some(SmallKey::Many(v))
     }
 }
 
@@ -1600,6 +1909,33 @@ fn eval_step(
         }
         Op::ScanRel { rel_id, delta_only, cols, eq_checks } => {
             let st = &stores[*rel_id];
+            if let Some(g) = &st.shared_global {
+                let nrows = g.store.len();
+                if nrows == 0 || *delta_only {
+                    return;
+                }
+                if g.store.width == 0 {
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    return;
+                }
+                let w = g.store.width;
+                let n_const = cone.const_strs.len();
+                'grows: for r in 0..nrows {
+                    let row = &g.store.rows[r * w..(r + 1) * w];
+                    for &(a, b) in eq_checks {
+                        if row[a as usize] != row[b as usize] {
+                            continue 'grows;
+                        }
+                    }
+                    for (c, &cb) in cols.iter().enumerate() {
+                        if !apply_global_col_bind(cb, row[c], g.cols[c], n_const, regs, syms, &g.syms) {
+                            continue 'grows;
+                        }
+                    }
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                }
+                return;
+            }
             let (lo, hi) = if *delta_only { delta_ranges[*rel_id] } else { (0, st.len()) };
             if lo >= hi {
                 return;
@@ -1632,6 +1968,64 @@ fn eval_step(
         }
         Op::ProbeRel { rel_id, delta_only, key_cols, key_srcs, cols, eq_checks } => {
             let st = &stores[*rel_id];
+            if let Some(g) = &st.shared_global {
+                if *delta_only || g.store.is_empty() {
+                    return;
+                }
+                let n_const = cone.const_strs.len();
+                let w = g.store.width;
+                if key_cols.len() == w && eq_checks.is_empty() {
+                    let mut buf = [0i64; 16];
+                    let hit = if w <= 16 {
+                        for (i, &rc) in key_srcs.iter().enumerate() {
+                            let c = key_cols[i] as usize;
+                            let Some(gv) = to_global_val(read_rc(rc, regs), g.cols[c], n_const, syms, &g.syms) else {
+                                return;
+                            };
+                            buf[c] = gv;
+                        }
+                        g.store.contains_exact(&buf[..w])
+                    } else {
+                        let mut v = vec![0i64; w];
+                        for (i, &rc) in key_srcs.iter().enumerate() {
+                            let c = key_cols[i] as usize;
+                            let Some(gv) = to_global_val(read_rc(rc, regs), g.cols[c], n_const, syms, &g.syms) else {
+                                return;
+                            };
+                            v[c] = gv;
+                        }
+                        g.store.contains_exact(&v)
+                    };
+                    if hit {
+                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    }
+                    return;
+                }
+                let Some(ix) = g.store.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) else {
+                    return;
+                };
+                let Some(key) = make_global_small_key(key_cols, key_srcs, g, n_const, regs, syms) else {
+                    return;
+                };
+                'gmrows: for &r in ix.probe(&key) {
+                    let row = &g.store.rows[r as usize * w..(r as usize + 1) * w];
+                    for &(a, b) in eq_checks {
+                        if row[a as usize] != row[b as usize] {
+                            continue 'gmrows;
+                        }
+                    }
+                    for (c, &cb) in cols.iter().enumerate() {
+                        if matches!(cb, ColBind::Key(_) | ColBind::Wild) {
+                            continue;
+                        }
+                        if !apply_global_col_bind(cb, row[c], g.cols[c], n_const, regs, syms, &g.syms) {
+                            continue 'gmrows;
+                        }
+                    }
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                }
+                return;
+            }
             if *delta_only {
                 let (lo, hi) = delta_ranges[*rel_id];
                 if lo >= hi {
@@ -1753,6 +2147,62 @@ fn eval_step(
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
                 return;
             }
+            if let Some(g) = &st.shared_global {
+                let n_const = cone.const_strs.len();
+                let w = g.store.width;
+                let exists = if key_cols.is_empty() {
+                    true
+                } else if key_cols.len() == w {
+                    let mut buf = [0i64; 16];
+                    if w <= 16 {
+                        let mut ok = true;
+                        for (i, &rc) in key_srcs.iter().enumerate() {
+                            let c = key_cols[i] as usize;
+                            let Some(gv) = to_global_val(read_rc(rc, regs), g.cols[c], n_const, syms, &g.syms) else {
+                                ok = false;
+                                break;
+                            };
+                            buf[c] = gv;
+                        }
+                        ok && g.store.contains_exact(&buf[..w])
+                    } else {
+                        let mut v = vec![0i64; w];
+                        let mut ok = true;
+                        for (i, &rc) in key_srcs.iter().enumerate() {
+                            let c = key_cols[i] as usize;
+                            let Some(gv) = to_global_val(read_rc(rc, regs), g.cols[c], n_const, syms, &g.syms) else {
+                                ok = false;
+                                break;
+                            };
+                            v[c] = gv;
+                        }
+                        ok && g.store.contains_exact(&v)
+                    }
+                } else if let Some(ix) = g.store.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
+                    if let Some(key) = make_global_small_key(key_cols, key_srcs, g, n_const, regs, syms) {
+                        if const_checks.is_empty() && reg_checks.is_empty() && eq_checks.is_empty() {
+                            !ix.probe(&key).is_empty()
+                        } else {
+                            ix.probe(&key).iter().any(|&r| {
+                                let row = &g.store.rows[r as usize * w..(r as usize + 1) * w];
+                                const_checks.iter().all(|&(c, v)| row[c as usize] == v)
+                                    && reg_checks.iter().all(|&(c, reg)| {
+                                        to_global_val(regs[reg as usize], g.cols[c as usize], n_const, syms, &g.syms) == Some(row[c as usize])
+                                    })
+                                    && eq_checks.iter().all(|&(a, b)| row[a as usize] == row[b as usize])
+                            })
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !exists {
+                    eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                }
+                return;
+            }
             let exists = if key_cols.is_empty() {
                 true
             } else if st.kind == StoreKind::NodeBits {
@@ -1806,16 +2256,22 @@ fn eval_step(
         }
         Op::AggRel { rel_id, index_key, group_srcs, bounded, out_reg, bind_out } => {
             let st = &stores[*rel_id];
-            let Some(agg) = st.agg_indexes.get(index_key) else { return };
-            let key = make_small_key(group_srcs, regs);
+            let (agg, key_opt) = if let Some(g) = &st.shared_global {
+                let Some(agg) = g.store.agg_indexes.get(index_key) else { return };
+                (agg, make_global_small_key(&index_key.group_cols, group_srcs, g, cone.const_strs.len(), regs, syms))
+            } else {
+                let Some(agg) = st.agg_indexes.get(index_key) else { return };
+                (agg, Some(make_small_key(group_srcs, regs)))
+            };
             let result: Option<i64> = match agg {
-                AggIndexData::Scalar(map) => match map.get(&key).copied() {
+                AggIndexData::Scalar(map) => match key_opt.as_ref().and_then(|k| map.get(k).copied()) {
                     Some(v) => Some(v),
                     None if index_key.kind == 0 || index_key.kind == 3 => Some(0),
                     None => None,
                 },
                 AggIndexData::Sorted(map) => {
-                    let Some(vals) = map.get(&key) else { return };
+                    let Some(key) = key_opt.as_ref() else { return };
+                    let Some(vals) = map.get(key) else { return };
                     let (is_max, bound_rc, strict) = bounded.unwrap();
                     let bound = read_rc(bound_rc, regs);
                     if is_max {
@@ -1896,20 +2352,21 @@ impl Executor for CompiledCone {
         let mut tot_stratum_ns = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
         let mut tot_stratum_rows = if prof { vec![0u64; self.strata.len()] } else { Vec::new() };
 
-        let shards: Vec<ShardOut> = if active.len() >= 4 {
+        let shards: Vec<ShardOut> = if active.len() >= 64 {
             use rayon::prelude::*;
             let raw: Vec<(ShardOut, u64, Option<Vec<u64>>, Option<Vec<u64>>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
                 active
-                    .par_iter()
+                    .par_chunks(32)
                     .carried()
-                    .fold(
-                        || (WorkerState::new(self, &externals, prof), Vec::<DocOut>::new()),
-                        |(mut ws, mut docs), &di| {
+                    .map(|doc_chunk| {
+                        let mut ws = WorkerState::acquire(self, &externals, prof);
+                        let mut docs = Vec::with_capacity(doc_chunk.len());
+                        for &di in doc_chunk {
                             docs.push(run_doc(self, batch, di, &externals, &mut ws));
-                            (ws, docs)
-                        },
-                    )
-                    .map(|(ws, docs)| (ShardOut { syms: ws.scratch.syms.syms, docs }, ws.tape_ns, ws.stratum_ns, ws.stratum_rows))
+                        }
+                        let (syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+                        (ShardOut { syms, docs }, tns, sns, srows)
+                    })
                     .collect()
             });
             let mut shards = Vec::with_capacity(raw.len());
@@ -1925,17 +2382,18 @@ impl Executor for CompiledCone {
             }
             shards
         } else {
-            let mut ws = WorkerState::new(self, &externals, prof);
+            let mut ws = WorkerState::acquire(self, &externals, prof);
             let mut docs = Vec::with_capacity(active.len());
             for &di in &active {
                 docs.push(run_doc(self, batch, di, &externals, &mut ws));
             }
-            tot_tape_ns = ws.tape_ns;
-            if let (Some(sv), Some(rv)) = (ws.stratum_ns, ws.stratum_rows) {
+            let (syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+            tot_tape_ns = tns;
+            if let (Some(sv), Some(rv)) = (sns, srows) {
                 tot_stratum_ns = sv;
                 tot_stratum_rows = rv;
             }
-            vec![ShardOut { syms: ws.scratch.syms.syms, docs }]
+            vec![ShardOut { syms, docs }]
         };
         if prof {
             let tot_s: u64 = tot_stratum_ns.iter().sum();

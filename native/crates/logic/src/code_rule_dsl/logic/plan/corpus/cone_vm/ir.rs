@@ -368,4 +368,8 @@ pub struct CompiledCone {
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!
     pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<Arc<Matcher>>>>,
+    /// Cross-batch single-flight cache of read-only `SharedGlobalRel`s (at most 1 live entry per `rel_id`).
+    pub(super) global_cache: std::sync::Mutex<Vec<super::exec::GlobalCacheSlot>>,
+    /// Reusable pool of `WorkerState`s avoiding per-chunk `RelStore` / `DocTapeBuf` / `KeyIndex` churn.
+    pub(super) worker_pool: std::sync::Mutex<Vec<super::exec::WorkerState>>,
 }
