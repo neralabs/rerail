@@ -9,25 +9,10 @@ use rerail_delta_twins::chains::*;
 
 /// The K-form of the documents `docs` (each a module, numbered from 1), read by L1, as eight traces' heads.
 fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; crate::kform::RELATIONS.len()], String> {
-    program_but(fx, docs, |_| false).map(|(heads, _)| heads)
-}
-
-/// `program`, each document whose K0 refusal `skip` names left out: the heads, and the documents left out, each with its
-/// refusal.
-fn program_but(fx: &mut Fx, docs: &[(String, String)], skip: impl Fn(&str) -> bool) -> Result<([Option<BlockId>; crate::kform::RELATIONS.len()], Vec<String>), String> {
     let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
-    let mut left = Vec::new();
     for (k, (path, src)) in docs.iter().enumerate() {
         let d = fx.doc(src, path);
-        let got = match fx.rows(&d, k as i64 + 1) {
-            Ok(got) => got,
-            Err(e) if skip(&e) => {
-                left.push(format!("{path}: {e}"));
-                continue;
-            }
-            Err(e) => return Err(format!("{path}: {e}")),
-        };
-        for (r, got) in got.into_iter().enumerate() {
+        for (r, got) in fx.rows(&d, k as i64 + 1).map_err(|e| format!("{path}: {e}"))?.into_iter().enumerate() {
             rows[r].extend(got);
         }
     }
@@ -40,7 +25,7 @@ fn program_but(fx: &mut Fx, docs: &[(String, String)], skip: impl Fn(&str) -> bo
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
         heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs)?);
     }
-    Ok((heads, left))
+    Ok(heads)
 }
 
 /// `chains`' launch over `heads`, its block kept to read.
@@ -62,13 +47,20 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards). A match's is `rows`, `/whole` or `/all` (and `not`), each value it binds
-/// `v@f.valueJ`, its `J`-th of its row's.
+/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M`, `C` and `S`, by their rule's
+/// item and the aggregate's place (`G3.0`); a probe that reads an empty group as 0 is `empty`; a body's head names its
+/// operator.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
-    let name = |s: u32| fx.atoms.name(&fx.dir, i64::from(s));
-    let cross = w[5] != 0;
-    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck"][w[5] as usize]);
+    let name = |s: u32| {
+        if s & AGG_REL != 0 {
+            format!("{}{}.{}", ["G", "M", "C", "S"][(s & 0xFF) as usize % 4], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 4)
+        } else {
+            fx.atoms.name(&fx.dir, i64::from(s))
+        }
+    };
+    let cross = !single_wave(w[5]);
+    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body", "single context", "single body"][w[5] as usize]);
     if w[4] != NONE32 {
         out += &format!(" term {}", w[4]);
     }
@@ -83,7 +75,6 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 let l = w[e + 1];
                 match w[e] {
                     TAG_BIND if loc_src(l) == SRC_DOC => format!("{}@doc", name(val as u32)),
-                    TAG_BIND if loc_src(l) == SRC_VALUE && op == OP_ROWS => format!("{}@{}.value{}", name(val as u32), loc_fcol(l), loc_col(l)),
                     TAG_BIND if loc_src(l) == SRC_VALUE => format!("{}@{}.value", name(val as u32), loc_fcol(l)),
                     TAG_EMPTY => "\"\"".into(),
                     TAG_BIND => format!("{}@{}.{}", name(val as u32), loc_fcol(l), loc_col(l)),
@@ -96,21 +87,23 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 }
             })
             .collect();
-        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map", "rows"];
+        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map"];
         if p == w[6] as usize && op == OP_CHECK {
             out += " -> check";
             break;
         }
         if p == w[6] as usize {
-            out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
+            let agg = ["", " count", " sum", " min", " max"][((wh & HEAD_AGG_MASK) >> HEAD_AGG_SHIFT) as usize];
+            out += &format!(" -> {}({}){agg}{}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
             break;
         }
-        let via = if op == OP_ROWS {
-            format!("{}{}", if wh & WH_ALL != 0 { "/all" } else { "/whole" }, if wh >> 16 & 1 != 0 { " not" } else { "" })
-        } else if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
+        let via = if op == OP_MAP { format!("/{}", rerail_delta_twins::functions::F::of(wh & 0xFF).map_or("?", |f| f.sig().name)) } else { String::new() };
         out += &format!("{} {} {}{via}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
-        if cross && op != OP_FILTER && op != OP_MAP && op != OP_ROWS {
+        if cross && op != OP_FILTER && op != OP_MAP {
             out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
+        }
+        if wh & WH_EMPTY != 0 {
+            out += " empty";
         }
         if adds != NONE32 {
             out += &format!(" +{adds}");
@@ -129,7 +122,7 @@ fn rendered(fx: &Fx, ch: BlockId) -> Vec<String> {
     all
 }
 
-/// l0's twenty-one rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
+/// l0's thirty-nine rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
 /// `boot`, a trace) a cold chain and a term each for `boot` and `doc`. Written by hand from the rules.
 #[test]
 fn l0s_chains_are_the_hand_written_ones() {
@@ -140,6 +133,10 @@ fn l0s_chains_are_the_hand_written_ones() {
     let body = r#"join field(d, c, "body", b@1.3) +1; join child(d, b, l@2.2, k@2.3) +2"#;
     let not_call = r#"anti kind(d, r, "functor_call"); anti kind(d, r, "binary_expression")"#;
     let eq = r#"semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; semi text(d, o, "="); join field(d, l, "right", r@4.3) +4"#;
+    // An aggregate compared (R14): the comparison's child an aggregate; its body's literal `m`, the `j`-th.
+    let agg = format!(r#"{clause}; {body}; semi kind(d, l, "comparison"); join child(d, l, ag@3.2, _) +3; semi kind(d, ag, "aggregate")"#);
+    let inner = format!(r#"{agg}; join field(d, ag, "body", ab@4.3) +4; join child(d, ab, m@5.2, j@5.3) +5"#);
+    let eq_m = r#"semi kind(d, m, "comparison"); join field(d, m, "operator", o@6.3) +6; semi text(d, o, "="); join field(d, m, "right", r@7.3) +7"#;
     let mut want: Vec<String> = [
         format!(r#"k_rule single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "relation", n@2.3) +2; join text(d, n, h@2.2) -> k_rule(d, c, h)"#),
         format!(r#"k_arg single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "arguments", l@2.3) +2; join child(d, l, a@3.2, i@3.3) +3 -> k_arg(d, c, -1, -1, i, a)"#),
@@ -148,9 +145,10 @@ fn l0s_chains_are_the_hand_written_ones() {
         format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "relation", n@4.3) +4; join text(d, n, r@4.2) -> k_step(d, c, k, -1, "not", r)"#),
         format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "arguments", al@4.3) +4; join child(d, al, a@5.2, i@5.3) +5 -> k_arg(d, c, k, -1, i, a)"#),
         // A comparison, but one whose right side is a call: two negated views, after the node they test.
-        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2); join field(d, l, "right", r@4.3) +4; {not_call} -> k_step(d, c, k, -1, "cmp", op)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3; join field(d, l, "right", r@4.3) +4; {not_call} -> k_arg(d, c, k, -1, 0, a)"#),
-        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression") -> k_arg(d, c, k, -1, 1, a)"#),
+        // ... and no aggregate on either side (R14): each anti placed once its node is bound.
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2); join field(d, l, "right", r@4.3) +4; {not_call}; anti kind(d, r, "aggregate"); join field(d, l, "left", lf@5.3) +5; anti kind(d, lf, "aggregate") -> k_step(d, c, k, -1, "cmp", op)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3; anti kind(d, a, "aggregate"); join field(d, l, "right", r@4.3) +4; {not_call}; anti kind(d, r, "aggregate") -> k_arg(d, c, k, -1, 0, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression"); anti kind(d, a, "aggregate"); join field(d, l, "left", lf@4.3) +4; anti kind(d, lf, "aggregate") -> k_arg(d, c, k, -1, 1, a)"#),
         // A function's call (`v = @f(a, …)`): its step named by the function, its arguments, its result argument −1.
         format!(r#"k_step single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "function", n@5.3) +5; join text(d, n, f@5.2) -> k_step(d, c, k, -1, "fn", f)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "functor_call"); join field(d, r, "arguments", al@5.3) +5; join child(d, al, a@6.2, i@6.3) +6 -> k_arg(d, c, k, -1, i, a)"#),
@@ -160,6 +158,27 @@ fn l0s_chains_are_the_hand_written_ones() {
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "left", a@5.3) +5 -> k_arg(d, c, k, -1, 0, a)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, r, "right", a@5.3) +5 -> k_arg(d, c, k, -1, 1, a)"#),
         format!(r#"k_arg single: {clause}; {body}; {eq}; semi kind(d, r, "binary_expression"); join field(d, l, "left", v@5.3) +5 -> k_arg(d, c, k, -1, -1, v)"#),
+        // An aggregate (R14): its step named by its operator (`count` where none is written), its value argument 0, the
+        // comparison's other side argument −1.
+        format!(r#"k_step single: {agg}; join field(d, ag, "operator", o@4.3) +4; join text(d, o, op@4.2) -> k_step(d, c, k, -1, "agg", op)"#),
+        format!(r#"k_step single: {agg}; anti field(d, ag, "operator", _) -> k_step(d, c, k, -1, "agg", "count")"#),
+        format!(r#"k_arg single: {agg}; join field(d, ag, "value", x@4.3) +4 -> k_arg(d, c, k, -1, 0, x)"#),
+        format!(r#"k_arg single: {agg}; join child(d, l, v@4.2, _) +4; anti kind(d, v, "aggregate"); anti field(d, l, "operator", v) -> k_arg(d, c, k, -1, -1, v)"#),
+        // Its body's literals, read as a clause's are, keyed (k, j).
+        format!(r#"k_step single: {inner}; semi kind(d, m, "atom"); join field(d, m, "relation", n@6.3) +6; join text(d, n, r@6.2) -> k_step(d, c, k, j, "atom", r)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "atom"); join field(d, m, "arguments", al@6.3) +6; join child(d, al, a@7.2, i@7.3) +7 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_step single: {inner}; semi kind(d, m, "negation"); join field(d, m, "operand", o@6.3) +6; join field(d, o, "relation", n@7.3) +7; join text(d, n, r@7.2) -> k_step(d, c, k, j, "not", r)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "negation"); join field(d, m, "operand", o@6.3) +6; join field(d, o, "arguments", al@7.3) +7; join child(d, al, a@8.2, i@8.3) +8 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_step single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "operator", o@6.3) +6; join text(d, o, op@6.2); join field(d, m, "right", r@7.3) +7; {not_call} -> k_step(d, c, k, j, "cmp", op)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "left", a@6.3) +6; join field(d, m, "right", r@7.3) +7; {not_call} -> k_arg(d, c, k, j, 0, a)"#),
+        format!(r#"k_arg single: {inner}; semi kind(d, m, "comparison"); join field(d, m, "right", a@6.3) +6; anti kind(d, a, "functor_call"); anti kind(d, a, "binary_expression") -> k_arg(d, c, k, j, 1, a)"#),
+        format!(r#"k_step single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, r, "function", n@8.3) +8; join text(d, n, f@8.2) -> k_step(d, c, k, j, "fn", f)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, r, "arguments", al@8.3) +8; join child(d, al, a@9.2, i@9.3) +9 -> k_arg(d, c, k, j, i, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "functor_call"); join field(d, m, "left", v@8.3) +8 -> k_arg(d, c, k, j, -1, v)"#),
+        format!(r#"k_step single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "operator", bo@8.3) +8; join text(d, bo, op@8.2) -> k_step(d, c, k, j, "fn", op)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "left", a@8.3) +8 -> k_arg(d, c, k, j, 0, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, r, "right", a@8.3) +8 -> k_arg(d, c, k, j, 1, a)"#),
+        format!(r#"k_arg single: {inner}; {eq_m}; semi kind(d, r, "binary_expression"); join field(d, m, "left", v@8.3) +8 -> k_arg(d, c, k, j, -1, v)"#),
         r#"k_var single: source kind(d@doc, t@0.1, "variable") +0; join text(d, t, v@0.2) -> k_var(d, t, v)"#.into(),
         r#"k_str single: source kind(d@doc, t@0.1, "string") +0; join value(d, t, s@0.2) -> k_str(d, t, s)"#.into(),
         r#"k_num single: source kind(d@doc, t@0.1, "number") +0; join value(d, t, n@0.2) -> k_num(d, t, n)"#.into(),
@@ -177,13 +196,13 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 24, longest: 10, patterns: 1, refused: 0, first: None, single: 20, unported: 0, maps: 0 });
+    assert_eq!(answer(b), Answer { chains: 42, longest: 15, patterns: 1, refused: 0, first: None, single: 38, unported: 0, maps: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
-    assert_eq!(ps, vec![(boot, 2, 0b01)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
+    assert_eq!(ps, vec![(boot, 2, 0b01, 0)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
     let lists = |at: usize| rerail_delta_twins::chains::list(b, at).count();
-    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [20, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
+    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [38, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
 }
 
 /// Each refusal named on its rule, the rules beside them lowered; the first by module and rule is the answer's.
@@ -260,67 +279,129 @@ fn calls_lower_to_map_steps() {
     assert_eq!(answer(l.block(0)).refused, 0);
 }
 
-/// A match lowered (R13 T10, the page §7 A): a `rows` step once its pattern and text are bound, `/whole` for `match`
-/// and `/all` for `match_all`; binding each of its groups (and `match_all`'s ordinal, start and end) a value of its row,
-/// a frame column of its own; a test where it binds nothing, or negated; never before its pattern and text are bound.
+/// Aggregates lowered in parts (R14, S3; the *Incremental Primitives* page, §11). `count`, `sum` and `min` over a body
+/// that binds the shared variable `x`: the rule probes `G` by `x` once `p` binds it (a test's place: a row a group;
+/// `count` and `sum` read an empty group as 0), and the body's chains derive a row a binding (`group` sums them: not
+/// counted), or `M`'s values (`min`: counted). A rank: its body only tests `j`, so its context, the rule's `k(g, j)`,
+/// binds `g` and `j` into `C`, counted, which the body reads first (its `ΔC` term). No body has a recheck chain.
 #[test]
-fn matches_lower_to_rows_steps() {
+fn aggregates_lower_in_parts() {
     let mut fx = Fx::new();
     let src = [
-        r#"m(s, a) :- t(s), match("(?P<a>[a-z]+)=", s)."#,
-        r#"n(s) :- t(s), !match("x+", s)."#,
-        r#"o(s, k, w) :- t(s), match_all("[a-z]+", s, k, _, _), u(k, w)."#,
-        r#"q(s, a, b) :- t(s), match_all("(?P<a>.)(?P<b>.)", s)."#,
-        r#"r(s) :- t(s), u(_, a), match("(?P<a>[a-z]+)", s)."#,
-        r#"v(s, p) :- t(s), w(p), match(p, s)."#,
+        "c(x, n) :- p(x), n = count : { q(x, y) }.",
+        "s(x, t) :- p(x), t = sum y : { q(x, y) }.",
+        "m(x, v) :- p(x), v = min y : { q(x, y) }.",
+        "r(g, j, n) :- k(g, j), n = count : { k(g, i), i < j }.",
     ]
     .join("\n");
     let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
     let ch = launch(&mut fx, &heads);
-    let got = rendered(&fx, ch);
     let want = [
-        r#"m cross term 0: source t(s@0.0) change +0; rows match/whole("(?P<a>[a-z]+)=", s, a@1.value0) +1 -> m(s, a)"#,
-        r#"m cross: source t(s@0.0) after +0; rows match/whole("(?P<a>[a-z]+)=", s, a@1.value0) +1 -> m(s, a)"#,
-        r#"m recheck: given m(s@0.0, a@0.1) before +0; semi t(s) after; rows match/whole("(?P<a>[a-z]+)=", s, a) -> check"#,
-        r#"n cross term 0: source t(s@0.0) change +0; rows match/whole not("x+", s) -> n(s)"#,
-        r#"n cross: source t(s@0.0) after +0; rows match/whole not("x+", s) -> n(s)"#,
-        r#"n recheck: given n(s@0.0) before +0; semi t(s) after; rows match/whole not("x+", s) -> check"#,
-        r#"o cross term 0: source t(s@0.0) change +0; rows match_all/all("[a-z]+", s, k@1.value0, _, _) +1; join u(k, w@2.1) signed +2 -> o(s, k, w)"#,
-        r#"o cross term 2: source u(k@0.0, w@0.1) change +0; join t(s@1.0) kept +1; rows match_all/all("[a-z]+", s, k, _, _) -> o(s, k, w)"#,
-        r#"o cross: source t(s@0.0) after +0; rows match_all/all("[a-z]+", s, k@1.value0, _, _) +1; join u(k, w@2.1) after +2 -> o(s, k, w)"#,
-        r#"o recheck: given o(s@0.0, k@0.1, w@0.2) before +0; semi t(s) after; rows match_all/all("[a-z]+", s, k, _, _); semi u(k, w) after -> check"#,
-        r#"q cross term 0: source t(s@0.0) change +0; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a@1.value0, b@1.value1) +1 -> q(s, a, b) counted"#,
-        r#"q cross: source t(s@0.0) after +0; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a@1.value0, b@1.value1) +1 -> q(s, a, b) counted"#,
-        r#"q recheck: given q(s@0.0, a@0.1, b@0.2) before +0; semi t(s) after; rows match_all/all("(?P<a>.)(?P<b>.)", s, _, _, _, a, b) -> check"#,
-        r#"r cross term 0: source t(s@0.0) change +0; join u(_, a@1.1) signed +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
-        r#"r cross term 1: source u(_, a@0.1) change +0; join t(s@1.0) kept +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
-        r#"r cross: source t(s@0.0) after +0; join u(_, a@1.1) after +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> r(s) counted"#,
-        r#"r recheck: given r(s@0.0) before +0; semi t(s) after; join u(_, a@1.1) after +1; rows match/whole("(?P<a>[a-z]+)", s, a) -> check"#,
-        r#"v cross term 0: source t(s@0.0) change +0; join w(p@1.0) signed +1; rows match/whole(p, s) -> v(s, p)"#,
-        r#"v cross term 1: source w(p@0.0) change +0; join t(s@1.0) kept +1; rows match/whole(p, s) -> v(s, p)"#,
-        r#"v cross: source t(s@0.0) after +0; join w(p@1.0) after +1; rows match/whole(p, s) -> v(s, p)"#,
-        r#"v recheck: given v(s@0.0, p@0.1) before +0; semi t(s) after; semi w(p) after; rows match/whole(p, s) -> check"#,
+        "C3.0 context term 0: source k(g@0.0, j@0.1) change +0 -> C3.0(g, j) counted",
+        "C3.0 context: source k(g@0.0, j@0.1) after +0 -> C3.0(g, j) counted",
+        "G0.0 body term 0: source q(x@0.0, y@0.1) change +0 -> G0.0(x, 1) count",
+        "G0.0 body: source q(x@0.0, y@0.1) after +0 -> G0.0(x, 1) count",
+        "G1.0 body term 0: source q(x@0.0, y@0.1) change +0 -> G1.0(x, y) sum",
+        "G1.0 body: source q(x@0.0, y@0.1) after +0 -> G1.0(x, y) sum",
+        "G3.0 body term 0: source C3.0(g@0.0, j@0.1) change +0; join k(g, i@1.1) signed +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "G3.0 body term 1: source k(g@0.0, i@0.1) change +0; join C3.0(g, j@1.1) kept +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "G3.0 body: source C3.0(g@0.0, j@0.1) after +0; join k(g, i@1.1) after +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
+        "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
+        "c cross term 0: source p(x@0.0) change +0; join G0.0(x, n@1.1) signed empty +1 -> c(x, n)",
+        "c cross term 1: source G0.0(x@0.0, n@0.1) change empty +0; semi p(x) kept -> c(x, n)",
+        "c cross: source p(x@0.0) after +0; join G0.0(x, n@1.1) after empty +1 -> c(x, n)",
+        "c recheck: given c(x@0.0, n@0.1) before +0; semi p(x) after; semi G0.0(x, n) after empty -> check",
+        "m cross term 0: source p(x@0.0) change +0; join G2.0(x, v@1.1) signed +1 -> m(x, v)",
+        "m cross term 1: source G2.0(x@0.0, v@0.1) change +0; semi p(x) kept -> m(x, v)",
+        "m cross: source p(x@0.0) after +0; join G2.0(x, v@1.1) after +1 -> m(x, v)",
+        "m recheck: given m(x@0.0, v@0.1) before +0; semi p(x) after; semi G2.0(x, v) after -> check",
+        "r cross term 0: source k(g@0.0, j@0.1) change +0; join G3.0(g, j, n@1.2) signed empty +1 -> r(g, j, n)",
+        "r cross term 1: source G3.0(g@0.0, j@0.1, n@0.2) change empty +0; semi k(g, j) kept -> r(g, j, n)",
+        "r cross: source k(g@0.0, j@0.1) after +0; join G3.0(g, j, n@1.2) after empty +1 -> r(g, j, n)",
+        "r recheck: given r(g@0.0, j@0.1, n@0.2) before +0; semi k(g, j) after; semi G3.0(g, j, n) after empty -> check",
+        "s cross term 0: source p(x@0.0) change +0; join G1.0(x, t@1.1) signed empty +1 -> s(x, t)",
+        "s cross term 1: source G1.0(x@0.0, t@0.1) change empty +0; semi p(x) kept -> s(x, t)",
+        "s cross: source p(x@0.0) after +0; join G1.0(x, t@1.1) after empty +1 -> s(x, t)",
+        "s recheck: given s(x@0.0, t@0.1) before +0; semi p(x) after; semi G1.0(x, t) after empty -> check",
     ];
-    assert_eq!(got, want);
+    assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
-    assert_eq!(answer(l.block(0)).refused, 0);
+    let b = l.block(0);
+    let a = answer(b);
+    assert_eq!((a.refused, a.chains), (0, 27));
+    // The aggregates' list: the contexts' chains, then the bodies'.
+    let aggs: Vec<u32> = list(b, CH_AGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
+    assert_eq!(aggs, [WAVE_CONTEXT, WAVE_CONTEXT].into_iter().chain([WAVE_BODY; 9]).collect::<Vec<_>>());
+    // The rank's record: its key, operator, place, shared variables (`g`, `j`), its context's columns (both) and what its
+    // body only tests (`j`), its context's step (key 0), its chains (2, 3).
+    let rec: Vec<u32> = records_of(b, 3).next().unwrap().take(10).collect();
+    assert_eq!(rec, vec![1, AGG_COUNT, 0, 2, 0b11, 0b10, 1, 0, 2, 3]);
+}
+
+/// An aggregate refused (R14): an operator R14 does not maintain, a variable its body tests that nothing outside binds,
+/// and a body over its rule's own head.
+#[test]
+fn aggregates_refuse_by_name() {
+    let mut fx = Fx::new();
+    let src = [
+        "ok(x, n) :- p(x), n = count : { q(x, _) }.",
+        "f(x, n) :- p(x), n = product y : { q(x, y) }.",
+        "u(z, n) :- n = count : { q(x, _), x < z }.",
+        "w(x, n) :- p(x), n = count : { w(x, _) }.",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
+    assert_eq!(whys, vec![0, WHY_AGG_FORM, WHY_AGG_UNBOUND, WHY_AGG_RECURSIVE]);
+}
+
+/// A single-file rule's aggregates (R14): its parts are single-file chains, one each, run a document at a time (S4):
+/// the document's variable is shared, so a group is the document's. A clause's children counted: its body binds `d` and
+/// `n`, and the rule probes `G` by both once `kind` binds them. A child's rank among its siblings: its body only tests
+/// `i`, so its context, the rule's `child(d, p, i, n)`, binds `d`, `p` and `i` into `C`, counted, which the body reads
+/// first.
+#[test]
+fn single_file_aggregates_lower_per_document() {
+    let mut fx = Fx::new();
+    let src = [
+        "a(d, n, c) :- kind(d, n, \"clause\"), c = count : { child(d, n, _, k) }.",
+        "r(d, n, c) :- child(d, p, i, n), c = count : { child(d, p, j, _), j < i }.",
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let want = [
+        r#"C1.0 single context: source child(d@doc, p@0.1, i@0.2, n@0.3) +0 -> C1.0(d, p, i) counted"#,
+        r#"G0.0 single body: source child(d@doc, n@0.1, _, k@0.3) +0 -> G0.0(d, n, 1) count"#,
+        r#"G1.0 single body: source C1.0(d@0.0, p@0.1, i@0.2) +0; join child(d, p, j@1.2, _) +1; filter <(j, i) -> G1.0(d, p, i, 1) count"#,
+        r#"a single: source kind(d@doc, n@0.1, "clause") +0; join G0.0(d, n, c@1.2) empty +1 -> a(d, n, c)"#,
+        r#"r single: source child(d@doc, p@0.1, i@0.2, n@0.3) +0; join G1.0(d, p, i, c@1.3) empty +1 -> r(d, n, c)"#,
+    ];
+    assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let a = answer(b);
+    assert_eq!((a.refused, a.chains), (0, 5));
+    // The single-file aggregates' list: the context's chain, then the bodies'; none in the cross-file one.
+    let aggs: Vec<u32> = list(b, CH_SAGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
+    assert_eq!(aggs, vec![WAVE_SINGLE_CONTEXT, WAVE_SINGLE_BODY, WAVE_SINGLE_BODY]);
+    assert_eq!(list(b, CH_AGGS_AT).count(), 0);
 }
 
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0
 /// once their declarations are left out (18 files, 1328 statements; up to 57 steps and 32 variables a rule). Each rule
 /// either lowers or is refused for a reason that is its own: they read the engine's views of global node ids
-/// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them. K0
-/// would refuse a document whole for a `match` over a node, a read of the tape (R15's, the R13 page §7); since 0724
-/// step 2 and 0729 the programs match over texts only (matches typed of their own), so none is.
+/// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them.
 #[test]
 fn real_programs_lower_or_name_their_refusals() {
     let mut fx = Fx::new();
     let docs = real_programs();
     assert_eq!(docs.len(), 18);
-    let r15 = rerail_delta_twins::k0::WHY.iter().find(|w| w.contains("R15")).expect("K0's R15 refusal");
-    let (heads, left) = program_but(&mut fx, &docs, |e| e.ends_with(r15)).unwrap();
-    let names: Vec<&str> = left.iter().map(|l| l.split(':').next().unwrap()).collect();
-    assert!(names.is_empty(), "{left:?}");
+    let heads = program(&mut fx, &docs).unwrap();
     let ch = launch(&mut fx, &heads);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);

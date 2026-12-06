@@ -818,7 +818,7 @@ mod tests {
                 assert_eq!(nodes(with), nodes(without), "{}: {with:?}", kernel.name());
             }
             // Not comments, or not JSONC this read takes: refused.
-            for bad in ["[1 / 2]", "/* open", "[1, /* open ]", "1 /", "// only a comment", "[1,,]", "[,1]", "[,]", "{,}", "{\"a\": 1,,}", "{\"a\": 1,]", "[1,}"] {
+            for bad in ["[1 / 2]", "/* open", "[1, /* open ]", "1 /", "// only a comment", "\"\\\\\"///se/\0", "[1,,]", "[,1]", "[,]", "{,}", "{\"a\": 1,,}", "{\"a\": 1,]", "[1,}"] {
                 assert!(walk_with(kernel, bad.as_bytes(), &kinds, true).is_err(), "{}: {bad:?}", kernel.name());
             }
         }

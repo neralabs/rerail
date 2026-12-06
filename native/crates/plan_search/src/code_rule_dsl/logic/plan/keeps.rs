@@ -401,6 +401,12 @@ fn price_all(
     // The columns' bounds (`rr_below_…` qualifiers), read once for every relation priced: each read parses every
     // qualifier's text.
     let below = inline::below(&read.base.v);
+    let mut scc_of: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (si, s) in sccs.iter().enumerate() {
+        for r in s {
+            scc_of.insert(r, si);
+        }
+    }
     for (rel, ks) in read.ids_of {
         let rel = *rel;
         if !need.contains(rel) || reasons.contains_key(rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -429,22 +435,22 @@ fn price_all(
             out.insert(rel.to_owned(), Priced::Unplanned);
             continue;
         };
-        if let Some(x) = reads.iter().zip(&made).find_map(|(&(ri, i), made)| {
-            let copies: Vec<Body<'_>> = made.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect();
-            key_lost(&read.bodies[ri], i, &copies)
-        }) {
+        let reader_copies: Vec<Vec<Body<'_>>> = made
+            .iter()
+            .map(|ids| ids.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect())
+            .collect();
+        if let Some(x) = reads.iter().zip(&reader_copies).find_map(|(&(ri, i), copies)| key_lost(&read.bodies[ri], i, copies)) {
             out.insert(rel.to_owned(), Priced::KeyLost(x));
             continue;
         }
-        for (&(ri, i), made) in reads.iter().zip(&made) {
+        for (&(ri, i), copies) in reads.iter().zip(&reader_copies) {
             let reader = &read.bodies[ri];
-            let copies: Vec<Body<'_>> = made.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect();
             // A reader in a recursion runs as its delta plans, one per recursive atom read first, over each wave's
             // new rows: priced so, each copy with the same atom first. Its whole plan may start from the inlined
             // relation's own inputs, which no delta plan can: `rr_cx_reach(d, f) :- rr_cx_reach(d, e),
             // rr_cx_edge(e, f)` priced whole joined `rr_cx_edge`'s imports and modules first, and inlining it looked
             // 7.8 M work cheaper; run, each new reach row scanned every document's module (277 s of calls_cx).
-            let scc = sccs.iter().find(|s| s.contains(reader.rel(reader.head())));
+            let scc = scc_of.get(reader.rel(reader.head())).map(|&si| &sccs[si]);
             let deltas: Vector<usize> = (0..reader.len())
                 .filter(|&k| k != i && reader.plain_atom(k).is_some_and(|a| !a.neg() && scc.is_some_and(|s| s.contains(reader.rel(a)))))
                 .collect();
@@ -456,7 +462,7 @@ fn price_all(
                     break;
                 };
                 own_est += o;
-                for copy in &copies {
+                for copy in copies {
                     // The delta atom in the copy: the reader's literal, which unfolding leaves as it is.
                     let at = match first {
                         Some(k) => match (0..copy.len()).position(|j| copy.show(j) == reader.show(k)) {

@@ -459,10 +459,12 @@ impl<'a> P<'a> {
             w::FUNC => Some(K::TFunc),
             _ => None,
         };
-        if let Some(k) = k
-            && self.kind_at(1) == T::Name {
-                self.tk(k)?;
+        if let Some(k) = k {
+            if self.kind_at(1) != T::Name {
+                return self.refuse();
             }
+            self.tk(k)?;
+        }
         self.identifier(f::NONE)?;
         Ok(())
     }
@@ -488,6 +490,15 @@ impl<'a> P<'a> {
         }
         self.binding_kind()?;
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::LET | w::VAR | w::FUNC | w::CLASS | w::STRUCT | w::ENUM | w::PROTOCOL | w::EXTENSION | w::IMPORT | w::RETURN | w::BREAK | w::CONTINUE | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::CASE | w::DEFAULT
+                )
+            {
+                return self.refuse();
+            }
             let p = self.open_field(K::Pattern, f::NAME);
             self.no_expr_pattern(true)?;
             self.close(p);
@@ -1010,7 +1021,7 @@ impl<'a> P<'a> {
 
     fn class_body(&mut self) -> R<()> {
         let n = self.open_field(K::ClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Member)?;
         self.expect(T::RBrace)?;
         self.close(n);
@@ -1051,7 +1062,7 @@ impl<'a> P<'a> {
                 if level == Level::Protocol && p.peek() == T::Semi {
                     return p.refuse();
                 }
-                if !p.semi()? && p.peek() != T::RBrace && !p.directive_next() {
+                if !p.semi()? && p.peek() != T::RBrace && !(p.tok().nl && p.directive_next()) {
                     return p.refuse();
                 }
             }
@@ -1077,7 +1088,7 @@ impl<'a> P<'a> {
 
     fn enum_class_body(&mut self) -> R<()> {
         let n = self.open_field(K::EnumClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.level(false, |p| {
             loop {
                 match p.peek() {
@@ -1212,7 +1223,7 @@ impl<'a> P<'a> {
             self.type_constraints()?;
         }
         let n = self.open_field(K::ProtocolBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Protocol)?;
         self.expect(T::RBrace)?;
         self.close(n);

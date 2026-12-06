@@ -207,6 +207,9 @@ impl P<'_> {
             if t.nl && !(t.kind == T::Op && (t.code == op::PIPE || self.text(t) == b"&")) {
                 break;
             }
+            if t.kind == T::Op && t.code == op::CARET {
+                return self.refuse();
+            }
             let alpha = match t.kind {
                 T::Op if self.in_bound && matches!(t.code, op::SUBTYPE | op::SUPERTYPE | op::VIEW) => break,
                 T::Op if t.code == op::PIPE && tx.no_arrow => break,

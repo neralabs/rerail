@@ -29,7 +29,6 @@ typedef struct Layer {
     CLIF_BLOCK_SPACE uint32_t* work;
 } Layer;
 
-// Its encoded rows' reads, and `Span` (ids `lo..hi`).
 #include <ukl/delta/packed.h>
 
 // Relation `rel`'s own row `id` in column `c`.
@@ -101,11 +100,6 @@ UKL_INLINE Layer layer_of(DT t, uint32_t id) {
 }
 
 // Own row `id`'s value in column `c`.
-//
-// The trace's reads (`layer_get`, `state_get`: `UKL_SHARED`) and its walks (a probe's opening and stepping, a row's
-// liveness, a member's kills: `UKL_LARGE`) are reached from every site of a kernel's states (decisions 0576 §22, 0731).
-// Each inlined at each site, `semi`'s program (`semi_group`, `replace_group`) was 4 MB of source after inlining and
-// NVRTC did not finish it in 25 minutes; with them called, no function of it is over 220 KB.
 UKL_SHARED int64_t layer_get(Layer l, uint32_t id, uint32_t c) {
     delta_touch(l.work, 1u);
     if (l.delta) return runs_get(l.rows, id - l.start, c);
@@ -288,9 +282,9 @@ typedef struct Probe {
     uint32_t n, head, own, next, kind, x, i, end, ranged, ids;
     // A delta's key index: where its places' nexts lie (`PROBE_KEYED`: `i` its next place plus one).
     uint64_t kn;
-    // A column and a bound a layer's run is narrowed below (`probe_below`; NONE: none).
+    // A column and an inclusive range a layer's run is narrowed to (`probe_within`; NONE: none).
     uint32_t lc;
-    int64_t cap;
+    int64_t lo, hi;
 } Probe;
 
 UKL_INLINE Probe probe_none(DT t, uint32_t head) {
@@ -308,7 +302,8 @@ UKL_INLINE Probe probe_none(DT t, uint32_t head) {
     p.ids = 0u;
     p.kn = 0u;
     p.lc = NONE;
-    p.cap = 0;
+    p.lo = 0;
+    p.hi = 0;
     p.g = (CBlk)0;
     p.gk = 0u;
     p.flat = NONE;
@@ -432,25 +427,30 @@ UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
     p->end = e;
 }
 
-// The probe narrowed below `cap` on column `lc` (a removal check's level cap, 0364; `State::matching_below`): a layer
-// whose canonical order, or an order, sorts the key's rows by `lc` next gives those below it alone (the joins design
-// pass's §4.8: a comparison on an indexed column narrows the run). Its other members' rows at or past it are still
-// given: the reader's test drops them.
-UKL_INLINE void probe_below(UKL_PRIVATE Probe* p, uint32_t lc, int64_t cap) {
+// The probe narrowed to `lo..=hi` on column `lc` (a removal check's level cap, 0364, `MIN..=` the level; a range
+// probe's comparison, R14; `State::matching_within`): a layer whose canonical order, or an order, sorts the key's rows
+// by `lc` next gives those in the range alone, O(log + the rows in it) (the joins design pass's §4.8: a comparison on an
+// indexed column narrows the run). Its other members' rows outside it are still given: the reader's test drops them.
+UKL_INLINE void probe_within(UKL_PRIVATE Probe* p, uint32_t lc, int64_t lo, int64_t hi) {
     p->lc = lc;
-    p->cap = cap;
+    p->lo = lo;
+    p->hi = hi;
 }
 
-// Whether row `id` of layer `l` lies at or past the probe's cap: none of the probe's key, as a layer that narrows the
-// cap never gives it (`ProbeIter`'s twin: a scan's row walked, a key bucket's read alone; a delta's bound past it).
-UKL_INLINE bool probe_past(UKL_PRIVATE const Probe* p, Layer l, uint32_t id) { return p->lc != NONE && layer_get(l, id, p->lc) >= p->cap; }
+// Whether row `id` of layer `l` lies outside the probe's range: none of the probe's key, as a layer that narrows to the
+// range never gives it (`ProbeIter`'s twin: a scan's row walked, a key bucket's read alone; a delta's bound past it).
+UKL_INLINE bool probe_outside(UKL_PRIVATE const Probe* p, Layer l, uint32_t id) {
+    if (p->lc == NONE) return false;
+    int64_t v = layer_get(l, id, p->lc);
+    return v < p->lo || v > p->hi;
+}
 
-// The narrowed run of layer `l` (`Layer::below_prefix_range`, then `Layer::below_order_range`): `p->kind`, `p->i` and
+// The narrowed run of layer `l` (`Layer::range_prefix_range`, then `Layer::range_order_range`): `p->kind`, `p->i` and
 // `p->end` set, and true; false when no order of it sorts the key's rows by the probe's `lc` next.
-UKL_LARGE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
+UKL_LARGE bool probe_open_within(UKL_PRIVATE Probe* p, Layer l) {
     if (p->lc == NONE) return false;
     uint32_t n = p->n;
-    // The canonical order: the key's range, by two bisections, then cut where `lc` reaches the bound.
+    // The canonical order: the key's range, by two bisections, then cut where `lc` reaches `lo` and where it passes `hi`.
     uint32_t m = 0u;
     while (m < n && m < l.arity && l.order[m] == probe_col(p, m)) m++;
     if (m == n && n < l.arity && l.order[n] == p->lc) {
@@ -470,11 +470,17 @@ UKL_LARGE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
         hi = end;
         while (lo < hi) {
             uint32_t mid = (lo + hi) / 2u;
-            if (layer_get(l, mid, p->lc) < p->cap) lo = mid + 1u; else hi = mid;
+            if (layer_get(l, mid, p->lc) < p->lo) lo = mid + 1u; else hi = mid;
+        }
+        uint32_t from = lo;
+        hi = end;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2u;
+            if (layer_get(l, mid, p->lc) <= p->hi) lo = mid + 1u; else hi = mid;
         }
         p->kind = PROBE_RANGE;
         p->ranged = n;
-        p->i = first;
+        p->i = from;
         p->end = lo;
         return true;
     }
@@ -494,10 +500,16 @@ UKL_LARGE bool probe_open_below(UKL_PRIVATE Probe* p, Layer l) {
             p->i = 0u;
             p->end = span_len(r, base + INDEX_ROWS_AT);
         }
-        uint32_t lo = p->i, hi = p->end;
+        uint32_t lo = p->i, hi = p->end, end = p->end;
         while (lo < hi) {
             uint32_t mid = (lo + hi) / 2u;
-            if (layer_get(l, probe_id(p, mid), p->lc) < p->cap) lo = mid + 1u; else hi = mid;
+            if (layer_get(l, probe_id(p, mid), p->lc) < p->lo) lo = mid + 1u; else hi = mid;
+        }
+        p->i = lo;
+        hi = end;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2u;
+            if (layer_get(l, probe_id(p, mid), p->lc) <= p->hi) lo = mid + 1u; else hi = mid;
         }
         p->end = lo;
         return true;
@@ -552,7 +564,7 @@ UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
         p->end = p->i;
         return;
     }
-    if (probe_open_below(p, l)) return;
+    if (probe_open_within(p, l)) return;
     if (p->n == 0u) return;
     // The key's columns the canonical order begins with.
     uint32_t m = 0u;
@@ -611,7 +623,7 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             p->i = U32(p->l.rows, p->kn + 4u * k);
             // Walked: each live row of the key (`Probe`'s twin: a version killed above is read, not walked). A key
             // bucket holds other keys too (its table's load, not the state's rows): its key's alone.
-            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_past(p, p->l, id)) continue;
+            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_outside(p, p->l, id)) continue;
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
             // A version killed above, no fold has removed yet: the trace's log-structured work (`State::unfold`).
             delta_unfold(p->l.work, 1u);
@@ -628,7 +640,7 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
                 continue;
             }
             // Walked: each candidate not of the key (a scan's rows), and each live row of it.
-            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_past(p, p->l, id)) { delta_walk(p->l.work, 1u); continue; }
+            if (probe_cmp(p, p->l, id, p->n) != 0 || probe_outside(p, p->l, id)) { delta_walk(p->l.work, 1u); continue; }
             if (own_live(p->t, p->head, p->own, p->l, id)) { delta_walk(p->l.work, 1u); return id; }
             delta_unfold(p->l.work, 1u);
         }
@@ -657,11 +669,11 @@ UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
             uint32_t mask = U32(l.rows, RUNS_MASK_AT);
             uint64_t kn = delta_key_next_at(kix, mask);
             for (uint32_t y = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask)); y != 0u; y = U32(l.rows, kn + 4u * (y - 1u)))
-                if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0 && !probe_past(p, l, l.start + y - 1u)) total++;
+                if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0 && !probe_outside(p, l, l.start + y - 1u)) total++;
             continue;
         }
         if (p->n != 0u && !probe_may(p, id)) continue;
-        if (probe_open_below(p, l)) { total += p->end - p->i; continue; }
+        if (probe_open_within(p, l)) { total += p->end - p->i; continue; }
         if (p->n == 0u) { total += len; continue; }
         uint32_t m = 0u;
         while (m < p->n && m < l.arity && l.order[m] == probe_col(p, m)) m++;

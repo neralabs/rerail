@@ -2302,6 +2302,7 @@ fn run_observed_within(
                     format!("{made} of {} source files are its documents; {libraries} library documents the imports reached", stated.len())
                 });
                 phase_one_run = Some(run);
+                crate::code_rule_dsl::facts::rows::release_open_blocks();
                 Some(phases::PhaseOneHeld::enter(one))
             }
         } else {
@@ -4413,7 +4414,9 @@ fn run_observed_within(
     let gather = |got: Outcome, outputs: &mut BTreeMap<String, Vec<Arc<output::Rows>>>, node_columns: &mut BTreeMap<String, Vector<usize>>, keep: &dyn Fn(&str) -> bool| {
         let _gather = crate::code_rule_dsl::logic::profile::span(|| "gather outputs".into());
         for (rel, rows) in got.outputs {
-            if keep(&rel) {
+            // Stage probes (`rr_probe_*`) are only kept in per-file memo entries and stripped before output
+            // emission (`outputs.retain(|rel, _| !phases::is_probe(rel))`); never retain 160+ chunks of them here.
+            if keep(&rel) && !phases::is_probe(&rel) {
                 outputs.entry(rel.clone()).or_default().push(rows);
                 node_columns.insert(rel.clone(), got.nodes[&rel].clone());
             }
@@ -4625,7 +4628,6 @@ fn run_observed_within(
         part_keys.lock().expect("the parts' keys").push(plan);
     }
     let memo_layer_collector: parking_lot::Mutex<memo_layer::MemoLayerCollector> = Default::default();
-    let memo_layer_chunks: parking_lot::Mutex<Vec<memo_layer::MemoLayerCollector>> = Default::default();
     let memo_layer_probe_names: std::collections::HashSet<String> = stage_digests.probe_specs().iter().map(|s| s.probe.clone()).collect();
     // The kept inputs read at the waves' end, which the cross part adopts as its old sources; and the maintained
     // cross program their key was made of, which it uses.
@@ -6009,7 +6011,11 @@ fn run_observed_within(
             Ok((Some((content, Err(Unbuilt { text, content, digest, tape, partial }))), None))
         };
         let ready: Vec<Before> = taken.into_iter().map(|b| b.expect("every file looked up")).collect();
-        if ready.len() >= 16 {
+        if ready.len() >= 16
+            && (loaded_memo_layer.is_some()
+                || loaded_partial_layer.is_some()
+                || ready.iter().any(|b| b.found.is_some()))
+        {
             stage_digests.ensure_materialized();
         }
         let pairs: Vec<_> = if ready.len() >= 16 {
@@ -6184,13 +6190,27 @@ fn run_observed_within(
             key.update(own.as_bytes());
             key.finalize().into()
         };
-        let fast_hit = built_sources
-            .0
-            .read()
-            .entries
-            .get(&shared)
-            .filter(|(h, _)| !keep_tapes || h.1.is_some())
-            .map(|(h, _)| Arc::clone(h));
+        let fast_hit = {
+            let hit = built_sources
+                .0
+                .read()
+                .entries
+                .get(&shared)
+                .filter(|(h, _)| !keep_tapes || h.1.is_some())
+                .map(|(h, sz)| (Arc::clone(h), *sz));
+            // In the final outer run (`!nested`), no later phase will read `built_sources`, so drain non-trivial
+            // hits as they are consumed instead of keeping 128+ MiB of decompressed tapes pinned through `main`.
+            if !nested
+                && let Some((_, sz)) = hit
+                && sz >= 4096
+            {
+                let mut inner = built_sources.0.write();
+                if let Some((_, old_sz)) = inner.entries.remove(&shared) {
+                    inner.bytes = inner.bytes.saturating_sub(old_sz);
+                }
+            }
+            hit.map(|(h, _)| h)
+        };
         let held = if let Some(held) = fast_hit {
             if tapes.is_some() {
                 if tape.is_none()
@@ -6253,7 +6273,7 @@ fn run_observed_within(
                 let tape_extra = if tape.is_some() { facts.tape_bytes() / 2 } else { 0 };
                 let bytes = facts.tape_bytes() + tape_extra + facts.source.len() + std::mem::size_of::<BuiltSource>();
                 let result = Arc::new((Arc::new(facts), tape, fdigest));
-                {
+                if nested {
                     let mut inner = built_sources.0.write();
                     let RunBuiltSourcesInner { entries, bytes: total } = &mut *inner;
                     if let Some((old, old_bytes)) = entries.get_mut(&shared) {
@@ -6873,9 +6893,12 @@ fn run_observed_within(
             start.total() >> 20, start.heap >> 20, start.host_blocks >> 20, h[0].1 >> 20, h[1].1 >> 20, h[2].1 >> 20, start.leased >> 20, start.idle >> 20, start.ledger >> 20
         )
     });
-    // On high-RAM runs (`RERAIL_RUN_MB >= 8192`) using the default `262_144`-node chunk cap, raise the ceiling to
-    // `524_288` nodes to halve per-chunk planning/setup/index overhead while staying dynamically memory-bounded.
-    let effective_chunk_nodes = if chunk_nodes == (1_usize << 18) && size_limit >= (8_usize << 30) {
+    // On explicitly high-RAM runs (`RERAIL_RUN_MB >= 16384`) using the default `262_144`-node chunk cap, raise the
+    // ceiling to `524_288` nodes to halve per-chunk planning/setup/index overhead. Keep `262_144` under ordinary
+    // budgets (including `RERAIL_MEMORY_MB=8000` where Metal adds on top of `budget::limit()`) so peak chunk RSS stays
+    // bounded.
+    let explicit_run_mb = std::env::var("RERAIL_RUN_MB").ok().and_then(|v| v.parse::<usize>().ok());
+    let effective_chunk_nodes = if chunk_nodes == (1_usize << 18) && explicit_run_mb.is_some_and(|mb| mb >= 16_384) {
         1_usize << 19
     } else {
         chunk_nodes
@@ -8309,11 +8332,15 @@ fn run_observed_within(
                 let moved: Vec<String> = e.outputs.keys().filter(|r| !cone.contains(*r) && r.as_str() != memo::VALUES).cloned().collect();
                 for rel in moved {
                     let (columns, rows) = e.outputs.remove(&rel).expect("listed");
-                    let rows = Arc::new(rows);
-                    outputs.entry(rel.clone()).or_default().push(Arc::clone(&rows));
-                    node_columns.insert(rel.clone(), columns.clone());
-                    if let Some(entry) = entries.get_mut(d) {
-                        entry.outputs.insert(rel, (columns, Arc::unwrap_or_clone(rows)));
+                    if !phases::is_probe(&rel) {
+                        let rows = Arc::new(rows);
+                        outputs.entry(rel.clone()).or_default().push(Arc::clone(&rows));
+                        node_columns.insert(rel.clone(), columns.clone());
+                        if let Some(entry) = entries.get_mut(d) {
+                            entry.outputs.insert(rel, (columns, Arc::unwrap_or_clone(rows)));
+                        }
+                    } else if let Some(entry) = entries.get_mut(d) {
+                        entry.outputs.insert(rel, (columns, rows));
                     }
                 }
                 // The values its file asked before (`memo::VALUES`) stay the entry's, those the cone did not see
@@ -8409,8 +8436,9 @@ fn run_observed_within(
                 }
                 if batch.len() >= 16 {
                     // Offload `MemoLayerCollector::record_entry` onto a worker thread so filing chunks doesn't
-                    // serialize on the main thread during `local`. Scoped under `jobs`, so joined before persist.
-                    let chunks_ref = &memo_layer_chunks;
+                    // serialize on the main thread during `local`, then fold immediately into the single shared
+                    // collector so 160+ per-chunk collectors don't stack in RAM until end-of-run `merge_all`.
+                    let collector_ref = &memo_layer_collector;
                     let probe_specs_ref = stage_digests.probe_specs();
                     let syms_ref = &memo_plan.syms;
                     jobs.spawn("memo layer collect", move |_| {
@@ -8419,7 +8447,7 @@ fn run_observed_within(
                             local.record_entry(store, *d, *c, *digest, path, *pa, *own_s, entry, probe_specs_ref, &phases::is_probe, Some(syms_ref));
                         }
                         if !local.is_empty() {
-                            chunks_ref.lock().push(local);
+                            collector_ref.lock().merge_from(local);
                         }
                     });
                 } else if !batch.is_empty() {
@@ -10601,7 +10629,7 @@ fn run_observed_within(
         {
             let live_doc_keys: rustc_hash::FxHashSet<i64> = docs.iter().map(|(d, _)| *d).collect();
             let collector = std::mem::take(&mut *memo_layer_collector.lock());
-            let chunk_collectors = std::mem::take(&mut *memo_layer_chunks.lock());
+            let chunk_collectors = Vec::new();
             let mut probe_blocks: memo::BlockFacts = BTreeMap::new();
             let mut probe_phased: BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>> = BTreeMap::new();
             for spec in stage_digests.probe_specs() {
@@ -10630,23 +10658,32 @@ fn run_observed_within(
                 && let Some(arc_store) = phases::reading_store()
             {
                 phases::RoundsMemoLayer::spawn(move || {
-                    let in_mem = memo_layer::build_in_memory(&arc_store, persist_args).ok()?;
+                    let in_mem = match memo_layer::build_in_memory(&arc_store, persist_args) {
+                        Ok(l) => l,
+                        Err(e) => {
+                            eprintln!("rerail: memo layer in-memory build failed: {e}");
+                            return None;
+                        }
+                    };
                     let for_flush = in_mem.clone();
                     let flush_store = Arc::clone(&arc_store);
                     Some((in_mem, move || {
-                        let _ = memo_layer::flush_in_memory(&flush_store, &for_flush);
+                        if let Err(e) = memo_layer::flush_in_memory(&flush_store, &for_flush) {
+                            eprintln!("rerail: memo layer flush failed: {e}");
+                        }
                     }))
                 });
             } else if let Some(arc_store) = phases::reading_store() {
                 memo_layer::persist_async(arc_store, persist_args);
-            } else {
-                let _ = memo_layer::persist_snapshot(store, persist_args);
+            } else if let Err(e) = memo_layer::persist_snapshot(store, persist_args) {
+                eprintln!("rerail: memo layer persist failed: {e}");
             }
         }
         // Chunks are done; release per-chunk caches before `stats`, `cross`, and `write` so they do not stack with
         // base-relation statistics or cross-file evaluation.
         stage_digests.release_index();
         cone_vm::release_caches(true);
+        crate::code_rule_dsl::facts::rows::release_open_blocks();
         if !nested {
             let mut inner = built_sources.0.write();
             inner.entries.clear();

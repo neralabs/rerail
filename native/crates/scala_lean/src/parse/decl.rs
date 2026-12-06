@@ -108,11 +108,22 @@ impl P<'_> {
         Ok(())
     }
 
+    fn annotation_type(&mut self) -> R<u32> {
+        let next = self.tok();
+        if matches!(next.kind, T::Int | T::Float | T::Char | T::Str)
+            || next.kind == T::Id && matches!(next.code, w::TRUE | w::FALSE)
+            || next.kind == T::Op && next.code == op::MINUS
+        {
+            return self.refuse();
+        }
+        self.simple_type()
+    }
+
     /// `@T(args)` (`annotation`: `name`, `arguments`).
     pub(super) fn annotation(&mut self) -> R<()> {
         let n = self.open(K::Annotation);
         self.tk(K::TAt)?;
-        let t = self.simple_type()?;
+        let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
         while self.peek() == T::LParen && self.touching() {
             self.arguments(f::ARGUMENTS)?;
@@ -385,8 +396,12 @@ impl P<'_> {
         let a = self.open(K::Annotation);
         // Kept: the annotation's automaton (the plain annotation's) drops it.
         self.stored(K::TAt, f::NONE, true)?;
-        let t = self.simple_type()?;
+        if self.tok().nl {
+            return self.refuse();
+        }
+        let t = self.annotation_type()?;
         self.t.refield(t, f::NAME);
+        let mut had_parens = false;
         if self.peek() == T::LParen && self.touching() {
             if self.kind_at(1) != T::RParen {
                 return self.refuse();
@@ -395,6 +410,10 @@ impl P<'_> {
                 let p = self.bump()?;
                 self.t.leaf(K::Arguments, f::NONE, p.start, p.end);
             }
+            had_parens = true;
+        }
+        if !had_parens {
+            return self.refuse();
         }
         self.close(a);
         Ok(())
@@ -593,6 +612,9 @@ impl P<'_> {
     /// `name`, `return_type`, `body`). Other forms are refused.
     fn given_rest(&mut self) -> R<()> {
         self.tk(K::TGiven)?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         let named = Self::is_name(self.tok()) && !self.tok().nl;
         if named && self.is_op_at(1, op::COLON) {
             self.identifier(f::NAME)?;
@@ -707,11 +729,16 @@ impl P<'_> {
         if self.peek() == T::LBracket {
             self.type_parameters(f::TYPE_PARAMETERS)?;
         }
+        let mut params = false;
         while self.peek() == T::LParen {
             if self.tok().nl {
                 return self.refuse();
             }
             self.parameters()?;
+            params = true;
+        }
+        if !params {
+            return self.refuse();
         }
         if self.tok().nl {
             match self.layout(v::INDENT)? {
@@ -721,6 +748,9 @@ impl P<'_> {
                 _ => return self.refuse(),
             }
             self.statements(Region::Indent, f::BODY)?;
+            if self.count == 0 && self.trailing.is_none() {
+                return self.refuse();
+            }
             match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
                 Some(Ext::Outdent | Ext::CommaOutdent) => {
                     let at = self.take();
@@ -784,13 +814,18 @@ impl P<'_> {
             }
             _ => return self.refuse(),
         }
+        let mut had_self = false;
         if self.self_type_ahead() {
             self.self_type()?;
+            had_self = true;
             if self.layout(v::SEMI | v::OUTDENT)? == Some(Ext::Semi) {
                 self.take();
             }
         }
         self.statements(Region::Indent, f::NONE)?;
+        if !had_self && self.count == 0 {
+            return self.refuse();
+        }
         match self.layout(v::OUTDENT | v::COMMA_OUTDENT)? {
             Some(Ext::Outdent | Ext::CommaOutdent) => {
                 let at = self.take();
@@ -813,6 +848,9 @@ impl P<'_> {
         let r = (|| {
             self.tk(K::TLBrace)?;
             let indent = self.braced_indent()?;
+            if self.self_type_ahead() {
+                return self.refuse();
+            }
             self.statements(if indent { Region::Indent } else { Region::Brace }, f::NONE)?;
             if indent {
                 match self.layout(v::OUTDENT)? {
@@ -1043,6 +1081,9 @@ impl P<'_> {
             self.t.refield(b, f::BODY);
         } else {
             // A declaration: the node is retyped when it closes.
+            if self.tok().nl && self.layout(v::INDENT)? == Some(Ext::Indent) {
+                return self.refuse();
+            }
             self.retype = Some(K::FunctionDeclaration);
         }
         Ok(())

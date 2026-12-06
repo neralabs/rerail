@@ -2687,7 +2687,19 @@ impl Projected {
     /// occurs in the source and is `t`'s length long; tape nodes start in preorder at nondecreasing offsets, so those
     /// starting at an occurrence are one run, found by a binary search on their starts (`reads::start`). The
     /// document's other text rows are not read. Its positions (tokens, its source, its lines) are compared one by one.
-    pub fn text_rows_of(&self, t: &[u8], mut each: impl FnMut(u32, u32)) {
+    pub fn text_rows_of(&self, t: &[u8], each: impl FnMut(u32, u32)) {
+        let mut needle = rerail_tape_format::doc_index::TextNeedle::new(t);
+        self.text_rows_of_with(&mut needle, None, each);
+    }
+    /// Like `text_rows_of`, reusing a caller-owned `TextNeedle` and optional `first_hit` offset from
+    /// `DocIndex::find_text_with` so neither the finder setup nor `source[..first_hit]` is repeated.
+    pub fn text_rows_of_with(
+        &self,
+        needle: &mut rerail_tape_format::doc_index::TextNeedle<'_>,
+        first_hit: Option<usize>,
+        mut each: impl FnMut(u32, u32),
+    ) {
+        let t = needle.as_bytes();
         let nodes = self.ranks.count(Item::Text);
         let f = self.f();
         let n = self.facts.len() as u32;
@@ -2701,12 +2713,15 @@ impl Projected {
             }
         } else {
             let source = self.facts.source.as_bytes();
-            let finder = memchr::memmem::Finder::new(t);
-            let mut from = 0;
+            let mut from = 0usize;
+            let mut next_hit = first_hit;
             // Occurrences may overlap (`aa` in `aaa`): each search starts one byte past the last occurrence.
-            while let Some(k) = finder.find(&source[from..]) {
-                let a = (from + k) as u32;
-                from += k + 1;
+            while let Some(a_usize) = match next_hit.take() {
+                Some(hit) => Some(hit),
+                None => needle.find_in(&source[from..]).map(|k| from + k),
+            } {
+                let a = a_usize as u32;
+                from = a_usize + 1;
                 let (mut lo, mut hi) = (0u32, n);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
@@ -6059,14 +6074,19 @@ impl Batch {
     fn text_matches(&self, atom: i64, mut each: impl FnMut(usize, u32, u32)) {
         let Some(text) = u32::try_from(atom).ok().and_then(|a| self.atoms.value(a).ok().flatten()) else { return };
         let t = text.as_bytes();
+        let mut needle = rerail_tape_format::doc_index::TextNeedle::new(t);
         for doc in 0..self.docs.len() {
             let facts = &self.docs.input(doc).facts;
             let source = facts.source.as_bytes();
-            let may = if facts.tape.is_none() { memchr::memmem::find(source, t).is_some() } else { facts.alone(|f| f.index().may_have_text(t, source)) };
-            if !may {
+            let found = if facts.tape.is_none() {
+                needle.find_in(source).map(Some)
+            } else {
+                facts.alone(|f| f.index().find_text_with(&mut needle, source))
+            };
+            let Some(first_hit) = found else {
                 continue;
-            }
-            self.docs[doc].text_rows_of(t, |local, x| each(doc, local, x));
+            };
+            self.docs[doc].text_rows_of_with(&mut needle, first_hit, |local, x| each(doc, local, x));
         }
     }
     /// `row`, the node's tape node `x` known (read only by the `field` view: its rows are the fielded nodes).

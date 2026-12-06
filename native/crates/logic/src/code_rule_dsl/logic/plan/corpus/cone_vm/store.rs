@@ -494,6 +494,9 @@ pub struct RelStore {
     pub node_list: Vec<u32>,
     /// For `NodeIndexed`: lazily allocated head row index per node `0..n`, plus intrusive `next` chain per row.
     pub head_by_node: Vec<u32>,
+    /// True once `head_by_node` is populated for the current document; when false (small `<= 16`-row tables in
+    /// large files), lookups linearly scan `self.rows` without allocating a `doc_nodes * 4` byte index array.
+    pub head_indexed: bool,
     pub next_row: Vec<u32>,
     /// Nodes whose `head_by_node[n]` is non-empty, enabling O(|touched|) sparse reset across documents!
     touched_nodes: Vec<u32>,
@@ -525,6 +528,7 @@ impl RelStore {
             node_bits: Vec::new(),
             node_list: Vec::new(),
             head_by_node: Vec::new(),
+            head_indexed: false,
             next_row: Vec::new(),
             touched_nodes: Vec::new(),
             dedup_rows: hashbrown::HashTable::new(),
@@ -574,6 +578,7 @@ impl RelStore {
                 }
                 self.rows.clear();
                 self.next_row.clear();
+                self.head_indexed = false;
                 if self.node_overflow {
                     self.dedup_rows.clear();
                     self.node_overflow = false;
@@ -605,8 +610,10 @@ impl RelStore {
     /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
     /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
     pub fn shrink_if_huge(&mut self) {
-        const MAX_VEC_CAP: usize = 32_768;
-        const MAX_MAP_CAP: usize = 8_192;
+        // Keep per-relation retained capacity tight so 300+ relation cones pooled across up to 16 parallel
+        // workers do not pin hundreds of MB of idle buffers while normal-size files still hit zero-alloc reuse.
+        const MAX_VEC_CAP: usize = 2_048;
+        const MAX_MAP_CAP: usize = 512;
         if self.rows.capacity() > MAX_VEC_CAP {
             self.rows = Vec::new();
         }
@@ -618,6 +625,7 @@ impl RelStore {
         }
         if self.head_by_node.capacity() > MAX_VEC_CAP {
             self.head_by_node = Vec::new();
+            self.head_indexed = false;
         }
         if self.next_row.capacity() > MAX_VEC_CAP {
             self.next_row = Vec::new();
@@ -644,7 +652,7 @@ impl RelStore {
                 *map = FxHashMap::default();
             }
         }
-        if self.agg_indexes.capacity() > 64 {
+        if self.agg_indexes.capacity() > 16 {
             self.agg_indexes = FxHashMap::default();
         }
     }
@@ -696,9 +704,37 @@ impl RelStore {
         self.node_overflow = true;
     }
 
+    /// Lazily allocates/grows `head_by_node` once a `NodeIndexed` store exceeds the small-table threshold,
+    /// avoiding 100-400 KB per-relation allocations on huge documents where most rules produce <= 16 rows.
+    #[cold]
+    fn promote_head_by_node(&mut self) {
+        let w = self.width;
+        if self.head_by_node.len() < self.doc_nodes {
+            self.head_by_node.resize(self.doc_nodes, NO_ROW);
+        }
+        let nrows = self.rows.len() / w;
+        self.next_row.clear();
+        self.next_row.reserve(nrows + 8);
+        for id in 0..nrows as u32 {
+            let n = self.rows[id as usize * w] as usize;
+            if n < self.doc_nodes {
+                let prev = self.head_by_node[n];
+                if prev == NO_ROW {
+                    self.touched_nodes.push(n as u32);
+                }
+                self.next_row.push(prev);
+                self.head_by_node[n] = id;
+            } else {
+                self.next_row.push(NO_ROW);
+            }
+        }
+        self.head_indexed = true;
+    }
+
     /// Inserts a row, returning `true` if it was newly added.
     #[inline]
     pub fn insert(&mut self, row: &[i64]) -> bool {
+        const SMALL_NODE_LIMIT: usize = 16;
         if self.kind == StoreKind::NodeBits {
             let n = row[0] as u32;
             if (n as usize) >= self.doc_nodes {
@@ -721,8 +757,18 @@ impl RelStore {
             let n = row[0] as usize;
             let w = self.width;
             if n < self.doc_nodes {
-                if self.head_by_node.len() < self.doc_nodes {
-                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                if !self.head_indexed {
+                    if self.head_by_node.len() >= self.doc_nodes && self.rows.is_empty() {
+                        self.head_indexed = true;
+                    } else if self.rows.len() < SMALL_NODE_LIMIT * w {
+                        if self.rows.chunks_exact(w).any(|r| r == row) {
+                            return false;
+                        }
+                        self.rows.extend_from_slice(row);
+                        return true;
+                    } else {
+                        self.promote_head_by_node();
+                    }
                 }
                 if !self.node_overflow {
                     let mut cur = self.head_by_node[n];
@@ -836,6 +882,9 @@ impl RelStore {
     #[inline]
     pub fn contains_2(&self, a: i64, b: i64) -> bool {
         if self.kind == StoreKind::NodeIndexed {
+            if !self.head_indexed {
+                return self.rows.chunks_exact(2).any(|r| r[0] == a && r[1] == b);
+            }
             if self.node_overflow {
                 let mut h = FxBuildHasher.build_hasher();
                 h.write_i64(a);
@@ -865,11 +914,23 @@ impl RelStore {
     /// Fast specialized 2-column insert (hot path for `nameref`, `wstart_tape`, `wstart`, `def_outside`, etc.).
     #[inline]
     pub fn insert_2(&mut self, a: i64, b: i64) -> bool {
+        const SMALL_NODE_LIMIT: usize = 16;
         if self.kind == StoreKind::NodeIndexed {
             let n = a as usize;
             if n < self.doc_nodes {
-                if self.head_by_node.len() < self.doc_nodes {
-                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                if !self.head_indexed {
+                    if self.head_by_node.len() >= self.doc_nodes && self.rows.is_empty() {
+                        self.head_indexed = true;
+                    } else if self.rows.len() < SMALL_NODE_LIMIT * 2 {
+                        if self.rows.chunks_exact(2).any(|r| r[0] == a && r[1] == b) {
+                            return false;
+                        }
+                        self.rows.push(a);
+                        self.rows.push(b);
+                        return true;
+                    } else {
+                        self.promote_head_by_node();
+                    }
                 }
                 if !self.node_overflow {
                     let mut cur = self.head_by_node[n];
@@ -903,11 +964,24 @@ impl RelStore {
     /// Fast specialized 3-column insert (hot path for `walk`, `look`, `rf_bind`, etc.).
     #[inline]
     pub fn insert_3(&mut self, a: i64, b: i64, c: i64) -> bool {
+        const SMALL_NODE_LIMIT: usize = 16;
         if self.kind == StoreKind::NodeIndexed {
             let n = a as usize;
             if n < self.doc_nodes {
-                if self.head_by_node.len() < self.doc_nodes {
-                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                if !self.head_indexed {
+                    if self.head_by_node.len() >= self.doc_nodes && self.rows.is_empty() {
+                        self.head_indexed = true;
+                    } else if self.rows.len() < SMALL_NODE_LIMIT * 3 {
+                        if self.rows.chunks_exact(3).any(|r| r[0] == a && r[1] == b && r[2] == c) {
+                            return false;
+                        }
+                        self.rows.push(a);
+                        self.rows.push(b);
+                        self.rows.push(c);
+                        return true;
+                    } else {
+                        self.promote_head_by_node();
+                    }
                 }
                 if !self.node_overflow {
                     let mut cur = self.head_by_node[n];
@@ -947,6 +1021,9 @@ impl RelStore {
         }
         if self.kind == StoreKind::NodeIndexed {
             let w = self.width;
+            if !self.head_indexed {
+                return self.rows.chunks_exact(w).any(|r| r == row);
+            }
             if self.node_overflow {
                 let h = hash_slice(row);
                 return self.dedup_rows.find(h, |&id| {
@@ -1126,6 +1203,16 @@ impl RelStore {
     /// Visits all row indices stored under `node` in a `NodeIndexed` store.
     #[inline]
     pub fn for_each_by_node(&self, node: u32, mut f: impl FnMut(u32)) {
+        if !self.head_indexed {
+            let target = i64::from(node);
+            let w = self.width;
+            for (ri, row) in self.rows.chunks_exact(w).enumerate() {
+                if row[0] == target {
+                    f(ri as u32);
+                }
+            }
+            return;
+        }
         let ni = node as usize;
         if ni >= self.head_by_node.len() {
             return;

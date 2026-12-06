@@ -283,7 +283,7 @@ mark json_bad    = ff,
                    after string when count(str_bad) at least 1,
                    after string when count(uesc & ~h4) at least 1,
                    after comment when count(line_open | block_open) at least 1,
-                   at punct when run(minus & ~next(digit)) at least 1,
+                   at punct when count(minus & ~next(digit)) at least 1,
                    at number when run(zero & next(digit)) at least 1
 
 # Token marks past the code's bits: tier 2 tests their tokens alone, as the engine peeks.
@@ -306,18 +306,18 @@ mark lattice_on  = tokens "." "lattice"
 mark pragma_on   = tokens "." "pragma"
 # A `{` whose JSON object is on one line: no line break before any of its tokens, its `}` too. The lean parser asks
 # whether a setting's word is on its line from the word before's first byte: a JSON object over lines ends the setting.
-mark json_flat   = tokens "{" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char without line)* nest ("{" to "}") "}" without line
+mark json_flat   = tokens "{" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char without line)* nest ("{" to "}") "}" without line
 # A `(` and what follows its `)`, as the lean parser's `literal` reads a group and goes back where its `)` has after it
 # an operator or a comparison (`paren_term`), or a `~` (`paren_tilde`); and a `)` (`paren_closes`): parentheses alone
 # in parentheses.
-mark paren_term  = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "=" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%"
-mark paren_tilde = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "~"
-mark paren_closes = tokens "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ")"
+mark paren_term  = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "=" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%"
+mark paren_tilde = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" "~"
+mark paren_closes = tokens "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ")"
 # An aggregate at its word, as the lean parser's `primary`: `count` and a `:`; an aggregate's word, its `(…)` and a `:`
 # (`call_or_aggregate`, which reads the call and goes back); an aggregate's word and a token a term starts with, but a
 # `-` or a `(`.
 mark count_on    = tokens "count" ":"
-mark agg_call    = tokens "min" | "max" | "sum" | "product" | "mean" | "join" "(" (string | code_literal | hash_word | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ":"
+mark agg_call    = tokens "min" | "max" | "sum" | "product" | "mean" | "join" "(" (string | code_literal | hash_word | "#include" | identifier | number | punct | bad | bad_char)* nest ("(" to ")") ")" ":"
 # The lean parser's peeks before a token it writes: a type's `<>` (`ty`), an I/O relation's `()` (`io_relation`), a
 # violation's `code` and a string, a fix's `safe` before its relation, a head's modal before its relation, a `-` and a
 # number (`primary`), a name and a `(` (a call) or a `:` (a named argument), and `by` and a `(` (an aggregate's keys).
@@ -385,7 +385,7 @@ tree rr {
   # A policy document is JSON: JSON's grammar, read into one leaf (`leaf json_object json_document`), as the lean
   # parser reads its braces and checks the text is JSON. JSON refuses `json_bad`.
   choice json_document nested = '{' [json_member (',' json_member)*] '}'
-  choice json_member    = string ':' json_value
+  choice json_member    = string (':' json_value | ':-' number)
   choice json_value     = string | number | '-' number | 'true' | 'false' | 'null' | json_document | json_array
   choice json_array nested = '[' [json_value (',' json_value)*] ']'
   refuse json_bad in json_document json_array
@@ -471,7 +471,7 @@ tree rr {
   choice minus_primary  = neg_number '-' (float_at merge float number | merge number number) | unary_expression
   choice name_primary   = '_' as wildcard | count_on aggregate | agg_call aggregate | agg_word aggregate
                         | call_on ('_' as wildcard | identifier wrap call function arguments: argument_list)
-                        | unless no_named (named_on ('_' as wildcard | identifier wrap named_argument name ':' value: term))
+                        | unless no_named (named_on ('_' as wildcard | 'min' as variable | 'max' as variable | 'sum' as variable | 'product' as variable | 'mean' as variable | 'join' as variable | identifier wrap named_argument name ':' value: term))
                         | identifier as variable
   node unary_expression nested = implied '-' operand: primary
   node parenthesized_expression = '(' expression: term ')'

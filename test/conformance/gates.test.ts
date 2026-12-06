@@ -109,37 +109,6 @@ describe("a gated tool-pack's rules", () => {
     expect(summary.onOff).toEqual([expect.objectContaining({ pack: "valid/examplelint", rule: "assert-used", packJson: true, upstreamStatus: false })]);
   });
 
-  it("judge a port written in .rerail by the engine's reading of it, its fixtures scored through the .rerail runner, and compact as not applicable", async () => {
-    setUnits({ "clean.py": { rules: ["EX101"] } });
-    const port = (codes: string) => [
-      '.policy "assert-used" revision 1',
-      ".language python",
-      ".mode steer",
-      '.scope include "**/*.py"',
-      "",
-      `.violation EX101(at: node) code ${codes} "Replace this assert statement with an explicit check."`,
-      '    suppress ruff "EX101"',
-      'EX101(a) :- kind(a, "assert_statement").',
-      "",
-    ].join("\n");
-    rmSync(join(pack, "rules", "assert-used.json"));
-    writeFileSync(join(pack, "rules", "assert-used.rerail"), port('"EX101"'));
-    for (const [file, key] of [["pack.json", "document"], ["conformance.json", "policy"]] as const) {
-      const path = join(pack, file);
-      writeFileSync(path, readFileSync(path, "utf8").replace(`"${key}": "rules/assert-used.json"`, `"${key}": "rules/assert-used.rerail"`));
-    }
-    const { verdict } = await judge();
-    expect(verdict.rules[0]).toMatchObject({ id: "assert-used", file: "packs/valid/rules/assert-used.rerail", pass: true, stoppedAt: null });
-    expect(verdict.rules[0]!.gates.loads.map(check => [check.id, check.ok])).toEqual([["rerail", true], ["bundled-load", true], ["identity", true], ["codes", true], ["in-scope", true]]);
-    expect(verdict.rules[0]!.gates.compact).toEqual([expect.objectContaining({ id: "not-applicable", ok: true })]);
-    // The pack's loader reads its JSON documents together; the .rerail one is not unmapped.
-    expect(verdict.checks[0]).toMatchObject({ id: "bundled-load", ok: true, detail: expect.stringContaining("all 1 shipped document(s)") });
-    expect(verdict.unmapped).toEqual([{ file: "packs/valid/rules/pass-statement.json", location: "shipped" }]);
-
-    writeFileSync(join(pack, "rules", "assert-used.rerail"), port('"EX102"'));
-    expect((await judge()).verdict.rules[0]).toMatchObject({ pass: false, stoppedAt: "loads", failure: { check: "codes", why: "reports EX102, not the upstream rule EX101" } });
-  });
-
   it("fail every rule when the declared pins disagree with conformance.json", async () => {
     setUnits({ "clean.py": { rules: ["EX101"] } });
     writeFileSync(join(pack, "upstream", "examplelint", "gates.yaml"), GATES("{ config: default, options: [] }").replace("version: 1.0.0", "version: 1.0.1"));

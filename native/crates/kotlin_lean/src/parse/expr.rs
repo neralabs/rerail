@@ -76,6 +76,7 @@ impl<'a> P<'a> {
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
         self.unary(m, min)?;
+        let mut wrapped = false;
         loop {
             let t = self.tok();
             if t.nl && self.ends() {
@@ -85,6 +86,12 @@ impl<'a> P<'a> {
             // here: see `postfix`).
             if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m)? {
                 self.postfix(m, usize::MAX, true)?;
+                if wrapped && {
+                    let t = self.tok();
+                    !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
+                } {
+                    return self.refuse();
+                }
                 continue;
             }
             let (kind, p) = match t.kind {
@@ -108,6 +115,7 @@ impl<'a> P<'a> {
                 return Ok(());
             }
             let n = self.t.wrap(m, kind, f::NONE);
+            wrapped = true;
             match kind {
                 K::CheckExpression => {
                     if self.peek() == T::Bang {
@@ -143,6 +151,11 @@ impl<'a> P<'a> {
                     let k = punct(t.kind).expect("an operator");
                     self.tk(k)?;
                     self.expr(p)?;
+                    // Chained `<` comparisons (`a > b < c`, `a < b < c`) trigger tree-sitter-kotlin's
+                    // GLR `<` conflict and associate right-to-left there; refuse and fall back.
+                    if kind == K::ComparisonExpression && self.peek() == T::Lt && !(self.tok().nl && self.ends()) {
+                        return self.refuse();
+                    }
                 }
             }
             self.close(n);
@@ -299,6 +312,9 @@ impl<'a> P<'a> {
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
+                if self.peek() == T::At {
+                    return self.refuse();
+                }
                 self.expr(0)?;
                 self.close(n);
                 Ok(())
@@ -590,11 +606,19 @@ impl<'a> P<'a> {
             _ => K::BinLiteral,
         };
         let s = self.peek_at(1);
-        let suffix = if s.kind == T::Name && s.start == t.end && !s.tick {
-            match &self.src[s.start as usize..s.end as usize] {
-                b"L" => Some(true),
-                b"u" | b"U" | b"uL" | b"UL" => Some(false),
-                _ => return self.refuse(),
+        let suffix = if s.kind == T::Name && !s.tick {
+            if s.start == t.end {
+                match &self.src[s.start as usize..s.end as usize] {
+                    b"L" => Some(true),
+                    b"u" | b"U" | b"uL" | b"UL" => Some(false),
+                    _ => return self.refuse(),
+                }
+            } else if !s.nl && matches!(&self.src[s.start as usize..s.end as usize], b"L" | b"u" | b"U" | b"uL" | b"UL") {
+                // `long_literal` / `unsigned_literal` in tree-sitter-kotlin are plain `seq` (not
+                // `token.immediate`), so `0 u` / `0 L` with spaces parse as suffixed literals; refuse.
+                return self.refuse();
+            } else {
+                None
             }
         } else {
             None
@@ -955,6 +979,8 @@ impl<'a> P<'a> {
                     self.tk(K::TAt)?;
                     self.leaf(K::TypeIdentifier, f::NONE)?;
                 }
+            } else if self.peek() == T::Lt {
+                return self.refuse();
             }
         }
         self.close(n);

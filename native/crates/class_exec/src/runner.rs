@@ -176,33 +176,82 @@ impl std::hash::BuildHasher for MixBuildHasher {
 
 type FastMap<K, V> = std::collections::HashMap<K, V, MixBuildHasher>;
 
+/// Flat arena-backed chained-list backing store for `ViewHashMap`: stores all row indices in one contiguous `rows`
+/// buffer and per-entry links in `next`, eliminating one heap `Vec<u32>` allocation per distinct key while preserving
+/// exact insertion order.
+pub struct FlatChain {
+    rows: Vec<u32>,
+    next: Vec<u32>,
+}
+
+impl FlatChain {
+    fn new() -> Self {
+        Self { rows: Vec::new(), next: Vec::new() }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, entry: &mut u64, sr: u32) {
+        let idx = self.rows.len() as u32;
+        self.rows.push(sr);
+        self.next.push(u32::MAX);
+        if *entry == u64::MAX {
+            *entry = (idx as u64) | ((idx as u64) << 32);
+        } else {
+            let tail = (*entry >> 32) as usize;
+            self.next[tail] = idx;
+            *entry = (*entry & 0xffff_ffff) | ((idx as u64) << 32);
+        }
+    }
+
+    #[inline(always)]
+    fn extend_matches(&self, ht: u64, matches: &mut Vec<u32>) {
+        let head = ht as u32;
+        let tail = (ht >> 32) as u32;
+        if head == tail {
+            matches.push(self.rows[head as usize]);
+            return;
+        }
+        let mut cur = head;
+        while cur != u32::MAX {
+            matches.push(self.rows[cur as usize]);
+            cur = self.next[cur as usize];
+        }
+    }
+}
+
 /// Lazy hash index built on demand when probing a `HeldView` whose underlying `vtab::Source` does not expose an
 /// index on any probe key column (e.g., cross-file export tables), or promoted 2-competitively when filtered index
 /// probes reject more candidates than a full view pass (`Counting` -> `One`/`Two`/`Many`/`Shared`).
 pub enum ViewHashMap {
     /// Accumulating rejected candidate reads before promoting to a full hash index.
     Counting(usize),
-    One(FastMap<i64, Vec<u32>>),
-    Two(FastMap<[i64; 2], Vec<u32>>),
-    Many(FastMap<Vec<i64>, Vec<u32>>),
+    One(FastMap<i64, u64>, FlatChain),
+    Two(FastMap<[i64; 2], u64>, FlatChain),
+    Many(FastMap<Vec<i64>, u64>, FlatChain),
     Shared(Arc<ViewHashMap>),
 }
 
 impl ViewHashMap {
     #[inline]
     fn probe(&self, key_vals: &[i64], matches: &mut Vec<u32>) {
-        let hit: Option<&Vec<u32>> = match self {
-            ViewHashMap::Counting(_) => None,
-            ViewHashMap::One(m) => m.get(&key_vals[0]),
-            ViewHashMap::Two(m) => m.get(&[key_vals[0], key_vals[1]]),
-            ViewHashMap::Many(m) => m.get(key_vals),
-            ViewHashMap::Shared(inner) => {
-                inner.probe(key_vals, matches);
-                return;
+        match self {
+            ViewHashMap::Counting(_) => {}
+            ViewHashMap::One(m, chain) => {
+                if let Some(&ht) = m.get(&key_vals[0]) {
+                    chain.extend_matches(ht, matches);
+                }
             }
-        };
-        if let Some(ids) = hit {
-            matches.extend_from_slice(ids);
+            ViewHashMap::Two(m, chain) => {
+                if let Some(&ht) = m.get(&[key_vals[0], key_vals[1]]) {
+                    chain.extend_matches(ht, matches);
+                }
+            }
+            ViewHashMap::Many(m, chain) => {
+                if let Some(&ht) = m.get(key_vals) {
+                    chain.extend_matches(ht, matches);
+                }
+            }
+            ViewHashMap::Shared(inner) => inner.probe(key_vals, matches),
         }
     }
 }
@@ -324,19 +373,31 @@ impl ViewHashIndex {
 
         let map = match nk {
             1 => {
-                let mut m: FastMap<i64, Vec<u32>> = FastMap::default();
-                build_map!(|vals: &[i64], sr: u32| m.entry(vals[0]).or_default().push(sr));
-                ViewHashMap::One(m)
+                let mut m: FastMap<i64, u64> = FastMap::default();
+                let mut chain = FlatChain::new();
+                build_map!(|vals: &[i64], sr: u32| {
+                    let e = m.entry(vals[0]).or_insert(u64::MAX);
+                    chain.push(e, sr);
+                });
+                ViewHashMap::One(m, chain)
             }
             2 => {
-                let mut m: FastMap<[i64; 2], Vec<u32>> = FastMap::default();
-                build_map!(|vals: &[i64], sr: u32| m.entry([vals[0], vals[1]]).or_default().push(sr));
-                ViewHashMap::Two(m)
+                let mut m: FastMap<[i64; 2], u64> = FastMap::default();
+                let mut chain = FlatChain::new();
+                build_map!(|vals: &[i64], sr: u32| {
+                    let e = m.entry([vals[0], vals[1]]).or_insert(u64::MAX);
+                    chain.push(e, sr);
+                });
+                ViewHashMap::Two(m, chain)
             }
             _ => {
-                let mut m: FastMap<Vec<i64>, Vec<u32>> = FastMap::default();
-                build_map!(|vals: &[i64], sr: u32| m.entry(vals.to_vec()).or_default().push(sr));
-                ViewHashMap::Many(m)
+                let mut m: FastMap<Vec<i64>, u64> = FastMap::default();
+                let mut chain = FlatChain::new();
+                build_map!(|vals: &[i64], sr: u32| {
+                    let e = m.entry(vals.to_vec()).or_insert(u64::MAX);
+                    chain.push(e, sr);
+                });
+                ViewHashMap::Many(m, chain)
             }
         };
         ViewHashIndex { cols: key_cols.to_vec(), map }
@@ -422,9 +483,42 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     pub step_runs: &'a [Vec<Option<(usize, StepJitFn, *mut u8)>>],
     /// Optional row-id window restricting root `Scan`s for morsel / hybrid CPU+GPU execution (`ScanWindow::ALL` = full).
     pub scan_window: ScanWindow,
+    /// Reusable per-chunk scratch `Vec<u32>` / `Vec<i64>` pools so probe joins and semi/anti steps avoid per-chunk malloc churn.
+    u32_pool: Vec<Vec<u32>>,
+    i64_pool: Vec<Vec<i64>>,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
+    #[inline]
+    fn take_u32(&mut self) -> Vec<u32> {
+        let mut v = self.u32_pool.pop().unwrap_or_default();
+        v.clear();
+        v
+    }
+
+    #[inline]
+    fn put_u32(&mut self, mut v: Vec<u32>) {
+        if v.capacity() > 0 && self.u32_pool.len() < 16 {
+            v.clear();
+            self.u32_pool.push(v);
+        }
+    }
+
+    #[inline]
+    fn take_i64(&mut self) -> Vec<i64> {
+        let mut v = self.i64_pool.pop().unwrap_or_default();
+        v.clear();
+        v
+    }
+
+    #[inline]
+    fn put_i64(&mut self, mut v: Vec<i64>) {
+        if v.capacity() > 0 && self.i64_pool.len() < 16 {
+            v.clear();
+            self.i64_pool.push(v);
+        }
+    }
+
     pub fn new(plan: &'a ConePlan, at: &'a mut R) -> anyhow::Result<Self> {
         let mut inputs = Vec::with_capacity(plan.inputs.len());
         for s in &plan.inputs {
@@ -448,6 +542,8 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             in_recursive: false,
             step_runs: &[],
             scan_window: ScanWindow::ALL,
+            u32_pool: Vec::new(),
+            i64_pool: Vec::new(),
         })
     }
 }
@@ -622,6 +718,8 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 in_recursive: false,
                 step_runs: &[],
                 scan_window,
+                u32_pool: Vec::new(),
+                i64_pool: Vec::new(),
             };
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
@@ -671,6 +769,8 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 in_recursive: false,
                 step_runs: &[],
                 scan_window,
+                u32_pool: Vec::new(),
+                i64_pool: Vec::new(),
             };
             let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
             let mut chunk_buf = ChunkBuf::new(max_slots);
@@ -717,6 +817,8 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         in_recursive: false,
         step_runs: step_runs_ref,
         scan_window,
+        u32_pool: Vec::new(),
+        i64_pool: Vec::new(),
     };
 
     while state.stage_idx < plan.stages.len() {
@@ -3336,7 +3438,7 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
 
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
-    let mut matches = Vec::new();
+    let mut matches = ctx.take_u32();
     let mut memo = NO_MEMO;
     let mut probes = 0u64;
     let mut found_total = 0u64;
@@ -3371,6 +3473,7 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
         }
         chunk.live[wi] = out_mask;
     }
+    ctx.put_u32(matches);
     observe_probe(ctx, src, key_cols, probes, found_total, true);
 }
 
@@ -3413,8 +3516,8 @@ fn exec_probe_join<R: RunAt + ?Sized>(
         let mut row_stack = [0i64; 16];
         let mut row_dyn = if plan.read_src.len() > 16 { vec![0i64; plan.read_src.len()] } else { Vec::new() };
         let mut memo = NO_MEMO;
-        let mut hash_hits = Vec::new();
-        let mut out_binds = Vec::new();
+        let mut hash_hits = ctx.take_u32();
+        let mut out_binds = ctx.take_i64();
         let mut child = ChunkBuf::new(nslots);
         let mut out_lane = 0usize;
         let mut probes = 0u64;
@@ -3589,6 +3692,8 @@ fn exec_probe_join<R: RunAt + ?Sized>(
             }
         }
         observe_probe(ctx, src, key_cols, probes, found_total, false);
+        ctx.put_u32(hash_hits);
+        ctx.put_i64(out_binds);
         if out_lane > 0 {
             run_steps(ctx, pi, op_idx + 1, child.as_chunk_mut(), jit)?;
         }
@@ -3597,7 +3702,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
 
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
-    let mut matches = Vec::new();
+    let mut matches = ctx.take_u32();
     let mut memo = NO_MEMO;
     let mut child = ChunkBuf::new(nslots);
     let mut out_lane = 0usize;
@@ -3641,6 +3746,7 @@ fn exec_probe_join<R: RunAt + ?Sized>(
             }
         }
     }
+    ctx.put_u32(matches);
     observe_probe(ctx, src, key_cols, probes, found_total, false);
     if out_lane > 0 {
         run_steps(ctx, pi, op_idx + 1, child.as_chunk_mut(), jit)?;

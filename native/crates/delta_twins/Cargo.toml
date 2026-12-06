@@ -23,11 +23,3 @@ rerail-uglycl = { path = "../uglycl" }
 
 [dev-dependencies]
 rerail-delta-twins = { path = ".", features = ["test-hooks"] }
-# `nfkc`'s reference (the main engine's, at its version): the twin's tables are generated from it and its answers held
-# to it (`functions::tests::nfkc_tables`).
-unicode-normalization = "=0.1.26"
-# The regex functions' references (R13 T8-T10), at the main engine's versions: `rx_word`'s table is generated from
-# regex-syntax's `\w`; the Pike VM is held to regex-automata's (`functions::rx::tests`), the functions to regex's.
-regex = "=1.13.1"
-regex-automata = "=0.4.18"
-regex-syntax = "=0.8.12"

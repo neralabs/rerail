@@ -496,6 +496,11 @@ impl<'a> P<'a> {
                 Ok(true)
             }
             Semi::Explicit(at) => {
+                // `tree-sitter-swift`'s `eat_whitespace()` marks token end on leading whitespace
+                // and advances past `;` without calling `mark_end()`, leaving `;` unconsumed.
+                if at > self.t.last_end {
+                    return self.refuse();
+                }
                 let t = self.tok();
                 if t.kind != T::Semi || t.start != at {
                     return self.refuse();
@@ -518,16 +523,15 @@ impl<'a> P<'a> {
             self.t.token(K::TBang, f::NONE, first.start + 1, first.end);
             let e = self.lx.blocks.eol(first.end as usize);
             self.t.last_end = e as u32;
+            // Drop any comments lexed by lookahead inside the shebang line so they are not
+            // flushed after `shebang_line` out of byte order.
+            self.t.extras.truncate(self.t.flushed);
             self.relex_at(e);
             self.close(n);
         }
         while self.peek() != T::Eof {
-            if self.peek() == T::Semi {
-                self.bump()?;
-                continue;
-            }
             self.statement(true)?;
-            if !self.semi()? && self.peek() != T::Eof && !self.directive_next() {
+            if !self.semi()? && self.peek() != T::Eof && !(self.tok().nl && self.directive_next()) {
                 return self.refuse();
             }
         }
@@ -540,9 +544,14 @@ impl<'a> P<'a> {
         Ok(())
     }
 
-    /// Whether `#error`, `#warning` or `#sourceLocation` is next.
+    /// Whether `#error`, `#warning` or `#sourceLocation` is next (`/(error|warning|sourceLocation)[^\r\n]*/`).
     fn diagnostic_next(&mut self) -> bool {
-        self.peek() == T::Hash && self.adjacent(0) && matches!(self.word_at(1), w::ERROR | w::WARNING | w::SOURCELOCATION)
+        if self.peek() != T::Hash || !self.adjacent(0) {
+            return false;
+        }
+        let s = self.peek_at(1).start as usize;
+        let rest = &self.src[s..];
+        rest.starts_with(b"error") || rest.starts_with(b"warning") || rest.starts_with(b"sourceLocation")
     }
 
     /// `diagnostic`: `#` and the rest of its line (the grammar's `/error([^\r\n]*)/`).
@@ -550,6 +559,8 @@ impl<'a> P<'a> {
         let t = self.bump()?;
         let e = self.lx.blocks.eol(t.end as usize);
         self.t.leaf(K::Diagnostic, f::NONE, t.start, e as u32);
+        // Drop any comments lexed by lookahead inside the diagnostic line.
+        self.t.extras.truncate(self.t.flushed);
         self.relex_at(e);
         self.t.last_end = e as u32;
         Ok(())
@@ -614,7 +625,7 @@ impl<'a> P<'a> {
                     p.bump()?;
                 } else {
                     p.statement(false)?;
-                    if !p.semi()? && !p.statements_end(entry) && !p.directive_next() {
+                    if !p.semi()? && !p.statements_end(entry) && !(p.tok().nl && p.directive_next()) {
                         return p.refuse();
                     }
                 }
@@ -672,7 +683,17 @@ impl<'a> P<'a> {
                     w::WHILE => return self.while_statement(),
                     w::REPEAT if self.kind_at(1) == T::LBrace => return self.repeat_while_statement(),
                     w::DO if self.kind_at(1) == T::LBrace || self.is_word_at(1, w::THROWS) => return self.do_statement(),
-                    w::RETURN | w::BREAK | w::CONTINUE | w::YIELD | w::THROW => return self.control_transfer(top),
+                    w::RETURN | w::BREAK | w::CONTINUE | w::THROW => return self.control_transfer(top),
+                    w::YIELD => {
+                        let next = self.peek_at(1);
+                        if next.nl || matches!(next.kind, T::Semi | T::RBrace | T::Eof) || next.start == t.end {
+                            // Bare `yield` (`simple_identifier`) or touching (`yield(...)`, `yield=====p`).
+                        } else if next.kind == T::Custom {
+                            return self.refuse();
+                        } else {
+                            return self.control_transfer(top);
+                        }
+                    }
                     _ => {}
                 }
                 // A label before a loop: `name:` touching.
@@ -715,6 +736,9 @@ impl<'a> P<'a> {
     }
 
     fn control_transfer(&mut self, top: bool) -> R<()> {
+        if top {
+            return self.refuse();
+        }
         let n = self.open(K::ControlTransferStatement);
         let word = self.word();
         if word == w::THROW {
@@ -723,7 +747,6 @@ impl<'a> P<'a> {
             self.close(n);
             return Ok(());
         }
-        let _ = top;
         let k = match word {
             w::RETURN => K::TReturn,
             w::BREAK => K::TBreak,
@@ -731,8 +754,11 @@ impl<'a> P<'a> {
             _ => K::TYield,
         };
         self.tk(k)?;
-        // A result: on the same line, an expression's start.
+        // A result: on the same line, an expression's start (`break`/`continue` take a label).
         if !self.ends() && self.expression_starts() {
+            if matches!(word, w::BREAK | w::CONTINUE) && self.peek() != T::Name {
+                return self.refuse();
+            }
             let m = self.mark();
             self.expression()?;
             self.t.field_since(m, f::RESULT);

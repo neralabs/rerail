@@ -702,10 +702,10 @@ pub fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources
             .zip(paths.par_iter().carried())
             .enumerate()
             .map(|(i, (s, path))| match s {
-                // Read into the home the builders read it in (a slab's room where a device reads sources, decision
-                // 0353 step 7) when it is kept for them; else a vector, hashed and dropped.
-                DigestStep::Read(r) if representatives[i] == i && hold.is_some() => {
-                    let bytes = r.read_placed(&crate::code_rule_dsl::tape::placed::placer)?;
+                // Read into the long-lived room (never a worker thread's `StackRoom`) while `hold` still has budget;
+                // once capped, hash in a transient vector and drop immediately so huge corpora don't pin hundreds of MB.
+                DigestStep::Read(r) if representatives[i] == i && hold.is_some_and(|h| h.has_room()) => {
+                    let bytes = rerail_blocks::maps::long(|| r.read_placed(&crate::code_rule_dsl::tape::placed::placer))?;
                     let hashed = DigestRead::hashed(&bytes);
                     let mut git_text = None;
                     if let Some(hold) = hold {

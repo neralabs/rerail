@@ -245,10 +245,12 @@ impl Exports {
             Some((r, n, dead, types)) => {
                 held.types.get_or_insert_with(|| types.to_vec());
                 // Each of the chunk's parts whole: taken as a segment of the export where it lies, not written again
-                // (decision 0353, t52). A row another chunk gave already, or dead in the chunk's relation, is dead in
-                // the export.
+                // (decision 0353, t52), ONLY when the part is in a `Life::Kept` (or unshared) block so adopting it
+                // never pins a chunk's shared 64 MiB `Life::Run` open block for the rest of the run.
                 let mut whole = true;
-                r.each_run(0, n as u32, |p, lo, hi, _| whole &= lo == 0 && hi == p.len());
+                r.each_run(0, n as u32, |p, lo, hi, _| {
+                    whole &= lo == 0 && hi == p.len() && (p.life() == Life::Kept || !p.facts().is_shared());
+                });
                 if whole {
                     r.each_run(0, n as u32, |p, _, _, _| held.rows.append_segment(p));
                     // The relation's runs where its rows landed, on the columns the export keeps (AD-008).

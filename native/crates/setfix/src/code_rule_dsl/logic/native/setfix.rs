@@ -7047,26 +7047,79 @@ impl Counts {
 
     /// `slot` in the table's two arrays, each taken once (a `BlockVec`'s read is checked against the GPU's queued
     /// uses of its chunk: once a call, not twice a probe).
-    #[inline]
+    #[inline(always)]
     fn slot_in(keys: &[u64], counts: &[u32], key: u64) -> usize {
+        debug_assert!(keys.len().is_power_of_two() && keys.len() == counts.len());
         let bits = keys.len().trailing_zeros();
         let mask = keys.len() - 1;
         let mut i = (Self::mix(key) >> (64 - bits)) as usize;
-        while counts[i] != 0 && keys[i] != key {
-            i = (i + 1) & mask;
+        // SAFETY: `i <= mask < keys.len() == counts.len()`.
+        unsafe {
+            while *counts.get_unchecked(i) != 0 && *keys.get_unchecked(i) != key {
+                i = (i + 1) & mask;
+            }
         }
         i
     }
 
+    #[inline(never)]
+    fn grow(&mut self) {
+        let next_cap = 2 * self.keys.len();
+        let mut next = Counts::with_slots(next_cap);
+        let bits = next_cap.trailing_zeros();
+        let mask = next_cap - 1;
+        let (nk, nc) = (&mut *next.keys, &mut *next.counts);
+        let (ok, oc) = (&*self.keys, &*self.counts);
+        const RING: usize = 8;
+        let mut ring = [(0u64, 0u32, 0usize); RING];
+        let mut rlen = 0usize;
+        let mut rpos = 0usize;
+        for j in 0..ok.len() {
+            let c = oc[j];
+            if c == 0 {
+                continue;
+            }
+            let k = ok[j];
+            let slot = (Self::mix(k) >> (64 - bits)) as usize;
+            keys::prefetch(nc.as_ptr().wrapping_add(slot));
+            keys::prefetch(nk.as_ptr().wrapping_add(slot));
+            if rlen == RING {
+                let (pk, pc, mut pi) = ring[rpos];
+                // SAFETY: `pi <= mask < next_cap` and `next` is <= 3/8 full so an empty slot exists.
+                unsafe {
+                    while *nc.get_unchecked(pi) != 0 {
+                        pi = (pi + 1) & mask;
+                    }
+                    *nk.get_unchecked_mut(pi) = pk;
+                    *nc.get_unchecked_mut(pi) = pc;
+                }
+                ring[rpos] = (k, c, slot);
+                rpos = (rpos + 1) & (RING - 1);
+            } else {
+                ring[rlen] = (k, c, slot);
+                rlen += 1;
+            }
+        }
+        for i in 0..rlen {
+            let (pk, pc, mut pi) = ring[(rpos + i) & (RING - 1)];
+            unsafe {
+                while *nc.get_unchecked(pi) != 0 {
+                    pi = (pi + 1) & mask;
+                }
+                *nk.get_unchecked_mut(pi) = pk;
+                *nc.get_unchecked_mut(pi) = pc;
+            }
+        }
+        next.len = self.len;
+        *self = next;
+    }
+
     /// Adds `n` (more than 0) to `key`'s count.
+    #[inline]
     fn add(&mut self, key: u64, n: u64) {
         debug_assert_eq!(self.scale, 1, "counted before it is scaled");
         if 4 * (self.len + 1) > 3 * self.keys.len() {
-            let mut next = Counts::with_slots(2 * self.keys.len());
-            for (&k, &c) in self.keys.iter().zip(self.counts.iter()).filter(|(_, c)| **c != 0) {
-                next.add(k, c as u64);
-            }
-            *self = next;
+            self.grow();
         }
         let (keys, counts) = (&mut *self.keys, &mut *self.counts);
         let i = Self::slot_in(keys, counts, key);
@@ -7075,6 +7128,53 @@ impl Counts {
             self.len += 1;
         }
         counts[i] += u32::try_from(n).expect("a histogram counts at most HISTOGRAM_ROWS rows");
+    }
+
+    /// Adds 1 for each key in `batch`, prefetching both `counts` and `keys` 8 slots ahead to hide L2/L3 misses.
+    fn add_batch_ones(&mut self, batch: &[u64]) {
+        debug_assert_eq!(self.scale, 1, "counted before it is scaled");
+        while 4 * (self.len + batch.len()) > 3 * self.keys.len() {
+            self.grow();
+        }
+        const PF: usize = 8;
+        let (keys, counts) = (&mut *self.keys, &mut *self.counts);
+        let cap = keys.len();
+        let bits = cap.trailing_zeros();
+        let mask = cap - 1;
+        let mut slots = [0usize; 64];
+        let n = batch.len();
+        debug_assert!(n <= slots.len());
+        for j in 0..n {
+            slots[j] = (Self::mix(batch[j]) >> (64 - bits)) as usize;
+        }
+        for j in 0..n.min(PF) {
+            let s = slots[j];
+            keys::prefetch(counts.as_ptr().wrapping_add(s));
+            keys::prefetch(keys.as_ptr().wrapping_add(s));
+        }
+        let mut added = 0usize;
+        for j in 0..n {
+            if j + PF < n {
+                let ps = slots[j + PF];
+                keys::prefetch(counts.as_ptr().wrapping_add(ps));
+                keys::prefetch(keys.as_ptr().wrapping_add(ps));
+            }
+            let key = batch[j];
+            let mut i = slots[j];
+            // SAFETY: `i <= mask < cap == keys.len() == counts.len()`.
+            unsafe {
+                while *counts.get_unchecked(i) != 0 && *keys.get_unchecked(i) != key {
+                    i = (i + 1) & mask;
+                }
+                let c = counts.get_unchecked_mut(i);
+                if *c == 0 {
+                    *keys.get_unchecked_mut(i) = key;
+                    added += 1;
+                }
+                *c += 1;
+            }
+        }
+        self.len += added;
     }
 
     /// Every count times `by`: a strided read's, scaled to the rows read past.
@@ -7160,13 +7260,23 @@ pub fn step_histograms(conn: impl Scoped, name: &str, line: usize, whole: bool, 
         let mut count = |n: usize, value: &dyn Fn(u32, usize) -> Option<i64>| -> u64 {
             let stride = n.div_ceil(cap.max(1)).max(1);
             let mut id = 0usize;
+            let mut buf = [0u64; 64];
+            let mut bn = 0usize;
             while id < n {
                 let i = id as u32;
                 if consts.iter().all(|&(c, v)| value(i, c) == Some(v)) && let Some(key) = histogram_key(cols.iter().map(|&c| value(i, c))) {
                     passed += 1;
-                    counts.add(key, 1);
+                    buf[bn] = key;
+                    bn += 1;
+                    if bn == buf.len() {
+                        counts.add_batch_ones(&buf);
+                        bn = 0;
+                    }
                 }
                 id += stride;
+            }
+            if bn > 0 {
+                counts.add_batch_ones(&buf[..bn]);
             }
             stride as u64
         };
@@ -10941,7 +11051,7 @@ impl InRel {
         let mut sorted = runs::Sorted::no_rows();
         let lead: Vector<usize> = [on].into_iter().collect();
         sorted.note(&flat[..], k, &lead, 0, n as u32);
-        let rows = Rows::frozen(k, flat, n);
+        let rows = Rows::frozen_living(k, rel.data.life(), flat, n);
         // Its known-sorted ranges and its levels in its block too (decision 0478 steps 5c, R5).
         if let Some(p) = rows.parts().last() {
             run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);

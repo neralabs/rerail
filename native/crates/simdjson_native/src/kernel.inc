@@ -84,6 +84,7 @@ simdjson_warn_unused error_code index_and_hash(dom_parser_implementation& parser
     } else {
       return false;
     }
+    if (std::memchr(buf + at + 2, '\0', end - (at + 2)) != nullptr) { return false; }
     comments.push_back(uint32_t(at));
     comments.push_back(uint32_t(end));
     std::memset(const_cast<uint8_t*>(buf) + at, ' ', end - at);

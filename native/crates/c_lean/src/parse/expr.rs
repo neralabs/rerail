@@ -85,6 +85,7 @@ impl<'a> P<'a> {
                 }
                 let n = self.wrap(left, K::BinaryExpression, s, slot(f::LEFT, Ctx::Expr));
                 self.leaf(op, f::OPERATOR, C_NONE)?;
+                self.paren_top = paren;
                 self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;
                 self.close(n);
                 left = n;
@@ -107,8 +108,9 @@ impl<'a> P<'a> {
             }
             if let Some(op) = assignment(t.kind).or_else(|| self.alt_assignment(t)) {
                 // An assignment binds an assignable operand of a tighter operator too: `a * b = c`
-                // is `a * (b = c)` (tree-sitter's only valid reading).
-                if ASSIGN < min && !Self::assignable(left.kind) {
+                // is `a * (b = c)` (tree-sitter's only valid reading) — except alone in C++
+                // parentheses (`(a ^ b = c)`), where `(a ^ b)` is itself assignable.
+                if ASSIGN < min && (paren || !Self::assignable(left.kind)) {
                     break;
                 }
                 if !Self::assignable(left.kind) {
@@ -235,6 +237,10 @@ impl<'a> P<'a> {
                     let mut n = self.signed_number(s)?;
                     // C++: `-1_x`, a user-defined literal of the signed number.
                     if self.cpp && self.peek() == T::Name && self.tok().start == self.last_end {
+                        let u = self.tok();
+                        if self.src[u.start as usize..u.end as usize].contains(&b'$') {
+                            return self.refuse();
+                        }
                         let l = self.wrap(n, K::UserDefinedLiteral, s, BARE);
                         self.leaf(K::LiteralSuffix, f::NONE, C_NONE)?;
                         self.close(l);

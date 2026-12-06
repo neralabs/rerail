@@ -34,7 +34,7 @@ use crate::code_rule_dsl::logic::plan::output::{self, Cell, Rows, col};
 use crate::code_rule_dsl::logic::program_facts::Facts;
 use crate::content_store::atoms::Atoms;
 use crate::content_store::{ContentStore, HashKey, SourceId};
-use rerail_blocks::layer::{ColType, Placement, Shape};
+use rerail_blocks::layer::{ColType, Layer, MAX_COLS, Placement, Shape};
 use rerail_blocks::vector::Vector;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sha2::{Digest as _, Sha256};
@@ -43,8 +43,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const ENTRIES: Entries = Entries::new("rerail.memo_layer");
-const SCHEMA_VERSION: &str = "v4";
+const SCHEMA_VERSION: &str = "v5";
 const DOCS_COLS: usize = 12;
+/// Maximum payload columns stored in one horizontally-striped `.blk` layer (`[doc_key, row_seq, c0..c13]` = `MAX_COLS`).
+const STRIPE_PAYLOAD_COLS: usize = MAX_COLS - 2;
 
 /// Metadata relations stored via `kept_entry::Entries` (tiny summary tables pointing at `.blk` files).
 const META: &str = "ml_meta";
@@ -206,6 +208,205 @@ fn decode_hex32(s: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
+/// Encodes stripe 0's filename plus any extra `(file, state_digest)` stripes for wide relations (`1 + width > MAX_COLS`).
+/// Single-stripe relations (`extras.is_empty()`) encode as the bare filename with zero overhead.
+fn encode_stripe_files(first: &str, extras: &[(String, u64)]) -> String {
+    if extras.is_empty() {
+        return first.to_owned();
+    }
+    let mut out = String::from(first);
+    for (f, d) in extras {
+        out.push('|');
+        out.push_str(f);
+        out.push(':');
+        out.push_str(&format!("{d:016x}"));
+    }
+    out
+}
+
+fn decode_stripe_files(s: &str) -> Option<(String, Vec<(String, u64)>)> {
+    let mut parts = s.split('|');
+    let first = parts.next()?.to_owned();
+    let mut extras = Vec::new();
+    for p in parts {
+        let (f, hex) = p.rsplit_once(':')?;
+        let dig = u64::from_str_radix(hex, 16).ok()?;
+        extras.push((f.to_owned(), dig));
+    }
+    Some((first, extras))
+}
+
+/// Borrowed view over a single-block or horizontally-striped relation (`[doc_key, c0..]` when `1 + width <= MAX_COLS`,
+/// else stripes of `[doc_key, row_seq, c_{s*14}..]`).
+struct StripeLayers<'a> {
+    first: Layer<'a>,
+    extra: Vec<Layer<'a>>,
+}
+
+impl<'a> StripeLayers<'a> {
+    #[inline]
+    fn new(first: &'a LayerBlock, extra: &'a [LayerBlock]) -> Self {
+        Self {
+            first: first.layer(),
+            extra: extra.iter().map(LayerBlock::layer).collect(),
+        }
+    }
+
+    #[inline]
+    fn n(&self) -> usize {
+        self.first.n()
+    }
+
+    #[inline]
+    fn doc_key(&self, r: u32) -> i64 {
+        self.first.get(r, 0)
+    }
+
+    #[inline]
+    fn prefix_range(&self, doc_key: i64) -> Option<std::ops::Range<u32>> {
+        self.first.prefix_range(&[0u16], &[doc_key])
+    }
+
+    /// Reads logical column `col` (`0` = `doc_key`, `1..` = payload column `col - 1`).
+    #[inline]
+    fn cell(&self, r: u32, col: usize) -> i64 {
+        if col == 0 {
+            return self.first.get(r, 0);
+        }
+        if self.extra.is_empty() {
+            self.first.get(r, col)
+        } else {
+            let p = col - 1;
+            let s = p / STRIPE_PAYLOAD_COLS;
+            let off = 2 + (p % STRIPE_PAYLOAD_COLS);
+            if s == 0 {
+                self.first.get(r, off)
+            } else {
+                self.extra[s - 1].get(r, off)
+            }
+        }
+    }
+}
+
+/// Opens a single-block or horizontally-striped relation and validates arities, row counts, and state digests.
+fn open_striped_blocks(
+    dir: &std::path::Path,
+    width: usize,
+    first_file: &str,
+    first_digest: u64,
+    extras: &[(String, u64)],
+) -> Option<(LayerBlock, Vec<LayerBlock>)> {
+    let arity = if width == 0 { 2 } else { 1 + width };
+    if arity <= MAX_COLS {
+        if !extras.is_empty() {
+            return None;
+        }
+        let lb = LayerBlock::open(&dir.join(first_file)).ok()?;
+        if lb.arity() != arity || lb.state_digest() != first_digest {
+            return None;
+        }
+        return Some((lb, Vec::new()));
+    }
+    let n_stripes = width.div_ceil(STRIPE_PAYLOAD_COLS);
+    if extras.len() + 1 != n_stripes {
+        return None;
+    }
+    let first_end = STRIPE_PAYLOAD_COLS.min(width);
+    let first = LayerBlock::open(&dir.join(first_file)).ok()?;
+    if first.arity() != 2 + first_end || first.state_digest() != first_digest {
+        return None;
+    }
+    let n_rows = first.len();
+    let mut extra_blocks = Vec::with_capacity(extras.len());
+    for (i, (f, dig)) in extras.iter().enumerate() {
+        let s = i + 1;
+        let c_start = s * STRIPE_PAYLOAD_COLS;
+        let c_end = (c_start + STRIPE_PAYLOAD_COLS).min(width);
+        let lb = LayerBlock::open(&dir.join(f)).ok()?;
+        if lb.arity() != 2 + (c_end - c_start) || lb.len() != n_rows || lb.state_digest() != *dig {
+            return None;
+        }
+        extra_blocks.push(lb);
+    }
+    Some((first, extra_blocks))
+}
+
+/// Writes sorted flat rows (`[doc_key, c0, ...]`) into one `LayerBlock` when `arity <= MAX_COLS`, or into
+/// `ceil(width / 14)` horizontally-striped `LayerBlock`s (`[doc_key, row_seq, c_{s*14}..]`) when `arity > MAX_COLS`.
+fn write_striped_blocks(
+    dir: Option<&std::path::Path>,
+    base_file: &str,
+    merged: &[i64],
+    width: usize,
+) -> Result<(LayerBlock, Vec<(String, u64)>, Vec<LayerBlock>), String> {
+    let arity = if width == 0 { 2 } else { 1 + width };
+    let n_rows = merged.len() / arity;
+    if arity <= MAX_COLS {
+        let mut shape = Shape::run(vec![ColType::I64; arity], (0..arity as u16).collect(), None);
+        shape.placement = Placement::KeptFile;
+        let path = dir.map(|d| d.join(base_file));
+        let lb = LayerBlock::write(path.as_deref(), &shape, n_rows, true, false, &|r, c| merged[r * arity + c])?;
+        return Ok((lb, Vec::new(), Vec::new()));
+    }
+    let mut row_seq: Vec<i64> = Vec::with_capacity(n_rows);
+    let mut prev_dk = i64::MIN;
+    let mut seq = 0i64;
+    for r in 0..n_rows {
+        let dk = merged[r * arity];
+        if r > 0 && dk == prev_dk {
+            seq += 1;
+        } else {
+            prev_dk = dk;
+            seq = 0;
+        }
+        row_seq.push(seq);
+    }
+    let stem = base_file.strip_suffix(".blk").unwrap_or(base_file);
+    let n_stripes = width.div_ceil(STRIPE_PAYLOAD_COLS);
+    let mut first_lb: Option<LayerBlock> = None;
+    let mut extra_meta: Vec<(String, u64)> = Vec::with_capacity(n_stripes - 1);
+    let mut extra_blocks: Vec<LayerBlock> = Vec::with_capacity(n_stripes - 1);
+    for s in 0..n_stripes {
+        let c_start = s * STRIPE_PAYLOAD_COLS;
+        let c_end = (c_start + STRIPE_PAYLOAD_COLS).min(width);
+        let stripe_arity = 2 + (c_end - c_start);
+        let file = if s == 0 { base_file.to_owned() } else { format!("{stem}.s{s}.blk") };
+        let mut shape = Shape::run(vec![ColType::I64; stripe_arity], (0..stripe_arity as u16).collect(), None);
+        shape.placement = Placement::KeptFile;
+        let path = dir.map(|d| d.join(&file));
+        let lb = LayerBlock::write(path.as_deref(), &shape, n_rows, true, false, &|r, c| match c {
+            0 => merged[r * arity],
+            1 => row_seq[r],
+            _ => merged[r * arity + 1 + c_start + (c - 2)],
+        })?;
+        if s == 0 {
+            first_lb = Some(lb);
+        } else {
+            extra_meta.push((file, lb.state_digest()));
+            extra_blocks.push(lb);
+        }
+    }
+    Ok((first_lb.expect("at least one stripe"), extra_meta, extra_blocks))
+}
+
+fn flush_striped_blocks(
+    dir: &std::path::Path,
+    first_file: &str,
+    first: &LayerBlock,
+    extra_files: &[(String, u64)],
+    extra_blocks: &[LayerBlock],
+) -> Result<(LayerBlock, Vec<(String, u64)>, Vec<LayerBlock>), String> {
+    let lb = flush_layer_block(&dir.join(first_file), first)?;
+    let mut out_meta = Vec::with_capacity(extra_files.len());
+    let mut out_blocks = Vec::with_capacity(extra_blocks.len());
+    for ((f, _), eb) in extra_files.iter().zip(extra_blocks.iter()) {
+        let fl = flush_layer_block(&dir.join(f), eb)?;
+        out_meta.push((f.clone(), fl.state_digest()));
+        out_blocks.push(fl);
+    }
+    Ok((lb, out_meta, out_blocks))
+}
+
 #[derive(Clone, Debug)]
 pub struct OutLayerMeta {
     pub rel: String,
@@ -213,6 +414,8 @@ pub struct OutLayerMeta {
     pub types: Vec<u8>,
     pub node_cols: Vec<usize>,
     pub state_digest: u64,
+    /// Extra `(file, state_digest)` stripes when `1 + types.len() > MAX_COLS` (empty for ordinary relations).
+    pub extra_files: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +424,8 @@ pub struct RowLayerMeta {
     pub file: String,
     pub width: usize,
     pub state_digest: u64,
+    /// Extra `(file, state_digest)` stripes when `1 + width > MAX_COLS` (empty for ordinary relations).
+    pub extra_files: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -261,6 +466,7 @@ struct StoredMeta {
 pub struct LoadedOutLayer {
     pub meta: OutLayerMeta,
     pub block: LayerBlock,
+    pub extra_blocks: Vec<LayerBlock>,
 }
 
 /// One loaded exported-row `.blk` layer with its schema metadata.
@@ -268,6 +474,7 @@ pub struct LoadedOutLayer {
 pub struct LoadedRowLayer {
     pub meta: RowLayerMeta,
     pub block: LayerBlock,
+    pub extra_blocks: Vec<LayerBlock>,
 }
 
 /// One loaded probe `.blk` layer with its schema metadata.
@@ -328,13 +535,16 @@ fn read_meta(store: &ContentStore, key: &[u8; 32]) -> Option<StoredMeta> {
             },
             OUT => match (row.text(0), row.text(1), row.text(2), row.text(3), row.int(4)) {
                 (Some(r), Some(f), Some(ty), Some(nc), Some(dig)) => {
-                    if let (Some(types), Some(node_cols)) = (decode_u8s_hex(&ty), decode_usizes(&nc)) {
+                    if let (Some((file, extra_files)), Some(types), Some(node_cols)) =
+                        (decode_stripe_files(&f), decode_u8s_hex(&ty), decode_usizes(&nc))
+                    {
                         outputs.push(OutLayerMeta {
                             rel: r.to_string(),
-                            file: f.to_string(),
+                            file,
                             types,
                             node_cols,
                             state_digest: dig as u64,
+                            extra_files,
                         });
                     } else {
                         ok = false;
@@ -344,12 +554,13 @@ fn read_meta(store: &ContentStore, key: &[u8; 32]) -> Option<StoredMeta> {
             },
             ROW => match (row.text(0), row.text(1), row.int(2), row.int(3)) {
                 (Some(r), Some(f), Some(w), Some(dig)) => {
-                    if let Ok(width) = usize::try_from(w) {
+                    if let (Some((file, extra_files)), Ok(width)) = (decode_stripe_files(&f), usize::try_from(w)) {
                         rows.push(RowLayerMeta {
                             rel: r.to_string(),
-                            file: f.to_string(),
+                            file,
                             width,
                             state_digest: dig as u64,
+                            extra_files,
                         });
                     } else {
                         ok = false;
@@ -447,7 +658,7 @@ fn write_meta(store: &ContentStore, key: &[u8; 32], meta: &StoredMeta) {
                 .map(|o| {
                     vec![
                         s(&o.rel),
-                        s(&o.file),
+                        s(&encode_stripe_files(&o.file, &o.extra_files)),
                         s(&encode_u8s_hex(&o.types)),
                         s(&encode_usizes(&o.node_cols)),
                         Value::Int(o.state_digest as i64),
@@ -465,7 +676,7 @@ fn write_meta(store: &ContentStore, key: &[u8; 32], meta: &StoredMeta) {
                 .map(|r| {
                     vec![
                         s(&r.rel),
-                        s(&r.file),
+                        s(&encode_stripe_files(&r.file, &r.extra_files)),
                         Value::Int(r.width as i64),
                         Value::Int(r.state_digest as i64),
                     ]
@@ -793,22 +1004,14 @@ impl LoadedMemoLayer {
 
         let mut loaded_outputs = Vec::with_capacity(meta.outputs.len());
         for om in &meta.outputs {
-            let lb = LayerBlock::open(&dir.join(&om.file)).ok()?;
-            let expected_arity = if om.types.is_empty() { 2 } else { 1 + om.types.len() };
-            if lb.arity() != expected_arity || lb.state_digest() != om.state_digest {
-                return None;
-            }
-            loaded_outputs.push(LoadedOutLayer { meta: om.clone(), block: lb });
+            let (lb, extra_blocks) = open_striped_blocks(&dir, om.types.len(), &om.file, om.state_digest, &om.extra_files)?;
+            loaded_outputs.push(LoadedOutLayer { meta: om.clone(), block: lb, extra_blocks });
         }
 
         let mut loaded_rows = Vec::with_capacity(meta.rows.len());
         for rm in &meta.rows {
-            let lb = LayerBlock::open(&dir.join(&rm.file)).ok()?;
-            let expected_arity = if rm.width == 0 { 2 } else { 1 + rm.width };
-            if lb.arity() != expected_arity || lb.state_digest() != rm.state_digest {
-                return None;
-            }
-            loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb });
+            let (lb, extra_blocks) = open_striped_blocks(&dir, rm.width, &rm.file, rm.state_digest, &rm.extra_files)?;
+            loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb, extra_blocks });
         }
 
         let mut loaded_probes = Vec::with_capacity(meta.probes.len());
@@ -1121,21 +1324,13 @@ impl LoadedMemoLayer {
         }
         let mut loaded_outputs = Vec::with_capacity(meta.outputs.len());
         for om in &meta.outputs {
-            let lb = LayerBlock::open(&dir.join(&om.file)).ok()?;
-            let expected_arity = if om.types.is_empty() { 2 } else { 1 + om.types.len() };
-            if lb.arity() != expected_arity || lb.state_digest() != om.state_digest {
-                return None;
-            }
-            loaded_outputs.push(LoadedOutLayer { meta: om.clone(), block: lb });
+            let (lb, extra_blocks) = open_striped_blocks(&dir, om.types.len(), &om.file, om.state_digest, &om.extra_files)?;
+            loaded_outputs.push(LoadedOutLayer { meta: om.clone(), block: lb, extra_blocks });
         }
         let mut loaded_rows = Vec::with_capacity(meta.rows.len());
         for rm in &meta.rows {
-            let lb = LayerBlock::open(&dir.join(&rm.file)).ok()?;
-            let expected_arity = if rm.width == 0 { 2 } else { 1 + rm.width };
-            if lb.arity() != expected_arity || lb.state_digest() != rm.state_digest {
-                return None;
-            }
-            loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb });
+            let (lb, extra_blocks) = open_striped_blocks(&dir, rm.width, &rm.file, rm.state_digest, &rm.extra_files)?;
+            loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb, extra_blocks });
         }
         let now_exports = current_export_metas(phased, phased_blocks, stage_digests).unwrap_or_default();
         let prev_by_export: FxHashMap<&str, &ExportDigestMeta> = meta.exports.iter().map(|e| (e.export.as_str(), e)).collect();
@@ -1225,8 +1420,8 @@ impl LoadedMemoLayer {
         let mut entry = Entry { key: doc_key, nodes, ..Default::default() };
         entry.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![own_docs]));
         for lr in &self.rows {
-            let l = lr.block.layer();
-            let Some(rng) = l.prefix_range(&[0u16], &[doc_key]) else { continue };
+            let l = StripeLayers::new(&lr.block, &lr.extra_blocks);
+            let Some(rng) = l.prefix_range(doc_key) else { continue };
             if rng.is_empty() {
                 continue;
             }
@@ -1237,15 +1432,15 @@ impl LoadedMemoLayer {
                 let mut vals = Vector::with_capacity(rng.len() * width);
                 for r in rng {
                     for c in 0..width {
-                        vals.push(l.get(r, c + 1));
+                        vals.push(l.cell(r, c + 1));
                     }
                 }
                 entry.rows.insert(lr.meta.rel.clone(), (width, vals));
             }
         }
         for lo in &self.outputs {
-            let l = lo.block.layer();
-            let Some(rng) = l.prefix_range(&[0u16], &[doc_key]) else { continue };
+            let l = StripeLayers::new(&lo.block, &lo.extra_blocks);
+            let Some(rng) = l.prefix_range(doc_key) else { continue };
             if rng.is_empty() {
                 continue;
             }
@@ -1255,7 +1450,7 @@ impl LoadedMemoLayer {
             if width == 0 {
                 let mut total = 0usize;
                 for r in rng {
-                    total += l.get(r, 1).max(0) as usize;
+                    total += l.cell(r, 1).max(0) as usize;
                 }
                 for _ in 0..total {
                     rows.push(&[]);
@@ -1266,7 +1461,7 @@ impl LoadedMemoLayer {
                     for r in rng {
                         cells.clear();
                         for (c, &ty) in types.iter().enumerate() {
-                            let v = l.get(r, c + 1);
+                            let v = l.cell(r, c + 1);
                             if ty == col::TEXT {
                                 let Some(s) = interner.str(v as u32) else { return false };
                                 cells.push(Cell::Text(s));
@@ -1286,7 +1481,7 @@ impl LoadedMemoLayer {
                 for r in rng {
                     cells.clear();
                     for c in 0..width {
-                        cells.push(Cell::Int(l.get(r, c + 1)));
+                        cells.push(Cell::Int(l.cell(r, c + 1)));
                     }
                     rows.push(&cells);
                 }
@@ -1360,8 +1555,8 @@ impl LoadedMemoLayer {
             if !wanted.contains(&lr.meta.rel) {
                 continue;
             }
-            let layer = lr.block.layer();
-            let Some(range) = layer.prefix_range(&[0u16], &[doc_key]) else { continue };
+            let layer = StripeLayers::new(&lr.block, &lr.extra_blocks);
+            let Some(range) = layer.prefix_range(doc_key) else { continue };
             if range.is_empty() {
                 continue;
             }
@@ -1372,7 +1567,7 @@ impl LoadedMemoLayer {
                 let mut vals = Vector::with_capacity(range.len() * width);
                 for r in range {
                     for c in 0..width {
-                        vals.push(layer.get(r, c + 1));
+                        vals.push(layer.cell(r, c + 1));
                     }
                 }
                 out.push((lr.meta.rel.clone(), width, vals));
@@ -1448,8 +1643,8 @@ impl LoadedMemoLayer {
                     continue;
                 }
             }
-            let layer = lr.block.layer();
-            let Some(range) = layer.prefix_range(&[0u16], &[doc_key]) else { continue };
+            let layer = StripeLayers::new(&lr.block, &lr.extra_blocks);
+            let Some(range) = layer.prefix_range(doc_key) else { continue };
             if range.is_empty() {
                 continue;
             }
@@ -1460,7 +1655,7 @@ impl LoadedMemoLayer {
                 let mut vals = Vector::with_capacity(range.len() * width);
                 for r in range {
                     for c in 0..width {
-                        vals.push(layer.get(r, c + 1));
+                        vals.push(layer.cell(r, c + 1));
                     }
                 }
                 entry.rows.insert(lr.meta.rel.clone(), (width, vals));
@@ -1471,8 +1666,8 @@ impl LoadedMemoLayer {
             if lo.meta.rel != memo::VALUES && !valid.contains(lo.meta.rel.as_str()) {
                 continue;
             }
-            let layer = lo.block.layer();
-            let Some(range) = layer.prefix_range(&[0u16], &[doc_key]) else { continue };
+            let layer = StripeLayers::new(&lo.block, &lo.extra_blocks);
+            let Some(range) = layer.prefix_range(doc_key) else { continue };
             if range.is_empty() {
                 continue;
             }
@@ -1482,7 +1677,7 @@ impl LoadedMemoLayer {
             if width == 0 {
                 let mut total = 0usize;
                 for r in range {
-                    total += layer.get(r, 1).max(0) as usize;
+                    total += layer.cell(r, 1).max(0) as usize;
                 }
                 for _ in 0..total {
                     rows.push(&[]);
@@ -1493,7 +1688,7 @@ impl LoadedMemoLayer {
                     for r in range {
                         cells.clear();
                         for (c, &ty) in types.iter().enumerate() {
-                            let v = layer.get(r, c + 1);
+                            let v = layer.cell(r, c + 1);
                             if ty == col::TEXT {
                                 let Some(s) = interner.str(v as u32) else { return false };
                                 cells.push(Cell::Text(s));
@@ -1513,7 +1708,7 @@ impl LoadedMemoLayer {
                 for r in range {
                     cells.clear();
                     for c in 0..width {
-                        cells.push(Cell::Int(layer.get(r, c + 1)));
+                        cells.push(Cell::Int(layer.cell(r, c + 1)));
                     }
                     rows.push(&cells);
                 }
@@ -1563,7 +1758,7 @@ impl LoadedMemoLayer {
             return Ok(result);
         }
         for lo in &self.outputs {
-            let layer = lo.block.layer();
+            let layer = StripeLayers::new(&lo.block, &lo.extra_blocks);
             let n = layer.n();
             if n == 0 {
                 continue;
@@ -1574,9 +1769,9 @@ impl LoadedMemoLayer {
             if width == 0 {
                 let mut total = 0usize;
                 for r in 0..n as u32 {
-                    let dk = layer.get(r, 0);
+                    let dk = layer.doc_key(r);
                     if hit_keys.contains(&dk) {
-                        total += layer.get(r, 1).max(0) as usize;
+                        total += layer.cell(r, 1).max(0) as usize;
                     }
                 }
                 for _ in 0..total {
@@ -1588,13 +1783,13 @@ impl LoadedMemoLayer {
                     atoms.with_interner(|interner| -> Result<(), String> {
                         let mut cells: Vec<Cell<'_>> = Vec::with_capacity(width);
                         for r in 0..n as u32 {
-                            let dk = layer.get(r, 0);
+                            let dk = layer.doc_key(r);
                             if !hit_keys.contains(&dk) {
                                 continue;
                             }
                             cells.clear();
                             for (c, &ty) in types.iter().enumerate() {
-                                let v = layer.get(r, c + 1);
+                                let v = layer.cell(r, c + 1);
                                 if ty == col::TEXT {
                                     let s = interner
                                         .str(v as u32)
@@ -1611,13 +1806,13 @@ impl LoadedMemoLayer {
                 } else {
                     let mut cells: Vec<Cell<'_>> = Vec::with_capacity(width);
                     for r in 0..n as u32 {
-                        let dk = layer.get(r, 0);
+                        let dk = layer.doc_key(r);
                         if !hit_keys.contains(&dk) {
                             continue;
                         }
                         cells.clear();
                         for c in 0..width {
-                            cells.push(Cell::Int(layer.get(r, c + 1)));
+                            cells.push(Cell::Int(layer.cell(r, c + 1)));
                         }
                         rows.push(&cells);
                     }
@@ -1644,14 +1839,14 @@ impl LoadedMemoLayer {
         let matching: Vec<&LoadedRowLayer> = self.rows.iter().filter(|lr| wanted.contains(&lr.meta.rel)).collect();
         let scan_one = |lr: &&LoadedRowLayer| -> Option<(String, usize, Vec<Option<Vector<i64>>>)> {
             let width = lr.meta.width;
-            let layer = lr.block.layer();
+            let layer = StripeLayers::new(&lr.block, &lr.extra_blocks);
             let n = layer.n();
             if n == 0 {
                 return None;
             }
             if width == 0 {
                 for r in 0..n as u32 {
-                    if hit_keys.contains(&layer.get(r, 0)) {
+                    if hit_keys.contains(&layer.doc_key(r)) {
                         return Some((lr.meta.rel.clone(), 0, Vec::new()));
                     }
                 }
@@ -1660,12 +1855,12 @@ impl LoadedMemoLayer {
             let mut cols: Vec<Vector<i64>> = (0..width).map(|_| Vector::new()).collect();
             let mut count = 0usize;
             for r in 0..n as u32 {
-                let dk = layer.get(r, 0);
+                let dk = layer.doc_key(r);
                 if !hit_keys.contains(&dk) {
                     continue;
                 }
                 for (c, col) in cols.iter_mut().enumerate() {
-                    col.push(layer.get(r, c + 1));
+                    col.push(layer.cell(r, c + 1));
                 }
                 count += 1;
             }
@@ -2179,16 +2374,18 @@ pub fn flush_in_memory(store: &ContentStore, layer: &LoadedMemoLayer) -> Result<
     let docs_lb = flush_layer_block(&dir.join(&layer.docs_file), &layer.docs)?;
     let mut out_metas = Vec::with_capacity(layer.outputs.len());
     for o in &layer.outputs {
-        let lb = flush_layer_block(&dir.join(&o.meta.file), &o.block)?;
+        let (lb, extra_files, _) = flush_striped_blocks(&dir, &o.meta.file, &o.block, &o.meta.extra_files, &o.extra_blocks)?;
         let mut m = o.meta.clone();
         m.state_digest = lb.state_digest();
+        m.extra_files = extra_files;
         out_metas.push(m);
     }
     let mut row_metas = Vec::with_capacity(layer.rows.len());
     for r in &layer.rows {
-        let lb = flush_layer_block(&dir.join(&r.meta.file), &r.block)?;
+        let (lb, extra_files, _) = flush_striped_blocks(&dir, &r.meta.file, &r.block, &r.meta.extra_files, &r.extra_blocks)?;
         let mut m = r.meta.clone();
         m.state_digest = lb.state_digest();
+        m.extra_files = extra_files;
         row_metas.push(m);
     }
     let mut probe_metas = Vec::with_capacity(layer.probes.len());
@@ -2346,12 +2543,16 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             let l = po.block.layer();
             let touched = replaced_or_removed.iter().any(|&dk| l.prefix_range(&[0u16], &[dk]).is_none_or(|r| !r.is_empty()));
             if !touched {
-                let lb = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
-                    flush_layer_block(&d.join(&po.meta.file), &po.block)?
+                let (meta, lb, extra_blocks) = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
+                    let (lb, ef, eb) = flush_striped_blocks(d, &po.meta.file, &po.block, &po.meta.extra_files, &po.extra_blocks)?;
+                    let mut m = po.meta.clone();
+                    m.state_digest = lb.state_digest();
+                    m.extra_files = ef;
+                    (m, lb, eb)
                 } else {
-                    po.block.clone()
+                    (po.meta.clone(), po.block.clone(), po.extra_blocks.clone())
                 };
-                out_layers.push(LoadedOutLayer { meta: po.meta.clone(), block: lb });
+                out_layers.push(LoadedOutLayer { meta, block: lb, extra_blocks });
                 continue;
             }
         }
@@ -2361,7 +2562,8 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             (None, Some(po)) => (po.meta.types.clone(), po.meta.node_cols.clone()),
             (None, None) => continue,
         };
-        let arity = if types.is_empty() { 2 } else { 1 + types.len() };
+        let width = types.len();
+        let arity = if width == 0 { 2 } else { 1 + width };
         let new_flat = new_o.map_or(&[][..], |(_, _, _, flat)| flat.as_slice());
         let new_sorted = sort_dedup_flat(new_flat, arity);
 
@@ -2369,31 +2571,34 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
         // to `prior_o` (e.g., comment edits or body edits that don't change findings).
         if let Some(po) = prior_o
             && replaced_or_removed.len() <= 64
-            && out_rows_unchanged(&po.block, &replaced_or_removed, new_flat, &new_sorted, arity)
+            && out_rows_unchanged(&StripeLayers::new(&po.block, &po.extra_blocks), &replaced_or_removed, new_flat, &new_sorted, arity)
         {
-            let lb = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
-                flush_layer_block(&d.join(&po.meta.file), &po.block)?
+            let (meta, lb, extra_blocks) = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
+                let (lb, ef, eb) = flush_striped_blocks(d, &po.meta.file, &po.block, &po.meta.extra_files, &po.extra_blocks)?;
+                let mut m = po.meta.clone();
+                m.state_digest = lb.state_digest();
+                m.extra_files = ef;
+                (m, lb, eb)
             } else {
-                po.block.clone()
+                (po.meta.clone(), po.block.clone(), po.extra_blocks.clone())
             };
-            out_layers.push(LoadedOutLayer { meta: po.meta.clone(), block: lb });
+            out_layers.push(LoadedOutLayer { meta, block: lb, extra_blocks });
             continue;
         }
 
-        let merged = merge_sorted_rows(prior_o.map(|po| &po.block), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
+        let prior_view = prior_o.map(|po| StripeLayers::new(&po.block, &po.extra_blocks));
+        let merged = merge_sorted_rows(prior_view.as_ref(), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
         let n_rows = merged.len() / arity;
         if n_rows == 0 {
             continue;
         }
         let file = format!("ml-{key_hex}-out-{}.blk", name_hash8(&rel));
-        let mut shape = Shape::run(vec![ColType::I64; arity], (0..arity as u16).collect(), None);
-        shape.placement = Placement::KeptFile;
-        let out_path = dir.as_ref().map(|d| d.join(&file));
-        let lb = LayerBlock::write(out_path.as_deref(), &shape, n_rows, true, false, &|r, c| merged[r * arity + c])?;
+        let (lb, extra_files, extra_blocks) = write_striped_blocks(dir.as_deref(), &file, &merged, width)?;
         let state_digest = lb.state_digest();
         out_layers.push(LoadedOutLayer {
-            meta: OutLayerMeta { rel, file, types, node_cols, state_digest },
+            meta: OutLayerMeta { rel, file, types, node_cols, state_digest, extra_files },
             block: lb,
+            extra_blocks,
         });
     }
 
@@ -2415,12 +2620,16 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             let l = pr.block.layer();
             let touched = replaced_or_removed.iter().any(|&dk| l.prefix_range(&[0u16], &[dk]).is_none_or(|r| !r.is_empty()));
             if !touched {
-                let lb = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
-                    flush_layer_block(&d.join(&pr.meta.file), &pr.block)?
+                let (meta, lb, extra_blocks) = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
+                    let (lb, ef, eb) = flush_striped_blocks(d, &pr.meta.file, &pr.block, &pr.meta.extra_files, &pr.extra_blocks)?;
+                    let mut m = pr.meta.clone();
+                    m.state_digest = lb.state_digest();
+                    m.extra_files = ef;
+                    (m, lb, eb)
                 } else {
-                    pr.block.clone()
+                    (pr.meta.clone(), pr.block.clone(), pr.extra_blocks.clone())
                 };
-                return Ok(Some(LoadedRowLayer { meta: pr.meta.clone(), block: lb }));
+                return Ok(Some(LoadedRowLayer { meta, block: lb, extra_blocks }));
             }
         }
 
@@ -2435,30 +2644,33 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
 
         if let Some(pr) = prior_r
             && replaced_or_removed.len() <= 64
-            && out_rows_unchanged(&pr.block, &replaced_or_removed, new_flat, &new_sorted, arity)
+            && out_rows_unchanged(&StripeLayers::new(&pr.block, &pr.extra_blocks), &replaced_or_removed, new_flat, &new_sorted, arity)
         {
-            let lb = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
-                flush_layer_block(&d.join(&pr.meta.file), &pr.block)?
+            let (meta, lb, extra_blocks) = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
+                let (lb, ef, eb) = flush_striped_blocks(d, &pr.meta.file, &pr.block, &pr.meta.extra_files, &pr.extra_blocks)?;
+                let mut m = pr.meta.clone();
+                m.state_digest = lb.state_digest();
+                m.extra_files = ef;
+                (m, lb, eb)
             } else {
-                pr.block.clone()
+                (pr.meta.clone(), pr.block.clone(), pr.extra_blocks.clone())
             };
-            return Ok(Some(LoadedRowLayer { meta: pr.meta.clone(), block: lb }));
+            return Ok(Some(LoadedRowLayer { meta, block: lb, extra_blocks }));
         }
 
-        let merged = merge_sorted_rows(prior_r.map(|pr| &pr.block), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
+        let prior_view = prior_r.map(|pr| StripeLayers::new(&pr.block, &pr.extra_blocks));
+        let merged = merge_sorted_rows(prior_view.as_ref(), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
         let n_rows = merged.len() / arity;
         if n_rows == 0 {
             return Ok(None);
         }
         let file = format!("ml-{key_hex}-row-{}.blk", name_hash8(&rel));
-        let mut shape = Shape::run(vec![ColType::I64; arity], (0..arity as u16).collect(), None);
-        shape.placement = Placement::KeptFile;
-        let row_path = dir.as_ref().map(|d| d.join(&file));
-        let lb = LayerBlock::write(row_path.as_deref(), &shape, n_rows, true, false, &|r, c| merged[r * arity + c])?;
+        let (lb, extra_files, extra_blocks) = write_striped_blocks(dir.as_deref(), &file, &merged, width)?;
         let state_digest = lb.state_digest();
         Ok(Some(LoadedRowLayer {
-            meta: RowLayerMeta { rel, file, width, state_digest },
+            meta: RowLayerMeta { rel, file, width, state_digest, extra_files },
             block: lb,
+            extra_blocks,
         }))
     };
     let row_layers: Vec<LoadedRowLayer> = if all_row_rels_vec.len() >= 2 && replaced_or_removed.len() > 64 {
@@ -2766,7 +2978,7 @@ fn sort_dedup_flat(flat: &[i64], arity: usize) -> Vec<usize> {
 /// Checks in O(k log N) whether `new_flat[new_sorted]` has identical rows to `prior` for every `doc_key` in
 /// `replaced_or_removed` (and introduces no rows for other `doc_key`s).
 fn out_rows_unchanged(
-    prior: &LayerBlock,
+    prior: &StripeLayers<'_>,
     replaced_or_removed: &FxHashSet<i64>,
     new_flat: &[i64],
     new_sorted: &[usize],
@@ -2776,9 +2988,8 @@ fn out_rows_unchanged(
     if new_sorted.iter().any(|&i| !replaced_or_removed.contains(&new_flat[i * arity])) {
         return false;
     }
-    let l = prior.layer();
     for &dk in replaced_or_removed {
-        let Some(pr) = l.prefix_range(&[0u16], &[dk]) else {
+        let Some(pr) = prior.prefix_range(dk) else {
             return false;
         };
         let lo = new_sorted.partition_point(|&i| new_flat[i * arity] < dk);
@@ -2790,7 +3001,7 @@ fn out_rows_unchanged(
             let r = pr.start + offset as u32;
             let row = &new_flat[ni * arity..(ni + 1) * arity];
             for (c, &v) in row.iter().enumerate() {
-                if l.get(r, c) != v {
+                if prior.cell(r, c) != v {
                     return false;
                 }
             }
@@ -2802,27 +3013,26 @@ fn out_rows_unchanged(
 /// O(N) sorted, deduplicated two-pointer merge of already-sorted `prior` (skipping rows whose `skip_col` is in
 /// `skip_keys`) with already-sorted `new_flat[new_sorted]`.
 fn merge_sorted_rows(
-    prior: Option<&LayerBlock>,
+    prior: Option<&StripeLayers<'_>>,
     skip_col: usize,
     skip_keys: &FxHashSet<i64>,
     new_flat: &[i64],
     new_sorted: &[usize],
     arity: usize,
 ) -> Vec<i64> {
-    let prior_n = prior.map_or(0, LayerBlock::len);
+    let prior_n = prior.map_or(0, StripeLayers::n);
     let mut out = Vec::with_capacity((prior_n + new_sorted.len()) * arity);
-    let Some(prior) = prior else {
+    let Some(l) = prior else {
         for &ni in new_sorted {
             out.extend_from_slice(&new_flat[ni * arity..(ni + 1) * arity]);
         }
         return out;
     };
-    let l = prior.layer();
     let pn = l.n() as u32;
     let mut pi = 0u32;
     let mut ni = 0usize;
     let advance_prior = |pi: &mut u32| {
-        while *pi < pn && skip_keys.contains(&l.get(*pi, skip_col)) {
+        while *pi < pn && skip_keys.contains(&l.cell(*pi, skip_col)) {
             *pi += 1;
         }
     };
@@ -2831,7 +3041,7 @@ fn merge_sorted_rows(
         let n_row = &new_flat[new_sorted[ni] * arity..(new_sorted[ni] + 1) * arity];
         let mut ord = std::cmp::Ordering::Equal;
         for (c, &nv) in n_row.iter().enumerate() {
-            ord = l.get(pi, c).cmp(&nv);
+            ord = l.cell(pi, c).cmp(&nv);
             if ord != std::cmp::Ordering::Equal {
                 break;
             }
@@ -2839,7 +3049,7 @@ fn merge_sorted_rows(
         match ord {
             std::cmp::Ordering::Less => {
                 for c in 0..arity {
-                    out.push(l.get(pi, c));
+                    out.push(l.cell(pi, c));
                 }
                 pi += 1;
                 advance_prior(&mut pi);
@@ -2858,7 +3068,7 @@ fn merge_sorted_rows(
     }
     while pi < pn {
         for c in 0..arity {
-            out.push(l.get(pi, c));
+            out.push(l.cell(pi, c));
         }
         pi += 1;
         advance_prior(&mut pi);
@@ -2878,7 +3088,9 @@ static PENDING_WRITES: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec:
 pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
     let builder = std::thread::Builder::new().name("rerail-memo-layer".into());
     match builder.spawn(move || {
-        let _ = persist_snapshot(&store, args);
+        if let Err(e) = persist_snapshot(&store, args) {
+            eprintln!("rerail: memo layer async persist failed: {e}");
+        }
     }) {
         Ok(handle) => {
             PENDING_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
@@ -3142,5 +3354,139 @@ mod tests {
             .expect("partial entry on OwnFile mismatch");
         assert!(pe_own.rows.contains_key("exported_sym"), "non-OwnFile relation must be reused");
         assert!(!pe_own.outputs.contains_key("finding"), "OwnFile relation must be invalidated");
+    }
+
+    #[test]
+    fn memo_layer_wide_relations_exceeding_max_cols_roundtrip_and_merge() {
+        let (_dir, store) = make_store();
+        let key = layer_key("/repo", &[17u8; 32], Some("main"));
+        let table_tag = [19u8; 32];
+        let s_tag = settings_tag(None);
+        let memo_ids = BTreeMap::from([("wide_diag".to_owned(), [23u8; 32]), ("wide_row".to_owned(), [29u8; 32])]);
+        let ids_dig = memo_ids_digest(&memo_ids);
+        let p_atoms = store.intern_atoms(&["a.py", "b.py"]).expect("paths");
+        let empty_sd = StageDigests::default();
+
+        // 20-column output relation (exceeds `MAX_COLS = 16` -> 2 horizontal stripes) and 18-column row relation.
+        let mut out_types = vec![col::INT; 20];
+        out_types[0] = col::TEXT;
+        out_types[15] = col::TEXT;
+        out_types[19] = col::TEXT;
+
+        let make_entry = |doc_key: i64, tag: &str, base: i64| -> Entry {
+            let mut e = Entry { key: doc_key, nodes: 50, ..Default::default() };
+            e.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![1]));
+            let mut row_vals = Vector::new();
+            for c in 0..18 {
+                row_vals.push(base + c);
+            }
+            e.rows.insert("wide_row".to_owned(), (18, row_vals));
+            let mut rows = Rows::new(out_types.clone());
+            let s0 = format!("{tag}_head");
+            let s15 = format!("{tag}_mid");
+            let s19 = format!("{tag}_tail");
+            let mut cells = Vec::with_capacity(20);
+            for c in 0..20 {
+                match c {
+                    0 => cells.push(Cell::Text(&s0)),
+                    15 => cells.push(Cell::Text(&s15)),
+                    19 => cells.push(Cell::Text(&s19)),
+                    _ => cells.push(Cell::Int(base + c as i64)),
+                }
+            }
+            rows.push(&cells);
+            e.outputs.insert("wide_diag".to_owned(), (Vector::new(), rows));
+            e
+        };
+
+        let mut col1 = MemoLayerCollector::default();
+        col1.record_entry(&store, 1, Content::Stored(SourceId(1)), None, "a.py", Some(p_atoms[0]), 0, &make_entry(1, "d1", 100), &[], &|_| false, None);
+        col1.record_entry(&store, 2, Content::Stored(SourceId(2)), None, "b.py", Some(p_atoms[1]), 0, &make_entry(2, "d2", 200), &[], &|_| false, None);
+        assert!(persist_snapshot(
+            &store,
+            PersistArgs {
+                key,
+                table_tag,
+                settings_tag: s_tag,
+                memo_ids_digest: ids_dig,
+                memo_ids: memo_ids.clone(),
+                prior: None,
+                live_doc_keys: [1, 2].into_iter().collect(),
+                collector: col1,
+                chunk_collectors: Vec::new(),
+                probe_specs: Vec::new(),
+                now_exports: Vec::new(),
+                probe_phased: BTreeMap::new(),
+                probe_blocks: BTreeMap::new(),
+            },
+        )
+        .expect("persist wide snapshot"));
+        store.written().expect("drain");
+
+        let loaded = LoadedMemoLayer::open_and_invalidate(&store, key, &table_tag, &ids_dig, &BTreeMap::new(), &BTreeMap::new(), &empty_sd)
+            .expect("open wide layer");
+        assert_eq!(loaded.outputs.len(), 1);
+        assert_eq!(loaded.outputs[0].extra_blocks.len(), 1, "20-col output must split into 2 stripes");
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(loaded.rows[0].extra_blocks.len(), 1, "18-col row must split into 2 stripes");
+
+        let hit_keys: FxHashSet<i64> = [1, 2].into_iter().collect();
+        let decoded = loaded.collect_outputs(&hit_keys, &store.atoms_handle()).expect("collect wide outputs");
+        let (_, d_rows) = decoded.get("wide_diag").expect("wide_diag decoded");
+        assert_eq!(d_rows.len(), 2);
+        assert_eq!(d_rows.cell(0, 0), Cell::Text("d1_head"));
+        assert_eq!(d_rows.cell(0, 15), Cell::Text("d1_mid"));
+        assert_eq!(d_rows.cell(0, 19), Cell::Text("d1_tail"));
+        assert_eq!(d_rows.cell(1, 14), Cell::Int(214));
+        assert_eq!(d_rows.cell(1, 19), Cell::Text("d2_tail"));
+
+        let exp_cols = loaded.collect_export_columns(&hit_keys, &["wide_row".to_owned()].into_iter().collect());
+        assert_eq!(exp_cols.len(), 1);
+        assert_eq!(exp_cols[0].1, 18);
+        assert_eq!(exp_cols[0].2[17].as_ref().unwrap().as_slice(), &[117, 217]);
+
+        // Incremental merge updating doc 1 while preserving doc 2 across stripes.
+        let mut col2 = MemoLayerCollector::default();
+        col2.record_entry(&store, 1, Content::Stored(SourceId(11)), None, "a.py", Some(p_atoms[0]), 0, &make_entry(1, "d1_new", 300), &[], &|_| false, None);
+        assert!(persist_snapshot(
+            &store,
+            PersistArgs {
+                key,
+                table_tag,
+                settings_tag: s_tag,
+                memo_ids_digest: ids_dig,
+                memo_ids: memo_ids.clone(),
+                prior: Some(loaded),
+                live_doc_keys: [1, 2].into_iter().collect(),
+                collector: col2,
+                chunk_collectors: Vec::new(),
+                probe_specs: Vec::new(),
+                now_exports: Vec::new(),
+                probe_phased: BTreeMap::new(),
+                probe_blocks: BTreeMap::new(),
+            },
+        )
+        .expect("persist wide update"));
+        store.written().expect("drain");
+
+        let reopened = LoadedMemoLayer::open_and_invalidate(&store, key, &table_tag, &ids_dig, &BTreeMap::new(), &BTreeMap::new(), &empty_sd)
+            .expect("reopen wide layer after merge");
+        let full1 = reopened.full_entry_for_doc(1, i64::from(p_atoms[0]), &store.atoms_handle()).expect("full doc 1");
+        let (_, r1) = full1.outputs.get("wide_diag").expect("wide_diag doc 1");
+        assert_eq!(r1.cell(0, 0), Cell::Text("d1_new_head"));
+        assert_eq!(r1.cell(0, 19), Cell::Text("d1_new_tail"));
+        let full2 = reopened.full_entry_for_doc(2, i64::from(p_atoms[1]), &store.atoms_handle()).expect("full doc 2");
+        let (_, r2) = full2.outputs.get("wide_diag").expect("wide_diag doc 2");
+        assert_eq!(r2.cell(0, 0), Cell::Text("d2_head"));
+        assert_eq!(r2.cell(0, 19), Cell::Text("d2_tail"));
+    }
+
+    #[test]
+    fn block_rows_digest_matches_rel_rows_digest() {
+        let (_dir, store) = make_store();
+        let blk = make_block_layer(&store, &[("m_b", "sym_2", 20), ("m_a", "sym_1", 10)], None);
+        let atoms = store.atoms_handle();
+        let vals = blk.to_values(&atoms);
+        assert_eq!(memo::block_rows_digest(&blk, &atoms), memo::rel_rows_digest(&vals));
     }
 }

@@ -73,4 +73,4 @@ mod tests;
 /// `bootstrap-l0.rerail`: the reader of rules (P2) and the rule that orders the bootstrap's modules.
 pub const L0: &str = include_str!("../rerail/bootstrap-l0.rerail");
 /// l0's rules: 20 that read a K0 tape into K-form (7 of them a function's call, R13) and `k_order`.
-pub const L0_RULES: usize = 21;
+pub const L0_RULES: usize = 39;

@@ -5,6 +5,15 @@
 
 use super::*;
 
+/// Whether `(...)` in C++ holds a parameter list, initializer arguments, or an ambiguous default
+/// followed by `,` (where `optional_parameter_declaration` can absorb the rest as a comma expr).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Params {
+    Yes,
+    No,
+    Ambiguous,
+}
+
 /// A declarator family: the rule kinds its declarators are read by, and the supertype they are in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Fam {
@@ -342,29 +351,41 @@ impl<'a> P<'a> {
     pub(super) fn declaration_item(&mut self, level: Level, parent: K) -> R<()> {
         let t = self.tok();
         if t.word == w::TYPEDEF || t.word == w::U_EXTENSION_U && self.is_word_at(1, w::TYPEDEF) {
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
             self.type_definition()?;
             return Ok(());
         }
         if t.word == w::EXTERN && self.kind_at(1) == T::Str {
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
             return self.linkage();
         }
         let _ = level;
         let start = self.tok().start;
         self.flush(start);
         let first = self.w.len();
-        let ty = self.specifiers(K::Declaration)?;
+        let spec = self.specifiers_ex(K::Declaration)?;
         if self.peek() == T::Semi {
-            let Some(ty) = ty else { return self.refuse() };
-            // `_empty_declaration`: the type (no field) and the `;`, the parent's.
+            if parent == K::LabeledStatement {
+                return self.refuse();
+            }
+            let Some((ty, has_mods)) = spec else { return self.refuse() };
+            // `_empty_declaration`: strictly `type_specifier ';'` (no modifiers before or after).
+            if has_mods {
+                return self.refuse();
+            }
             self.rekey(ty, BARE.with_ctx(Ctx::Type));
             self.tk(parent, K::TSemi)?;
             return Ok(());
         }
-        if ty.is_none() {
+        if spec.is_none() {
             return self.refuse();
         }
         let n = self.insert_at(first, start, K::Declaration, BARE);
-        self.declarators(n, true)?;
+        self.declarators(n, parent != K::LabeledStatement)?;
         self.close(n);
         Ok(())
     }
@@ -542,13 +563,21 @@ impl<'a> P<'a> {
 
     /// `_declaration_specifiers`: modifiers, the type (`type:`), modifiers. The type's node, where
     /// one was read.
-    pub(super) fn specifiers(&mut self, _parent: K) -> R<Option<usize>> {
+    pub(super) fn specifiers(&mut self, parent: K) -> R<Option<usize>> {
+        Ok(self.specifiers_ex(parent)?.map(|(ty, _)| ty))
+    }
+
+    /// Like [`Self::specifiers`], also reporting whether any modifier appeared before or after the
+    /// type specifier.
+    fn specifiers_ex(&mut self, _parent: K) -> R<Option<(usize, bool)>> {
         let mut ty = None;
+        let mut has_mods = false;
         loop {
             let t = self.tok();
             match t.kind {
                 T::Name => {}
                 T::LBracket if self.kind_at(1) == T::LBracket => {
+                    has_mods = true;
                     self.attribute_declaration()?;
                     continue;
                 }
@@ -560,12 +589,14 @@ impl<'a> P<'a> {
                     ty = Some(at);
                     continue;
                 }
-                _ => return Ok(ty),
+                _ => return Ok(ty.map(|at| (at, has_mods))),
             }
             let c = t.word;
             if self.cpp && c == w::VIRTUAL {
+                has_mods = true;
                 self.leaf(K::Tvirtual, f::NONE, C_NONE)?;
             } else if self.cpp && c == w::EXPLICIT {
+                has_mods = true;
                 let n = self.open(K::ExplicitFunctionSpecifier, f::NONE, C_NONE);
                 self.kw(K::ExplicitFunctionSpecifier, w::EXPLICIT)?;
                 self.close(n);
@@ -576,16 +607,24 @@ impl<'a> P<'a> {
                 }
                 ty = Some(at);
             } else if is_storage(c) && !(self.cpp && c == w::AUTO) {
+                has_mods = true;
                 let n = self.open(K::StorageClassSpecifier, f::NONE, C_NONE);
                 self.kw_any(K::StorageClassSpecifier)?;
                 self.close(n);
             } else if self.is_qualifier_word(c) || matches!(c, w::ALIGNAS | w::ALIGNAS_) {
+                has_mods = true;
                 self.qualifier()?;
             } else if matches!(c, w::U_ATTRIBUTE_U | w::U_ATTRIBUTE) {
+                has_mods = true;
                 self.attribute_specifier()?;
             } else if c == w::U_DECLSPEC {
+                has_mods = true;
                 self.declspec()?;
             } else if is_ms_call(c) {
+                if ty.is_none() {
+                    return self.refuse();
+                }
+                has_mods = true;
                 let m = self.open(K::MsCallModifier, f::NONE, C_NONE);
                 self.kw_any(K::MsCallModifier)?;
                 self.close(m);
@@ -598,7 +637,7 @@ impl<'a> P<'a> {
             } else if ty.is_some() && is_sized(c) {
                 return self.refuse();
             } else {
-                return Ok(ty);
+                return Ok(ty.map(|at| (at, has_mods)));
             }
         }
     }
@@ -1088,8 +1127,8 @@ impl<'a> P<'a> {
                     Fam::Type => (K::ReferenceDeclarator, K::ReferenceTypeDeclarator),
                     Fam::Abstract => (K::AbstractReferenceDeclarator, K::AbstractReferenceDeclarator),
                 };
-                // `T &... args`: a variadic reference, in no supertype.
-                let variadic = fam == Fam::Decl && self.kind_at(1) == T::DotDotDot;
+                // `T &... args`: a variadic reference, in no supertype (only in variadic parameter context).
+                let variadic = fam == Fam::Decl && s.ctx == Ctx::Bare && self.kind_at(1) == T::DotDotDot;
                 let n = if variadic { self.open(kind, s.field, C_NONE) } else { self.open_in(kind, s) };
                 let k = punct(t.kind).expect("a reference");
                 self.tk(if variadic { K::VariadicReferenceDeclarator } else { rule }, k)?;
@@ -1103,7 +1142,7 @@ impl<'a> P<'a> {
                 self.close(n);
                 return Ok(n);
             }
-            T::DotDotDot if self.cpp && fam == Fam::Decl => {
+            T::DotDotDot if self.cpp && fam == Fam::Decl && s.ctx == Ctx::Bare => {
                 let n = self.variadic_declarator_in(s.field)?;
                 return Ok(n);
             }
@@ -1224,8 +1263,14 @@ impl<'a> P<'a> {
             match self.peek() {
                 T::LParen if self.cpp => {
                     // `T x(a + 1)`: an initializer's arguments, no parameters.
-                    if fam == Fam::Decl && !self.params_ahead() {
-                        return Ok(d);
+                    // `T x(a = b, 1c)`: `b, 1c` can parse as a `comma_expression` default value in
+                    // `optional_parameter_declaration`, so refuse instead of emitting `init_declarator`.
+                    if fam == Fam::Decl {
+                        match self.params_ahead() {
+                            Params::Yes => {}
+                            Params::No => return Ok(d),
+                            Params::Ambiguous => return self.refuse(),
+                        }
                     }
                     let kind = fam.kind(K::FunctionDeclarator);
                     let n = self.wrap(d, kind, s, inner);
@@ -1306,27 +1351,31 @@ impl<'a> P<'a> {
     /// Whether the parentheses ahead hold parameters (a function declarator's), not an
     /// initializer's arguments: each item starts as a type does and holds no operator or literal
     /// outside brackets (before a default's `=`).
-    fn params_ahead(&mut self) -> bool {
+    fn params_ahead(&mut self) -> Params {
         let split = self.in_pointer;
         self.params_at_with(0, split)
     }
 
     /// `params_ahead` for the parentheses at token `k`.
     pub(super) fn params_at(&mut self, k: usize) -> bool {
-        self.params_at_with(k, false)
+        self.params_at_with(k, false) == Params::Yes
     }
 
     /// `params_at`, where `split` says the parse has forked before the first word (so a literal's
     /// word reads as a type's name there too).
-    fn params_at_with(&mut self, k: usize, split: bool) -> bool {
-        let Some(e) = self.paren_end(k) else { return false };
+    fn params_at_with(&mut self, k: usize, split: bool) -> Params {
+        let Some(e) = self.paren_end(k) else { return Params::No };
         if e == k + 1 {
-            return true;
+            return Params::Yes;
         }
         let mut j = k + 1;
         let mut item_start = true;
         let mut depth = 0usize;
         let mut default = false;
+        // Whether an earlier item had `=`: a later non-parameter item (e.g. `int x(a = b, 1c);`)
+        // can still parse as a `comma_expression` inside `optional_parameter_declaration`'s default.
+        let mut had_default = false;
+        let fail = |had_default: bool| if had_default { Params::Ambiguous } else { Params::No };
         // The item's names (a qualified name's parts as one): a `*` or `&` after two is an
         // operator's (`a * b`).
         let mut names = 0usize;
@@ -1354,25 +1403,25 @@ impl<'a> P<'a> {
                     _ => false,
                 };
                 if !ok {
-                    return false;
+                    return fail(had_default);
                 }
             }
             // A parenthesized group after a type's name at the parameters' depth: a function
             // type's parameters (`T(U, V)`), themselves parameters; `(*f)` is a declarator.
             // A parenthesized declarator (`T (&x)`) loses tree-sitter's tie (its precedence -10).
             if depth == 0 && !default && !hard && tie && t.kind == T::LParen && j > k + 1 && matches!(self.kind_at(j - 1), T::Name | T::Gt) && self.paren_declarator_group(j) {
-                return false;
+                return fail(had_default);
             }
             if depth == 0 && !default && t.kind == T::LParen && j > k + 1 && matches!(self.kind_at(j - 1), T::Name | T::Gt) && !self.paren_declarator_group(j) {
-                if !self.params_at_with(j, true) {
-                    return false;
+                if self.params_at_with(j, true) != Params::Yes {
+                    return fail(had_default);
                 }
                 j = self.paren_end(j).expect("balanced") + 1;
                 continue;
             }
             // `{` at the parameters' depth is an initializer's (`T x(U{})`).
             if t.kind == T::LBrace && depth == 0 && !default {
-                return false;
+                return fail(had_default);
             }
             match t.kind {
                 T::LParen | T::LBracket | T::LBrace => depth += 1,
@@ -1384,7 +1433,7 @@ impl<'a> P<'a> {
                             j = g + 1;
                             continue;
                         }
-                        None => return false,
+                        None => return fail(had_default),
                     }
                 }
                 T::Comma if depth == 0 => {
@@ -1394,22 +1443,25 @@ impl<'a> P<'a> {
                 }
                 T::Name if depth == 0 && !default && !self.reserved(t.word) => names += 1,
                 T::ColonColon if depth == 0 && !default => names = names.saturating_sub(1),
-                T::Star | T::Amp | T::AmpAmp if depth == 0 && !default && names >= 2 => return false,
-                T::Eq if depth == 0 => default = true,
+                T::Star | T::Amp | T::AmpAmp if depth == 0 && !default && names >= 2 => return fail(had_default),
+                T::Eq if depth == 0 => {
+                    default = true;
+                    had_default = true;
+                }
                 _ if depth == 0 && !default => {
                     let bad = matches!(
                         t.kind,
                         T::Number | T::Str | T::Char | T::RawStr | T::Dot | T::Arrow | T::Plus | T::Minus | T::Slash | T::Percent | T::Bang | T::Question | T::Pipe | T::PipePipe | T::Caret | T::EqEq | T::Ne | T::Gt | T::Ge | T::Le | T::LtLt | T::GtGt | T::PlusPlus | T::MinusMinus | T::Tilde
                     );
                     if bad {
-                        return false;
+                        return fail(had_default);
                     }
                 }
                 _ => {}
             }
             j += 1;
         }
-        true
+        Params::Yes
     }
 
     /// Whether the parentheses at token `k` hold a declarator alone: `(*f)`, `(&a)[3]`'s `(&a)`,

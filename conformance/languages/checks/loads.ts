@@ -1,8 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { RrDescription, RuleMode } from "../../../src/engine/index.js";
-import { inScope } from "../../rerail-pack-rules.js";
 import type { Check } from "./check.js";
 import type { CompiledPolicy, Engine } from "./engine.js";
 
@@ -79,9 +77,6 @@ export function loadAsBundled(engine: Engine, scratch: string, packId: string, r
   }
 }
 
-/** Why a port must apply to a file type: upstream lints it. */
-export const PORT_OUT_OF_SCOPE = "gates.yaml declares upstream lints that file type (upstream.lints); widen the rule's scope, or narrow the tool-pack with rerail.in_scope or the port with its lints in conformance.json";
-
 /**
  * loads: the shipped bytes parse, pass rerail's own schema, compile on this checkout's engine both as written and in
  * the stable form the rule catalog compiles, load through rerail's bundled-rule loader, and apply to every path of
@@ -95,7 +90,7 @@ export function loadsGate(
   packId: string,
   scratch: string,
   linted: readonly string[],
-  outOfScope = PORT_OUT_OF_SCOPE,
+  outOfScope = "gates.yaml declares upstream lints that file type (upstream.lints); widen the rule's scope, or narrow the tool-pack with rerail.in_scope or the port with its lints in conformance.json",
 ): LoadsResult {
   const checks: Check[] = [];
   let document: Record<string, unknown>;
@@ -155,43 +150,4 @@ export function loadsGate(
     detail: linted.length === 0 ? "names no file it must apply to" : missed.length === 0 ? `applies to ${linted.join(", ")}` : `does not apply to ${missed.join(", ")}: ${outOfScope}`,
   });
   return { checks, compiled, document, ...(schema.success ? { resolved: schema.data as Record<string, unknown> } : {}) };
-}
-
-/** What a pack states of a port written in `.rerail`: its id (pack.json's and conformance.json's), the mode pack.json starts it in, and the upstream rule it ports. */
-export interface RerailPort {
-  id: string;
-  mode?: RuleMode | undefined;
-  upstreamRule: string;
-}
-
-/**
- * loads, for a port written in `.rerail` (R13 §7b: logic no regular pattern says): the engine reads and checks the file
- * (`describeRr`, `described`), and a pack's reader takes it as pack.json lists it (`readRulePack`'s refusal,
- * `unsupportedRerailRule`); its policy id is the port's; every code it reports is the upstream rule; and the scope it
- * states admits every path of `linted`, which must name one (as `loadsGate`'s in-scope check asks of a JSON port).
- */
-export function rerailLoadsGate(engine: Engine, described: RrDescription | undefined, port: RerailPort, linted: readonly string[], outOfScope: string): Check[] {
-  if (described === undefined || !described.ok) {
-    return [{ id: "rerail", ok: false, detail: `the engine refuses the .rerail file: ${described === undefined ? "it was not read" : message(described.error)}` }];
-  }
-  const checks: Check[] = [{ id: "rerail", ok: true, detail: "the engine reads and checks the .rerail file (describeRr)" }];
-  const unsupported = engine.rerail.unsupportedRerailRule(described, port.mode);
-  checks.push(unsupported === undefined
-    ? { id: "bundled-load", ok: true, detail: "rerail's pack reader takes it as pack.json lists it (readRulePack)" }
-    : { id: "bundled-load", ok: false, detail: unsupported });
-  checks.push({ id: "identity", ok: described.id === port.id, detail: `pack id ${JSON.stringify(port.id)}, policy id ${JSON.stringify(described.id)}` });
-  const others = described.codes.filter((code) => code !== port.upstreamRule);
-  const codes = described.codes.length > 0 && others.length === 0;
-  checks.push({
-    id: "codes",
-    ok: codes,
-    detail: codes ? `reports the upstream rule's code, ${port.upstreamRule}, alone` : described.codes.length === 0 ? "reports no code" : `reports ${others.join(", ")}, not the upstream rule ${port.upstreamRule}`,
-  });
-  const missed = linted.filter((path) => !inScope(described.scope, path));
-  checks.push({
-    id: "in-scope",
-    ok: linted.length > 0 && missed.length === 0,
-    detail: linted.length === 0 ? "names no file it must apply to" : missed.length === 0 ? `applies to ${linted.join(", ")}` : `does not apply to ${missed.join(", ")}: ${outOfScope}`,
-  });
-  return checks;
 }
