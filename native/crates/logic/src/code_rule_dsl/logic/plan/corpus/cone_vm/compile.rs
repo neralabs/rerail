@@ -571,6 +571,11 @@ pub fn discover_per_file_cones(
             || requests.contains(name)
             || crate::code_rule_dsl::logic::rr::is_request(name)
             || crate::code_rule_dsl::typing::file_local::POSITIONS.contains(&name)
+            // Phase/stage inputs (`phase__rel`, e.g., an asked phase's `q__ask_in`) are keyed per-file in the corpus
+            // memo (`by_path`/`by_key`, decision 0705) by how their Datalog rules join `doc`/keys, and in asked phases
+            // partition round-2 partial hits from held non-ask relations. Absorbing them into a `.form` replaces the
+            // join with `!phase__rel(_, _)`, downgrading memo keying to `All` and breaking partial hits.
+            || name.contains("__")
             || name.contains("ann_host")
             || name.contains("ann_parse")
             || name.starts_with("rr_embed_")
@@ -977,44 +982,74 @@ pub fn discover_per_file_cones(
         None
     };
 
-    let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
-    let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
-    for r in v.rules() {
-        let h = r.head().rel();
-        if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
-            for a in r.reads() {
-                if eligible_rel.contains(&a.rel()) {
-                    if is_trivial_tape_alias(a.rel()) {
-                        outside_trivial.insert(a.rel());
-                    } else {
-                        read_by_outside.insert(a.rel());
+    // A `.form` exit replaces a relation's Datalog rules with `forms::ordering_rule`, which only preserves location
+    // columns for declared `node` or `doc` columns (`ProgramFields::docs`). Exporting an unlocated relation (such as
+    // `asked_at(p: symbol, k: symbol)` or an `rr_any_*` existence projection) as a `.form` exit prevents `Locate`
+    // (decision 0052/0680) from adding a `doc` column to its rules, disabling the per-file memo for the entire phase.
+    // Evict any unlocated relation that would become an exit (along with its SCC) so its rules stay outside the cone
+    // for `Locate` to rewrite, while the located relations it reads become the cone's `.form` exits instead.
+    let form_doc_cols = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(v);
+    let has_form_location = |r: RelId| -> bool {
+        let name = v.rel_name(r);
+        if form_doc_cols.get(name).is_some_and(|ds| !ds.is_empty()) {
+            return true;
+        }
+        v.decl_of(name).is_some_and(|d| d.cols().any(|(_, ty)| v.text(ty) == "node"))
+    };
+    let (read_by_outside, outside_trivial) = loop {
+        let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
+        let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
+        for r in v.rules() {
+            let h = r.head().rel();
+            if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
+                for a in r.reads() {
+                    if eligible_rel.contains(&a.rel()) {
+                        if is_trivial_tape_alias(a.rel()) {
+                            outside_trivial.insert(a.rel());
+                        } else {
+                            read_by_outside.insert(a.rel());
+                        }
                     }
                 }
             }
         }
-    }
-    for n in &about.natives {
-        if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
-            for &dep in &n.reads {
-                if eligible_rel.contains(&dep) {
-                    if is_trivial_tape_alias(dep) {
-                        outside_trivial.insert(dep);
-                    } else {
-                        read_by_outside.insert(dep);
+        for n in &about.natives {
+            if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
+                for &dep in &n.reads {
+                    if eligible_rel.contains(&dep) {
+                        if is_trivial_tape_alias(dep) {
+                            outside_trivial.insert(dep);
+                        } else {
+                            read_by_outside.insert(dep);
+                        }
                     }
                 }
             }
         }
-    }
-    for &o in &outputs {
-        if eligible_rel.contains(&o) {
-            if is_trivial_tape_alias(o) {
-                outside_trivial.insert(o);
-            } else {
-                read_by_outside.insert(o);
+        for &o in &outputs {
+            if eligible_rel.contains(&o) {
+                if is_trivial_tape_alias(o) {
+                    outside_trivial.insert(o);
+                } else {
+                    read_by_outside.insert(o);
+                }
             }
         }
-    }
+        let bad: Vec<RelId> = read_by_outside.iter().copied().filter(|&r| !has_form_location(r)).collect();
+        if bad.is_empty() {
+            break (read_by_outside, outside_trivial);
+        }
+        for r in bad {
+            eligible_rel.remove(&r);
+        }
+        for scc in &strata.sccs {
+            if scc.iter().any(|r| eligible_rel.contains(r)) && !scc.iter().all(|r| eligible_rel.contains(r)) {
+                for r in scc {
+                    eligible_rel.remove(r);
+                }
+            }
+        }
+    };
     if read_by_outside.is_empty() {
         return Vec::new();
     }

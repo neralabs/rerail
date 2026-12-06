@@ -9270,14 +9270,21 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
 
 /// `retain` of rows given flat, `types.len()` cells each (a Rust form's): sorted and their repeats dropped where they
 /// lie, no row a vector of its own.
-pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<()> {
+pub fn retain_cells(conn: impl Scoped, table: &str, cells: Vector<i64>, types: Vec<u8>) -> Result<()> {
+    let _ = retain_cells_count(conn, table, cells, types)?;
+    Ok(())
+}
+
+/// Like `retain_cells`, returning the deduplicated row count without computing column sketches (used for pure-export
+/// form outputs that have no reader inside the current run).
+pub fn retain_cells_count(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<usize> {
     let conn = conn.db();
     let k = types.len();
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
     holds_sorted(conn, table, InRel::of_cells_unsorted_flag(cells, n, types, false));
-    Ok(())
+    Ok(n)
 }
 
 /// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
