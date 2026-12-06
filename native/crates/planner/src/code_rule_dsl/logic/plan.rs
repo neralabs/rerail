@@ -365,9 +365,10 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
         let Some(name) = rel.name.clone() else {
             return Err(anyhow::anyhow!("class executor exit relation has no name"));
         };
-        // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches, and update planner stats
-        // (`live_stats`) so downstream strata see the true row count, NDV, fanout, frequencies, and key sets.
-        let (rec, live) = super::native::component::hold_held(self.db, &name, rel);
+        // Expose zero-copy to any downstream setfix fallback stratum, compute column sketches only when another
+        // stratum in this run reads `name`, and update planner stats (`live_stats`).
+        let need_sketches = !self.unread_exits.contains(&name);
+        let (rec, live) = super::native::component::hold_held_opt(self.db, &name, rel, need_sketches);
         if let Some(r) = super::run::current() {
             r.width.note_rows(&name, rec.n);
         }
@@ -690,6 +691,9 @@ pub struct Run<'a, 'b> {
     keyless: HashSet<String>,
     /// Relations held only by the native set engine (`program`) until `materialize`.
     native_rels: BTreeSet<String>,
+    /// Derived relations never read by any subsequent stratum in this run (`last.get(r) <= j`), so their exit
+    /// publication can skip column sketch and Bloom filter construction.
+    unread_exits: Arc<HashSet<String>>,
     /// The values the run's cross-file cone executors made, by executor and reads (`forms::CrossFormCall::values`),
     /// shared with its strands; held while one is made, so it is made once.
     cone_values: Arc<std::sync::Mutex<Vec<(String, Arc<dyn std::any::Any + Send + Sync>)>>>,
@@ -1340,7 +1344,8 @@ impl<'a> Run<'a, '_> {
         }
         let (n, live) = {
             let _span = super::profile::span(|| "form rows: held".to_owned());
-            component::retain_cells_live(self.db, rel, out.cells, vec![b'i'; width])?
+            let need_sketches = !self.unread_exits.contains(rel);
+            component::retain_cells_live_opt(self.db, rel, out.cells, vec![b'i'; width], need_sketches)?
         };
         self.native_rels.insert(rel.to_owned());
         let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
@@ -3055,6 +3060,7 @@ impl<'a> Run<'a, '_> {
             orders: HashMap::new(),
             keyless: HashSet::new(),
             native_rels: reads.iter().filter(|r| self.native_rels.contains(*r)).cloned().collect(),
+            unread_exits: Arc::clone(&self.unread_exits),
             view_base: self.view_base.clone(),
             spike_bare: Arc::clone(&self.spike_bare),
             demands: Default::default(),
@@ -8945,7 +8951,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let mut unread: BTreeSet<String> = BTreeSet::new();
     let mut prepared_to = 0usize;
     let projections0: HashMap<String, Vec<(usize, i64)>> = super::program_image::analyses::projections(&p0.v).into_iter().map(|(r, eqs)| (p0.v.rel_name(r).to_owned(), eqs)).collect();
-    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, cone_values: Default::default(), view_base: HashMap::new(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
+    let mut run = Run { db: crate::code_rule_dsl::facts::vtab::Db::of(db), model, views: Default::default(), made: HashSet::new(), orders: HashMap::new(), keyless: HashSet::new(), native_rels: adopted, unread_exits: Default::default(), cone_values: Default::default(), view_base: HashMap::new(), specd: None, spike_bare: Default::default(), answer_together: hooks.answer_together.take(), device_views: HashSet::new(), proofs: Default::default(), long: std::sync::OnceLock::new(), class_answers: BTreeMap::new(), class_asked: HashSet::new(), mode_reads: Default::default(), demands: Default::default(), pending: HashMap::new(), why_not: None, projections: Arc::new(projections0), inputs: Arc::new(RunInputs { program: f0.inputs().collect(), added: Default::default() }), versions: Arc::new(body::Versions::of_placed(placed)), version: 0, answer: hooks.answer.take(), texts: hooks.texts.take(), asking: None, why_class: None, answered: BTreeMap::new(), logging: None, answer_logs: HashMap::new(), logs_posted: false, quiet: Default::default() };
     if let Some(p) = maintaining.as_deref().and_then(|m| m.proofs()) {
         let _ = run.proofs.set(p);
     }
@@ -9140,6 +9146,14 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     } else {
         (HashSet::new(), HashMap::new())
     };
+    run.unread_exits = Arc::new(
+        sccs.iter()
+            .enumerate()
+            .flat_map(|(j, scc)| scc.iter().map(move |r| (j, r)))
+            .filter(|&(j, r)| last.get(r).is_none_or(|&l| l <= j))
+            .map(|(_, r)| r.to_owned())
+            .collect(),
+    );
     // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
     // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
     // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.

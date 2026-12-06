@@ -55,6 +55,147 @@ pub fn reset_aot_hits() {
     AOT_HITS.store(0, Ordering::Relaxed);
 }
 
+/// Checks whether EVERY active pipeline in `plan` has a compiled monomorphic chain in `rerail_join_classes::class::BUILT`
+/// (with at least one probe/agg step and all stored scans/probes), so `runner.rs` only skips Tier 2 Cranelift JIT
+/// when `try_run_built` will actually dispatch rather than falling back to the generic interpreter.
+pub fn cone_matches_built(
+    plan: &rerail_exec::pipeline::ConePlan,
+    inputs: &[std::sync::Arc<HeldRel>],
+) -> bool {
+    let mut active_count = 0usize;
+    let mut any_probe = false;
+    let mut expected_names: Vec<&'static str> = Vec::with_capacity(8);
+
+    for p in &plan.pipelines {
+        if p.ops.is_empty() {
+            continue;
+        }
+        active_count += 1;
+        let SinkPlan::Head { out, .. } = &p.sink else {
+            return false;
+        };
+        if out.iter().any(|t| matches!(t, TermPlan::Cat(..))) {
+            return false;
+        }
+        match p.ops.first() {
+            Some(OpPlan::Scan { src: ScanSrc::Input(i), range: None, .. }) => {
+                let rel = &inputs[*i];
+                if rel.view.is_some() || rel.k == 0 {
+                    return false;
+                }
+            }
+            Some(OpPlan::Scan { src: ScanSrc::HeadFull(_) | ScanSrc::HeadDelta(_), range: None, .. }) => {}
+            _ => return false,
+        }
+
+        let mut pipe_has_probe = false;
+        let mut matched_built = false;
+        for allow_by_value in [true, false] {
+            expected_names.clear();
+            expected_names.push("Scan<OneRun>");
+            let mut any_bv = false;
+            let mut ok = true;
+            for op in &p.ops[1..] {
+                match op {
+                    OpPlan::Probe { src, form, keys, range, neg, semi, .. } => {
+                        if keys.is_empty() || (range.is_some() && *neg) {
+                            return false;
+                        }
+                        if let ProbeSrc::Input(i) = *src {
+                            let rel = &inputs[i];
+                            if rel.view.is_some() || rel.k == 0 {
+                                return false;
+                            }
+                        }
+                        pipe_has_probe = true;
+                        let kind_str = if *neg { "Anti" } else if *semi { "Semi" } else { "Probe" };
+                        let form_name = if range.is_some() {
+                            "Ranged"
+                        } else if allow_by_value
+                            && keys.len() == 1
+                            && let ProbeSrc::Input(i) = *src
+                            && inputs[i].ndead == 0
+                            && *form == Form::ByValue
+                        {
+                            any_bv = true;
+                            "ByValue"
+                        } else {
+                            "Search<KeyLed>"
+                        };
+                        expected_names.push(match (kind_str, form_name) {
+                            ("Probe", "ByValue") => "Probe<ByValue>",
+                            ("Probe", "Search<KeyLed>") => "Probe<Search<KeyLed>>",
+                            ("Probe", "Ranged") => "Probe<Ranged>",
+                            ("Semi", "ByValue") => "Semi<ByValue>",
+                            ("Semi", "Search<KeyLed>") => "Semi<Search<KeyLed>>",
+                            ("Semi", "Ranged") => "Semi<Ranged>",
+                            ("Anti", "ByValue") => "Anti<ByValue>",
+                            ("Anti", "Search<KeyLed>") => "Anti<Search<KeyLed>>",
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        });
+                    }
+                    OpPlan::Agg { kind, src, form, keys, .. } => {
+                        if keys.is_empty()
+                            || !matches!(kind, AggKind::Count | AggKind::Min | AggKind::Max | AggKind::Sum)
+                        {
+                            return false;
+                        }
+                        if let ProbeSrc::Input(i) = *src {
+                            let rel = &inputs[i];
+                            if rel.view.is_some() || rel.k == 0 {
+                                return false;
+                            }
+                        }
+                        pipe_has_probe = true;
+                        let form_name = if allow_by_value
+                            && keys.len() == 1
+                            && let ProbeSrc::Input(i) = *src
+                            && inputs[i].ndead == 0
+                            && *form == Form::ByValue
+                        {
+                            any_bv = true;
+                            "ByValue"
+                        } else {
+                            "Search<KeyLed>"
+                        };
+                        expected_names.push(match form_name {
+                            "ByValue" => "Agg<ByValue>",
+                            "Search<KeyLed>" => "Agg<Search<KeyLed>>",
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        });
+                    }
+                    OpPlan::Eq { .. } | OpPlan::Ne { .. } | OpPlan::Lt { .. } | OpPlan::Doc { .. } => {
+                        expected_names.push("Filter");
+                    }
+                    OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => {
+                        expected_names.push("Map");
+                    }
+                    _ => return false,
+                }
+            }
+            if ok && built(&expected_names) {
+                matched_built = true;
+                break;
+            }
+            if !any_bv {
+                break;
+            }
+        }
+        if !matched_built || !pipe_has_probe {
+            return false;
+        }
+        any_probe = true;
+    }
+
+    active_count > 0 && any_probe
+}
+
 #[derive(Clone, Copy)]
 enum ProbePlanKind {
     ByValue { inp_idx: usize, key_col: u16 },

@@ -567,42 +567,11 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
             return Ok(Ran::Done);
         }
         // 2) Cranelift Tier 2 `compile_cone` (takes `*mut JitConeVtable`) when all scanned root inputs are stored rows.
-        //    When AOT `BUILT` is enabled, keep probe-only cones (whether single- or multi-pipeline, including diamonds
-        //    with no `Stream` / `Func` / `InSet` / `TapeAxis` / `AstMatch`) on monomorphic AOT `BUILT` + batched
-        //    `HeldView` probes so Tier 2 JIT never pays compile or vtable-trampoline overhead where AOT already wins.
-        //    Skip dead empty pipelines left behind when a streamed consumer was inlined.
-        let mut active_count = 0usize;
-        let mut any_probe = false;
-        let mut all_aot_friendly = true;
-        for p in &plan.pipelines {
-            if p.ops.is_empty() {
-                continue;
-            }
-            active_count += 1;
-            if !matches!(p.sink, SinkPlan::Head { .. }) {
-                all_aot_friendly = false;
-                continue;
-            }
-            let mut pipe_has_probe = false;
-            for op in &p.ops[1..] {
-                match op {
-                    OpPlan::Probe { .. } => pipe_has_probe = true,
-                    OpPlan::Func { .. }
-                    | OpPlan::InSet { .. }
-                    | OpPlan::TapeAxis { .. }
-                    | OpPlan::AstMatch { .. } => {
-                        all_aot_friendly = false;
-                    }
-                    _ => {}
-                }
-            }
-            if pipe_has_probe {
-                any_probe = true;
-            } else {
-                all_aot_friendly = false;
-            }
-        }
-        let prefer_aot = crate::aot::is_enabled() && active_count > 0 && any_probe && all_aot_friendly;
+        //    When AOT `BUILT` is enabled, keep cones whose active pipelines ALL match a compiled `BUILT` chain on
+        //    monomorphic AOT; any cone missing a `BUILT` chain proceeds to Cranelift Tier 2 JIT instead of falling back
+        //    to the generic interpreter!
+        let active_count = plan.pipelines.iter().filter(|p| !p.ops.is_empty()).count();
+        let prefer_aot = crate::aot::is_enabled() && crate::aot::cone_matches_built(plan, &inputs);
         let all_stored = !prefer_aot
             && active_count > 0
             && plan.pipelines.iter().filter(|p| !p.ops.is_empty()).all(|p| match p.ops.first() {

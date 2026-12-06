@@ -216,6 +216,14 @@ pub enum Op {
     OpAtOfNode { node_reg: u8, idx_src: RegOrConst, sym_bind: ColBind },
     /// Negated `!op_at(node_reg, idx_src, sym_src)`.
     AntiOpAt { node_reg: u8, idx_src: RegOrConst, sym_src: Option<RegOrConst> },
+    /// `str(node_reg, sym_bind)` -> per-node `rr_node_str` read + bind/check without interning on check.
+    StrOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!str(node_reg, sym_src)`.
+    AntiStrOfNode { node_reg: u8, sym_src: Option<RegOrConst> },
+    /// `value(node_reg, sym_bind)` -> per-node `rr_node_value` read + bind/check without interning on check.
+    ValueOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!value(node_reg, sym_src)`.
+    AntiValueOfNode { node_reg: u8, sym_src: Option<RegOrConst> },
     /// `field(parent, field_id, child)` when `parent` is bound (scans tiny `tape.children(parent)` slice!).
     FieldFromParent { parent_reg: u8, field_id: Option<u16>, field_bind: ColBind, child_bind: ColBind },
     /// `field(parent, field_id, child)` when `child` is bound (O(1): `tape.field_id[c]` and `tape.par[c]`!).

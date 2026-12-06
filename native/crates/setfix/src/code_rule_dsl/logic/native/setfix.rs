@@ -1270,7 +1270,11 @@ impl Lat {
 /// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns), its live rows counted, each column by its
 /// statistic's hash (`with_stat_hash`: its texts' where `syms` says it holds symbols as atoms).
 fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
-    let mut sketches = vec![Sketch::default(); k];
+    if n == 0 || k == 0 {
+        return Vec::new();
+    }
+    let live_est = n.max(1);
+    let mut sketches: Vec<Sketch> = (0..k).map(|_| Sketch::expecting(live_est)).collect();
     for (c, sk) in sketches.iter_mut().enumerate() {
         with_stat_hash(syms.get(c) == Some(&true), |stat| {
             for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
@@ -1280,6 +1284,7 @@ fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> 
     }
     for (c, sk) in sketches.iter_mut().enumerate() {
         sk.grow(|| (0..n as u32).map(|id| rows.value(id, k, c)));
+        sk.fit();
     }
     sketches
 }
@@ -9154,14 +9159,25 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
 pub fn hold_held(
     conn: impl Scoped,
     table: &str,
+    rel: rerail_exec::plan_at::held::HeldRel,
+) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
+    hold_held_opt(conn, table, rel, true)
+}
+
+/// Like [`hold_held`], but skips column sketch and Bloom filter construction when `!need_sketches`
+/// (exit-only relations never read by any subsequent stratum in the run) or when `n == 0`.
+pub fn hold_held_opt(
+    conn: impl Scoped,
+    table: &str,
     mut rel: rerail_exec::plan_at::held::HeldRel,
+    need_sketches: bool,
 ) -> (Arc<rerail_exec::plan_at::held::HeldRel>, Live) {
     let conn = conn.db();
     let _ = symbols(conn);
     let k = rel.k;
     let n = rel.n;
     let (types, syms) = split_types(&rel.types);
-    let sketches = if rel.view.is_none() {
+    let sketches = if need_sketches && n > 0 && rel.view.is_none() {
         sketches_of(&syms, &rel.rows, k, n, &rel.dead)
     } else {
         Vec::new()
@@ -9283,14 +9299,21 @@ pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, type
 /// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
 /// relation's `Live` statistics directly — avoiding a redundant `stated_sorted` pass and a full `measured()` HashMap
 /// pass over every column on form outputs.
-pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+pub fn retain_cells_live(conn: impl Scoped, table: &str, cells: Vector<i64>, types: Vec<u8>) -> Result<(usize, Live)> {
+    retain_cells_live_opt(conn, table, cells, types, true)
+}
+
+/// Like [`retain_cells_live`], but skips column sketch and Bloom filter construction when `!need_sketches`
+/// (exit-only relations never read by any subsequent stratum in the run) or when `n == 0`.
+pub fn retain_cells_live_opt(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>, need_sketches: bool) -> Result<(usize, Live)> {
     let conn = conn.db();
     let k = types.len();
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    let mut sketches: Vec<Sketch> = Vec::with_capacity(k);
-    if n > 0 {
+    let mut sketches: Vec<Sketch> = Vec::new();
+    if need_sketches && n > 0 {
+        sketches.reserve(k);
         let flat = cells.as_slice();
         // Column 0 is already sorted by `sort_cells`: count exact NDV in one unhashed pass, pre-size the bloom
         // filter once (`Sketch::expecting(2 * ndv)` — zero `grow()` pass!), and hash each distinct run once via
@@ -9344,8 +9367,6 @@ pub fn retain_cells_live(conn: impl Scoped, table: &str, mut cells: Vector<i64>,
             sk.fit();
             sketches.push(sk);
         }
-    } else {
-        sketches.resize_with(k, Sketch::default);
     }
     let live = live_from(n, n, &sketches);
     let mut rel = InRel::of_cells_unsorted_flag(cells, n, types, false);

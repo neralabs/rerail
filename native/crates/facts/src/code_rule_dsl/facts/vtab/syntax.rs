@@ -3522,8 +3522,12 @@ impl Batch {
                 Shape::T => t_value(TRel::Str, dialect.class(f, x), f, dialect, x),
             },
             "rr_node_value" => {
-                let atom = *tape_rows::values(self, doc_idx)?.get(local as usize)?;
-                if atom == NONE { None } else { self.atoms.value(atom).ok().flatten() }
+                if dialect.values {
+                    let atom = *tape_rows::values_for_doc(self, doc_idx)?.get(local as usize)?;
+                    if atom == NONE { None } else { self.atoms.value(atom).ok().flatten() }
+                } else {
+                    core_rr::node_literal_value(f, dialect, x)
+                }
             }
             "rr_node_op_at" => {
                 let i = usize::try_from(arg?).ok();

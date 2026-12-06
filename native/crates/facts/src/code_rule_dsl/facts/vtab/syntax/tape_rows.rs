@@ -152,12 +152,21 @@ pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
 /// (`derive`, and `value_any`'s first ask); `None` for a document W reads no values of (`Batch::valued`), or where a
 /// value could not be interned: its entry's run stays empty, which the device reads as unheld.
 pub(super) fn values(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
+    batch.valued.get(doc)?.as_ref()?;
+    values_for_doc(batch, doc)
+}
+
+/// Like [`values`], but checks `Dialect::values` directly so `cone_vm` can evaluate `value(n, v)` on demand
+/// even when `rr_value_req` has been absorbed and dropped from the batch projection.
+pub(super) fn values_for_doc(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
     const _: () = assert!(NONE == rerail_clif::view_reads::NO_ROW);
     let p = &batch.docs[doc];
     p.derived
         .values
         .get_or_init(|| {
-            batch.valued.get(doc)?.as_ref()?;
+            if !batch.dialects.get(p.tag()).is_some_and(|d| d.values) {
+                return None;
+            }
             let mut found: Vec<(u32, String)> = Vec::new();
             if let (Some(reader), Some((tape, file))) = (crate::code_rule_dsl::facts::core::value_reader(), &batch.docs.input(doc).tape) {
                 reader.values(&super::in_batch(tape, batch.docs.cache()), file.as_ref(), true, false, &mut |followed, ordinal, v, _| {

@@ -147,7 +147,7 @@ impl Switches {
             row_programs: !setting(|| std::env::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()),
             view_tests: setting(|| std::env::var("RERAIL_VIEW_TESTS").map_or(true, |v| v != "off")),
             keyed: setting(|| std::env::var("RERAIL_KEYED_BATCH").map_or(true, |v| v != "off")),
-            latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+            latest: !setting(|| std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off")),
             by_value: setting(|| std::env::var("RERAIL_INDEX_AHEAD").map_or(true, |v| v != "off"))
                 && setting(|| std::env::var("RERAIL_BY_VALUE").map_or(true, |v| v != "off")),
         }

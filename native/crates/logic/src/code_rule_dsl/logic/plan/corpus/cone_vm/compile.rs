@@ -14,7 +14,22 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn is_tape_pred(name: &str) -> bool {
     matches!(
         name,
-        "kind" | "field" | "child" | "node" | "node_order" | "text" | "name" | "op_at" | "docof" | "within" | "precedes" | "split_dot" | "host_node"
+        "kind"
+            | "field"
+            | "child"
+            | "node"
+            | "node_order"
+            | "text"
+            | "node_text"
+            | "name"
+            | "str"
+            | "value"
+            | "op_at"
+            | "docof"
+            | "within"
+            | "precedes"
+            | "split_dot"
+            | "host_node"
     ) || is_transduced_ks_pred(name)
 }
 
@@ -308,7 +323,7 @@ fn infer_doc_pin_cols(v: &Version) -> FxHashMap<String, Vec<usize>> {
         }
     };
     // Seed tape predicates and declared node/place/doc columns.
-    for name in ["kind", "node_order", "text", "name", "op_at", "host_node", "op"] {
+    for name in ["kind", "node_order", "text", "node_text", "name", "str", "value", "op_at", "host_node", "op"] {
         add(&mut map, name, 0);
     }
     add(&mut map, "field", 0);
@@ -2214,7 +2229,7 @@ fn infer_slot_types(v: &Version, rule: RuleRef<'_>, rels: &[RelMeta], rel_id_of:
                 if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
                 if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Int); }
             }
-            "text" | "name" => {
+            "text" | "node_text" | "name" | "str" | "value" => {
                 if let Some(s) = args.first().and_then(|t| t.var()) { map.insert(s, ColType::Node); }
                 if let Some(s) = args.get(1).and_then(|t| t.var()) { map.insert(s, ColType::Sym); }
             }
@@ -2713,7 +2728,7 @@ fn lit_cost(
                     let s_b = args.get(1).is_some_and(|t| !matches!(t, TermRef::Wild) && vars_bound(*t));
                     if n_b { Some(6) } else if s_b { Some(85) } else { None }
                 }
-                "name" => {
+                "node_text" | "name" | "str" | "value" => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     n_b.then_some(6)
                 }
@@ -3096,6 +3111,15 @@ fn emit_lit(
                     }
                     Ok(())
                 }
+                "node_text" => {
+                    let n_slot = args[0].var().ok_or("cone_vm: node_text arg0 not var")?;
+                    if !bound.contains(&n_slot) {
+                        return Err("cone_vm: node_text arg0 unbound".into());
+                    }
+                    let sym_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                    ops.push(Op::TextOfNode { node_reg: reg_of[&n_slot], sym_bind });
+                    Ok(())
+                }
                 "name" => {
                     let n_slot = args[0].var().ok_or("cone_vm: name arg0 not var")?;
                     if !bound.contains(&n_slot) {
@@ -3103,6 +3127,24 @@ fn emit_lit(
                     }
                     let sym_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
                     ops.push(Op::NameOfNode { node_reg: reg_of[&n_slot], sym_bind });
+                    Ok(())
+                }
+                "str" => {
+                    let n_slot = args[0].var().ok_or("cone_vm: str arg0 not var")?;
+                    if !bound.contains(&n_slot) {
+                        return Err("cone_vm: str arg0 unbound".into());
+                    }
+                    let sym_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                    ops.push(Op::StrOfNode { node_reg: reg_of[&n_slot], sym_bind });
+                    Ok(())
+                }
+                "value" => {
+                    let n_slot = args[0].var().ok_or("cone_vm: value arg0 not var")?;
+                    if !bound.contains(&n_slot) {
+                        return Err("cone_vm: value arg0 unbound".into());
+                    }
+                    let sym_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                    ops.push(Op::ValueOfNode { node_reg: reg_of[&n_slot], sym_bind });
                     Ok(())
                 }
                 "op_at" => {
@@ -3469,7 +3511,7 @@ fn emit_neg_atom(
             ops.push(Op::CheckNotGuest);
             Ok(())
         }
-        "text" => {
+        "text" | "node_text" => {
             let nr = reg_of[&args[0].var().ok_or("cone_vm: neg text arg0")?];
             let sym_src = match args[1] {
                 TermRef::Wild => None,
@@ -3484,8 +3526,8 @@ fn emit_neg_atom(
             ops.push(Op::AntiText { node_reg: nr, sym_src });
             Ok(())
         }
-        "name" => {
-            let nr = reg_of[&args[0].var().ok_or("cone_vm: neg name arg0")?];
+        "name" | "str" | "value" => {
+            let nr = reg_of[&args[0].var().ok_or("cone_vm: neg node_read arg0")?];
             let sym_src = match args[1] {
                 TermRef::Wild => None,
                 TermRef::Str(sa) => Some(RegOrConst::Const(i64::from(intern_const(v.text(sa))))),
@@ -3494,9 +3536,13 @@ fn emit_neg_atom(
                     let r = hoist_call_to_reg(v, args[1], reg_of, slot_ty, intern_const, next_reg, ops)?;
                     Some(RegOrConst::Reg(r))
                 }
-                _ => return Err("cone_vm: neg name arg1".into()),
+                _ => return Err("cone_vm: neg node_read arg1".into()),
             };
-            ops.push(Op::AntiNodeName { node_reg: nr, sym_src });
+            ops.push(match name {
+                "str" => Op::AntiStrOfNode { node_reg: nr, sym_src },
+                "value" => Op::AntiValueOfNode { node_reg: nr, sym_src },
+                _ => Op::AntiNodeName { node_reg: nr, sym_src },
+            });
             Ok(())
         }
         "op_at" => {
