@@ -122,12 +122,15 @@ pub unsafe fn all(k: &R<4>) -> bool {
 /// Mask `k`'s lanes as bits, lane `j` bit `j`.
 #[inline(always)]
 pub unsafe fn bits(k: &R<4>) -> u32 {
-    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());
-    let mut b = 0u32;
-    for r in 0..4 {
-        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);
-    }
-    b
+    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));
+let u1 = vuzp1q_u16(vreinterpretq_u16_u32(k[2]), vreinterpretq_u16_u32(k[3]));
+let b0 = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));
+let w = vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+let m = vandq_u8(b0, w);
+let p0 = vpaddq_u8(m, m);
+let p1 = vpaddq_u8(p0, p0);
+let p2 = vpaddq_u8(p1, p1);
+vgetq_lane_u16(vreinterpretq_u16_u8(p2), 0) as u32
 }
 
 /// The largest and the least of the lanes of `a`; the largest of those mask `k` has on (0 for one off).
