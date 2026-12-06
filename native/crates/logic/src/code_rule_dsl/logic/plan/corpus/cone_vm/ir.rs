@@ -4,7 +4,9 @@
 use super::store::{AggIndexKey, StoreKind};
 use super::tape::TapeSchema;
 use crate::code_rule_dsl::logic::program_image::CmpOp;
+use crate::code_rule_dsl::logic::strings::Matcher;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 /// Column / register semantic type inside a compiled cone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +73,16 @@ pub enum RegOrConst {
     Const(i64),
 }
 
+/// Wrapper around `Arc<strings::Matcher>` providing `Debug` for `Expr`.
+#[derive(Clone)]
+pub struct CompiledMatcher(pub Arc<Matcher>);
+
+impl std::fmt::Debug for CompiledMatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CompiledMatcher(..)")
+    }
+}
+
 /// Scalar expression tree evaluated on the stack with local registers and local `SymInterner`.
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -94,6 +106,8 @@ pub enum Expr {
     InSymSet(Box<Expr>, Vec<u32>),
     /// String test (`contains`, `prefix`, `suffix`, `glob`, `iglob`, `rx`, `irx`, `equals`, `word`, etc.) returning 1 or 0.
     StrTest { op: String, subject: Box<Expr>, pattern: Box<Expr> },
+    /// Pre-compiled lock-free string test for constant patterns or `@set(...)` (compiled once at `compile_cone` time!).
+    StrTestConst { matcher: CompiledMatcher, subject: Box<Expr> },
     /// General scalar function delegated to `strings::functions::eval(name, texts, nums)`.
     Call {
         name: String,
@@ -139,6 +153,8 @@ pub enum Op {
     ScanText { node_reg: u8, sym_src: RegOrConst },
     /// Scan subtree of bound ancestor `anc_reg` for nodes `n` whose `near_ks[ks][n] == anc_reg`.
     NearestFromAnc { anc_reg: u8, ks: usize, node_reg: u8 },
+    /// Scan all nodes `0..tape.n` with `near_ks[ks][l] != NONE`, binding `node_reg` and `anc_bind`.
+    ScanNearest { ks: usize, node_reg: u8, anc_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_near_child_ks(n, a, c, f)`.
     NearChildFromAnc { anc_reg: u8, ks: usize, node_reg: u8, child_bind: ColBind, field_id: Option<u16>, field_bind: ColBind },
     /// Scan subtree of bound ancestor `anc_reg` for `rr_inside_ks(n, a)` (requires `in_ks(anc_reg, ks)`).
@@ -171,6 +187,8 @@ pub enum Op {
     CheckNotGuest,
     /// `text(node_reg, sym_bind)` -> O(1) source slice + local intern / equality check.
     TextOfNode { node_reg: u8, sym_bind: ColBind },
+    /// Negated `!text(node_reg, sym_src)` -> O(1) check `tape.text(node_reg) != sym_src` (or `false` if wild).
+    AntiText { node_reg: u8, sym_src: Option<RegOrConst> },
     /// `field(parent, field_id, child)` when `parent` is bound (scans tiny `tape.children(parent)` slice!).
     FieldFromParent { parent_reg: u8, field_id: Option<u16>, field_bind: ColBind, child_bind: ColBind },
     /// `field(parent, field_id, child)` when `child` is bound (O(1): `tape.field_id[c]` and `tape.par[c]`!).

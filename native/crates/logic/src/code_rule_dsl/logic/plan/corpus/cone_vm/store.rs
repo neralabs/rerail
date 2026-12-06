@@ -176,25 +176,42 @@ pub enum StoreKind {
     Table,
 }
 
+#[inline]
+fn hash_slice(row: &[i64]) -> u64 {
+    let mut h = FxBuildHasher.build_hasher();
+    for &v in row {
+        h.write_i64(v);
+    }
+    h.finish()
+}
+
 const NO_ROW: u32 = u32::MAX;
+/// Per-node chain length threshold above which `NodeIndexed` promotes to a `HashTable<u32>` for O(1) dedup.
+const NODE_CHAIN_OVERFLOW: usize = 16;
 
 /// Per-document relation storage inside `DocExec`.
 pub struct RelStore {
     pub width: usize,
     pub kind: StoreKind,
+    doc_nodes: usize,
     /// Packed rows (`nrows * width`), always populated for `NodeIndexed` and `Table`, and also maintained as a
     /// `Vec<u32>` list of set node IDs (`node_list`) for `NodeBits` so delta iteration during recursion is O(|delta|)!
     pub rows: Vec<i64>,
     pub node_bits: Vec<u64>,
     pub node_list: Vec<u32>,
-    /// For `NodeIndexed`: head row index per node `0..n`, plus intrusive `next` chain per row.
+    /// For `NodeIndexed`: lazily allocated head row index per node `0..n`, plus intrusive `next` chain per row.
     pub head_by_node: Vec<u32>,
     pub next_row: Vec<u32>,
-    /// Dedup sets: specialized by width for zero-alloc O(1) dedup!
+    /// Nodes whose `head_by_node[n]` is non-empty, enabling O(|touched|) sparse reset across documents!
+    touched_nodes: Vec<u32>,
+    /// Lazy overflow dedup table for `NodeIndexed` (only allocated if a single node's chain exceeds 16 rows)
+    /// and zero-alloc dedup table for `Table` with `width >= 4` (stores `row_id` indexing into `self.rows`).
+    dedup_rows: hashbrown::HashTable<u32>,
+    node_overflow: bool,
+    /// Dedup sets for `StoreKind::Table` widths 1..=3.
     dedup_1: FxHashSet<i64>,
     dedup_2: FxHashSet<(i64, i64)>,
     dedup_3: FxHashSet<(i64, i64, i64)>,
-    dedup_n: FxHashSet<Vec<i64>>,
     /// For 0-arity relations (propositions).
     pub has_empty_row: bool,
     /// Lazy hash indexes by bound key column list.
@@ -205,26 +222,84 @@ pub struct RelStore {
 
 impl RelStore {
     pub fn new(width: usize, kind: StoreKind, doc_nodes: usize) -> Self {
-        let (node_bits, head_by_node) = match kind {
-            StoreKind::NodeBits => (vec![0u64; doc_nodes.div_ceil(64)], Vec::new()),
-            StoreKind::NodeIndexed => (Vec::new(), vec![NO_ROW; doc_nodes]),
-            StoreKind::Table => (Vec::new(), Vec::new()),
-        };
         RelStore {
             width,
             kind,
+            doc_nodes,
             rows: Vec::new(),
-            node_bits,
+            node_bits: Vec::new(),
             node_list: Vec::new(),
-            head_by_node,
+            head_by_node: Vec::new(),
             next_row: Vec::new(),
+            touched_nodes: Vec::new(),
+            dedup_rows: hashbrown::HashTable::new(),
+            node_overflow: false,
             dedup_1: FxHashSet::default(),
             dedup_2: FxHashSet::default(),
             dedup_3: FxHashSet::default(),
-            dedup_n: FxHashSet::default(),
             has_empty_row: false,
             indexes: Vec::new(),
             agg_indexes: FxHashMap::default(),
+        }
+    }
+
+    /// Resets the store for the next document in O(|rows|) time, reusing all backing `Vec` allocations!
+    pub fn reset(&mut self, doc_nodes: usize) {
+        self.doc_nodes = doc_nodes;
+        match self.kind {
+            StoreKind::NodeBits => {
+                if !self.node_list.is_empty() {
+                    if self.node_list.len() * 4 < self.node_bits.len() {
+                        for &n in &self.node_list {
+                            let w = (n >> 6) as usize;
+                            if w < self.node_bits.len() {
+                                self.node_bits[w] = 0;
+                            }
+                        }
+                    } else {
+                        self.node_bits.fill(0);
+                    }
+                    self.node_list.clear();
+                }
+            }
+            StoreKind::NodeIndexed => {
+                if !self.touched_nodes.is_empty() {
+                    if self.touched_nodes.len() * 4 < self.head_by_node.len() {
+                        for &n in &self.touched_nodes {
+                            let ni = n as usize;
+                            if ni < self.head_by_node.len() {
+                                self.head_by_node[ni] = NO_ROW;
+                            }
+                        }
+                    } else {
+                        self.head_by_node.fill(NO_ROW);
+                    }
+                    self.touched_nodes.clear();
+                }
+                self.rows.clear();
+                self.next_row.clear();
+                if self.node_overflow {
+                    self.dedup_rows.clear();
+                    self.node_overflow = false;
+                }
+            }
+            StoreKind::Table => {
+                self.rows.clear();
+                self.has_empty_row = false;
+                match self.width {
+                    0 => {}
+                    1 => self.dedup_1.clear(),
+                    2 => self.dedup_2.clear(),
+                    3 => self.dedup_3.clear(),
+                    _ => self.dedup_rows.clear(),
+                }
+            }
+        }
+        if !self.indexes.is_empty() {
+            self.indexes.clear();
+        }
+        if !self.agg_indexes.is_empty() {
+            self.agg_indexes.clear();
         }
     }
 
@@ -248,24 +323,125 @@ impl RelStore {
         w < self.node_bits.len() && (self.node_bits[w] & (1u64 << (node & 63))) != 0
     }
 
+    #[cold]
+    fn promote_node_dedup(&mut self) {
+        let w = self.width;
+        let nrows = self.rows.len() / w;
+        self.dedup_rows.reserve(nrows + 16, |&id| {
+            let b = id as usize * w;
+            hash_slice(&self.rows[b..b + w])
+        });
+        for id in 0..nrows as u32 {
+            let b = id as usize * w;
+            let h = hash_slice(&self.rows[b..b + w]);
+            self.dedup_rows.insert_unique(h, id, |&other| {
+                let ob = other as usize * w;
+                hash_slice(&self.rows[ob..ob + w])
+            });
+        }
+        self.node_overflow = true;
+    }
+
     /// Inserts a row, returning `true` if it was newly added.
     #[inline]
     pub fn insert(&mut self, row: &[i64]) -> bool {
         if self.kind == StoreKind::NodeBits {
             let n = row[0] as u32;
+            if (n as usize) >= self.doc_nodes {
+                return false;
+            }
             let w = (n >> 6) as usize;
+            let need = self.doc_nodes.div_ceil(64);
+            if self.node_bits.len() < need {
+                self.node_bits.resize(need, 0);
+            }
             let bit = 1u64 << (n & 63);
-            if w < self.node_bits.len() {
-                if (self.node_bits[w] & bit) != 0 {
+            if (self.node_bits[w] & bit) != 0 {
+                return false;
+            }
+            self.node_bits[w] |= bit;
+            self.node_list.push(n);
+            return true;
+        }
+        if self.kind == StoreKind::NodeIndexed {
+            let n = row[0] as usize;
+            let w = self.width;
+            if n < self.doc_nodes {
+                if self.head_by_node.len() < self.doc_nodes {
+                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                }
+                if !self.node_overflow {
+                    let mut cur = self.head_by_node[n];
+                    let mut steps = 0usize;
+                    while cur != NO_ROW {
+                        let base = cur as usize * w;
+                        if self.rows[base + 1..base + w] == row[1..] {
+                            return false;
+                        }
+                        steps += 1;
+                        cur = self.next_row[cur as usize];
+                    }
+                    let row_id = (self.rows.len() / w) as u32;
+                    self.rows.extend_from_slice(row);
+                    let prev = self.head_by_node[n];
+                    if prev == NO_ROW {
+                        self.touched_nodes.push(n as u32);
+                    }
+                    self.next_row.push(prev);
+                    self.head_by_node[n] = row_id;
+                    if steps >= NODE_CHAIN_OVERFLOW {
+                        self.promote_node_dedup();
+                    }
+                    return true;
+                }
+                let h = hash_slice(row);
+                let rows = &self.rows;
+                if self.dedup_rows.find(h, |&id| {
+                    let b = id as usize * w;
+                    &rows[b..b + w] == row
+                }).is_some() {
                     return false;
                 }
-                self.node_bits[w] |= bit;
-                self.node_list.push(n);
+                let row_id = (self.rows.len() / w) as u32;
+                self.rows.extend_from_slice(row);
+                let rows_ref = &self.rows;
+                self.dedup_rows.insert_unique(h, row_id, |&id| {
+                    let b = id as usize * w;
+                    hash_slice(&rows_ref[b..b + w])
+                });
+                let prev = self.head_by_node[n];
+                if prev == NO_ROW {
+                    self.touched_nodes.push(n as u32);
+                }
+                self.next_row.push(prev);
+                self.head_by_node[n] = row_id;
                 return true;
             }
-            return false;
+            // Out-of-range node fallback: promote to hash dedup.
+            if !self.node_overflow {
+                self.promote_node_dedup();
+            }
+            let h = hash_slice(row);
+            let rows = &self.rows;
+            if self.dedup_rows.find(h, |&id| {
+                let b = id as usize * w;
+                &rows[b..b + w] == row
+            }).is_some() {
+                return false;
+            }
+            let row_id = (self.rows.len() / w) as u32;
+            self.rows.extend_from_slice(row);
+            let rows_ref = &self.rows;
+            self.dedup_rows.insert_unique(h, row_id, |&id| {
+                let b = id as usize * w;
+                hash_slice(&rows_ref[b..b + w])
+            });
+            self.next_row.push(NO_ROW);
+            return true;
         }
-        let is_new = match self.width {
+        // StoreKind::Table
+        let w = self.width;
+        let is_new = match w {
             0 => {
                 if self.has_empty_row {
                     return false;
@@ -276,23 +452,29 @@ impl RelStore {
             1 => self.dedup_1.insert(row[0]),
             2 => self.dedup_2.insert((row[0], row[1])),
             3 => self.dedup_3.insert((row[0], row[1], row[2])),
-            _ => self.dedup_n.insert(row.to_vec()),
+            _ => {
+                let h = hash_slice(row);
+                let rows = &self.rows;
+                if self.dedup_rows.find(h, |&id| {
+                    let b = id as usize * w;
+                    &rows[b..b + w] == row
+                }).is_some() {
+                    return false;
+                }
+                let row_id = (self.rows.len() / w) as u32;
+                self.rows.extend_from_slice(row);
+                let rows_ref = &self.rows;
+                self.dedup_rows.insert_unique(h, row_id, |&id| {
+                    let b = id as usize * w;
+                    hash_slice(&rows_ref[b..b + w])
+                });
+                return true;
+            }
         };
         if !is_new {
             return false;
         }
-        let row_id = (self.rows.len() / self.width) as u32;
         self.rows.extend_from_slice(row);
-        if self.kind == StoreKind::NodeIndexed {
-            let n = row[0] as usize;
-            if n < self.head_by_node.len() {
-                let prev = self.head_by_node[n];
-                self.next_row.push(prev);
-                self.head_by_node[n] = row_id;
-            } else {
-                self.next_row.push(NO_ROW);
-            }
-        }
         true
     }
 
@@ -301,12 +483,42 @@ impl RelStore {
         if self.kind == StoreKind::NodeBits {
             return self.contains_node(row[0] as u32);
         }
-        match self.width {
+        if self.kind == StoreKind::NodeIndexed {
+            let w = self.width;
+            if self.node_overflow {
+                let h = hash_slice(row);
+                return self.dedup_rows.find(h, |&id| {
+                    let b = id as usize * w;
+                    &self.rows[b..b + w] == row
+                }).is_some();
+            }
+            let n = row[0] as usize;
+            if n >= self.head_by_node.len() {
+                return false;
+            }
+            let mut cur = self.head_by_node[n];
+            while cur != NO_ROW {
+                let base = cur as usize * w;
+                if self.rows[base + 1..base + w] == row[1..] {
+                    return true;
+                }
+                cur = self.next_row[cur as usize];
+            }
+            return false;
+        }
+        let w = self.width;
+        match w {
             0 => self.has_empty_row,
             1 => self.dedup_1.contains(&row[0]),
             2 => self.dedup_2.contains(&(row[0], row[1])),
             3 => self.dedup_3.contains(&(row[0], row[1], row[2])),
-            _ => self.dedup_n.contains(row),
+            _ => {
+                let h = hash_slice(row);
+                self.dedup_rows.find(h, |&id| {
+                    let b = id as usize * w;
+                    &self.rows[b..b + w] == row
+                }).is_some()
+            }
         }
     }
 

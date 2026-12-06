@@ -2,7 +2,7 @@
 
 use super::ir::*;
 use super::store::{AggIndexData, RelStore, SmallKey, StoreKind, SymInterner};
-use super::tape::{DocTape, NO_ID, NONE, TapeCodeCache};
+use super::tape::{DocTape, DocTapeBuf, NO_ID, NONE, TapeCodeCache};
 use crate::code_rule_dsl::facts::vtab::syntax::cones::{ExecCall, Executor};
 use crate::code_rule_dsl::facts::vtab::syntax::Batch;
 use crate::code_rule_dsl::facts::vtab::syntax::forms::FormRows;
@@ -17,6 +17,39 @@ use std::sync::Arc;
 
 /// Number of batch executions of compiled `cone_vm` executors (checked by oracle parity tests).
 pub static CONE_VM_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Fast lock-free thread-local regex evaluator for dynamic `StrTest` patterns (e.g. `dj_bare_super`'s per-method-name
+/// regex): avoids both `strings::test`'s global `Mutex` and full text-layer lowering on one-off dynamic patterns.
+fn eval_dynamic_str_test(op: &str, subject: &str, pattern: &str) -> bool {
+    if (op == "rx" || op == "irx") && !pattern.contains(strings::SET_SEP) {
+        thread_local! {
+            static DYN_RX: std::cell::RefCell<FxHashMap<(bool, String), Option<regex::Regex>>> =
+                std::cell::RefCell::new(FxHashMap::default());
+        }
+        let fold = op == "irx";
+        let hit = DYN_RX.with(|cell| {
+            let mut map = cell.borrow_mut();
+            if map.len() > 2048 {
+                map.clear();
+            }
+            if let Some(opt) = map.get(&(fold, pattern.to_owned())) {
+                return opt.as_ref().map(|re| re.is_match(subject));
+            }
+            let compiled = if fold {
+                regex::RegexBuilder::new(pattern).case_insensitive(true).build().ok()
+            } else {
+                regex::Regex::new(pattern).ok()
+            };
+            let res = compiled.as_ref().map(|re| re.is_match(subject));
+            map.insert((fold, pattern.to_owned()), compiled);
+            res
+        });
+        if let Some(b) = hit {
+            return b;
+        }
+    }
+    strings::test(op, subject, pattern)
+}
 
 /// Output of one document inside a rayon shard (local node IDs, shard-local sym IDs).
 struct DocOut {
@@ -52,12 +85,21 @@ struct BatchExternal {
     rows: ExtRows,
 }
 
-/// Reusable per-worker scratch buffers across documents in a shard.
-struct WorkerState<'a> {
-    tape_cache: TapeCodeCache<'a>,
+/// Per-worker execution scratch disjoint from `tape_buf` and `stores`.
+struct ExecScratch {
     syms: SymInterner,
     pending: Vec<i64>,
     regs: Vec<i64>,
+}
+
+/// Reusable per-worker scratch buffers across documents in a shard (eliminates per-doc Vec/RelStore allocations!).
+struct WorkerState<'a> {
+    tape_cache: TapeCodeCache<'a>,
+    tape_buf: DocTapeBuf,
+    stores: Vec<RelStore>,
+    is_static_rel: Vec<bool>,
+    delta_ranges: Vec<(usize, usize)>,
+    scratch: ExecScratch,
     tape_ns: u64,
     stratum_ns: Option<Vec<u64>>,
     stratum_rows: Option<Vec<u64>>,
@@ -70,11 +112,28 @@ impl<'a> WorkerState<'a> {
             let id = syms.intern(s);
             debug_assert!((id as usize) < cone.const_strs.len());
         }
+        let mut stores: Vec<RelStore> = cone
+            .rels
+            .iter()
+            .map(|rm| RelStore::new(rm.cols.len(), rm.store_kind, 0))
+            .collect();
+        let mut is_static_rel = vec![false; cone.rels.len()];
+        // Populate immutable static fact tables ONCE per worker (Sym IDs already match 0..const_strs.len()!).
+        for sf in &cone.static_facts {
+            is_static_rel[sf.rel_id] = true;
+            let st = &mut stores[sf.rel_id];
+            for row in &sf.rows {
+                st.insert(row);
+            }
+        }
+        let delta_ranges = vec![(0, 0); stores.len()];
         WorkerState {
             tape_cache: TapeCodeCache::new(&cone.tape_schema),
-            syms,
-            pending: Vec::with_capacity(1024),
-            regs: vec![0i64; 64],
+            tape_buf: DocTapeBuf::default(),
+            stores,
+            is_static_rel,
+            delta_ranges,
+            scratch: ExecScratch { syms, pending: Vec::with_capacity(1024), regs: vec![0i64; 64] },
             tape_ns: 0,
             stratum_ns: prof.then(|| vec![0u64; cone.strata.len()]),
             stratum_rows: prof.then(|| vec![0u64; cone.strata.len()]),
@@ -161,24 +220,18 @@ fn run_doc(
 ) -> DocOut {
     let p = &batch.docs[doc_idx];
     let doc_key = i64::from(batch.docs.key(doc_idx));
-    let t_tape = ws.stratum_ns.is_some().then(std::time::Instant::now);
-    let tape = DocTape::read(p, doc_key, &cone.tape_schema, &mut ws.tape_cache);
+    let prof_on = ws.stratum_ns.is_some();
+    let t_tape = prof_on.then(std::time::Instant::now);
+    let tape = DocTape::read_into(&mut ws.tape_buf, p, doc_key, &cone.tape_schema, &mut ws.tape_cache);
     if let Some(t0) = t_tape {
         ws.tape_ns += t0.elapsed().as_nanos() as u64;
     }
 
-    // Initialize relation stores for this document.
-    let mut stores: Vec<RelStore> = cone
-        .rels
-        .iter()
-        .map(|rm| RelStore::new(rm.cols.len(), rm.store_kind, tape.n))
-        .collect();
-
-    // Populate static fact tables (Sym IDs already match `ws.syms` 0..const_strs.len()!).
-    for sf in &cone.static_facts {
-        let st = &mut stores[sf.rel_id];
-        for row in &sf.rows {
-            st.insert(row);
+    // Reset reusable per-document stores in O(|rows|) time (static fact tables stay populated!).
+    let tape_n = tape.n;
+    for (rid, st) in ws.stores.iter_mut().enumerate() {
+        if !ws.is_static_rel[rid] {
+            st.reset(tape_n);
         }
     }
 
@@ -192,14 +245,14 @@ fn run_doc(
             },
             ExtRows::Global(v) => v.as_slice(),
         };
-        let st = &mut stores[ext.rel_id];
+        let st = &mut ws.stores[ext.rel_id];
         let w = ext.cols.len();
         for src_row in rows_slice {
             let mut valid = true;
             for (c, &ct) in ext.cols.iter().enumerate() {
                 let v = src_row[c];
                 let mapped = match ct {
-                    ColType::Sym => i64::from(ws.syms.intern(&ext.strs[v as usize])),
+                    ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
                     ColType::Node => match p.local_of(v as u32) {
                         Some(l) => i64::from(l),
                         None => {
@@ -221,7 +274,7 @@ fn run_doc(
                     for (c, &ct) in ext.cols.iter().enumerate() {
                         let v = src_row[c];
                         vrow.push(match ct {
-                            ColType::Sym => i64::from(ws.syms.intern(&ext.strs[v as usize])),
+                            ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
                             ColType::Node => i64::from(p.local_of(v as u32).unwrap_or(0)),
                             ColType::Int => v,
                         });
@@ -232,20 +285,21 @@ fn run_doc(
         }
     }
 
-    // Execute all strata in topological order!
-    let prof_on = ws.stratum_ns.is_some();
-    let mut delta_ranges: Vec<(usize, usize)> = vec![(0, 0); stores.len()];
+    // Execute all strata in topological order (disjoint field borrows of `ws` — zero moves/allocations!).
+    let stores = &mut ws.stores;
+    let delta_ranges = &mut ws.delta_ranges;
+    let scratch = &mut ws.scratch;
     for (si, stratum) in cone.strata.iter().enumerate() {
         let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
         match stratum {
             StratumPlan::NonRecursive { rules, .. } => {
                 for rule in rules {
-                    run_rule_ops(cone, rule, &rule.ops, &tape, &mut stores, &delta_ranges, ws);
+                    run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
                 }
             }
             StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
                 for rule in seed_rules {
-                    run_rule_ops(cone, rule, &rule.ops, &tape, &mut stores, &delta_ranges, ws);
+                    run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
                 }
                 let mut d_start: Vec<usize> = vec![0; heads.len()];
                 loop {
@@ -267,7 +321,7 @@ fn run_doc(
                             if lo >= hi {
                                 continue;
                             }
-                            run_rule_ops(cone, rule, d_ops, &tape, &mut stores, &delta_ranges, ws);
+                            run_rule_ops(cone, rule, d_ops, &tape, stores, delta_ranges, scratch);
                         }
                     }
                 }
@@ -276,7 +330,7 @@ fn run_doc(
                 }
             }
             StratumPlan::KeyedWalk(kw) => {
-                run_keyed_walk(cone, kw, &tape, &mut stores, &delta_ranges, ws);
+                run_keyed_walk(cone, kw, &tape, stores, delta_ranges, scratch);
             }
         }
         if let (Some(t0), Some(ns)) = (t0, ws.stratum_ns.as_mut()) {
@@ -293,10 +347,10 @@ fn run_doc(
         }
     }
 
-    // Extract ONLY exit relations!
+    // Extract ONLY exit relations (zero-copy `std::mem::take` for packed rows)!
     let mut exits = Vec::with_capacity(cone.exit_rel_ids.len());
     for &rid in &cone.exit_rel_ids {
-        let st = &stores[rid];
+        let st = &mut stores[rid];
         if st.kind == StoreKind::NodeBits {
             let mut packed = Vec::with_capacity(st.node_list.len());
             for &n in &st.node_list {
@@ -306,7 +360,7 @@ fn run_doc(
         } else if st.width == 0 {
             exits.push(if st.has_empty_row { vec![1] } else { Vec::new() });
         } else {
-            exits.push(st.rows.clone());
+            exits.push(std::mem::take(&mut st.rows));
         }
     }
     DocOut { doc_idx, exits }
@@ -319,7 +373,7 @@ fn run_keyed_walk(
     tape: &DocTape<'_>,
     stores: &mut [RelStore],
     delta_ranges: &[(usize, usize)],
-    ws: &mut WorkerState<'_>,
+    ws: &mut ExecScratch,
 ) {
     // 1. Run seed rules for `walk_rel`.
     for sr in &kw.seed_rules {
@@ -507,7 +561,7 @@ fn run_rule_ops(
     tape: &DocTape<'_>,
     stores: &mut [RelStore],
     delta_ranges: &[(usize, usize)],
-    ws: &mut WorkerState<'_>,
+    ws: &mut ExecScratch,
 ) {
     // Fast skip: if any positive ScanRel/ProbeRel reads an empty relation, this rule yields 0 rows!
     for op in ops {
@@ -662,9 +716,13 @@ fn eval_expr(expr: &Expr, tape: &DocTape<'_>, regs: &[i64], syms: &mut SymIntern
             let hit = if op == "equals" {
                 sid == pid
             } else {
-                strings::test(op, syms.get(sid), syms.get(pid))
+                eval_dynamic_str_test(op, syms.get(sid), syms.get(pid))
             };
             Some(i64::from(hit))
+        }
+        Expr::StrTestConst { matcher, subject } => {
+            let sid = eval_expr(subject, tape, regs, syms)? as u32;
+            Some(i64::from(matcher.0.is_match(syms.get(sid))))
         }
         Expr::Call { name, args, ret } => {
             let mut text_ids = [0u32; 8];
@@ -860,6 +918,17 @@ fn eval_step(
                 }
             }
         }
+        Op::ScanNearest { ks, node_reg, anc_bind } => {
+            let near = &tape.near_ks[*ks];
+            for (l, &a) in near.iter().enumerate() {
+                if a != NONE {
+                    regs[*node_reg as usize] = l as i64;
+                    if apply_col_bind(*anc_bind, i64::from(a), regs) {
+                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    }
+                }
+            }
+        }
         Op::NearChildFromAnc { anc_reg, ks, node_reg, child_bind, field_id, field_bind } => {
             let a = regs[*anc_reg as usize] as u32;
             let ai = a as usize;
@@ -966,6 +1035,17 @@ fn eval_step(
         Op::TextOfNode { node_reg, sym_bind } => {
             let n = regs[*node_reg as usize] as u32;
             if (n as usize) < tape.n && apply_sym_bind(*sym_bind, tape.text(n), regs, syms) {
+                eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+            }
+        }
+        Op::AntiText { node_reg, sym_src } => {
+            let n = regs[*node_reg as usize] as u32;
+            let hit = (n as usize) < tape.n
+                && match sym_src {
+                    None => true,
+                    Some(src) => tape.text(n) == syms.get(read_rc(*src, regs) as u32),
+                };
+            if !hit {
                 eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
             }
         }
@@ -1657,7 +1737,7 @@ impl Executor for CompiledCone {
                             (ws, docs)
                         },
                     )
-                    .map(|(ws, docs)| (ShardOut { syms: ws.syms.syms, docs }, ws.tape_ns, ws.stratum_ns, ws.stratum_rows))
+                    .map(|(ws, docs)| (ShardOut { syms: ws.scratch.syms.syms, docs }, ws.tape_ns, ws.stratum_ns, ws.stratum_rows))
                     .collect()
             });
             let mut shards = Vec::with_capacity(raw.len());
@@ -1683,7 +1763,7 @@ impl Executor for CompiledCone {
                 tot_stratum_ns = sv;
                 tot_stratum_rows = rv;
             }
-            vec![ShardOut { syms: ws.syms.syms, docs }]
+            vec![ShardOut { syms: ws.scratch.syms.syms, docs }]
         };
         if prof {
             let tot_s: u64 = tot_stratum_ns.iter().sum();
@@ -1728,6 +1808,9 @@ impl Executor for CompiledCone {
         let mut buf = vec![0i64; w];
 
         for shard in &val.shards {
+            if !shard.docs.iter().any(|d| !d.exits[exit].is_empty()) {
+                continue;
+            }
             let mut sym_map: Vec<i64> = if has_sym { vec![i64::MIN; shard.syms.len()] } else { Vec::new() };
             for doc in &shard.docs {
                 let rows = &doc.exits[exit];
