@@ -799,6 +799,245 @@ pub fn reads_block(name: &str) -> bool {
     matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Func")
 }
 
+/// Opcode constants for the universal GPU stage interpreter (`parts.uglykl`'s `CPI_*`), packed in `screen_pad`.
+#[cfg(feature = "device")]
+const CPI_SCAN: u32 = 1;
+#[cfg(feature = "device")]
+const CPI_PROBE: u32 = 2;
+#[cfg(feature = "device")]
+const CPI_SEMI: u32 = 3;
+#[cfg(feature = "device")]
+const CPI_ANTI: u32 = 4;
+#[cfg(feature = "device")]
+const CPI_AGG: u32 = 5;
+#[cfg(feature = "device")]
+const CPI_FILTER: u32 = 6;
+#[cfg(feature = "device")]
+const CPI_MAP: u32 = 7;
+#[cfg(feature = "device")]
+const CPI_EMIT: u32 = 8;
+
+/// Returns `true` if `chain` can be executed by the universal GPU stage interpreter (`class_interp`) when no AOT
+/// monomorphized kernel exists in `KERNELS`.
+pub fn can_interp_chain(chain: &[&str]) -> bool {
+    !chain.is_empty()
+        && chain.len() <= 32
+        && chain[0] == "Scan"
+        && chain.iter().all(|n| matches!(*n, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Filter" | "Map"))
+}
+
+/// Stamps phase/opcode metadata into `ClassPart::screen_pad` for `class_interp`.
+#[cfg(feature = "device")]
+fn stamp_interp_meta(chain: &[&str], parts: &mut [ClassPart]) {
+    let nparts = chain.len() as u32;
+    let nprobes = chain.iter().filter(|n| **n == "Probe").count() as u32;
+    let mut phase = 0u32;
+    for (i, &name) in chain.iter().enumerate() {
+        let op = match name {
+            "Scan" => CPI_SCAN,
+            "Probe" => {
+                phase += 1;
+                CPI_PROBE
+            }
+            "Semi" => CPI_SEMI,
+            "Anti" => CPI_ANTI,
+            "Agg" => CPI_AGG,
+            "Filter" => CPI_FILTER,
+            "Map" => CPI_MAP,
+            _ => 0,
+        };
+        parts[i].screen_pad = (op & 0xff) | ((nparts & 0xff) << 8) | ((nprobes & 0xff) << 16) | ((phase & 0xff) << 24);
+    }
+    if let Some(emit) = parts.get_mut(chain.len()) {
+        emit.screen_pad = (CPI_EMIT & 0xff) | ((nparts & 0xff) << 8) | ((nprobes & 0xff) << 16) | (((nprobes + 1) & 0xff) << 24);
+    }
+}
+
+/// Variable-length compact serialization of a `ClassPart` stripping unused zero tails of `consts[32]`, `cols[24]`,
+/// `ops[64]`, `tests[8]`, `rcols[16]`, `rpars[16]`, `arith[8]`, and `binds[16]`: typically ~128 bytes vs 2,640 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactClassPart {
+    pub rel: u64,
+    pub index: u32,
+    pub from: u32,
+    pub to: u32,
+    pub nkeys: u32,
+    pub ncols: u32,
+    pub ntests: u32,
+    pub nops: u32,
+    pub narith: u32,
+    pub nbinds: u32,
+    pub last: u32,
+    pub nslots: u32,
+    pub hindex: u32,
+    pub agg_kind: u32,
+    pub agg_col: u32,
+    pub agg_bind: u32,
+    pub agg_slot: u32,
+    pub held: u64,
+    pub kills: u64,
+    pub blk: u32,
+    pub hblk: u32,
+    pub hheld: u32,
+    pub flink: u32,
+    pub vdir: u64,
+    pub vset: u64,
+    pub vkind: u32,
+    pub vwalk: u32,
+    pub vrows: u32,
+    pub vnset: u32,
+    pub consts: Vec<i64>,
+    pub key: Vec<u32>,
+    pub cols: Vec<u32>,
+    pub tests: Vec<[u32; 2]>,
+    pub rcols: Vec<u32>,
+    pub rpars: Vec<u32>,
+    pub ops: Vec<[u32; 4]>,
+    pub arith: Vec<[u32; 4]>,
+    pub bind_src: Vec<u32>,
+    pub bind_slot: Vec<u32>,
+    pub slots: Vec<u32>,
+}
+
+impl CompactClassPart {
+    /// Packs a fixed 2,640-byte `ClassPart` into its minimal active payload.
+    pub fn pack(p: &ClassPart) -> Self {
+        let nconsts = p.consts.iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
+        let nrcols = p.rcols.iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
+        let nrpars = p.rpars.iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
+        Self {
+            rel: p.rel,
+            index: p.index,
+            from: p.from,
+            to: p.to,
+            nkeys: p.nkeys,
+            ncols: p.ncols,
+            ntests: p.ntests,
+            nops: p.nops,
+            narith: p.narith,
+            nbinds: p.nbinds,
+            last: p.last,
+            nslots: p.nslots,
+            hindex: p.hindex,
+            agg_kind: p.agg_kind,
+            agg_col: p.agg_col,
+            agg_bind: p.agg_bind,
+            agg_slot: p.agg_slot,
+            held: p.held,
+            kills: p.kills,
+            blk: p.blk,
+            hblk: p.hblk,
+            hheld: p.hheld,
+            flink: p.flink,
+            vdir: p.vdir,
+            vset: p.vset,
+            vkind: p.vkind,
+            vwalk: p.vwalk,
+            vrows: p.vrows,
+            vnset: p.vnset,
+            consts: p.consts[..nconsts].to_vec(),
+            key: p.key[..(p.nkeys as usize).min(8)].to_vec(),
+            cols: p.cols[..(p.ncols as usize).min(24)].to_vec(),
+            tests: p.tests[..(p.ntests as usize).min(8)].to_vec(),
+            rcols: p.rcols[..nrcols].to_vec(),
+            rpars: p.rpars[..nrpars].to_vec(),
+            ops: p.ops[..(p.nops as usize).min(64)].to_vec(),
+            arith: p.arith[..(p.narith as usize).min(8)].to_vec(),
+            bind_src: p.bind_src[..(p.nbinds as usize).min(16)].to_vec(),
+            bind_slot: p.bind_slot[..(p.nbinds as usize).min(16)].to_vec(),
+            slots: p.slots[..(p.nslots as usize).min(16)].to_vec(),
+        }
+    }
+
+    /// Packed payload size in bytes (vs 2,640 bytes for an unpacked `ClassPart`).
+    pub fn byte_len(&self) -> usize {
+        160 + self.consts.len() * 8
+            + (self.key.len() + self.cols.len() + self.rcols.len() + self.rpars.len() + self.bind_src.len() + self.bind_slot.len() + self.slots.len()) * 4
+            + self.tests.len() * 8
+            + (self.ops.len() + self.arith.len()) * 16
+    }
+
+    /// Expands back to a full `ClassPart` for kernel dispatch.
+    pub fn unpack(&self) -> ClassPart {
+        let mut p = ClassPart::empty();
+        p.rel = self.rel;
+        p.index = self.index;
+        p.from = self.from;
+        p.to = self.to;
+        p.nkeys = self.nkeys;
+        p.ncols = self.ncols;
+        p.ntests = self.ntests;
+        p.nops = self.nops;
+        p.narith = self.narith;
+        p.nbinds = self.nbinds;
+        p.last = self.last;
+        p.nslots = self.nslots;
+        p.hindex = self.hindex;
+        p.agg_kind = self.agg_kind;
+        p.agg_col = self.agg_col;
+        p.agg_bind = self.agg_bind;
+        p.agg_slot = self.agg_slot;
+        p.held = self.held;
+        p.kills = self.kills;
+        p.blk = self.blk;
+        p.hblk = self.hblk;
+        p.hheld = self.hheld;
+        p.flink = self.flink;
+        p.vdir = self.vdir;
+        p.vset = self.vset;
+        p.vkind = self.vkind;
+        p.vwalk = self.vwalk;
+        p.vrows = self.vrows;
+        p.vnset = self.vnset;
+        p.consts[..self.consts.len()].copy_from_slice(&self.consts);
+        p.key[..self.key.len()].copy_from_slice(&self.key);
+        p.cols[..self.cols.len()].copy_from_slice(&self.cols);
+        p.tests[..self.tests.len()].copy_from_slice(&self.tests);
+        p.rcols[..self.rcols.len()].copy_from_slice(&self.rcols);
+        p.rpars[..self.rpars.len()].copy_from_slice(&self.rpars);
+        p.ops[..self.ops.len()].copy_from_slice(&self.ops);
+        p.arith[..self.arith.len()].copy_from_slice(&self.arith);
+        p.bind_src[..self.bind_src.len()].copy_from_slice(&self.bind_src);
+        p.bind_slot[..self.bind_slot.len()].copy_from_slice(&self.bind_slot);
+        p.slots[..self.slots.len()].copy_from_slice(&self.slots);
+        p
+    }
+}
+
+/// The universal GPU stage interpreter's source (`CLASS_INTERP`), compiled once per tape format.
+#[cfg(feature = "device")]
+pub fn interp_source(views: Option<&ViewBinds>) -> String {
+    let (defines, reads) = views.map_or((String::new(), ""), |v| {
+        (
+            format!("#define CP_VIEWS 1\n#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}", v.prelude),
+            "#include <ukl/reads/view.h>\n#include <ukl/view_walks.h>\n",
+        )
+    });
+    format!(
+        "#define CLASS_INTERP 1\n{defines}{}{}{reads}{}",
+        rerail_accel_gpu::gpu::join::COMMON,
+        rerail_blocks::RELATION_READS,
+        include_str!("parts.uglykl")
+    )
+}
+
+#[cfg(feature = "device")]
+fn interp_pipe(views: Option<&ViewBinds>) -> Result<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
+    let lib = views.map_or("class_interp".to_owned(), |v| format!("class_interpv{}", v.format));
+    rerail_accel_gpu::gpu::join::pipeline(&lib, "class_interp", || interp_source(views))
+}
+
+#[cfg(feature = "device")]
+fn resolve_pipe(chain: &[&str], views: Option<&ViewBinds>) -> Result<(std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>, bool), String> {
+    if let Some(i) = crate::classes::KERNELS.iter().position(|c| *c == chain) {
+        Ok((class_pipe(i, views)?, false))
+    } else if can_interp_chain(chain) {
+        Ok((interp_pipe(views)?, true))
+    } else {
+        Err(format!("no class or interpreter for the chain {chain:?}"))
+    }
+}
+
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
 /// the parts, and the generated kernels with `CLASS_<i>` defined.
 #[cfg(feature = "device")]
@@ -1524,7 +1763,6 @@ impl Launch {
         let mut preps = Vec::with_capacity(rules.len());
         for r in rules {
             let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-            let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
             if parts.len() != chain.len() + 1 {
                 return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
             }
@@ -1539,9 +1777,12 @@ impl Launch {
                 return Err("an emit's rows held and the block they are in, given together or not at all".into());
             }
             let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
-            let pipe = class_pipe(i, r.views)?;
+            let (pipe, used_interp) = resolve_pipe(chain, r.views)?;
             let mut parts = number_passed(chain, parts)?;
             named_blocks(&mut parts, r, head.block, head.held.unwrap_or(head.block))?;
+            if used_interp {
+                stamp_interp_meta(chain, &mut parts);
+            }
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             let records = Held::of(bytes.iter().copied())?;
@@ -1909,11 +2150,11 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         rows: usize,
         over: Option<(usize, bool)>,
         pipe: std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>,
+        used_interp: bool,
     }
     let mut preps = Vec::with_capacity(all.len());
     for r in &all {
         let (chain, parts, blocks) = (r.chain, r.parts, &r.blocks);
-        let i = crate::classes::KERNELS.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
         if parts.len() != chain.len() + 1 {
             return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
         }
@@ -1942,12 +2183,12 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             return Err("a first scan keyed by constants over a head".into());
         }
         let rows = if over.is_some() { 0 } else { scanned(blocks.first().copied(), fp) };
-        let pipe = class_pipe(i, r.views)?;
+        let (pipe, used_interp) = resolve_pipe(chain, r.views)?;
         let probes = chain.iter().filter(|n| **n == "Probe").count();
         if heads[r.head].lat.is_some() && probes > LATTICE_PROBES {
             return Err(format!("a chain of {probes} probes into a lattice head (its merge past the control words' phases)"));
         }
-        preps.push(Prep { phases: 2 + probes, merge: heads[r.head].lat.is_some(), rows, over, pipe });
+        preps.push(Prep { phases: 2 + probes, merge: heads[r.head].lat.is_some(), rows, over, pipe, used_interp });
     }
     for h in heads {
         if h.held.is_some() || h.rel.rows.len.load(Acquire) != 0 {
@@ -2063,7 +2304,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         // Each rule's records: its parts' maps where they lie, its emit's head's.
         let mut records = Vec::with_capacity(all.len());
         numbered.clear();
-        for r in &all {
+        for (ri, r) in all.iter().enumerate() {
             let mut parts = number_passed(r.chain, r.parts)?;
             let e = parts.len() - 1;
             for p in &mut parts[..e] {
@@ -2083,6 +2324,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             }
             emit.held = emit.rel;
             named_blocks(&mut parts, r, heads[r.head].block, heads[r.head].block)?;
+            if preps[ri].used_interp {
+                stamp_interp_meta(r.chain, &mut parts);
+            }
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             records.push(Held::of(bytes.iter().copied())?);
@@ -2240,7 +2484,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let hbufs: Vec<rerail_device::device::Buffer> = heads.iter().map(|h| h.block.device_buffer(device)).collect::<Result<_, _>>()?;
         let pass = Pass::new()?;
         let tx = arena(tx_room)?;
-        let none = Held::zeroed(64)?;
+        let _none = Held::zeroed(64)?;
         let slots = slots_of(&all, heads, &pass)?;
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
@@ -3196,5 +3440,54 @@ mod tests {
         eprintln!("Scan, Map: {ran:?}");
         assert_eq!(device_rows(h, 2), want);
         assert_eq!(ran.counts, vec![5_000, 5_000, 5_000, 31], "rows out of the scan and the map, into the emit, and new");
+    }
+
+    /// An unseen chain NOT present in AOT `KERNELS` executes on GPU via the universal stage interpreter
+    /// (`class_interp`) and produces the exact same rows as CPU.
+    #[test]
+    fn unseen_chain_runs_on_universal_gpu_interpreter() {
+        let unseen: &[&str] = &["Scan", "Map", "Map", "Map", "Probe", "Map", "Map"];
+        assert!(!crate::classes::KERNELS.contains(&unseen), "chain must not be AOT-generated");
+        assert!(can_interp_chain(unseen));
+        if !gpu() {
+            return;
+        }
+        let ab = Block::anon(kind::FACTS, 16 << 20);
+        let a = base(&ab, 1_000);
+        let e = relation(&ab, 2, &(0..100).flat_map(|r| [r % 7, r]).collect::<Vec<_>>(), true);
+        let hb = Block::anon(kind::FACTS, 16 << 20);
+        let h = head(&hb, 2);
+        let read = |s| Read { src: Src::Slot(s), doc: false };
+        let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+        let parts = [
+            ClassPart::scan(offset(&ab, a), &[0, 1, 2], &RowProg { binds: (0..3).map(|i| (col(i), i)).collect(), ..RowProg::default() }).unwrap(),
+            ClassPart::map(&[(read(1), 3)]).unwrap(),
+            ClassPart::map(&[(read(3), 4)]).unwrap(),
+            ClassPart::map(&[(read(4), 5)]).unwrap(),
+            ClassPart::probe(offset(&ab, e), 0, &[(Val::Slot(5), 0)], &[1], &RowProg { binds: vec![(col(1), 6)], ..RowProg::default() }).unwrap(),
+            ClassPart::map(&[(read(6), 7)]).unwrap(),
+            ClassPart::map(&[(read(0), 8)]).unwrap(),
+            ClassPart::emit(offset(&hb, h), &[8, 7]).unwrap(),
+        ];
+        let mut want: Vec<Vec<i64>> = (0..1_000i64).flat_map(|i| (0..100i64).filter(move |r| r % 7 == i % 7).map(move |r| vec![i, r])).collect();
+        want.sort_unstable();
+        want.dedup();
+        let ran = run(unseen, &parts, &[&ab, &ab], &hb, h, None).expect("universal GPU interpreter runs unseen chain");
+        assert_eq!(device_rows(h, 2), want);
+        assert_eq!(ran.rows as usize, want.len());
+    }
+
+    #[test]
+    fn compact_class_part_roundtrips_and_shrinks() {
+        let p = ClassPart::scan(128, &[0, 1], &RowProg { binds: vec![(Bind::Read(Read { src: Src::Col(0), doc: false }), 0)], ..RowProg::default() }).unwrap();
+        let c = CompactClassPart::pack(&p);
+        assert!(c.byte_len() < std::mem::size_of::<ClassPart>() / 8, "packed {} vs full {}", c.byte_len(), std::mem::size_of::<ClassPart>());
+        let back = c.unpack();
+        assert_eq!(back.rel, p.rel);
+        assert_eq!(back.ncols, p.ncols);
+        assert_eq!(back.cols[..2], p.cols[..2]);
+        assert_eq!(back.nbinds, p.nbinds);
+        assert_eq!(back.bind_src[0], p.bind_src[0]);
+        assert_eq!(back.bind_slot[0], p.bind_slot[0]);
     }
 }

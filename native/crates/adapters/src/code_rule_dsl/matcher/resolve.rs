@@ -892,6 +892,20 @@ impl BuiltTables {
         });
     }
 
+    /// Reads the `annotations` of a table already kept for `source`, without removing the table so downstream
+    /// matchers can still take it once (`take`).
+    pub fn peek_annotations(
+        source: &Arc<crate::code_rule_dsl::tape::Text>,
+    ) -> Option<Vec<(usize, usize, Arc<crate::code_rule_dsl::literal::SubTree>)>> {
+        let key = Self::key(source.as_str());
+        crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
+            let tables = kept.tables.lock();
+            let same = tables.get(&key)?;
+            let (_, _, table) = same.iter().find(|(text, _, _)| text.as_str() == source.as_str())?;
+            Some(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree))).collect())
+        })
+    }
+
     /// A table kept for a file of `source`'s text, and the module it was built for, taken from the run's.
     pub fn take(source: &Arc<crate::code_rule_dsl::tape::Text>) -> Option<(Option<Arc<ModulePath>>, Arc<ScopeTable>)> {
         let key = Self::key(source.as_str());

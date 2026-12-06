@@ -41,26 +41,48 @@ pub(crate) struct Found {
     pub(crate) outer: Option<usize>,
 }
 
+/// Converts raw `(start, end, tree)` scope-table annotations into `Found` entries with nested ranges resolved
+/// relative to their enclosing outer annotation tree.
+fn found_from_annotations(raw: impl ExactSizeIterator<Item = (usize, usize, Arc<SubTree>)>) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::with_capacity(raw.len());
+    for (a_start, a_end, tree) in raw {
+        // A nested string's range is in its outer tree's range space: that tree's offset plus its text's.
+        let outer = out.iter().position(|o| {
+            let offset = o.tree.offset();
+            !o.tree.is_error() && offset <= a_start && a_end <= offset + o.tree.text().len()
+        });
+        let (start, end) = match outer {
+            Some(o) => (a_start - out[o].tree.offset(), a_end - out[o].tree.offset()),
+            None => (a_start, a_end),
+        };
+        out.push(Found { start, end, tree, outer });
+    }
+    out
+}
+
 /// The string type definitions of a Python file, sorted by the scope table's order (the source's first, then nested
 /// ones), each nested one's range in its outer annotation's tree's text.
 pub(crate) fn string_annotations(tape: &crate::code_rule_dsl::tape::TapeDoc) -> Result<Vec<Found>, String> {
     let grep = ast_grep_core::AstGrep::doc(tape.clone());
     let table = ScopeTable::build_in(grep.root(), GrammarDialect::Python, usize::MAX, &|| false, Reading::default(), None)
         .map_err(|e| format!("scope table: {e:?}"))?;
-    let mut out: Vec<Found> = Vec::with_capacity(table.annotations.len());
-    for a in &table.annotations {
-        // A nested string's range is in its outer tree's range space: that tree's offset plus its text's.
-        let outer = out.iter().position(|o| {
-            let offset = o.tree.offset();
-            !o.tree.is_error() && offset <= a.start && a.end <= offset + o.tree.text().len()
-        });
-        let (start, end) = match outer {
-            Some(o) => (a.start - out[o].tree.offset(), a.end - out[o].tree.offset()),
-            None => (a.start, a.end),
-        };
-        out.push(Found { start, end, tree: Arc::clone(&a.tree), outer });
+    Ok(found_from_annotations(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree)))))
+}
+
+/// Like [`string_annotations`], reusing a `ScopeTable` already kept in `BuiltTables` (when W or another pass built it)
+/// and handing any newly built `ScopeTable` to `BuiltTables::keep` so downstream `fact_rows.tape` matchers take it
+/// without building a second `ScopeTable` for the same file.
+fn string_annotations_and_keep(tape: &crate::code_rule_dsl::tape::TapeDoc) -> Result<Vec<Found>, String> {
+    use crate::code_rule_dsl::matcher::resolve::BuiltTables;
+    if let Some(raw) = BuiltTables::peek_annotations(tape.document_source()) {
+        return Ok(found_from_annotations(raw.into_iter()));
     }
-    Ok(out)
+    let grep = ast_grep_core::AstGrep::doc(tape.clone());
+    let table = ScopeTable::build_in(grep.root(), GrammarDialect::Python, usize::MAX, &|| false, Reading::default(), None)
+        .map_err(|e| format!("scope table: {e:?}"))?;
+    let found = found_from_annotations(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree))));
+    BuiltTables::keep(tape.document_source(), None, table);
+    Ok(found)
 }
 
 /// A string annotation nested in another: its range in the outer one's text, and its own nested ones.
@@ -394,7 +416,7 @@ impl Annotations {
                     shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(d.digest).or_insert(Ok(empty));
                     return Ok(());
                 }
-                let res = string_annotations(tape).map(|v| {
+                let res = string_annotations_and_keep(tape).map(|v| {
                     v.into_iter().map(|a| (a.start, a.end, a.outer)).collect::<Vec<_>>().into()
                 });
                 let mut guard = shared.0.write().unwrap_or_else(|e| e.into_inner());

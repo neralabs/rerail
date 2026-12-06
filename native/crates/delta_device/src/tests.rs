@@ -961,3 +961,29 @@ fn every_delta_header_is_opencl_c_1_2_in_its_program() {
     }
     std::fs::remove_dir_all(&tmp).ok();
 }
+
+/// `ukl/delta/runs.h` is valid OpenCL C 1.2 even when `UKL_NO_DEVICE_FENCE` (`UKL_SHARE == 0`) is set, and
+/// preprocesses cleanly for WebGPU without requiring a device fence.
+#[test]
+fn delta_runs_header_compiles_without_device_fence() {
+    use rerail_ukl::check::opencl_accepts;
+    use rerail_ukl::{Backend, Preprocess};
+    let tmp = std::env::temp_dir().join(format!("rerail-delta-nofence-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let text = delta_header_program("ukl/delta/runs.h", rerail_delta_exec::ukl::GPU_GROUP);
+    let cl_src = Preprocess::new(Backend::OpenCl)
+        .define("UKL_SIMD_WIDTH", Some("32u"))
+        .define("UKL_NO_DEVICE_FENCE", Some("1"))
+        .file("/mem/main", text.as_str())
+        .run("/mem/main")
+        .unwrap_or_else(|e| panic!("runs.h OpenCL no-fence preprocess: {e}"));
+    if let Some(res) = opencl_accepts(&cl_src, &tmp.join("ukl_delta_runs_nofence.cl")) {
+        res.unwrap_or_else(|e| panic!("ukl/delta/runs.h with UKL_NO_DEVICE_FENCE is not OpenCL C 1.2:\n{e}"));
+    }
+    let _wgsl_src = Preprocess::new(Backend::WebGpu)
+        .define("UKL_SIMD_WIDTH", Some("32u"))
+        .file("/mem/main", text.as_str())
+        .run("/mem/main")
+        .unwrap_or_else(|e| panic!("runs.h WebGPU preprocess: {e}"));
+    std::fs::remove_dir_all(&tmp).ok();
+}

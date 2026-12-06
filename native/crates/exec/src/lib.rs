@@ -23,6 +23,8 @@ pub mod local;
 pub mod pipeline;
 /// Multi-stratum convex cone discovery and spec fusion (`ConeGraph`, `fuse_specs`) for non-specialized cones.
 pub mod cones;
+/// GPU-ready flat-state join-order DP planner (B1, B2), `StepKey` memoization (C2), and fused forest DP kernel (C3).
+pub mod gpu_plan;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
