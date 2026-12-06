@@ -197,6 +197,15 @@ impl<'a> P<'a> {
                     }
                     self.close(s);
                     self.close(n);
+                    // `a.b<T> .c` (space before `.c`): generic member navigation, not comparison; refuse.
+                    if self.peek() == T::Lt
+                        && self.touching()
+                        && let Some(close) = self.type_args_end(0)
+                        && self.kind_at(close + 1) == T::Dot
+                        && !self.adjacent(close)
+                    {
+                        return self.refuse();
+                    }
                 }
                 T::Real if self.src[t.start as usize] == b'.' => return self.refuse(),
                 T::Question if self.touching() => {
@@ -587,6 +596,9 @@ impl<'a> P<'a> {
                 let n = self.open(K::OpenStartRangeExpression);
                 self.tk(super::punct(t.kind).expect("an operator"))?;
                 self.expr_f(Cx { prec: -2, right: true, hack: false, stop: 0, split: false }, f::END)?;
+                if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                    return self.refuse();
+                }
                 self.close(n);
                 Ok(())
             }

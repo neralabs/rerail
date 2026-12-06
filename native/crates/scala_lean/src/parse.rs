@@ -557,7 +557,7 @@ impl<'a> P<'a> {
                 // including an explicit `;` after an automatic semicolon).
                 let mut after_semi = false;
                 while p.peek() == T::Semi {
-                    if region == Region::Top && (count == 0 || after_semi || trailing.is_some()) {
+                    if count == 0 || (region == Region::Top && (after_semi || trailing.is_some())) {
                         return p.refuse();
                     }
                     let t = p.tk(K::TSemi)?;

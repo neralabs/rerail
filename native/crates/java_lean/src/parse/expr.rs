@@ -145,9 +145,10 @@ impl<'a> P<'a> {
                     // `(a) + b * c`: tree-sitter keeps a cast of `+b` too, and takes it where a
                     // `*`, `/` or `%` follows the operand (`(a) + b` is a sum); refused.
                     let lone = matches!(t.kind, T::Plus | T::Minus) && self.last_end == self.lone_paren;
+                    let was_cast = left.kind == K::CastExpression;
                     left = self.wrap(left, K::BinaryExpression, s, slot(f::LEFT, Ctx::Expr));
                     self.leaf(op, f::OPERATOR, C_NONE)?;
-                    if matches!(t.kind, T::Plus | T::Minus) {
+                    if matches!(t.kind, T::Plus | T::Minus) && !was_cast {
                         self.additive = self.i;
                     }
                     let right = self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;

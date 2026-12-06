@@ -948,8 +948,11 @@ impl<'a> P<'a> {
                         self.sized(slot(f::BASE, Ctx::Bare))?;
                     } else if t.kind == T::Name && is_primitive(t.word) {
                         self.leaf(K::PrimitiveType, f::BASE, C_NONE)?;
-                    } else {
-                        self.class_name(slot(f::BASE, Ctx::Bare))?;
+                    } else if self.class_name(slot(f::BASE, Ctx::Bare))?.kind == K::TemplateType {
+                        // `tree-sitter-cpp`'s `_enum_base_clause` allows `qualified_identifier`,
+                        // `type_identifier`, `primitive_type`, or `sized_type_specifier`, not a
+                        // bare `template_type` (format-16 table lacks `(TemplateType, field=base)`).
+                        return self.refuse();
                     }
                 }
             }
