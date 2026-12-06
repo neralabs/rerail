@@ -861,7 +861,7 @@ pub fn prelude(t: Target, w: u32) -> String {
     format!(
         "//! The prelude of every kernel's Rust at {w} lanes on {name} ({p} registers a value), written by rerail-ukl-vec's Rust\n\
          //! (`rs::prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.\n\n\
-         #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
+         #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
          use {ops};\n\n{public}"
     )
 }
@@ -987,7 +987,7 @@ fn narrow_text() -> String {
 fn narrow_names(text: &str, prelude: &str) -> String {
     let defined: HashSet<&str> = prelude
         .lines()
-        .filter_map(|l| l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")))
+        .filter_map(|l| l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("unsafe extern \"C\" fn ")).or_else(|| l.strip_prefix("const ")))
         .map(|l| &l[..l.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count()])
         // Of the registers' words (`words2`, `regs4`), named by their count, not the module's: as a later pass writes them.
         .filter(|n| !n.starts_with("words") && !n.starts_with("regs"))
@@ -2430,7 +2430,7 @@ impl Em<'_> {
         self.line(format!("//! `{name}` at {w} lanes ({p} {regs}), written by rerail-ukl-vec's Rust (`rs.rs`) from its vector tape: do"));
         self.line("//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.");
         self.line("");
-        self.line("#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]");
+        self.line("#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]");
         self.line("");
         self.line("use crate::Launch;");
         self.line(format!("use {};", t.arch()));
@@ -8953,6 +8953,29 @@ fn each_name(op: &str) -> String {
 
 /// The prelude's functions of each register (`EACH`), and of a 64-bit value's `2 * p` registers: one blended under a
 /// mask of `p` (`bsl_w`), and the halves joined (`cat_w`).
+/// A gather's or scatter's function of the prelude, `name`, of arguments `args` (each a name, its registers, or a scalar's
+/// type) and its result's registers, its body `body` over them: inlined, and called as `{name}_o` (a library of many
+/// kernels' functions: `rsa`'s `Mo::called`). On NEON the called one is a function of the C ABI, each register an
+/// argument (in `v0`-`v7`, where the Rust ABI passes vectors through memory), behind a wrapper of the arrays inlined: a
+/// gather is a load a lane either way, the call's cost a few of them, and inlined each was some 350 bytes of code.
+/// Elsewhere both are inlined, as the target's own gathers are.
+fn called(o: &mut String, t: Target, name: &str, args: &[(&str, u32, Option<&str>)], ret: Option<u32>, body: &str) {
+    let ty = |n: u32, s: Option<&str>| s.map_or_else(|| format!("[uint32x4_t; {n}]"), str::to_string);
+    let decl: Vec<String> = args.iter().map(|&(a, n, s)| format!("{a}: {}", ty(n, s))).collect();
+    let names: Vec<&str> = args.iter().map(|&(a, _, _)| a).collect();
+    let ret = ret.map_or_else(String::new, |n| format!(" -> [uint32x4_t; {n}]"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn {name}({}){ret} {{\n\t{body}\n}}\n", decl.join(", ")));
+    if t != Target::Neon {
+        o.push_str(&format!("#[inline(always)]\nunsafe fn {name}_o({}){ret} {{\n\t{name}({})\n}}\n", decl.join(", "), names.join(", ")));
+        return;
+    }
+    let regs: Vec<String> = args.iter().flat_map(|&(a, n, s)| if s.is_some() { vec![format!("{a}: {}", ty(n, s))] } else { (0..n).map(|r| format!("{a}{r}: uint32x4_t")).collect() }).collect();
+    let pass: Vec<String> = args.iter().flat_map(|&(a, n, s)| if s.is_some() { vec![a.to_string()] } else { (0..n).map(|r| format!("{a}[{r}]")).collect() }).collect();
+    let rebuild: Vec<String> = args.iter().filter(|&&(_, _, s)| s.is_none()).map(|&(a, n, _)| format!("let {a} = R([{}]);", (0..n).map(|r| format!("{a}{r}")).collect::<Vec<_>>().join(", "))).collect();
+    o.push_str(&format!("#[inline(always)]\nunsafe fn {name}_o({}){ret} {{\n\t{name}_c({})\n}}\n", decl.join(", "), pass.join(", ")));
+    o.push_str(&format!("#[inline(never)]\nunsafe extern \"C\" fn {name}_c({}){ret} {{\n\t{}\n\t{name}({})\n}}\n", regs.join(", "), rebuild.join("\n\t"), names.join(", ")));
+}
+
 fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     let l = t.lanes();
     let mut o = String::new();
@@ -9004,12 +9027,17 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         let (n, w) = if wide { (2 * p, 2 * l * p) } else { (p, l * p) };
         let put = if wide { format!("g[j] = v as u32;\n\t\tg[{} + j] = (v >> 32) as u32;", l * p) } else { format!("g[j] = v{ext} as u32;") };
         o.push_str(&format!("#[inline]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (at(j) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
-        o.push_str(&format!("#[inline(always)]\nunsafe fn lda_{name}(a: [uint32x4_t; {}], k: [uint32x4_t; {p}]) -> [uint32x4_t; {n}] {{\n\tlet at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)\n}}\n", 2 * p));
+        called(&mut o, t, &format!("lda_{name}"), &[("a", 2 * p, None), ("k", p, None)], Some(n), &format!("let at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)"));
+        called(&mut o, t, &format!("ldaf_{name}"), &[("a", 2 * p, None)], Some(n), &format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tldj_{name}(|j| at[j] as *const u8)"));
+        called(&mut o, t, &format!("ldg_{name}"), &[("b", 0, Some("*const u8")), ("ix", p, None), ("s", 0, Some("usize"))], Some(n), &format!("ld_{name}(b, ix, s)"));
         if ext.is_empty() {
             let val = if wide { format!("(x[{} + j] as u64) << 32 | x[j] as u64", l * p) } else { format!("x[j] as {ty}") };
             o.push_str(&format!("#[inline]\nunsafe fn stj_{name}(k: [uint32x4_t; {p}], v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet (m, x) = (words{p}(k), words{n}(v));\n\tlet mut z = 0u64;\n\tlet sink = core::hint::black_box(&raw mut z) as *mut u8;\n\tfor j in 0..{} {{\n\t\t(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", l * p));
-            o.push_str(&format!("/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_{name}`), or in all.\n#[inline(always)]\nunsafe fn sta_{name}(a: [uint32x4_t; {}], k: [uint32x4_t; {p}], v: [uint32x4_t; {n}]) {{\n\tlet at = addrs_w(a, k);\n\tstj_{name}(k, v, |j| at[j] as *mut u8)\n}}\n#[inline(always)]\nunsafe fn staf_{name}(a: [uint32x4_t; {}], v: [uint32x4_t; {n}]) {{\n\tlet at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tstjf_{name}(v, |j| at[j] as *mut u8)\n}}\n", 2 * p, 2 * p));
             o.push_str(&format!("#[inline]\nunsafe fn stjf_{name}(v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet x = words{n}(v);\n\tfor j in 0..{} {{\n\t\t(at(j) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", l * p));
+            called(&mut o, t, &format!("sta_{name}"), &[("a", 2 * p, None), ("k", p, None), ("v", n, None)], None, &format!("let at = addrs_w(a, k);\n\tstj_{name}(k, v, |j| at[j] as *mut u8)"));
+            called(&mut o, t, &format!("staf_{name}"), &[("a", 2 * p, None), ("v", n, None)], None, &format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tstjf_{name}(v, |j| at[j] as *mut u8)"));
+            called(&mut o, t, &format!("stg_{name}"), &[("b", 0, Some("*mut u8")), ("ix", p, None), ("s", 0, Some("usize")), ("k", p, None), ("v", n, None)], None, &format!("let i = words{p}(ix);\n\tstj_{name}(k, v, |j| b.wrapping_add(i[j] as usize * s))"));
+            called(&mut o, t, &format!("stgf_{name}"), &[("b", 0, Some("*mut u8")), ("ix", p, None), ("s", 0, Some("usize")), ("v", n, None)], None, &format!("let i = words{p}(ix);\n\tstjf_{name}(v, |j| b.wrapping_add(i[j] as usize * s))"));
         }
     }
     if generic {

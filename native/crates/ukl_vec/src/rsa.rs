@@ -448,7 +448,7 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
     let words = cv.p(0);
     let (frame, tg, np) = (words[0], words[1], words[2] as usize);
     let params: Vec<(u32, M)> = (0..np).map(|j| (words[crate::code::HEADER + 2 * j], M(words[crate::code::HEADER + 2 * j + 1]))).collect();
-    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group };
+    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group };
     m.module()?;
     Ok(crate::rs::for_target(&m.out, t))
 }
@@ -483,6 +483,9 @@ struct Mo<'a> {
     never: HashSet<String>,
     /// Every launch's group one SIMD group (`kernel_in`): only the chunk of every lane is written.
     one_group: bool,
+    /// Gathers and scatters called, not inlined (the prelude's `_o`): a library of many kernels' functions, the CPU
+    /// programs' (`one_group`), whose size each multiplies; a kernel alone (the label's) inlines its hot loop's.
+    called: bool,
 }
 
 /// Where a function's hoisted reads go (`Fp::splice_hoisted`).
@@ -823,6 +826,11 @@ struct Fp<'m, 'a> {
     /// throughout, each read once at its top (`hoisted`, by the read's text).
     frame_ro: bool,
     hoisted: Vec<(String, String)>,
+    /// Each lanes' pointer's count of the function's loads and stores at it and a uniform offset (`root`): a gather of
+    /// one others share inlined (its lanes' addresses read out once for them all), alone called (`Mo::called`).
+    roots: Option<HashMap<(bool, V), usize>>,
+    /// Each block whether it is in a loop (`ssa::loop_blocks`): a gather there inlined, as it runs many times.
+    looped: Vec<bool>,
     /// The masks known to have a lane where the code being printed runs: the side of a branch on `Any` of them.
     on: Vec<V>,
     /// The values printed in their one use, not kept in variables (`fold_candidates`); their expressions once made
@@ -853,7 +861,7 @@ fn wrap(e: &str) -> String {
 impl<'m, 'a> Fp<'m, 'a> {
     fn new(m: &'m mut Mo<'a>, f: &'a Func, role: Role) -> Self {
         let (p, w) = (m.p, m.w);
-        Fp { m, f, role, p, w, nodes: Vec::new(), at: HashMap::new(), succs: Vec::new(), order: Vec::new(), rank: Vec::new(), idom: Vec::new(), merge: Vec::new(), header: Vec::new(), resume: Vec::new(), splits: HashSet::new(), reg_ids: HashMap::new(), regioned: false, live_out: Vec::new(), forms: HashMap::new(), steps: HashMap::new(), frame_ro: false, hoisted: Vec::new(), on: Vec::new(), fold: HashSet::new(), keep: HashSet::new(), folded: Default::default(), unfold: Default::default(), out: String::new(), ind: 1 }
+        Fp { m, f, role, p, w, nodes: Vec::new(), at: HashMap::new(), succs: Vec::new(), order: Vec::new(), rank: Vec::new(), idom: Vec::new(), merge: Vec::new(), header: Vec::new(), resume: Vec::new(), splits: HashSet::new(), reg_ids: HashMap::new(), regioned: false, live_out: Vec::new(), forms: HashMap::new(), steps: HashMap::new(), frame_ro: false, hoisted: Vec::new(), roots: None, looped: Vec::new(), on: Vec::new(), fold: HashSet::new(), keep: HashSet::new(), folded: Default::default(), unfold: Default::default(), out: String::new(), ind: 1 }
     }
 
     fn line(&mut self, s: impl AsRef<str>) {
@@ -2734,9 +2742,58 @@ impl<'m, 'a> Fp<'m, 'a> {
         })
     }
 
+    /// Lanes' pointer `x` without a uniform offset added (`a + 8`'s `a`).
+    fn root(&self, x: V) -> V {
+        let i = self.inst(x);
+        if i.op == O::Bin && Op::of(u32::from(i.sub)) == Op::Add {
+            if self.inst(i.b).shape == Shape::Uniform && self.inst(i.a).shape != Shape::Uniform {
+                return self.root(i.a);
+            }
+            if self.inst(i.a).shape == Shape::Uniform && self.inst(i.b).shape != Shape::Uniform {
+                return self.root(i.b);
+            }
+        }
+        x
+    }
+
+    /// What a gather or scatter at lanes' address `a` reads its lanes' places of: an index of lanes (`Ad::At`'s, `true`),
+    /// or a pointer of lanes, without a uniform offset (`root`).
+    fn key_of(&mut self, a: V) -> Option<(bool, V)> {
+        match self.form(a) {
+            Ad::At { ix: Some(v), .. } => Some((true, v)),
+            Ad::Gen => Some((false, self.root(a))),
+            _ => None,
+        }
+    }
+
+    /// Whether gather or scatter `x` at lanes' address `a` is called, not inlined: in a library (`Mo::called`), in no
+    /// loop of its function (it runs once a call), its index or pointer no other's (inlined, theirs are read out once
+    /// for them all). A gather of those, called, cost l9 4-9% of its time.
+    fn called_at(&mut self, x: V, a: V) -> bool {
+        if !self.m.called {
+            return false;
+        }
+        if self.roots.is_none() {
+            self.looped = crate::ssa::loop_blocks(self.f);
+            let mut roots: HashMap<(bool, V), usize> = HashMap::new();
+            let f = self.f;
+            for i in &f.insts {
+                if matches!(i.op, O::Load | O::Store) && !i.m.is_agg() && self.inst(i.a).shape != Shape::Uniform && let Some(k) = self.key_of(i.a) {
+                    *roots.entry(k).or_default() += 1;
+                }
+            }
+            self.roots = Some(roots);
+        }
+        if self.looped.get(self.block_of(x)).copied().unwrap_or(true) {
+            return false;
+        }
+        let Some(k) = self.key_of(a) else { return false };
+        self.roots.as_ref().is_some_and(|m| m.get(&k).copied().unwrap_or(0) < 2)
+    }
+
     fn load(&mut self, x: V, i: &Inst) -> R<()> {
         let m = i.m;
-        let (p, l) = (self.p, self.m.l);
+        let l = self.m.l;
         if m.is_agg() {
             return err("a structure's load");
         }
@@ -2793,12 +2850,20 @@ impl<'m, 'a> Fp<'m, 'a> {
                     } else {
                         (format!("base_on(&{k}, {base})"), format!("ix_on({k}, {ixs})"))
                     };
-                    format!("ld_{el}({b}, {ixs}, {scale})")
+                    // Lanes a step apart (a frame variable's, an index of the lane's): its loop inlined; else a
+                    // gather, called (`ldg_`).
+                    let stepped = ix.is_none_or(|v| self.steps(v).is_some());
+                    if stepped || !self.called_at(x, i.a) { format!("ld_{el}({b}, {ixs}, {scale})") } else { format!("ldg_{el}_o({b}, {ixs}, {scale})") }
                 }
             }
             Ad::Gen => {
                 let a = self.n(i.a);
-                if full { format!("lda_{el}({a}, R([vdupq_n_u32(u32::MAX); {p}]))") } else { format!("lda_{el}({a}, {k})") }
+                match (self.called_at(x, i.a), full) {
+                    (true, true) => format!("ldaf_{el}_o({a})"),
+                    (true, false) => format!("lda_{el}_o({a}, {k})"),
+                    (false, true) => format!("lda_{el}({a}, R([vdupq_n_u32(u32::MAX); {}]))", self.p),
+                    (false, false) => format!("lda_{el}({a}, {k})"),
+                }
             }
         };
         let e = if m == M::B { format!("cne_r({e}, {})", self.zero(M::U32)) } else { e };
@@ -2904,6 +2969,14 @@ impl<'m, 'a> Fp<'m, 'a> {
                     } else {
                         self.line(format!("{{ let v: R<{n}> = {v}; for r in 0..{n} {{ vst1q_u32((({at}) as *mut u32).add({l} * r), v.0[r]); }} }}"));
                     }
+                } else if ix.is_none() && self.m.called {
+                    // A frame variable's lanes, its size apart: inlined (a stride, not a scatter).
+                    let at = format!("|j| (({base}).wrapping_add(j as u64 * {scale})) as *mut u8");
+                    if full {
+                        self.line(format!("stjf_{el}({v}, {at});"));
+                    } else {
+                        self.line(format!("stj_{el}({k}, {v}, {at});"));
+                    }
                 } else if let Some((f0, st)) = ix.and_then(|v| self.steps(v)) {
                     // Lanes a step apart: each lane's place of the first's and its step, no lane's index read out.
                     let at = format!("|j| (({base}).wrapping_add(((({f0}) as u32).wrapping_add(j as u32 * {st}) as u64) * {scale})) as *mut u8");
@@ -2913,21 +2986,24 @@ impl<'m, 'a> Fp<'m, 'a> {
                         self.line(format!("stj_{el}({k}, {v}, {at});"));
                     }
                 } else {
+                    // A scatter: called in a library (`stg_`), else its loop inlined.
                     let ixs = self.ix(ix);
                     let at = format!("|j| (({base}).wrapping_add(i[j] as u64 * {scale})) as *mut u8");
-                    if full {
-                        self.line(format!("{{ let i = words{p}({ixs}); stjf_{el}({v}, {at}); }}"));
-                    } else {
-                        self.line(format!("{{ let i = words{p}({ixs}); stj_{el}({k}, {v}, {at}); }}"));
+                    match (self.called_at(x, i.a), full) {
+                        (true, true) => self.line(format!("stgf_{el}_o(({base}) as *mut u8, {ixs}, {scale}, {v});")),
+                        (true, false) => self.line(format!("stg_{el}_o(({base}) as *mut u8, {ixs}, {scale}, {k}, {v});")),
+                        (false, true) => self.line(format!("{{ let i = words{}({ixs}); stjf_{el}({v}, {at}); }}", self.p)),
+                        (false, false) => self.line(format!("{{ let i = words{}({ixs}); stj_{el}({k}, {v}, {at}); }}", self.p)),
                     }
                 }
             }
             _ => {
                 let a = self.n(i.a);
+                let o = if self.called_at(x, i.a) { "_o" } else { "" };
                 if full {
-                    self.line(format!("staf_{el}({a}, {v});"));
+                    self.line(format!("staf_{el}{o}({a}, {v});"));
                 } else {
-                    self.line(format!("sta_{el}({a}, {k}, {v});"));
+                    self.line(format!("sta_{el}{o}({a}, {k}, {v});"));
                 }
             }
         }
