@@ -91,6 +91,7 @@ native/crates/c_pp/src/tape.rs::LANG	stays	computed once from the engine's own c
 native/crates/class_exec/src/aot.rs::AOT_ENABLED	review	
 native/crates/class_exec/src/aot.rs::AOT_HITS	review	
 native/crates/class_exec/src/jit.rs::SHARED	review	
+native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kernel cache
 native/crates/context/src/lib.rs::MISSES	stays	the reads outside any run (decision 0442): the process's error report, as its stderr is (a read outside any run is no run's); never read by the engine
 native/crates/context/src/lib.rs::N	stays	the most threads of a machine's pool (RERAIL_THREADS, else the cores): the process's environment, read once; every machine of the process is the same machine
 native/crates/context/src/lib.rs::TESTS	stays	test builds only (`test-hooks`): the tests' shared object, for a test that models no caller
@@ -278,8 +279,6 @@ native/crates/lang_php/src/code_rule_dsl/scope/php_names.rs::BUILTINS	stays	comp
 native/crates/lang_php/src/code_rule_dsl/suppress/psalm.rs::STAR_LINE	stays	a regex of a literal
 native/crates/lang_python/src/code_rule_dsl/calls/summary/python/chains.rs::SHAPES	review	
 native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/py_families.rs::STRINGS	stays	computed once from the engine's constants
-native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm.rs::COMPILED_CACHE	review	
-native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm/exec.rs::CONE_VM_RUNS	review	
 native/crates/lang_python/src/code_rule_dsl/literal/annotation.rs::PYTHON	stays	the engine's own grammar
 native/crates/lang_python/src/code_rule_dsl/scope/python.rs::PYTHON	stays	computed once from the engine's own files
 native/crates/lang_python/src/code_rule_dsl/suppress/nosec.rs::NOSEC_COMMENT	stays	a regex of a literal
@@ -291,6 +290,8 @@ native/crates/lean_tapes/src/code_rule_dsl/tape/ecma_lean.rs::TSX	stays	code reg
 native/crates/lean_tapes/src/code_rule_dsl/tape/ecma_lean.rs::TYPESCRIPT	stays	code registered at load
 native/crates/lean_tapes/src/code_rule_dsl/tape/uglykl.rs::TABLE	stays	computed once from the engine's constants (the preprocessor tape's kinds and fields)
 native/crates/logic/src/code_rule_dsl/logic.rs::LOAD	stays	code registered at load
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm.rs::COMPILED_CACHE	review	
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm/exec.rs::CONE_VM_RUNS	review	
 native/crates/logic/src/code_rule_dsl/logic/plan/corpus/retain.rs::CHECK	review	
 native/crates/matcher/src/code_rule_dsl/matcher/format_args.rs::PREPARERS	stays	code registered at load
 native/crates/matcher/src/code_rule_dsl/matcher/gap.rs::GAPS_MADE	stays	a test's counter (test-hooks)
@@ -568,20 +569,39 @@ native/crates/typing/src/lib.rs::LOAD	stays	code registered at load (an init-arr
 native/crates/uglycl/src/lib.rs::LANG	stays	computed once from the grammar's constants
 native/crates/ukl_label/src/paths.rs::AT	review	
 native/crates/ukl_label/src/paths.rs::PCS	review	
-native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kernel cache
 native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
 native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
 native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
-native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 NEON)
-native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 NEON)
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX2)
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX2)
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX-512)
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX-512)
-native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
-native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
-native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	review	
-native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	review	
+native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement
 native/crates/ukl_rust/src/stage_prof.rs::ON	stays	whether items tally (RERAIL_STAGE_TALLY): the process's environment, read once
 native/crates/ukl_vec/src/cl.rs::ON	review	

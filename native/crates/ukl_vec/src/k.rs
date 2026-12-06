@@ -261,6 +261,13 @@ pub enum Builtin {
     AtomicCmpxchg,
     AtomicInc,
     AtomicDec,
+    /// Workgroup-local (`RWLOCAL` / threadgroup) lane-ordered non-atomic RMWs on CPU: all lanes of a
+    /// workgroup run on one CPU thread, so no cross-thread hardware `LOCK XADD` is needed while preserving
+    /// lane-collision ordering across lanes in the same SIMD group.
+    LocalAtomicAdd,
+    LocalAtomicSub,
+    LocalAtomicInc,
+    LocalAtomicDec,
     AtomicLoad,
     AtomicStore,
     /// Bit counts, of the argument's type.
@@ -274,6 +281,8 @@ pub enum Builtin {
     Max,
     /// `a * b + c`, rounded once (`__ukl_fma`, and what a floating `a * b + c` contracts to).
     Fma,
+    /// IEEE-754 square root (`__ukl_sqrt`): hardware `vsqrtq_f32` / `_mm256_sqrt_ps` / `_mm512_sqrt_ps` / `f32x4.sqrt`.
+    Sqrt,
     /// A condition most lanes take, or few do (`UKL_LIKELY`, `UKL_UNLIKELY`): the condition, its hint the `if`'s
     /// (`lower`), never a node of a tape.
     Likely,
@@ -335,6 +344,10 @@ impl Builtin {
             "__ukl_atomic_cas" => Builtin::AtomicCmpxchg,
             "__ukl_atomic_inc" => Builtin::AtomicInc,
             "__ukl_atomic_dec" => Builtin::AtomicDec,
+            "__ukl_local_atomic_add" => Builtin::LocalAtomicAdd,
+            "__ukl_local_atomic_sub" => Builtin::LocalAtomicSub,
+            "__ukl_local_atomic_inc" => Builtin::LocalAtomicInc,
+            "__ukl_local_atomic_dec" => Builtin::LocalAtomicDec,
             "__ukl_atomic_load" => Builtin::AtomicLoad,
             "__ukl_atomic_store" => Builtin::AtomicStore,
             "__ukl_popcount" => Builtin::Popcount,
@@ -343,6 +356,7 @@ impl Builtin {
             "__ukl_min" => Builtin::Min,
             "__ukl_max" => Builtin::Max,
             "__ukl_fma" => Builtin::Fma,
+            "__ukl_sqrt" => Builtin::Sqrt,
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
             "__ukl_clock_ns" => Builtin::ClockNs,

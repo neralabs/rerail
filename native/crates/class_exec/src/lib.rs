@@ -177,12 +177,13 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
                     &self.ukl_cache,
                 )?;
             } else {
+                let model = self.ukl_cache.placement_model(1);
                 gpu::run_cone_hybrid_with_model_cached(
                     &self.plan,
                     at,
                     &*self.jit,
                     Some(self.gpu_fraction),
-                    &rerail_exec::pipeline::PlacementModel::default(),
+                    &model,
                     self.honor_work_floor,
                     &self.ukl_cache,
                 )?;

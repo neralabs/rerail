@@ -1290,7 +1290,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                         }
                         at.iter().filter_map(|&c| args.get(c).copied().flatten()).collect()
                     } else {
-                        // The run's relation of no document (`w_reference_edge`, `dir_entry`): its rows lie in the cross part
+                        // The run's relation of no document (`dir_entry`, `loaded`): its rows lie in the cross part
                         // alone, so the rule is the stage's cross part, as `rr::document_rules` counts it (RR326).
                         if rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(name) {
                             return false;

@@ -4992,3 +4992,158 @@ fn held_rel_shared_orders_reused_across_chunks_and_aot() {
         .expect("order on col 1 still cached");
     assert_eq!(Arc::as_ptr(&ord_after_2), ptr_after_1, "chunk 2 must reuse chunk 1's shared LocalOrder");
 }
+
+#[test]
+fn placement_tracker_samples_live_load_and_batches_wave_amortization() {
+    let tracker = crate::ukl_cone::PlacementTracker::default();
+    tracker.record_cpu(10_000, 200_000); // 20 ns/unit
+    tracker.record_gpu(10_000, 230_000); // ~3 ns/unit after 200 us dispatch floor
+    let m1 = tracker.snapshot(1);
+    let m4 = tracker.snapshot(4);
+    assert!(m1.machine_load >= 1.0 && m1.machine_load <= 16.0, "live machine_load in bounds: {}", m1.machine_load);
+    assert_eq!(m1.wave_batch_size, 1);
+    assert_eq!(m4.wave_batch_size, 4);
+    // Wave batching (4 cones sharing one GPU Pass) amortizes dispatch latency and raises equilibrium GPU share.
+    let f1 = m1.equilibrium_gpu_fraction(15_000.0);
+    let f4 = m4.equilibrium_gpu_fraction(15_000.0);
+    assert!(f4 >= f1, "wave batching must not lower GPU share: f1={f1}, f4={f4}");
+}
+
+#[test]
+fn multi_root_acyclic_cone_wave_matches_cpu_with_dedup_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        ConeStage, KeyPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(NoJit);
+    let cache = crate::ukl_cone::UklConeCache::new();
+
+    // Two overlapping Scan+Probe roots writing to the SAME Exit head (testing union + dedup via `GpuConeWave`).
+    let a_rows: Vec<[i64; 2]> = (0..512i64).map(|i| [i, i % 64]).collect();
+    let b_rows: Vec<[i64; 2]> = (256..768i64).map(|i| [i, i % 64]).collect();
+    let c_rows: Vec<[i64; 2]> = (0..64i64).map(|k| [k, k * 10 + 1]).collect();
+    let a_refs: Vec<&[i64]> = a_rows.iter().map(|r| r.as_slice()).collect();
+    let b_refs: Vec<&[i64]> = b_rows.iter().map(|r| r.as_slice()).collect();
+    let c_refs: Vec<&[i64]> = c_rows.iter().map(|r| r.as_slice()).collect();
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        r
+    };
+
+    let make_pipe = |id: usize, scan_inp: usize| {
+        PipelinePlan {
+            id,
+            head: 0,
+            delta: None,
+            rule: id,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(scan_inp),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(1))],
+                    binds: vec![(1, 2)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize()
+    };
+
+    let cone = ConePlan {
+        name: "test_multi_root_gpu_wave_dedup".into(),
+        inputs: vec![Source::Native("a".into()), Source::Native("b".into()), Source::Native("c".into())],
+        heads: vec![HeadInfo {
+            name: "u".into(),
+            k: 2,
+            types: vec![b'i'; 2],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1]],
+        producer_writes: vec![],
+        pipelines: vec![make_pipe(0, 0), make_pipe(1, 1)],
+        stages: vec![ConeStage::Acyclic { roots: vec![0, 1] }],
+        gates: vec![],
+        requests: vec![],
+        digest: 0xBEEF_2222,
+    };
+
+    let mut cpu_run = make_run();
+    crate::runner::run_cone(&cone, &mut cpu_run, &*jit).expect("cpu run");
+    let expected = cpu_run.exit_rows("u");
+    assert_eq!(expected.len(), 768, "0..768 deduplicated union");
+
+    let mut wave_run = make_run();
+    let model = cache.placement_model(2);
+    let rep = crate::gpu::run_cone_hybrid_with_model_cached(
+        &cone,
+        &mut wave_run,
+        &*jit,
+        Some(1.0),
+        &model,
+        false,
+        &cache,
+    )
+    .expect("wave run");
+    assert_eq!(wave_run.exit_rows("u"), expected, "GpuConeWave union must match CPU bit-for-bit (rep={rep:?})");
+}
+
+#[test]
+fn placement_tracker_seeds_from_cost_model_predictions_without_clobbering_ewma() {
+    let cache = crate::ukl_cone::UklConeCache::new();
+    let tr = cache.placement_tracker();
+    assert_eq!(tr.seeded_version(), 0);
+
+    // Seed from `PlacementModel::from_predictions` (simulating `rerail_accel::cost_model::predict_batch`):
+    // 65,536 units taking 1.31 ms CPU (20 ns/unit at load=1), 0.15 ms GPU wall (150 us dispatch), 42 us GPU host CPU.
+    let seeded = rerail_exec::pipeline::PlacementModel::from_predictions(0.00131072, 0.00025, 0.000042, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded, 1), "first non-zero version seeds tracker");
+    assert!(!cache.seed_placement_model(seeded, 1), "same version is a fast no-op");
+    assert_eq!(tr.seeded_version(), 1);
+
+    let snap = cache.placement_model(1);
+    assert!((snap.gpu_dispatch_us - seeded.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap.host_cpu_dispatch_us - seeded.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap.cpu_ns_per_unit - seeded.cpu_ns_per_unit).abs() < 0.01);
+    assert!((snap.gpu_ns_per_unit - seeded.gpu_ns_per_unit).abs() < 0.01);
+
+    // Once live EWMA samples arrive, a newer CostModel version updates dispatch latencies without erasing live rates.
+    tr.record_cpu(4_096, 4_096 * 30);
+    let after_ewma = cache.placement_model(1);
+    assert!((after_ewma.cpu_ns_per_unit - 30.0).abs() < 0.1);
+
+    let seeded_v2 = rerail_exec::pipeline::PlacementModel::from_predictions(0.00065536, 0.00012, 0.000025, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded_v2, 2), "newer version updates dispatch latencies");
+    let snap2 = cache.placement_model(1);
+    assert!((snap2.gpu_dispatch_us - seeded_v2.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.host_cpu_dispatch_us - seeded_v2.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.cpu_ns_per_unit - 30.0).abs() < 0.1, "live CPU EWMA sample must be preserved");
+}
