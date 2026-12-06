@@ -424,7 +424,7 @@ impl<'a> P<'a> {
         if next.nl {
             return false;
         }
-        !matches!(next.kind, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon | T::Eof | T::Semi | T::LBrace)
+        !matches!(next.kind, T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon | T::Eof | T::Semi) && !(next.kind == T::LBrace && self.no_lambda)
     }
 
     /// The type after `is` or `as`. Where a dotted name ends at a `)` (`(x is A.B)`), the check
@@ -636,6 +636,9 @@ impl<'a> P<'a> {
                             // A property's value splits a trailing closure off the call in `try`'s operand too.
                             self.try_bang = self.peek() == T::Bang;
                             self.expr_f(Cx { split: cx.split, ..TRY }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }
@@ -643,6 +646,9 @@ impl<'a> P<'a> {
                             let n = self.open(K::AwaitExpression);
                             self.tk(K::TAwait)?;
                             self.expr_f(Cx { split: cx.split, ..AWAIT }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }
@@ -654,6 +660,9 @@ impl<'a> P<'a> {
                             let n = self.open(K::UnsafeExpression);
                             self.tk(K::TUnsafe)?;
                             self.expr_f(Cx { split: cx.split, ..TRY }, f::EXPR)?;
+                            if matches!(self.peek(), T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq) {
+                                return self.refuse();
+                            }
                             self.close(n);
                             return Ok(());
                         }
