@@ -1590,13 +1590,13 @@ fn byte_table(lang: &Lang, set: &CodeSet) -> (ByteSet, bool) {
     (ByteSet::of(&byte), set.any_from(cut))
 }
 
-/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle"): byte `b` is in it where bit `b >> 4`
-/// of `low[b & 15]` is set (`b` below 128), or bit `(b >> 4) - 8` of `high[b & 15]` (128 and above). Each half is
-/// a nibble classification (`classify`), the high nibble's bit from a fixed table, so 64 codes are tested by four
-/// lookups, not a lookup a code.
+/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle") plus a 256-byte 0/1 table
+/// for 512-bit SME2 (`svtbl2_u8`) and AVX-512VBMI (`vpermi2b`) bulk scanning (`try_match_byteset256_masks_u8`).
 struct ByteSet {
     low: [u8; 16],
     high: [u8; 16],
+    mem256: [u8; 256],
+    has_hi: bool,
 }
 
 /// The high nibble's bit in `ByteSet::low` (0 for a byte at 128 or above) and in `ByteSet::high`.
@@ -1606,15 +1606,19 @@ const NIBBLE_HIGH: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 1
 impl ByteSet {
     fn of(member: &[bool; 256]) -> Self {
         let (mut low, mut high) = ([0u8; 16], [0u8; 16]);
+        let mut mem256 = [0u8; 256];
+        let mut has_hi = false;
         for (b, _) in member.iter().enumerate().filter(|(_, member)| **member) {
+            mem256[b] = 1;
             let (lo, hi) = (b & 15, b >> 4);
             if hi < 8 {
                 low[lo] |= 1 << hi;
             } else {
+                has_hi = true;
                 high[lo] |= 1 << (hi - 8);
             }
         }
-        Self { low, high }
+        Self { low, high, mem256, has_hi }
     }
 }
 
@@ -1641,7 +1645,32 @@ unsafe fn groups_of<S: rerail_simd8::Simd8x64>(codes: &[u8], set: &ByteSet, out:
 }
 
 rerail_simd8::dispatch! {
-    fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+    fn code_groups_simd8(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+}
+
+/// Bit `j` of `out[g]`: code byte `64 g + j` is in `set`. Dispatches to 512-bit SME2 (`svtbl2_u8` +
+/// `svdot_u32` + `svuzp1`) or AVX-512VBMI when available, else `Simd8x64` (`Avx512`/NEON/AVX2).
+#[inline]
+fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    code_groups_simd8(codes, set, out);
+}
+
+/// Bulk multi-`PART` scan over contiguous `codes` into `out` (`out.len() >= codes.len().div_ceil(64)`):
+/// amortizes SME2 512-bit `smstart`/`smstop` across up to 64 KB contiguous runs (`g17::match_groups_in`).
+#[inline]
+fn code_groups_bulk(codes: &[u8], set: &ByteSet, out: &mut [u64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    for (p, chunk) in codes.chunks(PART).enumerate() {
+        let mut m = [0u64; PART / 64];
+        code_groups_simd8(chunk, set, &mut m);
+        let words = chunk.len().div_ceil(64);
+        out[p * (PART / 64)..p * (PART / 64) + words].copy_from_slice(&m[..words]);
+    }
 }
 
 /// A format 16 tape read in place with its language's choices, through the tape's reads (`crate::reads`, written directly,
@@ -5485,5 +5514,62 @@ mod tests {
         _ = both::<Fixed<1, 2, 2>>([1, 2, 2]);
         _ = both::<Fixed<4, 4, 8>>([4, 4, 8]);
         _ = both::<Fixed<3, 1, 1>>([3, 1, 1]);
+    }
+
+    #[test]
+    fn phase3_bulk_code_groups_parity_and_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let n = 64 * PART; // 64 KB contiguous format-17 codes block
+        let mut codes = vec![0u8; n];
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        for c in &mut codes {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *c = (s >> 8) as u8;
+        }
+        for has_hi in [false, true] {
+            let mut member = [false; 256];
+            for b in 0..256 {
+                if (b < 128 || has_hi) && (b % 9 == 0 || b % 17 == 2) {
+                    member[b] = true;
+                }
+            }
+            let set = ByteSet::of(&member);
+            let mut out_old = vec![0u64; n / 64];
+            let mut out_new = vec![0u64; n / 64];
+            for (p, chunk) in codes.chunks(PART).enumerate() {
+                let mut m = [0u64; PART / 64];
+                code_groups_simd8(chunk, &set, &mut m);
+                out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+            }
+            code_groups_bulk(&codes, &set, &mut out_new);
+            assert_eq!(out_new, out_old, "bulk code_groups mismatch has_hi={has_hi}");
+
+            let iters = 4_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                for (p, chunk) in black_box(&codes).chunks(PART).enumerate() {
+                    let mut m = [0u64; PART / 64];
+                    code_groups_simd8(chunk, &set, &mut m);
+                    out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+                }
+                black_box(&out_old);
+            }
+            let dt_old = t0.elapsed().as_secs_f64();
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                code_groups_bulk(black_box(&codes), &set, &mut out_new);
+                black_box(&out_new);
+            }
+            let dt_new = t1.elapsed().as_secs_f64();
+            let bytes = (n * iters) as f64;
+            eprintln!(
+                "BENCH f16::code_groups 64KB (has_hi={has_hi}, backend={:?}): simd8_per_part={:.2} GB/s  bulk_wide={:.2} GB/s  speedup={:.2}x",
+                rerail_ukl_lanes::wide_ops::wide_backend(),
+                bytes / dt_old / 1e9,
+                bytes / dt_new / 1e9,
+                dt_old / dt_new,
+            );
+        }
     }
 }

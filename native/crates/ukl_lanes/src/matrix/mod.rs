@@ -49,6 +49,14 @@ pub mod sme2 {
         pub fn ukl_sme2_scan16_rows_u32_batch(dst: *mut u32, src: *const u32, num_tiles: usize);
         pub fn ukl_sme2_scan16_rows_f32(dst: *mut f32, dst_stride: u32, src: *const f32, src_stride: u32);
         pub fn ukl_sme2_scan16_rows_f32_batch(dst: *mut f32, src: *const f32, num_tiles: usize);
+        pub fn ukl_sme2_match_byteset256_masks_u8(
+            out_masks: *mut u64,
+            codes: *const u8,
+            n: usize,
+            mem256: *const u8,
+            has_hi: u32,
+        );
+        pub fn ukl_sme2_sort_u64_blocks_16x8(src: *const u64, dst: *mut u64, num_blocks: usize);
     }
 }
 
