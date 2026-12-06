@@ -2671,14 +2671,14 @@ fn scanned(block: Option<&Block>, p: &ClassPart, builds: &[IndexBuild]) -> usize
     let Some(block) = block else { return 0 };
     let rel = rel_at(block, p.rel);
     if p.nkeys == 0 {
-        let to = if p.to != 0 { p.to } else { rel.rows.len() };
+        let to = if p.to != 0 { p.to } else { rel.len_all() };
         return to.saturating_sub(p.from) as usize;
     }
     // Keyed by constants over an index its launch builds (its first block's, `RuleRun::indexes`): no bucket to count
     // yet, so its relation's rows, which bound every bucket (a lane past its bucket's end reads nothing, `cp_scan`):
     // as many lanes as the build before it. Counted, the unbuilt index's empty bucket gave the scan no lane.
     if builds.iter().any(|b| b.block == 0 && u64::from(b.rel) == p.rel) {
-        return rel.rows.len() as usize;
+        return rel.len_all() as usize;
     }
     let h = p.key[..p.nkeys as usize].iter().fold(rerail_blocks::SEED, |h, &k| rerail_blocks::mix(h, p.consts[(k & !(3 << 30)) as usize]));
     rel.group(p.index as usize, h).len()
@@ -3609,5 +3609,74 @@ mod tests {
         assert_eq!(back.nbinds, p.nbinds);
         assert_eq!(back.bind_src[0], p.bind_src[0]);
         assert_eq!(back.bind_slot[0], p.bind_slot[0]);
+    }
+
+    /// `Scan` over a chained `CONTINUES` relation (same-block and far-base) reads every link (`Relation::len_all`),
+    /// not only the tail part's `rows.len()`.
+    #[test]
+    fn a_scan_over_a_chained_relation_reads_every_link() {
+        if !gpu() {
+            return;
+        }
+        let (base_n, tail_n) = (1_800i64, 6i64);
+        let total = base_n + tail_n;
+        let rows: Vec<i64> = (0..total).flat_map(|i| [i, i * 3 + 1]).collect();
+        let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
+        let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+        let scan_prog = RowProg { binds: vec![(col(0), 0), (col(1), 1)], ..RowProg::default() };
+        let want: Vec<Vec<i64>> = (0..total).map(|i| vec![i, i * 3 + 1]).collect();
+
+        // Same-block continuation chain (`try_continue` / `try_link` in one block).
+        {
+            let b = Block::anon(kind::FACTS, 16 << 20);
+            let first = relation(&b, 2, &rows[..2 * base_n as usize], false);
+            let tail = relation(&b, 2, &rows[2 * base_n as usize..], false);
+            let chained = Relation::try_link(&b, &spec, Some((&b, first)), base_n as u32, tail, tail_n as u32).expect("same-block link");
+            assert_eq!(chained.rows.len(), tail_n as u32);
+            assert_eq!(chained.len_all(), total as u32);
+            let hb = Block::anon(kind::FACTS, 16 << 20);
+            let h = head(&hb, 2);
+            let parts = [
+                ClassPart::scan(offset(&b, chained), &[0, 1], &scan_prog).unwrap(),
+                ClassPart::emit(offset(&hb, h), &[0, 1]).unwrap(),
+            ];
+            let ran = run(&["Scan"], &parts, &[&b], &hb, h, None).expect("same-block chained scan runs");
+            assert_eq!(ran.rows as i64, total, "same-block chained scan row count");
+            assert_eq!(device_rows(h, 2), want);
+        }
+
+        // Cross-block far-base continuation chain.
+        {
+            let ab = Block::anon(kind::FACTS, 16 << 20);
+            let lb = Block::anon(kind::FACTS, 16 << 20);
+            let first = relation(&ab, 2, &rows[..2 * base_n as usize], false);
+            let tail = relation(&lb, 2, &rows[2 * base_n as usize..], false);
+            let chained = Relation::try_link(&lb, &spec, Some((&ab, first)), base_n as u32, tail, tail_n as u32).expect("far-base link");
+            assert_eq!(chained.rows.len(), tail_n as u32);
+            assert_eq!(chained.len_all(), total as u32);
+            let hb = Block::anon(kind::FACTS, 16 << 20);
+            let h = head(&hb, 2);
+            let parts = [
+                ClassPart::scan(offset(&lb, chained), &[0, 1], &scan_prog).unwrap(),
+                ClassPart::emit(offset(&hb, h), &[0, 1]).unwrap(),
+            ];
+            let rule = RuleRun {
+                chain: &["Scan"],
+                parts: &parts,
+                blocks: vec![&lb],
+                fars: vec![Some((&ab, offset(&lb, chained) as u32))],
+                head: 0,
+                guess: 0,
+                atoms: None,
+                automata: None,
+                kept: None,
+                indexes: &[],
+                screens: Vec::new(),
+                views: None,
+            };
+            let ran = run_stratum(&[rule], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("far-base chained scan runs");
+            assert_eq!(ran.rows[0] as i64, total, "far-base chained scan row count");
+            assert_eq!(device_rows(h, 2), want);
+        }
     }
 }
