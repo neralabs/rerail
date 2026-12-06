@@ -17,7 +17,9 @@
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F32, F32X4, F32X8, F64, F64X2, F64X4, I8, I8X16, I8X32, I16, I16X8, I16X16, I32, I32X4, I32X8, I64, I64X2, I64X4};
+use cranelift_codegen::ir::types::{
+    F32, F32X4, F32X8, F32X16, F64, F64X2, F64X4, F64X8, I8, I8X16, I8X32, I8X64, I16, I16X8, I16X16, I16X32, I32, I32X4, I32X8, I32X16, I64, I64X2, I64X4, I64X8,
+};
 use cranelift_codegen::ir::{self, AbiParam, BlockArg, ConstantData, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, Type, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -159,33 +161,57 @@ struct At {
     iota: bool,
 }
 
-/// Whether a kernel at `w` lanes runs in 256-bit registers: where the target has AVX2 and a register's 8 lanes
-/// fill (decision 0755). `RERAIL_UKL_VEC_128` (a development hook, for measurements) keeps 128-bit ones.
-pub(crate) fn wide_registers(w: u32) -> bool {
+/// The vector register width in bits for a kernel at `w` lanes:
+/// - 512 bits on x86-64 with AVX-512F + AVX-512BW when `w >= 16` (unless `RERAIL_UKL_VEC_128` or `RERAIL_UKL_VEC_256` is set)
+/// - 256 bits on x86-64 with AVX2 when `w >= 8` (decision 0755; unless `RERAIL_UKL_VEC_128` is set)
+/// - 128 bits otherwise (NEON / SSE / narrower `w`).
+pub(crate) fn wide_bits(w: u32) -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        w >= 8 && *ON.get_or_init(|| WIDE && std::arch::is_x86_feature_detected!("avx2") && std::env::var_os("RERAIL_UKL_VEC_128").is_none())
+        static MAX_BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let cap = *MAX_BITS.get_or_init(|| {
+            if !WIDE || std::env::var_os("RERAIL_UKL_VEC_128").is_some() {
+                128
+            } else if std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx512bw")
+                && std::env::var_os("RERAIL_UKL_VEC_256").is_none()
+            {
+                512
+            } else if std::arch::is_x86_feature_detected!("avx2") {
+                256
+            } else {
+                128
+            }
+        });
+        if cap >= 512 && w >= 16 {
+            512
+        } else if cap >= 256 && w >= 8 {
+            256
+        } else {
+            128
+        }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
         let _ = w;
-        false
+        128
     }
 }
 
-/// Whether 256-bit registers are used where they can be (`wide_registers`).
+/// Whether 256-/512-bit registers are used where they can be (`wide_bits`).
+#[cfg(target_arch = "x86_64")]
 const WIDE: bool = true;
 
 /// The target, its vector constants made again in each loop that uses them where `remat` (`pressure::
-/// loops_short_of_vectors`), else hoisted out of loops into registers; its vector registers 256 bits where `wide`.
-fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
+/// loops_short_of_vectors`), else hoisted out of loops into registers; its vector registers `bits` (128, 256, or 512) wide.
+fn isa(remat: bool, bits: u32) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
     use cranelift_codegen::settings::Configurable;
     let mut flags = cranelift_codegen::settings::builder();
     // The verifier in a debug build: a value read where it is not made (a region's, `Cg::split`) fails the compile.
     let verify = if cfg!(debug_assertions) { "true" } else { "false" };
     let remat = if remat { "true" } else { "false" };
-    let wide = if wide { "true" } else { "false" };
+    let wide256 = if bits == 256 { "true" } else { "false" };
+    let wide512 = if bits == 512 { "true" } else { "false" };
     for (k, v) in [
         ("opt_level", "speed"),
         ("enable_verifier", verify),
@@ -195,7 +221,8 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
         // each chunk's resumption was a third of a chunked kernel's time on an M3.
         ("enable_table_access_spectre_mitigation", "false"),
         ("remat_vector_constants", remat),
-        ("wide_vectors", wide),
+        ("wide_vectors", wide256),
+        ("wide_vectors_512", wide512),
     ] {
         flags.set(k, v).map_err(|e| Error(format!("the compiler's flags: {e}")))?;
     }
@@ -206,10 +233,14 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
 }
 
 /// Whether the target shifts each lane of `m`'s by its own count (`ishl_lanes` and the right shifts): NEON's
-/// `ushl`/`sshl` at every lane size; AVX2's at 32- and 64-bit lanes, but no signed right shift of 64-bit lanes.
+/// `ushl`/`sshl` at every lane size; AVX-512F has all 32- and 64-bit variable shifts (including `vpsravq`);
+/// AVX2 has 32- and 64-bit except signed 64-bit right shift.
 fn lane_shifts(m: M, op: Op) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        if std::arch::is_x86_feature_detected!("avx512f") {
+            return true;
+        }
         std::arch::is_x86_feature_detected!("avx2") && !(wide(m) && op == Op::Shr && m.signed())
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -324,7 +355,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
         return Err(Error(format!("{name}: a width of {w} lanes")));
     }
     let chunked = ssa.funcs[0].cross && w < sg_lanes;
-    let r = Regs { w, bits: if wide_registers(w) { 256 } else { 128 } };
+    let r = Regs { w, bits: wide_bits(w) };
     if chunked && let Some(f) = ssa.funcs[1..].iter().find(|f| f.cross) {
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at {sg_lanes} lanes, not {w}", f.name)));
     }
@@ -357,7 +388,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
     }
     let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
     let ps = crate::pressure::of(ssa);
-    let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits == 256)?;
+    let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits)?;
     let cc = module.isa().default_call_conv();
     // Each function's convention: the platform's (its callers save what they keep), or one that keeps its callers'
     // registers (it saves what it writes), whichever saves fewer (`pressure::keeps_callers`).
@@ -577,7 +608,7 @@ pub fn host() -> String {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }
-    match isa(false, false) {
+    match isa(false, 128) {
         Ok(isa) => format!("{} {} {h:016x}", isa.triple(), isa.isa_flags().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         Err(e) => e.0,
     }
@@ -656,7 +687,7 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
         return None;
     }
     // Machine code: the flag of its compile is past.
-    let mut module = module(false, false).ok()?;
+    let mut module = module(false, 128).ok()?;
     let sig = Signature::new(module.isa().default_call_conv());
     let ids: Vec<FuncId> = (0..n).map(|k| module.declare_function(&format!("f{k}"), Linkage::Local, &sig).ok()).collect::<Option<_>>()?;
     for &id in &ids {
@@ -691,8 +722,8 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
 /// provider's, `mmap`s) put them anywhere, and a call out of reach went elsewhere.
 const ARENA: usize = 64 << 20;
 
-fn module(remat: bool, wide: bool) -> R<cranelift_jit::JITModule> {
-    let mut b = cranelift_jit::JITBuilder::with_isa(isa(remat, wide)?, cranelift_module::default_libcall_names());
+fn module(remat: bool, bits: u32) -> R<cranelift_jit::JITModule> {
+    let mut b = cranelift_jit::JITBuilder::with_isa(isa(remat, bits)?, cranelift_module::default_libcall_names());
     let arena = cranelift_jit::ArenaMemoryProvider::new_with_size(ARENA).map_err(|e| Error(format!("the compiled code's arena: {e}")))?;
     b.memory_provider(Box::new(arena));
     Ok(cranelift_jit::JITModule::new(b))
@@ -742,22 +773,24 @@ impl Regs {
 
     /// A register of 32-, 64-, 8- or 16-bit integer lanes, of 32- or 64-bit floats.
     fn i32s(self) -> Type {
-        if self.bits == 256 { I32X8 } else { I32X4 }
+        match self.bits { 512 => I32X16, 256 => I32X8, _ => I32X4 }
     }
     fn i64s(self) -> Type {
-        if self.bits == 256 { I64X4 } else { I64X2 }
+        match self.bits { 512 => I64X8, 256 => I64X4, _ => I64X2 }
     }
+    #[allow(dead_code)]
     fn i8s(self) -> Type {
-        if self.bits == 256 { I8X32 } else { I8X16 }
+        match self.bits { 512 => I8X64, 256 => I8X32, _ => I8X16 }
     }
+    #[allow(dead_code)]
     fn i16s(self) -> Type {
-        if self.bits == 256 { I16X16 } else { I16X8 }
+        match self.bits { 512 => I16X32, 256 => I16X16, _ => I16X8 }
     }
     fn f32s(self) -> Type {
-        if self.bits == 256 { F32X8 } else { F32X4 }
+        match self.bits { 512 => F32X16, 256 => F32X8, _ => F32X4 }
     }
     fn f64s(self) -> Type {
-        if self.bits == 256 { F64X4 } else { F64X2 }
+        match self.bits { 512 => F64X8, 256 => F64X4, _ => F64X2 }
     }
 
     /// A lanes value of `m`'s parts and their type.
@@ -1612,8 +1645,8 @@ impl<'a, 'b> Cg<'a, 'b> {
         for &x in &k[1..] {
             a = self.b.ins().bor(a, x);
         }
-        if self.r.bits == 256 {
-            // x86's: `vptest`, its flag to a register.
+        if self.r.bits >= 256 {
+            // x86's: `vptest`, its flag to a register (512-bit splits via `bor(vlow, vhigh)` -> `vptest`).
             let t = self.b.ins().vany_true(a);
             return self.b.ins().uextend(I64, t);
         }
@@ -1651,20 +1684,26 @@ impl<'a, 'b> Cg<'a, 'b> {
         if signed { self.b.ins().swiden_low(v) } else { self.b.ins().uwiden_low(v) }
     }
 
-    /// 256-bit parts as their 128-bit halves, in order (`Regs::narrow`): for the operations written for 128 bits.
+    /// 256-/512-bit parts split recursively into 128-bit parts, in order (`Regs::narrow`): for operations written for 128 bits.
     fn narrow_parts(&mut self, p: &[Value]) -> Vec<Value> {
-        if self.r.bits != 256 {
-            return p.to_vec();
+        let mut cur = p.to_vec();
+        let mut bits = self.r.bits;
+        while bits > 128 {
+            cur = cur.iter().flat_map(|&v| [self.b.ins().vlow(v), self.b.ins().vhigh(v)]).collect();
+            bits /= 2;
         }
-        p.iter().flat_map(|&v| [self.b.ins().vlow(v), self.b.ins().vhigh(v)]).collect()
+        cur
     }
 
-    /// 128-bit parts paired into 256-bit ones (the inverse of `narrow_parts`).
+    /// 128-bit parts paired recursively into `self.r.bits`-bit ones (the inverse of `narrow_parts`).
     fn widen_parts(&mut self, p: &[Value]) -> Vec<Value> {
-        if self.r.bits != 256 {
-            return p.to_vec();
+        let mut cur = p.to_vec();
+        let mut bits = 128;
+        while bits < self.r.bits {
+            cur = cur.chunks(2).map(|h| self.b.ins().vconcat(h[0], h[1])).collect();
+            bits *= 2;
         }
-        p.chunks(2).map(|h| self.b.ins().vconcat(h[0], h[1])).collect()
+        cur
     }
 
     /// Lane `j` of parts `p` (of `m`).
@@ -2377,8 +2416,8 @@ impl<'a, 'b> Cg<'a, 'b> {
         while level.len() > 1 {
             level = level.chunks(2).map(|c| if c.len() == 2 { op(self, c[0], c[1]) } else { c[0] }).collect();
         }
-        if self.r.bits == 256 {
-            // A 256-bit register's halves, combined: then as a 128-bit one's.
+        while self.b.func.dfg.value_type(level[0]).bits() > 128 {
+            // A 512-/256-bit register's halves combined down to 128 bits, then reduced horizontally.
             let (lo, hi) = (self.b.ins().vlow(level[0]), self.b.ins().vhigh(level[0]));
             level[0] = op(self, lo, hi);
         }
@@ -4146,12 +4185,22 @@ impl<'a, 'b> Cg<'a, 'b> {
                 return (0..n)
                     .map(|p| match m.bytes() {
                         4 | 8 => self.b.ins().load(t, mf(), at, self.r.bytes() * p as i32),
+                        2 if self.r.bits == 512 => {
+                            let h = self.b.ins().load(I16X16, mf(), at, 32 * p as i32);
+                            self.widen_low(h, m.signed())
+                        }
                         2 if self.r.bits == 256 => {
                             let h = self.b.ins().load(I16X8, mf(), at, 16 * p as i32);
                             self.widen_low(h, m.signed())
                         }
                         2 => {
                             if m.signed() { self.b.ins().sload16x4(mf(), at, 8 * p as i32) } else { self.b.ins().uload16x4(mf(), at, 8 * p as i32) }
+                        }
+                        _ if self.r.bits == 512 => {
+                            let h = self.b.ins().load(I8X16, mf(), at, 16 * p as i32);
+                            let mid = self.widen_low(h, m.signed());
+                            let v = self.widen_low(mid, m.signed());
+                            if m == M::B { self.norm32(M::B, v) } else { v }
                         }
                         _ if self.r.bits == 256 => {
                             let h = if m.signed() { self.b.ins().sload8x8(mf(), at, 8 * p as i32) } else { self.b.ins().uload8x8(mf(), at, 8 * p as i32) };

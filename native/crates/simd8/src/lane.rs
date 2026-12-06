@@ -72,17 +72,11 @@ macro_rules! lane {
                 a & V::splat(15)
             }
 
-            /// Byte by byte, `table[i]` for each `i` of `idx` (16 or more: 0), 16 bytes at a time.
+            /// Byte by byte, `table[i]` for each `i` of `idx` (16 or more: 0), using `rerail_simd::Simd::lookup_table16`
+            /// at full lane width (AVX-512BW 64B, AVX2 32B, or NEON `vqtbl1q_u8`) with zero array copies.
             #[inline(always)]
             pub fn lookup_16(idx: V, table: &[u8; 16]) -> V {
-                let t = Simd::<u8, 16>::from_array(*table);
-                let i = idx.to_array();
-                let mut o = [0u8; $n];
-                for k in 0..$n / 16 {
-                    let q: [u8; 16] = i[16 * k..16 * k + 16].try_into().expect("16 bytes");
-                    t.swizzle_dyn(Simd::from_array(q)).copy_to_slice(&mut o[16 * k..16 * k + 16]);
-                }
-                V::from_array(o)
+                idx.lookup_table16(table)
             }
 
             /// Bit `i`: byte `i` is not 0.

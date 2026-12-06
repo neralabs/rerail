@@ -1013,7 +1013,33 @@
        ;; means that the internal codegen can't use these registers.
        (StackProbeLoop (start WritableReg)
                        (end Reg)
-                       (step Imm12))))
+                       (step Imm12))
+
+       ;; ---- Apple AMX coprocessor instructions (rerail's patch) ----
+       (AmxSet)
+       (AmxClr)
+       (AmxOp (rn Reg) (op u8))
+
+       ;; ---- ARM64 SME2 streaming SVE & ZA matrix instructions (rerail's patch) ----
+       (SmeSmstart (mode u8))
+       (SmeSmstop (mode u8))
+       (SmeZeroZa (mask u8))
+       (SmeRdsvl (rd WritableReg))
+       (SmePtrueS)
+       (SmeWhileltS (rn Reg) (rm Reg))
+       (SmeLd1w (rt WritableReg) (rn Reg))
+       (SmeSt1w (rn Reg) (rt Reg))
+       (SmeFmopaZa32 (zn Reg) (zm Reg) (tile u8))
+       (SmeSmopaZa32 (zn Reg) (zm Reg) (tile u8))
+       (SmeBmopaZa32 (zn Reg) (zm Reg) (tile u8))
+       (SmeReadZa32H (rd WritableReg) (row Reg) (tile u8))
+       (SmeWriteZa32H (row Reg) (zn Reg) (tile u8))
+       (SmeAddZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeSubZ32 (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeAndZ (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeOrrZ (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeEorZ (zd WritableReg) (zn Reg) (zm Reg))
+       (SmeCntZ32 (zd WritableReg) (zn Reg))))
 
 (model ALUOp (enum
       (Add #x00) ;; 0
@@ -1828,6 +1854,15 @@
 
 (decl pure use_pmull () bool)
 (extern constructor use_pmull use_pmull)
+
+(decl pure use_sme2 () bool)
+(extern constructor use_sme2 use_sme2)
+
+(decl pure use_amx () bool)
+(extern constructor use_amx use_amx)
+
+(decl pure u64_as_u8 (u64) u8)
+(extern constructor u64_as_u8 u64_as_u8)
 
 ;; Extractor helpers for various immediate constants ;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -5270,4 +5305,99 @@
 (rule (a64_label_address label)
       (let ((dst WritableReg (temp_writable_reg $I64))
             (_ Unit (emit (MInst.LabelAddress dst label))))
+        dst))
+
+;; ---- Apple AMX & ARM64 SME2 instruction helpers (rerail's patch) ----
+
+(decl a64_amx_set () SideEffectNoResult)
+(rule (a64_amx_set) (SideEffectNoResult.Inst (MInst.AmxSet)))
+
+(decl a64_amx_clr () SideEffectNoResult)
+(rule (a64_amx_clr) (SideEffectNoResult.Inst (MInst.AmxClr)))
+
+(decl a64_amx_op (Reg u8) SideEffectNoResult)
+(rule (a64_amx_op rn op) (SideEffectNoResult.Inst (MInst.AmxOp rn op)))
+
+(decl a64_sme_smstart (u8) SideEffectNoResult)
+(rule (a64_sme_smstart mode) (SideEffectNoResult.Inst (MInst.SmeSmstart mode)))
+
+(decl a64_sme_smstop (u8) SideEffectNoResult)
+(rule (a64_sme_smstop mode) (SideEffectNoResult.Inst (MInst.SmeSmstop mode)))
+
+(decl a64_sme_zero_za (u8) SideEffectNoResult)
+(rule (a64_sme_zero_za mask) (SideEffectNoResult.Inst (MInst.SmeZeroZa mask)))
+
+(decl a64_sme_rdsvl () Reg)
+(rule (a64_sme_rdsvl)
+      (let ((dst WritableReg (temp_writable_reg $I64))
+            (_ Unit (emit (MInst.SmeRdsvl dst))))
+        dst))
+
+(decl a64_sme_ptrue_s () SideEffectNoResult)
+(rule (a64_sme_ptrue_s) (SideEffectNoResult.Inst (MInst.SmePtrueS)))
+
+(decl a64_sme_whilelt_s (Reg Reg) SideEffectNoResult)
+(rule (a64_sme_whilelt_s rn rm) (SideEffectNoResult.Inst (MInst.SmeWhileltS rn rm)))
+
+(decl a64_sme_ld1w (Reg) Reg)
+(rule (a64_sme_ld1w rn)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeLd1w dst rn))))
+        dst))
+
+(decl a64_sme_st1w (Reg Reg) SideEffectNoResult)
+(rule (a64_sme_st1w rn rt) (SideEffectNoResult.Inst (MInst.SmeSt1w rn rt)))
+
+(decl a64_sme_fmopa_za32 (Reg Reg u8) SideEffectNoResult)
+(rule (a64_sme_fmopa_za32 zn zm tile) (SideEffectNoResult.Inst (MInst.SmeFmopaZa32 zn zm tile)))
+
+(decl a64_sme_smopa_za32 (Reg Reg u8) SideEffectNoResult)
+(rule (a64_sme_smopa_za32 zn zm tile) (SideEffectNoResult.Inst (MInst.SmeSmopaZa32 zn zm tile)))
+
+(decl a64_sme_bmopa_za32 (Reg Reg u8) SideEffectNoResult)
+(rule (a64_sme_bmopa_za32 zn zm tile) (SideEffectNoResult.Inst (MInst.SmeBmopaZa32 zn zm tile)))
+
+(decl a64_sme_read_za32_h (Reg u8) Reg)
+(rule (a64_sme_read_za32_h row tile)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeReadZa32H dst row tile))))
+        dst))
+
+(decl a64_sme_write_za32_h (Reg Reg u8) SideEffectNoResult)
+(rule (a64_sme_write_za32_h row zn tile) (SideEffectNoResult.Inst (MInst.SmeWriteZa32H row zn tile)))
+
+(decl a64_sme_add_z32 (Reg Reg) Reg)
+(rule (a64_sme_add_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeAddZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_sub_z32 (Reg Reg) Reg)
+(rule (a64_sme_sub_z32 zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeSubZ32 dst zn zm))))
+        dst))
+
+(decl a64_sme_and_z (Reg Reg) Reg)
+(rule (a64_sme_and_z zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeAndZ dst zn zm))))
+        dst))
+
+(decl a64_sme_orr_z (Reg Reg) Reg)
+(rule (a64_sme_orr_z zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeOrrZ dst zn zm))))
+        dst))
+
+(decl a64_sme_eor_z (Reg Reg) Reg)
+(rule (a64_sme_eor_z zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeEorZ dst zn zm))))
+        dst))
+
+(decl a64_sme_cnt_z32 (Reg) Reg)
+(rule (a64_sme_cnt_z32 zn)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeCntZ32 dst zn))))
         dst))
