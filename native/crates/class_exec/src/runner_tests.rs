@@ -1882,6 +1882,7 @@ fn bench_aot_vs_generic_and_fused_cones() {
         let mut t7_gpu = Vec::new();
         let mut t7_hyb = Vec::new();
         let mut w7_rows = 0usize;
+        let w7_cache = crate::ukl_cone::UklConeCache::new();
         for iter in 0..6 {
             let mut r0 = clone_r7();
             let t0 = Instant::now();
@@ -1899,7 +1900,7 @@ fn bench_aot_vs_generic_and_fused_cones() {
 
             let mut rg = clone_r7();
             let t0 = Instant::now();
-            let _ = crate::gpu::run_cone_ukl_hybrid(&cone7, &mut rg, &*jit, 1.0).expect("w7 gpu");
+            let _ = crate::gpu::run_cone_ukl_hybrid_cached(&cone7, &mut rg, &*jit, 1.0, &w7_cache).expect("w7 gpu");
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             if iter == 0 {
                 assert_eq!(r0.exit_rows("out"), rg.exit_rows("out"), "W7 GPU UKL parity");
@@ -1907,18 +1908,21 @@ fn bench_aot_vs_generic_and_fused_cones() {
 
             let mut rh = clone_r7();
             let t0 = Instant::now();
-            let _ = crate::gpu::run_cone_ukl_hybrid(&cone7, &mut rh, &*jit, 0.5).expect("w7 hyb");
+            let _ = crate::gpu::run_cone_ukl_hybrid_cached(&cone7, &mut rh, &*jit, 0.5, &w7_cache).expect("w7 hyb");
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             if iter == 0 {
                 assert_eq!(r0.exit_rows("out"), rh.exit_rows("out"), "W7 Hybrid UKL parity");
             } else { t7_hyb.push(ms); }
         }
+        let cstats = w7_cache.stats();
+        assert_eq!(cstats.order_builds, 3, "W7 must build each of the 3 LocalOrderBlocks exactly once");
+        assert!(cstats.order_hits >= 30 && cstats.program_hits >= 10, "W7 must hit UklConeCache: {cstats:?}");
         let m7_gen = median_ms(t7_gen);
         let m7_jit = median_ms(t7_jit);
         let m7_gpu = median_ms(t7_gpu);
         let m7_hyb = median_ms(t7_hyb);
         println!(
-            "[W7 50k general Streamed+InSet+Arith+Probe+Anti+AggMax UKL] rows={w7_rows} | gen={m7_gen:.2} ms | clif_JIT={m7_jit:.2} ms ({:.2}x) | gpu_UKL={m7_gpu:.2} ms ({:.2}x) | hyb_UKL={m7_hyb:.2} ms ({:.2}x)",
+            "[W7 50k general Streamed+InSet+Arith+Probe+Anti+AggMax UKL (cached LocalOrderBlock)] rows={w7_rows} | gen={m7_gen:.2} ms | clif_JIT={m7_jit:.2} ms ({:.2}x) | gpu_UKL={m7_gpu:.2} ms ({:.2}x) | hyb_UKL={m7_hyb:.2} ms ({:.2}x)",
             m7_gen / m7_jit,
             m7_gen / m7_gpu,
             m7_gen / m7_hyb
@@ -3360,16 +3364,24 @@ fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
         assert_eq!(r_jit.exit_rows("out"), want, "Case A Cranelift JIT parity");
 
         let mut r_gpu = mk_run();
-        let rep_gpu = crate::gpu::run_cone_ukl_hybrid(&cone, &mut r_gpu, &*jit, 1.0).expect("Case A gpu");
+        let case_a_cache = crate::ukl_cone::UklConeCache::new();
+        let rep_gpu = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_gpu, &*jit, 1.0, &case_a_cache)
+            .expect("Case A gpu");
         assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU, "Case A must run on GPU: {rep_gpu:?}");
         assert!(rep_gpu.gpu_rows > 0, "Case A GPU must emit rows");
         assert_eq!(r_gpu.exit_rows("out"), want, "Case A 100% GPU UKL parity");
+        assert_eq!(case_a_cache.stats().order_builds, 3, "first run builds 3 LocalOrderBlocks");
 
         let mut r_hyb = mk_run();
-        let rep_hyb = crate::gpu::run_cone_ukl_hybrid(&cone, &mut r_hyb, &*jit, 0.5).expect("Case A hybrid");
+        let rep_hyb = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_hyb, &*jit, 0.5, &case_a_cache)
+            .expect("Case A hybrid");
         assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID, "Case A must run Hybrid: {rep_hyb:?}");
         assert!(rep_hyb.gpu_rows > 0 && rep_hyb.cpu_rows > 0, "Case A Hybrid must split across GPU and CPU: {rep_hyb:?}");
         assert_eq!(r_hyb.exit_rows("out"), want, "Case A Hybrid CPU+GPU UKL parity");
+        let st_after = case_a_cache.stats();
+        assert_eq!(st_after.order_builds, 3, "second run must NOT rebuild cached LocalOrderBlocks");
+        assert_eq!(st_after.order_hits, 3, "second run must hit all 3 cached LocalOrderBlocks");
+        assert_eq!(st_after.program_hits, 1, "second run must hit cached UklConeProgram");
     }
 
     // --- Case B: `TapeAxis` (named_only scalar + expanding) & branching `AstMatch` on format-16 tape ---

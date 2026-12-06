@@ -5094,7 +5094,16 @@ impl<'a> Run<'a, '_> {
             let t0 = if profiling { super::profile::now() } else { 0.0 };
             let ((order, work, rows), x) = match ahead.remove(&line_id(b, None)) {
                 Some(got) => got,
-                None => self.model.plan_rule_reused(pf, b, None)?,
+                None => {
+                    if class_run::gpu_plan_on()
+                        && let Some(gpu_steps) = class_run::plan_body_gpu(&self.model, b, None)
+                        && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
+                    {
+                        priced
+                    } else {
+                        self.model.plan_rule_reused(pf, b, None)?
+                    }
+                }
             };
             if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PLAN_SHOW").ok()).is_some_and(|w| scc.iter().any(|r| w.split(',').any(|n| n == r))) {
                 eprintln!("plan show seed of {scc:?} head {}: work {work:.1} rows {rows:.1}: {}", b.show_head(), b.shown(&order).join(" , "));

@@ -1574,7 +1574,19 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, None)
+}
+
+/// Simultaneous Hybrid CPU+GPU scheduler using an explicit [`crate::ukl_cone::UklConeCache`] (for `ClassExecutor`
+/// and steady-state benchmarks reusing compiled UKL programs and shared-block `LocalOrderBlock`s).
+pub fn run_cone_hybrid_cached<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction: f32,
+    cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, Some(cache))
 }
 
 /// Simultaneous Hybrid CPU+GPU scheduler parameterized by a measured/learned `PlacementModel` (B3/C2).
@@ -1586,7 +1598,7 @@ pub fn run_cone_hybrid_with_model<R: RunAt + ?Sized>(
     gpu_fraction_override: Option<f32>,
     model: &PlacementModel,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false)
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false, None)
 }
 
 /// Like [`run_cone_hybrid`], but forces the general `ConePlan` → UKL (`ukl_cone`) path even when a `BUILT` chain
@@ -1597,7 +1609,19 @@ pub fn run_cone_ukl_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, None)
+}
+
+/// Like [`run_cone_ukl_hybrid`], using an explicit [`crate::ukl_cone::UklConeCache`] to reuse lowered UKL programs
+/// and shared-block `LocalOrderBlock`s across runs.
+pub fn run_cone_ukl_hybrid_cached<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction: f32,
+    cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, Some(cache))
 }
 
 fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
@@ -1607,6 +1631,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     gpu_fraction_override: Option<f32>,
     model: &PlacementModel,
     force_general_ukl: bool,
+    cache: Option<&crate::ukl_cone::UklConeCache>,
 ) -> anyhow::Result<GpuExecutionReport> {
     let t0 = Instant::now();
     // Recursive cones: stay GPU-resident across delta rounds when requested!
@@ -1664,24 +1689,44 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         return Ok(GpuExecutionReport { decision, wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
 
-    // Prepare frozen shared blocks & build any missing in-block hash indexes (on GPU in 100% GPU mode via
-    // `class_index`, or host-built in Hybrid mode) or shared-block `LocalOrderBlock`s ONCE before spawning concurrent
-    // CPU+GPU reads!
+    // Prepare frozen shared blocks & build/reuse in-block hash indexes (on GPU in 100% GPU mode via
+    // `class_index`, or host-built in Hybrid mode) or cached shared-block `LocalOrderBlock`s ONCE before spawning
+    // concurrent CPU+GPU reads!
     let gpu_only = decision.target == PLACEMENT_GPU;
+    let shared_cache;
+    let active_cache = match cache {
+        Some(c) => c,
+        None => {
+            shared_cache = crate::ukl_cone::UklConeCache::shared();
+            &*shared_cache
+        }
+    };
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
     let backend_plan = if !force_general_ukl {
         if let Some(p) = prepare_gpu_pipeline_with(plan, root_pi, &inputs, gpu_only)? {
             Some(GpuBackendPlan::Built(p))
         } else {
-            crate::ukl_cone::prepare_ukl_cone(plan, root_pi, &inputs, None, &mut input_orders, |ti| {
-                at.tape_handle(ti)
-            })?
+            crate::ukl_cone::prepare_ukl_cone_cached(
+                plan,
+                root_pi,
+                &inputs,
+                None,
+                &mut input_orders,
+                Some(active_cache),
+                |ti| at.tape_handle(ti),
+            )?
             .map(GpuBackendPlan::GeneralUkl)
         }
     } else {
-        crate::ukl_cone::prepare_ukl_cone(plan, root_pi, &inputs, None, &mut input_orders, |ti| {
-            at.tape_handle(ti)
-        })?
+        crate::ukl_cone::prepare_ukl_cone_cached(
+            plan,
+            root_pi,
+            &inputs,
+            None,
+            &mut input_orders,
+            Some(active_cache),
+            |ti| at.tape_handle(ti),
+        )?
         .map(GpuBackendPlan::GeneralUkl)
     };
     let Some(mut backend) = backend_plan else {

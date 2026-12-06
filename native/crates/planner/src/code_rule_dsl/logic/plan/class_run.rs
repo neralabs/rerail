@@ -7,11 +7,17 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rerail_exec::cones::{ConeGraph, FusedCone, StratumNode};
-use rerail_exec::pipeline::{JitRegistry, NoJit};
+use rerail_exec::gpu_plan::{
+    ATOM_FLAG_NEG, COL_NO_VAR, GPU_PLAN_MAX_ATOMS, JoinAtomDesc, PlanBlock, RelPlanStats, plan_block_cpu,
+};
+use rerail_exec::pipeline::{JitRegistry, NoJit, PlanOpDesc};
 
-use super::body::{RuleKey, Versions};
+use super::base::Step;
+use super::body::{Body, RuleKey, Versions};
 use super::fields::Fields;
+use super::search::Model;
 use super::stratum_reads;
+use super::super::program_image::TermRef;
 
 #[inline]
 fn switch_on(name: &str) -> bool {
@@ -31,6 +37,10 @@ pub(super) fn cone_exec_on() -> bool {
 
 pub(super) fn class_jit_on() -> bool {
     switch_on("RERAIL_CLASS_JIT")
+}
+
+pub(super) fn gpu_plan_on() -> bool {
+    switch_on("RERAIL_GPU_PLAN")
 }
 
 pub(super) fn jit_registry() -> Arc<dyn JitRegistry> {
@@ -151,4 +161,211 @@ pub(super) fn discover_cones(
         }
     }
     (cone_deferred, cone_at_exit)
+}
+
+/// Packs a rule [`Body`] and its live [`Model`] statistics (`card`, `ndv`, `docof` functional dependencies, and
+/// index coverage) into a single shared [`PlanBlock`] (`rerail_blocks::Block`) for GPU-native join-order &
+/// placement planning (`cone_plan_ukl`), returning `(PlanBlock, atom_lit_indices, filter_lit_indices)`.
+pub(super) fn build_body_plan_block(
+    model: &Model,
+    b: &Body<'_>,
+    first: Option<usize>,
+) -> Option<(PlanBlock, Vec<usize>, Vec<usize>)> {
+    if b.len() == 0 {
+        return None;
+    }
+    let mut slot_to_var: HashMap<u32, u8> = HashMap::new();
+    let mut intern_var = |slot: u32| -> Option<u8> {
+        if let Some(&v) = slot_to_var.get(&slot) {
+            return Some(v);
+        }
+        let next = slot_to_var.len();
+        if next >= 64 {
+            return None;
+        }
+        let id = next as u8;
+        slot_to_var.insert(slot, id);
+        Some(id)
+    };
+
+    let mut rel_map: HashMap<&str, u32> = HashMap::new();
+    let mut rels: Vec<RelPlanStats> = Vec::new();
+    let mut atoms: Vec<JoinAtomDesc> = Vec::new();
+    let mut atom_lits: Vec<usize> = Vec::new();
+    let mut filter_lits: Vec<usize> = Vec::new();
+    let mut start_vars: u64 = 0;
+
+    if let Some(fi) = first {
+        let fa = b.plain_atom(fi)?;
+        if fa.neg() {
+            return None;
+        }
+        for t in b.args(fi) {
+            if let TermRef::Var(slot) = *t {
+                let vid = intern_var(slot.0)?;
+                start_vars |= 1u64 << vid;
+            }
+        }
+    }
+
+    for i in 0..b.len() {
+        if Some(i) == first {
+            continue;
+        }
+        if let Some(a) = b.plain_atom(i) {
+            if atoms.len() >= GPU_PLAN_MAX_ATOMS {
+                return None;
+            }
+            let rname = b.rel(a);
+            let args = b.args(i);
+            if args.len() > 8 {
+                return None;
+            }
+            let rel_idx = if let Some(&ri) = rel_map.get(rname) {
+                ri
+            } else {
+                let card = model.stats.card.get(rname).copied().unwrap_or(100.0).max(1.0) as u64;
+                let mut st = RelPlanStats { rows: card, ..Default::default() };
+                for c in 0..args.len().min(4) {
+                    let ndv = model.ndv.at(rname, c).copied().unwrap_or(card as f64).max(1.0) as u64;
+                    st.ndv[c] = ndv.min(card);
+                    st.sq[c] = 1;
+                }
+                if let Some(d) = model.docof.get(rname) {
+                    let doc_col = d.1 as usize;
+                    if doc_col < 32 {
+                        st.fd_mask |= 1u32 << doc_col;
+                    }
+                }
+                // Derived and base relations support hash/sorted index probes on any bound column (`LocalOrder` / `Facts`).
+                st.indexed_col_mask = if args.is_empty() { 0 } else { (1u32 << args.len().min(31)) - 1 };
+                let ri = rels.len() as u32;
+                rels.push(st);
+                rel_map.insert(rname, ri);
+                ri
+            };
+            let mut desc = JoinAtomDesc {
+                rel_idx,
+                arity: args.len() as u32,
+                flags: if a.neg() { ATOM_FLAG_NEG } else { 0 },
+                ..Default::default()
+            };
+            for (c, t) in args.iter().enumerate() {
+                match *t {
+                    TermRef::Var(slot) => {
+                        let vid = intern_var(slot.0)?;
+                        desc.col_var[c] = vid;
+                        desc.var_mask |= 1u64 << vid;
+                    }
+                    TermRef::Wild | TermRef::Top => {
+                        desc.col_var[c] = COL_NO_VAR;
+                    }
+                    TermRef::Int(_) | TermRef::Str(_) | TermRef::Branded(_) => {
+                        desc.col_var[c] = COL_NO_VAR;
+                        desc.const_col_mask |= 1u32 << c;
+                    }
+                    TermRef::Call(..) => return None,
+                }
+            }
+            if let Some(d) = model.docof.get(rname) {
+                let nc = d.0 as usize;
+                let dc = d.1 as usize;
+                if nc < args.len()
+                    && dc < args.len()
+                    && desc.col_var[nc] != COL_NO_VAR
+                    && desc.col_var[dc] != COL_NO_VAR
+                {
+                    desc.fd_col_mask |= 1u32 << dc;
+                }
+            }
+            atoms.push(desc);
+            atom_lits.push(i);
+        } else if !b.is_join(i) {
+            // Pure filter/comparison literal: only allow if every variable it touches can be mapped cleanly.
+            for slot in b.vars(i).iter() {
+                let _ = intern_var(slot.0)?;
+            }
+            filter_lits.push(i);
+        } else {
+            return None;
+        }
+    }
+
+    if atoms.is_empty() {
+        return None;
+    }
+    let total_rows = rels.iter().map(|r| r.rows).min().unwrap_or(1).min(u32::MAX as u64) as u32;
+    let ops: Vec<PlanOpDesc> = atoms
+        .iter()
+        .enumerate()
+        .map(|(idx, a)| PlanOpDesc {
+            op_tag: if idx == 0 {
+                0
+            } else if (a.flags & ATOM_FLAG_NEG) != 0 {
+                3
+            } else {
+                1
+            },
+            src_rows: rels[a.rel_idx as usize].rows.min(u32::MAX as u64) as u32,
+            sel_ppm: a.sel_ppm,
+            arity: a.arity,
+            gpu_capable: 1,
+            _pad: 0,
+            cost_weight: u64::from(a.cost_weight.max(1)),
+        })
+        .collect();
+    let gpu_avail = rerail_class_exec::gpu::gpu_available();
+    let pb = PlanBlock::build(&rels, &atoms, &ops, start_vars, total_rows, gpu_avail, cone_gpu_fraction());
+    Some((pb, atom_lits, filter_lits))
+}
+
+/// Plans join order for rule [`Body`] directly on GPU via [`rerail_class_exec::gpu_plan::plan_block_gpu`] over a
+/// shared [`PlanBlock`] (falling back to bit-exact [`plan_block_cpu`] when no GPU is present), eagerly interleaving
+/// pure filter literals as soon as their variables become bound!
+pub(super) fn plan_body_gpu(model: &Model, b: &Body<'_>, first: Option<usize>) -> Option<Vec<Step>> {
+    let (pb, atom_lits, filter_lits) = build_body_plan_block(model, b, first)?;
+    let res = rerail_class_exec::gpu_plan::plan_block_gpu(&pb).unwrap_or_else(|_| plan_block_cpu(&pb));
+    let n = res.n_order as usize;
+    if n != atom_lits.len() {
+        return None;
+    }
+
+    let mut steps: Vec<Step> = Vec::with_capacity(b.len());
+    let mut bound = super::body::VarSet::new();
+    let mut filter_used = vec![false; filter_lits.len()];
+    let mut flush_filters = |steps: &mut Vec<Step>, bound: &mut super::body::VarSet| {
+        let mut progressed = true;
+        while progressed {
+            progressed = false;
+            for (fi, &lit_idx) in filter_lits.iter().enumerate() {
+                if !filter_used[fi] && b.vars(lit_idx).is_subset(bound) {
+                    filter_used[fi] = true;
+                    steps.push(Step { at: lit_idx, mode: None });
+                    bound.extend(b.vars(lit_idx));
+                    progressed = true;
+                }
+            }
+        }
+    };
+
+    if let Some(fi) = first {
+        steps.push(Step { at: fi, mode: None });
+        bound.extend(b.vars(fi));
+        flush_filters(&mut steps, &mut bound);
+    }
+    for &ai in &res.order[..n] {
+        let lit_idx = *atom_lits.get(ai as usize)?;
+        steps.push(Step { at: lit_idx, mode: None });
+        bound.extend(b.vars(lit_idx));
+        flush_filters(&mut steps, &mut bound);
+    }
+    for (fi, &lit_idx) in filter_lits.iter().enumerate() {
+        if !filter_used[fi] {
+            steps.push(Step { at: lit_idx, mode: None });
+        }
+    }
+    if steps.len() != b.len() {
+        return None;
+    }
+    Some(steps)
 }

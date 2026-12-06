@@ -17,7 +17,8 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use rerail_blocks::rows::RowsW;
 use rerail_exec::local::{LocalOrder, LocalOrderBlock, LocalRels};
@@ -26,7 +27,7 @@ use rerail_exec::pipeline::{
     TapeHandle, TermPlan,
 };
 use rerail_exec::plan_at::held::HeldRel;
-use rerail_logic_core::code_rule_dsl::facts::rows::{InBlock, Part as FactsPart};
+use rerail_logic_core::code_rule_dsl::facts::rows::{Facts, InBlock, Part as FactsPart};
 
 /// Maximum probe/aggregate relation+order bindings per single generated UKL cone kernel.
 pub const MAX_UKL_PROBES: usize = 4;
@@ -1413,11 +1414,151 @@ pub fn compile_ukl_cone_ssa(prog: &UklConeProgram) -> anyhow::Result<UklSsaArtif
     })
 }
 
+/// Cache hit/build telemetry for [`UklConeCache`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UklConeCacheStats {
+    pub program_hits: u64,
+    pub order_hits: u64,
+    pub order_builds: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct OrderCacheKey {
+    facts_ptr: usize,
+    rel_at: usize,
+    rows: u32,
+    key_cols: Vec<usize>,
+    range_col: Option<usize>,
+}
+
+/// Thread-safe persistent cache for lowered general [`UklConeProgram`]s (keyed by `(cone_digest, root_pi)`) and
+/// shared-block [`LocalOrderBlock`]s (keyed by ABA-safe `(Weak<Facts>, rel_at, rows, key_cols, range_col)`).
+///
+/// Eliminates per-invocation UKL codegen and `LocalOrderBlock` sorting across repeated cone runs so steady-state
+/// GPU and Hybrid CPU+GPU launches read already-built shared blocks zero-copy!
+#[derive(Default)]
+pub struct UklConeCache {
+    programs: RwLock<HashMap<(u64, usize), Option<Arc<UklConeProgram>>>>,
+    orders: RwLock<HashMap<OrderCacheKey, (Weak<Facts>, LocalOrderBlock)>>,
+    program_hits: AtomicU64,
+    order_hits: AtomicU64,
+    order_builds: AtomicU64,
+}
+
+impl UklConeCache {
+    /// Creates an isolated empty cache (useful for tests and per-executor isolation).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Process-wide shared cache (matching `CraneliftJit::shared()`).
+    pub fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<UklConeCache>> = OnceLock::new();
+        Arc::clone(SHARED.get_or_init(|| Arc::new(UklConeCache::new())))
+    }
+
+    /// Lowers `(plan, root_pi)` once per `(plan.digest, root_pi)` and reuses the `Arc<UklConeProgram>` on cache hits.
+    pub fn lower_cached(&self, plan: &ConePlan, root_pi: usize) -> Option<Arc<UklConeProgram>> {
+        let key = (plan.digest, root_pi);
+        if let Ok(guard) = self.programs.read()
+            && let Some(entry) = guard.get(&key)
+        {
+            self.program_hits.fetch_add(1, Ordering::Relaxed);
+            return entry.clone();
+        }
+        let lowered = lower_cone_to_ukl(plan, root_pi).map(Arc::new);
+        if let Ok(mut guard) = self.programs.write() {
+            if guard.len() > 2048 {
+                guard.clear();
+            }
+            guard.insert(key, lowered.clone());
+        }
+        lowered
+    }
+
+    /// Returns an existing shared-block [`LocalOrderBlock`] for `(ib, key_cols, range_col)` if its `Arc<Facts>` is
+    /// still live and identical (ABA-safe via `Weak::upgrade` + `Arc::ptr_eq`), otherwise builds and caches it once.
+    pub fn get_or_build_order(
+        &self,
+        rel: &HeldRel,
+        ib: &InBlock,
+        key_cols: &[usize],
+        range_col: Option<usize>,
+    ) -> anyhow::Result<LocalOrderBlock> {
+        let mut need_cols = key_cols.to_vec();
+        if let Some(rc) = range_col
+            && !need_cols.contains(&rc)
+        {
+            need_cols.push(rc);
+        }
+        if rel.n == 0 {
+            return Ok(LocalOrderBlock::empty(&need_cols));
+        }
+        let key = OrderCacheKey {
+            facts_ptr: Arc::as_ptr(&ib.facts) as usize,
+            rel_at: ib.at,
+            rows: ib.rows,
+            key_cols: key_cols.to_vec(),
+            range_col,
+        };
+        if let Ok(guard) = self.orders.read()
+            && let Some((weak, ob)) = guard.get(&key)
+            && weak.upgrade().is_some_and(|f| Arc::ptr_eq(&f, &ib.facts))
+        {
+            self.order_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(ob.clone());
+        }
+        let mut cols = need_cols;
+        for c in 0..rel.k {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+        let mut ord = LocalOrder::key_led_with_keys(cols, key_cols.len());
+        ord.sync(&rel.rows, rel.k, rel.n as u32);
+        let ob = ord
+            .order_block()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?;
+        self.order_builds.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = self.orders.write() {
+            // Opportunistically evict entries whose `Facts` block has already been dropped.
+            if guard.len() > 1024 {
+                guard.retain(|_, (w, _)| w.strong_count() > 0);
+            }
+            guard.insert(key, (Arc::downgrade(&ib.facts), ob.clone()));
+        }
+        Ok(ob)
+    }
+
+    /// Snapshot of cache hits and builds.
+    pub fn stats(&self) -> UklConeCacheStats {
+        UklConeCacheStats {
+            program_hits: self.program_hits.load(Ordering::Relaxed),
+            order_hits: self.order_hits.load(Ordering::Relaxed),
+            order_builds: self.order_builds.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Clears all cached programs and orders (and resets counters).
+    pub fn clear(&self) {
+        if let Ok(mut g) = self.programs.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.orders.write() {
+            g.clear();
+        }
+        self.program_hits.store(0, Ordering::Relaxed);
+        self.order_hits.store(0, Ordering::Relaxed);
+        self.order_builds.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Pre-resolved shared blocks (`Facts` `InBlock`, shared-block `LocalOrderBlock`, and optional `TapeHandle` snapshot)
 /// for launching a general `UklConeProgram` on GPU (Metal/CUDA/OpenCL) or CPU SIMD (`RERAIL_GPU=cpu` via `ukl_vec`),
 /// completely immutable and thread-safe for simultaneous Hybrid CPU+GPU execution!
 pub struct PreparedUklCone {
-    pub prog: UklConeProgram,
+    pub prog: Arc<UklConeProgram>,
     pub scan_block: InBlock,
     pub scan_rows: u32,
     pub probe_blocks: Vec<(InBlock, LocalOrderBlock)>,
@@ -1439,7 +1580,24 @@ pub fn prepare_ukl_cone(
     input_orders: &mut [Vec<LocalOrder>],
     tape_lookup: impl Fn(usize) -> Option<TapeHandle>,
 ) -> anyhow::Result<Option<PreparedUklCone>> {
-    let Some(prog) = lower_cone_to_ukl(plan, root_pi) else {
+    prepare_ukl_cone_cached(plan, root_pi, inputs, locals, input_orders, None, tape_lookup)
+}
+
+/// Like [`prepare_ukl_cone`], reusing cached lowered [`UklConeProgram`]s and shared-block [`LocalOrderBlock`]s from
+/// `cache` whenever available (zero codegen + zero order sorting on warm runs).
+pub fn prepare_ukl_cone_cached(
+    plan: &ConePlan,
+    root_pi: usize,
+    inputs: &[Arc<HeldRel>],
+    locals: Option<&mut LocalRels>,
+    input_orders: &mut [Vec<LocalOrder>],
+    cache: Option<&UklConeCache>,
+    tape_lookup: impl Fn(usize) -> Option<TapeHandle>,
+) -> anyhow::Result<Option<PreparedUklCone>> {
+    let Some(prog) = (match cache {
+        Some(c) => c.lower_cached(plan, root_pi),
+        None => lower_cone_to_ukl(plan, root_pi).map(Arc::new),
+    }) else {
         return Ok(None);
     };
     let (scan_block, scan_rows) = match prog.scan_src {
@@ -1486,28 +1644,35 @@ pub fn prepare_ukl_cone(
                 let Some(ib) = rel.rows.in_one_block_unlinked().filter(|b| b.rows as usize == rel.n) else {
                     return Ok(None);
                 };
-                // Build or reuse a shared-block `LocalOrder` over `rel.rows` (zero-copy for both CPU and GPU!).
-                let ords = &mut input_orders[idx];
-                let oi = if let Some(pos) = ords
-                    .iter()
-                    .position(|o| o.hashed == 0 && o.cols.starts_with(&pb.key_cols))
-                {
-                    pos
+                // Build or reuse a shared-block `LocalOrderBlock` over `rel.rows` (zero-copy for both CPU and GPU!).
+                let ob = if let Some(c) = cache {
+                    c.get_or_build_order(rel, &ib, &pb.key_cols, pb.range_col)?
                 } else {
-                    let mut cols = need_cols.clone();
-                    for c in 0..rel.k {
-                        if !cols.contains(&c) {
-                            cols.push(c);
+                    let ords = &mut input_orders[idx];
+                    let oi = if let Some(pos) = ords
+                        .iter()
+                        .position(|o| o.hashed == 0 && o.cols.starts_with(&pb.key_cols))
+                    {
+                        pos
+                    } else {
+                        let mut cols = need_cols.clone();
+                        for c in 0..rel.k {
+                            if !cols.contains(&c) {
+                                cols.push(c);
+                            }
                         }
+                        ords.push(LocalOrder::key_led_with_keys(cols, pb.key_cols.len()));
+                        ords.len() - 1
+                    };
+                    ords[oi].sync(&rel.rows, rel.k, rel.n as u32);
+                    if rel.n == 0 {
+                        LocalOrderBlock::empty(&need_cols)
+                    } else {
+                        ords[oi]
+                            .order_block()
+                            .cloned()
+                            .ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?
                     }
-                    ords.push(LocalOrder::key_led_with_keys(cols, pb.key_cols.len()));
-                    ords.len() - 1
-                };
-                ords[oi].sync(&rel.rows, rel.k, rel.n as u32);
-                let ob = if rel.n == 0 {
-                    LocalOrderBlock::empty(&need_cols)
-                } else {
-                    ords[oi].order_block().cloned().ok_or_else(|| anyhow::anyhow!("missing LocalOrderBlock"))?
                 };
                 probe_blocks.push((ib, ob));
             }

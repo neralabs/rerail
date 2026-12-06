@@ -363,10 +363,9 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         sim_cost = total_cost;
     }
 
-    // Placement decision (`choose_placement` mirror over PlanOpDesc[n_ops], 32 bytes each).
+    // Placement decision (`choose_placement` / `PlacementModel::default()` mirror over PlanOpDesc[n_ops], 32 bytes each).
     uint64_t op_rows = (uint64_t)total_rows;
-    uint64_t cpu_cost = 0ull;
-    uint64_t gpu_cost = 16384ull;
+    uint64_t work_units = 0ull;
     bool all_gpu = (n_ops > 0u);
     for (uint32_t i = 0u; i < n_ops; i++) {
         uint32_t oo = ops_off + i * 32u;
@@ -375,14 +374,17 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         uint64_t cw = gp_ld_u64(blk, oo + 24u);
         if (gcap == 0u) all_gpu = false;
         if (cw < 1ull) cw = 1ull;
-        uint64_t sw = gp_sat_mul(op_rows, cw);
-        cpu_cost = gp_sat_add(cpu_cost, sw);
-        uint64_t gw = sw / 8ull;
-        if (gw < 1ull) gw = 1ull;
-        gpu_cost = gp_sat_add(gpu_cost, gw);
+        work_units = gp_sat_add(work_units, gp_sat_mul(op_rows, cw));
         op_rows = gp_sat_mul(op_rows, (uint64_t)sel) / 1000000ull;
         if (op_rows == 0ull && total_rows > 0u) op_rows = 1ull;
     }
+    // Calibrated Metal `PlacementModel::default()` in integer nanoseconds:
+    //   cpu_cost = work_units * 12.0 * (1.0 + 0.25) = work_units * 15
+    //   gpu_cost = 200_000 + 85_000 * 0.25 + work_units * 1.5 = 221_250 + round(work_units * 1.5)
+    uint64_t cpu_cost = gp_sat_mul(work_units, 15ull);
+    uint64_t gpu_work_ns = (gp_sat_mul(work_units, 3ull) + 1ull) / 2ull;
+    uint64_t gpu_cost = gp_sat_add(221250ull, gpu_work_ns);
+    if (gpu_cost < 1ull) gpu_cost = 1ull;
 
     uint32_t target = GP_PLACE_CPU;
     uint32_t split = 0u;
