@@ -2215,28 +2215,36 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
             program.undeclare(r);
         }
     }
-    if program.input_names().iter().any(|r| seeded.inputs.contains(r) && gone(r)) {
+    if !seeded.inputs.is_empty() && program.input_names().iter().any(|r| seeded.inputs.contains(r) && gone(r)) {
         program.retain_inputs(&|r: &str| !(seeded.inputs.contains(r) && gone(r)));
     }
-    let natives = program.natives();
-    if natives.keys().any(|r| seeded.natives.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = natives.into_iter().filter(|(r, _)| !(seeded.natives.contains(r) && gone(r))).collect();
-        program.set_field(Field::Natives(&kept));
+    if !seeded.natives.is_empty() {
+        let natives = program.natives();
+        if natives.keys().any(|r| seeded.natives.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = natives.into_iter().filter(|(r, _)| !(seeded.natives.contains(r) && gone(r))).collect();
+            program.set_field(Field::Natives(&kept));
+        }
     }
-    let lattice = program.lattice();
-    if lattice.keys().any(|r| seeded.lattice.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = lattice.into_iter().filter(|(r, _)| !(seeded.lattice.contains(r) && gone(r))).collect();
-        program.set_field(Field::Lattice(&kept));
+    if !seeded.lattice.is_empty() {
+        let lattice = program.lattice();
+        if lattice.keys().any(|r| seeded.lattice.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = lattice.into_iter().filter(|(r, _)| !(seeded.lattice.contains(r) && gone(r))).collect();
+            program.set_field(Field::Lattice(&kept));
+        }
     }
-    let tapes = program.tapes();
-    if tapes.keys().any(|r| seeded.tapes.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = tapes.into_iter().filter(|(r, _)| !(seeded.tapes.contains(r) && gone(r))).collect();
-        program.set_field(Field::Tapes(&kept));
+    if !seeded.tapes.is_empty() {
+        let tapes = program.tapes();
+        if tapes.keys().any(|r| seeded.tapes.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = tapes.into_iter().filter(|(r, _)| !(seeded.tapes.contains(r) && gone(r))).collect();
+            program.set_field(Field::Tapes(&kept));
+        }
     }
-    let qualifiers = program.qualifiers();
-    if qualifiers.keys().any(|r| seeded.qualifiers.contains(r) && gone(r)) {
-        let kept: BTreeMap<_, _> = qualifiers.into_iter().filter(|(r, _)| !(seeded.qualifiers.contains(r) && gone(r))).collect();
-        program.set_field(Field::Qualifiers(&kept));
+    if !seeded.qualifiers.is_empty() {
+        let qualifiers = program.qualifiers();
+        if qualifiers.keys().any(|r| seeded.qualifiers.contains(r) && gone(r)) {
+            let kept: BTreeMap<_, _> = qualifiers.into_iter().filter(|(r, _)| !(seeded.qualifiers.contains(r) && gone(r))).collect();
+            program.set_field(Field::Qualifiers(&kept));
+        }
     }
 }
 

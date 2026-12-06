@@ -56,12 +56,28 @@ pub fn program_texts_parsed(paths: &[&std::path::Path], given: Vec<Option<String
     let policy = |text: &str| text.lines().map(str::trim_start).any(|l| l.starts_with(".policy") || l.starts_with(".language"));
     let includes = |text: &str| text.lines().any(|l| l.trim_start().starts_with("#include"));
     // Each including file's canonical path, found once: its seed's, and the text's below (a walk of the path each).
-    let mut seeds = Vec::new();
-    for ((path, text), j) in paths.iter().zip(&texts).zip(&json) {
-        if includes(text) && !j {
-            seeds.push(phase0::Seed::File(dunce::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?));
-        }
-    }
+    let to_canon: Vec<&std::path::Path> = paths
+        .iter()
+        .zip(&texts)
+        .zip(&json)
+        .filter_map(|((path, text), j)| (includes(text) && !*j).then_some(*path))
+        .collect();
+    let seeds: Vec<phase0::Seed> = if to_canon.len() > 16 {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            to_canon
+                .par_iter()
+                .carried()
+                .map(|path| dunce::canonicalize(path).map(phase0::Seed::File).map_err(|e| format!("{}: {e}", path.display())))
+                .collect::<Result<Vec<_>, String>>()
+        })?
+    } else {
+        to_canon
+            .iter()
+            .map(|path| dunce::canonicalize(path).map(phase0::Seed::File).map_err(|e| format!("{}: {e}", path.display())))
+            .collect::<Result<Vec<_>, String>>()?
+    };
     let mut canonicals = seeds.iter().map(|s| match s {
         phase0::Seed::File(p) => p.clone(),
         phase0::Seed::Text { .. } => unreachable!("a file's seed"),
