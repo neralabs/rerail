@@ -234,6 +234,24 @@ where
                 return Simd(a.assume_init());
             }
         }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        if (N * core::mem::size_of::<T>()).is_multiple_of(32) {
+            use core::arch::x86_64::*;
+            let p = a.as_mut_ptr().cast::<u8>();
+            // SAFETY: `N * size` is a multiple of 32 bytes; AVX2 enabled at compile time.
+            unsafe {
+                let r = match core::mem::size_of::<T>() {
+                    1 => _mm256_set1_epi8(core::mem::transmute_copy::<T, i8>(&value)),
+                    2 => _mm256_set1_epi16(core::mem::transmute_copy::<T, i16>(&value)),
+                    4 => _mm256_set1_epi32(core::mem::transmute_copy::<T, i32>(&value)),
+                    _ => _mm256_set1_epi64x(core::mem::transmute_copy::<T, i64>(&value)),
+                };
+                for k in 0..N * core::mem::size_of::<T>() / 32 {
+                    _mm256_storeu_si256(p.add(32 * k).cast(), r);
+                }
+                return Simd(a.assume_init());
+            }
+        }
         // SAFETY: `__splat` writes all `N` lanes.
         unsafe {
             LaneCount::<N>::__splat(value, a.as_mut_ptr().cast::<T>());
@@ -292,18 +310,26 @@ where
         }
         Simd(by_lane(|i| if i + OFFSET < N { self.0[i + OFFSET] } else { padding }))
     }
-    /// Lane `i` is lane `i + off`, `padding` outside the lanes, for 16 to 64 one-byte lanes (`chunks::shift8`); else
-    /// none.
+    /// Lane `i` is lane `i + off`, `padding` outside the lanes, for 16..=64 total bytes (`chunks::shift8`) when
+    /// `padding`'s bytes are all identical (e.g. `0`, `!0`, or any 1-byte value); else none.
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "ssse3")))]
     #[inline(always)]
     fn shift8(self, off: isize, padding: T) -> Option<Self> {
-        if core::mem::size_of::<T>() != 1 || !N.is_multiple_of(16) || !(16..=64).contains(&N) {
+        let elem = core::mem::size_of::<T>();
+        let total = N * elem;
+        if !total.is_multiple_of(16) || !(16..=64).contains(&total) {
+            return None;
+        }
+        // SAFETY: `padding` is `Copy` plain data (`SimdElement`); inspect its `elem` bytes to check uniformity.
+        let pbytes = unsafe { core::slice::from_raw_parts((&padding as *const T).cast::<u8>(), elem) };
+        let pad0 = pbytes[0];
+        if elem > 1 && pbytes[1..].iter().any(|&b| b != pad0) {
             return None;
         }
         let mut o = core::mem::MaybeUninit::<[T; N]>::uninit();
-        // SAFETY: `T` is one byte (any value of it a byte); `self` and `o` hold `N` lanes, each written.
+        // SAFETY: `self` and `o` hold `total` bytes (a multiple of 16 in 16..=64), each written by `shift8`.
         unsafe {
-            chunks::shift8(self.0.as_ptr().cast::<u8>(), o.as_mut_ptr().cast::<u8>(), N, off, core::mem::transmute_copy::<T, u8>(&padding));
+            chunks::shift8(self.0.as_ptr().cast::<u8>(), o.as_mut_ptr().cast::<u8>(), total, off * elem as isize, pad0);
             Some(Simd(o.assume_init()))
         }
     }
@@ -435,6 +461,83 @@ where
             return Simd(o);
         }
         Simd(by_lane(|i| if (idxs.0[i] as usize) < N { self.0[idxs.0[i] as usize] } else { 0 }))
+    }
+
+    /// Convenience wrapper over [`Self::lookup16`] taking a 16-byte nibble table slice/array directly
+    /// (works identically across any lane count `N`, without naming a 128-bit vector type at call sites).
+    #[inline(always)]
+    pub fn lookup_table16(self, table: &[u8; 16]) -> Self {
+        self.lookup16(Simd::<u8, 16>::from_array(*table))
+    }
+
+    /// Byte-wise bit-test: lane `i` is `0xff` where `(self[i] & mask[i]) != 0`, else `0x00`.
+    /// Uses single-instruction NEON `vtstq_u8` on aarch64, AVX-512BW `_mm512_test_epi8_mask` +
+    /// `_mm512_movm_epi8` when available, else portable `(self & mask) != 0`.
+    #[inline(always)]
+    pub fn bit_test_bytes(self, mask: Self) -> Self {
+        #[cfg(target_arch = "aarch64")]
+        if N.is_multiple_of(16) {
+            use core::arch::aarch64::*;
+            let mut o = [0u8; N];
+            // SAFETY: `N` bytes, a multiple of 16; NEON `vtstq_u8` computes `(a & b) != 0 ? 0xff : 0x00`.
+            unsafe {
+                let (ap, bp, op) = (self.0.as_ptr(), mask.0.as_ptr(), o.as_mut_ptr());
+                for k in 0..N / 16 {
+                    vst1q_u8(op.add(16 * k), vtstq_u8(vld1q_u8(ap.add(16 * k)), vld1q_u8(bp.add(16 * k))));
+                }
+            }
+            return Simd(o);
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw"))]
+        if N == 64 {
+            use core::arch::x86_64::*;
+            let mut o = [0u8; N];
+            // SAFETY: 64 bytes; AVX-512F + AVX-512BW enabled at compile time.
+            unsafe {
+                let km = _mm512_test_epi8_mask(_mm512_loadu_si512(self.0.as_ptr().cast()), _mm512_loadu_si512(mask.0.as_ptr().cast()));
+                _mm512_storeu_si512(o.as_mut_ptr().cast(), _mm512_movm_epi8(km));
+            }
+            return Simd(o);
+        }
+        let m = cmp::SimdPartialEq::simd_ne(self & mask, Self::splat(0));
+        // SAFETY: `[i8; N]` and `[u8; N]` have identical layout (`0xff` / `0x00`).
+        Simd(unsafe { core::mem::transmute_copy::<[i8; N], [u8; N]>(&m.0) })
+    }
+
+    /// Bitmask where bit `i` is set iff `self[i] != 0`.
+    /// Uses NEON `vtstq_u8(v, v)` + folded `vpaddq_u8` on aarch64 (64 bytes), AVX-512BW `_mm512_test_epi8_mask`,
+    /// else `self.simd_ne(0).to_bitmask()`.
+    #[inline(always)]
+    pub fn nonzero_bitmask(self) -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        if N == 64 {
+            use core::arch::aarch64::*;
+            const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+            // SAFETY: 64 bytes; `vtstq_u8(v, v)` yields 0xff where v != 0 in 1 instruction.
+            unsafe {
+                let p = self.0.as_ptr();
+                let place = vld1q_u8(PLACE.as_ptr());
+                let r = |k: usize| {
+                    let v = vld1q_u8(p.add(16 * k));
+                    vandq_u8(vtstq_u8(v, v), place)
+                };
+                let ab = vpaddq_u8(r(0), r(1));
+                let cd = vpaddq_u8(r(2), r(3));
+                let s = vpaddq_u8(ab, cd);
+                let s = vpaddq_u8(s, s);
+                return vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s));
+            }
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw"))]
+        if N == 64 {
+            use core::arch::x86_64::*;
+            // SAFETY: 64 bytes; AVX-512F + AVX-512BW enabled at compile time.
+            unsafe {
+                let v = _mm512_loadu_si512(self.0.as_ptr().cast());
+                return _mm512_test_epi8_mask(v, v);
+            }
+        }
+        cmp::SimdPartialEq::simd_ne(self, Self::splat(0)).to_bitmask()
     }
 
     /// Lane `i` is `table[self[i]]`, or 0 where `self[i]` is 16 or more: simdjson's nibble table, one 16-lane table
@@ -720,6 +823,30 @@ where
     }
     #[inline(always)]
     pub fn from_bitmask(bitmask: u64) -> Self {
+        if core::mem::size_of::<T>() == 1 && N == 64 {
+            // Vectorized 64-bit mask expansion: spread each of the 8 bytes across 8 lanes via `lookup16`
+            // and test each lane's bit (`u8x64` compiles to 4x NEON `tbl`+`tst`, 2x AVX2 `pshufb`, or AVX-512).
+            let b = bitmask.to_le_bytes();
+            let tbl = Simd::<u8, 16>::from_array([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 0, 0, 0, 0, 0, 0, 0, 0]);
+            const BYTE_IX: [u8; 64] = [
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+                4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5,
+                6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7,
+            ];
+            const BIT_MASK: [u8; 64] = [
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+            ];
+            let m = cmp::SimdPartialEq::simd_ne(
+                u8x64::from_array(BYTE_IX).lookup16(tbl) & u8x64::from_array(BIT_MASK),
+                u8x64::splat(0),
+            );
+            // SAFETY: `size_of::<T>() == 1 && N == 64`, so `[T; N]` and `[i8; 64]` are both 64 bytes of 0x00/0xff.
+            return Mask(unsafe { core::mem::transmute_copy::<[i8; 64], [T; N]>(&m.0) });
+        }
         Mask(by_lane(|i| if bitmask >> i & 1 != 0 { T::TRUE } else { T::FALSE }))
     }
     /// The first lane set, if any.
@@ -1312,7 +1439,9 @@ pub mod prelude {
     pub use super::ptr::{SimdConstPtr, SimdMutPtr};
     pub use super::{Mask, Simd};
     pub use super::{
-        i8x16, i16x8, i32x4, i32x8, i32x16, i64x2, i64x4, i64x8, mask8x16, mask32x4, mask32x8, mask32x16, mask64x2, mask64x4, mask64x8, u8x16, u8x32, u8x64, u16x8, u32x4, u32x8, u32x16,
+        i8x16, i8x32, i8x64, i16x8, i16x16, i16x32, i32x4, i32x8, i32x16, i64x2, i64x4, i64x8,
+        mask8x16, mask8x32, mask8x64, mask32x4, mask32x8, mask32x16, mask64x2, mask64x4, mask64x8,
+        u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u32x4, u32x8, u32x16,
         u64x2, u64x4, u64x8, usizex4, usizex8,
     };
 }
@@ -1323,9 +1452,11 @@ macro_rules! aliases {
     )*};
 }
 aliases! {
-    u8x16 = u8, 16; u8x32 = u8, 32; u8x64 = u8, 64; u16x8 = u16, 8; u32x4 = u32, 4; u32x8 = u32, 8; u32x16 = u32, 16;
+    u8x16 = u8, 16; u8x32 = u8, 32; u8x64 = u8, 64; u16x8 = u16, 8; u16x16 = u16, 16; u16x32 = u16, 32;
+    u32x4 = u32, 4; u32x8 = u32, 8; u32x16 = u32, 16;
     u64x2 = u64, 2; u64x4 = u64, 4; u64x8 = u64, 8; usizex4 = usize, 4; usizex8 = usize, 8;
-    i8x16 = i8, 16; i16x8 = i16, 8; i32x4 = i32, 4; i32x8 = i32, 8; i32x16 = i32, 16;
+    i8x16 = i8, 16; i8x32 = i8, 32; i8x64 = i8, 64; i16x8 = i16, 8; i16x16 = i16, 16; i16x32 = i16, 32;
+    i32x4 = i32, 4; i32x8 = i32, 8; i32x16 = i32, 16;
     i64x2 = i64, 2; i64x4 = i64, 4; i64x8 = i64, 8;
 }
 macro_rules! mask_aliases {
@@ -1334,7 +1465,8 @@ macro_rules! mask_aliases {
     )*};
 }
 mask_aliases! {
-    mask8x16 = i8, 16; mask32x4 = i32, 4; mask32x8 = i32, 8; mask32x16 = i32, 16;
+    mask8x16 = i8, 16; mask8x32 = i8, 32; mask8x64 = i8, 64;
+    mask32x4 = i32, 4; mask32x8 = i32, 8; mask32x16 = i32, 16;
     mask64x2 = i64, 2; mask64x4 = i64, 4; mask64x8 = i64, 8;
 }
 

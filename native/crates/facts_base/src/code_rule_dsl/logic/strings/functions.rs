@@ -382,10 +382,41 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "glob_sub" => Some(glob_sub(t(0), t(1), t(2))),
         "package_of" => Some(t(0).to_owned()),
         "replace_all" => {
-            if t(1) == "\\s+" && t(2) == " " {
-                Some(collapse_ws(t(0)))
-            } else {
-                with_regex(t(1), |re| re.replace_all(t(0), t(2)).into_owned())
+            let (s, pat, by) = (t(0), t(1), t(2));
+            match (pat, by) {
+                ("\\s+", " ") => Some(collapse_ws(s)),
+                ("^-", "") => Some(s.strip_prefix('-').unwrap_or(s).to_owned()),
+                ("_", "") => Some(if s.contains('_') { s.replace('_', "") } else { s.to_owned() }),
+                ("\\.", "/") => Some(if s.contains('.') { s.replace('.', "/") } else { s.to_owned() }),
+                ("/", ".") => Some(if s.contains('/') { s.replace('/', ".") } else { s.to_owned() }),
+                ("\\\\", "/") => Some(if s.contains('\\') { s.replace('\\', "/") } else { s.to_owned() }),
+                ("\\.$", "") => Some(s.strip_suffix('.').unwrap_or(s).to_owned()),
+                ("^\\.", "0.") => Some(if let Some(rest) = s.strip_prefix('.') {
+                    let mut out = String::with_capacity(2 + rest.len());
+                    out.push_str("0.");
+                    out.push_str(rest);
+                    out
+                } else {
+                    s.to_owned()
+                }),
+                ("0+$", "") => Some(s.trim_end_matches('0').to_owned()),
+                ("^builtins\\.", "") => Some(s.strip_prefix("builtins.").unwrap_or(s).to_owned()),
+                ("^.*\\.", "") if !s.contains('\n') => {
+                    Some(s.rsplit_once('.').map_or(s, |(_, r)| r).to_owned())
+                }
+                ("#[0-9]+$", "") => {
+                    let bytes = s.as_bytes();
+                    let mut end = bytes.len();
+                    while end > 0 && bytes[end - 1].is_ascii_digit() {
+                        end -= 1;
+                    }
+                    if end < bytes.len() && end > 0 && bytes[end - 1] == b'#' {
+                        Some(s[..end - 1].to_owned())
+                    } else {
+                        Some(s.to_owned())
+                    }
+                }
+                _ => with_regex(pat, |re| re.replace_all(s, by).into_owned()),
             }
         }
         "convert" => Some(convert(t(0), t(1), t(2))),

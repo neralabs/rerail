@@ -45,8 +45,7 @@
 // ==== per file ====================================================================================================
 
 // ---- definitions --------------------------------------------------------------------------------------------------
-// Each definition, its module, qualified name and symbol: python/references-defs.rerail, which W's graph
-// (python/references_w.rerail) reads too.
+// Each definition, its module, qualified name and symbol: python/references-defs.rerail.
 //
 // rf_doc_name(d, n): a name of document d's module in the name tables: its module, and its path's.
 .decl rf_doc_name(d: doc, n: symbol)

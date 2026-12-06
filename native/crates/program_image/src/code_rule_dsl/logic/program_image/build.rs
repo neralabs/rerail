@@ -875,8 +875,12 @@ impl<'p> Builder<'p> {
             return Ok((v, Made::View, None));
         }
         let size = self.size();
+        let parent_total = parent.size() + parent.approx_decl_count();
         let overlay = Version::over_image(parent, self.image()?)?;
-        if 2 * size >= parent.size().max(1) {
+        if 2 * self.removed.len() >= parent.size().max(1)
+            || 2 * size >= parent_total.max(1)
+            || overlay.depth() >= 16
+        {
             // `folding_edit` copies the overlay's rules in its order, so the k-th is rule k.
             let order = placing.then(|| overlay.rules().enumerate().map(|(k, r)| (r.id(), RuleId(k as u32))).collect());
             return Ok((Builder::folding_edit(&overlay, parent).finish()?.0, Made::Folded, order));

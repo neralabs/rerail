@@ -229,6 +229,10 @@ pub struct DocTapeBuf {
     /// Flat per-node extra kind-set bitmasks (`n * extra_ks_stride` words) when `nks > 64` (zero per-node heap allocs).
     extra_ks_words: Vec<u64>,
     open: Vec<(u32, u32, u32)>,
+    /// Lazy per-document nearest-ancestor tables (`near_ks_ids[slot] -> near_ks_bufs[slot][l]`), populated on demand
+    /// only when a hot rule scans >= `n / 16` nodes and queries `Op::Nearest` (reused across documents, O(1) reset).
+    near_ks_ids: Vec<usize>,
+    near_ks_bufs: Vec<Vec<u32>>,
 }
 
 impl DocTapeBuf {
@@ -262,6 +266,9 @@ impl DocTapeBuf {
         trim(&mut self.node_codes, MAX_NODES);
         trim(&mut self.extra_ks_words, MAX_NODES * 4);
         trim(&mut self.open, MAX_NODES);
+        for b in &mut self.near_ks_bufs {
+            trim(b, MAX_NODES);
+        }
     }
 }
 
@@ -303,6 +310,9 @@ pub struct DocTape<'a> {
     pub extra_ks_stride: usize,
     /// Non-empty in sparse subtree mode: maps dense sparse node index `0..n` -> projected local node ID.
     pub sparse_local: &'a [u32],
+    /// Lazy per-document nearest-ancestor cache (`near_ks_ids[slot] -> near_ks_bufs[slot][l]`).
+    near_ks_ids: &'a mut Vec<usize>,
+    near_ks_bufs: &'a mut Vec<Vec<u32>>,
 }
 
 impl<'a> DocTape<'a> {
@@ -354,6 +364,7 @@ impl<'a> DocTape<'a> {
             buf.by_kind_off.clear();
             buf.by_kind_off.resize(nk + 1, 0);
             buf.by_kind_buf.clear();
+            buf.near_ks_ids.clear();
             return DocTape {
                 batch,
                 doc_idx,
@@ -382,6 +393,8 @@ impl<'a> DocTape<'a> {
                 extra_ks_words: &buf.extra_ks_words,
                 extra_ks_stride: 0,
                 sparse_local: &buf.sparse_local,
+                near_ks_ids: &mut buf.near_ks_ids,
+                near_ks_bufs: &mut buf.near_ks_bufs,
             };
         }
 
@@ -508,6 +521,7 @@ impl<'a> DocTape<'a> {
             buf.kcur[kid as usize] = slot + 1;
         }
 
+        buf.near_ks_ids.clear();
         DocTape {
             batch,
             doc_idx,
@@ -536,6 +550,45 @@ impl<'a> DocTape<'a> {
             extra_ks_words: &buf.extra_ks_words,
             extra_ks_stride: 0,
             sparse_local: &buf.sparse_local,
+            near_ks_ids: &mut buf.near_ks_ids,
+            near_ks_bufs: &mut buf.near_ks_bufs,
+        }
+    }
+
+    /// Lightweight dummy `DocTape` with empty node slices, used when cross-phase `RunDocCache` hits allow
+    /// skipping every tape-reading stratum (only `doc_key`, `file_key`, `is_guest`, and `p` metadata are needed).
+    pub fn dummy(buf: &'a mut DocTapeBuf, batch: &'a Batch, doc_idx: usize, p: &'a Projected, doc_key: i64) -> Self {
+        buf.near_ks_ids.clear();
+        DocTape {
+            batch,
+            doc_idx,
+            p,
+            source: p.facts.source.as_str(),
+            doc_key,
+            file_key: i64::from(p.file()),
+            is_guest: p.key() != p.file(),
+            n: 0,
+            sub_end: &[],
+            start: &[],
+            stop: &[],
+            par: &[],
+            idx: &[],
+            counts_in_place: &[],
+            kind_id: &[],
+            field_id: &[],
+            kind_name: &[],
+            field_name: &[],
+            child_off: &[],
+            child_buf: &[],
+            by_kind_off: &[],
+            by_kind_buf: &[],
+            ks_masks: &[],
+            ks_present_mask: 0,
+            extra_ks_words: &[],
+            extra_ks_stride: 0,
+            sparse_local: &[],
+            near_ks_ids: &mut buf.near_ks_ids,
+            near_ks_bufs: &mut buf.near_ks_bufs,
         }
     }
 
@@ -698,6 +751,7 @@ impl<'a> DocTape<'a> {
 
         let file_key = i64::from(p.file());
         let is_guest = p.key() != p.file();
+        buf.near_ks_ids.clear();
         DocTape {
             batch,
             doc_idx,
@@ -726,6 +780,8 @@ impl<'a> DocTape<'a> {
             extra_ks_words: &buf.extra_ks_words,
             extra_ks_stride,
             sparse_local: &buf.sparse_local,
+            near_ks_ids: &mut buf.near_ks_ids,
+            near_ks_bufs: &mut buf.near_ks_bufs,
         }
     }
 
@@ -744,12 +800,45 @@ impl<'a> DocTape<'a> {
         ks < 64 && (self.ks_present_mask & (1u64 << ks)) == 0
     }
 
-    /// On-demand nearest strict ancestor in kind set `ks` (walks ~4-6 parent hops in L1 cache instead of
-    /// eagerly materializing 15-25 full-document `near_ks` arrays across all 9.6M nodes!).
+    /// Populates a flat `near[l]` table for `ks` in one linear preorder pass (`par[l] < l`), avoiding repeated
+    /// parent pointer chasing on hot rules like `wstart_tape` (6.86M+ `near_of` lookups across PostHog).
+    pub fn ensure_near_table(&mut self, ks: usize) {
+        if ks >= 64 || self.ks_is_absent(ks) || self.n == 0 || self.near_ks_ids.contains(&ks) {
+            return;
+        }
+        let slot = self.near_ks_ids.len();
+        if slot >= 4 {
+            return;
+        }
+        self.near_ks_ids.push(ks);
+        if self.near_ks_bufs.len() <= slot {
+            self.near_ks_bufs.push(Vec::new());
+        }
+        let out = &mut self.near_ks_bufs[slot];
+        out.clear();
+        out.resize(self.n, NONE);
+        let bit = 1u64 << ks;
+        let par = self.par;
+        let ks_masks = self.ks_masks;
+        for l in 1..self.n {
+            let p = par[l];
+            if p != NONE {
+                out[l] = if (ks_masks[p as usize] & bit) != 0 { p } else { out[p as usize] };
+            }
+        }
+    }
+
+    /// On-demand nearest strict ancestor in kind set `ks` (uses cached flat table when populated for hot scans,
+    /// otherwise walks parent pointers in L1 cache without eagerly materializing all kind-sets per document).
     #[inline]
     pub fn near_of(&self, ks: usize, l: usize) -> u32 {
         if self.ks_is_absent(ks) || l >= self.n {
             return NONE;
+        }
+        for (slot, &cached_ks) in self.near_ks_ids.iter().enumerate() {
+            if cached_ks == ks {
+                return self.near_ks_bufs[slot][l];
+            }
         }
         if ks < 64 {
             let bit = 1u64 << ks;

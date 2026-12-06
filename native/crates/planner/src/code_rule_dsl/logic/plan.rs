@@ -349,6 +349,22 @@ impl rerail_exec::plan_at::held::RunCtx for PlannerCtx {
 }
 
 impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
+    fn has_cells(&self) -> bool {
+        crate::code_rule_dsl::facts::vtab::cells_of(self.db).is_some()
+    }
+    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
+        let cells = crate::code_rule_dsl::facts::vtab::cells_of(self.db)?;
+        Some(Arc::new(move |v: i64| match cells.document(v) {
+            Some(d) => match cells.range(d) {
+                Some([lo, hi]) if lo <= v && v < hi => (d, lo, hi),
+                _ => (d, i64::MAX, i64::MIN),
+            },
+            None => (-1, i64::MAX, i64::MIN),
+        }))
+    }
+    fn cell_max_doc(&self) -> Option<i64> {
+        Some(crate::code_rule_dsl::facts::vtab::cells_of(self.db)?.max_doc())
+    }
     fn held(&mut self, s: &rerail_exec::spec::Source) -> std::result::Result<Arc<rerail_exec::plan_at::held::HeldRel>, String> {
         let atoms = self.run_atoms().ok_or_else(|| "no atom arena on connection".to_owned())?;
         let held = rerail_exec::plan_at::held::Held::of(self.db.data());
@@ -3581,10 +3597,7 @@ impl<'a> Run<'a, '_> {
         let mut pairs: Vec<(usize, usize, Vector<usize>, Vector<usize>)> = Vec::new();
         let mut wanted: Vec<(usize, Vector<usize>)> = Vec::new();
         for (p, &(sp, a)) in atoms.iter().enumerate() {
-            for (q, &(sq, c)) in atoms.iter().enumerate() {
-                if p == q {
-                    continue;
-                }
+            for (q, &(sq, c)) in atoms.iter().enumerate().skip(p + 1) {
                 let mut shared: Vec<VarSlot> = b.args(a).iter().filter_map(|t| t.var()).filter(|&v| var_at(c, v).is_some()).collect();
                 shared.sort_by_key(|v| v.index());
                 shared.dedup();
@@ -3612,17 +3625,29 @@ impl<'a> Run<'a, '_> {
                 return Vec::new();
             }
         };
-        joins::log(|| format!("exact {}: {} pairs, histograms {:?}", b.head_text(), pairs.len(), hist.iter().map(|h| h.as_ref().map(|(n, m)| (*n, m.len()))).collect::<Vec<_>>()));
+        joins::log(|| format!("exact {}: {} pairs, histograms {:?}", b.head_text(), pairs.len() * 2, hist.iter().map(|h| h.as_ref().map(|(n, m)| (*n, m.len()))).collect::<Vec<_>>()));
         let of = |s: usize, cols: &Vector<usize>| wanted.iter().position(|w| w.0 == s && &w.1 == cols).and_then(|i| hist.get(i)?.as_ref());
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(pairs.len() * 2);
         for (p, q, ca, cc) in pairs {
             let ((sp, a), (sq, c)) = (atoms[p], atoms[q]);
-            let (Some((rows, ha)), Some((_, hc))) = (of(sp, &ca), of(sq, &cc)) else { continue };
-            if (*rows as i64) < OBS_MIN {
+            let (Some((rows_a, ha)), Some((rows_c, hc))) = (of(sp, &ca), of(sq, &cc)) else { continue };
+            let emit_a = (*rows_a as i64) >= OBS_MIN;
+            let emit_c = (*rows_c as i64) >= OBS_MIN;
+            if !emit_a && !emit_c {
                 continue;
             }
-            let joined: u64 = ha.iter().map(|(k, n)| n * hc.get(k)).sum();
-            out.push((b.sig(c, b.vars(a)), [*rows as i64, joined as i64]));
+            // Join count is symmetric (`sum_k ha[k] * hc[k]`); iterate the smaller histogram once for both directions.
+            let joined: u64 = if ha.len() <= hc.len() {
+                ha.iter().map(|(k, n)| n * hc.get(k)).sum()
+            } else {
+                hc.iter().map(|(k, n)| n * ha.get(k)).sum()
+            };
+            if emit_a {
+                out.push((b.sig(c, b.vars(a)), [*rows_a as i64, joined as i64]));
+            }
+            if emit_c {
+                out.push((b.sig(a, b.vars(c)), [*rows_c as i64, joined as i64]));
+            }
         }
         out
     }
@@ -4600,9 +4625,15 @@ impl<'a> Run<'a, '_> {
                 let ce_mode = (!class_run::cone_capture_on())
                     .then(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok())
                     .flatten();
+                let morsels = super::native::component::morsels_on();
+                let class_eligible = if s.probes.is_empty() {
+                    !morsels || s.shape.work < 100_000.0
+                } else {
+                    !morsels && scc.len() <= 2 && s.probes.len() <= 6 && s.shape.work <= 50_000.0
+                };
                 let nonrec_default = !class_run::cone_capture_on()
                     && ce_mode.is_none()
-                    && s.probes.is_empty()
+                    && class_eligible
                     && s.ngates == 0
                     && !s.sql_probe.iter().any(|p| *p);
                 let need_chains = matches!(ce_mode.as_deref(), Some("count" | "declining"));
@@ -4802,7 +4833,7 @@ impl<'a> Run<'a, '_> {
         let class_exec = match ce_mode {
             Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
             Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
-            None if nonrec_default => Some(class_run::class_executor(true)),
+            None if nonrec_default && !class_run::has_deep_join(&self.versions, rules) => Some(class_run::class_executor(true)),
             _ => None,
         };
         let empty_orders = rerail_exec::OrderPlan::default();

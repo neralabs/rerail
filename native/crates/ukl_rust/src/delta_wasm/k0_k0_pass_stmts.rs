@@ -32,6 +32,6 @@ pub unsafe fn k0_pass_stmts_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		{ let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		if295c69d9148e79e(cx);
+		i0bb6eb8c1a02aa2c(cx);
 	}
 }

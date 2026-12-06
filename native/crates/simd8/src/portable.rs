@@ -66,39 +66,18 @@ pub fn low_nibbles(a: V) -> V {
     a & V::splat(15)
 }
 
-/// Byte by byte, `table[i]` for each nibble `i` of `idx`: uses `rerail-simd::Simd::lookup16`
+/// Byte by byte, `table[i]` for each nibble `i` of `idx`: uses `rerail-simd::Simd::lookup_table16`
 /// directly (NEON 4× `vqtbl1q_u8`, AVX2 2× `_mm256_shuffle_epi8`, AVX-512BW `_mm512_shuffle_epi8`)
 /// with zero intermediate array copies.
 #[inline(always)]
 pub fn lookup_16(idx: V, table: &[u8; 16]) -> V {
-    idx.lookup16(Simd::<u8, 16>::from_array(*table))
+    idx.lookup_table16(table)
 }
 
 /// Bit `i`: byte `i` is not 0.
 #[inline(always)]
 pub fn nonzero(a: V) -> u64 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use core::arch::aarch64::*;
-        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        let bytes = a.to_array();
-        // SAFETY: 64 bytes; `vtstq_u8(v, v)` yields 0xff where v != 0 in 1 instruction.
-        unsafe {
-            let p = bytes.as_ptr();
-            let place = vld1q_u8(PLACE.as_ptr());
-            let r = |k: usize| {
-                let v = vld1q_u8(p.add(16 * k));
-                vandq_u8(vtstq_u8(v, v), place)
-            };
-            let ab = vpaddq_u8(r(0), r(1));
-            let cd = vpaddq_u8(r(2), r(3));
-            let s = vpaddq_u8(ab, cd);
-            let s = vpaddq_u8(s, s);
-            return vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s));
-        }
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    a.simd_ne(V::splat(0)).to_bitmask()
+    a.nonzero_bitmask()
 }
 
 /// Bit `i`: byte `i`'s high bit (of a compare's result: it is true).
@@ -110,25 +89,7 @@ pub fn to_bitmask(a: V) -> u64 {
 /// True where `a & b` is not zero: a class test kept as a vector, so tests are combined before one `to_bitmask`.
 #[inline(always)]
 pub fn test(a: V, b: V) -> V {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use core::arch::aarch64::*;
-        let aa = a.to_array();
-        let bb = b.to_array();
-        let mut o = [0u8; 64];
-        // SAFETY: 64 bytes; NEON `vtstq_u8` computes `(a & b) != 0 ? 0xff : 0x00` in 1 instruction.
-        unsafe {
-            let ap = aa.as_ptr();
-            let bp = bb.as_ptr();
-            let op = o.as_mut_ptr();
-            for k in 0..4 {
-                vst1q_u8(op.add(16 * k), vtstq_u8(vld1q_u8(ap.add(16 * k)), vld1q_u8(bp.add(16 * k))));
-            }
-        }
-        return V::from_array(o);
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    ones((a & b).simd_ne(V::splat(0)))
+    a.bit_test_bytes(b)
 }
 
 /// True where a byte is `x` or above, unsigned.

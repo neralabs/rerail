@@ -325,6 +325,10 @@ pub unsafe fn vfdivq_f32_bits(a: Reg, b: Reg) -> Reg {
     unsafe { _mm256_castps_si256(_mm256_div_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_sqrt_ps(_mm256_castsi256_ps(a))) }
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: Reg, b: Reg, c: Reg) -> Reg {
     unsafe {
         let (fa, fb, fc) = (_mm256_castsi256_ps(a), _mm256_castsi256_ps(b), _mm256_castsi256_ps(c));
@@ -345,6 +349,59 @@ pub unsafe fn vfminq_f32_bits(a: Reg, b: Reg) -> Reg {
 #[inline(always)]
 pub unsafe fn vfmaxq_f32_bits(a: Reg, b: Reg) -> Reg {
     unsafe { _mm256_castps_si256(_mm256_max_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_EQ_OQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_NEQ_UQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_LT_OQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GT_OQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(a: Reg, b: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GE_OQ>(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b))) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(a: Reg) -> Reg {
+    unsafe { _mm256_castps_si256(_mm256_cvtepi32_ps(a)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(a: Reg) -> Reg {
+    unsafe {
+        let lo = _mm256_and_si256(a, _mm256_set1_epi32(0xFFFF));
+        let hi = _mm256_srli_epi32::<16>(a);
+        let flo = _mm256_cvtepi32_ps(lo);
+        let fhi = _mm256_mul_ps(_mm256_cvtepi32_ps(hi), _mm256_set1_ps(65536.0));
+        _mm256_castps_si256(_mm256_add_ps(flo, fhi))
+    }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(a: Reg) -> Reg {
+    unsafe { _mm256_cvttps_epi32(_mm256_castsi256_ps(a)) }
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(a: Reg) -> Reg {
+    unsafe {
+        let f = _mm256_castsi256_ps(a);
+        let thresh = _mm256_set1_ps(2147483648.0);
+        let ge = _mm256_cmp_ps::<_CMP_GE_OQ>(f, thresh);
+        let hi = _mm256_xor_si256(_mm256_cvttps_epi32(_mm256_sub_ps(f, thresh)), _mm256_set1_epi32(i32::MIN));
+        let lo = _mm256_cvttps_epi32(f);
+        _mm256_blendv_epi8(lo, hi, _mm256_castps_si256(ge))
+    }
 }
 /// Swap adjacent 32-bit lanes (`lane ^ 1`): single `vpshufd` (0xB1).
 #[inline(always)]

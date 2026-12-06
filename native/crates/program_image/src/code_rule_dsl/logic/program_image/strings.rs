@@ -46,53 +46,18 @@ fn next(b: &[u64; 8]) -> u32 {
 /// Bitmask (bits 0..7) of slots in a 7-slot bucket whose upper-32-bit tag equals `tag`.
 #[inline(always)]
 fn match_tags_7(b: &[u64; 8], tag: u32, n: usize) -> u32 {
-    let valid_mask = (1u32 << n) - 1;
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        use std::arch::aarch64::*;
-        let p = b.as_ptr().cast::<u32>();
-        let v0 = vld1q_u32(p);
-        let v1 = vld1q_u32(p.add(4));
-        let v2 = vld1q_u32(p.add(8));
-        let v3 = vld1q_u32(p.add(12));
-        // Upper 32 bits of slots 0..4 and 4..8 are the odd u32 lanes (1, 3, 5, 7, 9, 11, 13, 15).
-        let t0 = vuzp2q_u32(v0, v1);
-        let t1 = vuzp2q_u32(v2, v3);
-        let vt = vdupq_n_u32(tag);
-        let m0 = vceqq_u32(t0, vt);
-        let m1 = vceqq_u32(t1, vt);
-        // Pack 8 lane masks into bits 0..7 via weighted horizontal add.
-        let bits0 = vld1q_u32([1u32, 2, 4, 8].as_ptr());
-        let bits1 = vld1q_u32([16u32, 32, 64, 0].as_ptr());
-        let acc = vorrq_u32(vandq_u32(m0, bits0), vandq_u32(m1, bits1));
-        return vaddvq_u32(acc) & valid_mask;
-    }
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        use std::arch::x86_64::*;
-        let p = b.as_ptr().cast::<__m128i>();
-        let v0 = _mm_loadu_si128(p);
-        let v1 = _mm_loadu_si128(p.add(1));
-        let v2 = _mm_loadu_si128(p.add(2));
-        let v3 = _mm_loadu_si128(p.add(3));
-        // Gather odd u32 lanes (tags of slots 0..4 and 4..8) via shufps 0xDD.
-        let t0 = _mm_castps_si128(_mm_shuffle_ps::<0xDD>(_mm_castsi128_ps(v0), _mm_castsi128_ps(v1)));
-        let t1 = _mm_castps_si128(_mm_shuffle_ps::<0xDD>(_mm_castsi128_ps(v2), _mm_castsi128_ps(v3)));
-        let vt = _mm_set1_epi32(tag as i32);
-        let m0 = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(t0, vt))) as u32;
-        let m1 = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(t1, vt))) as u32;
-        return (m0 | (m1 << 4)) & valid_mask;
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    {
-        let mut mask = 0u32;
-        for (i, &slot) in b[..n].iter().enumerate() {
-            if (slot >> 32) as u32 == tag {
-                mask |= 1u32 << i;
-            }
-        }
-        mask
-    }
+    use rerail_simd::prelude::*;
+    let tags = u32x8::from_array([
+        (b[0] >> 32) as u32,
+        (b[1] >> 32) as u32,
+        (b[2] >> 32) as u32,
+        (b[3] >> 32) as u32,
+        (b[4] >> 32) as u32,
+        (b[5] >> 32) as u32,
+        (b[6] >> 32) as u32,
+        0,
+    ]);
+    (tags.simd_eq(u32x8::splat(tag)).to_bitmask() as u32) & ((1u32 << n) - 1)
 }
 
 /// The id of the entry whose hash is `h` and for which `eq` holds, in the table of these regions.

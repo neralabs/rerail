@@ -32,6 +32,6 @@ pub unsafe fn merge_count_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		{ let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8d15c85305cdea91(cx);
+		i657816b524226195(cx);
 	}
 }

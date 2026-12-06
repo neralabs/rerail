@@ -33,7 +33,9 @@ use crate::compute_kernel_grid::{GridComputeKernelSpecialization, GridLaunchPlan
 use crate::randomforest_kernels_metal::kernel;
 use crate::bucket::{BucketList, WritableBucketList};
 use crate::memory_region::{MappedSerializer, MemorySerializer};
-use crate::randomforest_recursive::{extract_tree, side_of, split_and_recurse_partitioned, test_all};
+#[cfg(test)]
+use crate::randomforest_recursive::test_all;
+use crate::randomforest_recursive::{extract_tree, side_of, split_and_recurse_partitioned};
 use crate::randomforest_types::*;
 use crate::tree::{Ptr, Tree};
 use crate::device::Buffer;
@@ -469,16 +471,29 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         let max_packed_splits = total_trees * splits_pool;
         let max_packed_subsets = if has_subsets { total_trees * splits_pool } else { 1 };
 
-        // Pick batch size so working buffers fit comfortably within 240 MB and stay <= 100 trees/batch
-        // (100 trees already saturates M5 Max & GB10 without doubling cold-start buckets allocation for 2-forest CostModel).
-        const BATCH_BUDGET: usize = 240 << 20;
+        let is_cpu = rerail_gpu::vec::on(device);
+        let simd_w: i64 = if is_cpu { i64::from(crate::randomforest_kernels_metal::forest_cpu_group()) } else { 32 };
+        let assign_threads: i64 = if is_cpu { simd_w } else { 128 };
+        let upn_threads: i64 = if is_cpu { simd_w } else { 256 };
+        let clear_block: i64 = if is_cpu { 1024 } else { 256 };
+        let clear_threads: i64 = if is_cpu { simd_w } else { 256 };
+        let upn_blocks: i64 = if is_cpu {
+            ((nr as i64 + 255) / 256).clamp(4, 256)
+        } else {
+            ((nr as i64 + 1023) / 1024).clamp(4, 96)
+        };
+        // Pick batch size so working buffers fit comfortably within cache/VRAM budget:
+        // on GPU <= 240 MB and <= 100 trees/batch; on CPU <= 96 MB and 20..50 trees/batch to amortize launches across cores.
+        let batch_budget: usize = if is_cpu { 96 << 20 } else { 240 << 20 };
+        let max_batch_cap: usize = if is_cpu { 50 } else { 100 };
+        let min_batch_floor: usize = if is_cpu { total_trees.min(20) } else { 1 };
         let per_tree_bytes = (width as usize)
             * (max_nab * std::mem::size_of::<W>()
                 + max_naf * std::mem::size_of::<CompactPartitionSplit>()
                 + mask_words * 4
                 + 40)
             + nr * (std::mem::size_of::<RowPartitionInfo>() + 9);
-        let default_batch = (BATCH_BUDGET / per_tree_bytes.max(1)).clamp(1, total_trees.min(100));
+        let default_batch = (batch_budget / per_tree_bytes.max(1)).clamp(min_batch_floor, total_trees.min(max_batch_cap));
         let raw_batch = std::env::var("RERAIL_RF_BATCH_SIZE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -489,7 +504,7 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         let use_dynamic_grid: i64 = std::env::var("RERAIL_RF_DYNAMIC_GRID")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
+            .unwrap_or(if is_cpu { 1 } else { 0 });
 
         // Pack all trees' metadata once.
         let mut all_tti = Vec::with_capacity(total_trees);
@@ -525,15 +540,36 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         }
 
         // Reuse UglyCL working & output buffers (KeptRooms) plus the bag decoded-rows buffer across trainings.
+        // Pop from a free-list instead of holding a mutex across execution: holding a mutex across
+        // `rerail_context::on_cores` / `cores_map` deadlocks if rayon work-steals another training job onto
+        // the same worker thread.
         #[derive(Default)]
         struct ForestKept {
             rooms: KeptRooms,
             decoded_rows: Option<(crate::device::Buffer, usize)>,
             dummy_base: Option<crate::device::Buffer>,
         }
-        static KEPT: std::sync::OnceLock<Mutex<ForestKept>> = std::sync::OnceLock::new();
-        let mut kept_guard = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
-        let ForestKept { rooms: kept_rooms, decoded_rows: kept_decoded_rows, dummy_base: kept_dummy_base } = &mut *kept_guard;
+        static KEPT: std::sync::OnceLock<Mutex<Vec<ForestKept>>> = std::sync::OnceLock::new();
+        struct KeptLease(Option<ForestKept>);
+        impl Drop for KeptLease {
+            fn drop(&mut self) {
+                if let Some(kept) = self.0.take() {
+                    let mut pool = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+                    if pool.len() < 8 {
+                        pool.push(kept);
+                    }
+                }
+            }
+        }
+        let mut kept_lease = KeptLease(Some(
+            KEPT.get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop()
+                .unwrap_or_default(),
+        ));
+        let ForestKept { rooms: kept_rooms, decoded_rows: kept_decoded_rows, dummy_base: kept_dummy_base } =
+            kept_lease.0.as_mut().unwrap();
 
         let d_all_tti = transfer_to_device_immutable(device, &all_tti);
         let d_all_bn = transfer_to_device_immutable(device, &all_bn);
@@ -624,13 +660,18 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
             ("continues", i64::from(continues)),
             ("depth-continues", i64::from(depth_continues)),
             ("use-dynamic-grid", use_dynamic_grid),
+            ("simd-w", simd_w),
+            ("assign-threads", assign_threads),
+            ("upn-threads", upn_threads),
+            ("upn-blocks", upn_blocks),
+            ("clear-block", clear_block),
+            ("clear-threads", clear_threads),
             ("seed-base", seed_base),
             ("keep24", keep24),
             ("sample", sample),
             ("scale", scale_bits),
         ];
 
-        let mut queue = ComputeQueue::new(&shared.queue);
         let profiling = KERNEL_PROFILE_ON.load(Ordering::Relaxed);
         let mut prof_depth = 0u32;
         let mut prof_hook = |name: &'static str, gpu_s: f64, wall_s: f64| {
@@ -643,13 +684,23 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
             }
         };
         {
-            let mut run = DeviceRun::new(&mut queue, &function, forest_structs(), params)
-                .keeping(kept_rooms)
-                .with_batch(|done| if done == 0 { 14 } else { 6 });
-            if profiling {
-                run = run.with_profile(&mut prof_hook);
+            let run_program = || -> Result<(), String> {
+                let mut queue = ComputeQueue::new(&shared.queue);
+                let mut run = DeviceRun::new(&mut queue, &function, forest_structs(), params)
+                    .keeping(kept_rooms)
+                    .with_batch(|done| if done == 0 { 14 } else { 6 });
+                if profiling {
+                    run = run.with_profile(&mut prof_hook);
+                }
+                rerail_uglycl::run(program, &scalars, &mut run).map(|_| ())
+            };
+            if is_cpu {
+                // Keep all CPU kernel launches inside the machine's pool so `cores_map` uses lock-free
+                // `cores_scope` (~5 us) instead of spawning tasks via `offered()` (~600 us/call).
+                rerail_context::on_cores(run_program)?;
+            } else {
+                run_program()?;
             }
-            rerail_uglycl::run(program, &scalars, &mut run)?;
         }
 
         // Read results directly from UglyCL's kept output buffers (one sync already done by DeviceRun::end).
@@ -1922,8 +1973,13 @@ pub fn tree_from_splits(tree_depth_info: &TreeDepthInfo, all_partition_splits: &
 /// Trains a tree over the rows on the device, from the root.
 #[allow(clippy::too_many_arguments)]
 pub fn train_partitioned_end_to_end(feature_vector_sampling: i32, _feature_sampling: i32, debug_name: &str, depth: i32, max_depth: i32, tree: &mut Tree, rows: &Rows, features: &[Feature], bucket_memory: FrozenMemoryRegionT<u32>, fs: &DatasetFeatureSpace) -> Result<Ptr, String> {
+    #[cfg(test)]
     if depth != 0 {
         return crate::randomforest_recursive::train_partitioned_end_to_end_cpu(depth, max_depth, tree, rows, features, fs);
+    }
+    #[cfg(not(test))]
+    if depth != 0 {
+        return Err("train_partitioned_end_to_end requires depth == 0 (device/UglyKL path)".into());
     }
     let features_active: Vec<i32> = features.iter().enumerate().filter(|(_, f)| f.active).map(|(i, _)| i as i32).collect();
     let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, rows, features, bucket_memory, fs)?;
@@ -2156,8 +2212,8 @@ impl PartitionData {
         Ok(if use_ratio < 0.25 { self.split_and_reindex(feature_to_split_on as usize, split_value, subset, serializer) } else { self.split_without_reindex(feature_to_split_on as usize, split_value, subset, serializer) })
     }
 
-    /// Trains the tree under this data: partitioned (from the root, on the device), or recursively (the best split
-    /// over all features, the rows split, each side trained), or both, compared.
+    /// Trains the tree under this data: partitioned (from the root, on the device), or recursively (test oracle only).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn train(&self, feature_vector_sampling: i32, feature_sampling: i32, debug_name: &str, depth: i32, max_depth: i32, tree: &mut Tree, training_scheme: TrainingScheme) -> Result<Ptr, String> {
         if self.rows.row_count() == 0 {
@@ -2224,25 +2280,28 @@ impl PartitionData {
     }
 
     fn train_multiple_samplings_raw(&self, feature_vector_sampling: i32, debug_name: &str, max_depth: i32, features_active: &[Vec<i32>], training_scheme: TrainingScheme) -> Result<Vec<Tree>, String> {
-        if training_scheme == TrainingScheme::Partitioned {
-            let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, &self.rows, &self.features, self.bucket_memory.clone(), &self.fs).map_err(|e| format!("Error training partition {debug_name}: {e}"))?;
-            return trainer.train_partitioned(feature_vector_sampling, debug_name, features_active).map_err(|e| format!("Error training partition {debug_name}: {e}"));
+        #[cfg(not(test))]
+        let _ = training_scheme;
+        #[cfg(test)]
+        if training_scheme != TrainingScheme::Partitioned {
+            use rayon::prelude::*;
+            return rerail_context::on_cores(|| {
+                features_active.par_iter().carried().enumerate().map(|(i, af)| {
+                    let mut my_data = self.clone();
+                    for f in my_data.features.iter_mut() {
+                        f.active = false;
+                    }
+                    for &f in af {
+                        my_data.features[f as usize].active = true;
+                    }
+                    let mut tree = Tree::new();
+                    tree.root = my_data.train(feature_vector_sampling, i as i32, debug_name, 0, max_depth, &mut tree, training_scheme).map_err(|e| format!("Error training tree {i}: {e}"))?;
+                    Ok(tree)
+                }).collect()
+            });
         }
-        use rayon::prelude::*;
-        rerail_context::on_cores(|| {
-            features_active.par_iter().carried().enumerate().map(|(i, af)| {
-                let mut my_data = self.clone();
-                for f in my_data.features.iter_mut() {
-                    f.active = false;
-                }
-                for &f in af {
-                    my_data.features[f as usize].active = true;
-                }
-                let mut tree = Tree::new();
-                tree.root = my_data.train(feature_vector_sampling, i as i32, debug_name, 0, max_depth, &mut tree, training_scheme).map_err(|e| format!("Error training tree {i}: {e}"))?;
-                Ok(tree)
-            }).collect()
-        })
+        let trainer = FeatureSamplingTrainerKernel::init(debug_name, max_depth, &self.rows, &self.features, self.bucket_memory.clone(), &self.fs).map_err(|e| format!("Error training partition {debug_name}: {e}"))?;
+        trainer.train_partitioned(feature_vector_sampling, debug_name, features_active).map_err(|e| format!("Error training partition {debug_name}: {e}"))
     }
 }
 

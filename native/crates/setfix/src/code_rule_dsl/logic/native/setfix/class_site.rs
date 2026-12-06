@@ -892,11 +892,11 @@ struct SigArgs<'a> {
     atoms: &'a crate::content_store::atoms::Atoms,
 }
 
-/// Resolves a CPU `Kind::NodeText` step's `ViewInPlace` (for `rr_node_text_any` or `rr_node_text`), or why not.
+/// Resolves a CPU `Kind::NodeText` step's `ViewInPlace` (for `rr_node_text_any` only; `rr_node_text` filters by
+/// `Item::Node` and `text.len() > TEXT_INLINE` on the host), or why not.
 fn cpu_node_text_view(j: &JoinRule, step: &Step, read: &'static str) -> std::result::Result<(crate::code_rule_dsl::facts::vtab::ViewInPlace, bool), &'static str> {
     let lines = match read {
         "rr_node_text_any" => true,
-        "rr_node_text" => false,
         _ => return Err("a node's text read the CPU class has no form of"),
     };
     let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };

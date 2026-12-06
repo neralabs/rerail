@@ -323,9 +323,29 @@ pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<s
         (0..v.rel_end()).filter(|&i| need[i as usize]).map(|i| v.rel_name(RelId(i)).to_owned()).collect()
     };
     let mut roots: BTreeSet<String> = wanted.iter().cloned().collect();
-    let needed = reached(&roots);
-    roots.extend(crate::code_rule_dsl::logic::rr::WORLD.iter().filter(|(answer, _)| needed.contains(*answer)).map(|(_, request)| request.to_string()));
-    let needed = reached(&roots);
+    let needed = loop {
+        let cur = reached(&roots);
+        let prev = roots.len();
+        roots.extend(
+            crate::code_rule_dsl::logic::rr::WORLD
+                .iter()
+                .filter(|(answer, _)| cur.contains(*answer))
+                .map(|(_, request)| request.to_string()),
+        );
+        for &(q, a) in &about.answers {
+            if cur.contains(v.rel_name(a)) {
+                roots.insert(v.rel_name(q).to_owned());
+            }
+        }
+        if roots.len() == prev {
+            break cur;
+        }
+    };
+    for rule in v.rules() {
+        if !needed.contains(v.rel_name(rule.head().rel())) {
+            b.remove(rule.id());
+        }
+    }
     b.fields().retain_inputs(|name| !super::git::INPUTS.contains(&name) || needed.contains(name));
     b.finish().map(|(v, _)| v).map_err(super::super::Error::Plan)
 }

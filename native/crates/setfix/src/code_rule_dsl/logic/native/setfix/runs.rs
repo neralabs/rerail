@@ -458,6 +458,10 @@ impl Sorted {
         let own = laid.runs().filter(|(_, _, o)| o.by_values()).map(|(a, b, o)| (a, b, o.value_cols().collect::<Vec<usize>>().into())).collect();
         Sorted { base: None, own }
     }
+    /// Pre-built value-ordered ranges (e.g. `stated_sorted` sharing one `Arc<[usize]>` across every run).
+    pub(super) fn from_own(own: Vec<(u32, u32, Arc<[usize]>)>) -> Sorted {
+        Sorted { base: None, own }
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;

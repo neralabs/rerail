@@ -2568,6 +2568,11 @@ impl Projected {
     pub fn place_kind(&self) -> PlaceAmong {
         self.place
     }
+    /// Whether this projection narrowed its nodes to anchored subtrees (`node_anchors: Some(...)`).
+    #[inline]
+    pub fn is_anchored(&self) -> bool {
+        self.anchored
+    }
     /// Every node in preorder with its place among its parent's children and its depth (`idx`, `depth`), carried in
     /// one walk of the open subtrees: `(local id, place, depth)`.
     pub fn places(&self) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
@@ -3343,7 +3348,7 @@ impl FieldRows {
         let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
         let mut atoms: Vec<(i64, u32)> = Vec::new();
         // Fast direct cache for the active dialect tag's field codes (< 256 in all grammars; fallback HashMap otherwise).
-        let mut cur_tag: u8 = u8::MAX;
+        let mut cur_tag: Option<u8> = None;
         let mut tag_map: Vec<(u8, [u16; 256])> = Vec::new();
         let mut active_tbl_idx: usize = 0;
         let mut fallback_map: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
@@ -3351,8 +3356,8 @@ impl FieldRows {
             let p = &b.docs[doc];
             let f = p.f();
             let tag = p.tag();
-            if tag != cur_tag {
-                cur_tag = tag;
+            if cur_tag != Some(tag) {
+                cur_tag = Some(tag);
                 active_tbl_idx = match tag_map.iter().position(|&(t, _)| t == tag) {
                     Some(idx) => idx,
                     None => {
@@ -7721,8 +7726,9 @@ impl Viewed {
             }
             // The anonymous children in preorder, each with its node.
             View::Op => {
+                let need_l = needs & (NEED_ID | NEED_UP) != 0;
                 for (i, (_, x)) in p.ranks().iter(Item::Op).enumerate().take(n) {
-                    let l = p.f().parent(x).map_or(0, |q| p.local_of_node(q));
+                    let l = if need_l { p.f().parent(x).map_or(0, |q| p.local_of_node(q)) } else { 0 };
                     let id = if needs & NEED_ID != 0 { p.global(l) } else { 0 };
                     let up = if needs & NEED_UP != 0 { Self::parent_id(p, l) } else { 0 };
                     fill(i, l, x, id, up, Known::default());
@@ -8313,6 +8319,9 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         let i = self.docs.position(u32::try_from(doc).ok()?)?;
         let first = self.docs.node_cell(i, 0)?;
         Some([first, first + self.docs[i].f().len() as i64])
+    }
+    fn max_doc(&self) -> i64 {
+        self.docs.keys().map(i64::from).max().unwrap_or(0)
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {

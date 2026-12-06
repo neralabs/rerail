@@ -3,6 +3,8 @@
 # which register through boot; root: the composition root and the engine; test: a test crate.
 # A new crate gets its line before every crate that depends on it. Kept by hand.
 rerail-tray	core
+rerail-simd	core
+rerail-ukl-lanes	core
 rerail-delta-core	core
 rerail-join-chunk	core
 rerail-join-forms	core
@@ -10,8 +12,6 @@ rerail-join-gen	core
 rerail-jp-rowprog	core
 rerail-ukl-rows	core
 rerail-join-shapes	core
-rerail-simd	core
-rerail-ukl-lanes	core
 rerail-reads	core
 rerail-ukl-rust	core
 rerail-jp-chain	core

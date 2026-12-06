@@ -41,6 +41,22 @@ pub(super) fn cone_capture_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_CAPTURE").is_ok_and(|d| !d.is_empty())
 }
 
+/// Maximum positive body atoms for default `class_exec` / `cone_exec` dispatch.
+/// Deep multi-way joins (>= 8 positive atoms, e.g. 10-atom cross-phase `rr_probe_*` joins) have
+/// compounding static cardinality uncertainty and benefit from `setfix`'s adaptive mid-join replanner
+/// (decision 0206); explicit `RERAIL_CLASS_EXEC=on` / `RERAIL_CONE_EXEC=on` still overrides this.
+pub(super) const MAX_STATIC_JOIN_ATOMS: usize = 7;
+
+pub(super) fn has_deep_join(run_vs: &Versions, rules: &[RuleKey]) -> bool {
+    rules.iter().any(|&rk| {
+        let (_, r) = run_vs.rule_at(rk);
+        r.body()
+            .filter(|l| matches!(l.view(), super::super::program_image::Lit::Atom(a) if !a.neg()))
+            .count()
+            > MAX_STATIC_JOIN_ATOMS
+    })
+}
+
 pub(super) fn class_exec_any_on() -> bool {
     !cone_capture_on() && switch_default_on("RERAIL_CLASS_EXEC")
 }
@@ -53,11 +69,16 @@ pub(super) fn class_jit_on() -> bool {
     switch_default_on("RERAIL_CLASS_JIT")
 }
 
-pub(super) fn gpu_plan_on() -> bool {
+#[inline]
+fn gpu_disabled() -> bool {
     matches!(
-        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_GPU_PLAN").as_deref(),
-        Ok("on" | "1" | "true" | "force")
+        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_GPU").as_deref(),
+        Ok("none" | "off" | "0" | "cpu")
     )
+}
+
+pub(super) fn gpu_plan_on() -> bool {
+    switch_default_on("RERAIL_GPU_PLAN")
 }
 
 #[inline]
@@ -77,10 +98,11 @@ pub(super) fn jit_registry() -> Arc<dyn JitRegistry> {
 }
 
 pub(super) fn cone_hybrid_auto() -> bool {
-    matches!(
-        rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_HYBRID").as_deref(),
-        Ok("auto")
-    )
+    !gpu_disabled()
+        && matches!(
+            rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_HYBRID").as_deref(),
+            Ok("auto")
+        )
 }
 
 pub(super) fn cone_gpu_force() -> bool {
@@ -100,6 +122,73 @@ pub(super) fn cone_gpu_fraction() -> f32 {
     }
 }
 
+/// Lightweight reference `Program` descriptor for querying `rerail_accel::cost_model::predict_batch` to calibrate
+/// `PlacementTracker` (`PlacementModel::from_predictions`) from the machine's trained `CostModel` forests.
+struct RefConeProgram {
+    name: &'static str,
+    units: f64,
+}
+
+impl rerail_accel::kernel::Program for RefConeProgram {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn units(&self) -> f64 {
+        self.units
+    }
+    fn per_unit(&self, _lane: rerail_accel::lanes::Lane) -> Option<f64> {
+        None
+    }
+    fn run(&self, _lane: rerail_accel::lanes::Lane) -> Result<rerail_accel::kernel::ProgramOutput, String> {
+        Err("reference cost query only".into())
+    }
+}
+
+/// Seeds the shared `UklConeCache`'s `PlacementTracker` from the installed `rerail_accel::cost_model` (if any),
+/// deduplicated by the installed model's identity so the hot path is a single atomic check.
+fn sync_cost_model_to_placement() {
+    use rerail_accel::kernel::{Kernel, ProgramKernel};
+    use rerail_accel::lanes::Lane;
+    use rerail_exec::pipeline::PlacementModel;
+
+    let Some(model) = rerail_accel::cost_model::current() else {
+        return;
+    };
+    let version = (Arc::as_ptr(&model) as *const () as usize as u64).max(1);
+    let cache = rerail_class_exec::ukl_cone::UklConeCache::shared();
+    if cache.placement_tracker().seeded_version() == version {
+        return;
+    }
+    const REF_UNITS: f64 = 65_536.0;
+    let load = cache.placement_model(1).machine_load;
+    let ref_kernels: Vec<Kernel> = ["join (sort and probe)", "count table (pairs)", "cone_ukl"]
+        .into_iter()
+        .map(|name| Kernel::Program(ProgramKernel(Arc::new(RefConeProgram { name, units: REF_UNITS }))))
+        .collect();
+    let batch: Vec<(&Kernel, Vec<Lane>)> = ref_kernels
+        .iter()
+        .map(|k| (k, vec![Lane::Cpu, Lane::Gpu]))
+        .collect();
+    let preds = rerail_accel::cost_model::predict_batch(&batch, load);
+    for row in preds {
+        if let (Some(cpu_p), Some(gpu_p)) = (row[Lane::Cpu.index()], row[Lane::Gpu.index()])
+            && cpu_p.wall > 0.0
+            && gpu_p.wall > 0.0
+        {
+            let pm = PlacementModel::from_predictions(
+                cpu_p.wall,
+                gpu_p.wall,
+                gpu_p.cpu,
+                REF_UNITS,
+                load,
+                1,
+            );
+            cache.seed_placement_model(pm, version);
+            return;
+        }
+    }
+}
+
 pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassExecutor {
     if cone_capture_on() {
         return rerail_class_exec::ClassExecutor::declining();
@@ -109,6 +198,9 @@ pub(super) fn class_executor(allow_requests: bool) -> rerail_class_exec::ClassEx
     ce.gpu_fraction = cone_gpu_fraction();
     ce.auto_hybrid = cone_hybrid_auto();
     ce.honor_work_floor = !cone_gpu_force();
+    if ce.auto_hybrid {
+        sync_cost_model_to_placement();
+    }
     ce
 }
 
@@ -118,6 +210,9 @@ pub(super) fn cone_executor() -> rerail_class_exec::ClassExecutor {
     ce.gpu_fraction = cone_gpu_fraction();
     ce.auto_hybrid = cone_hybrid_auto();
     ce.honor_work_floor = !cone_gpu_force();
+    if ce.auto_hybrid {
+        sync_cost_model_to_placement();
+    }
     ce
 }
 
@@ -139,7 +234,10 @@ pub(super) fn discover_cones(
 ) -> (HashSet<usize>, HashMap<usize, FusedCone>) {
     let mut cone_deferred: HashSet<usize> = HashSet::new();
     let mut cone_at_exit: HashMap<usize, FusedCone> = HashMap::new();
-    let fuse_recursive = switch_on("RERAIL_CONE_RECURSIVE");
+    let rec_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_RECURSIVE");
+    let fuse_recursive_exit = matches!(rec_mode.as_deref(), Ok("exit"));
+    let fuse_recursive = fuse_recursive_exit || switch_on("RERAIL_CONE_RECURSIVE");
+    let mut recursive_exits: Vec<String> = Vec::new();
     let nodes: Vec<StratumNode> = sccs
         .iter()
         .enumerate()
@@ -147,8 +245,8 @@ pub(super) fn discover_cones(
             let rules = &by_stratum[i];
             let reads = stratum_reads(f0, run_vs, scc, rules);
             // Recursive strata must materialize into a `LocalRel` (never `HeadRole::Streamed`) and have unpredictable
-            // cardinalities until fixpoint; keeping them as cone boundaries ensures every recursive stratum and its
-            // downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
+            // cardinalities until fixpoint; keeping them as cone boundaries (or exit-only via `RERAIL_CONE_RECURSIVE=exit`)
+            // ensures downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
             let is_recursive = scc.len() > 1
                 || rules.iter().any(|&rk| {
                     let (v, r) = run_vs.rule_at(rk);
@@ -159,9 +257,14 @@ pub(super) fn discover_cones(
                         )
                     })
                 });
+            if is_recursive && fuse_recursive_exit {
+                recursive_exits.extend(scc.iter().map(str::to_owned));
+            }
+            let force_cone = switch_on("RERAIL_CONE_EXEC");
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
                 && (fuse_recursive || !is_recursive)
+                && (force_cone || !has_deep_join(run_vs, rules))
                 && scc.iter().all(|r| {
                     !views.contains(r)
                         && !held_views.contains(r)
@@ -179,7 +282,12 @@ pub(super) fn discover_cones(
             }
         })
         .collect();
-    let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+    let leaving: BTreeSet<String> = f0
+        .outputs()
+        .map(str::to_owned)
+        .chain(pinned.iter().cloned())
+        .chain(recursive_exits)
+        .collect();
     for cone in ConeGraph::discover(&nodes, &leaving) {
         if let Some(&exit_at) = cone.strata.last() {
             for &m in &cone.strata {
@@ -653,10 +761,14 @@ pub(super) fn plan_stratum_gpu(
             m.saturating_mul(1usize << m)
         })
         .sum();
-    let use_gpu = dp_work >= 65_536 || (!flat_nodes.is_empty() && dp_work >= 4_096) || gpu_plan_force();
+    let use_gpu = (super::placement::device_on()
+        && !gpu_disabled()
+        && (dp_work >= 65_536 || (!flat_nodes.is_empty() && dp_work >= 4_096)))
+        || gpu_plan_force();
     let planned = if use_gpu {
         rerail_class_exec::gpu_plan::plan_batch_gpu(&batch, &flat_nodes, flat_roots).unwrap_or_else(|_| {
-            plan_batch_dp(&batch, None, |f| {
+            let mut memo = rerail_exec::gpu_plan::StepMemo::new();
+            plan_batch_dp(&batch, Some(&mut memo), |f| {
                 if flat_nodes.is_empty() {
                     0.0
                 } else {
@@ -669,7 +781,8 @@ pub(super) fn plan_stratum_gpu(
             })
         })
     } else {
-        plan_batch_dp(&batch, None, |f| {
+        let mut memo = rerail_exec::gpu_plan::StepMemo::new();
+        plan_batch_dp(&batch, Some(&mut memo), |f| {
             if flat_nodes.is_empty() {
                 0.0
             } else {

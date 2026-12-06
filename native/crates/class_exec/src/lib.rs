@@ -144,7 +144,14 @@ unsafe impl Send for PreparedCone {}
 
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
-        if (self.auto_hybrid || self.gpu_fraction > 0.0)
+        // Dense cell node IDs (`< 1 << 32`, decision 0724 §9) require `cells_of(db)` to map node -> doc;
+        // GPU/hybrid kernels lower `Doc`/`DocOf` to `v >> 32`, so bypass GPU/hybrid for plans that use
+        // `Doc`/`DocOf` under dense cells and execute them soundly via cell-aware CPU `runner::run_cone_state`.
+        let cell_blocks_gpu = at
+            .cell_max_doc()
+            .is_some_and(|max_doc| runner::plan_needs_cell_doc(&self.plan, max_doc));
+        if !cell_blocks_gpu
+            && (self.auto_hybrid || self.gpu_fraction > 0.0)
             && self.state.stage_idx == 0
             && !self.state.seeded
             && self.plan.requests.is_empty()
@@ -162,12 +169,13 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
                     &self.ukl_cache,
                 )?;
             } else {
+                let model = self.ukl_cache.placement_model(1);
                 gpu::run_cone_hybrid_with_model_cached(
                     &self.plan,
                     at,
                     &*self.jit,
                     Some(self.gpu_fraction),
-                    &rerail_exec::pipeline::PlacementModel::default(),
+                    &model,
                     self.honor_work_floor,
                     &self.ukl_cache,
                 )?;

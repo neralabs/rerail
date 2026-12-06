@@ -1777,6 +1777,11 @@ impl ProgramPass for Findings {
             return Ok(());
         }
         let five = |r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>| v.rel_name(r.head().rel()) == "violation" && r.head().args().count() == 5;
+        if !input.rules().any(five) {
+            let b = w.on()?;
+            findings_on(b, &self.pending, seen).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let b = w.derive()?;
         use crate::code_rule_dsl::logic::program_image::build::t_of;
         for r in input.rules() {

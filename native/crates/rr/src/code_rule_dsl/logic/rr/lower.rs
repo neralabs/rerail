@@ -2253,6 +2253,7 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
     unseed_non_decls(program, seeds, core, library);
 }
 
+
 fn unseed_non_decls(program: &mut (impl crate::code_rule_dsl::logic::program_image::fields::FieldsMut + ?Sized), seeds: &Seeds, core: &BTreeSet<String>, library: Option<&crate::code_rule_dsl::logic::program_image::Version>) {
     use crate::code_rule_dsl::logic::program_facts::Field;
     let seeded = &seeds.seeded;

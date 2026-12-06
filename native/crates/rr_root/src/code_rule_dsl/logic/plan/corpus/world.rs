@@ -689,39 +689,64 @@ pub fn bytes_digests(paths: &[PathBuf]) -> Vec<String> {
 pub fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources>) -> Vec<String> {
     use crate::content_store::observe::{DigestRead, DigestStep};
     use rayon::prelude::*;
+    if paths.is_empty() {
+        return Vec::new();
+    }
     let steps: Vec<DigestStep> = super::observe(|o| paths.iter().map(|p| o.digest_step(p)).collect());
+    // Fast path: when every path is already answered by the observer, avoid rayon pool dispatch and a second lock.
+    if steps.iter().all(|s| matches!(s, DigestStep::Answered(_))) {
+        return steps
+            .into_iter()
+            .map(|s| match s {
+                DigestStep::Answered(d) => d.map(|d| hex(&d)).unwrap_or_default(),
+                DigestStep::Read(_) => unreachable!(),
+            })
+            .collect();
+    }
     // A blob several paths share is read and hashed once: its first path's step answers the rest.
     let mut first_by_blob = std::collections::HashMap::new();
     let representatives: Vec<_> = steps.iter().enumerate().map(|(i, step)| match step {
         DigestStep::Read(read) if let Some(key) = read.blob_key() => *first_by_blob.entry(key).or_insert(i),
         _ => i,
     }).collect();
-    let hashed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-        steps
-            .par_iter().carried()
-            .zip(paths.par_iter().carried())
-            .enumerate()
-            .map(|(i, (s, path))| match s {
-                // Read into the long-lived room (never a worker thread's `StackRoom`) while `hold` still has budget;
-                // once capped, hash in a transient vector and drop immediately so huge corpora don't pin hundreds of MB.
-                DigestStep::Read(r) if representatives[i] == i && hold.is_some_and(|h| h.has_room()) => {
-                    let bytes = rerail_blocks::maps::long(|| r.read_placed(&crate::code_rule_dsl::tape::placed::placer))?;
-                    let hashed = DigestRead::hashed(&bytes);
-                    let mut git_text = None;
-                    if let Some(hold) = hold {
-                        if let Some(s) = r.stat() {
-                            hold.keep(path, crate::content_store::FileStat { size: s.size, mtime_ns: s.mtime_ns, inode: s.ino }, bytes);
-                        } else {
-                            git_text = crate::code_rule_dsl::tape::Text::new(bytes).ok().map(std::sync::Arc::new);
-                        }
-                    }
-                    Some((hashed, git_text))
+    let read_count = steps
+        .iter()
+        .enumerate()
+        .filter(|&(i, s)| matches!(s, DigestStep::Read(_)) && representatives[i] == i)
+        .count();
+    let read_one = |(i, (s, path)): (usize, (&DigestStep, &PathBuf))| match s {
+        // Read into the long-lived room (never a worker thread's `StackRoom`) while `hold` still has budget;
+        // once capped, hash in a transient vector and drop immediately so huge corpora don't pin hundreds of MB.
+        DigestStep::Read(r) if representatives[i] == i && hold.is_some_and(|h| h.has_room()) => {
+            let bytes = rerail_blocks::maps::long(|| r.read_placed(&crate::code_rule_dsl::tape::placed::placer))?;
+            let hashed = DigestRead::hashed(&bytes);
+            let mut git_text = None;
+            if let Some(hold) = hold {
+                if let Some(s) = r.stat() {
+                    hold.keep(path, crate::content_store::FileStat { size: s.size, mtime_ns: s.mtime_ns, inode: s.ino }, bytes);
+                } else {
+                    git_text = crate::code_rule_dsl::tape::Text::new(bytes).ok().map(std::sync::Arc::new);
                 }
-                DigestStep::Read(r) if representatives[i] == i => Some((DigestRead::hashed(&r.read()?), None)),
-                _ => None,
-            })
-            .collect()
-    });
+            }
+            Some((hashed, git_text))
+        }
+        DigestStep::Read(r) if representatives[i] == i => Some((DigestRead::hashed(&r.read()?), None)),
+        _ => None,
+    };
+    // Small batches (e.g. a handful of `.pyi` stubs not emitted by Phase 1) hash inline in microseconds without
+    // calling `on_cores` / `pool().install()`, avoiding rayon work-stealing stalls and cross-thread span contention.
+    let hashed: Vec<_> = if read_count <= 32 {
+        steps.iter().zip(paths.iter()).enumerate().map(read_one).collect()
+    } else {
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            steps
+                .par_iter().carried()
+                .zip(paths.par_iter().carried())
+                .enumerate()
+                .map(read_one)
+                .collect()
+        })
+    };
     if let Some(hold) = hold {
         for (path, &first) in paths.iter().zip(&representatives) {
             if let Some((_, Some(text))) = &hashed[first] {
