@@ -1538,11 +1538,52 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         }
 
         if !is_rec {
-            let mut compiled = Vec::with_capacity(scc_rules.len());
-            for rule in scc_rules {
-                if rule_reads_ann_host(v, rule) {
-                    continue;
+            let active_rules: Vec<RuleRef<'_>> =
+                scc_rules.into_iter().filter(|r| !rule_reads_ann_host(v, *r)).collect();
+            // Identity-alias elimination: if a non-exit single-head SCC has exactly one active rule
+            // `A(v0, ..., vk) :- B(v0, ..., vk)` with identical column schema and no extra filters, alias
+            // `A` directly to `B` and skip materializing millions of copied rows (e.g., `wstart` <- `wstart_tape`)!
+            if scc_ids.len() == 1 && !rels[scc_ids[0]].is_exit && active_rules.len() == 1 {
+                let rid = scc_ids[0];
+                let rule = active_rules[0];
+                let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+                let mut hvars: Vec<Slot> = Vec::with_capacity(hargs.len());
+                let mut distinct_vars = true;
+                for t in &hargs {
+                    match t.var() {
+                        Some(s) if !hvars.contains(&s) => hvars.push(s),
+                        _ => {
+                            distinct_vars = false;
+                            break;
+                        }
+                    }
                 }
+                if distinct_vars {
+                    let mut body_lits: Vec<Lit<'_>> = Vec::new();
+                    for l in rule.body() {
+                        let lv = l.view();
+                        if matches!(lv, Lit::Atom(a) if a.neg() && matches!(v.rel_name(a.rel()), "ann_host" | "host_node")) {
+                            continue;
+                        }
+                        body_lits.push(lv);
+                    }
+                    if body_lits.len() == 1
+                        && let Lit::Atom(a) = body_lits[0]
+                        && !a.neg()
+                        && let Some(&target_rid) = rel_id_of.get(v.rel_name(a.rel()))
+                        && target_rid != rid
+                        && !node_start_rels.contains_key(&target_rid)
+                        && rels[target_rid].cols == rels[rid].cols
+                        && a.args().count() == hvars.len()
+                        && a.args().zip(&hvars).all(|(arg, &hv)| arg.var() == Some(hv))
+                    {
+                        rel_id_of.insert(v.rel_name(scc[0]).to_owned(), target_rid);
+                        continue;
+                    }
+                }
+            }
+            let mut compiled = Vec::with_capacity(active_rules.len());
+            for rule in active_rules {
                 compiled.push(
                     compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                         .map_err(|e| (Some(rule.head().rel()), e))?,
