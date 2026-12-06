@@ -210,7 +210,7 @@ fn isa(remat: bool, bits: u32) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
     // The verifier in a debug build: a value read where it is not made (a region's, `Cg::split`) fails the compile.
     let verify = if cfg!(debug_assertions) { "true" } else { "false" };
     let remat = if remat { "true" } else { "false" };
-    let wide256 = if bits == 256 { "true" } else { "false" };
+    let wide256 = if bits >= 256 { "true" } else { "false" };
     let wide512 = if bits == 512 { "true" } else { "false" };
     for (k, v) in [
         ("opt_level", "speed"),
@@ -1034,18 +1034,28 @@ impl Lin {
     }
 }
 
-/// A register of 32-bit lanes `x`: 4 (`I32X4`) or 8 (`I32X8`).
+/// A register of 32-bit lanes `x`: 4 (`I32X4`), 8 (`I32X8`), or 16 (`I32X16`).
 fn vconst32(b: &mut FunctionBuilder, x: &[u32]) -> Value {
     let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
     let c = b.func.dfg.constants.insert(ConstantData::from(bytes));
-    b.ins().vconst(if x.len() == 8 { I32X8 } else { I32X4 }, c)
+    let t = match x.len() {
+        16 => I32X16,
+        8 => I32X8,
+        _ => I32X4,
+    };
+    b.ins().vconst(t, c)
 }
 
-/// A register of 64-bit lanes `x`: 2 (`I64X2`) or 4 (`I64X4`).
+/// A register of 64-bit lanes `x`: 2 (`I64X2`), 4 (`I64X4`), or 8 (`I64X8`).
 fn vconst64(b: &mut FunctionBuilder, x: &[u64]) -> Value {
     let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
     let c = b.func.dfg.constants.insert(ConstantData::from(bytes));
-    b.ins().vconst(if x.len() == 4 { I64X4 } else { I64X2 }, c)
+    let t = match x.len() {
+        8 => I64X8,
+        4 => I64X4,
+        _ => I64X2,
+    };
+    b.ins().vconst(t, c)
 }
 
 /// A function's code generator.
