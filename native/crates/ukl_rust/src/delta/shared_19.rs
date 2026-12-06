@@ -2451,6 +2451,43 @@ pub(super) unsafe fn i3e0b2b59dea88caa(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u6
 	}
 }
 
+/// `own_get`, called.
+pub(super) unsafe fn i3e9e20a8d3704977(cx: Cx, k: R<2>, a0: u64, a1: u32, a2: u32) -> i64 {
+	let mut v0: R<2>;
+	let mut v13: u32;
+	let mut v15: u64;
+	let mut v17: u32;
+	let mut v18: u64;
+	let mut v20: u32;
+	let mut v23: u64;
+	let mut v28: u32;
+	let mut v29: i64;
+	let mut v35: i64;
+	let mut v32: u64;
+	let mut v33: i64;
+	'b3: {
+		v0 = k;
+		v13 = (((a0.wrapping_add(24u64) as u64)) as *const u32).read_unaligned();
+		v15 = (((a0.wrapping_add(8u64) as u64)) as *const u64).read_unaligned();
+		v17 = (((a0.wrapping_add(20u64) as u64)) as *const u32).read_unaligned();
+		v18 = (((a0 as u64)) as *const u64).read_unaligned();
+		v20 = (((a0.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+		if ((v13 != 0u32)) {
+			v23 = a0.wrapping_add(32u64);
+			v28 = (((v15.wrapping_add(((v17.wrapping_add(4u32.wrapping_mul(a1)) as u64))) as u64)) as *const u32).read_unaligned();
+			v29 = i4fb4a91bb39d782a(Cx { fp: cx.fp.wrapping_add(9216), ..cx }, v0, v23, v28, a2);
+			v35 = v29;
+			break 'b3;
+		} else {
+			v32 = icfb76f1facbac77f(Cx { fp: cx.fp.wrapping_add(10752), ..cx }, v0, v18, v20.wrapping_add(40u32), a1, a2);
+			v33 = (v32 as i64);
+			v35 = v33;
+			break 'b3;
+		}
+	}
+	return v35;
+}
+
 /// `rl_find`, called.
 pub(super) unsafe fn i3ea521a0e95832c9(cx: Cx, k: R<2>, a0: u64, a1: u32) -> u32 {
 	let mut v1: R<2>;

@@ -601,8 +601,11 @@ UKL_INLINE bool wv_xknown(Xt x, uint32_t s, uint32_t c) {
     return wv_known(x.ch, en);
 }
 
-// Step `s`'s known column `c`'s value (`wv_xknown`).
-UKL_INLINE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
+// Step `s`'s known column `c`'s value (`wv_xknown`). A call: inlined into `wv_xprobe` and `wv_xfits`, with its call of
+// `rl_cell` (whatever its arguments), G15's back end failed making `wave_source_count`'s and `wave_source_write`'s
+// pipelines ("Compiler encountered an internal error"; found by stubbing, then by varying its body in the M3's
+// compiler; as a call, each compiles).
+UKL_LARGE int64_t wv_xv(Xt x, uint32_t s, uint32_t c) {
     uint32_t en = st_col(s, c);
     if (U32(x.ch, en) == CH_TAG_BIND) return rl_cell(x.t, x.rels, x.pe, x.ph, x.pid, wv_pcol(x, c));
     return wv_xval(x, en);

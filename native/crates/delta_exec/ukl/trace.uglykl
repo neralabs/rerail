@@ -330,10 +330,12 @@ UKL_INLINE void refuse(Work w, uint32_t why) { ukl_atomic_cas((UKL_GLOBAL uint32
 // The new layer's own rows, read where they lie: an Open layer's in its rows relation; an encoded one's in the source
 // (AD-005 step 4: row `i` is source item `addsrc[i]`, `place`'s, as the twin's `Added` reads them to encode them; its
 // encoded form is written from them, and the rows read the same either way).
+// `enc` a word, not a `bool`: in `enc`'s lanes the M3's (G15) back end read a `bool` here, the struct passed by value
+// inside `Enc`, as false (`own_get` read the rows relation, 8, 0, 0, ..., where the same call made directly read the
+// source's rows).
 typedef struct Own {
     CBlk out, wb;
-    uint32_t rows, ad;
-    bool enc;
+    uint32_t rows, ad, enc;
     Src s;
 } Own;
 UKL_INLINE Own own_of(Src s, CBlk out) {
@@ -342,12 +344,12 @@ UKL_INLINE Own own_of(Src s, CBlk out) {
     o.wb = out + r64(BODY_AT + LAYER_BODY);
     o.rows = (uint32_t)U64(out, LAYER_ROWS_AT);
     o.ad = work_of((Blk)out, s.n).ad;
-    o.enc = U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN;
+    o.enc = U32(s.shape, SHAPE_ENCODING_AT) != ENC_OPEN ? 1u : 0u;
     o.s = s;
     return o;
 }
-UKL_INLINE uint32_t own_len(Own o) { return o.enc ? U32(o.wb, W_NADD) : rel_own_len(o.out, o.rows); }
-UKL_INLINE int64_t own_get(Own o, uint32_t i, uint32_t c) { return o.enc ? src_get(o.s, U32(o.wb, o.ad + 4u * i), c) : rel_own(o.out, o.rows, i, c); }
+UKL_INLINE uint32_t own_len(Own o) { return o.enc != 0u ? U32(o.wb, W_NADD) : rel_own_len(o.out, o.rows); }
+UKL_INLINE int64_t own_get(Own o, uint32_t i, uint32_t c) { return o.enc != 0u ? src_get(o.s, U32(o.wb, o.ad + 4u * i), c) : rel_own(o.out, o.rows, i, c); }
 // Own row `i`'s hash on the `nk` columns `key` (`hash::key_hash`), and whether rows `i` and `j` agree on them.
 SK_GROUP_ADD(sk_group_add_own, Own, own_len, own_get)
 
@@ -1629,13 +1631,13 @@ UKL_INLINE void phase_encplan(Enc e, Blk out, UKL_GLOBAL uint32_t* meter) {
         uint32_t n = e.x.na, may = enc_rel(shape, e.x.a, c);
         if (n > 16u && w.hi >= w.lo && (uint64_t)w.hi - (uint64_t)w.lo >= ((uint64_t)1u << ID_SPLIT)) {
             uint32_t pick = 3u;
-            uint32_t from[3] = {1u, 3u, 4u}, to[3] = {3u, 4u, 6u};
             uint64_t least = choice_bytes(enc_choice_of(enc_sample(e, c, 0u, n, tot_a(e.x, c, 0u, 0u)))) + 128u;
             bool swraps = may != 0u && enc_sample_wraps(e, c, n);
             for (uint32_t j = 0u; j < 3u; j++) {
                 if ((j > 0u && may == 0u) || (j == 1u && may != 2u && swraps)) continue;
                 uint64_t est = 0u;
-                for (uint32_t f = from[j]; f < to[j]; f++) est += choice_bytes(enc_choice_of(enc_sample(e, c, f, n, tot_a(e.x, c, 0u, f)))) + 128u;
+                // Choice `j`'s forms: 1 and 2, 3, or 4 and 5 (selected, not a private array read at `j`: G15).
+                for (uint32_t f = j == 0u ? 1u : j == 1u ? 3u : 4u, end = j == 0u ? 3u : j == 1u ? 4u : 6u; f < end; f++) est += choice_bytes(enc_choice_of(enc_sample(e, c, f, n, tot_a(e.x, c, 0u, f)))) + 128u;
                 if (est < least) {
                     least = est;
                     pick = j;
@@ -1643,15 +1645,16 @@ UKL_INLINE void phase_encplan(Enc e, Blk out, UKL_GLOBAL uint32_t* meter) {
             }
             bool wraps = U32(e.x.b, tot_a(e.x, c, 0u, 0u) + 88u) != 0u;
             if (pick < 3u && !(pick == 1u && may != 2u && wraps)) {
-                Choice ch = enc_choice(e.x.b, tot_a(e.x, c, 0u, from[pick]));
-                Choice cl = pick == 1u ? ch : enc_choice(e.x.b, tot_a(e.x, c, 0u, from[pick] + 1u));
+                uint32_t f0 = pick == 0u ? 1u : pick == 1u ? 3u : 4u;
+                Choice ch = enc_choice(e.x.b, tot_a(e.x, c, 0u, f0));
+                Choice cl = pick == 1u ? ch : enc_choice(e.x.b, tot_a(e.x, c, 0u, f0 + 1u));
                 if (enc_cost(ch, cl, pick != 1u) < enc_cost(whole, whole, false)) {
                     h = ch;
                     lw = cl;
                     split = pick == 1u ? 0u : ID_SPLIT;
                     rel = pick == 0u ? 0u : 1u;
-                    fh = from[pick];
-                    fl = pick == 1u ? 0u : from[pick] + 1u;
+                    fh = f0;
+                    fl = pick == 1u ? 0u : f0 + 1u;
                 }
             }
         }
