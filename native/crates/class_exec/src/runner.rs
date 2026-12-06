@@ -41,11 +41,20 @@ fn plan_has_doc_op(plan: &ConePlan) -> bool {
 }
 
 #[inline]
-fn doc_of_val(cell_doc: Option<&(dyn Fn(i64) -> i64 + Send + Sync)>, v: i64) -> i64 {
+fn doc_of_cached(
+    cell_doc: Option<&(dyn Fn(i64) -> (i64, i64, i64) + Send + Sync)>,
+    cache: &mut (i64, i64, i64),
+    v: i64,
+) -> i64 {
     if let Some(f) = cell_doc
         && rerail_blocks::located::is_based_cell(v)
     {
-        return f(v);
+        if v >= cache.0 && v < cache.1 {
+            return cache.2;
+        }
+        let (d, lo, hi) = f(v);
+        *cache = (lo, hi, d);
+        return d;
     }
     rerail_jp_rowprog::doc_of(v)
 }
@@ -514,7 +523,9 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     u32_pool: Vec<Vec<u32>>,
     i64_pool: Vec<Vec<i64>>,
     /// Cell-aware `@doc(n)` resolver for dense cell node IDs (`< 1 << 32`, decision 0724 §9).
-    cell_doc: Option<Arc<dyn Fn(i64) -> i64 + Send + Sync>>,
+    cell_doc: Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>>,
+    /// Single-entry `(lo, hi, doc_key)` range cache for `cell_doc` across consecutive lanes & chunks.
+    cell_doc_cache: (i64, i64, i64),
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -575,6 +586,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             u32_pool: Vec::new(),
             i64_pool: Vec::new(),
             cell_doc,
+            cell_doc_cache: (i64::MAX, i64::MIN, -1),
         })
     }
 }
@@ -633,6 +645,7 @@ pub(crate) fn run_cone_roots<R: RunAt + ?Sized>(
         u32_pool: Vec::new(),
         i64_pool: Vec::new(),
         cell_doc,
+        cell_doc_cache: (i64::MAX, i64::MIN, -1),
     };
     for &pi in roots {
         run_root_pipeline(&mut ctx, pi, jit)?;
@@ -804,6 +817,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
                 cell_doc: cell_doc.clone(),
+                cell_doc_cache: (i64::MAX, i64::MIN, -1),
             };
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
@@ -856,6 +870,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
                 cell_doc: cell_doc.clone(),
+                cell_doc_cache: (i64::MAX, i64::MIN, -1),
             };
             let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
             let mut chunk_buf = ChunkBuf::new(max_slots);
@@ -905,6 +920,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         u32_pool: Vec::new(),
         i64_pool: Vec::new(),
         cell_doc,
+        cell_doc_cache: (i64::MAX, i64::MIN, -1),
     };
 
     while state.stage_idx < plan.stages.len() {
@@ -1828,10 +1844,14 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             OpPlan::Doc { a, b, eq } => {
                 let (a, b, eq) = (*a, *b, *eq);
                 let cd = ctx.cell_doc.as_deref();
+                let mut cache = ctx.cell_doc_cache;
                 filter_lanes(chunk, |c, l| {
-                    let same = doc_of_val(cd, eval_key(c, l, a)) == doc_of_val(cd, eval_key(c, l, b));
+                    let da = doc_of_cached(cd, &mut cache, eval_key(c, l, a));
+                    let db = doc_of_cached(cd, &mut cache, eval_key(c, l, b));
+                    let same = da == db;
                     if eq { same } else { !same }
                 });
+                ctx.cell_doc_cache = cache;
                 idx += 1;
             }
             OpPlan::InSet { a, set, want } => {
@@ -1853,14 +1873,16 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             OpPlan::DocOf { out, n, bind } => {
                 let (out, n, bind) = (*out, *n, *bind);
                 let cd = ctx.cell_doc.as_deref();
+                let mut cache = ctx.cell_doc_cache;
                 if bind {
                     map_lanes(chunk, |c, l| {
-                        let d = doc_of_val(cd, eval_key(c, l, n));
+                        let d = doc_of_cached(cd, &mut cache, eval_key(c, l, n));
                         c.set(out, l, d);
                     });
                 } else {
-                    filter_lanes(chunk, |c, l| doc_of_val(cd, eval_key(c, l, n)) == c.get(out, l));
+                    filter_lanes(chunk, |c, l| doc_of_cached(cd, &mut cache, eval_key(c, l, n)) == c.get(out, l));
                 }
+                ctx.cell_doc_cache = cache;
                 idx += 1;
             }
             OpPlan::Cat { out, a, b, bind } => {

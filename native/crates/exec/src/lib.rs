@@ -394,8 +394,9 @@ pub trait RunAt {
         false
     }
     /// Cell-aware `@doc(n)` resolver for runs with dense cell node IDs (`< 1 << 32`, decision 0724 §9).
-    /// Maps a based cell to its document key (or `-1`). `None` when no cell map is active.
-    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> i64 + Send + Sync>> {
+    /// Returns `(doc_key, range_lo, range_hi)` where every based cell in `[range_lo, range_hi)` belongs to `doc_key`
+    /// (or `(-1, i64::MAX, i64::MIN)` when `v` is in no page), enabling O(1) inline range caching across chunk lanes.
+    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
         None
     }
     /// AD-018's per-chunk read records (`serving::note`).
