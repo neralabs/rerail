@@ -530,8 +530,21 @@ impl<'a> P<'a> {
             while e < self.src.len() && !matches!(self.src[e], b'\n' | b'\r') {
                 e += 1;
             }
+            // In tree-sitter-kotlin, `shebang_line` is `SEQ("#!", /[^\r\n]*/)` without
+            // `token.immediate`, so a comment right after `#!` is parsed as an extra inside
+            // `shebang_line`: refuse and let tree-sitter handle it.
+            let mut k = first.end as usize;
+            while k < e && matches!(self.src[k], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                k += 1;
+            }
+            if self.src[k..e].starts_with(b"/*") || self.src[k..e].starts_with(b"//") {
+                return self.refuse();
+            }
+            // Drop any tokens/extras pre-lexed by `lex_batch` inside `first.end..e` so comments
+            // within the shebang text cannot leak past `ShebangLine`.
+            self.relex_at(first.end as usize);
+            self.next = e;
             self.t.last_end = e as u32;
-            self.relex_at(e);
             self.close(n);
         }
         // File annotations, the package header, imports: each ends with `_semi`.

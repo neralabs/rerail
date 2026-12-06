@@ -100,3 +100,5 @@
 {"id":"php-lean-u2028-space-name-overlap","dialect":"php","issue":"php_lean skipped U+2028/U+2029 as whitespace even though they overlap tree-sitter-php name chars","text":"<?php echo \u2028 a;"}
 {"id":"aot-kotlin-underscore-number-eof","dialect":"aot-kotlin","issue":"bitlex_lex_rust fill_back in next(nb) returned true past EOF, breaking n_last on 0_ at EOF","text":"0_"}
 {"id":"aot-kotlin-block-comment-eq-run","dialect":"aot-kotlin","issue":"phantom /= across block_end inverted two_start parity on /**/==== and broke assume p_start","text":"/**/===="}
+{"id":"kotlin-shebang-comment-sibling-order","dialect":"kotlin","issue":"kotlin_lean relex_at(e) kept pre-lexed extras inside shebang line, emitting comment after ShebangLine out of byte order","text":"#!/**/!"}
+{"id":"kotlin-shebang-midline-comment-extra-leak","dialect":"kotlin","issue":"kotlin_lean lex_batch pre-lexed comments inside shebang text into extras without truncating at first.end","text":"#!/usr/bin/env /*c*/ kotlin\nval x = 1\n"}
