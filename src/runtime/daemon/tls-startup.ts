@@ -1,61 +1,88 @@
-import { closeSync, constants, openSync } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 
 export const TLS_START_CHANNEL = "RERAIL_TLS_START_CHANNEL";
-const WAITING = "rerail-tls-waiting";
 const RECORDED = "rerail-tls-recorded";
 const OPENED = "rerail-tls-opened";
 const DEADLINE = "rerail-tls-deadline";
 
-type Send = (notice: string, done: (error: Error | null) => void) => unknown;
+type Done = (error: Error | null) => void;
 
 /** The private channel to the child this start launched, never a PID read from disk. */
 export interface TlsStartupChild {
-  readonly connected?: boolean;
   readonly channel?: { unref(): void } | null;
   on?(event: "message", listener: (notice: unknown) => void): unknown;
-  send?: Send;
+  send?(notice: unknown, done: Done): unknown;
+  kill?(signal: "SIGKILL"): unknown;
 }
 
+/** The FIFOs a launched daemon said it opens, as its start sees them up to and at its deadline. */
 export interface TlsStartupWait {
-  notifyDeadline(): boolean;
-  waiting(): boolean;
+  /**
+   * Called at the start's deadline. From then on a daemon that reaches its FIFOs is told the deadline has passed, and
+   * one still waiting in a FIFO open is ended through its own handle: these are that open's paths, or none.
+   */
+  endAtDeadline(): readonly string[];
 }
 
-/** Acknowledge the wait before the child starts its FIFO opens, so an open can't start without us knowing about it. */
+/**
+ * Answers the child's notice that it is about to open FIFOs before it opens them, so this start always knows of an
+ * open that may wait. A notice after the deadline is answered with the deadline, and the child opens nothing.
+ */
 export function watchTlsStartup(child: TlsStartupChild): TlsStartupWait {
-  let pending = false;
-  const sent = (error: Error | null): void => { if (error !== null) pending = false; };
+  let waiting: readonly string[] = [];
+  let late = false;
   child.on?.("message", notice => {
-    if (notice === WAITING) {
-      pending = true;
-      child.send?.(RECORDED, sent);
+    const pipes = waitingPipes(notice);
+    if (pipes !== undefined) {
+      waiting = late ? [] : pipes;
+      child.send?.(late ? DEADLINE : RECORDED, () => undefined);
     }
-    if (notice === OPENED) pending = false;
+    if (notice === OPENED) waiting = [];
   });
   child.channel?.unref();
   return {
-    notifyDeadline() {
-      if (!pending || child.connected !== true || child.send === undefined) return false;
-      child.send(DEADLINE, sent);
-      return true;
+    endAtDeadline() {
+      late = true;
+      // SIGKILL, since Node joins its worker threads as it exits, and one still in a FIFO open never returns.
+      if (waiting.length > 0) child.kill?.("SIGKILL");
+      return waiting;
     },
-    waiting: () => pending,
   };
 }
 
-/** Read both inputs in parallel, opening a FIFO only once and marking its writer as present as soon as open returns. */
-export async function readTlsPem(certFile: string, keyFile: string): Promise<[string, string]> {
-  const send = tlsStartChannel();
-  const paths: PemPaths = [certFile, keyFile];
-  const pending = send === undefined ? [] : await fifoPaths(paths);
-  if (send === undefined || pending.length === 0) return await readPair(paths, path => readFile(path, "utf8"));
-  return await readWaitingPair(paths, new Set(pending), send);
+function waitingPipes(notice: unknown): readonly string[] | undefined {
+  if (typeof notice !== "object" || notice === null || !("waiting" in notice)) return undefined;
+  const { waiting } = notice;
+  return Array.isArray(waiting) && waiting.every((pipe): pipe is string => typeof pipe === "string") ? waiting : undefined;
 }
 
-function tlsStartChannel(): Send | undefined {
-  if (process.platform === "win32" || process.env[TLS_START_CHANNEL] !== "1" || !process.connected) return undefined;
-  return process.send?.bind(process);
+/** The daemon's side of the channel to the start that launched it: this process, or a test's stand-in. */
+export interface TlsStartLauncher {
+  readonly connected: boolean;
+  send?: ((notice: unknown, done: Done) => unknown) | undefined;
+  on(event: "message", listener: (notice: unknown) => void): unknown;
+  on(event: "disconnect", listener: () => void): unknown;
+  off(event: "message", listener: (notice: unknown) => void): unknown;
+  off(event: "disconnect", listener: () => void): unknown;
+}
+
+/**
+ * Reads both inputs in parallel, a FIFO opened only once its launcher has recorded that it waits, and tells the launcher
+ * once every FIFO open has returned. A launcher whose deadline has passed, or that has gone, is no longer waiting: the
+ * read then fails, naming the FIFOs, and opens none of them.
+ */
+export async function readTlsPem(certFile: string, keyFile: string, launcher = tlsStartLauncher()): Promise<[string, string]> {
+  const paths: PemPaths = [certFile, keyFile];
+  const fifos = launcher === undefined ? [] : await fifoPaths(paths);
+  if (launcher === undefined || fifos.length === 0) return await readPair(paths, path => readFile(path, "utf8"));
+  await launcherRecords(launcher, fifos.map(index => paths[index]));
+  return await readOpening(paths, new Set(fifos), launcher);
+}
+
+function tlsStartLauncher(): TlsStartLauncher | undefined {
+  // A process the start gave no channel has no send: it reads as before. One whose channel has closed has one.
+  if (process.platform === "win32" || process.env[TLS_START_CHANNEL] !== "1" || process.send === undefined) return undefined;
+  return process;
 }
 
 type PemPaths = readonly [cert: string, key: string];
@@ -75,60 +102,34 @@ function readPair(paths: PemPaths, read: (path: string, index: PemIndex) => Prom
   return Promise.all([read(paths[0], 0), read(paths[1], 1)]);
 }
 
-async function readWaitingPair(paths: PemPaths, pending: Set<PemIndex>, send: Send): Promise<[string, string]> {
-  const { promise: recorded, resolve } = Promise.withResolvers<void>();
-  const { promise: deadline, reject } = Promise.withResolvers<never>();
-  const ownWriters = new Map<PemIndex, number>();
-  let timedOut = false;
+/** Resolves once the launcher records `pipes`; fails on its deadline, its channel closing, or a notice it cannot get. */
+async function launcherRecords(launcher: TlsStartLauncher, pipes: readonly string[]): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const gone = (): void => reject(startGaveUp(pipes));
   const onNotice = (notice: unknown): void => {
     if (notice === RECORDED) resolve();
-    if (notice !== DEADLINE || pending.size === 0) return;
-    timedOut = true;
-    reject(endOwnOpens(paths, pending, ownWriters));
+    if (notice === DEADLINE) gone();
   };
-  const finishedOpen = (index: PemIndex): void => {
-    pending.delete(index);
-    closeOwnWriter(ownWriters, index);
-    // After the deadline the launcher waits for this daemon to exit; an open it ended itself is no writer.
-    if (!timedOut && pending.size === 0 && process.connected) send(OPENED, () => undefined);
-  };
-  process.on("message", onNotice);
-  process.once("disconnect", resolve);
+  launcher.on("message", onNotice);
+  launcher.on("disconnect", gone);
   try {
-    // If the CLI was interrupted, the channel closes and this daemon reads as before without a startup deadline.
-    send(WAITING, error => { if (error !== null) resolve(); });
-    const pem = recorded.then(() => readPair(paths, (path, index) => pending.has(index)
-      ? readFifo(path, () => finishedOpen(index))
-      : readFile(path, "utf8")));
-    return await Promise.race([pem, deadline]);
+    // Node calls back with an error, never sending, once the channel has closed.
+    if (launcher.send === undefined) gone();
+    else launcher.send({ waiting: pipes }, error => { if (error !== null) gone(); });
+    await promise;
   } finally {
-    process.off("message", onNotice);
-    process.off("disconnect", resolve);
+    launcher.off("message", onNotice);
+    launcher.off("disconnect", gone);
   }
 }
 
-/**
- * Node joins its worker threads as the process exits, and one still in a FIFO open never returns, so a daemon that
- * gave up on a writer would never end. Linux and macOS open a FIFO for both reading and writing without waiting, and
- * that open counts as the writer the pending read open waits for. The descriptor stays open only until that open
- * returns, so it never holds up the read after it.
- */
-function endOwnOpens(paths: PemPaths, pending: ReadonlySet<PemIndex>, ownWriters: Map<PemIndex, number>): Error {
-  for (const index of pending) {
-    try {
-      ownWriters.set(index, openSync(paths[index], constants.O_RDWR | constants.O_NONBLOCK));
-    } catch {
-      // A pipe this account may not write, or one removed meanwhile, leaves the open waiting for an outside writer.
-    }
-  }
-  return writerTimeout([...pending].map(index => paths[index]));
-}
-
-function closeOwnWriter(ownWriters: Map<PemIndex, number>, index: PemIndex): void {
-  const descriptor = ownWriters.get(index);
-  if (descriptor === undefined) return;
-  ownWriters.delete(index);
-  closeSync(descriptor);
+async function readOpening(paths: PemPaths, fifos: ReadonlySet<PemIndex>, launcher: TlsStartLauncher): Promise<[string, string]> {
+  const opening = new Set(fifos);
+  const opened = (index: PemIndex): void => {
+    opening.delete(index);
+    if (opening.size === 0 && launcher.connected) launcher.send?.(OPENED, () => undefined);
+  };
+  return await readPair(paths, (path, index) => fifos.has(index) ? readFifo(path, () => opened(index)) : readFile(path, "utf8"));
 }
 
 async function readFifo(path: string, connected: () => void): Promise<string> {
@@ -141,6 +142,6 @@ async function readFifo(path: string, connected: () => void): Promise<string> {
 }
 
 /** The daemon entry logs this startup error and exits, releasing the home lock. */
-function writerTimeout(paths: readonly string[]): Error {
-  return new Error(`Timed out waiting for a writer to open ${paths.join(" and ")}. Start the writer, then run rerail daemon start again.`);
+function startGaveUp(pipes: readonly string[]): Error {
+  return new Error(`The start that launched this daemon stopped waiting before it opened ${pipes.join(" and ")}. Start the writer, then run rerail daemon start again.`);
 }

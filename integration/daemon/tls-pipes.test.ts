@@ -1,17 +1,21 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync } from "node:fs";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { selfSignedCertificate } from "../../test/support/self-signed-certificate.js";
 
 const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
+/** How long a start waits for its daemon, as its error says it ("after 15s"). */
+const START_TIMEOUT_MS = 15_000;
 
-async function tlsHome(): Promise<{ home: string; cert: string; key: string; pipe: string; env: NodeJS.ProcessEnv }> {
+async function tlsHome(pipeMode = "0600"): Promise<{ home: string; cert: string; key: string; pipe: string; env: NodeJS.ProcessEnv }> {
   const home = await mkdtemp(join(tmpdir(), "rerail-tls-"));
   const cert = join(home, "cert.pem");
   const key = join(home, "key.pem");
@@ -19,7 +23,7 @@ async function tlsHome(): Promise<{ home: string; cert: string; key: string; pip
   const pem = selfSignedCertificate();
   await writeFile(cert, pem.cert);
   await writeFile(key, pem.key, { mode: 0o600 });
-  await run("mkfifo", ["-m", "0600", pipe]);
+  await run("mkfifo", ["-m", pipeMode, pipe]);
   return { home, cert, key, pipe, env: { ...process.env, RERAIL_HOME: home } };
 }
 
@@ -47,16 +51,75 @@ async function cleanup(fixture: Awaited<ReturnType<typeof tlsHome>>): Promise<vo
   }
 }
 
+/** A start expected to fail: what it printed, and how long it took. */
+async function failedStart(started: Promise<unknown>): Promise<{ failure: unknown; ms: number }> {
+  const begun = performance.now();
+  const failure = await started.then(() => "started", (error: unknown) => error);
+  return { failure, ms: performance.now() - begun };
+}
+
+/** Whether `pid` names a process, which the start that ended its daemon has already reaped. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The daemon a failed start names as the one it ended, which must be gone. */
+function endedDaemon(failure: unknown): number {
+  const pid = Number(/\(pid (\d+)\) was still waiting for a writer/u.exec(String((failure as { stderr?: unknown }).stderr))?.[1]);
+  expect(pid).toBeGreaterThan(0);
+  expect(running(pid)).toBe(false);
+  return pid;
+}
+
+/** Opens `pipe` for writing once the daemon waits on it, trying for as long as the start runs and no longer. */
+async function writerOnceWaiting(started: Promise<unknown>, pipe: string): Promise<FileHandle> {
+  let ended = false;
+  void started.then(() => { ended = true; }, () => { ended = true; });
+  for (;;) {
+    // A nonblocking writer can open this FIFO only after a reader is waiting on the other end.
+    const writer = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
+    if (writer !== undefined) return writer;
+    if (ended) throw new Error(`the start ended before its daemon waited on ${pipe}`);
+    await delay(50);
+  }
+}
+
 describe.skipIf(process.platform === "win32")("TLS material delivered through a FIFO", () => {
-  test.each(["certificate", "private key"])("names the %s pipe, ends its child at startup timeout, and lets the next start proceed", async input => {
-    const place = await tlsHome();
+  test.each([
+    { input: "certificate", mode: "0600" },
+    { input: "private key", mode: "0600" },
+    // The daemon has no write permission on this pipe, so nothing it opens itself could stand in for the writer.
+    { input: "certificate", mode: "0400" },
+  ])("names the $input pipe (mode $mode), ends its daemon at the start's deadline, and lets the next start proceed", async ({ input, mode }) => {
+    const place = await tlsHome(mode);
     try {
-      const result = await tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key)
-        .catch((error: unknown) => error);
-      expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining(place.pipe) });
-      // The start reports an exit only once the OS says its child ended; a child left in its FIFO open never does.
-      expect(result).toMatchObject({ stderr: expect.stringContaining("Rerail daemon exited with code 1 before it was ready") });
-      expect(existsSync(holderFile(place.home))).toBe(false);
+      const { failure, ms } = await failedStart(tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
+      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining(`was still waiting for a writer to open ${place.pipe} after 15s, so this start ended it`) });
+      // The start's own deadline, not a later one: the command began before it, and ends within a few seconds after.
+      expect(ms).toBeGreaterThanOrEqual(START_TIMEOUT_MS);
+      expect(ms).toBeLessThan(START_TIMEOUT_MS + 5_000);
+      endedDaemon(failure);
+      expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
+    } finally {
+      await cleanup(place);
+    }
+  }, 45_000);
+
+  // The certificate's read fails at once while the key's FIFO open still waits: the daemon cannot end itself then.
+  test("ends the daemon whose certificate cannot be read while its key pipe waits for a writer, with both reasons", async () => {
+    const place = await tlsHome();
+    const missing = join(place.home, "missing-cert.pem");
+    try {
+      const { failure, ms } = await failedStart(tlsStart(place, missing, place.pipe));
+      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining(`was still waiting for a writer to open ${place.pipe} after 15s`) });
+      expect(failure).toMatchObject({ stderr: expect.stringContaining(`ENOENT: no such file or directory, open '${missing}'`) });
+      expect(ms).toBeLessThan(START_TIMEOUT_MS + 5_000);
+      endedDaemon(failure);
       expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
     } finally {
       await cleanup(place);
@@ -84,8 +147,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     // Observe rejection even if the writer never opens.
     void started.catch(() => undefined);
     try {
-      // A nonblocking writer can open this FIFO only after a reader is waiting on the other end.
-      const writer = await vi.waitFor(() => open(place.pipe, constants.O_WRONLY | constants.O_NONBLOCK), { timeout: 10_000 });
+      const writer = await writerOnceWaiting(started, place.pipe);
       try {
         await writer.writeFile(await readFile(place.cert));
       } finally {
@@ -103,7 +165,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const started = tlsStart(place, place.pipe, place.key);
     void started.catch(() => undefined);
     try {
-      const writer = await vi.waitFor(() => open(place.pipe, constants.O_WRONLY | constants.O_NONBLOCK), { timeout: 10_000 });
+      const writer = await writerOnceWaiting(started, place.pipe);
       try {
         await expect(started).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("this start leaves it running") });
         expect(existsSync(holderFile(place.home))).toBe(true);

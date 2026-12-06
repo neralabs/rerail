@@ -2146,22 +2146,26 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
 }
 
 /**
- * What a start says of a daemon that has not answered within `START_TIMEOUT_MS`: how it exited, or that it may still
- * be starting and this start leaves it running. Only a child this start launched can be asked to end a TLS FIFO wait.
+ * What a start says of a daemon that has not answered within `START_TIMEOUT_MS`: how it exited; that this start ended
+ * it, when it is the child this start launched and still waits for a writer to open a TLS FIFO; else that it may still
+ * be starting and this start leaves it running.
  */
 async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
-  await endTlsStartupWait(launched);
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
+  const pipes = launched.tlsStartup?.endAtDeadline() ?? [];
+  if (pipes.length > 0) return await endedInFifoOpen(launched, pipes, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
   return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
 }
 
-/** Wait for this child to exit or report that its FIFO has opened. No PID-based signal is needed. */
-async function endTlsStartupWait(launched: LaunchedDaemon): Promise<void> {
-  const wait = launched.tlsStartup;
-  if (wait === undefined || !wait.notifyDeadline()) return;
-  await goneWithin(() => launched.exitReason() === undefined && wait.waiting(), KILL_TIMEOUT_MS);
+/** The daemon this start ended at its deadline, still waiting for a writer to open `pipes`, with what it wrote to the log. */
+async function endedInFifoOpen(launched: LaunchedDaemon, pipes: readonly string[], records: LaunchRecords): Promise<Error> {
+  await goneWithin(() => launched.exitReason() === undefined, KILL_TIMEOUT_MS);
+  const output = await tailFile(records.logFile, records.logOffset, 20);
+  const pid = launched.pid === undefined ? "" : ` (pid ${launched.pid})`;
+  return new Error(`Rerail daemon${pid} was still waiting for a writer to open ${pipes.join(" and ")} after ${START_TIMEOUT_MS / 1_000}s, `
+    + `so this start ended it. Start the writer, then run rerail daemon start again.${output === "" ? "" : `\n${output}`}`);
 }
 
 /**

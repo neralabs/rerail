@@ -4,8 +4,8 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFileSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -72,7 +72,8 @@ import {
 } from "../../src/runtime/daemon-control.js";
 import { LOCKS_DIR, processStartedAt, trustedProgramOnPath } from "../../src/engine/index.js";
 import { enginePipeName, fallbackPipe, isEnginePipe, pipeNameOf, pipeServer, type PipeServerAnswer } from "../../src/runtime/daemon/engine-pipe.js";
-import { HOOK_DAEMON_WAIT_MS } from "../../src/runtime/daemon/daemon-waits.js";
+import { HOOK_DAEMON_WAIT_MS, START_TIMEOUT_MS } from "../../src/runtime/daemon/daemon-waits.js";
+import { readTlsPem } from "../../src/runtime/daemon/tls-startup.js";
 import { engineCapabilityProof, type EngineProofAnswer } from "../../src/runtime/daemon/engine-proof.js";
 import { ingestEngineEvent } from "../../src/runtime/engine-service.js";
 import { DEAD_PID, olderDaemon, until } from "../support/processes/daemon-home.js";
@@ -430,35 +431,157 @@ describe("Rerail daemon control", () => {
 
   const noSqliteRepair = async (root: string): Promise<{ prefix: string; rebuilt: boolean }> => ({ prefix: root, rebuilt: false });
 
-  it.each([true, false])("ends the daemon this start launched if it is still waiting for a TLS writer at the deadline (holder recorded: %s)", async recorded => {
-    waits.startMs = 300;
-    const certFile = join(home, "cert.fifo");
-    const log = join(home, DAEMON_LOG_FILE);
-    const pid = 4242;
+  /** The daemon a TLS start launched, as Node's spawn gives it: the notices the start sent it and the signals. */
+  function tlsChild() {
+    const notices: unknown[] = [];
+    const signals: string[] = [];
     const child = Object.assign(new EventEmitter(), {
-      pid,
-      connected: true,
+      pid: 4242,
       unref() {},
-      send(message: unknown, done: (error: Error | null) => void) {
-        if (message === "rerail-tls-deadline") {
-          appendFileSync(log, `Timed out waiting for a writer to open ${certFile}.\n`);
-          setImmediate(() => child.emit("exit", 1, null));
-        }
+      send(notice: unknown, done: (error: Error | null) => void) {
+        notices.push(notice);
         done(null);
       },
+      kill(signal: "SIGKILL") {
+        signals.push(signal);
+        setImmediate(() => child.emit("exit", null, signal));
+      },
     });
+    return { child, notices, signals };
+  }
+
+  /** A machine whose spawn launches `child`, which records itself as the home's daemon in its start when `recorded`. */
+  function tlsMachine(child: StartedChild & { pid: number }, recorded: boolean): DaemonMachine {
     let holdsHome = false;
     const spawn = (): StartedChild => {
-      if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid, starting: true }));
+      if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: child.pid, starting: true }));
       holdsHome = recorded;
-      setImmediate(() => child.emit("message", "rerail-tls-waiting"));
       return child;
     };
-    const machine = fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => holdsHome, spawn });
-    const control = { home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair };
-    await expect(startDaemon(control, { dev: true, tls: { certFile, keyFile: join(home, "key.pem") } }, machine)).rejects.toThrow(
-      `Rerail daemon exited with code 1 before it was ready:\nTimed out waiting for a writer to open ${certFile}.`,
-    );
+    return fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => holdsHome, spawn });
+  }
+
+  const tlsStart = (certFile: string) => ({ dev: true, tls: { certFile, keyFile: join(home, "key.pem") } });
+  const tlsControl = () => ({ home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair });
+
+  // Date alone is faked: the start polls as it does, and its deadline passes only when the test moves the clock, so a
+  // deadline a millisecond early or any time late fails the case.
+  it.each([true, false])("ends the daemon this start launched at its deadline, never before, while it still waits to open a TLS FIFO (holder recorded: %s)", async recorded => {
+    const certFile = join(home, "cert.fifo");
+    const { child, notices, signals } = tlsChild();
+    const machine = tlsMachine(child, recorded);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const launched = Date.now();
+      const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
+      void started.catch(() => undefined);
+      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      child.emit("message", { waiting: [certFile] });
+      expect(notices).toEqual(["rerail-tls-recorded"]);
+      vi.setSystemTime(launched + START_TIMEOUT_MS - 1);
+      await delay(500);
+      expect(signals).toEqual([]);
+      vi.setSystemTime(launched + START_TIMEOUT_MS);
+      await vi.waitFor(() => expect(signals).toEqual(["SIGKILL"]), { timeout: 2_000 });
+      await expect(started).rejects.toThrow(
+        `Rerail daemon (pid 4242) was still waiting for a writer to open ${certFile} after 15s, so this start ended it. Start the writer, then run rerail daemon start again.`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells a daemon that reaches its TLS FIFOs after the start's deadline that it has passed, and leaves it to end itself", async () => {
+    const certFile = join(home, "cert.fifo");
+    const { child, notices, signals } = tlsChild();
+    const machine = tlsMachine(child, false);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const launched = Date.now();
+      const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
+      void started.catch(() => undefined);
+      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      vi.setSystemTime(launched + START_TIMEOUT_MS);
+      await expect(started).rejects.toBeInstanceOf(DaemonStillStartingError);
+    } finally {
+      vi.useRealTimers();
+    }
+    child.emit("message", { waiting: [certFile] });
+    expect(notices).toEqual(["rerail-tls-deadline"]);
+    expect(signals).toEqual([]);
+  });
+
+  it("leaves running a daemon whose TLS FIFOs opened before the start's deadline", async () => {
+    const certFile = join(home, "cert.fifo");
+    const { child, signals } = tlsChild();
+    const machine = tlsMachine(child, false);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const launched = Date.now();
+      const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
+      void started.catch(() => undefined);
+      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      child.emit("message", { waiting: [certFile] });
+      child.emit("message", "rerail-tls-opened");
+      vi.setSystemTime(launched + START_TIMEOUT_MS);
+      await expect(started).rejects.toBeInstanceOf(DaemonStillStartingError);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(signals).toEqual([]);
+  });
+
+  describe.skipIf(process.platform === "win32")("a TLS FIFO the daemon reads in its start", () => {
+    /**
+     * How `read` settles, opening `fifo` for writing and closing it again whenever a reader waits there, so that a read
+     * which opened the FIFO ends too (with nothing read) and the case never hangs; and whether a reader was ever seen.
+     */
+    async function settledBeside(read: Promise<unknown>, fifo: string): Promise<{ settled: PromiseSettledResult<unknown>; readerSeen: boolean }> {
+      let settled: PromiseSettledResult<unknown> | undefined;
+      let readerSeen = false;
+      const done = read.then(value => { settled = { status: "fulfilled", value }; }, (reason: unknown) => { settled = { status: "rejected", reason }; });
+      while (settled === undefined) {
+        const writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
+        readerSeen ||= writer !== undefined;
+        await writer?.close();
+        await Promise.race([done, delay(10)]);
+      }
+      return { settled, readerSeen };
+    }
+
+    // As Node's channel does: a closed one calls back with an error and sends nothing; an open one may close unanswered.
+    const answers = {
+      "answers that its deadline has passed": (launcher: EventEmitter, done: (error: Error | null) => void) => {
+        done(null);
+        setImmediate(() => launcher.emit("message", "rerail-tls-deadline"));
+      },
+      "has gone": (_launcher: EventEmitter, done: (error: Error | null) => void) => {
+        process.nextTick(done, new Error("Channel closed"));
+      },
+      "closes its channel before it answers": (launcher: EventEmitter, done: (error: Error | null) => void) => {
+        done(null);
+        setImmediate(() => launcher.emit("disconnect"));
+      },
+    };
+
+    it.each(Object.keys(answers) as (keyof typeof answers)[])("is never opened once the start that launched the daemon %s", async how => {
+      const fifo = join(home, "cert.fifo");
+      const keyFile = join(home, "key.pem");
+      childProcess.execFileSync("mkfifo", ["-m", "0600", fifo]);
+      await writeFile(keyFile, "key", { mode: 0o600 });
+      const launcher = Object.assign(new EventEmitter(), {
+        connected: how !== "has gone",
+        send(_notice: unknown, done: (error: Error | null) => void) {
+          answers[how](launcher, done);
+        },
+      });
+      const { settled, readerSeen } = await settledBeside(readTlsPem(fifo, keyFile, launcher), fifo);
+      expect(settled).toMatchObject({
+        status: "rejected",
+        reason: { message: `The start that launched this daemon stopped waiting before it opened ${fifo}. Start the writer, then run rerail daemon start again.` },
+      });
+      expect(readerSeen).toBe(false);
+    });
   });
 
   // A daemon that took the home between a start's looks, before it wrote daemon.json, failed the start once the wait for
