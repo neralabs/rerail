@@ -1070,10 +1070,17 @@ impl<L: Layout> P<'_, L> {
                 }
                 18 => {
                     self.pass_as(self.kind() == t::STRING)?;
-                    self.word_pass_as(w::COLON_7)?;
-                    stack.push(3);
-                    st = 19;
-                    continue 'run;
+                    if self.word() == w::COLON_7 {
+                        self.pass_as(true)?;
+                        stack.push(3);
+                        st = 19;
+                        continue 'run;
+                    } else {
+                        self.word_pass_as(w::COLON_MINUS_26)?;
+                        self.pass_as(self.kind() == t::NUMBER)?;
+                        st = 3;
+                        continue 'run;
+                    }
                 }
                 19 => {
                     match self.word() {

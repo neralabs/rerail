@@ -380,6 +380,9 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
+            if nx.kind == T::Op && nx.code == op::EQ {
+                return self.refuse();
+            }
             if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
                 return self.simple();
@@ -555,6 +558,7 @@ impl P<'_> {
                 }
                 w::TRUE | w::FALSE | w::NULL => self.literal(),
                 w::NEW => self.instance_expression(),
+                w::IF => self.refuse(),
                 _ if self.text(t) == b"$" && matches!(self.kind_at(1), T::LBrace | T::LBracket) && self.adjacent(0) => self.splice_expression(),
                 _ if Self::is_name(t) => {
                     if self.kind_at(1) == T::Str && self.adjacent(0) {

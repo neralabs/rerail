@@ -1159,8 +1159,13 @@ impl<L: Layout> P<'_, L> {
     /// `json_member`.
     fn json_member(&mut self) -> R {
         self.pass_as(self.kind() == t::STRING)?;
-        self.word_pass_as(w::COLON_7)?;
-        self.json_value()?;
+        if self.word() == w::COLON_7 {
+            self.pass_as(true)?;
+            self.json_value()?;
+        } else {
+            self.word_pass_as(w::COLON_MINUS_26)?;
+            self.pass_as(self.kind() == t::NUMBER)?;
+        }
         Ok(())
     }
 

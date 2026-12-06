@@ -39,6 +39,7 @@ lexer kotlin
 
 class ws        = ' ' '\t' '\n' '\r' 0x0c
 class lf        = '\n'
+class char_esc  = 't' 'b' 'r' 'n' '\'' '"' '\\' '$' 'u'
 class slash     = '/'
 class star      = '*'
 class word      = 'a'..'z' 'A'..'Z' '0'..'9' '_'
@@ -214,6 +215,7 @@ mask c_esc      = c_body & backslash & ~escaped(backslash)
 mask c_uesc     = c_esc & next(u_letter)
 # `\u` and four hex digits, as the lean lexer's `char_escape_end`: else refused.
 escape "a `\\u` without four hex digits" when prev(c_uesc, 2) & ~(hex_digit & next(hex_digit) & next(hex_digit, 2) & next(hex_digit, 3))
+escape "an invalid character escape" when c_esc & ~next(char_esc)
 # Past ASCII, only a name's letters (`uni`): the lean lexer refuses the rest outside a comment or
 # a string. So in a file read, a byte past ASCII in code is a letter's, and the masks of names
 # read `high`, one byte, for it.
@@ -552,6 +554,12 @@ mark lam_bare   = tokens "{" "->"
 mark lam_params = tokens "{" (simple_identifier | backtick_name | "in" | "," | ":" | "." | "?" | "*" | "@" | "(" | ")" | "[" | "]" | "<" | ">" | "->")* nest ("(" | "[" | "<" to ")" | "]" | ">") "->"
 # The token marks that tier 2 tests alone, after the marks the code holds (decision 0407): no
 # bit of the code, no mask; each its tokens, read at the token as the lean parser peeks.
+# `(a)` or `[a]` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
+# `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+# on `)`/`]`, never `parenthesized_expression`/`collection_literal`. `a::b` at statement start
+# resolves to `navigation_expression` rather than `callable_reference`. Declared before `cref` so
+# `statement` checks it before `expression`'s `callable_reference`.
+mark paren_destr = tokens "(" simple_identifier | backtick_name ")", before "[" simple_identifier | backtick_name "]", before simple_identifier | backtick_name "::"
 # A modifier word where a declaration follows it, not a name.
 # An `@` that starts an annotated expression, as the lean parser's `declaration_ahead` finds no
 # declaration (Q342): from it, past annotations (their arguments counted, never a declaration's
@@ -630,7 +638,7 @@ mark cref       = tokens simple_identifier "::"
 # A name and `=` (or an assignment's operator): an assignment to it, or a named argument; and a
 # name and `:`, a function type's named parameter (`(url: String) -> Unit`). A `!` after a line break
 # before `in` or `is`: a `when` entry's negated test.
-mark named      = tokens simple_identifier | backtick_name "=" | "+=" | "-=" | "*=" | "/=" | "%=" | ":", before "!" with semi "in" | "is"
+mark named      = tokens simple_identifier | backtick_name "=" | "+=" | "-=" | "*=" | "/=" | "%=" | ":", before "!" with semi "in" | "is", unless before "package"
 # An enum class's `enum`, a soft word elsewhere.
 mark enum_class = tokens "enum" "class"
 # `fun interface`: a class's, as the lean parser's `declaration_ahead` reads `fun` before
@@ -656,10 +664,6 @@ mark recv       = tokens simple_identifier | backtick_name (simple_identifier | 
 # A receiver's `.` that is not its last: another `.`, a type argument or a `,` follows its name.
 # The receiver's loop of names goes on there.
 mark dotted     = tokens "." simple_identifier | backtick_name "." | "<" | ">" | ","
-# `(a)` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
-# `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
-# on `)`, never `parenthesized_expression` (forming either a destructuring declaration or an ERROR).
-mark paren_destr = tokens "(" simple_identifier | backtick_name ")"
 
 tree kotlin {
   node source_file whole padded = (file_at file_annotation semi)* [package_header] [import_list] (statement (semi | ';'))*
@@ -730,7 +734,7 @@ tree kotlin {
   # `{ ; }`: each a leaf.
   choice enum_empty     = '{' ';' [semi] [semi_close] '}'
   node enum_entry       = name [value_arguments] [class_body]
-  choice object_rest    = 'object' type_name [':' delegation_specifier (',' delegation_specifier)*] [class_body]
+  choice object_rest    = 'object' (semi refused | type_name [':' delegation_specifier (',' delegation_specifier)*] [class_body])
   node binding_pattern_kind = 'val' | 'var'
   node variable_declaration = name [':' type]
   # `(` is a leaf of the lean tape, `)` none.

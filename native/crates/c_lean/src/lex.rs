@@ -363,6 +363,7 @@ impl<'s> Lexer<'s> {
             return Ok((at, NO_NL));
         }
         let mut nl = NO_NL;
+        let mut cont_at = None;
         loop {
             match self.blocks.gap(at) {
                 // Blanks and line ends at once, where they end in their block.
@@ -382,7 +383,10 @@ impl<'s> Lexer<'s> {
                     at += 1;
                 }
                 b'\\' => match self.continuation(at) {
-                    Some(e) => at = e,
+                    Some(e) => {
+                        cont_at = Some(at);
+                        at = e;
+                    }
                     None => return Ok((at, nl)),
                 },
                 b'/' => {
@@ -390,7 +394,14 @@ impl<'s> Lexer<'s> {
                     extras.push(x);
                     at = x.end as usize;
                 }
-                _ => return Ok((at, nl)),
+                _ => {
+                    if at >= self.src.len()
+                        && let Some(c) = cont_at
+                    {
+                        return Err(Refusal::Lex(c as u32));
+                    }
+                    return Ok((at, nl));
+                }
             }
         }
     }

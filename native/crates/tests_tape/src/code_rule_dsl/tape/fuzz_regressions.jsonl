@@ -180,3 +180,15 @@
 {"id":"swift-lean-yield-touching-custom-op","dialect":"swift","issue":"swift_lean parsed 'yield=====p' as control_transfer_statement instead of infix_expression","text":"yield=====p"}
 {"id":"swift-lean-hash-in-identifier","dialect":"swift","issue":"swift_lean name_end swallowed '#' into identifiers, diverging from tree-sitter-swift macro_invocation on '!!a#'","text":"!!a#\n"}
 {"id":"swift-lean-hash-if-trailing-hash","dialect":"swift","issue":"swift_lean name_end swallowed '#' into 'if#', parsing '#if# ' as macro_invocation instead of refusing","text":"#if# "}
+{"id":"aot-kotlin-invalid-char-escape","dialect":"aot-kotlin","issue":"kotlin.bitlex accepted arbitrary '\\*' in character literals instead of restricting to Kotlin character escapes","text":"-'\\*'"}
+{"id":"aot-kotlin-bare-cr-callable-ref","dialect":"aot-kotlin","issue":"kotlin.bitlex treated bare CR as eol/semi, diverging from tree-sitter-kotlin on 'p::a\\r\\r\\r'","text":"p::a\r\r\r"}
+{"id":"aot-kotlin-package-assign-fallthrough","dialect":"aot-kotlin","issue":"kotlin.bitlex source_file let optional package_header fall through to assignment on 'package%=0'","text":"package%=0"}
+{"id":"aot-kotlin-object-newline-ident","dialect":"aot-kotlin","issue":"kotlin_lean and kotlin.bitlex parsed 'object \\n  o' as object_declaration instead of object_literal + simple_identifier","text":"object \n  o"}
+{"id":"kotlin-lean-bracket-destr-stmt-start","dialect":"kotlin","issue":"kotlin_lean and kotlin.bitlex parsed '[b]' at statement start as collection_literal instead of refusing multi_variable_declaration LR(1) conflict","text":"[b]"}
+{"id":"kotlin-lean-empty-multi-annotation","dialect":"kotlin","issue":"kotlin_lean accepted empty '@[]' multi-annotation where tree-sitter-kotlin requires repeat1(_unescaped_annotation)","text":"  @[] @[]un"}
+{"id":"c-lean-trailing-continuation-eof","dialect":"c","issue":"c_lean skip() silently swallowed trailing '\\\\\\n' line continuation at EOF unlike tree-sitter-c","text":"#inc{{lude ))\n\\\n"}
+{"id":"swift-lean-prefix-as-keyword","dialect":"swift","issue":"swift_lean primary() did not refuse reserved keyword 'as', parsing '++as' as prefix_expression instead of refusing","text":"++as"}
+{"id":"scala-lean-prefix-op-before-eq","dialect":"scala","issue":"scala_lean prefix() treated '-' before '=' as operator identifier, parsing '- =c$' as assignment_expression","text":"- =c$"}
+{"id":"scala-lean-prefix-if-generic","dialect":"scala","issue":"scala_lean atom() accepted keyword 'if' as identifier after '-', parsing '-if[Tf]' as generic_function","text":"-if[Tf]"}
+{"id":"aot-rr-policy-neg-zero-unclosed-tail","dialect":"aot-rr","issue":"aot-rr lexed ':-' in '.policy{\"a\":-0 }' as one punct token, failing json_member unlike serde_json/rr_syntax::lean","text":".policy{\"a\":-0 }y{\"a\n"}
+{"id":"aot-rr-policy-neg-space-zero","dialect":"aot-rr","issue":"aot-rr json_bad must still reject space between '-' and digit after ':-' in '.policy{\"a\":- 0}'","text":".policy{\"a\":- 0}\n"}

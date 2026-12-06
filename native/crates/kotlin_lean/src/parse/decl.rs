@@ -102,7 +102,7 @@ impl<'a> P<'a> {
                 w::FUN if next.kind != T::LParen => Decl::Function,
                 w::VAL | w::VAR => Decl::Property,
                 w::TYPEALIAS => Decl::TypeAlias,
-                w::OBJECT if self.is_ident_at(k + 1) => Decl::Object,
+                w::OBJECT if self.is_ident_at(k + 1) && !next.nl => Decl::Object,
                 w::COMPANION if self.is_word_at(k + 1, w::OBJECT) => Decl::Companion,
                 w::INIT if member && next.kind == T::LBrace => Decl::Init,
                 w::CONSTRUCTOR if member && next.kind == T::LParen => Decl::Constructor,
@@ -299,6 +299,9 @@ impl<'a> P<'a> {
         }
         if self.peek() == T::LBracket {
             self.tk(K::TLBracket)?;
+            if self.peek() == T::RBracket {
+                return self.refuse();
+            }
             while self.peek() != T::RBracket {
                 self.unescaped_annotation()?;
             }

@@ -555,6 +555,9 @@ impl<'a> P<'a> {
             self.tk(K::TColon)?;
             if self.peek() == T::LBracket {
                 self.tk(K::TLBracket)?;
+                if self.peek() == T::RBracket {
+                    return self.refuse();
+                }
                 while self.peek() != T::RBracket {
                     self.unescaped_annotation()?;
                 }
@@ -768,11 +771,18 @@ impl<'a> P<'a> {
         if self.is_word(w::DO) {
             return self.do_while();
         }
-        // `(a)` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a` to
-        // `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
-        // on `)`, never `parenthesized_expression` (yielding either a destructuring declaration
-        // or an ERROR node).
-        if self.peek() == T::LParen && self.is_ident_at(1) && self.kind_at(2) == T::RParen {
+        // `(a)` or `[a]` at the start of a statement: tree-sitter-kotlin's LR(1) table reduces `a`
+        // to `variable_declaration` inside `multi_variable_declaration` (`destructuring_declaration`)
+        // on `)`/`]`, never `parenthesized_expression`/`collection_literal` (yielding either a
+        // destructuring declaration or an ERROR node). `a::b` at statement start resolves to
+        // `navigation_expression` rather than `callable_reference`.
+        if ((self.peek() == T::LParen && self.kind_at(2) == T::RParen)
+            || (self.peek() == T::LBracket && self.kind_at(2) == T::RBracket))
+            && self.is_ident_at(1)
+        {
+            return self.refuse();
+        }
+        if self.is_ident_at(0) && self.kind_at(1) == T::ColonColon {
             return self.refuse();
         }
         if let Some(op) = self.assignment_ahead() {

@@ -283,7 +283,7 @@ mark json_bad    = ff,
                    after string when count(str_bad) at least 1,
                    after string when count(uesc & ~h4) at least 1,
                    after comment when count(line_open | block_open) at least 1,
-                   at punct when run(minus & ~next(digit)) at least 1,
+                   at punct when count(minus & ~next(digit)) at least 1,
                    at number when run(zero & next(digit)) at least 1
 
 # Token marks past the code's bits: tier 2 tests their tokens alone, as the engine peeks.
@@ -385,7 +385,7 @@ tree rr {
   # A policy document is JSON: JSON's grammar, read into one leaf (`leaf json_object json_document`), as the lean
   # parser reads its braces and checks the text is JSON. JSON refuses `json_bad`.
   choice json_document nested = '{' [json_member (',' json_member)*] '}'
-  choice json_member    = string ':' json_value
+  choice json_member    = string (':' json_value | ':-' number)
   choice json_value     = string | number | '-' number | 'true' | 'false' | 'null' | json_document | json_array
   choice json_array nested = '[' [json_value (',' json_value)*] ']'
   refuse json_bad in json_document json_array
