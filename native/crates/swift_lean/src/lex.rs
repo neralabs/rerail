@@ -878,8 +878,8 @@ impl<'s> Lexer<'s> {
             return true;
         }
         if cx.expr {
-            if c == b'.' {
-                return next != b'.' && !op_symbol(next);
+            if c == b'.' && next != b'.' && !op_symbol(next) {
+                return true;
             }
             if matches!(c, b'+' | b'-') && space(next) {
                 return true;

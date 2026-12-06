@@ -621,6 +621,9 @@ impl<'a> P<'a> {
                 has_mods = true;
                 self.declspec()?;
             } else if is_ms_call(c) {
+                if ty.is_none() {
+                    return self.refuse();
+                }
                 has_mods = true;
                 let m = self.open(K::MsCallModifier, f::NONE, C_NONE);
                 self.kw_any(K::MsCallModifier)?;

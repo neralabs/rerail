@@ -396,6 +396,9 @@ impl P<'_> {
                 return self.refuse();
             }
             if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
+                if nx.kind == T::RBrace && nx.nl {
+                    return self.refuse();
+                }
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
                 return self.simple();
             }

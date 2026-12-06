@@ -505,11 +505,26 @@ impl<'a> P<'a> {
                 }
                 // `!.8`, `+.xB`, `&...`: a prefix operator directly before `.` / `...` / `..<`
                 // parses as `navigation_expression` or `open_end_range_expression` in tree-sitter-swift
-                // (except `-.x`, which parses as nested prefix expressions).
-                if (t.kind != T::Dot && matches!(self.peek(), T::DotDotDot | T::DotDotLt))
-                    || (!matches!(t.kind, T::Dot | T::Minus) && self.peek() == T::Dot)
-                {
-                    return self.refuse();
+                // (except `-.x` at expression end, which parses as nested prefix expressions).
+                // Similarly, `_referenceable_operator` before `(` / `[` / `{` (call suffix) or `#`
+                // (`macro_invocation`) resolves via GLR dynamic precedence in tree-sitter-swift.
+                if t.kind != T::Dot {
+                    if matches!(self.peek(), T::DotDotDot | T::DotDotLt | T::Hash | T::LParen | T::LBracket)
+                        || (self.peek() == T::LBrace && !self.no_lambda)
+                    {
+                        return self.refuse();
+                    }
+                    if self.peek() == T::Dot {
+                        if t.kind != T::Minus {
+                            return self.refuse();
+                        }
+                        let after = self.peek_at(2);
+                        if self.kind_at(1) != T::Name
+                            || (!after.nl && !matches!(after.kind, T::Eof | T::Semi | T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon))
+                        {
+                            return self.refuse();
+                        }
+                    }
                 }
                 if t.kind == T::Dot && self.peek() == T::Name && !self.tok().tick && matches!(self.word(), w::REPEAT | w::EACH) && self.kind_at(1) == T::LParen {
                     // `.repeat(…)`, `.each(…)`: the keyword's pack (`value_pack_expansion`,
@@ -657,14 +672,19 @@ impl<'a> P<'a> {
                 // A generic type's constructor: `Name<…>(`.
                 if self.kind_at(1) == T::Lt && self.adjacent(0)
                     && let Some(close) = self.type_args_end(1) {
-                        if self.kind_at(close + 1) == T::Dot && self.adjacent(close) && self.generic_member_is_type(1, close + 2) {
-                            // `Name<…>.member`: the type a navigation's target.
-                            self.u_end = self.peek_at(close + 2).end;
-                            let u = self.open(K::UserType);
-                            self.ident_as(K::TypeIdentifier, f::NONE)?;
-                            self.type_arguments()?;
-                            self.close(u);
-                            return Ok(());
+                        if self.kind_at(close + 1) == T::Dot {
+                            if !self.adjacent(close) {
+                                return self.refuse();
+                            }
+                            if self.generic_member_is_type(1, close + 2) {
+                                // `Name<…>.member`: the type a navigation's target.
+                                self.u_end = self.peek_at(close + 2).end;
+                                let u = self.open(K::UserType);
+                                self.ident_as(K::TypeIdentifier, f::NONE)?;
+                                self.type_arguments()?;
+                                self.close(u);
+                                return Ok(());
+                            }
                         }
                         let args = self.kind_at(close + 1) == T::LParen && self.adjacent(close);
                         let lambda = self.kind_at(close + 1) == T::LBrace && !self.no_lambda;

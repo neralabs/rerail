@@ -1031,14 +1031,15 @@ impl<'a> P<'a> {
                     out.push(keep);
                 }
             }
-            T::P(b']')
-                if !no_link => {
+            T::P(b']') => {
+                if !no_link {
                     let mut w = Self::next(v, t);
                     self.elem(&mut w, s);
                     self.leaf(&mut w, K::TRBracket, s, e);
                     w.last = x::LTP;
                     out.push(w);
                 }
+            }
             T::P(c @ (b'!' | b'<')) => {
                 // Text, or an image's or a tag's start.
                 let mut w = Self::next(v, t);

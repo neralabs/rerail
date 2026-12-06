@@ -233,3 +233,15 @@
 {"id":"scala-lean-ascription-function-type-arrow","dialect":"scala","issue":"scala_lean wrapped 't=>U' in function_type inside ascription_expression on 'tii:t=>U' where tree-sitter-scala uses flat ascriptionArrowTail","text":"tii:t=>U"}
 {"id":"scala-lean-macro-body-wildcard","dialect":"scala","issue":"scala_lean wrapped macro_body in method_value on 'macro &_\\n' instead of refusing","text":"macro &_\n"}
 {"id":"scala-lean-given-newline","dialect":"scala","issue":"scala_lean accepted newline directly after 'given' in given_rest() on 'given\\nim'","text":"given\nim"}
+{"id":"java-lean-digits-multi-underscore-after-lead","dialect":"java","issue":"java_lean digits_dec() allowed multiple underscores right after leading digit where tree-sitter-java DIGITS allows at most one","text":"+1___________________1;"}
+{"id":"mdi-lean-rbracket-inside-link-text-emph","dialect":"markdown-inline","issue":"markdown_inline_lean seq() fell through to T::P(c) for ']' inside emphasis inside link_text (no_link=true)","text":"[^_]_]"}
+{"id":"mdi-lean-rbracket-inside-link-text-star-emph","dialect":"markdown-inline","issue":"markdown_inline_lean seq() allowed ']' inside star emphasis inside link_text","text":"[a *b]{{* a]"}
+{"id":"swift-lean-prefix-op-before-hash","dialect":"swift","issue":"swift_lean parsed '~#$h' as prefix_expression instead of refusing for macro_invocation","text":"~#$h"}
+{"id":"swift-lean-cross-semi-dot-custom-op","dialect":"swift","issue":"swift_lean cross_semi() returned false early for '.' before operator char instead of checking T::Custom ('.~')","text":"h\r.~t"}
+{"id":"swift-lean-prefix-op-before-lbracket","dialect":"swift","issue":"swift_lean parsed '>~[]+1' as prefix_expression instead of call_expression of referenceable operator","text":">~[]+1"}
+{"id":"swift-lean-minus-dot-before-binary-op","dialect":"swift","issue":"swift_lean parsed '-.u1e<5' as nested prefix_expression where tree-sitter-swift parses navigation_expression","text":"-.u1e<5"}
+{"id":"swift-lean-prefix-op-before-lbrace","dialect":"swift","issue":"swift_lean parsed '!{ \\ne0 }\\n' as prefix_expression instead of call_expression of referenceable operator","text":"!{ \ne0 }\n"}
+{"id":"swift-lean-generic-space-dot-member","dialect":"swift","issue":"swift_lean parsed 'S<T> .hh ' as comparison_expression where tree-sitter-swift parses navigation_expression","text":"S<T> .hh "}
+{"id":"c-lean-ms-call-modifier-before-type","dialect":"c","issue":"c_lean accepted ms_call_modifier ('__thiscall') before type specifier in declaration_specifiers","text":"__thiscall _thiscall c;c;\n"}
+{"id":"scala-lean-prefix-op-before-newline-rbrace","dialect":"scala","issue":"scala_lean parsed '+' before '\\n}' as operator_identifier instead of refusing","text":"tgT {+\n}\n"}
+{"id":"scala-lean-top-semi-after-auto-semi","dialect":"scala","issue":"scala_lean accepted explicit ';' at top level after automatic semicolon","text":"se/vs*\n\n\n\n;"}
