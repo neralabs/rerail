@@ -720,24 +720,23 @@ fn walked(c: &str) -> bool {
 /// reads, a relation is made about once a component, where rounds of the whole program, each made from the last
 /// round's columns, made a relation again each round a read of it changed: 41,000 relations' rules on the 50-file
 /// data layer's 2,700-relation program, 15 a relation, a third of its split.
-fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnMut(u32) -> bool, readers: impl Fn(u32) -> Vector<u32>) {
+fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnMut(u32) -> bool, for_readers: impl Fn(u32, &mut dyn FnMut(u32))) {
     use std::cmp::Reverse;
     let mut queued = vec![false; rank.len()];
     let mut todo: std::collections::BinaryHeap<Reverse<(u32, u32)>> = std::collections::BinaryHeap::new();
-    let push = |r: u32, queued: &mut [bool], todo: &mut std::collections::BinaryHeap<Reverse<(u32, u32)>>| {
+    for r in start {
         if !std::mem::replace(&mut queued[r as usize], true) {
             todo.push(Reverse((rank[r as usize], r)));
         }
-    };
-    for r in start {
-        push(r, &mut queued, &mut todo);
     }
     while let Some(Reverse((_, r))) = todo.pop() {
         queued[r as usize] = false;
         if step(r) {
-            for h in readers(r) {
-                push(h, &mut queued, &mut todo);
-            }
+            for_readers(r, &mut |h| {
+                if !std::mem::replace(&mut queued[h as usize], true) {
+                    todo.push(Reverse((rank[h as usize], h)));
+                }
+            });
         }
     }
 }
@@ -1519,7 +1518,7 @@ impl<'v> Program<'v> {
                     kept.unwrap_or_else(|| (0..self.f.width(self.name(r as u32))).collect())
                 })
                 .collect();
-            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize]).collect::<Vec<u32>>(), |r| {
+            settle(&rank, (0..n as u32).filter(|&r| in_scope[r as usize]), |r| {
                 let rules = &rels.rules[r as usize];
                 let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_classes_set(rels, &locs, &hint)).collect();
                 let kept: Vector<usize> = locs[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_built(self.v, self.rules[k], c, p))).collect();
@@ -1528,7 +1527,11 @@ impl<'v> Program<'v> {
                     locs[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    emit(rels.head[k]);
+                }
+            });
             // The location columns among them: those every rule fills from a location alone (a node, a document), which a
             // row's document is read off. A column filled from a path somewhere is a path key (`FileLocal::path_keys`).
             let mut real: Vec<Vector<usize>> = (0..n)
@@ -1553,7 +1556,14 @@ impl<'v> Program<'v> {
                     real[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |h| in_scope[h as usize]));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    let h = rels.head[k];
+                    if in_scope[h as usize] {
+                        emit(h);
+                    }
+                }
+            });
             // Nullable location columns (decision 0649): those every rule fills from a location (a location column, or a
             // nullable one read) or with `unset`, past the location columns.
             let mut nulls: Vec<Vector<usize>> = (0..n)
@@ -1576,7 +1586,11 @@ impl<'v> Program<'v> {
                     nulls[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    emit(rels.head[k]);
+                }
+            });
             if nulls == hint || !tests_set {
                 return (locs, real, nulls);
             }
@@ -2372,13 +2386,13 @@ impl<'v> Rels<'v> {
 /// Each rule's form (`Form`), made the first time a split asks it.
 struct Forms<'p, 'v> {
     p: &'p Program<'v>,
-    made: Vec<std::sync::OnceLock<Form>>,
+    made: Vec<std::cell::OnceCell<Form>>,
 }
 
 impl<'p, 'v> Forms<'p, 'v> {
     fn new(p: &'p Program<'v>) -> Forms<'p, 'v> {
         let own = if p.shared.is_some() { 0 } else { p.rules.len() };
-        Forms { p, made: (0..own).map(|_| std::sync::OnceLock::new()).collect() }
+        Forms { p, made: (0..own).map(|_| std::cell::OnceCell::new()).collect() }
     }
     fn get(&self, k: usize) -> &Form {
         let rule = self.p.rules[k];
@@ -2404,6 +2418,13 @@ struct ValueTapes {
 
 impl ValueTapes {
     fn of(v: &Version, rule: RuleRef<'_>) -> ValueTapes {
+        // Fast skip: ~99.9% of rules read none of `parse_of`/`splice_of`/`sub_tape`; avoid union-find & Vec allocs.
+        let has_vt = rule.body().any(|l| {
+            matches!(l.view(), L::Atom(a) if !a.neg() && matches!(v.rel_name(a.rel()), "parse_of" | "splice_of" | "sub_tape"))
+        });
+        if !has_vt {
+            return ValueTapes { by_binder: BTreeMap::new(), splices: Vec::new(), class: Vector::new() };
+        }
         let n = rule.var_count();
         let mut root: Vector<u32> = (0..n as u32).collect();
         for l in rule.body() {
@@ -2451,6 +2472,9 @@ impl ValueTapes {
 
     /// `s`'s value tape (its class), when it is one.
     fn canonical(&self, s: Slot) -> Option<u32> {
+        if self.by_binder.is_empty() && self.splices.is_empty() {
+            return None;
+        }
         let c = self.class[s.0 as usize];
         (self.by_binder.contains_key(&c) || self.splices.iter().any(|(_, t)| *t == c)).then_some(c)
     }
@@ -2576,31 +2600,41 @@ impl Form {
                         L::Agg { atom, .. } => (atom, false),
                         _ => unreachable!(),
                     };
-                    let args: Vec<TermRef<'_>> = a.args().collect();
-                    let mut stand: Vector<u32> = placed.by_binder.iter().filter(|(_, b)| **b == index).map(|(t, _)| tape(*t)).collect();
-                    if v.rel_name(a.rel()) == "tape_of"
-                        && let Some(t) = args.get(1).and_then(|t| t.var())
-                        && let Some(t) = placed.canonical(t)
-                    {
-                        stand.push(tape(t));
+                    let mut stand: Vector<u32> = if placed.by_binder.is_empty() {
+                        Vector::new()
+                    } else {
+                        placed.by_binder.iter().filter(|(_, b)| **b == index).map(|(t, _)| tape(*t)).collect()
+                    };
+                    let check_tape_of = (!placed.by_binder.is_empty() || !placed.splices.is_empty()) && v.rel_name(a.rel()) == "tape_of";
+                    let arity = a.arity();
+                    let mut read_args = Vec::with_capacity(arity);
+                    let mut read_consts = Vec::with_capacity(arity);
+                    let mut read_unset = Vec::with_capacity(arity);
+                    for (pos, t) in a.args().enumerate() {
+                        if check_tape_of && pos == 1
+                            && let Some(tv) = t.var()
+                            && let Some(tc) = placed.canonical(tv)
+                        {
+                            stand.push(tape(tc));
+                        }
+                        read_args.push(t.var().map(|s| s.0));
+                        read_consts.push(match t {
+                            TermRef::Str(x) => {
+                                let k = strings.len() as u32;
+                                Some(*strings.entry(x.0).or_insert(k))
+                            }
+                            _ => None,
+                        });
+                        read_unset.push(matches!(t, TermRef::Int(crate::code_rule_dsl::logic::rr::lower::UNSET)));
                     }
                     Lit::Read {
                         neg: a.neg(),
                         plain,
                         rel: a.rel().0,
-                        args: args.iter().map(|t| t.var().map(|s| s.0)).collect(),
-                        consts: args
-                            .iter()
-                            .map(|t| match t {
-                                TermRef::Str(x) => {
-                                    let k = strings.len() as u32;
-                                    Some(*strings.entry(x.0).or_insert(k))
-                                }
-                                _ => None,
-                            })
-                            .collect(),
-                        unset: args.iter().map(|t| matches!(t, TermRef::Int(crate::code_rule_dsl::logic::rr::lower::UNSET))).collect(),
-                        binder: placed.by_binder.values().any(|b| *b == index),
+                        args: read_args,
+                        consts: read_consts,
+                        unset: read_unset,
+                        binder: !placed.by_binder.is_empty() && placed.by_binder.values().any(|b| *b == index),
                         tapes: stand,
                     }
                 }

@@ -495,11 +495,18 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
         for rel in &no_inline {
             qualifiers.entry(rel.clone()).or_default().insert("no_inline".to_owned());
         }
-        let made = p.derive(&mut |_, _, _, _| Ok(false), &mut |_, b| {
+        let made = if let Some(cur) = p.made.as_ref() {
             use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+            let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(cur);
             b.fields().set_field(Field::Qualifiers(&qualifiers));
-            Ok(())
-        })?;
+            b.finish_overlay()?
+        } else {
+            p.derive(&mut |_, _, _, _| Ok(false), &mut |_, b| {
+                use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+                b.fields().set_field(Field::Qualifiers(&qualifiers));
+                Ok(())
+            })?
+        };
         p.set(made);
     }
     Ok(plans)
@@ -552,48 +559,87 @@ fn share(p: &mut Program<'_>, rel: &str, n: usize) -> Result<Option<String>, Str
         qualifiers.entry(r.clone()).or_default().extend(["no_inline".to_owned(), "no_magic".to_owned()]);
     }
     qualifiers.entry(hot.clone()).or_default().insert(crate::code_rule_dsl::typing::file_local::STRATEGY.to_owned());
-    let made = p.derive(
-        &mut |first, v, r, b| {
-            if r.id() != id {
-                return Ok(false);
-            }
-            // The rule answers the cold endpoints.
-            let mut rb = rewritten(first, v, r, b);
-            for l in r.body() {
-                rb = rb.lit(v, r, l);
-            }
-            rb.not(hot.as_str(), &[T::Var(&endpoint)]).finish().map(|_| true)
-        },
-        &mut |v, b| {
-            use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
-            let r = v.rule(id).expect("the shared rule");
-            let lits: Vec<_> = r.body().collect();
-            b.fields().declare(&hot, &[("endpoint", endpoint_ty.as_str())]);
-            b.fields().declare(&factor, &[("endpoint", endpoint_ty.as_str()), ("witness", key_ty.as_str())]);
-            b.fields().set_field(Field::Qualifiers(&qualifiers));
-            let mut group = [T::Wild, T::Wild];
-            group[col] = T::Var(&endpoint);
-            // hot(e) :- request(…e…), n = count : { request(…e…) }, n >= SHARE_AFTER.
-            b.rule()
-                .head(hot.as_str(), &[T::Var(&endpoint)])
-                .atom(request.as_str(), &group)
-                .agg(T::Var(&count), &AggOp::Count, None, request.as_str(), &group)
-                .cmp(T::Var(&count), CmpOp::Ge, T::Int(SHARE_AFTER))
-                .finish()?;
-            // factor(e, k) :- hot(e), the larger part.
-            let mut rb = b.rule().head(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]).atom(hot.as_str(), &[T::Var(&endpoint)]);
-            for &i in &part {
-                rb = rb.lit(v, r, lits[i]);
-            }
-            rb.finish()?;
-            // The hot endpoints' pairs: the request, the factor, the other part.
-            let mut rb = b.rule().head_from(v, r, r.head()).lit(v, r, lits[request_at]).atom(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]);
-            for &i in &other {
-                rb = rb.lit(v, r, lits[i]);
-            }
-            rb.finish().map(drop)
-        },
-    )?;
+    let made = if let Some(cur) = p.made.as_ref() {
+        use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+        let v: &Version = cur;
+        let r = v.rule(id).expect("the shared rule");
+        let lits: Vec<_> = r.body().collect();
+        let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(cur);
+        b.remove(id);
+        let mut rb = rewritten(false, v, r, &mut b);
+        for l in r.body() {
+            rb = rb.lit(v, r, l);
+        }
+        rb.not(hot.as_str(), &[T::Var(&endpoint)]).finish()?;
+        b.fields().declare(&hot, &[("endpoint", endpoint_ty.as_str())]);
+        b.fields().declare(&factor, &[("endpoint", endpoint_ty.as_str()), ("witness", key_ty.as_str())]);
+        b.fields().set_field(Field::Qualifiers(&qualifiers));
+        let mut group = [T::Wild, T::Wild];
+        group[col] = T::Var(&endpoint);
+        // hot(e) :- request(…e…), n = count : { request(…e…) }, n >= SHARE_AFTER.
+        b.rule()
+            .head(hot.as_str(), &[T::Var(&endpoint)])
+            .atom(request.as_str(), &group)
+            .agg(T::Var(&count), &AggOp::Count, None, request.as_str(), &group)
+            .cmp(T::Var(&count), CmpOp::Ge, T::Int(SHARE_AFTER))
+            .finish()?;
+        // factor(e, k) :- hot(e), the larger part.
+        let mut rb = b.rule().head(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]).atom(hot.as_str(), &[T::Var(&endpoint)]);
+        for &i in &part {
+            rb = rb.lit(v, r, lits[i]);
+        }
+        rb.finish()?;
+        // The hot endpoints' pairs: the request, the factor, the other part.
+        let mut rb = b.rule().head_from(v, r, r.head()).lit(v, r, lits[request_at]).atom(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]);
+        for &i in &other {
+            rb = rb.lit(v, r, lits[i]);
+        }
+        rb.finish()?;
+        b.finish_overlay()?
+    } else {
+        p.derive(
+            &mut |first, v, r, b| {
+                if r.id() != id {
+                    return Ok(false);
+                }
+                // The rule answers the cold endpoints.
+                let mut rb = rewritten(first, v, r, b);
+                for l in r.body() {
+                    rb = rb.lit(v, r, l);
+                }
+                rb.not(hot.as_str(), &[T::Var(&endpoint)]).finish().map(|_| true)
+            },
+            &mut |v, b| {
+                use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+                let r = v.rule(id).expect("the shared rule");
+                let lits: Vec<_> = r.body().collect();
+                b.fields().declare(&hot, &[("endpoint", endpoint_ty.as_str())]);
+                b.fields().declare(&factor, &[("endpoint", endpoint_ty.as_str()), ("witness", key_ty.as_str())]);
+                b.fields().set_field(Field::Qualifiers(&qualifiers));
+                let mut group = [T::Wild, T::Wild];
+                group[col] = T::Var(&endpoint);
+                // hot(e) :- request(…e…), n = count : { request(…e…) }, n >= SHARE_AFTER.
+                b.rule()
+                    .head(hot.as_str(), &[T::Var(&endpoint)])
+                    .atom(request.as_str(), &group)
+                    .agg(T::Var(&count), &AggOp::Count, None, request.as_str(), &group)
+                    .cmp(T::Var(&count), CmpOp::Ge, T::Int(SHARE_AFTER))
+                    .finish()?;
+                // factor(e, k) :- hot(e), the larger part.
+                let mut rb = b.rule().head(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]).atom(hot.as_str(), &[T::Var(&endpoint)]);
+                for &i in &part {
+                    rb = rb.lit(v, r, lits[i]);
+                }
+                rb.finish()?;
+                // The hot endpoints' pairs: the request, the factor, the other part.
+                let mut rb = b.rule().head_from(v, r, r.head()).lit(v, r, lits[request_at]).atom(factor.as_str(), &[T::Var(&endpoint), T::Var(&key)]);
+                for &i in &other {
+                    rb = rb.lit(v, r, lits[i]);
+                }
+                rb.finish().map(drop)
+            },
+        )?
+    };
     p.set(made);
     Ok(Some(label))
 }

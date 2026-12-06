@@ -963,10 +963,18 @@ impl LocalRel {
     pub fn new(info: &HeadInfo, first_order: &[usize], extra_orders: &[(&[usize], usize)]) -> Self {
         let life = if info.kept && info.role == HeadRole::Exit { Life::Kept } else { Life::Run };
         let k = info.k;
-        let first: Vec<usize> = if first_order.is_empty() && k > 0 { (0..k).collect() } else { first_order.to_vec() };
+        let first: Vec<usize> = if !first_order.is_empty() {
+            first_order.to_vec()
+        } else if (info.ordered || info.kept) && k > 0 {
+            (0..k).collect()
+        } else {
+            Vec::new()
+        };
         let mut orders = Vec::new();
         if k > 0 {
-            orders.push(LocalOrder::key_led(first.clone()));
+            if !first.is_empty() {
+                orders.push(LocalOrder::key_led(first.clone()));
+            }
             for &(cols, hashed) in extra_orders {
                 let ord = if hashed > 0 { LocalOrder::hash_led(cols.to_vec(), hashed) } else { LocalOrder::key_led(cols.to_vec()) };
                 if !orders.iter().any(|o| o.cols == ord.cols && o.hashed == ord.hashed) {
@@ -1356,7 +1364,7 @@ impl LocalRel {
                     }
                     let dup = self
                         .dedup
-                        .find_or_insert(h, id, |q| {
+                        .find_or_insert_reserved(h, id, |q| {
                             if q < base_n {
                                 rows.get(q, 0) == v0 && rows.get(q, 1) == v1 && rows.get(q, 2) == v2
                             } else {
@@ -1391,7 +1399,7 @@ impl LocalRel {
                     }
                     let dup = self
                         .dedup
-                        .find_or_insert(h, id, |q| {
+                        .find_or_insert_reserved(h, id, |q| {
                             if q < base_n {
                                 rows.get(q, 0) == v0
                                     && rows.get(q, 1) == v1
@@ -1428,7 +1436,7 @@ impl LocalRel {
                     }
                     let dup = self
                         .dedup
-                        .find_or_insert(h, id, |q| {
+                        .find_or_insert_reserved(h, id, |q| {
                             if q < base_n {
                                 cols.iter().enumerate().all(|(c, col)| rows.get(q, c) == col[r])
                             } else {
@@ -1500,7 +1508,7 @@ impl LocalRel {
                         let h = rerail_blocks::mix(rerail_blocks::SEED, v0);
                         let dup = self
                             .dedup
-                            .find_or_insert(h, id, |q| {
+                            .find_or_insert_reserved(h, id, |q| {
                                 if q < base_n { rows.get(q, 0) == v0 } else { batch[(q - base_n) as usize] == v0 }
                             })
                             .is_some();
@@ -1514,7 +1522,7 @@ impl LocalRel {
                         let h = rerail_blocks::mix(rerail_blocks::mix(rerail_blocks::SEED, v0), v1);
                         let dup = self
                             .dedup
-                            .find_or_insert(h, id, |q| {
+                            .find_or_insert_reserved(h, id, |q| {
                                 if q < base_n {
                                     rows.get(q, 0) == v0 && rows.get(q, 1) == v1
                                 } else {
@@ -1537,7 +1545,7 @@ impl LocalRel {
                         );
                         let dup = self
                             .dedup
-                            .find_or_insert(h, id, |q| {
+                            .find_or_insert_reserved(h, id, |q| {
                                 if q < base_n {
                                     rows.get(q, 0) == v0 && rows.get(q, 1) == v1 && rows.get(q, 2) == v2
                                 } else {
@@ -1564,7 +1572,7 @@ impl LocalRel {
                         );
                         let dup = self
                             .dedup
-                            .find_or_insert(h, id, |q| {
+                            .find_or_insert_reserved(h, id, |q| {
                                 if q < base_n {
                                     rows.get(q, 0) == v0
                                         && rows.get(q, 1) == v1
@@ -1594,7 +1602,7 @@ impl LocalRel {
                         }
                         let dup = self
                             .dedup
-                            .find_or_insert(h, id, |q| {
+                            .find_or_insert_reserved(h, id, |q| {
                                 if q < base_n {
                                     cols.iter().enumerate().all(|(c, col)| rows.get(q, c) == col[r])
                                 } else {
@@ -1772,72 +1780,149 @@ impl LocalRel {
             (self.rows.freeze(n), n, runs)
         } else if !self.first_order.is_empty() {
             let order_cols = self.first_order.clone();
-            let oi = if let Some(i) = self.orders.iter().position(|o| o.hashed == 0 && o.cols.starts_with(&order_cols)) {
-                self.orders[i].sync(&self.rows, k, self.n);
-                i
-            } else {
-                let mut cols = order_cols.clone();
-                for c in 0..k {
-                    if !cols.contains(&c) {
-                        cols.push(c);
-                    }
-                }
-                let mut ord = LocalOrder::key_led_with_keys(cols, order_cols.len());
-                ord.sync(&self.rows, k, self.n);
-                self.orders.push(ord);
-                self.orders.len() - 1
-            };
-            let sorted_ids = self.orders[oi].ids();
-            let lying_cols = self.orders[oi].cols.clone();
+            let already_synced = self
+                .orders
+                .iter()
+                .position(|o| o.hashed == 0 && o.upto == self.n && o.cols.starts_with(&order_cols));
             let live_n = (self.n - self.ndead) as usize;
             let mut out = Rows::living(k, if self.kept { Life::Kept } else { Life::Run });
             const GATHER_BATCH: usize = 1024;
-            let mut batch = Vec::with_capacity(GATHER_BATCH * k);
-            if self.ndead == 0 && k == 2 {
-                let total = self.n as usize;
-                let mut c0 = vec![0i64; total];
-                let mut c1 = vec![0i64; total];
-                self.rows.read_range(0, 0, &mut c0);
-                self.rows.read_range(1, 0, &mut c1);
-                for chunk in sorted_ids.chunks(GATHER_BATCH) {
-                    batch.clear();
-                    for &id in chunk {
-                        let idx = id as usize;
-                        batch.push(c0[idx]);
-                        batch.push(c1[idx]);
+            if already_synced.is_none() && self.ndead == 0 && (k == 1 || k == 2 || k == 3) {
+                // Direct contiguous tuple sort: avoids building and dropping a throwaway `LocalOrderBlock`
+                // (`Block::anon` mmap + fences + prints) and eliminates random gather cache misses.
+                let mut lying_cols = order_cols.clone();
+                for c in 0..k {
+                    if !lying_cols.contains(&c) {
+                        lying_cols.push(c);
                     }
-                    out.extend_from_slice(&batch);
                 }
-            } else if self.ndead == 0 && k == 1 {
                 let total = self.n as usize;
-                let mut c0 = vec![0i64; total];
-                self.rows.read_range(0, 0, &mut c0);
-                for chunk in sorted_ids.chunks(GATHER_BATCH) {
-                    batch.clear();
-                    for &id in chunk {
-                        batch.push(c0[id as usize]);
+                let mut batch = Vec::with_capacity(GATHER_BATCH * k);
+                match k {
+                    1 => {
+                        let mut c0 = vec![0i64; total];
+                        self.rows.read_range(0, 0, &mut c0);
+                        c0.sort_unstable();
+                        out.extend_from_slice(&c0);
                     }
-                    out.extend_from_slice(&batch);
+                    2 => {
+                        let (o0, o1) = (lying_cols[0], lying_cols[1]);
+                        let mut k0 = vec![0i64; total];
+                        let mut k1 = vec![0i64; total];
+                        self.rows.read_range(o0, 0, &mut k0);
+                        self.rows.read_range(o1, 0, &mut k1);
+                        let mut pairs: Vec<(i64, i64)> = k0.into_iter().zip(k1).collect();
+                        pairs.sort_unstable();
+                        for chunk in pairs.chunks(GATHER_BATCH) {
+                            batch.clear();
+                            if o0 == 0 {
+                                for &(a, b) in chunk {
+                                    batch.push(a);
+                                    batch.push(b);
+                                }
+                            } else {
+                                for &(a, b) in chunk {
+                                    batch.push(b);
+                                    batch.push(a);
+                                }
+                            }
+                            out.extend_from_slice(&batch);
+                        }
+                    }
+                    3 => {
+                        let (o0, o1, o2) = (lying_cols[0], lying_cols[1], lying_cols[2]);
+                        let mut k0 = vec![0i64; total];
+                        let mut k1 = vec![0i64; total];
+                        let mut k2 = vec![0i64; total];
+                        self.rows.read_range(o0, 0, &mut k0);
+                        self.rows.read_range(o1, 0, &mut k1);
+                        self.rows.read_range(o2, 0, &mut k2);
+                        let mut triples: Vec<(i64, i64, i64)> =
+                            k0.into_iter().zip(k1).zip(k2).map(|((a, b), c)| (a, b, c)).collect();
+                        triples.sort_unstable();
+                        let mut row = [0i64; 3];
+                        for chunk in triples.chunks(GATHER_BATCH) {
+                            batch.clear();
+                            for &(a, b, c) in chunk {
+                                row[o0] = a;
+                                row[o1] = b;
+                                row[o2] = c;
+                                batch.extend_from_slice(&row);
+                            }
+                            out.extend_from_slice(&batch);
+                        }
+                    }
+                    _ => unreachable!(),
                 }
+                let lying = if live_n > 0 { vec![(0u32, live_n as u32, lying_cols)] } else { Vec::new() };
+                (out.freeze(live_n), live_n, lying)
             } else {
-                for &id in sorted_ids {
-                    if self.is_dead(id) {
-                        continue;
-                    }
+                let oi = if let Some(i) = already_synced {
+                    i
+                } else if let Some(i) = self.orders.iter().position(|o| o.hashed == 0 && o.cols.starts_with(&order_cols)) {
+                    self.orders[i].sync(&self.rows, k, self.n);
+                    i
+                } else {
+                    let mut cols = order_cols.clone();
                     for c in 0..k {
-                        batch.push(self.rows.get(id, c));
+                        if !cols.contains(&c) {
+                            cols.push(c);
+                        }
                     }
-                    if batch.len() >= GATHER_BATCH * k {
-                        out.extend_from_slice(&batch);
+                    let mut ord = LocalOrder::key_led_with_keys(cols, order_cols.len());
+                    ord.sync(&self.rows, k, self.n);
+                    self.orders.push(ord);
+                    self.orders.len() - 1
+                };
+                let sorted_ids = self.orders[oi].ids();
+                let lying_cols = self.orders[oi].cols.clone();
+                let mut batch = Vec::with_capacity(GATHER_BATCH * k);
+                if self.ndead == 0 && k == 2 {
+                    let total = self.n as usize;
+                    let mut c0 = vec![0i64; total];
+                    let mut c1 = vec![0i64; total];
+                    self.rows.read_range(0, 0, &mut c0);
+                    self.rows.read_range(1, 0, &mut c1);
+                    for chunk in sorted_ids.chunks(GATHER_BATCH) {
                         batch.clear();
+                        for &id in chunk {
+                            let idx = id as usize;
+                            batch.push(c0[idx]);
+                            batch.push(c1[idx]);
+                        }
+                        out.extend_from_slice(&batch);
+                    }
+                } else if self.ndead == 0 && k == 1 {
+                    let total = self.n as usize;
+                    let mut c0 = vec![0i64; total];
+                    self.rows.read_range(0, 0, &mut c0);
+                    for chunk in sorted_ids.chunks(GATHER_BATCH) {
+                        batch.clear();
+                        for &id in chunk {
+                            batch.push(c0[id as usize]);
+                        }
+                        out.extend_from_slice(&batch);
+                    }
+                } else {
+                    for &id in sorted_ids {
+                        if self.is_dead(id) {
+                            continue;
+                        }
+                        for c in 0..k {
+                            batch.push(self.rows.get(id, c));
+                        }
+                        if batch.len() >= GATHER_BATCH * k {
+                            out.extend_from_slice(&batch);
+                            batch.clear();
+                        }
+                    }
+                    if !batch.is_empty() {
+                        out.extend_from_slice(&batch);
                     }
                 }
-                if !batch.is_empty() {
-                    out.extend_from_slice(&batch);
-                }
+                let lying = if live_n > 0 { vec![(0u32, live_n as u32, lying_cols)] } else { Vec::new() };
+                (out.freeze(live_n), live_n, lying)
             }
-            let lying = if live_n > 0 { vec![(0u32, live_n as u32, lying_cols)] } else { Vec::new() };
-            (out.freeze(live_n), live_n, lying)
         } else if self.ndead == 0 {
             let n = self.n as usize;
             (self.rows.freeze(n), n, Vec::new())

@@ -7287,7 +7287,7 @@ p0_module_key(m, @sha256(cat(b, "|", m, "|", ds, "|", es))) :- p0_build(b), p0_c
             p.program(&mut lt::Findings { pending: findings, library: None });
             p.program(&mut lt::CoreDecls { docof_of_locs }).program(&mut lt::SpanPatterns { library: None }).program(&mut lt::GrammarNames).program(&mut lt::BuiltinsOut { rewritten });
             let input = Arc::clone(p.current().unwrap());
-            p.program(&mut lt::KindSets { sets: sets.clone(), library: None, rules: super::kind_set_rules });
+            p.program(&mut lt::KindSets { sets: sets.clone(), library: None, library_sets: None, rules: super::kind_set_rules });
             let output = Arc::clone(p.current().unwrap());
             let (in_keys, out_keys): (BTreeSet<String>, BTreeSet<String>) = (input.kindset_map().unwrap().into_keys().collect(), output.kindset_map().unwrap().into_keys().collect());
             let there = |v: &Version, s: &str| v.declares(s) || v.fact_names().iter().any(|f| f == s);
@@ -7832,7 +7832,7 @@ fn kind_sets_take_out_by_rules_what_the_fixed_point_took_out() {
     const RUNS: u32 = 20;
     for (pack, input, sets) in libraries_before_kind_sets() {
         let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("T16: kind sets", Arc::clone(&input));
-        p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::KindSets { sets, library: None, rules: super::kind_set_rules });
+        p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::KindSets { sets, library: None, library_sets: None, rules: super::kind_set_rules });
         let output = Arc::clone(p.current().unwrap_or_else(|e| panic!("{pack}: kind sets: {e}")));
         let kindsets: BTreeSet<String> = output.kindset_map().unwrap().into_keys().collect();
         let held = |v: &Version, s: &str| v.declares(s) || ProgramFields::states_facts(v, s) || v.rel(s).is_some_and(|rel| v.heads(rel).next().is_some());
@@ -7911,7 +7911,7 @@ fn kind_sets_on_the_module_path_take_out_what_the_fixed_point_took_out() {
                     let sets = l.lowered.sets.clone();
                     let input = super::tail_steps(l.version, false, l.lowered, None, &before).unwrap_or_else(|e| panic!("{pack}: {}: the steps before kind sets: {e}", path.display()));
                     let mut p = manager::Pipeline::new("T16b: kind sets", Arc::clone(&input));
-                    p.program(&mut KindSets { sets, library: None, rules: super::kind_set_rules });
+                    p.program(&mut KindSets { sets, library: None, library_sets: None, rules: super::kind_set_rules });
                     let output = Arc::clone(p.current().unwrap_or_else(|e| panic!("{pack}: {}: kind sets: {e}", path.display())));
                     programs += 1;
                     let Some(library) = input.extends() else {
@@ -8026,7 +8026,7 @@ fn spike_0701_b_kind_sets_step_profiled() {
     let runs: u32 = std::env::var("RERAIL_SPIKE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
     let step = |input: &Arc<Version>, sets: &BTreeSet<String>| {
         let mut p = Pipeline::new("P2: kind sets", input.twin());
-        p.program(&mut KindSets { sets: sets.clone(), library: None, rules: super::kind_set_rules });
+        p.program(&mut KindSets { sets: sets.clone(), library: None, library_sets: None, rules: super::kind_set_rules });
         Arc::clone(p.current().unwrap())
     };
     for (pack, input, sets) in libraries_before_kind_sets().into_iter().filter(|(p, _, _)| asked.split(',').any(|a| a == p)) {
@@ -8078,7 +8078,7 @@ fn spike_0701_c_kind_sets_step_answered_by_the_library() {
     let before: Vec<super::TailStep> = super::program_steps()[..at].to_vec();
     let step = |input: &Arc<Version>, sets: &BTreeSet<String>| {
         let mut p = Pipeline::new("P3: kind sets", input.twin());
-        p.program(&mut KindSets { sets: sets.clone(), library: None, rules: super::kind_set_rules });
+        p.program(&mut KindSets { sets: sets.clone(), library: None, library_sets: None, rules: super::kind_set_rules });
         Arc::clone(p.current().unwrap())
     };
     for (pack, _, texts) in tail_libraries().into_iter().filter(|(p, _, _)| asked.split(',').any(|a| a == p)) {
