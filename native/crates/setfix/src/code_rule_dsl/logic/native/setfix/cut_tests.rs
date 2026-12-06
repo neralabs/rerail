@@ -11,6 +11,12 @@ fn connection() -> Connection {
     db
 }
 
+/// A test of the walk's cut (decision 0206), run by setfix's walk: here the walk is the only one there is (the
+/// branches with decision 0724's join classes turn them off for it).
+fn walked(test: fn()) {
+    test()
+}
+
 fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
     db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
 }
@@ -248,6 +254,60 @@ fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
     }
     close(&db, "cutf").unwrap();
     assert!(done && cuts > 10, "to the fixpoint, cut often: {cuts} cuts, last {last}");
+    assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
+    closure::semi_naive_here(false);
+}
+
+/// Decision 0206 over a fused first step whose chunks' rows all fail its tests: a cut after such chunks has still
+/// run them, so the walk going on starts past them. Before, the row a cut stopped at was only ever a row that passed
+/// the tests: chunks of rows that all failed left every row, and each run read the same chunks again and was cut
+/// there again (UP034's `attempt` over 300 files: 153,543 runs of 14,336 rows each, 0 done, 352 s for 0.9 s).
+#[test]
+fn a_cut_after_fused_chunks_that_pass_nothing_makes_progress() {
+    walked(a_cut_after_fused_chunks_that_pass_nothing_makes_progress_walked)
+}
+
+fn a_cut_after_fused_chunks_that_pass_nothing_makes_progress_walked() {
+    // Self-loops first, which `ne v0 v1` rejects: several chunks (`rowcode::CHUNK`) of rows that pass nothing.
+    let mut edges: Vec<String> = (0..5000).map(|i| format!("({i}, {i})")).collect();
+    edges.extend((0..300).map(|i| format!("({i}, {})", i + 1)));
+    let setup = |db: &Connection| {
+        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
+    };
+    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+    closure::semi_naive_here(true);
+    let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
+    let fused_first = format!("pos d0 v0 v1\nne v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+    let spec = format!("name cutn\nrel path ii\njoin 0 0 {}", hex(&fused_first));
+    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+    let whole = {
+        let db = connection();
+        setup(&db);
+        open(&db, &spec).unwrap();
+        assert_eq!(run(&db, "cutn", 0).unwrap().split_whitespace().last(), Some("1"));
+        close(&db, "cutn").unwrap();
+        rows(&db)
+    };
+    let db = connection();
+    setup(&db);
+    open(&db, &spec).unwrap();
+    assert!(matches!(&component(&db, "cutn").unwrap().lock().unwrap().probes[0].body, Body::Join(j) if j.fused[0].is_some()), "the first step is fused");
+    let (mut cuts, mut done, mut last) = (0, false, String::new());
+    for _ in 0..200 {
+        set_budgets(&db, "cutn", &[(0, Some(1500))]).unwrap();
+        last = run(&db, "cutn", 0).unwrap();
+        match last.split_whitespace().last() {
+            Some("1") => { done = true; break }
+            Some("5") => {
+                cuts += 1;
+                let cut = take_cut(&db, "cutn").unwrap().expect("a cut");
+                assert!(cut.done > 0, "a cut after chunks that passed nothing has still run them: {cut:?}");
+            }
+            _ => {}
+        }
+    }
+    close(&db, "cutn").unwrap();
+    assert!(done && cuts > 0, "to the fixpoint: {cuts} cuts, last {last}");
     assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
     closure::semi_naive_here(false);
 }

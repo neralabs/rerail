@@ -10958,12 +10958,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             }.iter().copied().collect();
                         // The chunk's filter work is charged after its rows run (below): charged first, a chunk
                         // whose filters alone spend the budget cut before its first row, every run (no progress).
+                        let mut stopped = false;
                         'rows: for (w, &word) in words.iter().enumerate() {
                             let mut m = word;
                             while m != 0 {
                                 // Cut (decision 0206): the rows from here on are left, so the row the cut stopped at
                                 // (`at0`) is the last one run, not one of these never run.
-                                if cx.stop { break 'rows; }
+                                if cx.stop { stopped = true; break 'rows; }
                                 let r = 64 * w + m.trailing_zeros() as usize;
                                 m &= m - 1;
                                 for &(slot, b) in &f.binds {
@@ -10975,8 +10976,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                     c[if next >= j.steps.len() { 24 } else if j.lookups.get(next).copied().unwrap_or(false) { 25 } else { 26 }].add(1);
                                 }
                                 go(cx, i + 1 + f.steps, slots);
-                                if cut.is_some_and(|made| cx.n > made) { break 'rows; }
+                                if cut.is_some_and(|made| cx.n > made) { stopped = true; break 'rows; }
                             }
+                        }
+                        // Every row of the chunk run, those its tests failed included: a cut from here on leaves the
+                        // rows after its last (that row included, a set's). Set by passing rows alone, a run whose
+                        // chunks passed nothing until its budget was spent left every row, and each run after it read
+                        // the same chunks and was cut there again (UP034's `attempt`: 153,543 runs, none done).
+                        if i == 0 && !stopped && let Some(&last) = s.ids.last() {
+                            cx.at0 = last;
+                            cx.seen0 = true;
                         }
                         cx.texts.truncate(mark);
                         cx.work += added.get();
