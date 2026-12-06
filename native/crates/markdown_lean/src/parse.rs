@@ -653,7 +653,7 @@ impl<'a> P<'a> {
                         // The destination ends; a title may follow on the next line. The state
                         // before the break: where the definition ends if it does not.
                         if part == 3 {
-                            if depth > 0 {
+                            if angle || depth > 0 {
                                 return Ok(None);
                             }
                             self.flush_gap(K::LinkDestination);
@@ -671,7 +671,7 @@ impl<'a> P<'a> {
                     _ => fail!(),
                 },
                 Some(t) if t.tok == LINE_ENDING || t.tok == TOKEN_EOF => match part {
-                    3 if depth > 0 => return Ok(None),
+                    3 if angle || depth > 0 => return Ok(None),
                     3 | 4 | 6 => end!(t),
                     _ => fail!(),
                 },
