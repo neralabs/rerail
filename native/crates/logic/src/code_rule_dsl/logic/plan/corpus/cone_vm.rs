@@ -16,10 +16,24 @@ use crate::code_rule_dsl::logic::program_image::analyses::Strata;
 use crate::code_rule_dsl::logic::program_image::{About, RelId, Version};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
-static COMPILED_CACHE: LazyLock<Mutex<FxHashMap<[u8; 32], &'static dyn Executor>>> =
+static COMPILED_CACHE: LazyLock<Mutex<FxHashMap<[u8; 32], (Arc<ir::CompiledCone>, &'static dyn Executor)>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
+
+/// Releases idle pooled `WorkerState`s and prunes dead `global_cache` entries across all compiled cones
+/// (called when a phase or corpus run finishes so prior phases do not pin peak memory).
+pub fn release_caches() {
+    let cones: Vec<Arc<ir::CompiledCone>> = COMPILED_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .values()
+        .map(|(c, _)| Arc::clone(c))
+        .collect();
+    for c in cones {
+        c.release_caches();
+    }
+}
 
 /// A per-file cone automatically discovered and compiled into an `Executor`.
 pub struct AutoSwapped {
@@ -51,13 +65,21 @@ pub fn compile_auto_cones(
         let mut retry_bad: Option<RelId> = None;
         for disc in discovered {
             let executor = {
-                let cached = COMPILED_CACHE.lock().unwrap_or_else(|p| p.into_inner()).get(&disc.digest).copied();
+                let cached = COMPILED_CACHE
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&disc.digest)
+                    .map(|(_, e)| *e);
                 match cached {
                     Some(e) => e,
                     None => match compile::compile_cone(v, strata, &disc) {
                         Ok(cc) => {
-                            let e = cones::register_owned(Box::new(cc));
-                            COMPILED_CACHE.lock().unwrap_or_else(|p| p.into_inner()).insert(disc.digest, e);
+                            let cc = Arc::new(cc);
+                            let e = cones::register_owned(Box::new(exec::ArcCone(Arc::clone(&cc))));
+                            COMPILED_CACHE
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .insert(disc.digest, (cc, e));
                             e
                         }
                         Err((Some(bad_rel), err)) => {

@@ -984,18 +984,169 @@ pub struct ProbeSpec {
     pub is_twin: bool,
 }
 
+/// Compact read-only map from encoded probe key bytes to sorted row SHA-256 digests.
+/// Replaces `FxHashMap<Box<[u8]>, SmallDigests>` (~500 MB on PostHog) with contiguous key & digest arrays
+/// plus an exact-sized `hashbrown::HashTable<u32>` (~90 MB, zero per-row `Box<[u8]>` or `Vec` heap allocations).
+#[derive(Clone, Default)]
+struct ProbeDigestTable {
+    key_bytes: Vec<u8>,
+    digests: Vec<[u8; 32]>,
+    entries: Vec<ProbeKeyEntry>,
+    table: hashbrown::HashTable<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct ProbeKeyEntry {
+    key_off: u32,
+    key_len: u32,
+    dig_off: u32,
+    dig_len: u32,
+}
+
+#[inline]
+fn probe_key_hash(k: &[u8]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = rustc_hash::FxHasher::default();
+    k.hash(&mut h);
+    h.finish()
+}
+
+impl ProbeDigestTable {
+    #[inline]
+    fn key_slice(&self, e: ProbeKeyEntry) -> &[u8] {
+        let s = e.key_off as usize;
+        &self.key_bytes[s..s + e.key_len as usize]
+    }
+
+    #[inline]
+    fn get(&self, key: &[u8]) -> Option<&[[u8; 32]]> {
+        let h = probe_key_hash(key);
+        let &idx = self.table.find(h, |&i| self.key_slice(self.entries[i as usize]) == key)?;
+        let e = self.entries[idx as usize];
+        let s = e.dig_off as usize;
+        Some(&self.digests[s..s + e.dig_len as usize])
+    }
+
+    fn from_map(map: rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>) -> Self {
+        let total_digs: usize = map.values().map(|d| d.as_slice().len()).sum();
+        let total_keys: usize = map.keys().map(|k| k.len()).sum();
+        let mut out = Self {
+            key_bytes: Vec::with_capacity(total_keys),
+            digests: Vec::with_capacity(total_digs),
+            entries: Vec::with_capacity(map.len()),
+            table: hashbrown::HashTable::with_capacity(map.len()),
+        };
+        for (k, mut ds) in map {
+            ds.sort_unstable();
+            let key_off = out.key_bytes.len() as u32;
+            out.key_bytes.extend_from_slice(&k);
+            let dig_off = out.digests.len() as u32;
+            out.digests.extend_from_slice(ds.as_slice());
+            let idx = out.entries.len() as u32;
+            out.entries.push(ProbeKeyEntry {
+                key_off,
+                key_len: k.len() as u32,
+                dig_off,
+                dig_len: ds.as_slice().len() as u32,
+            });
+            let h = probe_key_hash(&k);
+            out.table.insert_unique(h, idx, |&i| {
+                let e = out.entries[i as usize];
+                probe_key_hash(&out.key_bytes[e.key_off as usize..e.key_off as usize + e.key_len as usize])
+            });
+        }
+        out
+    }
+
+    /// Builds a packed `ProbeDigestTable` from parallel chunk outputs `(chunk_key_bytes, [(off, len, digest)])`
+    /// via parallel sort-grouping: zero per-row `Box<[u8]>` or `Vec` heap allocs and exact-sized hash table.
+    fn from_chunks(chunks: Vec<(Vec<u8>, Vec<(u32, u32, [u8; 32])>)>, allow_par: bool) -> Self {
+        use rayon::prelude::*;
+        let total_rows: usize = chunks.iter().map(|(_, v)| v.len()).sum();
+        if total_rows == 0 {
+            return Self::default();
+        }
+        let mut key_bufs: Vec<Vec<u8>> = Vec::with_capacity(chunks.len());
+        let mut recs: Vec<(u64, u32, u32, u32, [u8; 32])> = Vec::with_capacity(total_rows);
+        for (ci, (kbuf, rows)) in chunks.into_iter().enumerate() {
+            let ci32 = ci as u32;
+            for (off, len, d) in rows {
+                let k = &kbuf[off as usize..(off + len) as usize];
+                recs.push((probe_key_hash(k), ci32, off, len, d));
+            }
+            key_bufs.push(kbuf);
+        }
+        let cmp = |a: &(u64, u32, u32, u32, [u8; 32]), b: &(u64, u32, u32, u32, [u8; 32])| {
+            a.0.cmp(&b.0)
+                .then_with(|| {
+                    let ka = &key_bufs[a.1 as usize][a.2 as usize..(a.2 + a.3) as usize];
+                    let kb = &key_bufs[b.1 as usize][b.2 as usize..(b.2 + b.3) as usize];
+                    ka.cmp(kb)
+                })
+                .then_with(|| a.4.cmp(&b.4))
+        };
+        if allow_par && total_rows >= 4096 {
+            crate::code_rule_dsl::logic::profile::on_cores(|| recs.par_sort_unstable_by(cmp));
+        } else {
+            recs.sort_unstable_by(cmp);
+        }
+
+        let mut digests: Vec<[u8; 32]> = Vec::with_capacity(total_rows);
+        let mut key_bytes: Vec<u8> = Vec::new();
+        let mut entries: Vec<ProbeKeyEntry> = Vec::new();
+        let mut entry_hashes: Vec<u64> = Vec::new();
+
+        let mut i = 0usize;
+        while i < recs.len() {
+            let (h, ci, off, len, d0) = recs[i];
+            let k0 = &key_bufs[ci as usize][off as usize..(off + len) as usize];
+            let key_off = key_bytes.len() as u32;
+            key_bytes.extend_from_slice(k0);
+            let dig_off = digests.len() as u32;
+            digests.push(d0);
+            i += 1;
+            while i < recs.len() && recs[i].0 == h {
+                let (_, ci2, off2, len2, d2) = recs[i];
+                let k2 = &key_bufs[ci2 as usize][off2 as usize..(off2 + len2) as usize];
+                if k2 != k0 {
+                    break;
+                }
+                digests.push(d2);
+                i += 1;
+            }
+            entries.push(ProbeKeyEntry {
+                key_off,
+                key_len: len,
+                dig_off,
+                dig_len: (digests.len() as u32) - dig_off,
+            });
+            entry_hashes.push(h);
+        }
+        drop(recs);
+        drop(key_bufs);
+        key_bytes.shrink_to_fit();
+        entries.shrink_to_fit();
+
+        let mut table = hashbrown::HashTable::with_capacity(entries.len());
+        for (idx, &h) in entry_hashes.iter().enumerate() {
+            table.insert_unique(h, idx as u32, |&j| entry_hashes[j as usize]);
+        }
+        Self { key_bytes, digests, entries, table }
+    }
+}
+
 /// Materialized hash index of stage exports, built lazily only when more than [`STAGE_LAZY_THRESHOLD`] files query
-/// [`StageDigests`] (so small edits skip building a 750 MB `FxHashMap` over millions of stage export rows).
+/// [`StageDigests`] (so small edits skip building an index over millions of stage export rows).
 #[derive(Default)]
 struct StageIndex {
     /// Each probe: its export, and the export's rows by the probe's columns' values, each row's digest.
-    probes: BTreeMap<String, (String, rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>)>,
+    probes: BTreeMap<String, (String, ProbeDigestTable)>,
     /// Each export read whole somewhere, by the digest of every row.
     whole: BTreeMap<String, [u8; 32]>,
 }
 
 /// Number of per-file `StageDigests` queries served by direct atom-space block scans before materializing the full
-/// `FxHashMap` index.
+/// probe index.
 const STAGE_LAZY_THRESHOLD: usize = 4;
 
 /// The stages' exports (decision 0709 §3), each indexed by the columns its probes fix: a file's entry is kept under
@@ -1019,13 +1170,13 @@ pub struct StageDigests {
     phased_fallback: BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>>,
     /// Pre-built probe maps for the rare case where a twin probe requires `atoms(...)` interning (`Domain::Path` or
     /// non-block `phased`).
-    prebuilt_probes: BTreeMap<String, (String, rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>)>,
+    prebuilt_probes: BTreeMap<String, (String, ProbeDigestTable)>,
     /// Direct-scan query count before promoting to the full `StageIndex`.
     direct_calls: std::sync::atomic::AtomicUsize,
     /// Lazily materialized whole-export digests (used on the direct-scan path when `whole_exports` is non-empty).
     whole_digests: std::sync::OnceLock<BTreeMap<String, [u8; 32]>>,
-    /// Lazily materialized full index across all probes and whole exports.
-    index: std::sync::OnceLock<StageIndex>,
+    /// Lazily materialized full index across all probes and whole exports (releasable after chunks finish).
+    index: parking_lot::RwLock<Option<std::sync::Arc<StageIndex>>>,
 }
 
 impl StageDigests {
@@ -1215,11 +1366,8 @@ impl StageDigests {
                         insert_key(&mut by, &kbuf, d);
                     }
                 }
-                for rows in by.values_mut() {
-                    rows.sort_unstable();
-                }
                 out.twins.insert(probe.clone());
-                out.prebuilt_probes.insert(probe.clone(), (export.clone(), by));
+                out.prebuilt_probes.insert(probe.clone(), (export.clone(), ProbeDigestTable::from_map(by)));
                 out.probe_specs.push(ProbeSpec { probe: probe.clone(), export: export.clone(), cols: cols.clone(), is_twin: true });
                 needed_exports.insert(export.clone());
                 continue;
@@ -1242,11 +1390,16 @@ impl StageDigests {
     }
 
     /// Pre-materializes the full probe index on the calling thread (call before entering a parallel batch of
-    /// `>= STAGE_LAZY_THRESHOLD` files so `OnceLock` never blocks worker threads or nests `on_cores`).
+    /// `>= STAGE_LAZY_THRESHOLD` files so worker threads never block or nest `on_cores`).
     pub fn ensure_materialized(&self) {
         if !self.reach.is_empty() {
             let _ = self.materialize();
         }
+    }
+
+    /// Releases the materialized probe index once chunk evaluation is finished (before `cross`/`write`).
+    pub fn release_index(&self) {
+        *self.index.write() = None;
     }
 
     /// Computes whole-export digests on demand.
@@ -1315,97 +1468,58 @@ impl StageDigests {
         })
     }
 
-    /// Materializes the full probe `FxHashMap` index once when queried beyond [`STAGE_LAZY_THRESHOLD`].
-    fn materialize(&self) -> &StageIndex {
-        self.index.get_or_init(|| {
-            use crate::code_rule_dsl::logic::front::Value;
-            use crate::code_rule_dsl::logic::plan::lower::Domain;
-            use rayon::prelude::*;
+    /// Materializes the compact probe index once when queried beyond [`STAGE_LAZY_THRESHOLD`].
+    fn materialize(&self) -> std::sync::Arc<StageIndex> {
+        if let Some(existing) = self.index.read().as_ref() {
+            return std::sync::Arc::clone(existing);
+        }
+        let mut guard = self.index.write();
+        if let Some(existing) = guard.as_ref() {
+            return std::sync::Arc::clone(existing);
+        }
+        use crate::code_rule_dsl::logic::front::Value;
+        use crate::code_rule_dsl::logic::plan::lower::Domain;
+        use rayon::prelude::*;
 
-            let _s = crate::code_rule_dsl::logic::profile::span(|| "stage digests: materialize index".into());
-            let allow_par = rayon::current_thread_index().is_none();
-            let mut idx = StageIndex {
-                probes: self.prebuilt_probes.clone(),
-                whole: self.whole_map().clone(),
-            };
-            let row_key = |row: &[Value], cols: &[usize]| {
-                let mut k = Vec::new();
-                for &c in cols {
-                    match row.get(c) {
-                        Some(Value::Str(t)) => key_bytes(&mut k, Some(t), 0),
-                        Some(Value::Int(i)) => key_bytes(&mut k, None, *i),
-                        Some(other) => key_bytes(&mut k, Some(&format!("{other:?}")), 0),
-                        None => {}
-                    }
-                }
-                k
-            };
-            let insert_key = |by: &mut rustc_hash::FxHashMap<Box<[u8]>, SmallDigests>, k: &[u8], d: [u8; 32]| {
-                if let Some(existing) = by.get_mut(k) {
-                    existing.push(d);
-                } else {
-                    by.insert(k.into(), SmallDigests::One(d));
-                }
-            };
-            for spec in &self.probe_specs {
-                if idx.probes.contains_key(&spec.probe) {
-                    continue;
-                }
-                let cols = &spec.cols;
-                let mut by: rustc_hash::FxHashMap<Box<[u8]>, SmallDigests> = rustc_hash::FxHashMap::default();
-                let mut kbuf = Vec::new();
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "stage digests: materialize index".into());
+        let allow_par = rayon::current_thread_index().is_none();
+        let mut idx = StageIndex {
+            probes: self.prebuilt_probes.clone(),
+            whole: self.whole_map().clone(),
+        };
+        for spec in &self.probe_specs {
+            if idx.probes.contains_key(&spec.probe) {
+                continue;
+            }
+            let cols = &spec.cols;
+            let chunks: Vec<(Vec<u8>, Vec<(u32, u32, [u8; 32])>)> =
                 if let (Some(block), Some(ah)) = (self.blocks.get(&spec.export), self.atoms_handle.as_ref()) {
                     let live = block.live_ids();
                     let k = block.arity();
                     if spec.is_twin {
-                        let pairs: Vec<(Box<[u8]>, [u8; 32])> = if allow_par && live.len() >= 1024 {
-                            crate::code_rule_dsl::logic::profile::on_cores(|| {
-                                live.par_chunks(2048)
-                                    .carried()
-                                    .flat_map_iter(|chunk| {
-                                        ah.with_interner(|interner| {
-                                            let mut row = vec![0i64; k];
-                                            chunk
-                                                .iter()
-                                                .map(|&id| {
-                                                    block.row_into(id, &mut row);
-                                                    let mut kb = Vec::with_capacity(cols.len() * 9);
-                                                    for &c in cols {
-                                                        if let Some(&v) = row.get(c) {
-                                                            key_bytes(&mut kb, None, v);
-                                                        }
-                                                    }
-                                                    (kb.into_boxed_slice(), hash_block_row(&row, &block.domains, interner))
-                                                })
-                                                .collect::<Vec<_>>()
-                                        })
-                                    })
-                                    .collect()
-                            })
-                        } else {
+                        let build_chunk = |chunk: &[usize]| -> (Vec<u8>, Vec<(u32, u32, [u8; 32])>) {
                             ah.with_interner(|interner| {
                                 let mut row = vec![0i64; k];
-                                live.iter()
-                                    .map(|&id| {
-                                        block.row_into(id, &mut row);
-                                        let mut kb = Vec::with_capacity(cols.len() * 9);
-                                        for &c in cols {
-                                            if let Some(&v) = row.get(c) {
-                                                key_bytes(&mut kb, None, v);
-                                            }
+                                let mut kb = Vec::with_capacity(chunk.len() * cols.len() * 9);
+                                let mut out = Vec::with_capacity(chunk.len());
+                                for &id in chunk {
+                                    block.row_into(id, &mut row);
+                                    let off = kb.len() as u32;
+                                    for &c in cols {
+                                        if let Some(&v) = row.get(c) {
+                                            key_bytes(&mut kb, None, v);
                                         }
-                                        (kb.into_boxed_slice(), hash_block_row(&row, &block.domains, interner))
-                                    })
-                                    .collect()
+                                    }
+                                    let len = (kb.len() as u32) - off;
+                                    out.push((off, len, hash_block_row(&row, &block.domains, interner)));
+                                }
+                                (kb, out)
                             })
                         };
-                        by.reserve(pairs.len());
-                        for (k, d) in pairs {
-                            if let Some(existing) = by.get_mut(&*k) {
-                                existing.push(d);
-                            } else {
-                                by.insert(k, SmallDigests::One(d));
-                            }
+                        if allow_par && live.len() >= 1024 {
+                            crate::code_rule_dsl::logic::profile::on_cores(|| live.par_chunks(2048).carried().map(build_chunk).collect())
+                        } else {
+                            vec![build_chunk(&live)]
                         }
                     } else {
                         let block_key = |row: &[i64], interner: &crate::content_store::atoms::Interner, kb: &mut Vec<u8>| {
@@ -1423,84 +1537,59 @@ impl StageDigests {
                                 }
                             }
                         };
-                        if allow_par && live.len() >= 1024 {
-                            let pairs: Vec<(Box<[u8]>, [u8; 32])> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                                live.par_chunks(2048)
-                                    .carried()
-                                    .flat_map_iter(|chunk| {
-                                        ah.with_interner(|interner| {
-                                            let mut row = vec![0i64; k];
-                                            chunk
-                                                .iter()
-                                                .map(|&id| {
-                                                    block.row_into(id, &mut row);
-                                                    let mut kb = Vec::new();
-                                                    block_key(&row, interner, &mut kb);
-                                                    (kb.into_boxed_slice(), hash_block_row(&row, &block.domains, interner))
-                                                })
-                                                .collect::<Vec<_>>()
-                                        })
-                                    })
-                                    .collect()
-                            });
-                            by.reserve(pairs.len());
-                            for (k, d) in pairs {
-                                if let Some(existing) = by.get_mut(&*k) {
-                                    existing.push(d);
-                                } else {
-                                    by.insert(k, SmallDigests::One(d));
-                                }
-                            }
-                        } else {
-                            by.reserve(live.len());
-                            let mut row = vec![0i64; k];
+                        let build_chunk = |chunk: &[usize]| -> (Vec<u8>, Vec<(u32, u32, [u8; 32])>) {
                             ah.with_interner(|interner| {
-                                for &id in &live {
+                                let mut row = vec![0i64; k];
+                                let mut kb = Vec::with_capacity(chunk.len() * 32);
+                                let mut out = Vec::with_capacity(chunk.len());
+                                for &id in chunk {
                                     block.row_into(id, &mut row);
-                                    kbuf.clear();
-                                    block_key(&row, interner, &mut kbuf);
-                                    insert_key(&mut by, &kbuf, hash_block_row(&row, &block.domains, interner));
+                                    let off = kb.len() as u32;
+                                    block_key(&row, interner, &mut kb);
+                                    let len = (kb.len() as u32) - off;
+                                    out.push((off, len, hash_block_row(&row, &block.domains, interner)));
                                 }
-                            });
+                                (kb, out)
+                            })
+                        };
+                        if allow_par && live.len() >= 1024 {
+                            crate::code_rule_dsl::logic::profile::on_cores(|| live.par_chunks(2048).carried().map(build_chunk).collect())
+                        } else {
+                            vec![build_chunk(&live)]
                         }
                     }
                 } else {
                     let rows = self.phased_fallback.get(&spec.export).map(Vec::as_slice).unwrap_or_default();
-                    if allow_par && rows.len() >= 1024 {
-                        let pairs: Vec<(Box<[u8]>, [u8; 32])> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                            rows.par_iter().carried().map(|row| (row_key(row, cols).into_boxed_slice(), hash_value_row(row))).collect()
-                        });
-                        by.reserve(pairs.len());
-                        for (k, d) in pairs {
-                            if let Some(existing) = by.get_mut(&*k) {
-                                existing.push(d);
-                            } else {
-                                by.insert(k, SmallDigests::One(d));
-                            }
-                        }
-                    } else {
-                        by.reserve(rows.len());
-                        for row in rows {
-                            kbuf.clear();
+                    let build_chunk = |chunk: &[Vec<Value>]| -> (Vec<u8>, Vec<(u32, u32, [u8; 32])>) {
+                        let mut kb = Vec::with_capacity(chunk.len() * 32);
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for row in chunk {
+                            let off = kb.len() as u32;
                             for &c in cols {
                                 match row.get(c) {
-                                    Some(Value::Str(t)) => key_bytes(&mut kbuf, Some(t), 0),
-                                    Some(Value::Int(i)) => key_bytes(&mut kbuf, None, *i),
-                                    Some(other) => key_bytes(&mut kbuf, Some(&format!("{other:?}")), 0),
+                                    Some(Value::Str(t)) => key_bytes(&mut kb, Some(t), 0),
+                                    Some(Value::Int(i)) => key_bytes(&mut kb, None, *i),
+                                    Some(other) => key_bytes(&mut kb, Some(&format!("{other:?}")), 0),
                                     None => {}
                                 }
                             }
-                            insert_key(&mut by, &kbuf, hash_value_row(row));
+                            let len = (kb.len() as u32) - off;
+                            out.push((off, len, hash_value_row(row)));
                         }
+                        (kb, out)
+                    };
+                    if allow_par && rows.len() >= 1024 {
+                        crate::code_rule_dsl::logic::profile::on_cores(|| rows.par_chunks(2048).carried().map(build_chunk).collect())
+                    } else {
+                        vec![build_chunk(rows)]
                     }
-                }
-                for rows in by.values_mut() {
-                    rows.sort_unstable();
-                }
-                idx.probes.insert(spec.probe.clone(), (spec.export.clone(), by));
-            }
-            idx
-        })
+                };
+            let table = ProbeDigestTable::from_chunks(chunks, allow_par);
+            idx.probes.insert(spec.probe.clone(), (spec.export.clone(), table));
+        }
+        let arc = std::sync::Arc::new(idx);
+        *guard = Some(std::sync::Arc::clone(&arc));
+        arc
     }
 
     /// Whether direct atom-space block scanning is supported for `export` (avoiding full `FxHashMap` materialization).
@@ -1613,7 +1702,7 @@ impl StageDigests {
     /// probes (every row, where the export is read whole).
     pub fn identities(&self, ids: &BTreeMap<String, [u8; 32]>, entry: &Entry) -> BTreeMap<String, [u8; 32]> {
         use crate::code_rule_dsl::logic::plan::lower::Domain;
-        let use_direct = self.index.get().is_none()
+        let use_direct = self.index.read().is_none()
             && self.direct_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < STAGE_LAZY_THRESHOLD;
         let mut by_export: HashMap<String, [u8; 32]> = HashMap::new();
         let mut of_export = |export: &str| -> [u8; 32] {
@@ -1743,7 +1832,7 @@ impl StageDigests {
                     for k in &keys {
                         h.update(k);
                         if let Some(ds) = by.get(k.as_slice()) {
-                            for row in ds.as_slice() {
+                            for row in ds {
                                 h.update(row);
                             }
                         }
@@ -1805,7 +1894,7 @@ impl StageDigests {
         if self.reach.is_empty() {
             return Ok(true);
         }
-        let use_direct = self.index.get().is_none()
+        let use_direct = self.index.read().is_none()
             && self.direct_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < STAGE_LAZY_THRESHOLD;
         let twin_ids = (!self.twins.is_empty())
             .then(|| image::atoms_of(image, &|r| self.twins.contains(r), atoms))
@@ -1993,7 +2082,7 @@ impl StageDigests {
                                 let k = &key_buf[a as usize..b as usize];
                                 eh.update(k);
                                 if let Some(ds) = by.get(k) {
-                                    for row in ds.as_slice() {
+                                    for row in ds {
                                         eh.update(row);
                                     }
                                 }
@@ -2861,19 +2950,29 @@ pub(super) fn remember_all_but(store: &ContentStore, program: &Program, entries:
     // is not found (collected meanwhile), nothing: the write is dropped, and a reader misses.
     let space = crate::content_store::local_space(&plan);
     let over_parts: Vector<i64> = rows.iter().filter(|r| r.over).map(|r| r.part).collect();
-    let mut under = if over_parts.is_empty() { HashMap::new() } else { store.memo_entries(&space, &over_parts, !crate::code_rule_dsl::logic::profile::inside_waves())? };
+    let stored_ok = !crate::code_rule_dsl::logic::profile::inside_waves();
+    let mut under = if over_parts.is_empty() || (!stored_ok && !store.memo_admitted(&space)) {
+        HashMap::new()
+    } else {
+        store.memo_entries(&space, &over_parts, stored_ok)?
+    };
     let keys: Vec<(crate::content_store::write_back::Key, Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>)> = rows
         .iter()
         .zip(&contents)
         .enumerate()
         .filter_map(|(i, (r, c))| {
+            let key = queued_content(*c, &r.path, program)?;
             let bytes = segments.entry(i);
             let blob = if !r.over {
                 Some(crate::content_store::MemoBlob { path: r.path.clone(), digest: r.digest, key: r.key, bytes, over: None })
             } else {
-                under.remove(&r.part).filter(|b| b.digest == r.digest && b.key == r.key && b.path == r.path).map(|b| crate::content_store::MemoBlob { path: b.path.clone(), digest: b.digest, key: b.key, bytes: b.bytes.clone(), over: Some(bytes) })
+                under
+                    .remove(&r.part)
+                    .or_else(|| store.pending::<crate::content_store::MemoBlob>(&key))
+                    .filter(|b| b.digest == r.digest && b.key == r.key && b.path == r.path)
+                    .map(|b| crate::content_store::MemoBlob { path: b.path.clone(), digest: b.digest, key: b.key, bytes: b.bytes.clone(), over: Some(bytes) })
             };
-            Some((queued_content(*c, &r.path, program)?, blob.map(|b| std::sync::Arc::new(b) as std::sync::Arc<dyn std::any::Any + Send + Sync>)))
+            Some((key, blob.map(|b| std::sync::Arc::new(b) as std::sync::Arc<dyn std::any::Any + Send + Sync>)))
         })
         .collect();
     // The queue's measure: what the job holds in memory, its rows; the images are the OS's pages.

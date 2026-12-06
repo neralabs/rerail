@@ -982,20 +982,26 @@ pub fn discover_per_file_cones(
         None
     };
 
-    // A `.form` exit replaces a relation's Datalog rules with `forms::ordering_rule`, which only preserves location
-    // columns for declared `node` or `doc` columns (`ProgramFields::docs`). Exporting an unlocated relation (such as
-    // `asked_at(p: symbol, k: symbol)` or an `rr_any_*` existence projection) as a `.form` exit prevents `Locate`
-    // (decision 0052/0680) from adding a `doc` column to its rules, disabling the per-file memo for the entire phase.
-    // Evict any unlocated relation that would become an exit (along with its SCC) so its rules stay outside the cone
-    // for `Locate` to rewrite, while the located relations it reads become the cone's `.form` exits instead.
-    let form_doc_cols = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(v);
+    // A `.form` exit whose ordering rule (`forms::ordering_rule`) binds neither a `node` column nor a declared `doc`
+    // column (`ProgramFields::docs`) cannot be located by `file_local::Locate`, which disables per-file memoization for
+    // the entire phase/program (e.g. `py_names`'s `obj_at(p: symbol, k: symbol)` and `attr_at(p: symbol, k: symbol)`).
+    // Iteratively peel any such candidate exit (with its SCC) out of `eligible_rel` so its rule stays in `v` for
+    // `Locate` to attach a document column while its located upstream dependencies remain inside `cone_vm`.
+    let doc_cols_v = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(v);
+    let has_doc_rel = v.decl_of("doc").is_some();
     let has_form_location = |r: RelId| -> bool {
         let name = v.rel_name(r);
-        if form_doc_cols.get(name).is_some_and(|ds| !ds.is_empty()) {
+        if has_doc_rel && doc_cols_v.get(name).is_some_and(|ds| !ds.is_empty()) {
             return true;
         }
-        v.decl_of(name).is_some_and(|d| d.cols().any(|(_, ty)| v.text(ty) == "node"))
+        v.decl_of(name).is_some_and(|decl| decl.cols().any(|(_, t)| v.text(t) == "node"))
     };
+    let scc_of: FxHashMap<RelId, usize> = strata
+        .sccs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, scc)| scc.iter().map(move |&r| (r, i)))
+        .collect();
     let (read_by_outside, outside_trivial) = loop {
         let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
         let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
@@ -1035,19 +1041,21 @@ pub fn discover_per_file_cones(
                 }
             }
         }
-        let bad: Vec<RelId> = read_by_outside.iter().copied().filter(|&r| !has_form_location(r)).collect();
-        if bad.is_empty() {
+        let unlocated_exits: Vec<RelId> = read_by_outside.iter().copied().filter(|&r| !has_form_location(r)).collect();
+        if unlocated_exits.is_empty() {
             break (read_by_outside, outside_trivial);
         }
-        for r in bad {
-            eligible_rel.remove(&r);
-        }
-        for scc in &strata.sccs {
-            if scc.iter().any(|r| eligible_rel.contains(r)) && !scc.iter().all(|r| eligible_rel.contains(r)) {
-                for r in scc {
-                    eligible_rel.remove(r);
+        for r in unlocated_exits {
+            if let Some(&si) = scc_of.get(&r) {
+                for &m in &strata.sccs[si] {
+                    eligible_rel.remove(&m);
                 }
+            } else {
+                eligible_rel.remove(&r);
             }
+        }
+        if eligible_rel.len() < 3 {
+            return Vec::new();
         }
     };
     if read_by_outside.is_empty() {
@@ -1270,7 +1278,84 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             exit_idx: None,
         });
         rel_id_of.insert(ext_name.clone(), rid);
-        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col });
+        // Prove whether a global external (no `doc_col` / `node_col`) is ALWAYS read with a `Sym` column bound to
+        // `doc(_, p, _)` in the same rule (e.g. `py_names__reads_at(p, m)`, `py_names__asked_at(p, k)`).
+        let path_col: Option<usize> = if doc_col.is_none() && node_col.is_none() {
+            let mut cands: Vec<usize> = cols
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &ct)| (ct == ColType::Sym).then_some(i))
+                .collect();
+            let mut seen_read = false;
+            'rules: for &r in &disc.relations {
+                let rs = rules_by_head.get(&r).map(Vec::as_slice).unwrap_or(&[]);
+                for rule in rs {
+                    if rule_reads_pos_host_node(v, *rule) && rs.iter().any(|o| !rule_reads_pos_host_node(v, *o)) {
+                        continue;
+                    }
+                    let mut reads_ext = false;
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if v.rel_name(a.rel()) == ext_name => reads_ext = true,
+                            Lit::Agg { atom, .. } if v.rel_name(atom.rel()) == ext_name => {
+                                cands.clear();
+                                break 'rules;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !reads_ext {
+                        continue;
+                    }
+                    seen_read = true;
+                    let mut path_vars: FxHashSet<Slot> = FxHashSet::default();
+                    let mut eqs: Vec<(Slot, Slot)> = Vec::new();
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "doc" => {
+                                if let Some(TermRef::Var(s)) = a.args().nth(1) {
+                                    path_vars.insert(s);
+                                }
+                            }
+                            Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                                if let (Some(a), Some(b)) = (l.var(), r.var()) {
+                                    eqs.push((a, b));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    loop {
+                        let mut grew = false;
+                        for &(a, b) in &eqs {
+                            if path_vars.contains(&a) && path_vars.insert(b) {
+                                grew = true;
+                            } else if path_vars.contains(&b) && path_vars.insert(a) {
+                                grew = true;
+                            }
+                        }
+                        if !grew {
+                            break;
+                        }
+                    }
+                    for l in rule.body() {
+                        if let Lit::Atom(a) = l.view()
+                            && v.rel_name(a.rel()) == ext_name
+                        {
+                            let args: Vec<TermRef<'_>> = a.args().collect();
+                            cands.retain(|&ci| matches!(args.get(ci), Some(TermRef::Var(s)) if path_vars.contains(s)));
+                            if cands.is_empty() {
+                                break 'rules;
+                            }
+                        }
+                    }
+                }
+            }
+            if seen_read { cands.into_iter().next() } else { None }
+        } else {
+            None
+        };
+        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col, path_col });
     }
 
     // Register static fact tables referenced by cone rules.

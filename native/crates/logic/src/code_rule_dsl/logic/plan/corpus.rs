@@ -8372,29 +8372,45 @@ fn run_observed_within(
             #[cfg(not(any(test, feature = "test-hooks")))]
             let stop_after_entries = false;
             // When `CorpusMemoLayer` is canonical (`memo_layer_only`), drop redundant per-file `RRIM` encoding and
-            // segment writes: all warm hits, code-edit deltas, per-file settings (`OwnFile`), matcher roots,
-            // multi-round / rule-edit partial hits, and `kept_hits` fallbacks are served directly from canonical
-            // `.blk` `Layer` files (`docs.blk`, `out-*.blk`, `row-*.blk`, `probe-*.blk`).
+            // segment writes for non-guest documents: all warm hits, code-edit deltas, per-file settings (`OwnFile`),
+            // matcher roots, multi-round / rule-edit partial hits, and `kept_hits` fallbacks are served directly from
+            // canonical `.blk` `Layer` files (`docs.blk`, `out-*.blk`, `row-*.blk`, `probe-*.blk`). Documents whose
+            // held rows name guest nodes (9a207f48e2) still populate `memo::GUESTS` and fall back to RRIM so
+            // `note_hit_guests` runs on warm hits.
             let memo_layer_only = memo_layer_enabled
                 && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
                 && !stop_after_entries
                 && (keeper.borrow().is_some() || split.exports.is_empty())
                 && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
             let had_entries = !entries.is_empty();
-            if memo_layer_enabled {
-                if memo_layer_only && chunk_docs.len() >= 16 {
+            if memo_layer_only {
+                crate::code_rule_dsl::logic::profile::decision("memo layer canonical (skipping per-file RRIM)", || format!("{} docs", chunk_docs.len()));
+                let path_refs: Vec<&str> = chunk_docs.iter().map(|(_, p, ..)| p.as_str()).collect();
+                let path_atoms = store.intern_atoms(&path_refs).ok();
+                let mut batch: Vec<(i64, String, memo::Content, Option<[u8; 32]>, Option<u32>, i64, memo::Entry)> = Vec::with_capacity(chunk_docs.len());
+                let mut guest_publish: Vec<(memo::Content, String, i64, memo::Entry, bool, Option<[u8; 32]>)> = Vec::new();
+                for (idx, (d, path, source_id, _, _, digest)) in chunk_docs.iter().enumerate() {
+                    if let Some(mut entry) = entries.remove(d) {
+                        // Populate `memo::GUESTS` before `record_entry` (9a207f48e2) so guest-bearing docs are
+                        // excluded from `docs.blk` and fall back to RRIM where `note_hit_guests` runs on warm hits.
+                        let guests = note_guests(&entry, *d);
+                        let Some(c) = *source_id else { continue };
+                        if !guests.is_empty() {
+                            let ids = ids_for(path, &entry);
+                            entry.rows.insert(memo::GUESTS.to_owned(), (2, guests));
+                            memo::cover(&mut entry, ids.values());
+                            let stands = standing(d, &entry);
+                            guest_publish.push((c, world::store_path(path).to_owned(), *d, entry, stands, *digest));
+                            continue;
+                        }
+                        let pa = path_atoms.as_ref().and_then(|v| v.get(idx).copied());
+                        let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
+                        batch.push((*d, path.clone(), c, *digest, pa, own_s, entry));
+                    }
+                }
+                if batch.len() >= 16 {
                     // Offload `MemoLayerCollector::record_entry` onto a worker thread so filing chunks doesn't
                     // serialize on the main thread during `local`. Scoped under `jobs`, so joined before persist.
-                    let path_refs: Vec<&str> = chunk_docs.iter().map(|(_, p, ..)| p.as_str()).collect();
-                    let path_atoms = store.intern_atoms(&path_refs).ok();
-                    let mut batch: Vec<(i64, String, memo::Content, Option<[u8; 32]>, Option<u32>, i64, memo::Entry)> = Vec::with_capacity(chunk_docs.len());
-                    for (idx, (d, path, source_id, _, _, digest)) in chunk_docs.iter().enumerate() {
-                        if let (Some(entry), Some(c)) = (entries.remove(d), *source_id) {
-                            let pa = path_atoms.as_ref().and_then(|v| v.get(idx).copied());
-                            let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
-                            batch.push((*d, path.clone(), c, *digest, pa, own_s, entry));
-                        }
-                    }
                     let chunks_ref = &memo_layer_chunks;
                     let probe_specs_ref = stage_digests.probe_specs();
                     let syms_ref = &memo_plan.syms;
@@ -8407,42 +8423,36 @@ fn run_observed_within(
                             chunks_ref.lock().push(local);
                         }
                     });
-                } else {
-                    let path_refs: Vec<&str> = chunk_docs.iter().map(|(_, p, ..)| p.as_str()).collect();
-                    let path_atoms = store.intern_atoms(&path_refs).ok();
+                } else if !batch.is_empty() {
                     let mut col = memo_layer_collector.lock();
-                    for (idx, (d, path, source_id, _, _, digest)) in chunk_docs.iter().enumerate() {
-                        if let (Some(entry), Some(c)) = (entries.get(d), *source_id) {
-                            let pa = path_atoms.as_ref().and_then(|v| v.get(idx).copied());
-                            let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
-                            col.record_entry(store, *d, c, *digest, path, pa, own_s, entry, stage_digests.probe_specs(), &phases::is_probe, Some(&memo_plan.syms));
-                        }
+                    for (d, path, c, digest, pa, own_s, entry) in &batch {
+                        col.record_entry(store, *d, *c, *digest, path, *pa, *own_s, entry, stage_digests.probe_specs(), &phases::is_probe, Some(&memo_plan.syms));
                     }
                 }
-            }
-            if memo_layer_only {
-                crate::code_rule_dsl::logic::profile::decision("memo layer canonical (skipping per-file RRIM)", || format!("{} docs", chunk_docs.len()));
                 if let Some(memo::Memo::Stored(store)) = memo
                     && had_entries
                     && last_unmarked.replace(false)
                 {
                     memo::set_under_way(store, &memo_program, memo_whole);
                 }
-                if let Some(m) = memo
-                    && !kept_values.is_empty()
-                {
+                if let Some(m) = memo {
+                    publish.extend(guest_publish);
                     for (key, grammar, text, entry) in kept_values {
                         let (content, path) = value_entry(m, &grammar, &text, key);
                         publish.push((content, path, key, entry, false, None));
                     }
-                    m.remember_all_but(&memo_plan, publish).map_err(|e| Error::Plan(format!("memo publication of values: {e}")))?;
+                    if !publish.is_empty() {
+                        m.remember_all_but(&memo_plan, publish).map_err(|e| Error::Plan(format!("memo publication of values/guests: {e}")))?;
+                    }
                 }
             } else {
-            let work: Vec<(i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
+            let work: Vec<(usize, i64, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)> = chunk_docs
                 .iter()
-                .filter_map(|(d, path, source_id, _, _, digest)| entries.remove(d).map(|entry| (*d, path.as_str(), *source_id, *digest, entry)))
+                .enumerate()
+                .filter_map(|(idx, (d, _, source_id, _, _, digest))| entries.remove(d).map(|entry| (idx, *d, *source_id, *digest, entry)))
                 .collect();
-            let prep = |(d, path, source_id, digest, mut entry): (i64, &str, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)| {
+            let prep = |(idx, d, source_id, digest, mut entry): (usize, i64, Option<memo::Content>, Option<[u8; 32]>, memo::Entry)| {
+                let path = chunk_docs[idx].1.as_str();
                 // Noted for every entry, one not written too: the stage's held rows are the chunk's all the same.
                 let guests = note_guests(&entry, d);
                 let id = source_id?;
@@ -8452,15 +8462,29 @@ fn run_observed_within(
                 }
                 memo::cover(&mut entry, ids.values());
                 let stands = standing(&d, &entry);
-                Some((id, world::store_path(path).to_owned(), d, entry, stands, digest))
+                Some((id, idx, d, entry, stands, digest))
             };
-            if work.len() >= 16 {
+            let prepared: Vec<(memo::Content, usize, i64, memo::Entry, bool, Option<[u8; 32]>)> = if work.len() >= 16 {
                 stage_digests.ensure_materialized();
                 use rayon::prelude::*;
-                publish.extend(crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().filter_map(prep).collect::<Vec<_>>()));
+                crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().filter_map(prep).collect())
             } else {
-                publish.extend(work.into_iter().filter_map(prep));
+                work.into_iter().filter_map(prep).collect()
+            };
+            // Record entries into `CorpusMemoLayer` AFTER `prep` populates `memo::GUESTS`, so documents whose held
+            // rows name guest nodes are excluded from `docs.blk` (`memo_layer.rs`'s `has_guests` check) and fall back
+            // to `RRIM` where `note_hit_guests` runs on warm hits.
+            if memo_layer_enabled {
+                let path_refs: Vec<&str> = prepared.iter().map(|(_, idx, ..)| chunk_docs[*idx].1.as_str()).collect();
+                let path_atoms = store.intern_atoms(&path_refs).ok();
+                let mut col = memo_layer_collector.lock();
+                for (i, (c, idx, d, entry, _, digest)) in prepared.iter().enumerate() {
+                    let pa = path_atoms.as_ref().and_then(|v| v.get(i).copied());
+                    let own_s = own_settings_of_atom(pa.map_or(i64::MIN, i64::from));
+                    col.record_entry(store, *d, *c, *digest, &chunk_docs[*idx].1, pa, own_s, entry, stage_digests.probe_specs(), &phases::is_probe, Some(&memo_plan.syms));
+                }
             }
+            publish.extend(prepared.into_iter().map(|(id, idx, d, entry, stands, digest)| (id, world::store_path(&chunk_docs[idx].1).to_owned(), d, entry, stands, digest)));
             // The tape values the chunk's passes made rows of, each kept under its text (decision 0597 rule 8).
             if let Some(m) = memo {
                 for (key, grammar, text, entry) in kept_values {
@@ -10620,6 +10644,8 @@ fn run_observed_within(
                 let _ = memo_layer::persist_snapshot(store, persist_args);
             }
         }
+        // Chunks are done; drop the materialized per-key stage digest index before `cross` and `write`.
+        stage_digests.release_index();
         // A base relation's statistics (decision 0458): kept beside its documents' table, of the rows its digest
         // names. Kept of these rows, they stand; kept of the table's documents, the changed documents' old rows are
         // counted out and their new ones in (0096 §3's patch, of the documents rather than memo entries); else counted
@@ -12722,6 +12748,9 @@ fn run_observed_within(
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
     let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, stage_shared: shared_taken.len(), cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, outputs_image, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
+    // Release idle `cone_vm` worker pools and dead `global_cache` entries before returning so a finished phase
+    // (such as `py_names`) does not keep its peak per-worker buffers resident alongside the reading program.
+    cone_vm::release_caches();
     Ok(report)
 }
 

@@ -91,6 +91,12 @@ pub(super) struct GlobalCacheSlot {
     cell: Arc<OnceLock<Result<Arc<SharedGlobalRel>, String>>>,
 }
 
+impl GlobalCacheSlot {
+    pub(super) fn is_source_alive(&self) -> bool {
+        self.src.strong_count() > 0
+    }
+}
+
 /// External batch input decoded once per batch (strings resolved in one batch call, flat-packed with zero per-row Vecs).
 enum ExtRows {
     /// Partitioned by `file_key` (e.g. `doc`, `pkg`, `unpackaged`, `tape_error`, `*_rr_dk`), flat `nrows * w` per doc.
@@ -213,12 +219,18 @@ impl WorkerState {
                 self.stores[ext.rel_id].shared_global = None;
             }
         }
+        for (i, st) in self.stores.iter_mut().enumerate() {
+            if !self.is_static_rel[i] {
+                st.shrink_if_huge();
+            }
+        }
         let syms = self.scratch.syms.take_and_reset(&cone.const_strs);
         let tns = self.tape_ns;
         let sns = self.stratum_ns.clone();
         let srows = self.stratum_rows.clone();
+        let cap = rayon::current_num_threads().clamp(4, 16);
         let mut pool = cone.worker_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pool.len() < 32 {
+        if pool.len() < cap {
             pool.push(self);
         }
         (syms, tns, sns, srows)
@@ -278,6 +290,135 @@ fn prebuild_global_indexes(cone: &CompiledCone, rel_id: usize, store: &mut RelSt
             }
         }
     }
+}
+
+/// Looks up an already-built `SharedGlobalRel` cache hit without inserting a new slot.
+fn find_cached_global_rel(
+    cone: &CompiledCone,
+    ext: &ExternalRead,
+    src: &Arc<dyn VtabSource>,
+) -> Option<Result<Arc<SharedGlobalRel>, String>> {
+    let nrows = src.len();
+    let rev = src.revision().unwrap_or(0);
+    let weak_src = Arc::downgrade(src);
+    let cell = {
+        let cache = cone.global_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .iter()
+            .find(|s| {
+                s.rel_id == ext.rel_id
+                    && s.nrows == nrows
+                    && if rev != 0 {
+                        s.rev == rev
+                    } else {
+                        s.rev == 0 && s.src.strong_count() > 0 && Weak::ptr_eq(&s.src, &weak_src)
+                    }
+            })
+            .map(|s| Arc::clone(&s.cell))
+    }?;
+    cell.get().cloned()
+}
+
+/// Builds an uncached, path-filtered `SharedGlobalRel` containing ONLY rows whose `path_col` matches one of the
+/// current small batch's document paths (avoids allocating hundreds of MB of full-corpus hash tables on 1-file edits).
+fn build_path_filtered_global_rel(
+    cone: &CompiledCone,
+    ext: &ExternalRead,
+    pc: usize,
+    src: &dyn VtabSource,
+    call: &ExecCall<'_>,
+) -> Result<Option<Arc<SharedGlobalRel>>, String> {
+    let batch = call.batch();
+    let ndocs = batch.docs.len();
+    let mut batch_paths: FxHashSet<&str> = FxHashSet::default();
+    for di in 0..ndocs {
+        if !batch.docs.withheld(di) && batch.docs[di].len() > 0 {
+            batch_paths.insert(batch.docs.path(di));
+        }
+    }
+    if batch_paths.is_empty() {
+        return Ok(None);
+    }
+    let nrows = src.len();
+    let mut seen_atoms: FxHashSet<i64> = FxHashSet::default();
+    let mut unique_p: Vec<i64> = Vec::new();
+    let mut last_atom: Option<i64> = None;
+    src.for_rows_in(0..nrows, &[pc], &mut |_r, vals| {
+        let v = vals[0];
+        if last_atom != Some(v) {
+            last_atom = Some(v);
+            if seen_atoms.insert(v) {
+                unique_p.push(v);
+            }
+        }
+        true
+    });
+    if unique_p.is_empty() {
+        return Ok(None);
+    }
+    let p_strs = (call.call.texts)(&unique_p)?;
+    let matching_p: FxHashSet<i64> = unique_p
+        .into_iter()
+        .zip(p_strs.iter())
+        .filter_map(|(a, s)| batch_paths.contains(s.as_str()).then_some(a))
+        .collect();
+    if matching_p.is_empty() {
+        return Ok(None);
+    }
+    let w = ext.cols.len();
+    let all_cols: Vec<usize> = (0..w).collect();
+    let has_sym = ext.cols.contains(&ColType::Sym);
+    let mut flat: Vec<i64> = Vec::new();
+    let mut atom_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
+    let mut unique_atoms: Vec<i64> = Vec::new();
+    src.for_rows_in(0..nrows, &all_cols, &mut |_r, row| {
+        if !matching_p.contains(&row[pc]) {
+            return true;
+        }
+        for (c, &ct) in ext.cols.iter().enumerate() {
+            let v = row[c];
+            if has_sym && ct == ColType::Sym {
+                let idx = *atom_to_idx.entry(v).or_insert_with(|| {
+                    let next = unique_atoms.len();
+                    unique_atoms.push(v);
+                    next
+                });
+                flat.push(idx as i64);
+            } else {
+                flat.push(v);
+            }
+        }
+        true
+    });
+    if flat.is_empty() {
+        return Ok(None);
+    }
+    let mut syms = SymInterner::default();
+    for s in cone.const_strs.iter().skip(1) {
+        syms.intern(s);
+    }
+    let sym_map: Vec<i64> = if unique_atoms.is_empty() {
+        Vec::new()
+    } else {
+        let strs = (call.call.texts)(&unique_atoms)?;
+        strs.iter().map(|s| i64::from(syms.intern(s))).collect()
+    };
+    let mut store = RelStore::new(w, StoreKind::Table, 0);
+    if !has_sym {
+        for row in flat.chunks_exact(w) {
+            store.insert(row);
+        }
+    } else {
+        let mut row_buf = vec![0i64; w];
+        for raw in flat.chunks_exact(w) {
+            for (c, &ct) in ext.cols.iter().enumerate() {
+                row_buf[c] = if ct == ColType::Sym { sym_map[raw[c] as usize] } else { raw[c] };
+            }
+            store.insert(&row_buf);
+        }
+    }
+    prebuild_global_indexes(cone, ext.rel_id, &mut store);
+    Ok(Some(Arc::new(SharedGlobalRel { cols: ext.cols.clone(), syms, store })))
 }
 
 /// Builds or retrieves the cross-chunk shared read-only `SharedGlobalRel` for an `ExtRows::Global` external.
@@ -505,8 +646,27 @@ fn load_batch_externals(cone: &CompiledCone, call: &ExecCall<'_>) -> Result<Vec<
             }
             let strs = if unique_atoms.is_empty() { Vec::new() } else { (call.call.texts)(&unique_atoms)? };
             out.push(BatchExternal { rel_id: ext.rel_id, cols: ext.cols.clone(), strs, rows: ExtRows::ByDoc(map) });
+        } else if let Some(pc) = ext.path_col
+            && ndocs <= 4
+            && nrows >= 4_096
+        {
+            // 3a. Small incremental edit chunk: reuse warm cache if already built, else filter by the 1..4 doc paths
+            // in this batch instead of allocating a full-corpus `SharedGlobalRel`.
+            let shared = if let Some(hit) = find_cached_global_rel(cone, ext, src) {
+                Some(hit?)
+            } else {
+                build_path_filtered_global_rel(cone, ext, pc, src.as_ref(), call)?
+            };
+            if let Some(shared) = shared {
+                out.push(BatchExternal {
+                    rel_id: ext.rel_id,
+                    cols: ext.cols.clone(),
+                    strs: Vec::new(),
+                    rows: ExtRows::Global(shared),
+                });
+            }
         } else {
-            // 3. Shared read-only global external built ONCE across all chunks and workers!
+            // 3b. Shared read-only global external built ONCE across all chunks and workers!
             let shared = get_or_build_global_rel(cone, ext, Arc::clone(src), call)?;
             out.push(BatchExternal {
                 rel_id: ext.rel_id,
@@ -2753,5 +2913,33 @@ impl Executor for CompiledCone {
             }
         }
         Ok(())
+    }
+}
+
+/// Thin `Arc<CompiledCone>` wrapper implementing `Executor` so `COMPILED_CACHE` retains a handle for
+/// releasing idle `worker_pool` / dead `global_cache` entries between phases and runs.
+pub(super) struct ArcCone(pub Arc<CompiledCone>);
+
+impl Executor for ArcCone {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn version(&self) -> u32 {
+        self.0.version()
+    }
+    fn relations(&self) -> &'static [(&'static str, u64)] {
+        self.0.relations()
+    }
+    fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
+        self.0.exits()
+    }
+    fn reads(&self) -> &'static [&'static str] {
+        self.0.reads()
+    }
+    fn run(&self, call: &ExecCall<'_>) -> Result<Arc<dyn Any + Send + Sync>, String> {
+        self.0.run(call)
+    }
+    fn rows(&self, batch: &Batch, value: &(dyn Any + Send + Sync), exit: usize, out: &mut FormRows) -> Result<(), String> {
+        self.0.rows(batch, value, exit, out)
     }
 }
