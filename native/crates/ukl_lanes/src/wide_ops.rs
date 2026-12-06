@@ -79,6 +79,43 @@ pub mod scalar {
         n
     }
 
+    pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let mut total = 0usize;
+        for (w, chunk) in src.chunks(64).enumerate() {
+            let mut m = 0u64;
+            for (j, &b) in chunk.iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let mut total = 0usize;
+        for (w, chunk) in src.chunks(64).enumerate() {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in chunk.iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let next_off = (w + 1) * 64;
+            let next_nl = (nl >> 1) | (u64::from(next_off < n && src[next_off] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
     pub fn fma_f32(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
         for i in 0..dst.len() {
             dst[i] = a[i] * b[i] + c[i];
@@ -253,6 +290,94 @@ pub mod neon {
         while i < n {
             total += u64::from(src[i].count_ones());
             i += 1;
+        }
+        total
+    }
+
+    #[inline(always)]
+    unsafe fn pack64(m0: uint8x16_t, m1: uint8x16_t, m2: uint8x16_t, m3: uint8x16_t, place: uint8x16_t) -> u64 {
+        unsafe {
+            let ab = vpaddq_u8(vandq_u8(m0, place), vandq_u8(m1, place));
+            let cd = vpaddq_u8(vandq_u8(m2, place), vandq_u8(m3, place));
+            let s = vpaddq_u8(ab, cd);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s))
+        }
+    }
+
+    pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let n = src.len();
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let vn = vdupq_n_u8(needle);
+            while i + 64 <= n {
+                let p = src.as_ptr().add(i);
+                let m = pack64(
+                    vceqq_u8(vld1q_u8(p), vn),
+                    vceqq_u8(vld1q_u8(p.add(16)), vn),
+                    vceqq_u8(vld1q_u8(p.add(32)), vn),
+                    vceqq_u8(vld1q_u8(p.add(48)), vn),
+                    place,
+                );
+                out_masks[w] = m;
+                total += m.count_ones() as usize;
+                i += 64;
+                w += 1;
+            }
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let n = src.len();
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let vlf = vdupq_n_u8(b'\n');
+            let vcr = vdupq_n_u8(b'\r');
+            while i + 64 <= n {
+                let p = src.as_ptr().add(i);
+                let (v0, v1, v2, v3) = (vld1q_u8(p), vld1q_u8(p.add(16)), vld1q_u8(p.add(32)), vld1q_u8(p.add(48)));
+                let nl = pack64(vceqq_u8(v0, vlf), vceqq_u8(v1, vlf), vceqq_u8(v2, vlf), vceqq_u8(v3, vlf), place);
+                let cr = pack64(vceqq_u8(v0, vcr), vceqq_u8(v1, vcr), vceqq_u8(v2, vcr), vceqq_u8(v3, vcr), place);
+                let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+                let m = nl | (cr & !next_nl);
+                out_masks[w] = m;
+                total += m.count_ones() as usize;
+                i += 64;
+                w += 1;
+            }
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
         }
         total
     }
@@ -507,6 +632,140 @@ pub mod x86_wide {
         total
     }
 
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn find_eq_masks_u8_avx512(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let vneedle = _mm512_set1_epi8(needle as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let m = _mm512_cmpeq_epi8_mask(v, vneedle);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw")]
+    pub unsafe fn find_crlf_masks_u8_avx512(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let vlf = _mm512_set1_epi8(b'\n' as i8);
+        let vcr = _mm512_set1_epi8(b'\r' as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v = unsafe { _mm512_loadu_si512(src.as_ptr().add(i).cast()) };
+            let nl = _mm512_cmpeq_epi8_mask(v, vlf);
+            let cr = _mm512_cmpeq_epi8_mask(v, vcr);
+            let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn find_eq_masks_u8_avx2(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+        let n = src.len();
+        let vneedle = _mm256_set1_epi8(needle as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v0 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i).cast()) };
+            let v1 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i + 32).cast()) };
+            let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vneedle)) as u32 as u64;
+            let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vneedle)) as u32 as u64;
+            let m = m0 | (m1 << 32);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut m = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == needle {
+                    m |= 1u64 << j;
+                }
+            }
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn find_crlf_masks_u8_avx2(out_masks: &mut [u64], src: &[u8]) -> usize {
+        let n = src.len();
+        let vlf = _mm256_set1_epi8(b'\n' as i8);
+        let vcr = _mm256_set1_epi8(b'\r' as i8);
+        let mut total = 0usize;
+        let mut w = 0usize;
+        let mut i = 0usize;
+        while i + 64 <= n {
+            let v0 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i).cast()) };
+            let v1 = unsafe { _mm256_loadu_si256(src.as_ptr().add(i + 32).cast()) };
+            let nl = (_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vlf)) as u32 as u64)
+                | ((_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vlf)) as u32 as u64) << 32);
+            let cr = (_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, vcr)) as u32 as u64)
+                | ((_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, vcr)) as u32 as u64) << 32);
+            let next_nl = (nl >> 1) | (u64::from(i + 64 < n && src[i + 64] == b'\n') << 63);
+            let m = nl | (cr & !next_nl);
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+            i += 64;
+            w += 1;
+        }
+        if i < n {
+            let mut nl = 0u64;
+            let mut cr = 0u64;
+            for (j, &b) in src[i..].iter().enumerate() {
+                if b == b'\n' {
+                    nl |= 1u64 << j;
+                } else if b == b'\r' {
+                    cr |= 1u64 << j;
+                }
+            }
+            let m = nl | (cr & !(nl >> 1));
+            out_masks[w] = m;
+            total += m.count_ones() as usize;
+        }
+        total
+    }
+
     #[target_feature(enable = "avx512f")]
     pub unsafe fn fma_f32_avx512(dst: &mut [f32], a: &[f32], b: &[f32], c: &[f32]) {
         let n = dst.len();
@@ -599,6 +858,60 @@ pub fn count_eq_u8(src: &[u8], needle: u8) -> usize {
     }
     #[cfg(not(target_arch = "aarch64"))]
     scalar::count_eq_u8(src, needle)
+}
+
+/// Bulk 64-byte equality bitmask scanner (`A3`): writes one `u64` bitmask per 64 bytes of `src`
+/// (tail bits past `src.len()` are 0) and returns the total count of matching bytes.
+/// Dispatches to 512-bit Apple SME2 (`svcmpeq_n_u8` + `svaddp`), AVX-512BW (`_mm512_cmpeq_epi8_mask`),
+/// AVX2 (`_mm256_movemask_epi8`), or scalar fallback.
+pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize {
+    assert!(out_masks.len() >= src.len().div_ceil(64));
+    if src.is_empty() {
+        return 0;
+    }
+    #[cfg(ukl_sme2)]
+    if src.len() >= 1024 && crate::matrix::sme2_available() {
+        return unsafe { crate::matrix::sme2::ukl_sme2_find_eq_masks_u8(out_masks.as_mut_ptr(), src.as_ptr(), src.len(), needle) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            return unsafe { x86_wide::find_eq_masks_u8_avx512(out_masks, src, needle) };
+        }
+        if crate::x86::avx2() {
+            return unsafe { x86_wide::find_eq_masks_u8_avx2(out_masks, src, needle) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return neon::find_eq_masks_u8(out_masks, src, needle);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::find_eq_masks_u8(out_masks, src, needle)
+}
+
+/// Bulk 64-byte LF/CRLF line-terminator bitmask scanner (`A3`): single-pass `\n` + `\r` (excluding `\r`
+/// immediately followed by `\n`) into one `u64` bitmask per 64 bytes of `src`, returning total line-end count.
+pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
+    assert!(out_masks.len() >= src.len().div_ceil(64));
+    if src.is_empty() {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::x86::avx512() {
+            return unsafe { x86_wide::find_crlf_masks_u8_avx512(out_masks, src) };
+        }
+        if crate::x86::avx2() {
+            return unsafe { x86_wide::find_crlf_masks_u8_avx2(out_masks, src) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return neon::find_crlf_masks_u8(out_masks, src);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    scalar::find_crlf_masks_u8(out_masks, src)
 }
 
 /// Elementwise fused multiply-add: `dst[i] = a[i] * b[i] + c[i]`.
