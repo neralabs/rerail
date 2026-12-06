@@ -427,11 +427,13 @@ impl<'a> P<'a> {
             while self.kind_at(j) == T::Dot && self.kind_at(j + 1) == T::Name {
                 j += 2;
             }
-            if self.kind_at(j) == T::RParen && !matches!(self.word_at(j - 1), w::TYPE_T | w::PROTOCOL_T) {
-                let u = self.open_field(K::UserType, f::NAME);
-                self.ident_as(K::TypeIdentifier, f::NONE)?;
-                self.close(u);
-                return Ok(());
+            if !matches!(self.word_at(j - 1), w::TYPE_T | w::PROTOCOL_T) {
+                if matches!(self.kind_at(j), T::RParen | T::Eof | T::Semi) {
+                    let u = self.open_field(K::UserType, f::NAME);
+                    self.ident_as(K::TypeIdentifier, f::NONE)?;
+                    self.close(u);
+                    return Ok(());
+                }
             }
         }
         self.ty_f(f::TYPE)
@@ -443,17 +445,18 @@ impl<'a> P<'a> {
         let t = self.tok();
         let next = self.peek_at(1);
         if next.start == t.end && matches!(next.kind, T::Question | T::Bang) {
+            // `OP_ILLEGAL_TERMINATORS[AS_QUEST/AS_BANG] == OPERATOR_SYMBOLS` in `tree-sitter-swift`.
+            if crate::lex::op_symbol(self.src.get(next.end as usize).copied().unwrap_or(0)) {
+                return self.refuse();
+            }
             self.bump()?;
             self.bump()?;
             let k = if next.kind == T::Question { K::TAsQuestion } else { K::TAsBang };
             self.t.token(k, f::NONE, t.start, next.end);
         } else if next.start == t.end && matches!(next.kind, T::QQ | T::Custom) && matches!(self.src[next.start as usize], b'?' | b'!') {
-            // `as?` before an operator: the operator's first character is the `as`'s.
-            self.bump()?;
-            self.split_at(0, T::Question, 1);
-            self.bump()?;
-            let k = if self.src[next.start as usize] == b'?' { K::TAsQuestion } else { K::TAsBang };
-            self.t.token(k, f::NONE, t.start, next.start + 1);
+            // `as?` / `as!` followed immediately by another operator symbol (`as?//`, `as??`)
+            // fails `OP_ILLEGAL_TERMINATORS` in `tree-sitter-swift`; refuse to tree-sitter.
+            return self.refuse();
         } else {
             self.tk(K::TAs)?;
         }
@@ -663,7 +666,16 @@ impl<'a> P<'a> {
                         {
                             return self.refuse();
                         }
-                        w::CONSUME | w::COPY | w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
+                        w::CONSUME | w::COPY
+                            if !self.peek_at(1).nl
+                                && !matches!(
+                                    self.kind_at(1),
+                                    T::Eof | T::Semi | T::RParen | T::RBracket | T::RBrace | T::Comma | T::Colon
+                                ) =>
+                        {
+                            return self.refuse();
+                        }
+                        w::UNSAFE | w::DISCARD if self.kind_at(1) == T::Name && !self.peek_at(1).nl => {
                             return self.refuse();
                         }
                         _ => {}

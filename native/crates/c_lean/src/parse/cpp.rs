@@ -843,26 +843,38 @@ impl<'a> P<'a> {
     /// `angle_end`, and whether its token is a `>>` closing an inner list too (so what follows the
     /// `>>` follows this list).
     pub(super) fn angle_scan(&mut self, k: usize) -> Option<(usize, bool)> {
+        self.angle_scan_depth(k).0
+    }
+
+    /// `angle_scan`, together with the maximum `<` depth reached at bracket depth 0.
+    pub(super) fn angle_scan_depth(&mut self, k: usize) -> (Option<(usize, bool)>, u16) {
         // Open `<`s at each bracket depth: inside brackets, a `>` closes one there or compares.
         let mut angles = [0u16; 16];
+        let mut max_angles = 0u16;
         let mut depth = 0usize;
         let mut j = k;
         loop {
             match self.kind_at(j) {
-                T::Lt => angles[depth] = angles[depth].checked_add(1)?,
+                T::Lt => {
+                    let Some(next) = angles[depth].checked_add(1) else { return (None, max_angles) };
+                    angles[depth] = next;
+                    if depth == 0 && next > max_angles {
+                        max_angles = next;
+                    }
+                }
                 T::Gt
                     if angles[depth] > 0 => {
                         angles[depth] -= 1;
                         if depth == 0 && angles[0] == 0 {
-                            return Some((j, false));
+                            return (Some((j, false)), max_angles);
                         }
                     }
                 T::GtGt => {
                     if depth == 0 {
                         match angles[0] {
-                            0 => return None,
-                            1 => return Some((j, false)),
-                            2 => return Some((j, true)),
+                            0 => return (None, max_angles),
+                            1 => return (Some((j, false)), max_angles),
+                            2 => return (Some((j, true)), max_angles),
                             _ => angles[0] -= 2,
                         }
                     } else {
@@ -872,17 +884,17 @@ impl<'a> P<'a> {
                 T::LParen | T::LBracket => {
                     depth += 1;
                     if depth == angles.len() {
-                        return None;
+                        return (None, max_angles);
                     }
                     angles[depth] = 0;
                 }
                 T::RParen | T::RBracket => {
                     if depth == 0 {
-                        return None;
+                        return (None, max_angles);
                     }
                     depth -= 1;
                 }
-                T::Semi | T::LBrace | T::RBrace | T::Eof | T::Directive => return None,
+                T::Semi | T::LBrace | T::RBrace | T::Eof | T::Directive => return (None, max_angles),
                 _ => {}
             }
             j += 1;
@@ -1052,12 +1064,19 @@ impl<'a> P<'a> {
                 Ok(n)
             }
             T::Name if !self.reserved(t.word) || role == Role::Field || is_primitive(t.word) || super::decl::is_sized_word(t.word) => {
-                if role != Role::Type && self.kind_at(1) == T::Lt
-                    && let Some((e, true)) = self.angle_scan(1)
-                    && self.kind_at(e) == T::GtGt
-                    && self.kind_at(e + 1) == T::Star
-                {
-                    return self.refuse();
+                if role != Role::Type && self.kind_at(1) == T::Lt {
+                    let (scan, max_angles) = self.angle_scan_depth(1);
+                    if let Some((e, true)) = scan
+                        && self.kind_at(e) == T::GtGt
+                        && self.kind_at(e + 1) == T::Star
+                    {
+                        return self.refuse();
+                    }
+                    // An unbalanced `<` chain reaching depth >= 3 (`*stcc_ast<A<B<C>*>(p)`)
+                    // overflows tree-sitter-cpp's 6-version GLR stack and prunes the comparison branch.
+                    if scan.is_none() && max_angles >= 3 {
+                        return self.refuse();
+                    }
                 }
                 let templ = self.kind_at(1) == T::Lt && (role == Role::Type && self.angle_end(1).is_some() || self.template_args_ahead(1));
                 let (leaf, kind) = match role {
