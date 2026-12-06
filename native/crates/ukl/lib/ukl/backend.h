@@ -930,6 +930,7 @@ UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
 #endif
 
+
 // The same atomics on a coherent word (`UKL_COHERENT`): an atomic is served where the word's writes meet already.
 // Overloads in C++ backends whose coherent memory is a qualifier of its own: Metal's `coherent(device)`, and CUDA's
 // (and HIP's) `volatile`, which C++ does not drop on its own (a join program's worker, decision 0603, did not compile

@@ -6,6 +6,14 @@
 //! refuses anything else, naming the node, the first by node order. K0 computes nothing: a call is read as a step
 //! of its function, which the executor runs.
 //!
+//! `match("re", s)` and `match_all("re", s)` over a text (R13 T7, the *R13 Regexes and Semver* page §7) are atoms of
+//! those relations, whose named groups bind the rule's variables of the same names (decision 0054 §2): each group
+//! with a variable of its name in the clause is one more argument, after those written, at its place among the
+//! pattern's named groups (`functions::rx`), the first such variable its term. A negated one binds nothing. Over a
+//! node or span (`match_all("re", n, m)`, `match_group`) a match is a read of the document's tape, R15's: refused. A
+//! pattern with a backreference (`\1`) is refused, negated or not: banned, its rule says it in Datalog (§7b).
+//! l0 calls no regex, so its rules read none (as they read no hint).
+//!
 //! A hint's rule is the clause above it, past the hints between: a walk back over the statements before it. The rules
 //! of `bootstrap-l0.rerail` do not read hints (without arithmetic they cannot say "the statement before"); l0 has none,
 //! so P2 still reads P2.
@@ -41,7 +49,7 @@ use rerail_rr_syntax::tape::{FIELD_NAMES, Kind};
 pub type Refusal = (usize, &'static str);
 
 /// Why a document is not K0, by the code control holds (`REFUSED_WHY`).
-pub const WHY: [&str; 19] = [
+pub const WHY: [&str; 21] = [
     "a string that does not unescape",
     "a number past an i64",
     "an argument that is no variable, string, number or `_` (not K0)",
@@ -61,6 +69,8 @@ pub const WHY: [&str; 19] = [
     "a function's call with no name",
     "an operation with no operator",
     "an operation with a side missing",
+    "a match over a node or span (a tape read: R15)",
+    "a pattern with a backreference (banned: a rule says it in Datalog, the R13 page §7b)",
 ];
 
 /// The document's statements, the pass's items, in node order.
@@ -86,6 +96,39 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
     let text = |n: usize| i64::from(syms::text(syms, n));
     let (atom, not, cmp, fun) = (name("atom"), name("not"), name("cmp"), name("fn"));
     let (shape, after, bound) = (name("shape"), name("after"), name("bound"));
+    let (mat, mall, mgroup) = (name("match"), name("match_all"), name("match_group"));
+    let counted = |list: Option<usize>| list.map_or(0, |l| t.children(l).filter(|&a| t.counted(a)).count());
+    // A regex relation's atom `a` of `rel`: refused over a node or span; else, positive, each named group of its
+    // pattern with a variable of its name in clause `c` an argument of step `k` past the `n` written.
+    let regex = |c: usize, k: i64, a: usize, rel: i64, pos: bool, put: &mut dyn FnMut(usize, &[i64])| -> Result<(), Refusal> {
+        let list = field(a, "arguments");
+        let n = counted(list);
+        if rel != 0 && (rel == mgroup || rel == mall && n == 3) {
+            return Err((a, "a match over a node or span (a tape read: R15)"));
+        }
+        let Some(p) = list.and_then(|l| t.children(l).find(|&x| t.counted(x))).and_then(|x| t.string(x)) else { return Ok(()) };
+        if rel != 0 && (rel == mat || rel == mall) {
+            let mut g = crate::functions::rx::GroupOf::new(b"");
+            p.each_utf8(|b| b.iter().for_each(|&b| g.feed(b)));
+            if g.backreference() {
+                return Err((a, WHY[20]));
+            }
+        }
+        if !pos || rel == 0 || (rel != mat && rel != mall) {
+            return Ok(());
+        }
+        // Each variable of the clause read against the pattern, O(|p|); one a group names, the first of its name.
+        // O(variables × |p| + groups × the clause's nodes).
+        let var = |u: usize| t.node(u).0 == Kind::Variable as u16;
+        for v in (c + 1..t.subtree_end(c)).filter(|&v| var(v)) {
+            let mut g = crate::functions::rx::GroupOf::new(t.text(v).as_bytes());
+            p.each_utf8(|b| b.iter().for_each(|&b| g.feed(b)));
+            if let Some(o) = g.found().filter(|_| !(c + 1..v).any(|u| var(u) && text(u) == text(v))) {
+                put(2, &[d, c as i64, k, -1, n as i64 + i64::from(o), v as i64]);
+            }
+        }
+        Ok(())
+    };
     // A term: what it is, by its node.
     let term = |n: usize, put: &mut dyn FnMut(usize, &[i64])| -> Result<(), Refusal> {
         let (k, _, _) = t.node(n);
@@ -165,7 +208,9 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
             let i = i as i64;
             let lk = t.node(l).0;
             if lk == Kind::Atom as u16 {
-                put(1, &[d, c as i64, i, -1, atom, relation(l)?]);
+                let rel = relation(l)?;
+                put(1, &[d, c as i64, i, -1, atom, rel]);
+                regex(c, i, l, rel, true, put)?;
                 if let Some(list) = field(l, "arguments") {
                     args(c, i, list, put)?;
                 }
@@ -174,7 +219,9 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
                 if t.node(o).0 != Kind::Atom as u16 {
                     return Err((o, "a negation of no atom (not K0)"));
                 }
-                put(1, &[d, c as i64, i, -1, not, relation(o)?]);
+                let rel = relation(o)?;
+                put(1, &[d, c as i64, i, -1, not, rel]);
+                regex(c, i, o, rel, false, put)?;
                 if let Some(list) = field(o, "arguments") {
                     args(c, i, list, put)?;
                 }

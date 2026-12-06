@@ -93,26 +93,6 @@ fn a_ukl_version_checked_in(gpu: &Gpu) {
     assert_eq!(got, vec![want], "run_on ran the device's version");
 }
 
-/// Each delta operation's header (`ukl/delta/`), after what every version's source starts with (`program_text`: the
-/// descriptor table's reads, `PRELUDE`) and `<ukl/delta/op.h>`, is OpenCL C 1.2: the library's OpenCL gate (decision
-/// 0440 §3.5, `rerail-ukl`'s `every_library_header_is_opencl_c_1_2`) for the headers whose includer is this crate's.
-#[test]
-fn the_delta_headers_are_opencl_c_1_2() {
-    use rerail_ukl::{Backend, Preprocess};
-    for width in ["32u", "8u", "1u"] {
-        for (name, _) in rerail_ukl::LIBRARY.iter().filter(|(n, _)| n.starts_with("ukl/delta/")) {
-            let main = "/mem/delta.cl";
-            let text = super::program_text(&format!("#include <ukl/delta/op.h>\n#include <{name}>\n"), super::GROUP);
-            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).file(main, text).run(main).unwrap_or_else(|e| panic!("{e}"));
-            let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("{name} at width {width}"), &src) else {
-                eprintln!("no clang here: the delta headers preprocessed for OpenCL, not compiled");
-                return;
-            };
-            checked.unwrap_or_else(|e| panic!("not OpenCL C 1.2: {e}"));
-        }
-    }
-}
-
 #[test]
 fn a_ukl_version_is_checked_against_its_twin_on_the_device() {
     device();
@@ -924,4 +904,60 @@ fn the_ladder_holds_on_the_device_or_mixed() {
             grid_case(&mut bench, atoms, rung, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
+}
+
+/// The delta operations' headers (`ukl/delta/`): a delta program includes them after its backend, its descriptor
+/// reads and its kernels' argument types (`program_text`), so each is checked there, as `rerail-ukl` checks the
+/// headers that stand alone.
+fn delta_headers() -> impl Iterator<Item = &'static str> {
+    rerail_ukl::LIBRARY.iter().map(|(n, _)| *n).filter(|n| n.starts_with("ukl/delta/"))
+}
+
+/// A program that includes header `name`, for a device of `group` threads a group.
+fn delta_header_program(name: &str, group: u32) -> String {
+    rerail_delta_exec::ukl::program_text(&format!("#include <{name}>\n"), group)
+}
+
+/// Each delta header in its program, on every backend, preprocesses as clang preprocesses it.
+#[test]
+fn every_delta_header_preprocesses_as_clang_does_in_its_program() {
+    use rerail_ukl::Backend;
+    use rerail_ukl::check::{BACKENDS, same_as_clang};
+    let tmp = std::env::temp_dir().join(format!("rerail-delta-pp-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for backend in BACKENDS {
+        // The CPU's group is one SIMD group (`program_text`).
+        let group = if matches!(backend, Backend::Cpu | Backend::Vec) { 32 } else { rerail_delta_exec::ukl::GPU_GROUP };
+        for name in delta_headers() {
+            let file = tmp.join(format!("{}.ukl", name.replace('/', "_")));
+            std::fs::write(&file, delta_header_program(name, group)).unwrap();
+            same_as_clang(backend, file.to_str().unwrap(), 300);
+        }
+    }
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+/// The OpenCL gate (decision 0440 §3.5) for each delta header in its program: OpenCL C 1.2 that clang's front end
+/// accepts, with the SIMD group emulated (width 32), and at widths 8 and 1.
+#[test]
+fn every_delta_header_is_opencl_c_1_2_in_its_program() {
+    use rerail_ukl::check::opencl_accepts;
+    use rerail_ukl::{Backend, Preprocess};
+    let tmp = std::env::temp_dir().join(format!("rerail-delta-cl-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for width in ["32u", "8u", "1u"] {
+        for name in delta_headers() {
+            let text = delta_header_program(name, rerail_delta_exec::ukl::GPU_GROUP);
+            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).file("/mem/main", text).run("/mem/main").unwrap_or_else(|e| panic!("{name}: {e}"));
+            match opencl_accepts(&src, &tmp.join(format!("{}.cl", name.replace('/', "_")))) {
+                None => {
+                    std::eprintln!("no clang here: {name} preprocessed for OpenCL, not compiled");
+                    return;
+                }
+                Some(Err(e)) => panic!("{name} at width {width} is not OpenCL C 1.2 in its program:\n{e}"),
+                Some(Ok(())) => {}
+            }
+        }
+    }
+    std::fs::remove_dir_all(&tmp).ok();
 }

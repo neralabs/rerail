@@ -3,6 +3,7 @@
 // `k0_pass`, the walk of every document's statements into K-form's δ runs.
 #include <ukl/delta/docs.h>
 #include <ukl/delta/rr.h>
+#include <ukl/delta/rx.h>
 #include <ukl/delta/atoms.h>
 #include <ukl/delta/runs.h>
 #include <ukl/delta/parts.h>
@@ -197,7 +198,7 @@ UKL_INLINE void k0_put(UKL_PRIVATE Put* o, uint32_t r, int64_t a, int64_t b, int
 // symbols; control and the statement's place in its list (a hint's rule is found back along it).
 typedef struct Walk {
     Rr r;
-    int64_t d, atom, not_, cmp, fun, eq, shape, after, bound;
+    int64_t d, atom, not_, cmp, fun, eq, shape, after, bound, mat, mall, mgroup;
     CBlk ctl;
     uint32_t nd, item, doc;
 } Walk;
@@ -239,21 +240,48 @@ UKL_INLINE uint32_t k0_relation(UKL_PRIVATE const Walk* w, uint32_t n, UKL_PRIVA
     return OK;
 }
 
+// A regex relation's atom `a` of `rel`, step `k` of clause `c` (`k0::statement`'s `regex`): refused over a node or
+// span; else, positive, each named group of its pattern with a variable of its name in the clause an argument past
+// those written, the first such variable its term. O(variables × |p| + groups × the clause's nodes).
+UKL_INLINE uint32_t k0_regex(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t k, uint32_t a, int64_t rel, bool pos, UKL_PRIVATE uint32_t* bad) {
+    UKL_PRIVATE const Rr* r = &w->r;
+    uint32_t list = rr_child(r, a, FIELD_ARGUMENTS), n = 0u, first = NONE;
+    if (list != NONE) RR_CHILDREN(r, list, x) if (rr_counted(r, x)) { if (n == 0u) first = x; n++; }
+    if (rel != 0 && (rel == w->mgroup || (rel == w->mall && n == 3u))) REFUSE(a, 19u);
+    Text p;
+    if (first == NONE || !rr_string(r, first, &p)) return OK;
+    if (rel != 0 && (rel == w->mat || rel == w->mall) && rx_backreference(p)) REFUSE(a, 20u);
+    if (!pos || rel == 0 || (rel != w->mat && rel != w->mall)) return OK;
+    uint32_t end = clif_tape_end_of(r->tape, r->v, r->tape, c);
+    for (uint32_t v = c + 1u; v < end; v++) {
+        if (rr_kind(r, v) != KIND_VARIABLE) continue;
+        uint32_t g = rx_group_of(p, rr_text(r, v));
+        if (g == NONE) continue;
+        // The first variable of its name in the clause.
+        bool seen = false;
+        for (uint32_t u = c + 1u; u < v && !seen; u++) seen = rr_kind(r, u) == KIND_VARIABLE && k0_text(w, u) == k0_text(w, v);
+        if (!seen) PUT(2u, w->d, c, k, -1, (int64_t)(n + g), v);
+    }
+    return OK;
+}
+
 // An atom's or a negated atom's step `i` of clause `c` (`kind`: its step kind's symbol), and its arguments.
 UKL_INLINE uint32_t k0_atom(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint32_t c, int32_t i, int64_t kind, uint32_t a, UKL_PRIVATE uint32_t* bad) {
     int64_t rel;
     TRY(k0_relation(w, a, &rel, bad));
     PUT(1u, w->d, c, i, -1, kind, rel);
+    TRY(k0_regex(w, o, c, i, a, rel, kind == w->atom, bad));
     uint32_t list = rr_child(&w->r, a, FIELD_ARGUMENTS);
     return list == NONE ? OK : k0_args(w, o, c, i, list, bad);
 }
 
 // The UKL version's control, past the twin's header (its facts read only the refusal and what was placed): the step
-// kinds' symbols and a hint's setting's and waits' (6 words), `fn`'s and `=`'s (2 words), each document's statements (one word a
+// kinds' symbols and a hint's setting's and waits' (6 words), `fn`'s and `=`'s (2 words), the regex relations' (3 words,
+// then one unused), each document's statements (one word a
 // document) and their total, then each statement's places by relation (`R` words a statement), then each statement's
 // document and node (2 words).
 #define K0_KINDS_AT K0_PLACES_AT
-#define K0_DOCN_AT (K0_PLACES_AT + 32u)
+#define K0_DOCN_AT (K0_PLACES_AT + 48u)
 
 UKL_INLINE CBlk k0_docs(DT t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
 UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
@@ -403,6 +431,9 @@ UKL_INLINE uint32_t k0_item(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL c
     w->shape = (int64_t)U32(control, K0_KINDS_AT + 12u);
     w->after = (int64_t)U32(control, K0_KINDS_AT + 16u);
     w->bound = (int64_t)U32(control, K0_KINDS_AT + 20u);
+    w->mat = (int64_t)U32(control, K0_KINDS_AT + 32u);
+    w->mall = (int64_t)U32(control, K0_KINDS_AT + 36u);
+    w->mgroup = (int64_t)U32(control, K0_KINDS_AT + 40u);
     w->ctl = (CBlk)control;
     w->nd = nd;
     w->item = item;
@@ -410,9 +441,16 @@ UKL_INLINE uint32_t k0_item(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL c
     return STMT(control, item, 1u);
 }
 
-// `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the step
-// kinds' symbols and a hint's setting's and waits' (the language's last seven names: `shape`, `after`, `bound`, then
-// `intern::STEP_KINDS`; 0 for none), the step kinds' first and `fn` past the waits; and `=`'s.
+// The symbol of the chain block's name `k` (`chains::CHAIN_NAMES`, then the step kinds), found in the atoms; 0 for none.
+UKL_INLINE uint32_t k0_name(Atoms atoms, CBlk lang, uint32_t k) {
+    Text x = rr_lang_name(lang, rr_lang_names(lang) - CH_NAMES + k);
+    uint32_t id = atoms_find(atoms, x, atom_hash(x));
+    return id == NONE ? 0u : id;
+}
+
+// `docs`: a threadgroup a document, its nodes a lane each, its statements counted. The first group finds the names
+// the walk compares, by the chain block's places of them: the step kinds (`atom`, `not`, `cmp`), a hint's setting
+// and waits (`shape`, `after`, `bound`), `fn`, `=`, and the regex relations.
 DELTA_COUNT(k0_pass_docs_items) { return docs_len(k0_docs(t, p)); }
 DELTA_GROUPS(k0_pass_docs)
 {
@@ -421,15 +459,18 @@ DELTA_GROUPS(k0_pass_docs)
     if (!REACH(K0_CONTROL, k0_places(nd))) return;
     if (k == 0u && lid == 0u) {
         Atoms atoms = atoms_of(SLOT(K0_ATOMS));
-        for (uint32_t j = 0u; j < 7u; j++) {
-            Text x = rr_lang_name(lang, rr_lang_names(lang) - 7u + j);
-            uint32_t id = atoms_find(atoms, x, atom_hash(x));
-            U32(control, K0_KINDS_AT + 4u * (j == 6u ? 6u : (j + 3u) % 6u)) = id == NONE ? 0u : id;
-        }
-        // `=`, a function's call's comparison: the chain block's names' `CH_N_EQ`.
-        Text eq = rr_lang_name(lang, rr_lang_names(lang) - CH_NAMES + CH_N_EQ);
-        uint32_t eid = atoms_find(atoms, eq, atom_hash(eq));
-        U32(control, K0_KINDS_AT + 28u) = eid == NONE ? 0u : eid;
+        U32(control, K0_KINDS_AT) = k0_name(atoms, lang, CH_N_NOT - 1u);
+        U32(control, K0_KINDS_AT + 4u) = k0_name(atoms, lang, CH_N_NOT);
+        U32(control, K0_KINDS_AT + 8u) = k0_name(atoms, lang, CH_N_CMP);
+        U32(control, K0_KINDS_AT + 12u) = k0_name(atoms, lang, CH_N_SHAPE);
+        U32(control, K0_KINDS_AT + 16u) = k0_name(atoms, lang, CH_N_AFTER);
+        U32(control, K0_KINDS_AT + 20u) = k0_name(atoms, lang, CH_N_BOUND);
+        U32(control, K0_KINDS_AT + 24u) = k0_name(atoms, lang, CH_N_FN);
+        // `=`, a function's call's comparison.
+        U32(control, K0_KINDS_AT + 28u) = k0_name(atoms, lang, CH_N_EQ);
+        U32(control, K0_KINDS_AT + 32u) = k0_name(atoms, lang, CH_N_MATCH);
+        U32(control, K0_KINDS_AT + 36u) = k0_name(atoms, lang, CH_N_MATCH_ALL);
+        U32(control, K0_KINDS_AT + 40u) = k0_name(atoms, lang, CH_N_MATCH_GROUP);
     }
     Rr r = k0_doc(t, docs, lang, k);
     uint32_t n = 0u, nodes = k0_nodes(t, docs, k);

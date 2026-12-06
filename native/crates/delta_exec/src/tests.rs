@@ -368,6 +368,78 @@ fn k0_pass_reads_a_functions_call() {
     }
 }
 
+/// `match` and `match_all` over a text (R13 T7): atoms of those relations, each named group of the pattern with a
+/// variable of its name in the clause one more argument past those written, at its place among the named groups, the
+/// clause's first variable of that name its term (`(?P<y>` as `(?<y>`; a group in a class or past an escape is none).
+/// A negated match binds nothing; a group no variable is named for is no argument.
+#[test]
+fn k0_pass_binds_a_matchs_named_groups() {
+    let mut fx = Fx::new();
+    let src = r#"pe(i, k, v) :- opt(i, b), match_all("\"(?<k>[a-z_]+)\": (?<v>-?[0-9]+|null)", b).
+h(x, y) :- t(s), match("(?<x>[a-z]+)=[(?<z>)]\\(?<w>)(?<u>.)(?P<y>[0-9]+)", s), !match("(?<x>q)", s).
+"#;
+    let doc = fx.doc(src, "rx.rerail");
+    let rows = fx.rows(&doc, 1).expect("a match over a text is K0");
+    let s = |x: &str| fx.s(x);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    let args = |rel: &str, kind: &str| -> Vec<std::collections::BTreeMap<i64, i64>> {
+        rows[1]
+            .iter()
+            .filter(|r| r[4] == s(kind) && r[5] == s(rel))
+            .map(|st| rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| (a[4], a[5])).collect())
+            .collect()
+    };
+    let all = args("match_all", "atom");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 3], "{all:?}");
+    assert_eq!((var(all[0][&1]), var(all[0][&2]), var(all[0][&3])), (Some(s("b")), Some(s("k")), Some(s("v"))));
+    // The head's `k` and `v`: the clause's first variables of their names.
+    let head: BTreeSet<i64> = rows[2].iter().filter(|a| a[2] == -1).map(|a| a[5]).collect();
+    assert!(head.contains(&all[0][&2]) && head.contains(&all[0][&3]), "{head:?} {all:?}");
+    let one = args("match", "atom");
+    assert_eq!(one.len(), 1);
+    // The named groups: x 0, u 1, y 2 (z is in a class, and `\(` an escaped parenthesis); u names no variable.
+    assert_eq!(one[0].keys().copied().collect::<Vec<_>>(), vec![0, 1, 2, 4], "{one:?}");
+    assert_eq!((var(one[0][&2]), var(one[0][&4])), (Some(s("x")), Some(s("y"))));
+    let neg = args("match", "not");
+    assert_eq!(neg.len(), 1);
+    assert_eq!(neg[0].keys().copied().collect::<Vec<_>>(), vec![0, 1], "a negated match binds nothing");
+    // The UKL check's document: read, not refused; `match_all`'s positions written, its group past them.
+    let doc = fx.doc(crate::ukl::K0_REGEX_DOC, "rx2.rerail");
+    let rows = fx.rows(&doc, 1).expect("the UKL case's matches are K0");
+    let (atom, mall) = (fx.s("atom"), fx.s("match_all"));
+    let keys = |st: &Vec<i64>| -> BTreeSet<i64> { rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| a[4]).collect() };
+    let mut alls: Vec<BTreeSet<i64>> = rows[1].iter().filter(|r| r[4] == atom && r[5] == mall).map(|r| keys(&r.to_vec())).collect();
+    alls.sort();
+    assert_eq!(alls, [(0..=3).collect(), (0..=5).collect()], "match_all's two steps: k and v past 2 arguments, c past 5");
+}
+
+/// A match over a node or span is a read of the document's tape (R15's): `match_all("re", n, m)` and `match_group`
+/// are refused, naming the atom.
+#[test]
+fn k0_pass_refuses_a_match_over_a_node() {
+    let mut fx = Fx::new();
+    for src in ["p(m) :- e(n), match_all(\"x\", n, m).\n", "p(g) :- e(n), !match_group(\"x\", n, \"g\", g).\n"] {
+        let doc = fx.doc(src, "span.rerail");
+        let e = fx.rows(&doc, 1).expect_err("a match over a node is R15's");
+        assert!(e.contains("R15"), "{e}");
+    }
+}
+
+/// A pattern with a backreference (a digit escaped, in a class or not) is refused, negated or not, naming it (the R13
+/// page §7b); an escaped backslash before a digit is none.
+#[test]
+fn k0_pass_refuses_a_backreference() {
+    let mut fx = Fx::new();
+    for src in [r#"p(s) :- t(s), match("(?s).*(.).*\\1.*", s)."#, r#"p(s) :- t(s), !match_all("[a\\0]", s)."#, r#"p(c) :- t(s), match_all("(?<c>x)\\9", s)."#] {
+        let doc = fx.doc(&format!("{src}\n"), "backref.rerail");
+        let e = fx.rows(&doc, 1).expect_err("a backreference is banned");
+        assert!(e.contains("backreference") && e.contains("§7b"), "{src}: {e}");
+    }
+    let doc = fx.doc(r#"p(s) :- t(s), match("\\\\1[a1]", s)."#, "escaped.rerail");
+    fx.rows(&doc, 1).expect("an escaped backslash, then a digit, is no backreference");
+}
+
 /// `bootstrap-l0.rerail` is K0: the pass reads every rule of it, and each writes a K-form relation.
 #[test]
 fn l0_is_k0() {

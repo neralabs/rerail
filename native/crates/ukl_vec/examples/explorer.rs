@@ -249,12 +249,13 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
 #[derive(Clone, Copy)]
 enum RunArg {
     In(usize, u32),
+    F16(usize),
     Out(usize),
     Words(&'static [u32]),
 }
 
 /// Each kernel the page runs as wasm (`run` in the data): its groups of one SIMD group (32 threads, the group Rust's)
-/// and its arguments. `follow` reads the tape's block rows and `tile_mma`'s Rust is refused: neither runs.
+/// and its arguments. `follow` reads the tape's block rows (bound externally via `UKL_BLOCKS3`).
 const RUNS: &[(&str, u32, &[RunArg])] = {
     use RunArg::*;
     &[
@@ -266,8 +267,18 @@ const RUNS: &[(&str, u32, &[RunArg])] = {
         ("group_sum", 8, &[In(256, 1000), Out(8)]),
         ("simd_scan", 8, &[In(256, 1000), Out(256), Out(8)]),
         ("tg_histogram", 8, &[In(256, 64), Out(64)]),
+        ("tile_mma", 1, &[Words(&[16]), F16(128), F16(128), Out(256)]),
     ]
 };
+
+/// Two exact dyadic IEEE 754 binary16 values (`-1.0, -0.5, 0.0, 0.5, 1.0, 1.5`) packed into one `u32`
+/// so 16-element f16 dot products are bit-exact across interpreter, WASM SIMD, and WebGPU WGSL.
+fn pattern_f16_pair(i: usize) -> u32 {
+    const H: [u32; 6] = [0xBC00, 0xB800, 0x0000, 0x3800, 0x3C00, 0x3E00];
+    let lo = H[(pattern(2 * i, 6)) as usize];
+    let hi = H[(pattern(2 * i + 1, 6)) as usize];
+    lo | (hi << 16)
+}
 
 /// Word `i` of a run's input below `m`: a fixed pattern (a multiplicative hash's high bits).
 fn pattern(i: usize, m: u32) -> u32 {
@@ -285,6 +296,7 @@ fn interpreted(p: &rerail_ukl_vec::lower::Program, k: &vector::Kernel, spec: &(&
         .iter()
         .map(|a| match *a {
             RunArg::In(n, m) => (0..n).map(|i| pattern(i, m)).collect(),
+            RunArg::F16(n) => (0..n).map(pattern_f16_pair).collect(),
             RunArg::Out(n) => vec![0; n],
             RunArg::Words(w) => w.to_vec(),
         })
@@ -312,6 +324,7 @@ fn interpreted(p: &rerail_ukl_vec::lower::Program, k: &vector::Kernel, spec: &(&
         .iter()
         .map(|a| match *a {
             RunArg::In(n, m) => format!("{{\"in\":{}}}", words(&(0..n).map(|i| pattern(i, m)).collect::<Vec<_>>())),
+            RunArg::F16(n) => format!("{{\"in\":{}}}", words(&(0..n).map(pattern_f16_pair).collect::<Vec<_>>())),
             RunArg::Out(n) => format!("{{\"out\":{n}}}"),
             RunArg::Words(w) => format!("{{\"words\":{}}}", words(w)),
         })
@@ -744,187 +757,17 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Human-readable structural inspection of a directly emitted `.wasm` (+ SIMD128) module.
+/// Full WebAssembly Text Format (WAT) disassembly of a directly emitted `.wasm` (+ SIMD128) module.
 fn describe_wasm(m: &wasm::Module) -> String {
-    let b = &m.bytes;
-    let read_u32 = |i: &mut usize| -> u32 {
-        let (mut v, mut shift) = (0u32, 0u32);
-        while *i < b.len() {
-            let byte = b[*i];
-            *i += 1;
-            v |= u32::from(byte & 0x7F) << shift;
-            if byte & 0x80 == 0 {
-                break;
-            }
-            shift += 7;
-        }
-        v
-    };
     let mut out = String::new();
     let _ = writeln!(out, ";; Direct WebAssembly 2.0 + SIMD128 binary (ukl_vec::wasm, zero imports, no rustc/clang)");
-    let _ = writeln!(out, ";; kernel: {}   width: {} lanes ({} v128 regs / 32-bit val)   size: {} bytes", m.name, m.width, m.width / 4, b.len());
+    let _ = writeln!(out, ";; kernel: {}   width: {} lanes ({} v128 regs / 32-bit val)   size: {} bytes", m.name, m.width, m.width / 4, m.bytes.len());
     let _ = writeln!(out, ";; memory: data_base={} ({} B const)   heap_base={} (caller buffers + argv)\n", m.data_base, m.data_len, m.heap_base);
-
-    let mut i = 8usize;
-    let mut sections: Vec<(&'static str, usize, usize)> = Vec::new();
-    let mut exports: Vec<(String, &'static str, u32)> = Vec::new();
-    let mut func_sizes: Vec<usize> = Vec::new();
-    let mut simd_total = 0usize;
-    let mut simd_mem = 0usize;
-    let mut simd_lane = 0usize;
-    let mut simd_arith = 0usize;
-    let mut simd_bit = 0usize;
-    let mut bulk_mem = 0usize;
-
-    while i < b.len() {
-        let sec_start = i;
-        let id = b[i];
-        i += 1;
-        let len = read_u32(&mut i) as usize;
-        let payload_start = i;
-        let payload_end = (i + len).min(b.len());
-        let sname = match id {
-            0 => "custom",
-            1 => "type",
-            2 => "import",
-            3 => "function",
-            4 => "table",
-            5 => "memory",
-            6 => "global",
-            7 => "export",
-            8 => "start",
-            9 => "element",
-            10 => "code",
-            11 => "data",
-            12 => "datacount",
-            _ => "other",
-        };
-        sections.push((sname, sec_start, payload_end - sec_start));
-        if id == 7 {
-            let mut p = payload_start;
-            let count = read_u32(&mut p);
-            for _ in 0..count {
-                let slen = read_u32(&mut p) as usize;
-                let name = String::from_utf8_lossy(&b[p..(p + slen).min(payload_end)]).into_owned();
-                p += slen;
-                let kind = match b.get(p).copied().unwrap_or(255) {
-                    0 => "func",
-                    1 => "table",
-                    2 => "memory",
-                    3 => "global",
-                    _ => "?",
-                };
-                p += 1;
-                let idx = read_u32(&mut p);
-                exports.push((name, kind, idx));
-            }
-        } else if id == 10 {
-            let mut p = payload_start;
-            let count = read_u32(&mut p);
-            for _ in 0..count {
-                let flen = read_u32(&mut p) as usize;
-                let fstart = p;
-                let fend = (p + flen).min(payload_end);
-                func_sizes.push(flen);
-                // Skip local declarations and count SIMD128 (0xFD) / bulk-memory (0xFC) ops.
-                let n_local_groups = read_u32(&mut p);
-                for _ in 0..n_local_groups {
-                    let _ = read_u32(&mut p);
-                    p += 1;
-                }
-                while p < fend {
-                    let op = b[p];
-                    p += 1;
-                    if op == 0xFD && p < fend {
-                        let sub = read_u32(&mut p);
-                        simd_total += 1;
-                        match sub {
-                            0..=11 | 84..=93 => {
-                                simd_mem += 1;
-                                let _ = read_u32(&mut p);
-                                let _ = read_u32(&mut p);
-                                if (84..=91).contains(&sub) {
-                                    p += 1;
-                                }
-                            }
-                            12 => {
-                                simd_bit += 1;
-                                p += 16;
-                            }
-                            13 => {
-                                simd_lane += 1;
-                                p += 16;
-                            }
-                            15..=34 => {
-                                simd_lane += 1;
-                                if sub >= 21 {
-                                    p += 1;
-                                }
-                            }
-                            77..=83 => simd_bit += 1,
-                            _ => simd_arith += 1,
-                        }
-                    } else if op == 0xFC && p < fend {
-                        let sub = read_u32(&mut p);
-                        if matches!(sub, 10 | 11) {
-                            bulk_mem += 1;
-                            p += if sub == 10 { 2 } else { 1 };
-                        }
-                    } else if matches!(op, 0x20..=0x24 | 0x0C | 0x0D | 0x10) {
-                        let _ = read_u32(&mut p);
-                    } else if matches!(op, 0x28..=0x3E) {
-                        let _ = read_u32(&mut p);
-                        let _ = read_u32(&mut p);
-                    } else if op == 0x41 || op == 0x42 {
-                        while p < fend && (b[p] & 0x80) != 0 {
-                            p += 1;
-                        }
-                        if p < fend {
-                            p += 1;
-                        }
-                    } else if op == 0x43 {
-                        p += 4;
-                    } else if op == 0x44 {
-                        p += 8;
-                    } else if matches!(op, 0x02 | 0x03 | 0x04) {
-                        p += 1;
-                    }
-                }
-                p = fstart + flen;
-            }
+    match wasm::disassemble(&m.bytes) {
+        Ok(wat) => out.push_str(&wat),
+        Err(e) => {
+            let _ = writeln!(out, ";; disassemble error: {}", e.0);
         }
-        i = payload_end;
     }
-
-    let _ = writeln!(out, "(module");
-    let _ = writeln!(out, "  ;; Sections");
-    for (name, off, sz) in &sections {
-        let _ = writeln!(out, "  ;;   {name:<10} @ 0x{off:04x}  ({sz} bytes)");
-    }
-    let _ = writeln!(out, "\n  ;; Exports");
-    for (name, kind, idx) in &exports {
-        let _ = writeln!(out, "  (export \"{name}\" ({kind} {idx}))");
-    }
-    let _ = writeln!(out, "\n  ;; Functions ({} total; last two are exported `{}` and `launch`)", func_sizes.len(), m.name);
-    for (fi, sz) in func_sizes.iter().enumerate() {
-        let role = if fi + 1 == func_sizes.len() {
-            "launch (3D grid wrapper)".to_string()
-        } else if fi + 2 == func_sizes.len() {
-            format!("{} (workgroup wrapper)", m.name)
-        } else if fi + 3 == func_sizes.len() {
-            format!("{} body (SSA -> SIMD128)", m.name)
-        } else {
-            format!("callee_{fi}")
-        };
-        let _ = writeln!(out, "  ;;   func {fi}: {sz:5} bytes  -- {role}");
-    }
-    let _ = writeln!(out, "\n  ;; SIMD128 & bulk-memory instructions in code section");
-    let _ = writeln!(out, "  ;;   v128 SIMD128 total : {simd_total}");
-    let _ = writeln!(out, "  ;;     vector alu/cmp   : {simd_arith}");
-    let _ = writeln!(out, "  ;;     lane ops/splat   : {simd_lane}");
-    let _ = writeln!(out, "  ;;     bitwise/const    : {simd_bit}");
-    let _ = writeln!(out, "  ;;     v128 load/store  : {simd_mem}");
-    let _ = writeln!(out, "  ;;   bulk memory ops    : {bulk_mem}");
-    let _ = writeln!(out, ")");
     out
 }

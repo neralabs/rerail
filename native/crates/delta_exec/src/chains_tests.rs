@@ -9,10 +9,25 @@ use rerail_delta_twins::chains::*;
 
 /// The K-form of the documents `docs` (each a module, numbered from 1), read by L1, as eight traces' heads.
 fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; crate::kform::RELATIONS.len()], String> {
+    program_but(fx, docs, |_| false).map(|(heads, _)| heads)
+}
+
+/// `program`, each document whose K0 refusal `skip` names left out: the heads, and the documents left out, each with its
+/// refusal.
+fn program_but(fx: &mut Fx, docs: &[(String, String)], skip: impl Fn(&str) -> bool) -> Result<([Option<BlockId>; crate::kform::RELATIONS.len()], Vec<String>), String> {
     let mut rows: [Vec<Vec<i64>>; crate::kform::RELATIONS.len()] = Default::default();
+    let mut left = Vec::new();
     for (k, (path, src)) in docs.iter().enumerate() {
         let d = fx.doc(src, path);
-        for (r, got) in fx.rows(&d, k as i64 + 1).map_err(|e| format!("{path}: {e}"))?.into_iter().enumerate() {
+        let got = match fx.rows(&d, k as i64 + 1) {
+            Ok(got) => got,
+            Err(e) if skip(&e) => {
+                left.push(format!("{path}: {e}"));
+                continue;
+            }
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        for (r, got) in got.into_iter().enumerate() {
             rows[r].extend(got);
         }
     }
@@ -25,7 +40,7 @@ fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; c
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
         heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs)?);
     }
-    Ok(heads)
+    Ok((heads, left))
 }
 
 /// `chains`' launch over `heads`, its block kept to read.
@@ -244,13 +259,18 @@ fn calls_lower_to_map_steps() {
 /// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0
 /// once their declarations are left out (18 files, 1328 statements; up to 57 steps and 32 variables a rule). Each rule
 /// either lowers or is refused for a reason that is its own: they read the engine's views of global node ids
-/// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them.
+/// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them. K0
+/// would refuse a document whole for a `match` over a node, a read of the tape (R15's, the R13 page §7); since 0724
+/// step 2 and 0729 the programs match over texts only (matches typed of their own), so none is.
 #[test]
 fn real_programs_lower_or_name_their_refusals() {
     let mut fx = Fx::new();
     let docs = real_programs();
     assert_eq!(docs.len(), 18);
-    let heads = program(&mut fx, &docs).unwrap();
+    let r15 = rerail_delta_twins::k0::WHY.iter().find(|w| w.contains("R15")).expect("K0's R15 refusal");
+    let (heads, left) = program_but(&mut fx, &docs, |e| e.ends_with(r15)).unwrap();
+    let names: Vec<&str> = left.iter().map(|l| l.split(':').next().unwrap()).collect();
+    assert!(names.is_empty(), "{left:?}");
     let ch = launch(&mut fx, &heads);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);

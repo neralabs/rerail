@@ -99,6 +99,11 @@ impl<'t> Reads<'t> {
         core::iter::successors(self.r.first_child(i), move |&c| self.r.next_sibling(c, end))
     }
 
+    /// The node past node `i`'s subtree: its descendants are the nodes between (a tape is in preorder).
+    pub fn subtree_end(&self, i: usize) -> usize {
+        self.r.subtree_end(i)
+    }
+
     /// Whether node `i` is counted by `child`: named, and no comment.
     pub fn counted(&self, i: usize) -> bool {
         let (k, _, extra) = self.node(i);
