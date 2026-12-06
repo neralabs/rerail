@@ -872,8 +872,12 @@ impl Source for LayerSource {
         c < self.block.arity
     }
 
+    /// Returns `false` so multi-column join probes in `setfix` and `class_exec` build/share O(1) hash indexes
+    /// (`view_index` / `ViewHashIndex`) rather than allocating per-probe `Vector<usize>` binary-search results via
+    /// `lookup_all()` (or being routed through single-column `stream_probe`). Direct `holds()`, `sorted_range_at()`,
+    /// `sorted_rows()`, and `lookup_all()` remain supported.
     fn composite(&self) -> bool {
-        true
+        false
     }
 
     fn holds(&self, equal: &[(usize, i64)]) -> Option<bool> {
@@ -1119,7 +1123,7 @@ mod tests {
         let src_a = block.source(vec!["a".into(), "b".into(), "c".into()]);
         let src_b = block.clone().source(vec!["a".into(), "b".into(), "c".into()]);
 
-        assert!(src_a.composite());
+        assert!(!src_a.composite());
         for c in 0..3 {
             assert!(src_a.indexed(c));
             assert!(src_a.sorts_rows(c));

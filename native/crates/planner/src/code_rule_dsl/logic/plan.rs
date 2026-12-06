@@ -4805,7 +4805,7 @@ impl<'a> Run<'a, '_> {
         let class_exec = match ce_mode {
             Some("on" | "1" | "true") => Some(class_run::class_executor(true)),
             Some("count" | "declining") => Some(rerail_class_exec::ClassExecutor::declining()),
-            None if nonrec_default => Some(class_run::class_executor(true)),
+            None if nonrec_default && !class_run::has_deep_join(&self.versions, rules) => Some(class_run::class_executor(true)),
             _ => None,
         };
         let empty_orders = rerail_exec::OrderPlan::default();

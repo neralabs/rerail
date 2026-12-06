@@ -1350,6 +1350,12 @@ impl Source for OldInput {
     }
 }
 impl Source for Renamed {
+    fn held(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.0.held()
+    }
+    fn kept(&self) -> bool {
+        self.0.kept()
+    }
     fn laid(&self) -> rerail_blocks::order::Laid {
         self.0.laid()
     }
@@ -2605,6 +2611,12 @@ impl Drop for Traced {
     }
 }
 impl Source for Traced {
+    fn held(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.inner.held()
+    }
+    fn kept(&self) -> bool {
+        self.inner.kept()
+    }
     fn laid(&self) -> rerail_blocks::order::Laid {
         self.inner.laid()
     }
