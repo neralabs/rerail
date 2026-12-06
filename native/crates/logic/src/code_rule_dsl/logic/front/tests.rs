@@ -423,6 +423,13 @@ fn value_cycles_bounded_by_the_data() {
     ok(&format!("{tpl}tpl(t, i + 1, @cat(v, w)) :- tpl(t, i, v), child(t, c, i), text(c, w).\ntpl(t, i + 1, @cat(v, w)) :- tpl(t, i, v), child(t, c, i), child(c, e, 0), cs(e, w).\n"));
     refused(&format!("{tpl}tpl(t, i + 1, @cat(v, w)) :- tpl(t, i, v), text(t, w).\n"));
     refused(&format!("{tpl}tpl(t, i + 1, @cat(v, w)) :- tpl(t, i, v), child(t, c, i), text(c, w).\ntpl(n, 0, v) :- cs(n, v).\n"));
+    // Counter-stratified cycle (`references.rerail`'s `rf_want` / `rf_want_q` / `rf_link_via`): a single gate relation
+    // advances a bounded counter on every recursive rule and removing it breaks every value cycle in the component;
+    // leaving an unbounded counter or a value cycle in the remaining rules is refused.
+    let gated = ".decl want(q: symbol, h: number)\n.decl want_q(q: symbol)\n.decl step(q: symbol, r: symbol)\nwant(s, 0) :- text(_, s).\nwant_q(q) :- want(q, _).\nstep(q, @cat(q, \".x\")) :- want_q(q).\n";
+    ok(&format!("{gated}want(r, h + 1) :- want(q, h), h < 16, step(q, r).\n"));
+    refused(&format!("{gated}want(r, h + 1) :- want(q, h), step(q, r).\n"));
+    refused(&format!("{gated}want(r, h + 1) :- want(q, h), h < 16, step(q, r).\nstep(q, @cat(r, \".y\")) :- step(q, r).\n"));
 }
 
 /// The `cycles` gap of a regex group: the bytes a match has outside the group.
