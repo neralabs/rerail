@@ -116,6 +116,13 @@ const OWED_STEER_KEPT: ReadonlySet<keyof OwedSteer> = new Set(
 const OWED_FINDING_KEPT: ReadonlySet<keyof OwedFinding> = new Set(
   ["scope", "digests", "violation", "source"] satisfies Array<keyof OwedFinding>,
 );
+/**
+ * What an owed finding's violation keeps as written: what identifies it in the database (`VIOLATION_IDENTITY`) but its
+ * span, which a session opened again reads as six numbers alone (`OwedEntrySchema`). The walk leaves numbers, so the
+ * span reads back as before, and a key added to it is scrubbed. The database keeps a span whole, since its history's
+ * key reads the span's whole JSON; nothing reads an owed span so.
+ */
+const OWED_VIOLATION_KEPT: ReadonlySet<string> = new Set([...VIOLATION_IDENTITY].filter(key => key !== "span"));
 /** What an owed finding's rule source keeps as written: its pack's id, by which the steer names the pack it is from. */
 const SOURCE_KEPT: ReadonlySet<keyof SteerRuleSource> = new Set(["packId"] satisfies Array<keyof SteerRuleSource>);
 /** What a delivery's line keeps out of the walk: its delivery, which takes its own form (`deliveryForDisk`). */
@@ -256,7 +263,7 @@ function owedSteerForDisk(steer: unknown): unknown {
 function owedFindingForDisk(finding: unknown): unknown {
   if (!isRecord(finding)) return scrubValue(finding);
   const digests = valuesForDisk(finding.digests, scrubValue);
-  const violation = keptForDisk(finding.violation, VIOLATION_IDENTITY);
+  const violation = keptForDisk(finding.violation, OWED_VIOLATION_KEPT);
   const source = keptForDisk(finding.source, SOURCE_KEPT);
   return withValues(scrubValueBut(finding, OWED_FINDING_KEPT), { digests, violation, source });
 }

@@ -96,20 +96,65 @@ function payloadText(payload: unknown): string {
   return stableJsonText(payload) ?? JSON.stringify({ encoding: "node:v8" });
 }
 
+/** The members of every object in `value`, at any depth: as many as a JSON text that reads as `value` holds. */
+function memberCount(value: unknown): number {
+  if (Array.isArray(value)) return value.reduce((count: number, item: unknown) => count + memberCount(item), 0);
+  if (typeof value !== "object" || value === null) return 0;
+  return Object.values(value).reduce((count: number, item: unknown) => count + 1 + memberCount(item), 0);
+}
+
+/** Where the JSON string that opens at `start` in `text` ends, past its closing quote. */
+function stringEnd(text: string, start: number): number {
+  let index = start + 1;
+  while (index < text.length && text[index] !== '"') index += text[index] === "\\" ? 2 : 1;
+  return index + 1;
+}
+
+/** The members of every object in the JSON text `text`: each has one `:` outside the text's strings. */
+function membersInText(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '"') index = stringEnd(text, index) - 1;
+    else if (text[index] === ":") count += 1;
+  }
+  return count;
+}
+
 /**
- * Whether `stored`, the JSON text of a value the walk (`scrubValue`) left as it is, holds a secret the walk does not
- * see and the store would now write that value otherwise (`written`): a value under the first of two equal keys, which
- * `JSON.parse` drops for the last. Such a row is written again from its value, so the earlier key goes with it.
+ * Whether `stored`, a JSON text that reads as `value`, holds a member `JSON.parse` drops: the first of two equal names
+ * in one object, which it drops for the last. Only a hand edit makes one. Such a text holds more members than its
+ * value, whatever the dropped member holds and however its name or value is spelled: a token written in JSON's `\u`
+ * escapes is no token to a text rule. Such a text is written again from its value, which the member is no part of.
+ */
+function hidesMember(stored: string, value: unknown): boolean {
+  return membersInText(stored) > memberCount(value);
+}
+
+/**
+ * Whether `stored`, the JSON text of a value the walk (`scrubValue`) left as it is, holds a secret a text rule reads in
+ * the text itself, as in a text that is no JSON or across two of its strings, and the store would now write that value
+ * otherwise (`written`): an event's text beside its `node:v8` copy, which is then written again from that copy.
  */
 function heldOnlyInText(stored: string, written: () => string): boolean {
   return scrubSecrets(stored) !== stored && written() !== stored;
 }
 
 /**
+ * Whether a stored event payload's text `json` holds what the value read from its row (`stored`) lacks: a member a
+ * later one of the same name hides (`hidesMember`), where the row's `node:v8` copy is that value a secret in the
+ * text's own value, or a secret only a text rule reads in it (`heldOnlyInText`).
+ */
+function payloadTextHoldsMore(json: string, v8: Buffer | null, stored: { value: unknown }): boolean {
+  const read = v8 === null ? stored : jsonValue(json);
+  const ownValue = read !== undefined && (hidesMember(json, read.value) || (v8 !== null && scrubValue(read.value) !== read.value));
+  return ownValue || heldOnlyInText(json, () => payloadText(stored.value));
+}
+
+/**
  * A stored event payload as `persistEvent` would now write it; undefined when it holds no secret. A text with no
  * `node:v8` copy that is no JSON (a damaged file or a hand edit) is scrubbed as text, so a secret in it goes as one in
- * any other row does, and the rows after it are still read. A text holding a secret its value lacks
- * (`heldOnlyInText`) is written again from the value, the `node:v8` copy where there is one.
+ * any other row does, and the rows after it are still read. A text holding what its value lacks
+ * (`payloadTextHoldsMore`) is written again from the value, the `node:v8` copy where there is one.
  */
 function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: Buffer | null } | undefined {
   const stored = v8 === null ? jsonValue(json) : { value: deserialize(v8) as unknown };
@@ -117,7 +162,7 @@ function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: B
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
   if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
-  return heldOnlyInText(json, () => payloadText(payload)) ? { json: payloadText(payload), v8 } : undefined;
+  return payloadTextHoldsMore(json, v8, stored) ? { json: payloadText(payload), v8 } : undefined;
 }
 
 /**
@@ -147,15 +192,16 @@ const FAILURES = { store: storedFailures };
  * A findings list that does not read, with its secrets replaced. One that is JSON has each of its strings scrubbed
  * first (`scrubValue`), as an event's payload is, since the walk reads each string as it is, where the list's text
  * escapes it: there the keyed rule of `scrubSecrets` reads a value in escaped quotes (`\"`), but not one holding
- * another escape (`\\`, `\n`) or in quotes escaped twice (`\\\"`). Then every list is scrubbed as text, which reaches
- * what the walk does not: a value under a duplicated key that `JSON.parse` drops. No JSON reader reads such a list, so
- * its text need not stay JSON.
+ * another escape (`\\`, `\n`) or in quotes escaped twice (`\\\"`). One that holds a member under the first of two
+ * equal names, which `JSON.parse` drops (`hidesMember`), is written from its value, so that member goes too. Then every
+ * list is scrubbed as text. No JSON reader reads such a list, so its text need not stay JSON.
  */
 function scrubbedUnreadList(text: string): string {
   const stored = jsonValue(text);
   if (stored === undefined) return scrubSecrets(text);
   const scrubbed = scrubValue(stored.value);
-  return scrubSecrets(scrubbed === stored.value ? text : JSON.stringify(scrubbed));
+  const asStored = scrubbed === stored.value && !hidesMember(text, stored.value);
+  return scrubSecrets(asStored ? text : JSON.stringify(scrubbed));
 }
 
 /**
@@ -163,8 +209,8 @@ function scrubbedUnreadList(text: string): string {
  * list is scrubbed by `asText` (`scrubbedUnreadList`), so a secret in it goes and the audits after it are still read;
  * with no `asText` it is left as stored. `asText` takes the list's own type: a list read as stored is a
  * Buffer where the file holds a BLOB, so no function that takes only text can be given for it. A Buffer's bytes are
- * parsed as UTF-8 text, as `JSON.parse` reads a Buffer. A list that reads, whose text holds a secret its items lack
- * (`heldOnlyInText`), is written again from the items.
+ * parsed as UTF-8 text, as `JSON.parse` reads a Buffer. A list that reads, whose text holds a member its items lack
+ * (`hidesMember`), is written again from the items.
  */
 function scrubbedList<Item, Stored extends string | Buffer>(
   stored: Stored,
@@ -177,7 +223,7 @@ function scrubbedList<Item, Stored extends string | Buffer>(
   // Objects, as `storedList` checked; the audit store wrote them as `Item`s.
   const items = before as Item[];
   const after = list.store(items);
-  const changed = after.some((item, index) => item !== items[index]) || heldOnlyInText(String(stored), () => JSON.stringify(after));
+  const changed = after.some((item, index) => item !== items[index]) || hidesMember(String(stored), items);
   return { text: changed ? JSON.stringify(after) : stored, unread: null };
 }
 
@@ -596,21 +642,15 @@ async function rewriteAttempt(target: RewriteTarget, last: boolean): Promise<num
 const settledCount = ({ midLine }: RewritePass, count: number): number | undefined => (midLine ? undefined : count);
 
 /**
- * A stored JSON text that holds a secret its value lacks (`heldOnlyInText`), as its store writes that value: a ledger
- * line or a held-steer file whose value the walk leaves as it is, with a secret under the first of two equal keys,
- * which `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an
- * in-place rewrite pads a line with (`writeInPlace`) are no part of it, so a line holding a value the store keeps as
- * written, such as a file's token-shaped name, is not written again at each scrub.
+ * A stored JSON text that holds a member its value lacks (`hidesMember`), as its store writes that value: a ledger line
+ * or a held-steer file whose value the walk leaves as it is, with a member under the first of two equal names, which
+ * `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an in-place
+ * rewrite pads a line with (`writeInPlace`) are no part of it.
  */
 function writtenFromValue(stored: string): string | undefined {
   const text = stored.trimEnd();
-  let written = text;
-  const write = (): string => {
-    const read = jsonValue(text);
-    written = read === undefined ? text : JSON.stringify(read.value);
-    return written;
-  };
-  return heldOnlyInText(text, write) ? written : undefined;
+  const read = jsonValue(text);
+  return read !== undefined && hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
 }
 
 /** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
@@ -677,7 +717,7 @@ async function scrubWhole(store: WholeStore, path: string, report: SessionFilesR
 
 /**
  * Writes the file of `store` at `path` again in the store's form (`writeRecord`) where that changes it, or where its
- * text holds a secret its value lacks (`writtenFromValue`): whether it did, or that its text is no JSON.
+ * text holds a member its value lacks (`writtenFromValue`): whether it did, or that its text is no JSON.
  */
 async function rewriteWhole(store: WholeStore, path: string): Promise<"scrubbed" | "kept" | "no JSON"> {
   const text = await readLedgerFile(path, dirname(path));
