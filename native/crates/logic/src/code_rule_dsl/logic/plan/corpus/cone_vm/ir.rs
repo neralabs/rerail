@@ -386,15 +386,20 @@ pub struct CompiledCone {
 }
 
 impl CompiledCone {
-    /// Releases idle pooled `WorkerState` buffers and prunes `global_cache` entries whose backing `VtabSource`
-    /// has been dropped (called between phases/runs so prior phases do not pin peak worker/global memory).
-    pub fn release_caches(&self) {
+    /// Releases idle pooled `WorkerState` buffers and prunes (or clears, when `clear_globals` is set after a
+    /// phase/run's chunks finish) `global_cache` entries so finished phases do not pin peak worker/global memory.
+    pub fn release_caches(&self, clear_globals: bool) {
         if let Ok(mut pool) = self.worker_pool.lock() {
             pool.clear();
             pool.shrink_to_fit();
         }
         if let Ok(mut cache) = self.global_cache.lock() {
-            cache.retain(|slot| slot.is_source_alive());
+            if clear_globals {
+                cache.clear();
+                cache.shrink_to_fit();
+            } else {
+                cache.retain(|slot| slot.is_source_alive());
+            }
         }
     }
 }
