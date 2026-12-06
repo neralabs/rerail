@@ -24,6 +24,12 @@ pub fn chains(v: &Version, keys: &dyn Fn(RelId) -> Vec<Vec<usize>>, recursive: &
         if recursive.contains(&rel) || kept(rel) {
             continue;
         }
+        // Fast reject: check layout keys before scanning all readers of `rel`.
+        let mut ks = keys(rel);
+        ks.retain(|k| !k.is_empty());
+        if ks.is_empty() {
+            continue;
+        }
         // The rules that read `rel`, from the version's index of its readers (an aggregate's read among them), each
         // once; then each one's literals that read it as an atom. Every rule's body scanned for each relation made
         // this pass quadratic in the program.
@@ -38,9 +44,8 @@ pub fn chains(v: &Version, keys: &dyn Fn(RelId) -> Vec<Vec<usize>>, recursive: &
             continue;
         }
         // The smallest key every read can bind.
-        let mut ks = keys(rel);
         ks.sort_by_key(Vec::len);
-        if let Some(key) = ks.into_iter().find(|k| !k.is_empty() && reads.iter().all(|(r, i)| binds(*r, *i, k))) {
+        if let Some(key) = ks.into_iter().find(|k| reads.iter().all(|(r, i)| binds(*r, *i, k))) {
             out.push(Chain { rel, key, reads: reads.len() });
         }
     }

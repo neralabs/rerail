@@ -113,9 +113,12 @@ fn reader_binds(v: &Version, rule: RuleRef<'_>, j: usize, cols: &[usize]) -> boo
 fn void_request(v: &Version, rel: &str, cols: &[usize], proof: &upstream::Proof) -> bool {
     use super::Part;
     use crate::code_rule_dsl::logic::program_image::AtomRef;
-    let producers: Vec<RuleRef<'_>> = v.rules().filter(|r| v.rel_name(r.head().rel()) == rel).collect();
-    let [producer] = producers.as_slice() else { return false };
-    let producer = *producer;
+    let Some(rel_id) = v.rel(rel) else { return false };
+    let mut producers = v.heads(rel_id);
+    let Some(producer) = producers.next() else { return false };
+    if producers.next().is_some() {
+        return false;
+    }
     let Some(reader) = v.rule(proof.rule) else { return false };
     let Some(read) = reader.body().nth(proof.read).and_then(|l| l.atom()) else { return false };
     let name = |rule: RuleRef<'_>, t: TermRef<'_>| match t {
@@ -293,6 +296,9 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
         }
         let tapes = v.tape_columns()?;
         let shapes = v.shape_list()?;
+        let demand_set: rustc_hash::FxHashSet<&str> = p.f.demand.iter().map(String::as_str).collect();
+        let shapes_set: rustc_hash::FxHashSet<&str> = shapes.iter().flat_map(|s| [s.head.as_str(), s.lit.as_str()]).collect();
+        let asked_by_set: rustc_hash::FxHashSet<&str> = p.f.asked_by.values().flatten().flat_map(|refs| refs.iter().map(String::as_str)).collect();
         let mut candidates = BTreeSet::new();
         let mut guarded: Vec<(String, usize)> = Vec::new();
         let mut nth: BTreeMap<&str, usize> = BTreeMap::new();
@@ -309,9 +315,9 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
                 || !upstream::eligible(p, rel)
                 || p.f.qualifiers.get(rel).is_some_and(|q| !q.is_empty())
                 || tapes.contains_key(rel)
-                || p.f.demand.iter().any(|r| r == rel)
-                || shapes.iter().any(|s| s.head == rel || s.lit == rel)
-                || p.f.asked_by.values().flatten().any(|refs| refs.contains(rel))
+                || demand_set.contains(rel)
+                || shapes_set.contains(rel)
+                || asked_by_set.contains(rel)
             {
                 continue;
             }

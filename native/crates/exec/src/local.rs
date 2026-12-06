@@ -801,6 +801,8 @@ struct DeltaIndex {
     head: Vec<u32>,
     next: Vec<u32>,
     mask: usize,
+    /// Reusable column-read scratch buffers across semi-naive rounds (dropped with `LocalRel` in `into_held`).
+    scratch_cols: Vec<Vec<i64>>,
 }
 
 impl DeltaIndex {
@@ -829,10 +831,14 @@ impl DeltaIndex {
         let mask = buckets - 1;
         self.mask = mask;
         self.range = (lo, hi);
+        if self.scratch_cols.len() < self.cols.len() {
+            self.scratch_cols.resize_with(self.cols.len(), Vec::new);
+        }
         match self.cols.as_slice() {
             &[c0] => {
-                let mut col0 = vec![0i64; len];
-                rows.read_range(c0, lo, &mut col0);
+                let col0 = &mut self.scratch_cols[0];
+                col0.resize(len, 0);
+                rows.read_range(c0, lo, col0);
                 // Insert in reverse so bucket chains walk in ascending `lo..hi` row-id order.
                 for i in (0..len).rev() {
                     let h = rerail_blocks::mix(rerail_blocks::SEED, col0[i]);
@@ -842,10 +848,13 @@ impl DeltaIndex {
                 }
             }
             &[c0, c1] => {
-                let mut col0 = vec![0i64; len];
-                let mut col1 = vec![0i64; len];
-                rows.read_range(c0, lo, &mut col0);
-                rows.read_range(c1, lo, &mut col1);
+                let (s0, s1) = self.scratch_cols.split_at_mut(1);
+                let col0 = &mut s0[0];
+                let col1 = &mut s1[0];
+                col0.resize(len, 0);
+                col1.resize(len, 0);
+                rows.read_range(c0, lo, col0);
+                rows.read_range(c1, lo, col1);
                 for i in (0..len).rev() {
                     let h = rerail_blocks::mix(rerail_blocks::mix(rerail_blocks::SEED, col0[i]), col1[i]);
                     let b = (h as usize) & mask;
@@ -854,17 +863,15 @@ impl DeltaIndex {
                 }
             }
             cols => {
-                let col_vecs: Vec<Vec<i64>> = cols
-                    .iter()
-                    .map(|&c| {
-                        let mut v = vec![0i64; len];
-                        rows.read_range(c, lo, &mut v);
-                        v
-                    })
-                    .collect();
+                for (ci, &c) in cols.iter().enumerate() {
+                    let v = &mut self.scratch_cols[ci];
+                    v.resize(len, 0);
+                    rows.read_range(c, lo, v);
+                }
+                let ncols = cols.len();
                 for i in (0..len).rev() {
                     let mut h = rerail_blocks::SEED;
-                    for cv in &col_vecs {
+                    for cv in &self.scratch_cols[..ncols] {
                         h = rerail_blocks::mix(h, cv[i]);
                     }
                     let b = (h as usize) & mask;
@@ -1673,6 +1680,7 @@ impl LocalRel {
                 head: Vec::new(),
                 next: Vec::new(),
                 mask: 0,
+                scratch_cols: Vec::new(),
             });
             self.delta_indexes.len() - 1
         };
