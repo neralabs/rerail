@@ -275,43 +275,110 @@ pub struct DiscoveredCone {
     pub digest: [u8; 32],
 }
 
-/// Returns the column indices of `name` that pin an atom to a single document (`node`, `place`, or `doc` columns).
-fn doc_pin_cols(v: &Version, name: &str) -> Vec<usize> {
-    match name {
-        "kind" | "node_order" | "text" | "host_node" => return vec![0],
-        "field" => return vec![0, 2],
-        "child" | "node" | "docof" | "within" | "precedes" => return vec![0, 1],
-        _ if name.starts_with("rr_near_child_") => return vec![0, 1, 2],
-        _ if name.starts_with("rr_inside_") || name.starts_with("rr_has_") || name.starts_with("rr_nearest_") => {
-            return vec![0, 1];
+/// Infers doc-pin column indices for EVERY relation in `v` via fixed-point propagation from declared
+/// `node`/`place`/`doc` columns, tape predicates (`docof`, `node`, `kind`, ...), `file_local::document_column`,
+/// and `$d = @doc($n)` calls. This ensures lowered `doc` columns (whose declared type becomes `int`/`number`
+/// after lowering, such as `rf_module`, `rf_imported`, `rf_named_fn`, `rf_class_name`) are recognized accurately!
+fn infer_doc_pin_cols(v: &Version) -> FxHashMap<String, Vec<usize>> {
+    let mut map: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+    let add = |map: &mut FxHashMap<String, Vec<usize>>, name: &str, col: usize| -> bool {
+        let entry = map.entry(name.to_owned()).or_default();
+        if entry.contains(&col) {
+            false
+        } else {
+            entry.push(col);
+            true
         }
-        _ => {}
+    };
+    // Seed tape predicates and declared node/place/doc columns.
+    for name in ["kind", "node_order", "text", "host_node", "op"] {
+        add(&mut map, name, 0);
     }
-    let mut cols = Vec::new();
-    if let Some(decl) = v.decl_of(name) {
+    add(&mut map, "field", 0);
+    add(&mut map, "field", 2);
+    for name in ["child", "node", "docof", "within", "precedes"] {
+        add(&mut map, name, 0);
+        add(&mut map, name, 1);
+    }
+    for decl in v.decls() {
+        let name = v.text(decl.name());
+        if name.starts_with("rr_near_child_") {
+            add(&mut map, name, 0);
+            add(&mut map, name, 1);
+            add(&mut map, name, 2);
+        } else if name.starts_with("rr_inside_") || name.starts_with("rr_has_") || name.starts_with("rr_nearest_") {
+            add(&mut map, name, 0);
+            add(&mut map, name, 1);
+        }
         for (i, (_, ty)) in decl.cols().enumerate() {
             if matches!(v.text(ty), "node" | "place" | "doc") {
-                cols.push(i);
+                add(&mut map, name, i);
+            }
+        }
+        if let Some(dc) = crate::code_rule_dsl::typing::file_local::document_column(name) {
+            add(&mut map, name, dc);
+        }
+    }
+    // Propagate through rules: if a head variable appears in a doc-pin position of a positive body atom
+    // (or is equated to `@doc($n)`), mark that head column as doc-pinned.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for rule in v.rules() {
+            let mut pin_vars: FxHashSet<Slot> = FxHashSet::default();
+            for l in rule.body() {
+                match l.view() {
+                    Lit::Atom(a) if !a.neg() => {
+                        let aname = v.rel_name(a.rel());
+                        if let Some(pcols) = map.get(aname) {
+                            let args: Vec<TermRef<'_>> = a.args().collect();
+                            for &ci in pcols {
+                                if let Some(TermRef::Var(s)) = args.get(ci) {
+                                    pin_vars.insert(*s);
+                                }
+                            }
+                        }
+                    }
+                    Lit::Nearest { n, a, .. } => {
+                        pin_vars.insert(n);
+                        pin_vars.insert(a);
+                    }
+                    Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                        if let (TermRef::Var(s), TermRef::Call(f, _)) | (TermRef::Call(f, _), TermRef::Var(s)) = (l, r) {
+                            if v.text(f) == "doc" {
+                                pin_vars.insert(s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if pin_vars.is_empty() {
+                continue;
+            }
+            let hname = v.rel_name(rule.head().rel());
+            for (ci, t) in rule.head().args().enumerate() {
+                if let TermRef::Var(s) = t
+                    && pin_vars.contains(&s)
+                    && add(&mut map, hname, ci)
+                {
+                    changed = true;
+                }
             }
         }
     }
-    if let Some(dc) = crate::code_rule_dsl::typing::file_local::document_column(name)
-        && !cols.contains(&dc)
-    {
-        cols.push(dc);
-    }
-    cols
+    map
 }
 
 /// Checks whether a rule is strictly document-local: every non-global positive, negated, and aggregate atom has at
 /// least one `node`/`doc` variable (never `Wild`/const only), and all non-global atoms form ONE connected component
 /// through shared `node`/`doc` variables and positive doc-local atoms.
-///
-/// This guarantees that computing the rule independently per document produces the EXACT same tuples as running it
-/// across the whole corpus — admitting doc-local `staged`/`cross_file` exits like `rf_imported`, `rf_named_fn`,
-/// `rf_class_name` while rejecting cross-file joins like `rf_only_classes` (`!rf_nonclass_name(_, q)`) and
-/// `rf_by_import` (`rf_imported(_, m, x, b), rf_class_name(_, b)`).
-fn is_doc_local_rule(v: &Version, rule: RuleRef<'_>, is_global_const: &impl Fn(&str) -> bool) -> bool {
+fn is_doc_local_rule(
+    v: &Version,
+    rule: RuleRef<'_>,
+    doc_pins: &FxHashMap<String, Vec<usize>>,
+    is_global_const: &impl Fn(&str) -> bool,
+) -> bool {
     // Union-find over Slot IDs appearing in doc-pin positions.
     let mut parent: FxHashMap<Slot, Slot> = FxHashMap::default();
     fn find(parent: &mut FxHashMap<Slot, Slot>, mut x: Slot) -> Slot {
@@ -350,10 +417,10 @@ fn is_doc_local_rule(v: &Version, rule: RuleRef<'_>, is_global_const: &impl Fn(&
                 if name == "split_dot" || is_global_const(name) || is_neg_guest_check(v, a) {
                     continue;
                 }
-                let pcols = doc_pin_cols(v, name);
+                let pcols = doc_pins.get(name).map_or(&[][..], Vec::as_slice);
                 let args: Vec<TermRef<'_>> = a.args().collect();
                 let mut vars = Vec::new();
-                for ci in pcols {
+                for &ci in pcols {
                     if let Some(TermRef::Var(s)) = args.get(ci) {
                         parent.entry(*s).or_insert(*s);
                         vars.push(*s);
@@ -383,10 +450,10 @@ fn is_doc_local_rule(v: &Version, rule: RuleRef<'_>, is_global_const: &impl Fn(&
                 if name == "split_dot" || is_global_const(name) {
                     continue;
                 }
-                let pcols = doc_pin_cols(v, name);
+                let pcols = doc_pins.get(name).map_or(&[][..], Vec::as_slice);
                 let args: Vec<TermRef<'_>> = atom.args().collect();
                 let mut vars = Vec::new();
-                for ci in pcols {
+                for &ci in pcols {
                     if let Some(TermRef::Var(s)) = args.get(ci) {
                         parent.entry(*s).or_insert(*s);
                         vars.push(*s);
@@ -400,6 +467,13 @@ fn is_doc_local_rule(v: &Version, rule: RuleRef<'_>, is_global_const: &impl Fn(&
             Lit::Cmp { l, op: CmpOp::Eq, r } => {
                 if let (Some(a), Some(b)) = (l.var(), r.var()) {
                     eq_pairs.push((a, b));
+                } else if let (TermRef::Var(d), TermRef::Call(f, args)) | (TermRef::Call(f, args), TermRef::Var(d)) = (l, r) {
+                    if v.text(f) == "doc"
+                        && let Some(TermRef::Var(n)) = args.into_iter().next()
+                    {
+                        parent.entry(d).or_insert(d);
+                        eq_pairs.push((d, n));
+                    }
                 }
             }
             _ => {}
@@ -440,6 +514,7 @@ pub fn discover_per_file_cones(
     already_taken: &BTreeSet<RelId>,
 ) -> Vec<DiscoveredCone> {
     let kind_sets = collect_kind_sets(v);
+    let doc_pins = infer_doc_pin_cols(v);
 
     // Index qualifiers, natives, lattices, requests, answers, facts, outputs, forms.
     let mut qualified: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
@@ -482,21 +557,97 @@ pub fn discover_per_file_cones(
             })
             .collect();
 
+    let supported_input = |name: &str| -> bool {
+        if !inputs.contains(name)
+            || answers.contains(name)
+            || requests.contains(name)
+            || crate::code_rule_dsl::logic::rr::is_request(name)
+            || crate::code_rule_dsl::typing::file_local::POSITIONS.contains(&name)
+            || name.contains("ann_host")
+            || name.contains("ann_parse")
+            || name.starts_with("rr_embed_")
+            || name.starts_with("rr_value_")
+            || name.starts_with("rr_ast_")
+            || name.starts_with("rr_token_")
+            || name.starts_with("matchall_")
+            || name.starts_with("matchgroup_")
+            || name.starts_with("done_")
+            || matches!(
+                name,
+                "guest_of"
+                    | "parsed"
+                    | "parse_of"
+                    | "token"
+                    | "prev_token"
+                    | "comment"
+                    | "name"
+                    | "op_at"
+                    | "str"
+                    | "strprefix"
+                    | "line_text"
+                    | "node_text"
+                    | "match_text"
+                    | "src_line"
+                    | "source"
+                    | "raw_text"
+                    | "str_part"
+                    | "fstring_piece"
+                    | "fstring_template"
+                    | "value"
+                    | "value_type"
+                    | "static_value"
+                    | "static_value_type_of"
+                    | "tape"
+                    | "structural_before"
+                    | "structural_after"
+                    | "end_point"
+                    | "option"
+                    | "token_text"
+                    | "token_kind"
+                    | "token_start_column"
+                    | "document_line_by_number"
+                    | "node_line_number"
+                    | "node_end_line_number"
+                    | "node_start_column"
+            )
+        {
+            return false;
+        }
+        let Some(decl) = v.decl_of(name) else { return false };
+        let mut node_cols = 0usize;
+        for (_, ty) in decl.cols() {
+            match v.text(ty) {
+                "node" => node_cols += 1,
+                "int" | "sym" | "number" | "symbol" | "doc" => {}
+                _ => return false,
+            }
+        }
+        // Reject multi-node cross-file inputs (e.g. `call_target(caller: node, callee: node)` where caller and
+        // callee could live in different documents); single-node and non-node inputs are 100% exact per doc!
+        node_cols <= 1
+    };
+
     let is_global_const = |name: &str| -> bool {
         (has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
+            || name.starts_with("strtest_")
             || matches!(
                 name,
                 "builtin"
+                    | "env"
                     | "references_given"
                     | "references_include"
                     | "references_exclude"
                     | "references_sibling"
                     | "references_field"
             )
+            || (supported_input(name)
+                && doc_pins.get(name).is_none_or(Vec::is_empty)
+                && crate::code_rule_dsl::typing::file_local::document_column(name).is_none())
     };
 
-    // Allowed external batch inputs: pure base/constant inputs that `ExecCall::read_opt` can supply cleanly as rows
-    // (never `answers` like `guest_of`, which are derived in a recursive fixpoint from `rr_embed_req`!).
+    // Allowed external batch inputs: pure base/constant inputs plus single-node or non-node upstream phase inputs
+    // (`v.inputs()`, `strtest_*`, etc.) that `ExecCall::read_opt` supplies cleanly as rows (never `answers` like
+    // `guest_of`, which are derived in a recursive fixpoint from `rr_embed_req`!).
     let allowed_external_base = |name: &str| -> bool {
         if is_tape_pred(name) {
             return true;
@@ -504,7 +655,7 @@ pub fn discover_per_file_cones(
         if answers.contains(name) {
             return false;
         }
-        if is_global_const(name) {
+        if is_global_const(name) || supported_input(name) {
             return true;
         }
         matches!(
@@ -518,6 +669,7 @@ pub fn discover_per_file_cones(
                 | "syntax_error"
                 | "line_count"
                 | "doc_grammar"
+                | "op"
         )
     };
 
@@ -556,19 +708,21 @@ pub fn discover_per_file_cones(
                 Some("is_request".into())
             } else if is_qual(name, "read_located") {
                 Some("qualifier".into())
+            } else if is_qual(name, "staged") && !outputs.contains(&r) {
+                Some("staged_pending_cut".into())
             } else if name.starts_with("staged_") || name.starts_with("rr_embed_") || name.starts_with("rr_value_") || name.contains("ann_host") || name.contains("ann_parse") {
                 Some("prefix".into())
             } else if let Some(decl) = v.decl_of(name) {
                 if let Some((cn, ct)) = decl.cols().find(|(_, t)| !matches!(v.text(*t), "node" | "int" | "sym" | "number" | "symbol" | "doc")) {
                     Some(format!("col_type({}:{})", v.text(cn), v.text(ct)))
-                } else if is_scf && doc_pin_cols(v, name).is_empty() {
+                } else if is_scf && doc_pins.get(name).is_none_or(Vec::is_empty) {
                     Some("staged_no_doc_col".into())
                 } else if let Some(rs) = rules_by_head.get(&r) {
                     if rs.is_empty() {
                         Some("no_rules".into())
                     } else if let Some(bad) = rs.iter().find(|rule| !rule_supported(v, **rule, &kind_sets)) {
                         Some(format!("rule_unsupported({})", v.show_rule(*bad)))
-                    } else if is_scf && !rs.iter().all(|rule| is_doc_local_rule(v, *rule, &is_global_const)) {
+                    } else if is_scf && !rs.iter().all(|rule| is_doc_local_rule(v, *rule, &doc_pins, &is_global_const)) {
                         Some("staged_not_doc_local".into())
                     } else {
                         None
@@ -617,7 +771,7 @@ pub fn discover_per_file_cones(
                         return false;
                     }
                     let touches_scf = rule.reads().any(|a| staged_or_cf.contains(&a.rel()));
-                    if touches_scf && !is_doc_local_rule(v, *rule, &is_global_const) {
+                    if touches_scf && !is_doc_local_rule(v, *rule, &doc_pins, &is_global_const) {
                         return false;
                     }
                     true
@@ -706,7 +860,7 @@ pub fn discover_per_file_cones(
         }
     }
 
-    if eligible_rel.len() < 4 {
+    if eligible_rel.len() < 3 {
         return Vec::new();
     }
 
@@ -860,7 +1014,8 @@ pub fn discover_per_file_cones(
         let exs: Vec<&str> = exits.iter().map(|r| v.rel_name(*r)).collect();
         eprintln!("[cone_vm diag] outputs={} ({:?}) exits={} ({:?})", outs.len(), outs, exs.len(), exs);
     }
-    if live.len().saturating_sub(exits.len()) < 6 || exits.is_empty() {
+    let multi_tape_exits = exits.iter().filter(|r| touches_tape.contains(r)).count() >= 2;
+    if (live.len().saturating_sub(exits.len()) < 6 && !(live.len() >= 3 && multi_tape_exits)) || exits.is_empty() {
         return Vec::new();
     }
 
@@ -897,6 +1052,10 @@ pub fn discover_per_file_cones(
             }
         }
         exit_reads.insert(ex, ext.into_iter().collect());
+    }
+    if diag {
+        let scf_live: Vec<&str> = live.iter().filter(|r| staged_or_cf.contains(r)).map(|r| v.rel_name(*r)).collect();
+        eprintln!("[cone_vm diag] discovered live={} exits={} all_reads={:?} scf_live={:?}", live.len(), exits.len(), all_reads_set, scf_live);
     }
 
     // Compute stable content digest of the cone's rules + exits + ALL referenced static facts + kindsets!
@@ -1029,15 +1188,21 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         let cols = decl_cols(ext_name)?;
         let rid = rels.len();
         let doc_col = crate::code_rule_dsl::typing::file_local::document_column(ext_name);
+        let node_col = cols.iter().position(|&c| c == ColType::Node);
+        let store_kind = if node_col == Some(0) && doc_col.is_none() {
+            choose_store_kind(&cols)
+        } else {
+            StoreKind::Table
+        };
         rels.push(RelMeta {
             name: ext_name.clone(),
             cols: cols.clone(),
-            store_kind: StoreKind::Table,
+            store_kind,
             is_exit: false,
             exit_idx: None,
         });
         rel_id_of.insert(ext_name.clone(), rid);
-        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col });
+        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col });
     }
 
     // Register static fact tables referenced by cone rules.
@@ -2428,20 +2593,25 @@ fn lit_cost(
                     let x_b = vars_bound(args[2]) && !matches!(args[2], TermRef::Wild);
                     if q_b || (m_b && x_b) { Some(5) } else { None }
                 }
-                _ if name.starts_with("rr_near_child_") || name.starts_with("rr_nearest_") => {
+                _ if name.starts_with("rr_near_child_") => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     if n_b { Some(2) } else if a_b { Some(18) } else { None }
                 }
+                _ if name.starts_with("rr_nearest_") => {
+                    let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                    if n_b { Some(2) } else if a_b { Some(18) } else { Some(80 + cart_pen) }
+                }
                 _ if name.starts_with("rr_inside_") => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
-                    if n_b { Some(14) } else if a_b { Some(18) } else { None }
+                    if n_b { Some(14) } else if a_b { Some(18) } else { Some(84 + cart_pen) }
                 }
                 _ if name.starts_with("rr_has_") => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
-                    if n_b && a_b { Some(2) } else if n_b { Some(16) } else if a_b { Some(18) } else { None }
+                    if n_b && a_b { Some(2) } else if n_b { Some(16) } else if a_b { Some(18) } else { Some(86 + cart_pen) }
                 }
                 _ => {
                     let rid = *rel_id_of.get(name)?;
@@ -2921,10 +3091,13 @@ fn emit_lit(
                             if bound.contains(&ns) {
                                 let anc_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
                                 ops.push(Op::Nearest { node_reg: reg_of[&ns], ks, anc_bind, neg: false });
-                            } else {
-                                let as_ = args[1].var().ok_or("cone_vm: rr_nearest reversed arg1")?;
+                            } else if let Some(as_) = args[1].var().filter(|s| bound.contains(s)) {
                                 bound.insert(ns);
                                 ops.push(Op::NearestFromAnc { anc_reg: reg_of[&as_], ks, node_reg: reg_of[&ns] });
+                            } else {
+                                bound.insert(ns);
+                                let anc_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                                ops.push(Op::ScanNearest { ks, node_reg: reg_of[&ns], anc_bind });
                             }
                         }
                         "rr_inside_" => {
@@ -2933,10 +3106,13 @@ fn emit_lit(
                             if bound.contains(&ns) {
                                 let anc_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
                                 ops.push(Op::InsideKs { node_reg: reg_of[&ns], ks, anc_bind, neg: false });
-                            } else {
-                                let as_ = args[1].var().ok_or("cone_vm: rr_inside reversed arg1")?;
+                            } else if let Some(as_) = args[1].var().filter(|s| bound.contains(s)) {
                                 bound.insert(ns);
                                 ops.push(Op::InsideKsFromAnc { anc_reg: reg_of[&as_], ks, node_reg: reg_of[&ns] });
+                            } else {
+                                bound.insert(ns);
+                                let anc_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                                ops.push(Op::ScanInsideKs { ks, node_reg: reg_of[&ns], anc_bind });
                             }
                         }
                         "rr_has_" => {
@@ -2953,7 +3129,9 @@ fn emit_lit(
                                 let other_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
                                 ops.push(Op::HasKs { node_reg: None, anc_reg: Some(reg_of[&as_]), ks, other_bind, neg: false });
                             } else {
-                                return Err("cone_vm: rr_has needs bound n or a".into());
+                                let node_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
+                                let anc_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
+                                ops.push(Op::ScanHasKs { ks, node_bind, anc_bind });
                             }
                         }
                         _ => unreachable!(),

@@ -81,9 +81,12 @@ pub struct ConeValue {
 
 /// External batch input decoded once per batch (strings resolved in one batch call).
 enum ExtRows {
-    /// Partitioned by `doc_key` (e.g. `doc`, `pkg`, `unpackaged`, `tape_error`, `guest_of`).
+    /// Partitioned by `file_key` (e.g. `doc`, `pkg`, `unpackaged`, `tape_error`, `*_rr_dk`).
     ByDoc(FxHashMap<i64, Vec<Vec<i64>>>),
-    /// Shared across all documents (e.g. `builtin`, `references_given`, `references_include`).
+    /// Partitioned by `doc_idx` in O(rows) via `Batch::cell_at`, with `ColType::Node` already mapped to local ID!
+    ByDocIdx(Vec<Vec<Vec<i64>>>),
+    /// Shared across all documents (e.g. `builtin`, `strtest_*`, `references_*`, global symbol exports):
+    /// populated ONCE per worker shard!
     Global(Vec<Vec<i64>>),
 }
 
@@ -116,7 +119,7 @@ struct WorkerState<'a> {
 }
 
 impl<'a> WorkerState<'a> {
-    fn new(cone: &'a CompiledCone, prof: bool) -> Self {
+    fn new(cone: &'a CompiledCone, externals: &[BatchExternal], prof: bool) -> Self {
         let mut syms = SymInterner::default();
         for s in cone.const_strs.iter().skip(1) {
             let id = syms.intern(s);
@@ -136,6 +139,30 @@ impl<'a> WorkerState<'a> {
                 st.insert(row);
             }
         }
+        // Populate global external inputs ONCE per worker (zero per-doc re-insertion!).
+        let mut row_buf = [0i64; 16];
+        for ext in externals {
+            let ExtRows::Global(rows) = &ext.rows else { continue };
+            is_static_rel[ext.rel_id] = true;
+            let st = &mut stores[ext.rel_id];
+            let w = ext.cols.len();
+            for src_row in rows {
+                if w <= row_buf.len() {
+                    for (c, &ct) in ext.cols.iter().enumerate() {
+                        let v = src_row[c];
+                        row_buf[c] = if ct == ColType::Sym { i64::from(syms.intern(&ext.strs[v as usize])) } else { v };
+                    }
+                    st.insert(&row_buf[..w]);
+                } else {
+                    let mut vrow = Vec::with_capacity(w);
+                    for (c, &ct) in ext.cols.iter().enumerate() {
+                        let v = src_row[c];
+                        vrow.push(if ct == ColType::Sym { i64::from(syms.intern(&ext.strs[v as usize])) } else { v });
+                    }
+                    st.insert(&vrow);
+                }
+            }
+        }
         let delta_ranges = vec![(0, 0); stores.len()];
         WorkerState {
             tape_cache: TapeCodeCache::new(&cone.tape_schema),
@@ -153,6 +180,8 @@ impl<'a> WorkerState<'a> {
 
 /// Decodes all external batch reads ONCE per batch, resolving symbol atoms in one call per external.
 fn load_batch_externals(cone: &CompiledCone, call: &ExecCall<'_>) -> Result<Vec<BatchExternal>, String> {
+    let batch = call.batch();
+    let ndocs = batch.docs.len();
     let mut out = Vec::with_capacity(cone.externals.len());
     for ext in &cone.externals {
         let Some(src) = call.read_opt(&ext.name) else {
@@ -201,7 +230,28 @@ fn load_batch_externals(cone: &CompiledCone, call: &ExecCall<'_>) -> Result<Vec<
             row
         };
 
-        let rows = if let Some(dc) = ext.doc_col {
+        let rows = if let Some(nc) = ext.node_col {
+            // Partition single-node external input by `doc_idx` in O(rows) via `batch.cell_at`, pre-converting the
+            // node column to its local node ID!
+            let mut by_doc: Vec<Vec<Vec<i64>>> = vec![Vec::new(); ndocs];
+            let mut memo = 0u32;
+            for r in 0..nrows {
+                let raw_n = src.value(r, nc);
+                let Some((di, low)) = batch.cell_at(raw_n, &mut memo) else { continue };
+                if di >= ndocs {
+                    continue;
+                }
+                let p = &batch.docs[di];
+                let Some(local) = p.local_of(low) else { continue };
+                if local >= p.len() {
+                    continue;
+                }
+                let mut row = build_row(r);
+                row[nc] = i64::from(local);
+                by_doc[di].push(row);
+            }
+            ExtRows::ByDocIdx(by_doc)
+        } else if let Some(dc) = ext.doc_col {
             let mut map: FxHashMap<i64, Vec<Vec<i64>>> = FxHashMap::default();
             for r in 0..nrows {
                 let dk = src.value(r, dc);
@@ -245,15 +295,22 @@ fn run_doc(
         }
     }
 
-    // Populate per-document / global external inputs.
+    // Populate per-document external inputs (`ExtRows::Global` was already populated once per worker!).
     let mut row_buf = [0i64; 16];
     for ext in externals {
-        let rows_slice: &[Vec<i64>] = match &ext.rows {
+        let (rows_slice, node_already_local): (&[Vec<i64>], bool) = match &ext.rows {
             ExtRows::ByDoc(map) => match map.get(&tape.file_key) {
-                Some(v) => v.as_slice(),
+                Some(v) => (v.as_slice(), false),
                 None => continue,
             },
-            ExtRows::Global(v) => v.as_slice(),
+            ExtRows::ByDocIdx(by_doc) => {
+                let v = &by_doc[doc_idx];
+                if v.is_empty() {
+                    continue;
+                }
+                (v.as_slice(), true)
+            }
+            ExtRows::Global(_) => continue,
         };
         let st = &mut ws.stores[ext.rel_id];
         let w = ext.cols.len();
@@ -263,9 +320,10 @@ fn run_doc(
                 let v = src_row[c];
                 let mapped = match ct {
                     ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
+                    ColType::Node if node_already_local => v,
                     ColType::Node => match p.local_of(v as u32) {
-                        Some(l) => i64::from(l),
-                        None => {
+                        Some(l) if (l as usize) < tape_n => i64::from(l),
+                        _ => {
                             valid = false;
                             break;
                         }
@@ -285,6 +343,7 @@ fn run_doc(
                         let v = src_row[c];
                         vrow.push(match ct {
                             ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
+                            ColType::Node if node_already_local => v,
                             ColType::Node => i64::from(p.local_of(v as u32).unwrap_or(0)),
                             ColType::Int => v,
                         });
@@ -426,7 +485,11 @@ fn run_keyed_walk(
 
     // 3. Snapshot seed rows and chase parent chains in registers with zero semi-naive rounds!
     let walk_w = stores[kw.walk_rel].width;
-    let seeds = stores[kw.walk_rel].rows.clone();
+    let seeds: Vec<i64> = if matches!(stores[kw.walk_rel].kind, StoreKind::NodeBits) {
+        stores[kw.walk_rel].node_list.iter().map(|&n| i64::from(n)).collect()
+    } else {
+        stores[kw.walk_rel].rows.clone()
+    };
     let mut cur_row = vec![0i64; walk_w];
     let mut gbuf = [0i64; 16];
     let mut worklist: Vec<Vec<i64>> = Vec::new();
@@ -960,6 +1023,45 @@ fn eval_step(
                     if apply_col_bind(*anc_bind, i64::from(a), regs) {
                         eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
                     }
+                }
+            }
+        }
+        Op::ScanInsideKs { ks, node_reg, anc_bind } => {
+            let near = &tape.near_ks[*ks];
+            if matches!(anc_bind, ColBind::Wild) {
+                for (l, &a) in near.iter().enumerate() {
+                    if a != NONE {
+                        regs[*node_reg as usize] = l as i64;
+                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    }
+                }
+            } else {
+                for (l, &first_a) in near.iter().enumerate() {
+                    let mut cur = first_a;
+                    while cur != NONE {
+                        regs[*node_reg as usize] = l as i64;
+                        if apply_col_bind(*anc_bind, i64::from(cur), regs) {
+                            eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                        }
+                        cur = near[cur as usize];
+                    }
+                }
+            }
+        }
+        Op::ScanHasKs { ks, node_bind, anc_bind } => {
+            for l in 0..tape.n {
+                if !tape.in_ks(l as u32, *ks) {
+                    continue;
+                }
+                if !apply_col_bind(*node_bind, l as i64, regs) {
+                    continue;
+                }
+                let mut cur = tape.par[l];
+                while cur != NONE {
+                    if apply_col_bind(*anc_bind, i64::from(cur), regs) {
+                        eval_step(cone, ops, pc + 1, head_args, tape, stores, delta_ranges, regs, syms, pending);
+                    }
+                    cur = tape.par[cur as usize];
                 }
             }
         }
@@ -1801,7 +1903,7 @@ impl Executor for CompiledCone {
                     .par_iter()
                     .carried()
                     .fold(
-                        || (WorkerState::new(self, prof), Vec::<DocOut>::new()),
+                        || (WorkerState::new(self, &externals, prof), Vec::<DocOut>::new()),
                         |(mut ws, mut docs), &di| {
                             docs.push(run_doc(self, batch, di, &externals, &mut ws));
                             (ws, docs)
@@ -1823,7 +1925,7 @@ impl Executor for CompiledCone {
             }
             shards
         } else {
-            let mut ws = WorkerState::new(self, prof);
+            let mut ws = WorkerState::new(self, &externals, prof);
             let mut docs = Vec::with_capacity(active.len());
             for &di in &active {
                 docs.push(run_doc(self, batch, di, &externals, &mut ws));
