@@ -234,7 +234,10 @@ pub(super) fn discover_cones(
 ) -> (HashSet<usize>, HashMap<usize, FusedCone>) {
     let mut cone_deferred: HashSet<usize> = HashSet::new();
     let mut cone_at_exit: HashMap<usize, FusedCone> = HashMap::new();
-    let fuse_recursive = switch_on("RERAIL_CONE_RECURSIVE");
+    let rec_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CONE_RECURSIVE");
+    let fuse_recursive_exit = matches!(rec_mode.as_deref(), Ok("exit"));
+    let fuse_recursive = fuse_recursive_exit || switch_on("RERAIL_CONE_RECURSIVE");
+    let mut recursive_exits: Vec<String> = Vec::new();
     let nodes: Vec<StratumNode> = sccs
         .iter()
         .enumerate()
@@ -242,8 +245,8 @@ pub(super) fn discover_cones(
             let rules = &by_stratum[i];
             let reads = stratum_reads(f0, run_vs, scc, rules);
             // Recursive strata must materialize into a `LocalRel` (never `HeadRole::Streamed`) and have unpredictable
-            // cardinalities until fixpoint; keeping them as cone boundaries ensures every recursive stratum and its
-            // downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
+            // cardinalities until fixpoint; keeping them as cone boundaries (or exit-only via `RERAIL_CONE_RECURSIVE=exit`)
+            // ensures downstream consumers are planned with real `live_stats` rather than blind speculative estimates.
             let is_recursive = scc.len() > 1
                 || rules.iter().any(|&rk| {
                     let (v, r) = run_vs.rule_at(rk);
@@ -254,6 +257,9 @@ pub(super) fn discover_cones(
                         )
                     })
                 });
+            if is_recursive && fuse_recursive_exit {
+                recursive_exits.extend(scc.iter().map(str::to_owned));
+            }
             let force_cone = switch_on("RERAIL_CONE_EXEC");
             let fusable = !scc.is_empty()
                 && !rules.is_empty()
@@ -276,7 +282,12 @@ pub(super) fn discover_cones(
             }
         })
         .collect();
-    let leaving: BTreeSet<String> = f0.outputs().map(str::to_owned).chain(pinned.iter().cloned()).collect();
+    let leaving: BTreeSet<String> = f0
+        .outputs()
+        .map(str::to_owned)
+        .chain(pinned.iter().cloned())
+        .chain(recursive_exits)
+        .collect();
     for cone in ConeGraph::discover(&nodes, &leaving) {
         if let Some(&exit_at) = cone.strata.last() {
             for &m in &cone.strata {

@@ -34,6 +34,10 @@ impl<'a> P<'a> {
         {
             return self.refuse();
         }
+        // `x is M(...)` (unqualified invocation): tree-sitter-c-sharp reads `(x is M)(...)`.
+        if self.is_ident_at(1) && self.kind_at(2) == T::LParen {
+            return self.refuse();
+        }
         let is_expression = match self.is_type_ahead() {
             Some((false, _)) => true,
             // A name alone before an operator, where the `is` does not start its chain (or stands
@@ -161,6 +165,10 @@ impl<'a> P<'a> {
             return None;
         }
         let Some(j) = c.last_is else { return Some(false) };
+        // Back-to-back `x is A is B`: tree-sitter-c-sharp groups `(x is A) is B` left-associatively.
+        if self.is_word_at(1, w::IS) {
+            return None;
+        }
         // A dotted name there is a member access over its `is` (`(b is S).O`): not read.
         let dotted = (j + 1..c.end).any(|k| self.kind_at(k) == T::Dot);
         (self.plain_is_ends(&c, j) && !dotted).then_some(true)

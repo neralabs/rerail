@@ -1131,6 +1131,14 @@ impl Analysis {
                 self.sizes.insert(b.word(a, 3), b.word(a, 1));
                 Some((b.word(a, 3), Some(b.word(a, 2)), Level::Uniform))
             }
+            // A call's structure result: each lane's own, its instance's result variable (as `cells_at` reads it whole),
+            // not memory the lanes share (`sv_range(t).ok` was the call's address's level, uniform).
+            Kind::Call if M(b.word(a, 1)).is_agg() => {
+                self.expr(b, a, ctl);
+                let v = var(self.instance_of(b, a), RESULT);
+                self.note(v);
+                Some((v, Some(0), Level::Uniform))
+            }
             Kind::Bin if matches!(Op::of(b.word(a, 0)), Op::Add | Op::Sub) && M(b.word(a, 1)) == M::PTR => {
                 let k = kids(b, a);
                 let (v, off, l) = self.local(b, k[0], ctl)?;

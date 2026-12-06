@@ -1063,11 +1063,11 @@ impl<'a> P<'a> {
                 }
                 Ok(n)
             }
-            T::Name if !self.reserved(t.word) || role == Role::Field || is_primitive(t.word) || super::decl::is_sized_word(t.word) => {
+            T::Name if !self.reserved(t.word) || role == Role::Field || (role != Role::Expr && (is_primitive(t.word) || super::decl::is_sized_word(t.word))) => {
                 if role != Role::Type && self.kind_at(1) == T::Lt {
                     let (scan, max_angles) = self.angle_scan_depth(1);
-                    if let Some((e, true)) = scan
-                        && self.kind_at(e) == T::GtGt
+                    if let Some((e, _)) = scan
+                        && matches!(self.kind_at(e), T::Gt | T::GtGt)
                         && self.kind_at(e + 1) == T::Star
                     {
                         return self.refuse();
@@ -1521,7 +1521,7 @@ impl<'a> P<'a> {
             self.leaf(K::TLBracket, f::NONE, C_NONE)?;
             self.leaf(K::TRBracket, f::NONE, C_NONE)?;
         }
-        self.unary(EXPR)?;
+        self.expr(EXPR)?;
         self.close(n);
         Ok(n)
     }

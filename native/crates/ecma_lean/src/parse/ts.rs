@@ -218,6 +218,7 @@ impl<'a> P<'a> {
                     self.close(n);
                     return Ok(n);
                 }
+                w::INFER if next.kind == T::Eof => return self.refuse(),
                 w::NEW => return self.constructor_type(s),
                 w::ABSTRACT if self.is_word_at(1, w::NEW) => return self.constructor_type(s),
                 _ => {}

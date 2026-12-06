@@ -101,6 +101,7 @@ impl<'a> P<'a> {
     pub(super) fn directive(&mut self, level: Level) -> R<()> {
         let t = self.tok();
         match t.word {
+            w::INCLUDE if matches!(level, Level::Field | Level::Enum) => self.refuse(),
             w::INCLUDE => self.include(),
             w::DEFINE => self.define(),
             w::IF | w::IFDEF | w::IFNDEF => self.conditional(level),

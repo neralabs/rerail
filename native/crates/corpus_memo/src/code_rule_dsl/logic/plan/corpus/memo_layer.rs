@@ -1880,6 +1880,116 @@ impl LoadedMemoLayer {
     }
 }
 
+/// Compact buffer of `i64` values that stays uncompressed while small (`< COMPACT_MIN_I64S`) and compresses
+/// completed worker batches with fast zstd (`level = 1`) outside the shared collector lock.
+///
+/// Merging compressed collectors is O(1) pointer moves (no 200+ MB `Vec` doubling reallocations under the lock),
+/// and `build_snapshot` consumes one relation at a time so peak RAM stays small.
+#[derive(Default)]
+struct CompactI64s {
+    raw: Vec<i64>,
+    /// Compressed chunks: `(element_count, zstd_bytes)` where `zstd_bytes` compresses `element_count` little-endian `i64`s.
+    compressed: Vec<(usize, Box<[u8]>)>,
+}
+
+const COMPACT_MIN_I64S: usize = 512;
+
+impl CompactI64s {
+    fn len(&self) -> usize {
+        self.raw.len() + self.compressed.iter().map(|(n, _)| *n).sum::<usize>()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.raw.is_empty() && self.compressed.is_empty()
+    }
+
+    fn push(&mut self, v: i64) {
+        self.raw.push(v);
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.raw.reserve(additional);
+    }
+
+    fn compact(&mut self) {
+        if self.raw.len() < COMPACT_MIN_I64S {
+            return;
+        }
+        let n = self.raw.len();
+        let byte_len = n * std::mem::size_of::<i64>();
+        #[cfg(target_endian = "little")]
+        let compressed = {
+            // SAFETY: `self.raw` holds `n` initialized `i64` values; `u8` has alignment 1 and no invalid bit patterns.
+            let bytes = unsafe { std::slice::from_raw_parts(self.raw.as_ptr().cast::<u8>(), byte_len) };
+            zstd::bulk::compress(bytes, 1)
+        };
+        #[cfg(not(target_endian = "little"))]
+        let compressed = {
+            let mut bytes = Vec::with_capacity(byte_len);
+            for &v in &self.raw {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            zstd::bulk::compress(&bytes, 1)
+        };
+        if let Ok(packed) = compressed
+            && packed.len() < byte_len
+        {
+            self.compressed.push((n, packed.into_boxed_slice()));
+            self.raw = Vec::new();
+        }
+    }
+
+    fn extend_from(&mut self, other: CompactI64s) {
+        if self.is_empty() {
+            *self = other;
+            return;
+        }
+        self.compressed.extend(other.compressed);
+        if !other.raw.is_empty() {
+            self.raw.extend_from_slice(&other.raw);
+            if self.raw.len() >= COMPACT_MIN_I64S * 4 {
+                self.compact();
+            }
+        }
+    }
+
+    fn to_vec(&self) -> Vec<i64> {
+        let total = self.len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(total);
+        for (n, packed) in &self.compressed {
+            let byte_len = n * std::mem::size_of::<i64>();
+            #[cfg(target_endian = "little")]
+            {
+                let start = out.len();
+                out.resize(start + *n, 0);
+                // SAFETY: `out[start..start + *n]` is initialized `i64` storage of `byte_len` bytes, writable as `&mut [u8]`.
+                let dst = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().add(start).cast::<u8>(), byte_len) };
+                let written = zstd::bulk::decompress_to_buffer(packed, dst).expect("decompress CompactI64s");
+                debug_assert_eq!(written, byte_len);
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                let bytes = zstd::bulk::decompress(packed, byte_len).expect("decompress CompactI64s");
+                for ch in bytes.chunks_exact(8) {
+                    out.push(i64::from_le_bytes(ch.try_into().unwrap()));
+                }
+            }
+        }
+        out.extend_from_slice(&self.raw);
+        out
+    }
+
+    fn into_vec(self) -> Vec<i64> {
+        if self.compressed.is_empty() {
+            return self.raw;
+        }
+        self.to_vec()
+    }
+}
+
 /// Compact per-file summary captured during a run (for newly evaluated files or non-layer fallback hits) so the
 /// updated `CorpusMemoLayer` snapshot can be written asynchronously at the end of the run without retaining full
 /// `memo::Entry` buffers.
@@ -1891,13 +2001,13 @@ pub struct MemoLayerCollector {
     /// `VALUES` or lack `OWN_DOCS`): must be excluded from prior `docs.blk` if previously present.
     excluded_docs: FxHashSet<i64>,
     /// Per non-probe output relation: `(types, node_cols, arity, flat_rows)` where each row is `[doc_key, c0, ...]`
-    /// (or `[doc_key, count]` for 0-ary) laid out flat in one contiguous `Vec<i64>`.
-    outputs: BTreeMap<String, (Vec<u8>, Vec<usize>, usize, Vec<i64>)>,
+    /// (or `[doc_key, count]` for 0-ary) laid out flat in compressed chunks.
+    outputs: BTreeMap<String, (Vec<u8>, Vec<usize>, usize, CompactI64s)>,
     /// Per non-probe exported/held row relation: `(width, arity, flat_rows)` where each row is `[doc_key, c0, ...]`
-    /// (or `[doc_key, 1]` for 0-ary) laid out flat in one contiguous `Vec<i64>`.
-    rows: BTreeMap<String, (usize, usize, Vec<i64>)>,
-    /// Per probe name: `(arity, flat_rows)` where each row is `[k0, ..., k_{m-1}, doc_key]` laid out flat.
-    probes: BTreeMap<String, (usize, Vec<i64>)>,
+    /// (or `[doc_key, 1]` for 0-ary) laid out flat in compressed chunks.
+    rows: BTreeMap<String, (usize, usize, CompactI64s)>,
+    /// Per probe name: `(arity, flat_rows)` where each row is `[k0, ..., k_{m-1}, doc_key]` laid out flat in compressed chunks.
+    probes: BTreeMap<String, (usize, CompactI64s)>,
     /// Greatest store atom ID referenced in any collected row.
     atoms_max: u32,
 }
@@ -1907,71 +2017,27 @@ impl MemoLayerCollector {
         self.docs.is_empty() && self.excluded_docs.is_empty()
     }
 
-    /// Merges a batch of chunk-local collectors into one collector with exact up-front vector reservations
-    /// (avoiding repeated doubling reallocations and mutex contention during chunk filing).
+    /// Compresses non-trivial raw row buffers in place (intended to run on a worker thread before acquiring the
+    /// shared collector lock for [`Self::merge_from`]).
+    pub fn compact(&mut self) {
+        for (_, _, _, buf) in self.outputs.values_mut() {
+            buf.compact();
+        }
+        for (_, _, buf) in self.rows.values_mut() {
+            buf.compact();
+        }
+        for (_, buf) in self.probes.values_mut() {
+            buf.compact();
+        }
+    }
+
+    /// Merges a batch of chunk-local collectors into one collector without decompressing compressed chunks.
     pub fn merge_all(mut base: MemoLayerCollector, chunks: Vec<MemoLayerCollector>) -> MemoLayerCollector {
         if chunks.is_empty() {
             return base;
         }
-        let mut docs_cap = base.docs.len();
-        let mut out_caps: BTreeMap<String, (Vec<u8>, Vec<usize>, usize, usize)> = BTreeMap::new();
-        let mut row_caps: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
-        let mut probe_caps: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for (rel, (t, nc, a, v)) in &base.outputs {
-            out_caps.insert(rel.clone(), (t.clone(), nc.clone(), *a, v.len()));
-        }
-        for (rel, (w, a, v)) in &base.rows {
-            row_caps.insert(rel.clone(), (*w, *a, v.len()));
-        }
-        for (p, (a, v)) in &base.probes {
-            probe_caps.insert(p.clone(), (*a, v.len()));
-        }
-        for ch in &chunks {
-            docs_cap += ch.docs.len();
-            for (rel, (t, nc, a, v)) in &ch.outputs {
-                out_caps
-                    .entry(rel.clone())
-                    .and_modify(|e| e.3 += v.len())
-                    .or_insert_with(|| (t.clone(), nc.clone(), *a, v.len()));
-            }
-            for (rel, (w, a, v)) in &ch.rows {
-                row_caps
-                    .entry(rel.clone())
-                    .and_modify(|e| e.2 += v.len())
-                    .or_insert_with(|| (*w, *a, v.len()));
-            }
-            for (p, (a, v)) in &ch.probes {
-                probe_caps
-                    .entry(p.clone())
-                    .and_modify(|e| e.1 += v.len())
-                    .or_insert_with(|| (*a, v.len()));
-            }
-        }
-        base.docs.reserve(docs_cap.saturating_sub(base.docs.len()));
-        for (rel, (t, nc, a, total)) in out_caps {
-            match base.outputs.get_mut(&rel) {
-                Some(dst) => dst.3.reserve(total.saturating_sub(dst.3.len())),
-                None => {
-                    base.outputs.insert(rel, (t, nc, a, Vec::with_capacity(total)));
-                }
-            }
-        }
-        for (rel, (w, a, total)) in row_caps {
-            match base.rows.get_mut(&rel) {
-                Some(dst) => dst.2.reserve(total.saturating_sub(dst.2.len())),
-                None => {
-                    base.rows.insert(rel, (w, a, Vec::with_capacity(total)));
-                }
-            }
-        }
-        for (p, (a, total)) in probe_caps {
-            match base.probes.get_mut(&p) {
-                Some(dst) => dst.1.reserve(total.saturating_sub(dst.1.len())),
-                None => {
-                    base.probes.insert(p, (a, Vec::with_capacity(total)));
-                }
-            }
-        }
+        let extra_docs: usize = chunks.iter().map(|ch| ch.docs.len()).sum();
+        base.docs.reserve(extra_docs);
         for ch in chunks {
             base.merge_from(ch);
         }
@@ -1994,7 +2060,7 @@ impl MemoLayerCollector {
         }
         for (rel, (types, node_cols, arity, flat)) in other.outputs {
             match self.outputs.get_mut(&rel) {
-                Some(dst) => dst.3.extend_from_slice(&flat),
+                Some(dst) => dst.3.extend_from(flat),
                 None => {
                     self.outputs.insert(rel, (types, node_cols, arity, flat));
                 }
@@ -2002,7 +2068,7 @@ impl MemoLayerCollector {
         }
         for (rel, (width, arity, flat)) in other.rows {
             match self.rows.get_mut(&rel) {
-                Some(dst) => dst.2.extend_from_slice(&flat),
+                Some(dst) => dst.2.extend_from(flat),
                 None => {
                     self.rows.insert(rel, (width, arity, flat));
                 }
@@ -2010,7 +2076,7 @@ impl MemoLayerCollector {
         }
         for (probe, (arity, flat)) in other.probes {
             match self.probes.get_mut(&probe) {
-                Some(dst) => dst.1.extend_from_slice(&flat),
+                Some(dst) => dst.1.extend_from(flat),
                 None => {
                     self.probes.insert(probe, (arity, flat));
                 }
@@ -2174,7 +2240,7 @@ impl MemoLayerCollector {
             let entry_out = self
                 .outputs
                 .entry(rel.clone())
-                .or_insert_with(|| (types.clone(), node_cols.iter().copied().collect(), arity, Vec::new()));
+                .or_insert_with(|| (types.clone(), node_cols.iter().copied().collect(), arity, CompactI64s::default()));
             if width == 0 {
                 entry_out.3.push(doc_key);
                 entry_out.3.push(rows.len() as i64);
@@ -2215,7 +2281,7 @@ impl MemoLayerCollector {
             }
             let arity = if w == 0 { 2 } else { w + 1 };
             let sym_flags = syms.and_then(|s| s.columns(rel, w));
-            let dst = self.rows.entry(rel.clone()).or_insert_with(|| (w, arity, Vec::new()));
+            let dst = self.rows.entry(rel.clone()).or_insert_with(|| (w, arity, CompactI64s::default()));
             if w == 0 {
                 dst.2.push(doc_key);
                 dst.2.push(1);
@@ -2244,24 +2310,32 @@ impl MemoLayerCollector {
             }
         }
 
-        // Populate probe rows `[k0, ..., k_{m-1}, doc_key]` flat in one contiguous `Vec<i64>` per probe,
+        // Populate deduplicated per-doc probe rows `[k0, ..., k_{m-1}, doc_key]` flat in `CompactI64s` per probe,
         // and fold a deduplicated per-doc `probes_digest` into `docs.blk` col 9 so edits that leave a doc's
         // probe set unchanged reuse all `probe-*.blk` files with zero disk writes.
         let mut probes_digest = 0u64;
         let mut seen_probe_hashes: FxHashSet<u64> = FxHashSet::default();
+        let mut seen_k1: FxHashSet<i64> = FxHashSet::default();
+        let mut seen_k2: FxHashSet<(i64, i64)> = FxHashSet::default();
+        let mut seen_kn: FxHashSet<Vec<i64>> = FxHashSet::default();
         for (spec_idx, spec) in probe_specs.iter().enumerate() {
             let klen = spec.cols.len();
             let arity = klen + 1;
+            match klen {
+                1 => seen_k1.clear(),
+                2 => seen_k2.clear(),
+                _ => seen_kn.clear(),
+            }
             if spec.is_twin {
                 let Some((w, rows)) = entry.rows.get(&spec.probe) else { continue };
                 if *w < arity {
                     continue;
                 }
                 let sym_flags = syms.and_then(|s| s.columns(&spec.probe, *w));
-                let dst = self.probes.entry(spec.probe.clone()).or_insert_with(|| (arity, Vec::new()));
-                dst.1.reserve((rows.len() / *w) * arity);
+                let dst = self.probes.entry(spec.probe.clone()).or_insert_with(|| (arity, CompactI64s::default()));
+                dst.1.reserve((rows.len() / *w).min(256) * arity);
                 for r in rows.chunks_exact(*w) {
-                    let start = dst.1.len();
+                    let start = dst.1.raw.len();
                     for (c_off, &v) in r[1..arity].iter().enumerate() {
                         let col_idx = c_off + 1;
                         let is_sym = sym_flags.as_ref().is_some_and(|f| f.get(col_idx).copied().unwrap_or(false));
@@ -2282,11 +2356,20 @@ impl MemoLayerCollector {
                         }
                     }
                     dst.1.push(doc_key);
-                    let h = rerail_blocks::layer::row_digest(
-                        std::iter::once(spec_idx as i64).chain(dst.1[start..start + arity].iter().copied()),
-                    );
-                    if seen_probe_hashes.insert(h) {
-                        probes_digest = probes_digest.wrapping_add(h);
+                    let is_new = match klen {
+                        1 => seen_k1.insert(dst.1.raw[start]),
+                        2 => seen_k2.insert((dst.1.raw[start], dst.1.raw[start + 1])),
+                        _ => seen_kn.insert(dst.1.raw[start..start + klen].to_vec()),
+                    };
+                    if is_new {
+                        let h = rerail_blocks::layer::row_digest(
+                            std::iter::once(spec_idx as i64).chain(dst.1.raw[start..start + arity].iter().copied()),
+                        );
+                        if seen_probe_hashes.insert(h) {
+                            probes_digest = probes_digest.wrapping_add(h);
+                        }
+                    } else {
+                        dst.1.raw.truncate(start);
                     }
                 }
             } else {
@@ -2295,10 +2378,10 @@ impl MemoLayerCollector {
                     continue;
                 }
                 let types = rows.types();
-                let dst = self.probes.entry(spec.probe.clone()).or_insert_with(|| (arity, Vec::new()));
-                dst.1.reserve(rows.len() * arity);
+                let dst = self.probes.entry(spec.probe.clone()).or_insert_with(|| (arity, CompactI64s::default()));
+                dst.1.reserve(rows.len().min(256) * arity);
                 for i in 0..rows.len() {
-                    let start = dst.1.len();
+                    let start = dst.1.raw.len();
                     for c in 1..arity {
                         if types[c] == col::TEXT {
                             let id = interned_texts.next().expect("interned probe text");
@@ -2317,11 +2400,20 @@ impl MemoLayerCollector {
                         }
                     }
                     dst.1.push(doc_key);
-                    let h = rerail_blocks::layer::row_digest(
-                        std::iter::once(spec_idx as i64).chain(dst.1[start..start + arity].iter().copied()),
-                    );
-                    if seen_probe_hashes.insert(h) {
-                        probes_digest = probes_digest.wrapping_add(h);
+                    let is_new = match klen {
+                        1 => seen_k1.insert(dst.1.raw[start]),
+                        2 => seen_k2.insert((dst.1.raw[start], dst.1.raw[start + 1])),
+                        _ => seen_kn.insert(dst.1.raw[start..start + klen].to_vec()),
+                    };
+                    if is_new {
+                        let h = rerail_blocks::layer::row_digest(
+                            std::iter::once(spec_idx as i64).chain(dst.1.raw[start..start + arity].iter().copied()),
+                        );
+                        if seen_probe_hashes.insert(h) {
+                            probes_digest = probes_digest.wrapping_add(h);
+                        }
+                    } else {
+                        dst.1.raw.truncate(start);
                     }
                 }
             }
@@ -2440,7 +2532,7 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
         probe_blocks,
     } = args;
 
-    let collector = MemoLayerCollector::merge_all(collector, chunk_collectors);
+    let mut collector = MemoLayerCollector::merge_all(collector, chunk_collectors);
 
     let prior_in_memory = prior.as_ref().is_some_and(|p| p.in_memory);
 
@@ -2524,7 +2616,8 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
         &|r, c| doc_rows[r][c],
     )?;
 
-    // 2. Build or reuse `out-<rel>.blk` for every non-probe local output relation.
+    // 2. Build or reuse `out-<rel>.blk` for every non-probe local output relation, consuming one relation at a time
+    // so compressed collector chunks are freed as each `.blk` is written.
     let mut all_out_rels: BTreeSet<String> = collector.outputs.keys().cloned().collect();
     if let Some(ref p) = prior {
         for o in &p.outputs {
@@ -2534,7 +2627,7 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
     let mut out_layers: Vec<LoadedOutLayer> = Vec::with_capacity(all_out_rels.len());
     for rel in all_out_rels {
         let prior_o = prior.as_ref().and_then(|p| p.outputs.iter().find(|o| o.meta.rel == rel));
-        let new_o = collector.outputs.get(&rel);
+        let new_o = collector.outputs.remove(&rel);
 
         // Zero-write reuse check when no new rows for `rel` AND no replaced/removed doc had rows in `prior_o`.
         if new_o.is_none()
@@ -2557,14 +2650,14 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             }
         }
 
-        let (types, node_cols) = match (new_o, prior_o) {
-            (Some((t, nc, _, _)), _) => (t.clone(), nc.clone()),
-            (None, Some(po)) => (po.meta.types.clone(), po.meta.node_cols.clone()),
+        let (types, node_cols, new_flat_vec) = match (new_o, prior_o) {
+            (Some((t, nc, _, flat)), _) => (t, nc, flat.into_vec()),
+            (None, Some(po)) => (po.meta.types.clone(), po.meta.node_cols.clone(), Vec::new()),
             (None, None) => continue,
         };
         let width = types.len();
         let arity = if width == 0 { 2 } else { 1 + width };
-        let new_flat = new_o.map_or(&[][..], |(_, _, _, flat)| flat.as_slice());
+        let new_flat = new_flat_vec.as_slice();
         let new_sorted = sort_dedup_flat(new_flat, arity);
 
         // Zero-write reuse check when a small set of docs were updated and their rows for `rel` are byte-identical
@@ -2588,6 +2681,8 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
 
         let prior_view = prior_o.map(|po| StripeLayers::new(&po.block, &po.extra_blocks));
         let merged = merge_sorted_rows(prior_view.as_ref(), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
+        drop(new_sorted);
+        drop(new_flat_vec);
         let n_rows = merged.len() / arity;
         if n_rows == 0 {
             continue;
@@ -2602,17 +2697,24 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
         });
     }
 
-    // 2b. Build or reuse `row-<rel>.blk` for every non-probe exported/held relation (in parallel when >= 2).
+    // 2b. Build or reuse `row-<rel>.blk` for every non-probe exported/held relation (in parallel when >= 2),
+    // transferring each relation's `CompactI64s` directly to its worker so it is freed as soon as its `.blk` is written.
     let mut all_row_rels: BTreeSet<String> = collector.rows.keys().cloned().collect();
     if let Some(ref p) = prior {
         for r in &p.rows {
             all_row_rels.insert(r.meta.rel.clone());
         }
     }
-    let all_row_rels_vec: Vec<String> = all_row_rels.into_iter().collect();
-    let build_row_layer = |rel: String| -> Result<Option<LoadedRowLayer>, String> {
+    let mut row_entries = std::mem::take(&mut collector.rows);
+    let all_row_work: Vec<(String, Option<(usize, usize, CompactI64s)>)> = all_row_rels
+        .into_iter()
+        .map(|rel| {
+            let entry = row_entries.remove(&rel);
+            (rel, entry)
+        })
+        .collect();
+    let build_row_layer = |(rel, new_r): (String, Option<(usize, usize, CompactI64s)>)| -> Result<Option<LoadedRowLayer>, String> {
         let prior_r = prior.as_ref().and_then(|p| p.rows.iter().find(|r| r.meta.rel == rel));
-        let new_r = collector.rows.get(&rel);
 
         if new_r.is_none()
             && let Some(pr) = prior_r
@@ -2633,13 +2735,13 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             }
         }
 
-        let width = match (new_r, prior_r) {
-            (Some((w, _, _)), _) => *w,
-            (None, Some(pr)) => pr.meta.width,
+        let (width, new_flat_vec) = match (new_r, prior_r) {
+            (Some((w, _, flat)), _) => (w, flat.into_vec()),
+            (None, Some(pr)) => (pr.meta.width, Vec::new()),
             (None, None) => return Ok(None),
         };
         let arity = if width == 0 { 2 } else { 1 + width };
-        let new_flat = new_r.map_or(&[][..], |(_, _, flat)| flat.as_slice());
+        let new_flat = new_flat_vec.as_slice();
         let new_sorted = sort_dedup_flat(new_flat, arity);
 
         if let Some(pr) = prior_r
@@ -2660,6 +2762,8 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
 
         let prior_view = prior_r.map(|pr| StripeLayers::new(&pr.block, &pr.extra_blocks));
         let merged = merge_sorted_rows(prior_view.as_ref(), 0, &replaced_or_removed, new_flat, &new_sorted, arity);
+        drop(new_sorted);
+        drop(new_flat_vec);
         let n_rows = merged.len() / arity;
         if n_rows == 0 {
             return Ok(None);
@@ -2673,10 +2777,10 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             extra_blocks,
         }))
     };
-    let row_layers: Vec<LoadedRowLayer> = if all_row_rels_vec.len() >= 2 && replaced_or_removed.len() > 64 {
+    let row_layers: Vec<LoadedRowLayer> = if all_row_work.len() >= 2 && replaced_or_removed.len() > 64 {
         use rayon::prelude::*;
         let built: Vec<Result<Option<LoadedRowLayer>, String>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            all_row_rels_vec.into_par_iter().carried().map(build_row_layer).collect()
+            all_row_work.into_par_iter().carried().map(build_row_layer).collect()
         });
         let mut out = Vec::with_capacity(built.len());
         for item in built {
@@ -2686,9 +2790,9 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
         }
         out
     } else {
-        let mut out = Vec::with_capacity(all_row_rels_vec.len());
-        for rel in all_row_rels_vec {
-            if let Some(m) = build_row_layer(rel)? {
+        let mut out = Vec::with_capacity(all_row_work.len());
+        for item in all_row_work {
+            if let Some(m) = build_row_layer(item)? {
                 out.push(m);
             }
         }
@@ -2714,13 +2818,13 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
                 pe.row_count == ne.row_count && pe.state_digest == ne.state_digest && pe.is_whole == ne.is_whole
             })
         });
-        let new_flat = collector.probes.get(&spec.probe).map_or(&[][..], |(_, flat)| flat.as_slice());
+        let new_empty = collector.probes.get(&spec.probe).is_none_or(|(_, flat)| flat.is_empty());
 
         // Zero-write reuse check: if every replaced doc has the exact same `probes_digest` as in `prior.docs` (or no
         // docs were replaced/removed and no new probe rows exist) AND the probed export itself is unchanged, reuse
         // `probe-*.blk` untouched without even computing `export_key_digests`!
         if export_unchanged
-            && (probes_unchanged || (replaced_or_removed.is_empty() && new_flat.is_empty()))
+            && (probes_unchanged || (replaced_or_removed.is_empty() && new_empty))
             && let Some(pp) = prior_p
         {
             let lb = if let Some(d) = dir.as_ref().filter(|_| prior_in_memory) {
@@ -2770,7 +2874,27 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
                 .collect()
         };
 
-        let build_probe_layer = |(idx, export_unchanged): (usize, bool)| -> Result<(usize, LoadedProbeLayer), String> {
+        // Transfer only needed probe buffers into `Arc<CompactI64s>` (dropping any reused probes immediately).
+        let mut probe_bufs: FxHashMap<String, Arc<CompactI64s>> = FxHashMap::default();
+        for &(idx, _) in &to_rewrite {
+            let name = &probe_specs[idx].probe;
+            if !probe_bufs.contains_key(name)
+                && let Some((_, buf)) = collector.probes.remove(name)
+            {
+                probe_bufs.insert(name.clone(), Arc::new(buf));
+            }
+        }
+        collector.probes.clear();
+        let probe_work: Vec<(usize, bool, Option<Arc<CompactI64s>>)> = to_rewrite
+            .into_iter()
+            .map(|(idx, export_unchanged)| {
+                let buf = probe_bufs.get(&probe_specs[idx].probe).cloned();
+                (idx, export_unchanged, buf)
+            })
+            .collect();
+        drop(probe_bufs);
+
+        let build_probe_layer = |(idx, export_unchanged, new_buf): (usize, bool, Option<Arc<CompactI64s>>)| -> Result<(usize, LoadedProbeLayer), String> {
             let spec = &probe_specs[idx];
             let klen = spec.cols.len();
             let key_doc_arity = klen + 1;
@@ -2780,7 +2904,14 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
                     .iter()
                     .find(|lp| lp.meta.probe == spec.probe && lp.meta.export == spec.export && lp.meta.key_cols == spec.cols && lp.meta.is_twin == spec.is_twin)
             });
-            let new_flat = collector.probes.get(&spec.probe).map_or(&[][..], |(_, flat)| flat.as_slice());
+            let new_flat_vec = match new_buf {
+                Some(arc) => match Arc::try_unwrap(arc) {
+                    Ok(owned) => owned.into_vec(),
+                    Err(shared) => shared.to_vec(),
+                },
+                None => Vec::new(),
+            };
+            let new_flat = new_flat_vec.as_slice();
             let key_digests = digest_maps.get(&(spec.export.clone(), spec.cols.clone())).map(Arc::as_ref);
             let new_sorted = sort_dedup_flat(new_flat, key_doc_arity);
             let merged = merge_sorted_probe_rows(
@@ -2792,6 +2923,8 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
                 new_flat,
                 &new_sorted,
             );
+            drop(new_sorted);
+            drop(new_flat_vec);
             let n_rows = merged.len() / full_arity;
             let file = format!("ml-{key_hex}-probe-{}.blk", name_hash8(&spec.probe));
             let mut shape = Shape::run(vec![ColType::I64; full_arity], (0..full_arity as u16).collect(), None);
@@ -2815,13 +2948,13 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
             ))
         };
 
-        let built_probes: Vec<Result<(usize, LoadedProbeLayer), String>> = if to_rewrite.len() >= 2 {
+        let built_probes: Vec<Result<(usize, LoadedProbeLayer), String>> = if probe_work.len() >= 2 {
             use rayon::prelude::*;
             crate::code_rule_dsl::logic::profile::on_cores(|| {
-                to_rewrite.into_par_iter().carried().map(build_probe_layer).collect()
+                probe_work.into_par_iter().carried().map(build_probe_layer).collect()
             })
         } else {
-            to_rewrite.into_iter().map(build_probe_layer).collect()
+            probe_work.into_iter().map(build_probe_layer).collect()
         };
         for item in built_probes {
             let (idx, layer) = item?;
@@ -3488,5 +3621,69 @@ mod tests {
         let atoms = store.atoms_handle();
         let vals = blk.to_values(&atoms);
         assert_eq!(memo::block_rows_digest(&blk, &atoms), memo::rel_rows_digest(&vals));
+    }
+
+    #[test]
+    fn compact_collector_compresses_dedups_probes_and_merges_roundtrip() {
+        let (_dir, store) = make_store();
+        let exp = make_block_layer(&store, &[("pkg.a", "foo", 10), ("pkg.b", "bar", 20)], None);
+        let mut blocks = BlockFacts::new();
+        blocks.insert("py_names__reads_at".to_owned(), exp);
+        let strata = Strata {
+            by_rel: BTreeMap::from([("finding".to_owned(), ([0u8; 32], Arc::from(["py_names__reads_at".to_owned()])))]),
+        };
+        let probes = vec![("rr_probe_reads".to_owned(), "py_names__reads_at".to_owned(), vec![0, 1])];
+        let sd = StageDigests::of_with_blocks(
+            &BTreeMap::new(),
+            &blocks,
+            Some(&store.atoms_handle()),
+            &probes,
+            &BTreeSet::new(),
+            &strata,
+            &|p| p == "rr_probe_reads",
+            &BTreeSet::new(),
+            &|_| None,
+        );
+
+        let make_doc = |doc_key: i64, sym: &str| {
+            let mut e = Entry { key: doc_key, nodes: 100, ..Default::default() };
+            e.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![1]));
+            let mut exp_rows = Vector::new();
+            for i in 0..400 {
+                exp_rows.push(doc_key);
+                exp_rows.push(i);
+            }
+            e.rows.insert("many_rows".to_owned(), (2, exp_rows));
+            let mut p = Rows::new(vec![col::NODE, col::TEXT, col::TEXT]);
+            // Emit 30 identical probe rows for the same doc to verify exact per-doc dedup.
+            for _ in 0..30 {
+                p.push(&[Cell::Int(doc_key << 32), Cell::Text("pkg.a"), Cell::Text(sym)]);
+            }
+            e.outputs.insert("rr_probe_reads".to_owned(), (rerail_blocks::vector![0], p));
+            e
+        };
+
+        let mut c1 = MemoLayerCollector::default();
+        c1.record_entry(&store, 1, Content::Stored(SourceId(1)), None, "a.py", None, 0, &make_doc(1, "foo"), sd.probe_specs(), &|r| r.starts_with("rr_probe_"), None);
+        // Probe rows were deduplicated per doc (30 identical rows -> 1 row of arity 3).
+        assert_eq!(c1.probes["rr_probe_reads"].1.len(), 3);
+        c1.compact();
+        assert!(!c1.rows["many_rows"].2.compressed.is_empty(), "large row buffer should compress");
+        assert!(c1.rows["many_rows"].2.raw.is_empty());
+
+        let mut c2 = MemoLayerCollector::default();
+        c2.record_entry(&store, 2, Content::Stored(SourceId(2)), None, "b.py", None, 0, &make_doc(2, "bar"), sd.probe_specs(), &|r| r.starts_with("rr_probe_"), None);
+        c2.compact();
+
+        let mut merged = MemoLayerCollector::default();
+        merged.merge_from(c1);
+        merged.merge_from(c2);
+        assert_eq!(merged.rows["many_rows"].2.compressed.len(), 2);
+        assert_eq!(merged.rows["many_rows"].2.len(), 2 * 400 * 3);
+        let flat = merged.rows.remove("many_rows").unwrap().2.into_vec();
+        assert_eq!(flat.len(), 2 * 400 * 3);
+        assert_eq!(&flat[0..3], &[1, 1, 0]);
+        assert_eq!(&flat[400 * 3..400 * 3 + 3], &[2, 2, 0]);
+        assert_eq!(merged.probes["rr_probe_reads"].1.len(), 6);
     }
 }

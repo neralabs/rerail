@@ -69,11 +69,6 @@ pub struct GpuExecutionReport {
 }
 
 #[inline]
-fn trace_gpu() -> bool {
-    std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some()
-}
-
-#[inline]
 fn check_gpu() -> bool {
     std::env::var_os("RERAIL_CONE_GPU_CHECK").is_some()
 }
@@ -2313,11 +2308,11 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     honor_work_floor: bool,
     cache: Option<&crate::ukl_cone::UklConeCache>,
 ) -> anyhow::Result<GpuExecutionReport> {
-    const MIN_GPU_ROWS: u64 = 4_096;
-    const MIN_GPU_WORK: u64 = 25_000;
-    const REC_COLD_UKL_ROWS: u64 = 16_384;
-    const COLD_UKL_ROWS: u64 = 32_768;
-    const COLD_UKL_WORK: u64 = 150_000;
+    const MIN_GPU_ROWS: u64 = 16_384;
+    const MIN_GPU_WORK: u64 = 100_000;
+    const REC_COLD_UKL_ROWS: u64 = 131_072;
+    const COLD_UKL_ROWS: u64 = 262_144;
+    const COLD_UKL_WORK: u64 = 1_500_000;
 
     let t0 = Instant::now();
     let shared_cache;
@@ -2372,9 +2367,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if !force_general_ukl
                 && let Some(rep) = run_cone_recursive_gpu(plan, at)?
             {
-                if trace_gpu() {
-                    eprintln!("[cone_gpu] rec_built name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
-                }
+                log_gpu_trace("rec-built", &rep);
                 return Ok(rep);
             }
             let all_compiled = seeds
@@ -2401,15 +2394,40 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
                 if has_dev
                     && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, rec_cold)?
                 {
-                    if trace_gpu() {
-                        eprintln!("[cone_gpu] rec_ukl name={} rows={} launches={}", plan.name, rep.merged_rows, rep.gpu_launches);
-                    }
+                    log_gpu_trace("rec-ukl", &rep);
                     return Ok(rep);
                 }
             }
         }
     }
-    // Multi-root single-stage acyclic cones: batch all roots into ONE GPU wave (`UklConeWave`)!
+    // Multi-root acyclic non-lattice cones: prefer pre-compiled `BUILT` hash-indexed `GpuConeWave` (`join_classes::device`,
+    // ~0 ms compile latency) BEFORE dynamically lowered `UklConeWave` (`wave-ukl`, which compiles via `MTLCompilerService`
+    // and uses binary search over `LocalOrderBlock`s), matching the `rec-built` -> `rec-ukl` and single-root `Built` -> `GeneralUkl` order.
+    if plan.stages.len() == 1
+        && plan.gates.is_empty()
+        && plan.requests.is_empty()
+        && want_gpu
+        && !force_general_ukl
+        && let ConeStage::Acyclic { roots } = &plan.stages[0]
+        && roots.len() > 1
+        && let Some(rep) = run_multi_root_wave(
+            plan,
+            roots,
+            at,
+            jit,
+            gpu_fraction_override,
+            model,
+            honor_work_floor,
+            active_cache,
+            MIN_GPU_ROWS,
+            MIN_GPU_WORK,
+            t0,
+        )?
+    {
+        log_gpu_trace("multi-wave", &rep);
+        return Ok(rep);
+    }
+    // Multi-root single-stage acyclic cones unsupported by `BUILT`: batch all roots into ONE GPU wave (`UklConeWave`)!
     // Check scan-row floor BEFORE calling `gpu_available()` so small strata never pay ~140ms Metal cold init!
     if let [ConeStage::Acyclic { roots }] = plan.stages.as_slice()
         && roots.len() > 1
@@ -2438,40 +2456,10 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if has_dev
                 && let Some(rep) = run_cone_wave_ukl_gated(plan, roots, at, active_cache, wave_min, wave_cold)?
             {
-                if trace_gpu() {
-                    eprintln!("[cone_gpu] wave_ukl name={} roots={} rows={} launches={}", plan.name, roots.len(), rep.merged_rows, rep.gpu_launches);
-                }
+                log_gpu_trace("wave-ukl", &rep);
                 return Ok(rep);
             }
         }
-    }
-    // Multi-root acyclic non-lattice cones: batch all GPU-eligible roots into ONE `GpuConeWave` (`Pass`) with
-    // wave-amortized `PlacementModel`, running any CPU-assigned roots concurrently via `std::thread::scope`.
-    if plan.stages.len() == 1
-        && plan.gates.is_empty()
-        && plan.requests.is_empty()
-        && want_gpu
-        && !force_general_ukl
-        && let ConeStage::Acyclic { roots } = &plan.stages[0]
-        && roots.len() > 1
-        && let Some(rep) = run_multi_root_wave(
-            plan,
-            roots,
-            at,
-            jit,
-            gpu_fraction_override,
-            model,
-            honor_work_floor,
-            active_cache,
-            MIN_GPU_ROWS,
-            MIN_GPU_WORK,
-            t0,
-        )?
-    {
-        if trace_gpu() {
-            eprintln!("[cone_gpu] multi_wave name={} roots={} gpu={} cpu={} merged={}", plan.name, roots.len(), rep.gpu_rows, rep.cpu_rows, rep.merged_rows);
-        }
-        return Ok(rep);
     }
 
     // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
@@ -2734,19 +2722,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
     }
     let wall_ns = t0.elapsed().as_nanos() as u64;
-    if trace_gpu() {
-        eprintln!(
-            "[cone_gpu] single_{} name={} target={} split={}/{} gpu={} cpu={} merged={}",
-            if used_general_ukl { "ukl" } else { "built" },
-            plan.name,
-            effective_target,
-            decision.split,
-            total_rows,
-            gpu_rows,
-            cpu_rows,
-            merged_rows
-        );
-    }
     at.count().exec(&plan.name, plan.pipelines.len() as u64, 1, u64::from(merged_rows), wall_ns);
     let rep = GpuExecutionReport {
         decision,

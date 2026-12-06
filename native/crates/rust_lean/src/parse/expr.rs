@@ -278,7 +278,29 @@ impl<'a> P<'a> {
             w::UNSAFE | w::CONST | w::TRY if next.kind == T::LBrace => self.blocklike(s),
             w::ASYNC | w::GEN if next.kind == T::LBrace || next.kind == T::Name && next.word == w::MOVE && self.peek_at(2).kind == T::LBrace => self.blocklike(s),
             w::ASYNC | w::MOVE | w::STATIC if matches!(next.kind, T::Pipe | T::PipePipe) || next.kind == T::Name && matches!(next.word, w::MOVE) => self.closure(s),
-            w::UNSAFE | w::CONST | w::TRY | w::ASYNC | w::MOVE | w::LET => self.refuse(),
+            w::UNSAFE
+            | w::CONST
+            | w::TRY
+            | w::ASYNC
+            | w::MOVE
+            | w::LET
+            | w::EXTERN
+            | w::FN
+            | w::STRUCT
+            | w::ENUM
+            | w::TRAIT
+            | w::IMPL
+            | w::MOD
+            | w::USE
+            | w::PUB
+            | w::TYPE
+            | w::WHERE
+            | w::ELSE
+            | w::IN
+            | w::AS
+            | w::MUT
+            | w::REF
+            | w::STATIC => self.refuse(),
             w::RETURN | w::YIELD => {
                 let kind = if t.word == w::RETURN { K::ReturnExpression } else { K::YieldExpression };
                 let n = self.open_in(kind, s);

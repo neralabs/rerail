@@ -572,16 +572,16 @@ native/crates/ukl_label/src/paths.rs::PCS	review
 native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
 native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
 native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
-native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 NEON)
-native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 NEON)
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX2)
-native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX2)
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX-512)
-native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (x86_64 AVX-512)
-native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
-native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
-native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	review	
-native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	review	
+native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/forest/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/forest/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/forest/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)

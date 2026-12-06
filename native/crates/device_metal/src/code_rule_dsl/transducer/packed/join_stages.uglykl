@@ -823,6 +823,7 @@ UKL_INLINE int64_t canon_text(JSPACE uint32_t* A, JSPACE uint32_t* T, uint32_t o
             if (lane == 0) ukl_atomic_add(&T[1], 1u);
             return arena_value(off, len);
         }
+        ukl_share_acquire();
         // Another group's text: read coherently (`ukl/grid.h`'s rule). Where a plain load of the space, `volatile`, is
         // answered from a cache its write has not reached (Apple's OpenCL), by the coherent loads (`ukl_ldc_*`): an
         // equal text was kept twice there.

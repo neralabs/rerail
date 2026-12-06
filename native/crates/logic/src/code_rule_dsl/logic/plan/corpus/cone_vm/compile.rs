@@ -614,13 +614,14 @@ pub fn discover_per_file_cones(
             || crate::code_rule_dsl::logic::rr::is_request(name)
             || crate::code_rule_dsl::typing::file_local::POSITIONS.contains(&name)
             // Phase/stage inputs (`phase__rel`, e.g., an asked phase's `q__ask_in`) and `.keyed` settings
-            // (`setting_input` / `declared_key`, e.g., `tsconfig_for`/`tsconfig_path`/`package_for`) are keyed per-file
-            // in the corpus memo (`OwnFile` vs `All`, decision 0665/0705) by how their Datalog rules join `doc`/keys,
-            // and in asked phases partition round-2 partial hits from held non-ask relations. Absorbing them into a
-            // `.form` replaces the join with `!input(_, _)`, downgrading memo keying to `All` and breaking partial hits.
+            // (`setting_input` and `phased::declared_key`, e.g., `tsconfig_for`/`tsconfig_path`/`package_for`) are
+            // keyed per-file in the corpus memo (`OwnFile`/`by_path`/`by_key`, decisions 0665/0705) by how their
+            // Datalog rules join `doc`/keys, and in asked phases partition round-2 partial hits from held non-ask
+            // relations. Absorbing them into a `.form` replaces the join with `!input(_, _)`, downgrading memo keying
+            // to `All` (invalidating every file when any setting or ask changes) and breaking partial hits.
             || name.contains("__")
-            || crate::code_rule_dsl::logic::plan::phased::declared_key(name).is_some()
             || crate::code_rule_dsl::typing::file_local::setting_input(name)
+            || crate::code_rule_dsl::logic::plan::phased::declared_key(name).is_some()
             || name.contains("ann_host")
             || name.contains("ann_parse")
             || name.starts_with("rr_embed_")
@@ -705,8 +706,8 @@ pub fn discover_per_file_cones(
                 || is_qual(name, "read_located")
                 || is_qual(name, "staged")
                 || name.contains("__")
-                || crate::code_rule_dsl::logic::plan::phased::declared_key(name).is_some()
                 || crate::code_rule_dsl::typing::file_local::setting_input(name)
+                || crate::code_rule_dsl::logic::plan::phased::declared_key(name).is_some()
                 || name.starts_with("staged_")
                 || name.starts_with("rr_embed_")
                 || name.contains("ann_host")

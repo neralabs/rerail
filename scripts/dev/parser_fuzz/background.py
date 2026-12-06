@@ -261,38 +261,63 @@ def _link_or_copy(src: Path, dst: Path):
         return True
 
 
-def _export_target_outputs(state_dir: Path, export_dir: Path, host_tag: str, slot, exported_corpus):
-    """Export newly discovered immutable corpus entries and findings into `work/out/` for `idle pull`."""
+def _prune_exported_corpora(export_dir: Path):
+    """Remove previously exported `out/<target>/corpus` hardlink trees without touching `state/`."""
+    if export_dir is None or not export_dir.is_dir():
+        return 0
+    removed = 0
+    for target_dir in export_dir.iterdir():
+        if not target_dir.is_dir() or target_dir.name.startswith("."):
+            continue
+        corpus_dir = target_dir / "corpus"
+        if corpus_dir.is_dir():
+            with contextlib.suppress(OSError):
+                shutil.rmtree(corpus_dir)
+                removed += 1
+    return removed
+
+
+def _export_target_outputs(
+    state_dir: Path,
+    export_dir: Path,
+    host_tag: str,
+    slot,
+    exported_corpus,
+    *,
+    export_corpus: bool = False,
+):
+    """Export newly discovered immutable findings (and optionally corpus entries) into `work/out/` for `idle pull`."""
     if export_dir is None:
         return 0, 0
     target = slot.target
     corpus_added = 0
     findings_added = 0
 
-    src_corpus = state_dir / target / "corpus"
-    dst_corpus = export_dir / target / "corpus"
-    seen = exported_corpus.get(target)
-    if seen is None:
-        seen = (
-            {p.name for p in dst_corpus.iterdir() if p.is_file() and not p.name.startswith(".")}
-            if dst_corpus.is_dir()
-            else set()
-        )
-        exported_corpus[target] = seen
+    if export_corpus:
+        src_corpus = state_dir / target / "corpus"
+        dst_corpus = export_dir / target / "corpus"
+        seen = exported_corpus.get(target)
+        if seen is None:
+            seen = (
+                {p.name for p in dst_corpus.iterdir() if p.is_file() and not p.name.startswith(".")}
+                if dst_corpus.is_dir()
+                else set()
+            )
+            exported_corpus[target] = seen
 
-    if src_corpus.is_dir():
-        for path in src_corpus.iterdir():
-            if not path.is_file() or path.name in seen or not CORPUS_FILE.fullmatch(path.name):
-                continue
-            try:
-                data = path.read_bytes()
-            except OSError:
-                continue
-            if hashlib.sha1(data).hexdigest() != path.name:
-                continue  # Still being written by libFuzzer.
-            if _link_or_copy(path, dst_corpus / path.name):
-                corpus_added += 1
-            seen.add(path.name)
+        if src_corpus.is_dir():
+            for path in src_corpus.iterdir():
+                if not path.is_file() or path.name in seen or not CORPUS_FILE.fullmatch(path.name):
+                    continue
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                if hashlib.sha1(data).hexdigest() != path.name:
+                    continue  # Still being written by libFuzzer.
+                if _link_or_copy(path, dst_corpus / path.name):
+                    corpus_added += 1
+                seen.add(path.name)
 
     if slot.findings_dir.is_dir():
         dst_findings = export_dir / target / "findings" / f"{host_tag}-{slot.attempt}"
@@ -991,6 +1016,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
         threading.Thread(target=_watch_stdin_eof, args=(stop_event, reason_box), daemon=True).start()
 
     export_dir = Path(args.export_dir).expanduser().resolve() if getattr(args, "export_dir", None) else None
+    export_corpus = bool(getattr(args, "export_corpus", False))
     import_dir = Path(args.import_dir).expanduser().resolve() if getattr(args, "import_dir", None) else None
     shutdown_file = (
         Path(args.shutdown_file).expanduser().resolve() if getattr(args, "shutdown_file", None) else None
@@ -1001,6 +1027,8 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
     seen_imports = set()
     if export_dir is not None:
         export_dir.mkdir(parents=True, exist_ok=True)
+        if not export_corpus:
+            _prune_exported_corpora(export_dir)
 
     dir_fd = os.open(state_dir, os.O_RDONLY)
     try:
@@ -1209,7 +1237,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                                     ),
                                 )
                             slot.last_checkpoint = tick_now
-                            _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
+                            _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus, export_corpus=export_corpus)
                             callbacks = combined.get("callbacks", 0)
                             if callbacks > slot.last_callbacks:
                                 slot.last_callbacks = callbacks
@@ -1250,7 +1278,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                             preempted=stop_event.is_set(),
                             json_events=args.json_events,
                         )
-                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
+                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus, export_corpus=export_corpus)
                         if state == "done":
                             turns_completed += 1
                         elif state == "paused":
@@ -1290,7 +1318,7 @@ def run_background(args, *, loader=load_seeds, stop_event=None):
                     for slot_idx in sorted(list(slots)):
                         slot = slots.pop(slot_idx)
                         state = _finalize_slot(db, slot, preempted=True, json_events=args.json_events)
-                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus)
+                        _export_target_outputs(state_dir, export_dir, host_tag, slot, exported_corpus, export_corpus=export_corpus)
                         if state == "paused":
                             turns_paused += 1
                 _write_export_summary(
@@ -1567,6 +1595,7 @@ def cmd_idle(args):
         state=work / "state",
         cache_dir=work / "cache",
         export_dir=work / "out",
+        export_corpus=args.export_corpus,
         import_dir=work / "in",
         shutdown_file=work / "shutdown",
         diversify_host=not args.no_diversify,
@@ -1741,6 +1770,11 @@ def build_parser():
     p_idle.add_argument("--rss-limit-mb", type=int, default=IDLE_RSS_LIMIT_MB, help="per-worker RSS limit in MB (default 1024)")
     p_idle.add_argument("--seed", type=int, default=19701, help="base libFuzzer PRNG seed")
     p_idle.add_argument("--max-len", type=int, default=2048, help="default max input length in bytes")
+    p_idle.add_argument(
+        "--export-corpus",
+        action="store_true",
+        help="also hardlink raw per-target corpus files into work/out/ for `idle pull` (off by default to avoid syncing millions of tiny files)",
+    )
     p_idle.add_argument("--json-events", action="store_true", help="emit one-line JSON lifecycle events to stdout")
 
     p_collect = sub.add_parser(

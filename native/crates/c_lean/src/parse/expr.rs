@@ -553,9 +553,9 @@ impl<'a> P<'a> {
                 // A type's or a qualifier's word where no type can be is a name (keyword
                 // extraction: `va_arg(ap, int64_t)`, `__attribute__((noreturn))`).
                 c if self.reserved(c) && !(is_primitive(c) || super::decl::is_qualifier(c) || super::decl::is_ms_call(c) || super::decl::is_ms_pointer(c)) => self.refuse(),
-                // C++: a primitive type's word is never a name (`f(float, n)` is tree-sitter-cpp's
-                // error).
-                c if self.cpp && is_primitive(c) => self.refuse(),
+                // C++: a primitive type's or qualifier's word is never a name (`f(float, n)`,
+                // `int a{noreturn};` are tree-sitter-cpp errors or type-qualifier parses).
+                c if self.cpp && (is_primitive(c) || super::decl::is_qualifier(c)) => self.refuse(),
                 _ => {
                     if self.kind_at(1) == T::Str {
                         return self.strings(s);
@@ -762,6 +762,11 @@ impl<'a> P<'a> {
             }
         }
         self.close(n);
+        // A name touching the end of a concatenated string (`""not_eq`) is a C++ user-defined
+        // literal suffix on the last string in tree-sitter-cpp, not an operator after the concat.
+        if self.cpp && self.peek() == T::Name && self.tok().start == self.last_end {
+            return self.refuse();
+        }
         Ok(n)
     }
 

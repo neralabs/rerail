@@ -4028,10 +4028,10 @@ fn run_observed_within(
     // types holding a tenth of its nodes or more (`chunk_mix`), so a chunk of TypeScript after chunks of Python is
     // measured again, and a stray file is not a new mix.
     let mut own_once: HashMap<String, (usize, Own)> = HashMap::new();
-    // Each measure with its chunk's documents, a later chunk's scale where its source knows no count, and its scan's
-    // cost (`Source::scan_cost`: a text test's strings a passing row, read off the same sample).
+    // Each measure with its chunk's nodes and documents, a later chunk's scale where its source knows no count, and its
+    // scan's cost (`Source::scan_cost`: a text test's strings a passing row, read off the same sample).
     let mut constants_measured = 0usize;
-    let measured_once: HashMap<(String, String), Once<(usize, Vec<(String, i64, i64, i64, i64)>, f64)>> = HashMap::new();
+    let measured_once: HashMap<(String, String), Once<(usize, usize, Vec<(String, i64, i64, i64, i64)>, f64)>> = HashMap::new();
     // `x` is the run's scratch (deleted at the start of the next): no journal and no syncs, since a run that stops
     // leaves nothing to recover. The browser build keeps it in memory, where its in-memory filesystem is anyway, so
     // its pages skip the filesystem's calls; so are the temp tables the strata make.
@@ -4895,35 +4895,93 @@ fn run_observed_within(
         let rest: Vector<usize> = (0..window.len()).filter(|i| found[*i].is_none() && layer_hit[*i].is_none()).collect();
         // The run on each job's thread (`run_state::Carry`, decision 0442): a job's span and work are the run's.
         let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
-        let read: Vec<Option<std::sync::Arc<crate::code_rule_dsl::tape::Text>>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-            rest
-                .par_iter().carried()
-                .map(|i| {
-                    let _in = carry.enter();
-                    let path = &window[*i].1;
-                    let _in = carry.enter();
-                    let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
-                    // Held from the run's digests (decision 0300): taken here only where this window's texts are kept.
-                    if let Some(source) = source_texts.text(&root.join(path), keep) {
-                        return Ok(Some(source));
-                    }
-                    // Read straight into its home: a slab's room where a device reads sources (decision 0353 step 7).
-                    let source = match crate::code_rule_dsl::tape::placed::read_text(&root.join(path)) {
-                        Ok(source) => std::sync::Arc::new(source),
-                        // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
-                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
-                        Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
-                    };
-                    crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
-                    Ok(Some(source))
-                })
-                .collect::<Result<_>>()
-        })?;
-        let (rest, texts): (Vector<usize>, Vec<std::sync::Arc<crate::code_rule_dsl::tape::Text>>) = rest.into_iter().zip(read).filter_map(|(i, t)| t.map(|t| (i, t))).unzip();
+        // When `!keep` (the pre-wave corpus lookup of all ~30k files), avoid allocating every file simultaneously
+        // into `FreeRoom::large()` only to hash and discard them: read each file transiently on its worker thread,
+        // validate UTF-8, compute SHA-256 while hot in cache, and drop the bytes immediately.
+        let (rest, texts, prehashed): (
+            Vector<usize>,
+            Vec<std::sync::Arc<crate::code_rule_dsl::tape::Text>>,
+            Option<(Vec<u64>, Vector<[u8; 32]>)>,
+        ) = if keep {
+            let read: Vec<Option<std::sync::Arc<crate::code_rule_dsl::tape::Text>>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                rest.par_iter()
+                    .carried()
+                    .map(|i| {
+                        let _in = carry.enter();
+                        let path = &window[*i].1;
+                        let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
+                        // Held from the run's digests (decision 0300): taken here only where this window's texts are kept.
+                        if let Some(source) = source_texts.text(&root.join(path), true) {
+                            return Ok(Some(source));
+                        }
+                        // Read straight into its home: a slab's room where a device reads sources (decision 0353 step 7).
+                        let source = match crate::code_rule_dsl::tape::placed::read_text(&root.join(path)) {
+                            Ok(source) => std::sync::Arc::new(source),
+                            // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
+                            Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                        };
+                        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
+                        Ok(Some(source))
+                    })
+                    .collect::<Result<_>>()
+            })?;
+            let (rest, texts): (Vector<usize>, Vec<std::sync::Arc<crate::code_rule_dsl::tape::Text>>) =
+                rest.into_iter().zip(read).filter_map(|(i, t)| t.map(|t| (i, t))).unzip();
+            (rest, texts, None)
+        } else {
+            let hashed: Vec<Option<(u64, [u8; 32])>> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                rest.par_iter()
+                    .carried()
+                    .map(|i| {
+                        let _in = carry.enter();
+                        let path = &window[*i].1;
+                        let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
+                        if let Some(source) = source_texts.text(&root.join(path), false) {
+                            let bytes = source.as_bytes();
+                            return Ok(Some((bytes.len() as u64, Sha256::digest(bytes).into())));
+                        }
+                        let text = match crate::git_workspace::snapshot::read_to_string(&root.join(path)) {
+                            Ok(text) => text,
+                            // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
+                            Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
+                        };
+                        let len = text.len() as u64;
+                        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, len);
+                        let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+                        drop(text);
+                        Ok(Some((len, digest)))
+                    })
+                    .collect::<Result<_>>()
+            })?;
+            let mut kept_rest = Vector::new();
+            let mut lens = Vec::with_capacity(hashed.len());
+            let mut digests = Vector::new();
+            for (i, item) in rest.into_iter().zip(hashed) {
+                if let Some((len, d)) = item {
+                    kept_rest.push(i);
+                    lens.push(len);
+                    digests.push(d);
+                }
+            }
+            (kept_rest, Vec::new(), Some((lens, digests)))
+        };
         if let (true, Some(memo)) = (looking, memo) {
             let _lookup = crate::code_rule_dsl::logic::profile::span(|| "memo lookup".into());
-            crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, texts.iter().map(|t| t.len() as u64).sum());
-            let digests: Vector<[u8; 32]> = crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().carried().map(|t| Sha256::digest(t.as_bytes()).into()).collect());
+            let (lens, digests): (Vec<u64>, Vector<[u8; 32]>) = match prehashed {
+                Some((lens, digests)) => {
+                    crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, lens.iter().copied().sum());
+                    (lens, digests)
+                }
+                None => {
+                    let lens: Vec<u64> = texts.iter().map(|t| t.len() as u64).collect();
+                    crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, lens.iter().copied().sum());
+                    let digests: Vector<[u8; 32]> =
+                        crate::code_rule_dsl::logic::profile::on_cores(|| texts.par_iter().carried().map(|t| Sha256::digest(t.as_bytes()).into()).collect());
+                    (lens, digests)
+                }
+            };
             // A content the store does not hold is new: its source is written with its tape, behind the run.
             let contents: Vec<Option<memo::Content>> = if reading {
                 memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(&digests).map(|(c, d)| c.or(Some(memo::Content::Unstored(*d)))).collect()
@@ -4936,7 +4994,7 @@ fn run_observed_within(
             // The files the observer had to have read: their digests recorded with the stats it took (t33 K2), so the
             // next run knows them unread.
             let read: Vec<(crate::content_store::observe::DigestRead, (u64, [u8; 32]))> =
-                rest.iter().zip(&texts).zip(&digests).filter_map(|((i, t), d)| Some((pending.remove(i)?, (t.len() as u64, *d)))).collect();
+                rest.iter().zip(&lens).zip(&digests).filter_map(|((i, len), d)| Some((pending.remove(i)?, (*len, *d)))).collect();
             if !read.is_empty() {
                 observe(|o| read.into_iter().for_each(|(r, hashed)| {
                     o.digest_read(r, Some(hashed));
@@ -7130,19 +7188,28 @@ fn run_observed_within(
             let key = (mix.clone(), rel.clone());
             let once = measured_once.lock().get(&key).filter(|o| once_seen(o.0)).map(|o| (o.1, o.2.clone()));
             // This chunk's rows of it: a kept measure's are its source's where known with no row made (`known_len`),
-            // else the measured chunk's per document. Its `estimated_len` made a sample of each chunk's batch, a
-            // matcher wave of its own before the wave that made the rest; and a measure of no rows was made again in
-            // each chunk, its sample's wave too. One of no rows scales to none, unless its source knows of rows. Its
-            // scan's cost is the kept measure's: a text test's, asked here, made the sample too.
-            let kept = once.and_then(|(first, (docs, measured, scan))| {
+            // else the measured chunk's scaled by its AST node count (matching `own_once`, falling back to documents
+            // only if node counts are unavailable). Scaling syntax relations like `rr_ast_*` by document count instead
+            // of node count inflates estimates by >10x on chunks of small files, causing joins to invert onto `docof`.
+            let kept = once.and_then(|(first, (nodes, docs, measured, scan))| {
                 let known = source.known_len();
-                let rows = known.unwrap_or_else(|| (first as u128 * chunk_docs_n as u128 / docs.max(1) as u128) as usize);
+                let by_nodes = known.is_none() && chunk_nodes_built > 0 && nodes > 0;
+                let rows = known.unwrap_or_else(|| {
+                    let scaled = if by_nodes {
+                        (first as u128 * chunk_nodes_built as u128 / nodes as u128) as usize
+                    } else {
+                        (first as u128 * chunk_docs_n as u128 / docs.max(1) as u128) as usize
+                    };
+                    if first > 0 { scaled.max(1) } else { scaled }
+                });
                 let scaled = match (first, rows) {
                     (0, 0) => measured,
                     (0, _) => return None,
                     _ => syntax::scaled_statistics(&measured, first, rows),
                 };
-                crate::code_rule_dsl::logic::profile::decision("a kept measure scaled to a chunk (Q88)", || format!("{rel}: {}", if known.is_some() { "by its rows, known with none made" } else { "by its documents" }));
+                crate::code_rule_dsl::logic::profile::decision("a kept measure scaled to a chunk (Q88)", || {
+                    format!("{rel}: {}", if known.is_some() { "by its rows, known with none made" } else if by_nodes { "by its nodes" } else { "by its documents" })
+                });
                 Some((scaled, rows, scan))
             });
             let (measured, rows, scan) = match kept {
@@ -7151,7 +7218,7 @@ fn run_observed_within(
                     let _measure = crate::code_rule_dsl::logic::profile::span(|| format!("measure {rel} ({mix})"));
                     let measured = sampled_statistics_unanswered(&rel, source.as_ref(), &super::shapes::Shapes::for_run(std::sync::Arc::clone(&base_shapes)), stats.counts());
                     let (rows, scan) = (source.estimated_len(), source.scan_cost());
-                    once_keep(&mut measured_once.lock(), key, Once(seq, rows, (chunk_docs_n, measured.clone(), scan)));
+                    once_keep(&mut measured_once.lock(), key, Once(seq, rows, (chunk_nodes_built, chunk_docs_n, measured.clone(), scan)));
                     (measured, rows, scan)
                 }
             };
@@ -8420,6 +8487,7 @@ fn run_observed_within(
                             local.record_entry(store, *d, *c, *digest, path, *pa, *own_s, entry, probe_specs_ref, &phases::is_probe, Some(syms_ref));
                         }
                         if !local.is_empty() {
+                            local.compact();
                             collector_ref.lock().merge_from(local);
                         }
                     });
@@ -10840,7 +10908,7 @@ fn run_observed_within(
             // statistics (a text test's, a patch's) count no row, nor are they asked their rows here, which would make
             // their documents.
             const ROW_BYTES: usize = 48;
-            let allowance = rerail_accel::budget::share(256 << 20);
+            let allowance = rerail_accel::budget::share(256 << 20).min(512 << 20);
             let bytes = |c: &Count| match () {
                 () if c.kept.is_some() || c.chunked.is_some() => 0,
                 // Answered by the source from its structure (`base_counted`): no row is listed, and `len` would make them.
