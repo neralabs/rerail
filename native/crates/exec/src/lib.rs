@@ -393,6 +393,11 @@ pub trait RunAt {
     fn has_cells(&self) -> bool {
         false
     }
+    /// Cell-aware `@doc(n)` resolver for runs with dense cell node IDs (`< 1 << 32`, decision 0724 §9).
+    /// Maps a based cell to its document key (or `-1`). `None` when no cell map is active.
+    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> i64 + Send + Sync>> {
+        None
+    }
     /// AD-018's per-chunk read records (`serving::note`).
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;

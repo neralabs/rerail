@@ -25,6 +25,31 @@ use rerail_join_forms::Form;
 use rerail_logic_core::code_rule_dsl::facts::rows::InBlock;
 use rerail_logic_core::code_rule_dsl::facts::vtab::{NO_MEMO, NodeMemo, ProbeCursor, Source as VtabSource};
 
+#[inline]
+fn is_doc_op(op: &OpPlan) -> bool {
+    matches!(op, OpPlan::Doc { .. } | OpPlan::DocOf { .. })
+}
+
+#[inline]
+fn pipeline_has_doc_op(p: &PipelinePlan) -> bool {
+    p.ops.iter().any(is_doc_op)
+}
+
+#[inline]
+fn plan_has_doc_op(plan: &ConePlan) -> bool {
+    plan.pipelines.iter().any(pipeline_has_doc_op)
+}
+
+#[inline]
+fn doc_of_val(cell_doc: Option<&(dyn Fn(i64) -> i64 + Send + Sync)>, v: i64) -> i64 {
+    if let Some(f) = cell_doc
+        && rerail_blocks::located::is_based_cell(v)
+    {
+        return f(v);
+    }
+    rerail_jp_rowprog::doc_of(v)
+}
+
 /// Resumable execution state for `PreparedCone` across `Ran::Asking` request suspensions (S8).
 pub struct ConeState {
     pub locals: LocalRels,
@@ -94,6 +119,7 @@ impl ConeState {
         jit: &dyn JitRegistry,
         inputs: &[Arc<HeldRel>],
         est_scan_rows: usize,
+        has_cells: bool,
     ) {
         if self.step_jit_checked {
             return;
@@ -102,6 +128,7 @@ impl ConeState {
         let min_rows = jit.min_rows();
         let mut any_step = false;
         let mut all_runs: Vec<Vec<Option<(usize, StepJitFn, *mut u8)>>> = Vec::with_capacity(plan.pipelines.len());
+        let step_ok = |op: &OpPlan| jit.supports_step_op(op) && !(has_cells && is_doc_op(op));
         for p in &plan.pipelines {
             let nops = p.ops.len();
             let pipe_rows = match p.ops.first() {
@@ -117,9 +144,9 @@ impl ConeState {
             let mut row = vec![None; nops];
             let mut i = 1usize;
             while i < nops {
-                if jit.supports_step_op(&p.ops[i]) {
+                if step_ok(&p.ops[i]) {
                     let mut end = i + 1;
-                    while end < nops && jit.supports_step_op(&p.ops[end]) {
+                    while end < nops && step_ok(&p.ops[end]) {
                         end += 1;
                     }
                     let got = jit
@@ -486,6 +513,8 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     /// Reusable per-chunk scratch `Vec<u32>` / `Vec<i64>` pools so probe joins and semi/anti steps avoid per-chunk malloc churn.
     u32_pool: Vec<Vec<u32>>,
     i64_pool: Vec<Vec<i64>>,
+    /// Cell-aware `@doc(n)` resolver for dense cell node IDs (`< 1 << 32`, decision 0724 §9).
+    cell_doc: Option<Arc<dyn Fn(i64) -> i64 + Send + Sync>>,
 }
 
 impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
@@ -530,6 +559,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
         let input_view_indexes = (0..inputs.len()).map(|_| Vec::new()).collect();
         let input_view_cursors = init_view_cursors(inputs.len());
         let locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
+        let cell_doc = at.cell_doc();
         Ok(ConeRuntimeCtx {
             plan,
             at,
@@ -544,6 +574,7 @@ impl<'a, R: RunAt + ?Sized> ConeRuntimeCtx<'a, R> {
             scan_window: ScanWindow::ALL,
             u32_pool: Vec::new(),
             i64_pool: Vec::new(),
+            cell_doc,
         })
     }
 }
@@ -580,8 +611,9 @@ pub(crate) fn run_cone_roots<R: RunAt + ?Sized>(
             _ => 0,
         })
         .fold(0usize, usize::saturating_add);
+    let cell_doc = at.cell_doc();
     let mut state = ConeState::new(plan);
-    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows);
+    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows, cell_doc.is_some());
     let (width_cap, width_cut) = at.width_limits();
     let mut locals = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
     locals.set_row_cap_all(width_cap);
@@ -600,6 +632,7 @@ pub(crate) fn run_cone_roots<R: RunAt + ?Sized>(
         scan_window: ScanWindow::ALL,
         u32_pool: Vec::new(),
         i64_pool: Vec::new(),
+        cell_doc,
     };
     for &pi in roots {
         run_root_pipeline(&mut ctx, pi, jit)?;
@@ -748,9 +781,12 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     locals.set_row_cap_all(width_cap);
     let mut cap_reported: Vec<String> = Vec::new();
 
+    let cell_doc = at.cell_doc();
+    let cell_blocks_jit = cell_doc.is_some() && plan_has_doc_op(plan);
+
     // Whole-cone JIT fast path (only when fresh, no gates/requests). Check eligibility (`!prefer_aot && all_stored`)
     // BEFORE invoking Cranelift so AOT-preferred, `HeldView`-scanning, or tiny strata never waste compile time.
-    if state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
+    if !cell_blocks_jit && state.stage_idx == 0 && !state.seeded && plan.gates.is_empty() && plan.requests.is_empty() {
         // 1) Custom pre-registered `cone_kernel` (takes `*mut ConeRuntimeCtx`).
         if let Some((cone_fn, _jctx)) = jit.cone_kernel(plan.digest) {
             let mut ctx = ConeRuntimeCtx {
@@ -767,6 +803,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 scan_window,
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
+                cell_doc: cell_doc.clone(),
             };
             let rc = unsafe { cone_fn((&mut ctx as *mut ConeRuntimeCtx<'_, R>).cast::<u8>()) };
             if rc != 0 {
@@ -818,6 +855,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
                 scan_window,
                 u32_pool: Vec::new(),
                 i64_pool: Vec::new(),
+                cell_doc: cell_doc.clone(),
             };
             let max_slots = plan.pipelines.iter().map(|p| p.nslots).max().unwrap_or(1).max(1);
             let mut chunk_buf = ChunkBuf::new(max_slots);
@@ -850,7 +888,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
     }
 
     // Falling through to the stage loop: lazily resolve Tier 1 fused step-run kernels only now (gated by `min_rows`).
-    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows);
+    state.ensure_step_jit(plan, jit, &inputs, est_scan_rows, cell_doc.is_some());
     let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
     let mut ctx = ConeRuntimeCtx {
         plan,
@@ -866,6 +904,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
         scan_window,
         u32_pool: Vec::new(),
         i64_pool: Vec::new(),
+        cell_doc,
     };
 
     while state.stage_idx < plan.stages.len() {
@@ -1089,7 +1128,7 @@ fn run_root_pipeline<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, pi: usi
     // Fast path: dispatch through a pre-compiled monomorphic `BUILT` join class (`rerail_join_classes::class::run_site`)
     // whenever no step-level JIT override is installed for this pipeline.
     let has_step_jit = p.ops.iter().zip(&p.step_digests).any(|(op, &d)| op.is_in_place() && jit.step_kernel(d).is_some());
-    if !has_step_jit && crate::aot::try_run_built(ctx, pi, jit)? {
+    if !has_step_jit && !(ctx.cell_doc.is_some() && pipeline_has_doc_op(p)) && crate::aot::try_run_built(ctx, pi, jit)? {
         return Ok(());
     }
 
@@ -1788,8 +1827,9 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             }
             OpPlan::Doc { a, b, eq } => {
                 let (a, b, eq) = (*a, *b, *eq);
+                let cd = ctx.cell_doc.as_deref();
                 filter_lanes(chunk, |c, l| {
-                    let same = rerail_jp_rowprog::doc_of(eval_key(c, l, a)) == rerail_jp_rowprog::doc_of(eval_key(c, l, b));
+                    let same = doc_of_val(cd, eval_key(c, l, a)) == doc_of_val(cd, eval_key(c, l, b));
                     if eq { same } else { !same }
                 });
                 idx += 1;
@@ -1812,13 +1852,14 @@ pub(crate) fn run_steps<R: RunAt + ?Sized>(
             }
             OpPlan::DocOf { out, n, bind } => {
                 let (out, n, bind) = (*out, *n, *bind);
+                let cd = ctx.cell_doc.as_deref();
                 if bind {
                     map_lanes(chunk, |c, l| {
-                        let d = rerail_jp_rowprog::doc_of(eval_key(c, l, n));
+                        let d = doc_of_val(cd, eval_key(c, l, n));
                         c.set(out, l, d);
                     });
                 } else {
-                    filter_lanes(chunk, |c, l| rerail_jp_rowprog::doc_of(eval_key(c, l, n)) == c.get(out, l));
+                    filter_lanes(chunk, |c, l| doc_of_val(cd, eval_key(c, l, n)) == c.get(out, l));
                 }
                 idx += 1;
             }
