@@ -977,44 +977,83 @@ pub fn discover_per_file_cones(
         None
     };
 
-    let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
-    let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
-    for r in v.rules() {
-        let h = r.head().rel();
-        if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
-            for a in r.reads() {
-                if eligible_rel.contains(&a.rel()) {
-                    if is_trivial_tape_alias(a.rel()) {
-                        outside_trivial.insert(a.rel());
-                    } else {
-                        read_by_outside.insert(a.rel());
+    // A `.form` exit whose ordering rule (`forms::ordering_rule`) binds neither a `node` column nor a declared `doc`
+    // column (`ProgramFields::docs`) cannot be located by `file_local::Locate`, which disables per-file memoization for
+    // the entire phase/program (e.g. `py_names`'s `obj_at(p: symbol, k: symbol)` and `attr_at(p: symbol, k: symbol)`).
+    // Iteratively peel any such candidate exit (with its SCC) out of `eligible_rel` so its rule stays in `v` for
+    // `Locate` to attach a document column while its located upstream dependencies remain inside `cone_vm`.
+    let doc_cols_v = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(v);
+    let has_doc_rel = v.decl_of("doc").is_some();
+    let has_form_location = |r: RelId| -> bool {
+        let name = v.rel_name(r);
+        if has_doc_rel && doc_cols_v.get(name).is_some_and(|ds| !ds.is_empty()) {
+            return true;
+        }
+        v.decl_of(name).is_some_and(|decl| decl.cols().any(|(_, t)| v.text(t) == "node"))
+    };
+    let scc_of: FxHashMap<RelId, usize> = strata
+        .sccs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, scc)| scc.iter().map(move |&r| (r, i)))
+        .collect();
+
+    let (read_by_outside, outside_trivial) = loop {
+        let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
+        let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
+        for r in v.rules() {
+            let h = r.head().rel();
+            if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
+                for a in r.reads() {
+                    if eligible_rel.contains(&a.rel()) {
+                        if is_trivial_tape_alias(a.rel()) {
+                            outside_trivial.insert(a.rel());
+                        } else {
+                            read_by_outside.insert(a.rel());
+                        }
                     }
                 }
             }
         }
-    }
-    for n in &about.natives {
-        if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
-            for &dep in &n.reads {
-                if eligible_rel.contains(&dep) {
-                    if is_trivial_tape_alias(dep) {
-                        outside_trivial.insert(dep);
-                    } else {
-                        read_by_outside.insert(dep);
+        for n in &about.natives {
+            if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
+                for &dep in &n.reads {
+                    if eligible_rel.contains(&dep) {
+                        if is_trivial_tape_alias(dep) {
+                            outside_trivial.insert(dep);
+                        } else {
+                            read_by_outside.insert(dep);
+                        }
                     }
                 }
             }
         }
-    }
-    for &o in &outputs {
-        if eligible_rel.contains(&o) {
-            if is_trivial_tape_alias(o) {
-                outside_trivial.insert(o);
+        for &o in &outputs {
+            if eligible_rel.contains(&o) {
+                if is_trivial_tape_alias(o) {
+                    outside_trivial.insert(o);
+                } else {
+                    read_by_outside.insert(o);
+                }
+            }
+        }
+        let unlocated_exits: Vec<RelId> = read_by_outside.iter().copied().filter(|&r| !has_form_location(r)).collect();
+        if unlocated_exits.is_empty() {
+            break (read_by_outside, outside_trivial);
+        }
+        for r in unlocated_exits {
+            if let Some(&si) = scc_of.get(&r) {
+                for &m in &strata.sccs[si] {
+                    eligible_rel.remove(&m);
+                }
             } else {
-                read_by_outside.insert(o);
+                eligible_rel.remove(&r);
             }
         }
-    }
+        if eligible_rel.len() < 3 {
+            return Vec::new();
+        }
+    };
     if read_by_outside.is_empty() {
         return Vec::new();
     }
