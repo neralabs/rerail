@@ -1713,16 +1713,32 @@ impl Index {
         Index::printed_on(cols, 1)
     }
 
-    /// A run of the rows `lo..hi` in this order, printed if the order is: the prints made in row order (the rows
-    /// read in turn), then placed as the ids sort.
+    /// A run of the rows `lo..hi` in this order, printed if the order is: the prints made in row order (for single-column
+    /// prints, read in 2048-row stack chunks via `RowData::values` to hit SIMD `IntCol::unpack_bits` with zero extra
+    /// heap allocation), then placed as the ids sort.
     fn run_of<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32) -> Run {
-        BUILT[2].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
-        note_ordered(u64::from(hi - lo));
+        let n = (hi - lo) as usize;
+        BUILT[2].fetch_add(n as u64, AtomicOrdering::Relaxed);
+        note_ordered(n as u64);
         presorted::note(data, k, &self.cols, lo, hi, self.printed > 0);
         if self.printed == 0 {
             return Run::of(data, k, &self.cols, lo..hi);
         }
-        let by_row: rerail_blocks::vector::Vector<u8> = crate::code_rule_dsl::facts::rows::collect_in(None, (lo..hi).map(|id| print_vals(self.cols[..self.printed].iter().map(|&c| data.value(id, k, c)))));
+        let by_row: rerail_blocks::vector::Vector<u8> = if self.printed == 1 {
+            let mut out = crate::code_rule_dsl::facts::rows::vector_in(None, n);
+            let col0 = self.cols[0];
+            let mut buf = [0i64; 2048];
+            let mut off = 0usize;
+            while off < n {
+                let take = (n - off).min(buf.len());
+                data.values(lo + off as u32, k, col0, &mut buf[..take]);
+                out.extend(buf[..take].iter().map(|&v| print_vals(std::iter::once(v))));
+                off += take;
+            }
+            out
+        } else {
+            crate::code_rule_dsl::facts::rows::collect_in(None, (lo..hi).map(|id| print_vals(self.cols[..self.printed].iter().map(|&c| data.value(id, k, c)))))
+        };
         let mut run = Run::of(data, k, &self.cols, lo..hi);
         run.prints = crate::code_rule_dsl::facts::rows::collect_in(data.home().as_ref(), run.ids.iter().map(|id| by_row[(id - lo) as usize]));
         run
@@ -1848,8 +1864,12 @@ impl Index {
         // found by comparing neighbours' values, not two reads of each row by id a compare.
         let mut vals = vec![0i64; n];
         let mut tie = vec![true; n];
-        for &c in head {
+        let mut lead_prints: Option<rerail_blocks::vector::Vector<u8>> = None;
+        for (idx_h, &c) in head.iter().enumerate() {
             data.values(lo, k, c, &mut vals);
+            if idx_h == 0 && self.printed == 1 {
+                lead_prints = Some(crate::code_rule_dsl::facts::rows::collect_in(None, vals.iter().map(|&v| print_vals(std::iter::once(v)))));
+            }
             for j in 1..n {
                 tie[j] &= vals[j] == vals[j - 1];
             }
@@ -1869,7 +1889,15 @@ impl Index {
                 while j < n && tie[j] {
                     j += 1;
                 }
-                if j - i > 1 {
+                if j - i == 2 {
+                    if let Some(v) = &one {
+                        if v[i] > v[i + 1] {
+                            s.swap(i, i + 1);
+                        }
+                    } else if cmp_rows(data, k, rest, s[i], s[i + 1]).is_gt() {
+                        s.swap(i, i + 1);
+                    }
+                } else if j - i > 2 {
                     match &one {
                         Some(v) => {
                             pairs.clear();
@@ -1887,7 +1915,9 @@ impl Index {
         }
         let mut run = Run::fenced(data, k, &self.cols, Ids::List(ids));
         if self.printed > 0 {
-            let by_row: rerail_blocks::vector::Vector<u8> = crate::code_rule_dsl::facts::rows::collect_in(None, (lo..hi).map(|id| print_vals(self.cols[..self.printed].iter().map(|&c| data.value(id, k, c)))));
+            let by_row = lead_prints.unwrap_or_else(|| {
+                crate::code_rule_dsl::facts::rows::collect_in(None, (lo..hi).map(|id| print_vals(self.cols[..self.printed].iter().map(|&c| data.value(id, k, c)))))
+            });
             run.prints = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), run.ids.iter().map(|id| by_row[(id - lo) as usize]));
         }
         run
