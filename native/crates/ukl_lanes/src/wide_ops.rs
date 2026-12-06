@@ -2299,6 +2299,288 @@ pub fn bitmap_or_popcnt_u64(out: &mut [u64], other: &[u64]) -> usize {
     bitmap_op_popcnt_u64::<2>(out, other)
 }
 
+/// Phase 6 (E15): `no_std` SIMD-accelerated LEB128 varint delta decoder (`prefilter/{terms,sets}`):
+/// decodes ascending `u32` positions from `bytes` (starting from 0) into `out` (caller ensures
+/// `out.len() >= bytes.len()`) and returns the number of decoded elements.
+/// When all 16 bytes in a block have high bit `0` (`< 128`, >90% of posting runs), decodes and
+/// prefix-sums 16 positions in one SIMD batch (NEON `vmovl`+`vextq`+`vst1q_u32` or AVX2
+/// `_mm256_cvtepu8_epi32`+prefix-sum+`_mm256_storeu_si256`) with a single overflow/bounds check.
+#[inline]
+pub fn decode_varint_deltas_u32(bytes: &[u8], out: &mut [u32], max_exclusive: Option<u32>) -> Result<usize, ()> {
+    let len = bytes.len();
+    if len == 0 {
+        return Ok(0);
+    }
+    if out.len() < len {
+        return Err(());
+    }
+    let max_allowed: u32 = match max_exclusive {
+        Some(0) => return Err(()),
+        Some(lim) => lim - 1,
+        None => u32::MAX,
+    };
+    let mut at = 0usize;
+    let mut written = 0usize;
+    let mut pre = 0u32;
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use core::arch::aarch64::*;
+        let z = vdupq_n_u32(0);
+        let bp = bytes.as_ptr();
+        let op = out.as_mut_ptr();
+        while at < len {
+            if at + 16 <= len && pre <= max_allowed.saturating_sub(2032) {
+                let mut vpre = vdupq_n_u32(pre);
+                let mut hit_multi = false;
+                loop {
+                    let safe_blocks = ((max_allowed - pre) / 2032) as usize;
+                    let mut avail = safe_blocks.min((len - at) >> 4);
+                    if avail == 0 {
+                        break;
+                    }
+                    while avail > 0 {
+                        let v = vld1q_u8(bp.add(at));
+                        if vmaxvq_u8(v) >= 128 {
+                            hit_multi = true;
+                            break;
+                        }
+                        let lo16 = vmovl_u8(vget_low_u8(v));
+                        let hi16 = vmovl_u8(vget_high_u8(v));
+                        let mut q0 = vmovl_u16(vget_low_u16(lo16));
+                        let mut q1 = vmovl_high_u16(lo16);
+                        let mut q2 = vmovl_u16(vget_low_u16(hi16));
+                        let mut q3 = vmovl_high_u16(hi16);
+                        q0 = vaddq_u32(q0, vextq_u32::<3>(z, q0));
+                        q0 = vaddq_u32(q0, vextq_u32::<2>(z, q0));
+                        q1 = vaddq_u32(q1, vextq_u32::<3>(z, q1));
+                        q1 = vaddq_u32(q1, vextq_u32::<2>(z, q1));
+                        q2 = vaddq_u32(q2, vextq_u32::<3>(z, q2));
+                        q2 = vaddq_u32(q2, vextq_u32::<2>(z, q2));
+                        q3 = vaddq_u32(q3, vextq_u32::<3>(z, q3));
+                        q3 = vaddq_u32(q3, vextq_u32::<2>(z, q3));
+                        let s0 = vdupq_laneq_u32::<3>(q0);
+                        let s1 = vdupq_laneq_u32::<3>(q1);
+                        let s2 = vdupq_laneq_u32::<3>(q2);
+                        let s3 = vdupq_laneq_u32::<3>(q3);
+                        let s01 = vaddq_u32(s0, s1);
+                        let s23 = vaddq_u32(s2, s3);
+                        let s012 = vaddq_u32(s01, s2);
+                        let tot = vaddq_u32(s01, s23);
+                        let dst = op.add(written);
+                        vst1q_u32(dst, vaddq_u32(q0, vpre));
+                        vst1q_u32(dst.add(4), vaddq_u32(q1, vaddq_u32(vpre, s0)));
+                        vst1q_u32(dst.add(8), vaddq_u32(q2, vaddq_u32(vpre, s01)));
+                        vst1q_u32(dst.add(12), vaddq_u32(q3, vaddq_u32(vpre, s012)));
+                        vpre = vaddq_u32(vpre, tot);
+                        written += 16;
+                        at += 16;
+                        avail -= 1;
+                    }
+                    pre = vgetq_lane_u32::<0>(vpre);
+                    if hit_multi || at + 16 > len {
+                        break;
+                    }
+                }
+                if at >= len {
+                    break;
+                }
+            }
+            // Decode scalar up to and including one multi-byte varint (or tail/bounds-adjacent).
+            loop {
+                let b0 = *bp.add(at);
+                at += 1;
+                if b0 < 128 {
+                    pre = pre.checked_add(u32::from(b0)).ok_or(())?;
+                    if pre > max_allowed {
+                        return Err(());
+                    }
+                    *op.add(written) = pre;
+                    written += 1;
+                    if at >= len {
+                        break;
+                    }
+                    continue;
+                }
+                let mut d = u32::from(b0 & 127);
+                let mut shift = 7u32;
+                loop {
+                    if at >= len {
+                        return Err(());
+                    }
+                    let b = *bp.add(at);
+                    at += 1;
+                    if shift == 28 && b > 15 {
+                        return Err(());
+                    }
+                    d |= u32::from(b & 127) << shift;
+                    if b < 128 {
+                        break;
+                    }
+                    shift += 7;
+                    if shift > 28 {
+                        return Err(());
+                    }
+                }
+                pre = pre.checked_add(d).ok_or(())?;
+                if pre > max_allowed {
+                    return Err(());
+                }
+                *op.add(written) = pre;
+                written += 1;
+                break;
+            }
+        }
+        return Ok(written);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if len >= 16 && crate::x86::avx2() {
+        #[target_feature(enable = "avx2")]
+        unsafe fn decode_avx2(bytes: &[u8], out: &mut [u32], max_allowed: u32) -> Result<usize, ()> {
+            use core::arch::x86_64::*;
+            let mut at = 0usize;
+            let mut written = 0usize;
+            let mut pre = 0u32;
+            let len = bytes.len();
+            let bp = bytes.as_ptr();
+            let op = out.as_mut_ptr();
+            unsafe {
+                let z256 = _mm256_setzero_si256();
+                let idx7 = _mm256_set1_epi32(7);
+                while at < len {
+                    if at + 16 <= len && pre <= max_allowed.saturating_sub(2032) {
+                        let mut vpre = _mm256_set1_epi32(pre as i32);
+                        let mut hit_multi = false;
+                        loop {
+                            let safe_blocks = ((max_allowed - pre) / 2032) as usize;
+                            let mut avail = safe_blocks.min((len - at) >> 4);
+                            if avail == 0 {
+                                break;
+                            }
+                            while avail > 0 {
+                                let v = _mm_loadu_si128(bp.add(at).cast());
+                                if _mm_movemask_epi8(v) != 0 {
+                                    hit_multi = true;
+                                    break;
+                                }
+                                let lo8 = _mm256_cvtepu8_epi32(v);
+                                let hi8 = _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(v));
+                                let p4 = |mut x: __m256i| -> __m256i {
+                                    x = _mm256_add_epi32(x, _mm256_slli_si256::<4>(x));
+                                    x = _mm256_add_epi32(x, _mm256_slli_si256::<8>(x));
+                                    let c = _mm256_permute2x128_si256::<0x20>(z256, _mm256_shuffle_epi32::<0xFF>(x));
+                                    _mm256_add_epi32(x, c)
+                                };
+                                let s0 = p4(lo8);
+                                let s1 = p4(hi8);
+                                let b0 = _mm256_permutevar8x32_epi32(s0, idx7);
+                                let b1 = _mm256_permutevar8x32_epi32(s1, idx7);
+                                let c1 = _mm256_add_epi32(vpre, b0);
+                                let tot = _mm256_add_epi32(b0, b1);
+                                let dst = op.add(written);
+                                _mm256_storeu_si256(dst.cast(), _mm256_add_epi32(s0, vpre));
+                                _mm256_storeu_si256(dst.add(8).cast(), _mm256_add_epi32(s1, c1));
+                                vpre = _mm256_add_epi32(vpre, tot);
+                                written += 16;
+                                at += 16;
+                                avail -= 1;
+                            }
+                            pre = _mm256_cvtsi256_si32(vpre) as u32;
+                            if hit_multi || at + 16 > len {
+                                break;
+                            }
+                        }
+                        if at >= len {
+                            break;
+                        }
+                    }
+                    loop {
+                        let b0 = *bp.add(at);
+                        at += 1;
+                        if b0 < 128 {
+                            pre = pre.checked_add(u32::from(b0)).ok_or(())?;
+                            if pre > max_allowed {
+                                return Err(());
+                            }
+                            *op.add(written) = pre;
+                            written += 1;
+                            if at >= len {
+                                break;
+                            }
+                            continue;
+                        }
+                        let mut d = u32::from(b0 & 127);
+                        let mut shift = 7u32;
+                        loop {
+                            if at >= len {
+                                return Err(());
+                            }
+                            let b = *bp.add(at);
+                            at += 1;
+                            if shift == 28 && b > 15 {
+                                return Err(());
+                            }
+                            d |= u32::from(b & 127) << shift;
+                            if b < 128 {
+                                break;
+                            }
+                            shift += 7;
+                            if shift > 28 {
+                                return Err(());
+                            }
+                        }
+                        pre = pre.checked_add(d).ok_or(())?;
+                        if pre > max_allowed {
+                            return Err(());
+                        }
+                        *op.add(written) = pre;
+                        written += 1;
+                        break;
+                    }
+                }
+            }
+            Ok(written)
+        }
+        return unsafe { decode_avx2(bytes, out, max_allowed) };
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        while at < len {
+            let mut delta = 0u32;
+            let mut shift = 0u32;
+            loop {
+                if at >= len {
+                    return Err(());
+                }
+                let byte = bytes[at];
+                at += 1;
+                if shift == 28 && byte > 15 {
+                    return Err(());
+                }
+                delta |= u32::from(byte & 127) << shift;
+                if byte & 128 == 0 {
+                    break;
+                }
+                shift += 7;
+                if shift > 28 {
+                    return Err(());
+                }
+            }
+            pre = pre.checked_add(delta).ok_or(())?;
+            if let Some(lim) = max_exclusive
+                && pre >= lim
+            {
+                return Err(());
+            }
+            out[written] = pre;
+            written += 1;
+        }
+        Ok(written)
+    }
+}
+
 /// Hardware-accelerated Batcher 16×8 `u64` sorting network + 16×8 → 8×16 transpose across
 /// `num_blocks` contiguous 128-element (`16 rows × 8 lanes`) blocks (`setfix::keysort::sort_lanes`).
 /// Uses 512-bit Apple SME2 (`svmin_u64`/`svmax_u64` + ZA 64-bit tile transpose) or x86-64 AVX-512F
@@ -3409,6 +3691,107 @@ mod tests {
             gbps_hw,
             gbps_sc,
             dt_sc / dt_hw
+        );
+
+        // Phase 6 (E15): SIMD LEB128 varint delta decoding parity & bench
+        let mut enc = Vec::new();
+        let mut want_pos = Vec::new();
+        let mut cur = 0u32;
+        for i in 0..4096usize {
+            let d: u32 = match i % 37 {
+                19 => 300 + (i as u32 % 500),
+                31 => 20_000,
+                _ => (i as u32 % 97) + 1,
+            };
+            cur += d;
+            want_pos.push(cur);
+            let mut x = d;
+            while x >= 128 {
+                enc.push((x as u8 & 127) | 128);
+                x >>= 7;
+            }
+            enc.push(x as u8);
+        }
+        let mut got_pos = vec![0u32; enc.len()];
+        let n_got = decode_varint_deltas_u32(&enc, &mut got_pos, Some(cur + 1)).expect("valid varint stream");
+        assert_eq!(&got_pos[..n_got], want_pos.as_slice(), "decode_varint_deltas_u32 mismatch");
+        let mut bad_pos = vec![0u32; enc.len()];
+        assert!(decode_varint_deltas_u32(&enc, &mut bad_pos, Some(cur)).is_err(), "must reject >= max_exclusive");
+        assert!(decode_varint_deltas_u32(&[0x80, 0x80], &mut bad_pos, None).is_err(), "must reject truncated varint");
+
+        let iters_v = 5_000usize;
+        let t0 = Instant::now();
+        for _ in 0..iters_v {
+            let (mut at, mut pre, mut w) = (0usize, 0u32, 0usize);
+            let b = black_box(enc.as_slice());
+            while at < b.len() {
+                let (mut d, mut sh) = (0u32, 0u32);
+                loop {
+                    let byte = b[at];
+                    at += 1;
+                    d |= u32::from(byte & 127) << sh;
+                    if byte < 128 { break; }
+                    sh += 7;
+                }
+                pre += d;
+                got_pos[w] = pre;
+                w += 1;
+            }
+            black_box((&got_pos, w));
+        }
+        let dt_vsc = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters_v {
+            let w = decode_varint_deltas_u32(black_box(&enc), &mut got_pos, Some(cur + 1)).unwrap();
+            black_box((&got_pos, w));
+        }
+        let dt_vhw = t1.elapsed().as_secs_f64();
+        let gv_sc = (want_pos.len() as f64 * iters_v as f64) / dt_vsc / 1e9;
+        let gv_hw = (want_pos.len() as f64 * iters_v as f64) / dt_vhw / 1e9;
+        std::eprintln!(
+            "BENCH [{:?}] Phase6 E15 varint_delta_decode mixed-5.4% (4096 postings): {:.2} Gvals/s vs {:.2} Gvals/s scalar ({:.2}x)",
+            wide_backend(),
+            gv_hw,
+            gv_sc,
+            dt_vsc / dt_vhw
+        );
+        // Also benchmark dense posting lists (>99% 1-byte deltas, typical term/set prefilter lists)
+        let dense_enc: Vec<u8> = (0..4096usize).map(|i| ((i * 13 + 7) % 97 + 1) as u8).collect();
+        let mut dense_out = vec![0u32; 4096];
+        let t0 = Instant::now();
+        for _ in 0..iters_v {
+            let (mut at, mut pre, mut w) = (0usize, 0u32, 0usize);
+            let b = black_box(dense_enc.as_slice());
+            while at < b.len() {
+                let (mut d, mut sh) = (0u32, 0u32);
+                loop {
+                    let byte = b[at];
+                    at += 1;
+                    d |= u32::from(byte & 127) << sh;
+                    if byte < 128 { break; }
+                    sh += 7;
+                }
+                pre += d;
+                dense_out[w] = pre;
+                w += 1;
+            }
+            black_box((&dense_out, w));
+        }
+        let dt_dsc = t0.elapsed().as_secs_f64();
+        let t1 = Instant::now();
+        for _ in 0..iters_v {
+            let w = decode_varint_deltas_u32(black_box(&dense_enc), &mut dense_out, None).unwrap();
+            black_box((&dense_out, w));
+        }
+        let dt_dhw = t1.elapsed().as_secs_f64();
+        let gvd_sc = (4096.0 * iters_v as f64) / dt_dsc / 1e9;
+        let gvd_hw = (4096.0 * iters_v as f64) / dt_dhw / 1e9;
+        std::eprintln!(
+            "BENCH [{:?}] Phase6 E15 varint_delta_decode dense-1B (4096 postings): {:.2} Gvals/s vs {:.2} Gvals/s scalar ({:.2}x)",
+            wide_backend(),
+            gvd_hw,
+            gvd_sc,
+            dt_dsc / dt_dhw
         );
     }
 }
