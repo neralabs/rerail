@@ -1205,6 +1205,69 @@ fn merge_pieces_par<T: Copy + Send + Sync, V: Scratch<T>>(v: &mut V, mut bounds:
     }
 }
 
+/// Sort a slice of packed unsigned `u64` keys with known active bit width (`total_bits <= 64`):
+/// uses `rerail_ukl_lanes::wide_ops::try_radix_sort_u64_bits` (O(n) presorted fast-exit +
+/// fused-histogram 11-bit LSD radix sort) for unsorted runs ≥ 2048, falling back to `sort_unstable`
+/// for short or nearly-sorted slices.
+#[inline]
+fn sort_u64_slice(slice: &mut [u64], total_bits: u32) {
+    if slice.len() >= 2048 {
+        let mut scratch: Vec<u64> = Vec::with_capacity(slice.len());
+        if rerail_ukl_lanes::wide_ops::try_radix_sort_u64_bits(slice, scratch.spare_capacity_mut(), total_bits) {
+            return;
+        }
+    }
+    slice.sort_unstable();
+}
+
+/// Parallel bit-width-aware packed `u64` sort (uses radix sort on each partition, then merges).
+fn sort_u64_par<V: Scratch<u64>>(v: &mut V, total_bits: u32) {
+    let n = v.len();
+    let threads = crate::threads::max();
+    if n < PAR_ROWS || !on_pool() {
+        sort_u64_slice(v, total_bits);
+        return;
+    }
+    let size = n.div_ceil(threads * PARTS_PER_THREAD).max(PAR_ROWS / PARTS_PER_THREAD);
+    crate::threads::scope(|jobs| {
+        for part in v.chunks_mut(size) {
+            jobs.spawn("a sort's part", move |_| sort_u64_slice(part, total_bits));
+        }
+    });
+    let bounds: Vector<usize> = (0..n).step_by(size).chain(std::iter::once(n)).collect();
+    merge_pieces(v, bounds, |a, b| a <= b);
+}
+
+/// Sort a slice of packed 128-bit keys `[hi, lo]` with known active bit width (`total_bits <= 128`).
+#[inline]
+fn sort_u128_slice(slice: &mut [[u64; 2]], total_bits: u32) {
+    if slice.len() >= 2048 {
+        let mut scratch: Vec<[u64; 2]> = Vec::with_capacity(slice.len());
+        if rerail_ukl_lanes::wide_ops::try_radix_sort_u128_bits(slice, scratch.spare_capacity_mut(), total_bits) {
+            return;
+        }
+    }
+    slice.sort_unstable();
+}
+
+/// Parallel bit-width-aware packed 128-bit `[u64; 2]` sort.
+fn sort_u128_par<V: Scratch<[u64; 2]>>(v: &mut V, total_bits: u32) {
+    let n = v.len();
+    let threads = crate::threads::max();
+    if n < PAR_ROWS || !on_pool() {
+        sort_u128_slice(v, total_bits);
+        return;
+    }
+    let size = n.div_ceil(threads * PARTS_PER_THREAD).max(PAR_ROWS / PARTS_PER_THREAD);
+    crate::threads::scope(|jobs| {
+        for part in v.chunks_mut(size) {
+            jobs.spawn("a sort's part", move |_| sort_u128_slice(part, total_bits));
+        }
+    });
+    let bounds: Vector<usize> = (0..n).step_by(size).chain(std::iter::once(n)).collect();
+    merge_pieces(v, bounds, |a, b| a <= b);
+}
+
 /// `v.sort_unstable()`, on the pool from `PAR_ROWS` items (decision 0294): parts sorted at once, then merged
 /// (`merge_pieces`). Distinct keys (the packed sorts' hold their id) come out as one thread sorts them.
 fn sort_unstable_par<T: Ord + Copy + Send + Sync, V: Scratch<T>>(v: &mut V) {
@@ -1325,13 +1388,14 @@ impl Held {
 fn sort_one_value(ids: &mut [u32], held: Held) -> bool {
     let (mut f, wid) = (held.f, held.wid);
     let (lo, hi) = f.iter().fold((u64::MAX, 0), |(l, h), &v| (l.min(v), h.max(v)));
-    if bits(hi - lo) + wid > 64 {
+    let total = bits(hi - lo) + wid;
+    if total > 64 {
         return false;
     }
     for (k, &id) in f.iter_mut().zip(ids.iter()) {
         *k = (*k - lo) << wid | u64::from(id);
     }
-    sort_unstable_par(&mut f);
+    sort_u64_par(&mut f, total);
     let mask = (1u64 << wid) - 1;
     for (slot, k) in ids.iter_mut().zip(&f) {
         *slot = (k & mask) as u32;
@@ -1453,7 +1517,7 @@ fn sort_by_keys(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: 
 fn sort_narrow(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: &Layout) -> rerail_blocks::vector::Vector<u64> {
     let mut narrow: rerail_blocks::vector::Vector<u64> = crate::code_rule_dsl::facts::rows::collect_in(None, f.chunks_exact(layout.nf).zip(ids.iter()).map(|(row, &id)| layout.pack(row, id) as u64));
     drop(f);
-    sort_unstable_par(&mut narrow);
+    sort_u64_par(&mut narrow, layout.total);
     let mask = layout.id_mask();
     for (slot, &k) in ids.iter_mut().zip(&narrow) {
         *slot = (u128::from(k) & mask) as u32;
@@ -1468,7 +1532,7 @@ fn sort_wide(ids: &mut [u32], f: rerail_blocks::vector::Vector<u64>, layout: &La
         [(k >> 64) as u64, k as u64]
     }));
     drop(f);
-    sort_unstable_par(&mut keys);
+    sort_u128_par(&mut keys, layout.total);
     let mask = layout.id_mask();
     for (slot, k) in ids.iter_mut().zip(keys.iter()) {
         *slot = (k.wide() & mask) as u32;

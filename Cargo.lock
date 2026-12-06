@@ -8282,6 +8282,7 @@ dependencies = [
  "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
