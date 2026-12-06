@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Reduce in `ukl_tg_sum`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx512::*;
@@ -30,8 +30,8 @@ pub unsafe fn anti_rows_anti_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(2).read_unaligned(), fp.add(512 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(4).read_unaligned(), fp.add(1536 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(6).read_unaligned(), fp.add(2048 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(21).read_unaligned(), fp.add(5888 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(24).read_unaligned(), fp.add(6656 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(27).read_unaligned(), fp.add(7424 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680 + lane * 4), 4); } 
+		fill(fp, argv, &[(2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (20, 5632, 8, false, true), (21, 5888, 8, false, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true), (27, 7424, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i2037b49bd2ca4791(cx);
+		i8e517f8d7dd261aa(cx);
 	}
 }

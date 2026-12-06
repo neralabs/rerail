@@ -1,7 +1,7 @@
 //! `k0_pass_place` at 8 lanes (1 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::x86::avx2::*;
@@ -27,8 +27,8 @@ pub unsafe fn k0_pass_place_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(3).read_unaligned(), fp.add(768 + lane * 24), 24); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(4).read_unaligned(), fp.add(1536 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(7).read_unaligned(), fp.add(2304 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(9).read_unaligned(), fp.add(2816 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(11).read_unaligned(), fp.add(3328 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(14).read_unaligned(), fp.add(4096 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(15).read_unaligned(), fp.add(4352 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(16).read_unaligned(), fp.add(4608 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(17).read_unaligned(), fp.add(4864 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(18).read_unaligned(), fp.add(5120 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(19).read_unaligned(), fp.add(5376 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(22).read_unaligned(), fp.add(6144 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(26).read_unaligned(), fp.add(7168 + lane * 8), 8); } 
+		fill(fp, argv, &[(0, 0, 8, true, true), (2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (7, 2304, 8, true, true), (9, 2816, 8, true, true), (10, 3072, 8, true, true), (11, 3328, 8, true, true), (12, 3584, 8, true, true), (13, 3840, 8, true, true), (14, 4096, 8, true, true), (15, 4352, 8, true, true), (16, 4608, 8, true, true), (17, 4864, 8, true, true), (18, 5120, 8, true, true), (19, 5376, 8, true, true), (20, 5632, 8, true, true), (22, 6144, 8, true, true), (23, 6400, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i652864cb9f4661ed(cx);
+		i10ffb580e3137505(cx);
 	}
 }

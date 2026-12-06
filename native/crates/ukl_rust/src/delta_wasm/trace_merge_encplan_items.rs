@@ -1,7 +1,7 @@
 //! `merge_encplan_items` at 8 lanes (2 registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::wasm::simd128::*;
@@ -27,8 +27,8 @@ pub unsafe fn merge_encplan_items_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		(fp.add(3072) as *mut u64).write_unaligned((argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(25).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6912 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(7424) as *mut u64).write_unaligned((argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64); core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680), 4); 
+		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (25, 6912, 8, true, true), (27, 7424, 8, false, true), (28, 7680, 4, false, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7c240f085268c3da(cx);
+		i9a86f79e15f95801(cx);
 	}
 }

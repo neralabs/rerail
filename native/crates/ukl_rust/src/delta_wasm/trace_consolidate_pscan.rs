@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Shuffle in `ukl_tg_exclusive_sum`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::wasm::simd128::*;
@@ -30,8 +30,8 @@ pub unsafe fn consolidate_pscan_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(16).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4608 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(17).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4864 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(25).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6912 + lane * 8) as *mut u64).write_unaligned(p); } } 
+		fill(fp, argv, &[(5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (16, 4608, 8, true, true), (17, 4864, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (25, 6912, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i0ccd59a4014cb363(cx);
+		i0bd51b7baad810b6(cx);
 	}
 }

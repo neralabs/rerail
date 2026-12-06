@@ -376,7 +376,15 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
     }
     loop {
         done.clear();
-        let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        // Development hooks, to find a call the JIT compiles wrong: the functions `RERAIL_JIT_KEEP_EXTRA` names kept
+        // calls too, those `RERAIL_JIT_INLINE_EXTRA` names inlined (each a comma-separated list of names).
+        if let Ok(extra) = std::env::var("RERAIL_JIT_KEEP_EXTRA") {
+            calls.extend(cands_all.iter().filter(|k| extra.split(',').any(|e| e == k.0)).cloned());
+        }
+        if let Ok(fewer) = std::env::var("RERAIL_JIT_INLINE_EXTRA") {
+            calls.retain(|k| !fewer.split(',').any(|e| e == k.0));
+        }
         match crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id))) {
             Ok(ssa) => return Ok(ssa),
             Err(e) if e.0.contains("too large to compile") => {
@@ -416,6 +424,13 @@ pub fn kernel_for(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u3
 /// group is one SIMD group (`w` threads: the delta operations' on the CPU), which its entry checks: a chunk is every
 /// lane, its version of some lanes never written.
 pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target, lib: &Lib, one_group: bool) -> R<String> {
+    let mut ssa = kernel_ssa(prog, k, w, t, lib, one_group)?;
+    crate::weave::weave(&mut ssa, &Default::default());
+    kernel_text(prog, k, w, t, &ssa, one_group)
+}
+
+/// Kernel `k`'s SSA as `kernel_in` builds it, before its weaving.
+pub fn kernel_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target, lib: &Lib, one_group: bool) -> R<Ssa> {
     if !t.widths().contains(&w) || w < t.lanes() {
         return err(format!("{w} lanes on {t:?}"));
     }
@@ -442,13 +457,18 @@ pub fn kernel_in(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32
             }
         }
     }
-    let ssa = ssa?;
+    ssa
+}
+
+/// Kernel `k`'s Rust (`kernel_in`) of its SSA (`kernel_ssa`), woven (`weave`).
+pub fn kernel_text(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target, ssa: &Ssa, one_group: bool) -> R<String> {
     let never: HashSet<String> = prog.funcs.iter().filter(|f| f.called).map(|f| f.name.clone()).collect();
     let cv = View::new(&k.code);
     let words = cv.p(0);
     let (frame, tg, np) = (words[0], words[1], words[2] as usize);
     let params: Vec<(u32, M)> = (0..np).map(|j| (words[crate::code::HEADER + 2 * j], M(words[crate::code::HEADER + 2 * j + 1]))).collect();
-    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group };
+    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group, kargs: HashMap::new() };
+    m.kargs = kernel_args(ssa);
     m.module()?;
     Ok(crate::rs::for_target(&m.out, t))
 }
@@ -483,6 +503,72 @@ struct Mo<'a> {
     never: HashSet<String>,
     /// Every launch's group one SIMD group (`kernel_in`): only the chunk of every lane is written.
     one_group: bool,
+    /// Gathers and scatters called, not inlined (the prelude's `_o`): a library of many kernels' functions, the CPU
+    /// programs' (`one_group`), whose size each multiplies; a kernel alone (the label's) inlines its hot loop's.
+    called: bool,
+    /// A called function's uniform arguments every call passes the kernel's own argument `j` (`kernel_args`):
+    /// `(function, argument) → j`, read where it is used, as the kernel reads it, not passed.
+    kargs: HashMap<(usize, u32), u32>,
+}
+
+/// Each called function's uniform arguments that every call (of those the kernel's versions reach) passes the kernel's
+/// argument `j`, or its caller's argument that is: `(function, argument) → j`. A kernel's arguments are read through
+/// `cx.argv`, which every function has: such an argument passed was an integer register, or a stack slot, at each of
+/// its calls, and one again in each function it is passed on to (`delta_tab` and every kernel's `_inner`, 24 to 33 of
+/// the kernel's arguments, the delta library's calls 9,000 of them).
+fn kernel_args(ssa: &Ssa) -> HashMap<(usize, u32), u32> {
+    // Each argument's value: unknown yet (no call seen), the kernel's argument `j`, or another.
+    #[derive(Clone, Copy, PartialEq)]
+    enum K {
+        Top,
+        J(u32),
+        No,
+    }
+    let reached = reached(ssa);
+    let mut at: HashMap<(usize, u32), K> = HashMap::new();
+    for (g, f) in ssa.funcs.iter().enumerate().skip(1).filter(|&(g, _)| reached[g]) {
+        for (a, &(_, sh)) in f.args.iter().enumerate() {
+            at.insert((g, a as u32), if sh == Shape::Uniform { K::Top } else { K::No });
+        }
+    }
+    let callers: Vec<(Option<usize>, &Func)> = [(None, &ssa.funcs[0]), (None, &ssa.full)].into_iter().chain(ssa.funcs.iter().enumerate().skip(1).filter(|&(g, _)| reached[g]).map(|(g, f)| (Some(g), f))).collect();
+    loop {
+        let mut next = at.clone();
+        for &(me, f) in &callers {
+            for blk in &f.blocks {
+                for &x in &blk.insts {
+                    let i = f.inst(x);
+                    if i.op != O::Call {
+                        continue;
+                    }
+                    let g = i.a as usize;
+                    for (a, &v) in f.args_of(i).iter().enumerate() {
+                        let Some(&cur) = next.get(&(g, a as u32)) else { continue };
+                        let u = f.inst(v);
+                        let val = if u.op != O::Arg || u.shape != Shape::Uniform {
+                            K::No
+                        } else {
+                            match me {
+                                None => K::J(u.a),
+                                Some(c) => at.get(&(c, u.a)).copied().unwrap_or(K::No),
+                            }
+                        };
+                        let meet = match (cur, val) {
+                            (K::Top, v) | (v, K::Top) => v,
+                            (K::J(p), K::J(q)) if p == q => K::J(p),
+                            _ => K::No,
+                        };
+                        next.insert((g, a as u32), meet);
+                    }
+                }
+            }
+        }
+        if next == at {
+            break;
+        }
+        at = next;
+    }
+    at.into_iter().filter_map(|(k, v)| if let K::J(j) = v { Some((k, j)) } else { None }).collect()
 }
 
 /// Where a function's hoisted reads go (`Fp::splice_hoisted`).
@@ -621,7 +707,7 @@ impl<'a> Mo<'a> {
         if let Some(why) = &why {
             let _ = writeln!(self.out, "//!\n//! Groups of one chunk: {why}.\n");
         }
-        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
+        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
         self.out += "use crate::Launch;\n";
         let _ = writeln!(self.out, "use {};", self.t.arch());
         self.out += "use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};\n";
@@ -682,6 +768,16 @@ impl<'a> Mo<'a> {
             "/// Each lane's 64-bit value of its halves' registers, and back.\n#[inline(always)]\nunsafe fn l64(a: R<{p2}>) -> [u64; {w}] {{\n\tlet x = words{p2}(a);\n\tcore::array::from_fn(|j| x[j] as u64 | (x[j + {w}] as u64) << 32)\n}}\n#[inline(always)]\nunsafe fn r64(a: [u64; {w}]) -> R<{p2}> {{\n\tregs{p2}(core::array::from_fn(|j| if j < {w} {{ a[j] as u32 }} else {{ (a[j - {w}] >> 32) as u32 }}))\n}}\n/// The first lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn first(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ b.trailing_zeros() as usize }}\n}}\n/// The last lane mask `k` has on (none: 0).\n#[inline(always)]\nunsafe fn last(k: &R<{p}>) -> usize {{\n\tlet b = bits(k);\n\tif b == 0 {{ 0 }} else {{ 31 - b.leading_zeros() as usize }}\n}}\n/// Where a lane that does not run reads: the uniform base `b`, or with no lane of `k` on, `NO_LANE`.\n#[inline(always)]\nunsafe fn base_on(k: &R<{p}>, b: u64) -> *const u8 {{\n\tif any(k) {{ b as *const u8 }} else {{ NO_LANE.as_ptr() }}\n}}\n/// Each lane's address: base `b` and its index of `i` times `s`.\n#[inline(always)]\nunsafe fn at(b: u64, i: R<{p}>, s: u64) -> [u64; {w}] {{\n\tlet i = words{p}(i);\n\tcore::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))\n}}\n/// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and\n/// back: the registers hold the lanes' low halves, then their high halves.\n#[inline(always)]\nunsafe fn ld64n(b: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))\n}}\n#[inline(always)]\nunsafe fn st64n(b: u64, v: R<{p2}>) {{\n\tlet a = l64(v);\n\tfor j in 0..{w} {{\n\t\t(b.wrapping_add(8 * j as u64) as *mut u64).write_unaligned(a[j]);\n\t}}\n}}\n/// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.\n#[inline(always)]\nunsafe fn fla(b: u64, s: u64) -> R<{p2}> {{\n\tr64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))\n}}\n/// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.\n#[inline(always)]\nunsafe fn cpy(t: [u64; {w}], f: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::copy(f[j] as *const u8, t[j] as *mut u8, n);\n\t\t}}\n\t}}\n}}\n/// Each running lane of `k`'s `n` bytes at `t[j]` zeroed.\n#[inline(always)]\nunsafe fn zro(t: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tcore::ptr::write_bytes(t[j] as *mut u8, 0, n);\n\t\t}}\n\t}}\n}}\n/// Lanes' places a block: lane `j`'s `n` bytes at `t + j n`, from `f + j n`. Every lane of `k` running, one copy of the\n/// block; else each running lane's.\n#[inline(always)]\nunsafe fn cpyb(t: u64, f: u64, k: &R<{p}>, n: usize) {{\n\tif all(k) {{\n\t\tcore::ptr::copy(f as *const u8, t as *mut u8, {w} * n);\n\t}} else {{\n\t\tlet mut b = bits(k);\n\t\twhile b != 0 {{\n\t\t\tlet j = b.trailing_zeros() as usize;\n\t\t\tcore::ptr::copy((f as usize).wrapping_add(j.wrapping_mul(n)) as *const u8, (t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, n);\n\t\t\tb &= b - 1;\n\t\t}}\n\t}}\n}}\n/// Lanes' places a block (`cpyb`) zeroed.\n#[inline(always)]\nunsafe fn zrob(t: u64, k: &R<{p}>, n: usize) {{\n\tif all(k) {{\n\t\tcore::ptr::write_bytes(t as *mut u8, 0, {w} * n);\n\t}} else {{\n\t\tlet mut b = bits(k);\n\t\twhile b != 0 {{\n\t\t\tlet j = b.trailing_zeros() as usize;\n\t\t\tcore::ptr::write_bytes((t as usize).wrapping_add(j.wrapping_mul(n)) as *mut u8, 0, n);\n\t\t\tb &= b - 1;\n\t\t}}\n\t}}\n}}\n/// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).\n#[inline(never)]\nunsafe fn scratch(need: usize) -> *mut u8 {{\n\tthread_local! {{\n\t\tstatic SCRATCH: core::cell::RefCell<Vec<u8>> = const {{ core::cell::RefCell::new(Vec::new()) }};\n\t}}\n\tSCRATCH.with(|s| {{\n\t\tlet mut s = s.borrow_mut();\n\t\ts.reserve(need);\n\t\ts.as_mut_ptr()\n\t}})\n}}\n",
             p2 = 2 * p
         );
+        let _ = writeln!(
+            self.out,
+            "/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + {sg} c + 4 j`, from\n/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.\nunsafe fn cpyw(t: u64, f: u64, k: &R<{p}>, n: usize) {{\n\tfor c in (0..n).step_by(4) {{\n\t\tlet (s, d) = ((f as usize + {sg} * c) as *const u32, (t as usize + {sg} * c) as *mut u32);\n\t\tlet a: R<{p}> = R(core::array::from_fn(|r| vld1q_u32(s.add({l} * r))));\n\t\tlet o: R<{p}> = R(core::array::from_fn(|r| vld1q_u32(d.add({l} * r))));\n\t\tlet v: R<{p}> = bsl_r(*k, a, o);\n\t\tfor r in 0..{p} {{\n\t\t\tvst1q_u32(d.add({l} * r), v.0[r]);\n\t\t}}\n\t}}\n}}\n/// Woven places zeroed (`cpyw`).\nunsafe fn zrow(t: u64, k: &R<{p}>, n: usize) {{\n\tfor c in (0..n).step_by(4) {{\n\t\tlet d = (t as usize + {sg} * c) as *mut u32;\n\t\tlet o: R<{p}> = R(core::array::from_fn(|r| vld1q_u32(d.add({l} * r))));\n\t\tlet v: R<{p}> = bsl_r(*k, R([vdupq_n_u32(0); {p}]), o);\n\t\tfor r in 0..{p} {{\n\t\t\tvst1q_u32(d.add({l} * r), v.0[r]);\n\t\t}}\n\t}}\n}}\n/// Woven places at each lane's own address (`cpyw`).\n#[inline(always)]\nunsafe fn cpywg(t: [u64; {w}], f: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tfor c in (0..n).step_by(4) {{\n\t\t\t\tcore::ptr::copy((f[j] as usize + {sg} * c) as *const u8, (t[j] as usize + {sg} * c) as *mut u8, 4);\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n#[inline(always)]\nunsafe fn zrowg(t: [u64; {w}], k: &R<{p}>, n: usize) {{\n\tlet b = bits(k);\n\tfor j in 0..{w} {{\n\t\tif b >> j & 1 != 0 {{\n\t\t\tfor c in (0..n).step_by(4) {{\n\t\t\t\tcore::ptr::write_bytes((t[j] as usize + {sg} * c) as *mut u8, 0, 4);\n\t\t\t}}\n\t\t}}\n\t}}\n}}",
+            sg = SG,
+            l = self.l
+        );
+        let _ = writeln!(
+            self.out,
+            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each\n/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`\n/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {{\n\tfor &(j, off, n, each, ptr) in at {{\n\t\tlet a = argv.wrapping_add(j).read_unaligned();\n\t\tlet wide = if ptr {{ (a as *const usize).read_unaligned() as u64 }} else {{ 0 }};\n\t\tlet s = if ptr {{ &wide as *const u64 as *const u8 }} else {{ a }};\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
+        );
     }
 
     /// The kernel's entry: its arguments' checks, its group's frames and state, each chunk's run of its regions.
@@ -712,6 +808,7 @@ impl<'a> Mo<'a> {
         // `core::ptr::copy`: `copy_nonoverlapping`'s check that the bytes do not overlap (a build's with debug
         // assertions) was five instructions of each lane's copy, a third of a kernel's entry.
         let mut fill = String::new();
+        let mut table: Vec<String> = Vec::new();
         if self.uses_frame {
             let ssa = self.ssa;
             let addressed: Vec<(u32, bool)> = ssa.funcs.iter().chain(std::iter::once(&ssa.full)).flat_map(|f| f.insts.iter().filter(|i| i.op == O::FrameAddr).map(|i| (i.a, i.c != 0))).collect();
@@ -723,20 +820,15 @@ impl<'a> Mo<'a> {
                     continue;
                 }
                 // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
-                if at.iter().all(|&(a, uni)| uni && a < off * SG + bytes) {
-                    if m == M::PTR && self.t == Target::Wasm {
-                        let _ = write!(fill, "(fp.add({}) as *mut u64).write_unaligned((argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64); ", off * SG);
-                    } else {
-                        let _ = write!(fill, "core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({}), {bytes}); ", off * SG);
-                    }
-                    continue;
-                }
-                if m == M::PTR && self.t == Target::Wasm {
-                    let _ = write!(fill, "{{ let p = (argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..{w} {{ (fp.add({} + lane * {bytes}) as *mut u64).write_unaligned(p); }} }} ", off * SG);
-                } else {
-                    let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
-                }
+                let each = !at.iter().all(|&(a, uni)| uni && a < off * SG + bytes);
+                // A pointer is read as the host's `usize`, widened (`fill`): wasm32's are 4 bytes (`adcdd3c3d6`).
+                table.push(format!("({j}, {}, {bytes}, {each}, {})", off * SG, m == M::PTR));
             }
+        }
+        // One call of the module's `fill` with the places' table: a loop unrolled for each argument and lane was 7% of
+        // the delta library's code.
+        if !table.is_empty() {
+            let _ = write!(fill, "fill(fp, argv, &[{}]);", table.join(", "));
         }
         if regioned {
             let _ = writeln!(o, "\tfor c in 0..{chunks} {{\n\t\tlet fp = frames.add(c * {fb});\n\t\t{fill}\n\t\t(states.add(c * {st}) as *mut u32).write(0);\n\t}}");
@@ -823,6 +915,11 @@ struct Fp<'m, 'a> {
     /// throughout, each read once at its top (`hoisted`, by the read's text).
     frame_ro: bool,
     hoisted: Vec<(String, String)>,
+    /// Each lanes' pointer's count of the function's loads and stores at it and a uniform offset (`root`): a gather of
+    /// one others share inlined (its lanes' addresses read out once for them all), alone called (`Mo::called`).
+    roots: Option<HashMap<(bool, V), usize>>,
+    /// Each block whether it is in a loop (`ssa::loop_blocks`): a gather there inlined, as it runs many times.
+    looped: Vec<bool>,
     /// The masks known to have a lane where the code being printed runs: the side of a branch on `Any` of them.
     on: Vec<V>,
     /// The values printed in their one use, not kept in variables (`fold_candidates`); their expressions once made
@@ -853,7 +950,7 @@ fn wrap(e: &str) -> String {
 impl<'m, 'a> Fp<'m, 'a> {
     fn new(m: &'m mut Mo<'a>, f: &'a Func, role: Role) -> Self {
         let (p, w) = (m.p, m.w);
-        Fp { m, f, role, p, w, nodes: Vec::new(), at: HashMap::new(), succs: Vec::new(), order: Vec::new(), rank: Vec::new(), idom: Vec::new(), merge: Vec::new(), header: Vec::new(), resume: Vec::new(), splits: HashSet::new(), reg_ids: HashMap::new(), regioned: false, live_out: Vec::new(), forms: HashMap::new(), steps: HashMap::new(), frame_ro: false, hoisted: Vec::new(), on: Vec::new(), fold: HashSet::new(), keep: HashSet::new(), folded: Default::default(), unfold: Default::default(), out: String::new(), ind: 1 }
+        Fp { m, f, role, p, w, nodes: Vec::new(), at: HashMap::new(), succs: Vec::new(), order: Vec::new(), rank: Vec::new(), idom: Vec::new(), merge: Vec::new(), header: Vec::new(), resume: Vec::new(), splits: HashSet::new(), reg_ids: HashMap::new(), regioned: false, live_out: Vec::new(), forms: HashMap::new(), steps: HashMap::new(), frame_ro: false, hoisted: Vec::new(), roots: None, looped: Vec::new(), on: Vec::new(), fold: HashSet::new(), keep: HashSet::new(), folded: Default::default(), unfold: Default::default(), out: String::new(), ind: 1 }
     }
 
     fn line(&mut self, s: impl AsRef<str>) {
@@ -1143,7 +1240,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let un = |m: M| !m.float() && !m.is_agg() && m != M::B && !m.signed() && m.bytes() <= 4;
         let r = match i.op {
             _ if i.shape == Shape::Uniform => Ad::Uni(self.u64_of(x)),
-            O::FrameAddr => Ad::At { base: format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
+            O::FrameAddr => Ad::At { base: format!("(fp as u64).wrapping_add({})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
             O::Cast if un(M(i.b)) && Self::wide(i.m) => Ad::At { base: "0u64".into(), ix: Some(i.a), scale: 1 },
             O::Bin => {
                 let op = Op::of(u32::from(i.sub));
@@ -1236,13 +1333,31 @@ impl<'m, 'a> Fp<'m, 'a> {
     fn function(&mut self) -> R<String> {
         let Role::Callee(id) = self.role else { unreachable!() };
         let f = self.f;
-        let mut ps = vec!["cx: Cx".to_string(), format!("k: R<{}>", self.p)];
+        // On NEON, a C function, its mask's and lanes' registers each a parameter: the C ABI passes them in v0–v7
+        // (Rust's passes each register array by a pointer to a copy the caller makes: 1.04 instructions a register a
+        // call, and a pointer an integer register, the arguments past x7 then stored to the stack).
+        let split = self.m.t == Target::Neon;
+        let mut ps = vec!["cx: &Cx".to_string(), "fp: *mut u8".to_string()];
+        let mut unsplit = String::new();
+        let mut reads = String::new();
+        let mut lanes = |ps: &mut Vec<String>, name: String, n: u32| {
+            if split {
+                let rs: Vec<String> = (0..n).map(|r| format!("{name}_{r}")).collect();
+                ps.extend(rs.iter().map(|r| format!("{r}: uint32x4_t")));
+                let _ = writeln!(unsplit, "\tlet {name} = R([{}]);", rs.join(", "));
+            } else {
+                ps.push(format!("{name}: R<{n}>"));
+            }
+        };
+        lanes(&mut ps, "k".to_string(), self.p);
         for (j, &(m, sh)) in f.args.iter().enumerate() {
-            let ty = match sh {
-                Shape::Uniform => Self::uty(m)?.to_string(),
-                _ => self.lty(m),
-            };
-            ps.push(format!("a{j}: {ty}"));
+            match sh {
+                Shape::Uniform if self.m.kargs.contains_key(&(id, j as u32)) => {
+                    let _ = writeln!(reads, "\tlet a{j}: {} = {};", Self::uty(m)?, self.argv(self.m.kargs[&(id, j as u32)], m)?);
+                }
+                Shape::Uniform => ps.push(format!("a{j}: {}", Self::uty(m)?)),
+                _ => lanes(&mut ps, format!("a{j}"), self.regs(m)),
+            }
         }
         let ret = match f.ret.1 {
             Shape::Uniform if f.ret.0 != M::VOID => format!(" -> {}", Self::uty(f.ret.0)?),
@@ -1266,7 +1381,9 @@ impl<'m, 'a> Fp<'m, 'a> {
         } else {
             ""
         };
-        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe fn b{id}_{}({}){ret} {{", f.name, f.name, ps.join(", "));
+        let abi = if split { "extern \"C\" " } else { "" };
+        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe {abi}fn b{id}_{}({}){ret} {{\n{unsplit}{reads}", f.name, f.name, ps.join(", "));
+        head.pop();
         Ok(format!("{head}{}}}\n\n", self.out))
     }
 
@@ -1299,7 +1416,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         if starts.is_empty() {
             // One region: the chunk's run of the whole function.
             let mut head = String::new();
-            let _ = writeln!(head, "/// `{name}`'s chunk of {}.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}) {{", if v == 1 { "every lane" } else { "some lanes" });
+            let _ = writeln!(head, "/// `{name}`'s chunk of {}.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}) {{\n\tlet (fp, cx) = (cx.fp, &cx);", if v == 1 { "every lane" } else { "some lanes" });
             self.graph((0, 0), &[]);
             self.fold = self.fold_candidates(&self.keep);
             self.declare()?;
@@ -1359,7 +1476,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             self.tree(entry)?;
             self.splice_hoisted();
             // Out of line: its dispatch is a chunk's state's, and every region in one function spills across them.
-            let _ = writeln!(text, "/// `{name}`'s region {k} ({l:?}) of a chunk of {}: the region it runs next.\n#[inline(never)]\nunsafe fn b0_{name}_{suffix}{k}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n{}}}\n", if v == 1 { "every lane" } else { "some lanes" }, self.out);
+            let _ = writeln!(text, "/// `{name}`'s region {k} ({l:?}) of a chunk of {}: the region it runs next.\n#[inline(never)]\nunsafe fn b0_{name}_{suffix}{k}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n\tlet (fp, cx) = (cx.fp, &cx);\n{}}}\n", if v == 1 { "every lane" } else { "some lanes" }, self.out);
         }
         let ka = if v == 1 { "" } else { ", k" };
         let _ = writeln!(text, "/// `{name}`'s chunk of {}: its next region.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n\tmatch (st as *const u32).read() {{", if v == 1 { "every lane" } else { "some lanes" });
@@ -1999,6 +2116,20 @@ impl<'m, 'a> Fp<'m, 'a> {
         }
     }
 
+    /// The kernel's argument `j`, of type `m`: an aggregate's address, else its value.
+    fn argv(&self, j: u32, m: M) -> R<String> {
+        let (_, pm) = self.m.params[j as usize];
+        Ok(if pm.is_agg() {
+            format!("(*cx.argv.add({j}) as u64)")
+        } else if m == M::PTR && self.m.t == Target::Wasm {
+            // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
+            // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
+            format!("((*cx.argv.add({j}) as *const usize).read_unaligned() as u64)")
+        } else {
+            format!("(*cx.argv.add({j}) as *const {}).read_unaligned()", Self::uty(m)?)
+        })
+    }
+
     fn def(&mut self, x: V, e: impl AsRef<str>) {
         if self.fold.contains(&x) && !self.unfold.borrow().contains(&x) {
             self.folded.borrow_mut().insert(x, (e.as_ref().to_string(), 0));
@@ -2018,16 +2149,8 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Arg => match self.role {
                 Role::Callee(_) => {}
                 Role::Kernel(_) => {
-                    let (_, pm) = self.m.params[i.a as usize];
-                    if pm.is_agg() {
-                        self.def(x, format!("(*cx.argv.add({}) as u64)", i.a));
-                    } else if m == M::PTR && self.m.t == Target::Wasm {
-                        // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
-                        // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
-                        self.def(x, format!("((*cx.argv.add({}) as *const usize).read_unaligned() as u64)", i.a));
-                    } else {
-                        self.def(x, format!("(*cx.argv.add({}) as *const {}).read_unaligned()", i.a, Self::uty(m)?));
-                    }
+                    let e = self.argv(i.a, m)?;
+                    self.def(x, e);
                 }
             },
             O::Entry => match self.role {
@@ -2120,11 +2243,11 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Shared => self.def(x, format!("(cx.tg as u64).wrapping_add({})", i.a)),
             O::FrameAddr if i.shape == Shape::Uniform => {
                 // A variable one for the lanes (`Fb::ones`): the chunk's first lane's place.
-                self.def(x, format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)));
+                self.def(x, format!("(fp as u64).wrapping_add({})", self.fr(i.a)));
             }
             O::FrameAddr => {
                 // Each lane's address: the chunk's lanes `j` at `j` strides (its loads and stores read the form).
-                self.def(x, format!("fla((cx.fp as u64).wrapping_add({}), {})", self.fr(i.a), i.b));
+                self.def(x, format!("fla((fp as u64).wrapping_add({}), {})", self.fr(i.a), i.b));
             }
             O::Load => self.load(x, i)?,
             O::Store => self.store(x, i)?,
@@ -2172,15 +2295,36 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
-                let mut args = vec![format!("Cx {{ fp: cx.fp.wrapping_add({}), ..cx }}", u64::from(region) * u64::from(SG)), self.mask(i.d)];
+                let split = self.m.t == Target::Neon;
+                let mut args = vec!["cx".to_string(), format!("fp.wrapping_add({})", u64::from(region) * u64::from(SG))];
+                // A callee's mask and lanes, on NEON each register an argument (`function`): an expression's value first
+                // bound, in the arguments' order.
+                let mut binds = Vec::new();
+                let mut lanes = |args: &mut Vec<String>, e: String, n: u32| {
+                    if !split {
+                        return args.push(e);
+                    }
+                    let e = if e.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                        e
+                    } else {
+                        binds.push(format!("let c{}: R<{n}> = {e};", binds.len()));
+                        format!("c{}", binds.len() - 1)
+                    };
+                    args.extend((0..n).map(|r| format!("{e}[{r}]")));
+                };
+                lanes(&mut args, self.mask(i.d), self.p);
                 for (j, &v) in self.f.args_of(i).to_vec().iter().enumerate() {
                     let (am, sh) = callee.args[j];
-                    args.push(match sh {
-                        Shape::Uniform => self.n(v),
-                        _ => self.lanes(v, am),
-                    });
+                    if self.m.kargs.contains_key(&(i.a as usize, j as u32)) {
+                        continue;
+                    }
+                    match sh {
+                        Shape::Uniform => args.push(self.n(v)),
+                        _ => lanes(&mut args, self.lanes(v, am), self.regs(am)),
+                    }
                 }
                 let call = format!("b{}_{}({})", i.a, self.m.ssa.funcs[i.a as usize].name, args.join(", "));
+                let call = if binds.is_empty() { call } else { format!("{{ {} {call} }}", binds.join(" ")) };
                 if i.shape == Shape::None || m == M::VOID || callee.ret.1 == Shape::None {
                     self.line(format!("{call};"));
                 } else if callee.ret.1 == Shape::Uniform && i.shape == Shape::Lanes {
@@ -2203,7 +2347,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             return None;
         }
         match self.form(i.a) {
-            Ad::At { base, ix: None, scale } if base.starts_with("(cx.fp") || base.starts_with("(fa") => {
+            Ad::At { base, ix: None, scale } if base.starts_with("(fp") || base.starts_with("(fa") => {
                 Some(format!("{base}.wrapping_add(first(&{}) as u64 * {scale})", self.mask(k)))
             }
             _ => None,
@@ -2897,9 +3041,58 @@ impl<'m, 'a> Fp<'m, 'a> {
         })
     }
 
+    /// Lanes' pointer `x` without a uniform offset added (`a + 8`'s `a`).
+    fn root(&self, x: V) -> V {
+        let i = self.inst(x);
+        if i.op == O::Bin && Op::of(u32::from(i.sub)) == Op::Add {
+            if self.inst(i.b).shape == Shape::Uniform && self.inst(i.a).shape != Shape::Uniform {
+                return self.root(i.a);
+            }
+            if self.inst(i.a).shape == Shape::Uniform && self.inst(i.b).shape != Shape::Uniform {
+                return self.root(i.b);
+            }
+        }
+        x
+    }
+
+    /// What a gather or scatter at lanes' address `a` reads its lanes' places of: an index of lanes (`Ad::At`'s, `true`),
+    /// or a pointer of lanes, without a uniform offset (`root`).
+    fn key_of(&mut self, a: V) -> Option<(bool, V)> {
+        match self.form(a) {
+            Ad::At { ix: Some(v), .. } => Some((true, v)),
+            Ad::Gen => Some((false, self.root(a))),
+            _ => None,
+        }
+    }
+
+    /// Whether gather or scatter `x` at lanes' address `a` is called, not inlined: in a library (`Mo::called`), in no
+    /// loop of its function (it runs once a call), its index or pointer no other's (inlined, theirs are read out once
+    /// for them all). A gather of those, called, cost l9 4-9% of its time.
+    fn called_at(&mut self, x: V, a: V) -> bool {
+        if !self.m.called {
+            return false;
+        }
+        if self.roots.is_none() {
+            self.looped = crate::ssa::loop_blocks(self.f);
+            let mut roots: HashMap<(bool, V), usize> = HashMap::new();
+            let f = self.f;
+            for i in &f.insts {
+                if matches!(i.op, O::Load | O::Store) && !i.m.is_agg() && self.inst(i.a).shape != Shape::Uniform && let Some(k) = self.key_of(i.a) {
+                    *roots.entry(k).or_default() += 1;
+                }
+            }
+            self.roots = Some(roots);
+        }
+        if self.looped.get(self.block_of(x)).copied().unwrap_or(true) {
+            return false;
+        }
+        let Some(k) = self.key_of(a) else { return false };
+        self.roots.as_ref().is_some_and(|m| m.get(&k).copied().unwrap_or(0) < 2)
+    }
+
     fn load(&mut self, x: V, i: &Inst) -> R<()> {
         let m = i.m;
-        let (p, l) = (self.p, self.m.l);
+        let l = self.m.l;
         if m.is_agg() {
             return err("a structure's load");
         }
@@ -2917,7 +3110,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let el = Self::el(m, false)?;
         let full = self.full(i.b);
         let k = self.mask(i.b);
-        let e = match self.form(i.a) {
+        let e = if i.d == crate::weave::WOVEN { self.woven_load(x, i)? } else { match self.form(i.a) {
             Ad::Uni(a) => {
                 // Every lane's one address: one load, in every lane.
                 let a = if self.some(i.b) || self.safe(i.a) { a } else { format!("(base_on(&{k}, {a}) as u64)") };
@@ -2926,7 +3119,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                 if Self::wide(m) { format!("splat64({v})") } else { format!("splat({v})") }
             }
             Ad::At { base, ix, scale } => {
-                let frame = base.starts_with("(cx.fp") || base.starts_with("(fa");
+                let frame = base.starts_with("(fp") || base.starts_with("(fa");
                 let contiguous = match ix {
                     None => scale == u64::from(m.bytes()),
                     Some(v) => self.steps(v).is_some_and(|(_, s)| s * scale == u64::from(m.bytes())),
@@ -2972,17 +3165,25 @@ impl<'m, 'a> Fp<'m, 'a> {
                     } else {
                         (format!("base_on(&{k}, {base})"), format!("ix_on({k}, {ixs})"))
                     };
-                    format!("ld_{el}({b}, {ixs}, {scale})")
+                    // Lanes a step apart (a frame variable's, an index of the lane's): its loop inlined; else a
+                    // gather, called (`ldg_`).
+                    let stepped = ix.is_none_or(|v| self.steps(v).is_some());
+                    if stepped || !self.called_at(x, i.a) { format!("ld_{el}({b}, {ixs}, {scale})") } else { format!("ldg_{el}_o({b}, {ixs}, {scale})") }
                 }
             }
             Ad::Gen => {
                 let a = self.n(i.a);
-                if full { format!("lda_{el}({a}, R([vdupq_n_u32(u32::MAX); {p}]))") } else { format!("lda_{el}({a}, {k})") }
+                match (self.called_at(x, i.a), full) {
+                    (true, true) => format!("ldaf_{el}_o({a})"),
+                    (true, false) => format!("lda_{el}_o({a}, {k})"),
+                    (false, true) => format!("lda_{el}({a}, R([vdupq_n_u32(u32::MAX); {}]))", self.p),
+                    (false, false) => format!("lda_{el}({a}, {k})"),
+                }
             }
-        };
+        } };
         let e = if m == M::B { format!("cne_r({e}, {})", self.zero(M::U32)) } else { e };
         // A frame variable's lanes in a function that writes none: read once, at its top.
-        let frame = matches!(self.form(i.a), Ad::At { ref base, ix: None, .. } if base.starts_with("(cx.fp"));
+        let frame = matches!(self.form(i.a), Ad::At { ref base, ix: None, .. } if base.starts_with("(fp"));
         if frame && self.frame_ro && !refs_value(&e) {
             let n = match self.hoisted.iter().find(|(t, _)| *t == e) {
                 Some((_, n)) => n.clone(),
@@ -3005,7 +3206,13 @@ impl<'m, 'a> Fp<'m, 'a> {
         let i = self.inst(a);
         match i.op {
             O::Global | O::Shared => true,
-            O::Arg => matches!(self.role, Role::Kernel(_)) && self.m.params.get(i.a as usize).is_some_and(|&(_, m)| m.is_agg()),
+            O::Arg => {
+                let j = match self.role {
+                    Role::Kernel(_) => Some(i.a),
+                    Role::Callee(id) => self.m.kargs.get(&(id, i.a)).copied(),
+                };
+                j.and_then(|j| self.m.params.get(j as usize)).is_some_and(|&(_, m)| m.is_agg())
+            }
             O::Bin if Op::of(u32::from(i.sub)) == Op::Add => (self.safe(i.a) && self.konst(i.b).is_some()) || (self.safe(i.b) && self.konst(i.a).is_some()),
             _ => false,
         }
@@ -3043,6 +3250,18 @@ impl<'m, 'a> Fp<'m, 'a> {
         let el = Self::el(m, true)?;
         let v = self.lanes(i.b, m);
         let v = if m == M::B { format!("and_r({v}, splat(1))") } else { v };
+        if i.d == crate::weave::WOVEN {
+            let s = if m.bytes() == 8 {
+                let lo = self.woven_store_word(x, i, &form, 0, "u32", "lo", full, &k);
+                let hi = self.woven_store_word(x, i, &form, crate::weave::RUN, "u32", "hi", full, &k);
+                format!("{{ let v: R<{n2}> = {v}; let lo: R<{p}> = R(core::array::from_fn(|r| v.0[r])); let hi: R<{p}> = R(core::array::from_fn(|r| v.0[r + {p}])); {lo} {hi} }}", n2 = 2 * p)
+            } else {
+                let one = self.woven_store_word(x, i, &form, 0, &el, "v", full, &k);
+                format!("{{ let v = {v}; {one} }}")
+            };
+            self.line(s);
+            return Ok(());
+        }
         match form {
             Ad::At { base, ix, scale } => {
                 let contiguous = match ix {
@@ -3100,6 +3319,14 @@ impl<'m, 'a> Fp<'m, 'a> {
                     let n = self.regs(m);
                     let km = if full { format!("R([vdupq_n_u32(u32::MAX); {n}])") } else { k.clone() };
                     self.line(format!("{{ let (v, ix, km): (R<{n}>, R<{n}>, R<{n}>) = ({v}, {ixs}, {km}); for r in 0..{n} {{ scatter_u32(({base}) as *mut u32, ix.0[r], v.0[r], km.0[r]); }} }}"));
+                } else if ix.is_none() && self.m.called {
+                    // A frame variable's lanes, its size apart: inlined (a stride, not a scatter).
+                    let at = format!("|j| (({base}).wrapping_add(j as u64 * {scale})) as *mut u8");
+                    if full {
+                        self.line(format!("stjf_{el}({v}, {at});"));
+                    } else {
+                        self.line(format!("stj_{el}({k}, {v}, {at});"));
+                    }
                 } else if let Some((f0, st)) = ix.and_then(|v| self.steps(v)) {
                     // Lanes a step apart: each lane's place of the first's and its step, no lane's index read out.
                     let at = format!("|j| (({base}).wrapping_add(((({f0}) as u32).wrapping_add(j as u32 * {st}) as u64) * {scale})) as *mut u8");
@@ -3109,25 +3336,87 @@ impl<'m, 'a> Fp<'m, 'a> {
                         self.line(format!("stj_{el}({k}, {v}, {at});"));
                     }
                 } else {
+                    // A scatter: called in a library (`stg_`), else its loop inlined.
                     let ixs = self.ix(ix);
                     let at = format!("|j| (({base}).wrapping_add(i[j] as u64 * {scale})) as *mut u8");
-                    if full {
-                        self.line(format!("{{ let i = words{p}({ixs}); stjf_{el}({v}, {at}); }}"));
-                    } else {
-                        self.line(format!("{{ let i = words{p}({ixs}); stj_{el}({k}, {v}, {at}); }}"));
+                    match (self.called_at(x, i.a), full) {
+                        (true, true) => self.line(format!("stgf_{el}_o(({base}) as *mut u8, {ixs}, {scale}, {v});")),
+                        (true, false) => self.line(format!("stg_{el}_o(({base}) as *mut u8, {ixs}, {scale}, {k}, {v});")),
+                        (false, true) => self.line(format!("{{ let i = words{}({ixs}); stjf_{el}({v}, {at}); }}", self.p)),
+                        (false, false) => self.line(format!("{{ let i = words{}({ixs}); stj_{el}({k}, {v}, {at}); }}", self.p)),
                     }
                 }
             }
             _ => {
                 let a = self.n(i.a);
+                let o = if self.called_at(x, i.a) { "_o" } else { "" };
                 if full {
-                    self.line(format!("staf_{el}({a}, {v});"));
+                    self.line(format!("staf_{el}{o}({a}, {v});"));
                 } else {
-                    self.line(format!("sta_{el}({a}, {k}, {v});"));
+                    self.line(format!("sta_{el}{o}({a}, {k}, {v});"));
                 }
             }
         }
         Ok(())
+    }
+
+    /// A read of woven address `i.a` (`weave`): a word's lanes (a run where the address is the lanes' base and `4 j`),
+    /// or a 64-bit value's two words, a run apart. Woven places are a frame's: every lane's readable.
+    fn woven_load(&mut self, x: V, i: &Inst) -> R<String> {
+        let (m, p, l) = (i.m, self.p, self.m.l);
+        let form = self.form(i.a);
+        let word = |s: &mut Self, off: u64, m: M| -> R<String> {
+            let el = Self::el(m, false)?;
+            Ok(match &form {
+                Ad::At { base, ix: None, scale: 4 } if m.bytes() == 4 => {
+                    format!("R(core::array::from_fn::<_, {p}, _>(|r| vld1q_u32((({base}).wrapping_add({off}) as *const u32).add({l} * r))))")
+                }
+                Ad::At { base, ix: None, scale: 4 } => format!("ld_{el}((({base}).wrapping_add({off})) as *const u8, iota(0), 4)"),
+                _ => {
+                    let a = if off == 0 { s.n(i.a) } else { format!("add64({}, splat64({off}u64))", s.n(i.a)) };
+                    let (called, full) = (s.called_at(x, i.a), s.full(i.b));
+                    let k = s.mask(i.b);
+                    match (called, full) {
+                        (true, true) => format!("ldaf_{el}_o({a})"),
+                        (true, false) => format!("lda_{el}_o({a}, {k})"),
+                        (false, true) => format!("lda_{el}({a}, R([vdupq_n_u32(u32::MAX); {p}]))"),
+                        (false, false) => format!("lda_{el}({a}, {k})"),
+                    }
+                }
+            })
+        };
+        if m.bytes() == 8 {
+            let lo = word(self, 0, M::U32)?;
+            let hi = word(self, crate::weave::RUN, M::U32)?;
+            return Ok(format!("{{ let lo: R<{p}> = {lo}; let hi: R<{p}> = {hi}; R::<{n2}>(core::array::from_fn(|r| if r < {p} {{ lo.0[r] }} else {{ hi.0[r - {p}] }})) }}", n2 = 2 * p));
+        }
+        word(self, 0, m)
+    }
+
+    /// A write of one word's lanes `v` (of `el`) at woven address `i.a` and `off` bytes (`woven_load`): a run where
+    /// the address is the lanes' base and `4 j`, the lanes that do not run writing what they read.
+    #[allow(clippy::too_many_arguments)]
+    fn woven_store_word(&mut self, x: V, i: &Inst, form: &Ad, off: u64, el: &str, v: &str, full: bool, k: &str) -> String {
+        let (p, l) = (self.p, self.m.l);
+        match form {
+            Ad::At { base, ix: None, scale: 4 } if el == "u32" || el == "i32" || el == "f32" => {
+                let at = format!("({base}).wrapping_add({off})");
+                if full {
+                    format!("for r in 0..{p} {{ vst1q_u32(({at} as *mut u32).add({l} * r), {v}.0[r]); }}")
+                } else {
+                    format!("{{ let o: R<{p}> = R(core::array::from_fn(|r| vld1q_u32(({at} as *const u32).add({l} * r)))); let w: R<{p}> = bsl_r({k}, {v}, o); for r in 0..{p} {{ vst1q_u32(({at} as *mut u32).add({l} * r), w.0[r]); }} }}")
+                }
+            }
+            Ad::At { base, ix: None, scale: 4 } => {
+                let at = format!("|j| (({base}).wrapping_add({off}).wrapping_add(j as u64 * 4)) as *mut u8");
+                if full { format!("stjf_{el}({v}, {at});") } else { format!("stj_{el}({k}, {v}, {at});") }
+            }
+            _ => {
+                let a = if off == 0 { self.n(i.a) } else { format!("add64({}, splat64({off}u64))", self.n(i.a)) };
+                let o = if self.called_at(x, i.a) { "_o" } else { "" };
+                if full { format!("staf_{el}{o}({a}, {v});") } else { format!("sta_{el}{o}({a}, {k}, {v});") }
+            }
+        }
     }
 
     fn copy(&mut self, i: &Inst) -> R<()> {
@@ -3151,6 +3440,22 @@ impl<'m, 'a> Fp<'m, 'a> {
                 format!("core::ptr::write_bytes({t} as *mut u8, 0, {n});")
             };
             self.line(if self.some(mask) { s } else { format!("if any(&{k}) {{ {s} }}") });
+            return Ok(());
+        }
+        if i.d == crate::weave::WOVEN {
+            // Woven (`weave`): word by word, each word's lanes a run.
+            let run = |a: Ad| match a {
+                Ad::At { base, ix: None, scale: 4 } => Some(base),
+                _ => None,
+            };
+            let tb = run(self.form(i.a));
+            let fb = if copy { run(self.form(i.b)) } else { None };
+            self.line(match (tb, fb, copy) {
+                (Some(t), Some(f), true) => format!("cpyw({t}, {f}, &{k}, {n});"),
+                (Some(t), _, false) => format!("zrow({t}, &{k}, {n});"),
+                (_, _, true) => format!("cpywg({to}, {from}, &{k}, {n});"),
+                (_, _, false) => format!("zrowg({to}, &{k}, {n});"),
+            });
             return Ok(());
         }
         // Lanes' places a block (lane `j`'s at its base and `j` times the size copied, as the frame's lanes' copies of

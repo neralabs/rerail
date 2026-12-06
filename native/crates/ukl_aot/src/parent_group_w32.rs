@@ -1,7 +1,7 @@
 //! `parent_group` at 32 lanes (8 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -121,6 +121,71 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+unsafe fn cpyw(t: u64, f: u64, k: &R<8>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<8> = R(core::array::from_fn(|r| vld1q_u32(s.add(4 * r))));
+		let o: R<8> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<8> = bsl_r(*k, a, o);
+		for r in 0..8 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+unsafe fn zrow(t: u64, k: &R<8>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<8> = R(core::array::from_fn(|r| vld1q_u32(d.add(4 * r))));
+		let v: R<8> = bsl_r(*k, R([vdupq_n_u32(0); 8]), o);
+		for r in 0..8 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+unsafe fn cpywg(t: [u64; 32], f: [u64; 32], k: &R<8>, n: usize) {
+	let b = bits(k);
+	for j in 0..32 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+unsafe fn zrowg(t: [u64; 32], k: &R<8>, n: usize) {
+	let b = bits(k);
+	for j in 0..32 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
+		if each {
+			for lane in 0..32 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -134,7 +199,12 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe fn b1_clif_f16_get(cx: Cx, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<8>) -> R<16> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, k_2: uint32x4_t, k_3: uint32x4_t, k_4: uint32x4_t, k_5: uint32x4_t, k_6: uint32x4_t, k_7: uint32x4_t, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t, a4_2: uint32x4_t, a4_3: uint32x4_t, a4_4: uint32x4_t, a4_5: uint32x4_t, a4_6: uint32x4_t, a4_7: uint32x4_t) -> R<16> {
+	let k = R([k_0, k_1, k_2, k_3, k_4, k_5, k_6, k_7]);
+	let a4 = R([a4_0, a4_1, a4_2, a4_3, a4_4, a4_5, a4_6, a4_7]);
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	let mut v8: R<8>;
 	let mut v23: u64;
 	let mut v34: u32;
@@ -510,6 +580,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<8>, a0: u64, a1: u64, a2: u64, a3: u32, a
 /// `parent_group`'s region 0 (Start) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
 unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<8>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -624,7 +695,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 				v63 = any(&v62);
 				if v63 {
 					v78 = sub_r(v50, splat(1u32 as u32));
-					v79 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(9728), ..cx }, v62, v5, v6, v5, 0u32, v78);
+					v79 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v62[0], v62[1], v62[2], v62[3], v62[4], v62[5], v62[6], v62[7], 0u32, v78[0], v78[1], v78[2], v78[3], v78[4], v78[5], v78[6], v78[7]);
 					v82 = eq64(and_r(v79, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v83 = and_r(v62, v82);
 					v85 = bsl_w(v83, cat_w(v78, R([vdupq_n_u32(0); 8])), splat64(v61 as u64));
@@ -690,6 +761,7 @@ unsafe fn b0_parent_group_p0(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 /// `parent_group`'s region 1 (Split(71, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
 unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<8>;
 	let mut v19: u32;
 	let mut v52: R<8>;
@@ -877,7 +949,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 						v189 = any(&v188);
 						if v189 {
 							v198 = sub_r(v183, splat(1u32 as u32));
-							v199 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(11776), ..cx }, v188, v5, v6, v5, 0u32, v198);
+							v199 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v188[0], v188[1], v188[2], v188[3], v188[4], v188[5], v188[6], v188[7], 0u32, v198[0], v198[1], v198[2], v198[3], v198[4], v198[5], v198[6], v198[7]);
 							v202 = eq64(and_r(v199, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v203 = and_r(v188, v202);
 							v205 = bsl_w(v203, cat_w(v198, R([vdupq_n_u32(0); 8])), splat64(v187 as u64));
@@ -938,7 +1010,7 @@ unsafe fn b0_parent_group_p1(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 										v263 = any(&v262);
 										if v263 {
 											v266 = sub_r(v258, splat(1u32 as u32));
-											v267 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(11776), ..cx }, v262, v5, v6, v5, 0u32, v266);
+											v267 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v262[0], v262[1], v262[2], v262[3], v262[4], v262[5], v262[6], v262[7], 0u32, v266[0], v266[1], v266[2], v266[3], v266[4], v266[5], v266[6], v266[7]);
 											v270 = eq64(and_r(v267, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v271 = and_r(v262, v270);
 											v273 = bsl_w(v271, cat_w(v266, R([vdupq_n_u32(0); 8])), splat64(v187 as u64));
@@ -1021,6 +1093,7 @@ unsafe fn b0_parent_group_p(cx: Cx, k: R<8>, st: *mut u8) -> u32 {
 /// `parent_group`'s region 0 (Start) of a chunk of every lane: the region it runs next.
 #[inline(never)]
 unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<8>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -1132,7 +1205,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 				v62 = any(&v61);
 				if v62 {
 					v76 = sub_r(v50, splat(1u32 as u32));
-					v77 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(9728), ..cx }, v61, v5, v6, v5, 0u32, v76);
+					v77 = b1_clif_f16_get(cx, fp.wrapping_add(9728), v61[0], v61[1], v61[2], v61[3], v61[4], v61[5], v61[6], v61[7], 0u32, v76[0], v76[1], v76[2], v76[3], v76[4], v76[5], v76[6], v76[7]);
 					v80 = eq64(and_r(v77, splat64(1u64 as u64)), splat64(0u64 as u64));
 					v81 = and_r(v61, v80);
 					v83 = bsl_w(v81, cat_w(v76, R([vdupq_n_u32(0); 8])), splat64(v60 as u64));
@@ -1197,6 +1270,7 @@ unsafe fn b0_parent_group_f0(cx: Cx, st: *mut u8) -> u32 {
 /// `parent_group`'s region 1 (Split(70, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
 unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v19: u32;
 	let mut v52: R<8>;
 	let mut v65: R<8>;
@@ -1382,7 +1456,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 						v187 = any(&v186);
 						if v187 {
 							v196 = sub_r(v181, splat(1u32 as u32));
-							v197 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(11776), ..cx }, v186, v5, v6, v5, 0u32, v196);
+							v197 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v186[0], v186[1], v186[2], v186[3], v186[4], v186[5], v186[6], v186[7], 0u32, v196[0], v196[1], v196[2], v196[3], v196[4], v196[5], v196[6], v196[7]);
 							v200 = eq64(and_r(v197, splat64(1u64 as u64)), splat64(0u64 as u64));
 							v201 = and_r(v186, v200);
 							v203 = bsl_w(v201, cat_w(v196, R([vdupq_n_u32(0); 8])), splat64(v185 as u64));
@@ -1443,7 +1517,7 @@ unsafe fn b0_parent_group_f1(cx: Cx, st: *mut u8) -> u32 {
 										v261 = any(&v260);
 										if v261 {
 											v264 = sub_r(v256, splat(1u32 as u32));
-											v265 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(11776), ..cx }, v260, v5, v6, v5, 0u32, v264);
+											v265 = b1_clif_f16_get(cx, fp.wrapping_add(11776), v260[0], v260[1], v260[2], v260[3], v260[4], v260[5], v260[6], v260[7], 0u32, v264[0], v264[1], v264[2], v264[3], v264[4], v264[5], v264[6], v264[7]);
 											v268 = eq64(and_r(v265, splat64(1u64 as u64)), splat64(0u64 as u64));
 											v269 = and_r(v260, v268);
 											v271 = bsl_w(v269, cat_w(v264, R([vdupq_n_u32(0); 8])), splat64(v185 as u64));

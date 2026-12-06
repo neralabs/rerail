@@ -809,7 +809,7 @@ pub fn for_target(text: &str, t: Target) -> String {
     let mut always = false;
     for line in text.split_inclusive('\n') {
         // Only an `unsafe fn`: a safe one of a target's features is no `fn` pointer (`mod.rs`'s `kernels` is one).
-        let fun = ["unsafe fn ", "pub unsafe fn ", "pub(super) unsafe fn "].iter().any(|f| line.starts_with(f));
+        let fun = ["unsafe fn ", "pub unsafe fn ", "pub(super) unsafe fn ", "unsafe extern \"C\" fn ", "pub(super) unsafe extern \"C\" fn "].iter().any(|f| line.starts_with(f));
         if fun && !always {
             o.push_str(&format!("#[target_feature(enable = \"{features}\")]\n"));
         }
@@ -883,7 +883,7 @@ pub fn prelude(t: Target, w: u32) -> String {
     format!(
         "//! The prelude of every kernel's Rust at {w} lanes on {name} ({p} registers a value), written by rerail-ukl-vec's Rust\n\
          //! (`rs::prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.\n\n\
-         #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
+         #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
          use {ops};\n\n{public}"
     )
 }
@@ -1041,7 +1041,7 @@ fn narrow_text() -> String {
 fn narrow_names(text: &str, prelude: &str) -> String {
     let defined: HashSet<&str> = prelude
         .lines()
-        .filter_map(|l| l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")))
+        .filter_map(|l| l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("unsafe extern \"C\" fn ")).or_else(|| l.strip_prefix("const ")))
         .map(|l| &l[..l.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count()])
         // Of the registers' words (`words2`, `regs4`), named by their count, not the module's: as a later pass writes them.
         .filter(|n| !n.starts_with("words") && !n.starts_with("regs"))
@@ -1737,6 +1737,11 @@ fn fold(out: &str) -> String {
 
 /// A module's items (`out`, its text): the text outside functions, and each instance (`name`, its text from its
 /// doc line to its closing brace).
+/// A function's line past its `unsafe fn ` (or a C one's `unsafe extern "C" fn `): its name and signature.
+fn fn_rest(l: &str) -> Option<&str> {
+    l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("unsafe extern \"C\" fn "))
+}
+
 fn module_items(out: &str) -> Vec<(Option<String>, String)> {
     let lines: Vec<&str> = out.split_inclusive('\n').collect();
     let mut items: Vec<(Option<String>, String)> = Vec::new();
@@ -1747,7 +1752,7 @@ fn module_items(out: &str) -> Vec<(Option<String>, String)> {
         while j < lines.len() && (lines[j].starts_with("/// `") || lines[j].starts_with("#[inline") || lines[j].starts_with("#[target_feature")) {
             j += 1;
         }
-        let name = lines.get(j).and_then(|l| l.strip_prefix("unsafe fn ")).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
+        let name = lines.get(j).and_then(|l| fn_rest(l)).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
         match name {
             Some(name) => {
                 let mut k = j;
@@ -1783,7 +1788,7 @@ fn split_phases(out: &str) -> String {
     let items = module_items(out);
     // Each function of phases: its name's item, and where `phase` lies in its parameters.
     let params = |t: &str| -> Vec<String> {
-        let Some(sig) = t.lines().find(|l| l.starts_with("unsafe fn ")) else { return Vec::new() };
+        let Some(sig) = t.lines().find(|l| fn_rest(l).is_some()) else { return Vec::new() };
         let Some(open) = sig.find('(') else { return Vec::new() };
         split_args(&sig[open..]).into_iter().map(|a| a.split(':').next().unwrap_or("").trim().to_string()).collect()
     };
@@ -1875,9 +1880,9 @@ fn split_phases(out: &str) -> String {
             if line.starts_with("#[inline") {
                 continue;
             }
-            if line.starts_with("unsafe fn ") {
+            if fn_rest(line).is_some() {
                 o.push_str("#[inline(always)]\n");
-                o.push_str(&line.replacen(&format!("unsafe fn {name}("), &format!("unsafe fn {name}_ph{j}("), 1));
+                o.push_str(&line.replacen(&format!(" fn {name}("), &format!(" fn {name}_ph{j}("), 1));
                 continue;
             }
             o.push_str(line);
@@ -2155,7 +2160,7 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
     // Its items seen from the kernels' modules, its siblings.
     let visible = |t: &str| -> String {
         t.split_inclusive('\n')
-            .map(|l| match l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")).or_else(|| l.strip_prefix("struct ")).or_else(|| l.strip_prefix("static ")) {
+            .map(|l| match fn_rest(l).or_else(|| l.strip_prefix("const ")).or_else(|| l.strip_prefix("struct ")).or_else(|| l.strip_prefix("static ")) {
                 Some(_) => format!("pub(super) {l}"),
                 None => l.to_string(),
             })
@@ -2484,7 +2489,7 @@ impl Em<'_> {
         self.line(format!("//! `{name}` at {w} lanes ({p} {regs}), written by rerail-ukl-vec's Rust (`rs.rs`) from its vector tape: do"));
         self.line("//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.");
         self.line("");
-        self.line("#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]");
+        self.line("#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]");
         self.line("");
         self.line("use crate::Launch;");
         self.line(format!("use {};", t.arch()));
@@ -8963,6 +8968,29 @@ fn each_name(op: &str) -> String {
 
 /// The prelude's functions of each register (`EACH`), and of a 64-bit value's `2 * p` registers: one blended under a
 /// mask of `p` (`bsl_w`), and the halves joined (`cat_w`).
+/// A gather's or scatter's function of the prelude, `name`, of arguments `args` (each a name, its registers, or a scalar's
+/// type) and its result's registers, its body `body` over them: inlined, and called as `{name}_o` (a library of many
+/// kernels' functions: `rsa`'s `Mo::called`). On NEON the called one is a function of the C ABI, each register an
+/// argument (in `v0`-`v7`, where the Rust ABI passes vectors through memory), behind a wrapper of the arrays inlined: a
+/// gather is a load a lane either way, the call's cost a few of them, and inlined each was some 350 bytes of code.
+/// Elsewhere both are inlined, as the target's own gathers are.
+fn called(o: &mut String, t: Target, name: &str, args: &[(&str, u32, Option<&str>)], ret: Option<u32>, body: &str) {
+    let ty = |n: u32, s: Option<&str>| s.map_or_else(|| format!("[uint32x4_t; {n}]"), str::to_string);
+    let decl: Vec<String> = args.iter().map(|&(a, n, s)| format!("{a}: {}", ty(n, s))).collect();
+    let names: Vec<&str> = args.iter().map(|&(a, _, _)| a).collect();
+    let ret = ret.map_or_else(String::new, |n| format!(" -> [uint32x4_t; {n}]"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn {name}({}){ret} {{\n\t{body}\n}}\n", decl.join(", ")));
+    if t != Target::Neon {
+        o.push_str(&format!("#[inline(always)]\nunsafe fn {name}_o({}){ret} {{\n\t{name}({})\n}}\n", decl.join(", "), names.join(", ")));
+        return;
+    }
+    let regs: Vec<String> = args.iter().flat_map(|&(a, n, s)| if s.is_some() { vec![format!("{a}: {}", ty(n, s))] } else { (0..n).map(|r| format!("{a}{r}: uint32x4_t")).collect() }).collect();
+    let pass: Vec<String> = args.iter().flat_map(|&(a, n, s)| if s.is_some() { vec![a.to_string()] } else { (0..n).map(|r| format!("{a}[{r}]")).collect() }).collect();
+    let rebuild: Vec<String> = args.iter().filter(|&&(_, _, s)| s.is_none()).map(|&(a, n, _)| format!("let {a} = R([{}]);", (0..n).map(|r| format!("{a}{r}")).collect::<Vec<_>>().join(", "))).collect();
+    o.push_str(&format!("#[inline(always)]\nunsafe fn {name}_o({}){ret} {{\n\t{name}_c({})\n}}\n", decl.join(", "), pass.join(", ")));
+    o.push_str(&format!("#[inline(never)]\nunsafe extern \"C\" fn {name}_c({}){ret} {{\n\t{}\n\t{name}({})\n}}\n", regs.join(", "), rebuild.join("\n\t"), names.join(", ")));
+}
+
 fn each_prelude(t: Target, p: u32, generic: bool) -> String {
     let l = t.lanes();
     let mut o = String::new();
@@ -9059,18 +9087,30 @@ fn each_prelude(t: Target, p: u32, generic: bool) -> String {
         let (n, w) = if wide { (2 * p, 2 * l * p) } else { (p, l * p) };
         let put = if wide { format!("g[j] = v as u32;\n\t\tg[{} + j] = (v >> 32) as u32;", l * p) } else { format!("g[j] = v{ext} as u32;") };
         o.push_str(&format!("#[inline]\nunsafe fn ldj_{name}(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; {n}] {{\n\tlet mut g = [0u32; {w}];\n\tfor j in 0..{} {{\n\t\tlet v = (at(j) as *const {ty}).read_unaligned();\n\t\t{put}\n\t}}\n\tregs{n}(g)\n}}\n", l * p));
-        o.push_str(&format!("#[inline(always)]\nunsafe fn lda_{name}(a: [uint32x4_t; {}], k: [uint32x4_t; {p}]) -> [uint32x4_t; {n}] {{\n\tlet at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)\n}}\n", 2 * p));
+        called(&mut o, t, &format!("lda_{name}"), &[("a", 2 * p, None), ("k", p, None)], Some(n), &format!("let at = addrs_w(a, k);\n\tldj_{name}(|j| at[j] as *const u8)"));
+        called(&mut o, t, &format!("ldaf_{name}"), &[("a", 2 * p, None)], Some(n), &format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tldj_{name}(|j| at[j] as *const u8)"));
+        called(&mut o, t, &format!("ldg_{name}"), &[("b", 0, Some("*const u8")), ("ix", p, None), ("s", 0, Some("usize"))], Some(n), &format!("ld_{name}(b, ix, s)"));
         if ext.is_empty() {
             let val = if wide { format!("(x[{} + j] as u64) << 32 | x[j] as u64", l * p) } else { format!("x[j] as {ty}") };
             o.push_str(&format!("#[inline]\nunsafe fn stj_{name}(k: [uint32x4_t; {p}], v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet (m, x) = (words{p}(k), words{n}(v));\n\tlet mut z = 0u64;\n\tlet sink = core::hint::black_box(&raw mut z) as *mut u8;\n\tfor j in 0..{} {{\n\t\t(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", l * p));
-            o.push_str(&format!("/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_{name}`), or in all.\n#[inline(always)]\nunsafe fn sta_{name}(a: [uint32x4_t; {}], k: [uint32x4_t; {p}], v: [uint32x4_t; {n}]) {{\n\tlet at = addrs_w(a, k);\n\tstj_{name}(k, v, |j| at[j] as *mut u8)\n}}\n#[inline(always)]\nunsafe fn staf_{name}(a: [uint32x4_t; {}], v: [uint32x4_t; {n}]) {{\n\tlet at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tstjf_{name}(v, |j| at[j] as *mut u8)\n}}\n", 2 * p, 2 * p));
             o.push_str(&format!("#[inline]\nunsafe fn stjf_{name}(v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet x = words{n}(v);\n\tfor j in 0..{} {{\n\t\t(at(j) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", l * p));
+            called(&mut o, t, &format!("sta_{name}"), &[("a", 2 * p, None), ("k", p, None), ("v", n, None)], None, &format!("let at = addrs_w(a, k);\n\tstj_{name}(k, v, |j| at[j] as *mut u8)"));
+            called(&mut o, t, &format!("staf_{name}"), &[("a", 2 * p, None), ("v", n, None)], None, &format!("let at = addrs_w(a, [vdupq_n_u32(u32::MAX); {p}]);\n\tstjf_{name}(v, |j| at[j] as *mut u8)"));
+            called(&mut o, t, &format!("stg_{name}"), &[("b", 0, Some("*mut u8")), ("ix", p, None), ("s", 0, Some("usize")), ("k", p, None), ("v", n, None)], None, &format!("let i = words{p}(ix);\n\tstj_{name}(k, v, |j| b.wrapping_add(i[j] as usize * s))"));
+            called(&mut o, t, &format!("stgf_{name}"), &[("b", 0, Some("*mut u8")), ("ix", p, None), ("s", 0, Some("usize")), ("v", n, None)], None, &format!("let i = words{p}(ix);\n\tstjf_{name}(v, |j| b.wrapping_add(i[j] as usize * s))"));
         }
     }
     if generic {
         o.push_str("/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes\n/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.\npub(super) static NO_LANE: [u8; 4096] = [0; 4096];\n");
     }
+    if t == Target::Neon {
+        // Each pair of lanes' halves zipped into 64-bit lanes, a lane that does not run `NO_LANE`'s by a select, each
+        // lane's address one move: an index of the first lane that runs read the halves through the stack, 47
+        // instructions a gather of 8 lanes, 11% of the delta library's code.
+        o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet z = vdupq_n_u64(NO_LANE.as_ptr() as u64);\n\tlet mut a = [0usize; {w}];\n\tfor r in 0..{p} {{\n\t\tlet (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));\n\t\tlet (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));\n\t\tlet v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);\n\t\tlet v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);\n\t\ta[4 * r] = vgetq_lane_u64::<0>(v0) as usize;\n\t\ta[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;\n\t\ta[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;\n\t\ta[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
+    } else {
     o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = l * p));
+    }
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = l * p));
     o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vbslq_u32(k[r % {p}], a[r], b[r]))\n}}\n", q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a
