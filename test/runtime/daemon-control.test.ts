@@ -464,8 +464,21 @@ describe("Rerail daemon control", () => {
   const tlsStart = (certFile: string) => ({ dev: true, tls: { certFile, keyFile: join(home, "key.pem") } });
   const tlsControl = () => ({ home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair });
 
-  // Date alone is faked: the start polls as it does, and its deadline passes only when the test moves the clock, so a
-  // deadline a millisecond early or any time late fails the case.
+  /**
+   * Waits on real timers, about 3 s at most, until `fact` holds. Never vi.waitFor while Date is faked: it moves the faked
+   * clock forward at each look, so the start would read a later clock than the case set.
+   */
+  async function until(fact: () => boolean): Promise<void> {
+    for (let looks = 0; looks < 300 && !fact(); looks++) await delay(10);
+  }
+
+  /** How `started` ended, or "still waiting" after about 3 s, so a case ends while its clock is still faked. */
+  async function endedWithin(started: Promise<unknown>): Promise<unknown> {
+    return await Promise.race([started.then(() => "started", (error: unknown) => error), delay(3_000, "still waiting")]);
+  }
+
+  // Date alone is faked and moved only by the case: the start polls as it does, and its deadline passes only when the
+  // case moves the clock there, so a deadline a millisecond early or any time late fails the case.
   it.each([true, false])("ends the daemon this start launched at its deadline, never before, while it still waits to open a TLS FIFO (holder recorded: %s)", async recorded => {
     const certFile = join(home, "cert.fifo");
     const { child, notices, signals } = tlsChild();
@@ -475,17 +488,18 @@ describe("Rerail daemon control", () => {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      await until(() => child.listenerCount("message") === 1);
       child.emit("message", { waiting: [certFile] });
       expect(notices).toEqual(["rerail-tls-recorded"]);
       vi.setSystemTime(launched + START_TIMEOUT_MS - 1);
       await delay(500);
       expect(signals).toEqual([]);
       vi.setSystemTime(launched + START_TIMEOUT_MS);
-      await vi.waitFor(() => expect(signals).toEqual(["SIGKILL"]), { timeout: 2_000 });
-      await expect(started).rejects.toThrow(
-        `Rerail daemon (pid 4242) was still waiting for a writer to open ${certFile} after 15s, so this start ended it. Start the writer, then run rerail daemon start again.`,
-      );
+      await until(() => signals.length > 0);
+      expect(signals).toEqual(["SIGKILL"]);
+      expect(await endedWithin(started)).toMatchObject({
+        message: `Rerail daemon (pid 4242) was still waiting for a writer to open ${certFile} after 15s, so this start ended it. Start the writer, then run rerail daemon start again.`,
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -500,9 +514,9 @@ describe("Rerail daemon control", () => {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      await until(() => child.listenerCount("message") === 1);
       vi.setSystemTime(launched + START_TIMEOUT_MS);
-      await expect(started).rejects.toBeInstanceOf(DaemonStillStartingError);
+      expect(await endedWithin(started)).toBeInstanceOf(DaemonStillStartingError);
     } finally {
       vi.useRealTimers();
     }
@@ -520,11 +534,11 @@ describe("Rerail daemon control", () => {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await vi.waitFor(() => expect(child.listenerCount("message")).toBe(1));
+      await until(() => child.listenerCount("message") === 1);
       child.emit("message", { waiting: [certFile] });
       child.emit("message", "rerail-tls-opened");
       vi.setSystemTime(launched + START_TIMEOUT_MS);
-      await expect(started).rejects.toBeInstanceOf(DaemonStillStartingError);
+      expect(await endedWithin(started)).toBeInstanceOf(DaemonStillStartingError);
     } finally {
       vi.useRealTimers();
     }
