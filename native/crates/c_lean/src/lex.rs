@@ -831,6 +831,9 @@ impl<'s> Lexer<'s> {
             match self.at(i) {
                 b'\'' if i > start => return Some(i + 1),
                 b'\'' | b'\n' => return None,
+                // In tree-sitter-c/cpp, `//` and `/*` beat the 1-char `character` token by
+                // longest match, turning the rest into a comment extra instead of char content.
+                b'/' if matches!(self.at(i + 1), b'/' | b'*') => return None,
                 b'\\' => i = self.escape_end(i)?,
                 _ if i >= self.src.len() => return None,
                 _ => i += 1,
