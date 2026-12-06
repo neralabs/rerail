@@ -672,10 +672,10 @@ fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
 }
 
 /// How many chunks evaluate at once: `RERAIL_CHUNKS_AT_ONCE`, else the pool's threads less the main thread's (which
-/// files them), up to 8 (memory-gated dynamically by `sizing::Schedule`). One is the main thread alone, on its own
+/// files them), up to 16 (memory-gated dynamically by `sizing::Schedule`). One is the main thread alone, on its own
 /// connection, as before.
 pub fn chunks_at_once() -> usize {
-    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(8)).max(1)
+    std::env::var("RERAIL_CHUNKS_AT_ONCE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| crate::threads::max().saturating_sub(1).min(16)).max(1)
 }
 
 /// Q88: what chunk `n` plans with is the run's as filed once chunks `0..=n - plan_window()` were, whether the chunks
@@ -4625,7 +4625,6 @@ fn run_observed_within(
         part_keys.lock().expect("the parts' keys").push(plan);
     }
     let memo_layer_collector: parking_lot::Mutex<memo_layer::MemoLayerCollector> = Default::default();
-    let memo_layer_chunks: parking_lot::Mutex<Vec<memo_layer::MemoLayerCollector>> = Default::default();
     let memo_layer_probe_names: std::collections::HashSet<String> = stage_digests.probe_specs().iter().map(|s| s.probe.clone()).collect();
     // The kept inputs read at the waves' end, which the cross part adopts as its old sources; and the maintained
     // cross program their key was made of, which it uses.
@@ -6009,7 +6008,11 @@ fn run_observed_within(
             Ok((Some((content, Err(Unbuilt { text, content, digest, tape, partial }))), None))
         };
         let ready: Vec<Before> = taken.into_iter().map(|b| b.expect("every file looked up")).collect();
-        if ready.len() >= 16 {
+        if ready.len() >= 16
+            && (loaded_memo_layer.is_some()
+                || loaded_partial_layer.is_some()
+                || ready.iter().any(|b| b.found.is_some()))
+        {
             stage_digests.ensure_materialized();
         }
         let pairs: Vec<_> = if ready.len() >= 16 {
@@ -8416,8 +8419,9 @@ fn run_observed_within(
                 }
                 if batch.len() >= 16 {
                     // Offload `MemoLayerCollector::record_entry` onto a worker thread so filing chunks doesn't
-                    // serialize on the main thread during `local`. Scoped under `jobs`, so joined before persist.
-                    let chunks_ref = &memo_layer_chunks;
+                    // serialize on the main thread during `local`, then fold immediately into the single shared
+                    // collector so 160+ per-chunk collectors don't stack in RAM until end-of-run `merge_all`.
+                    let collector_ref = &memo_layer_collector;
                     let probe_specs_ref = stage_digests.probe_specs();
                     let syms_ref = &memo_plan.syms;
                     jobs.spawn("memo layer collect", move |_| {
@@ -8426,7 +8430,7 @@ fn run_observed_within(
                             local.record_entry(store, *d, *c, *digest, path, *pa, *own_s, entry, probe_specs_ref, &phases::is_probe, Some(syms_ref));
                         }
                         if !local.is_empty() {
-                            chunks_ref.lock().push(local);
+                            collector_ref.lock().merge_from(local);
                         }
                     });
                 } else if !batch.is_empty() {
@@ -10608,7 +10612,7 @@ fn run_observed_within(
         {
             let live_doc_keys: rustc_hash::FxHashSet<i64> = docs.iter().map(|(d, _)| *d).collect();
             let collector = std::mem::take(&mut *memo_layer_collector.lock());
-            let chunk_collectors = std::mem::take(&mut *memo_layer_chunks.lock());
+            let chunk_collectors = Vec::new();
             let mut probe_blocks: memo::BlockFacts = BTreeMap::new();
             let mut probe_phased: BTreeMap<String, Vec<Vec<crate::code_rule_dsl::logic::front::Value>>> = BTreeMap::new();
             for spec in stage_digests.probe_specs() {

@@ -222,6 +222,16 @@ impl WorkerState {
                 st.shrink_if_huge();
             }
         }
+        self.tape_buf.shrink_if_huge();
+        if self.scratch.pending.capacity() > 4_096 {
+            self.scratch.pending = Vec::with_capacity(1024);
+        }
+        if self.scratch.step_one.capacity() > 4_096 {
+            self.scratch.step_one = Vec::new();
+        }
+        if self.scratch.step_touched.capacity() > 4_096 {
+            self.scratch.step_touched = Vec::new();
+        }
         let syms = self.scratch.syms.take_and_reset(&cone.const_strs);
         let tns = self.tape_ns;
         let sns = self.stratum_ns.clone();
@@ -786,66 +796,73 @@ fn run_doc(
     let scratch = &mut ws.scratch;
     for (si, stratum) in cone.strata.iter().enumerate() {
         let req_kinds = &cone.stratum_req_kinds[si];
-        if !req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty()) {
-            continue;
-        }
         let req_rels = &cone.stratum_req_rels[si];
-        if !req_rels.is_empty() && req_rels.iter().all(|&r| stores[r].is_empty()) {
-            continue;
-        }
-        let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
-        match stratum {
-            StratumPlan::NonRecursive { rules, .. } => {
-                for rule in rules {
-                    run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
-                }
-            }
-            StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
-                for rule in seed_rules {
-                    run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
-                }
-                let mut d_start: Vec<usize> = vec![0; heads.len()];
-                loop {
-                    let mut any_new = false;
-                    for (hi, &h) in heads.iter().enumerate() {
-                        let end = stores[h].len();
-                        delta_ranges[h] = (d_start[hi], end);
-                        if d_start[hi] < end {
-                            any_new = true;
-                        }
-                        d_start[hi] = end;
+        let skip = (!req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty()))
+            || (!req_rels.is_empty() && req_rels.iter().all(|&r| stores[r].is_empty()));
+        if !skip {
+            let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
+            match stratum {
+                StratumPlan::NonRecursive { rules, .. } => {
+                    for rule in rules {
+                        run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
                     }
-                    if !any_new {
-                        break;
+                }
+                StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
+                    for rule in seed_rules {
+                        run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
                     }
-                    for rule in rec_rules {
-                        for (d_rel, d_ops) in &rule.delta_variants {
-                            let (lo, hi) = delta_ranges[*d_rel];
-                            if lo >= hi {
-                                continue;
+                    let mut d_start: Vec<usize> = vec![0; heads.len()];
+                    loop {
+                        let mut any_new = false;
+                        for (hi, &h) in heads.iter().enumerate() {
+                            let end = stores[h].len();
+                            delta_ranges[h] = (d_start[hi], end);
+                            if d_start[hi] < end {
+                                any_new = true;
                             }
-                            run_rule_ops(cone, rule, d_ops, &tape, stores, delta_ranges, scratch);
+                            d_start[hi] = end;
+                        }
+                        if !any_new {
+                            break;
+                        }
+                        for rule in rec_rules {
+                            for (d_rel, d_ops) in &rule.delta_variants {
+                                let (lo, hi) = delta_ranges[*d_rel];
+                                if lo >= hi {
+                                    continue;
+                                }
+                                run_rule_ops(cone, rule, d_ops, &tape, stores, delta_ranges, scratch);
+                            }
                         }
                     }
+                    for &h in heads {
+                        delta_ranges[h] = (0, 0);
+                    }
                 }
-                for &h in heads {
-                    delta_ranges[h] = (0, 0);
+                StratumPlan::KeyedWalk(kw) => {
+                    run_keyed_walk(cone, kw, &tape, stores, delta_ranges, scratch);
                 }
             }
-            StratumPlan::KeyedWalk(kw) => {
-                run_keyed_walk(cone, kw, &tape, stores, delta_ranges, scratch);
+            if let (Some(t0), Some(ns)) = (t0, ws.stratum_ns.as_mut()) {
+                ns[si] += t0.elapsed().as_nanos() as u64;
+                if let Some(rc) = ws.stratum_rows.as_mut() {
+                    let heads: &[usize] = match stratum {
+                        StratumPlan::NonRecursive { heads, .. } | StratumPlan::Recursive { heads, .. } => heads,
+                        StratumPlan::KeyedWalk(kw) => std::slice::from_ref(&kw.walk_rel),
+                    };
+                    for &h in heads {
+                        rc[si] += stores[h].len() as u64;
+                    }
+                }
             }
         }
-        if let (Some(t0), Some(ns)) = (t0, ws.stratum_ns.as_mut()) {
-            ns[si] += t0.elapsed().as_nanos() as u64;
-            if let Some(rc) = ws.stratum_rows.as_mut() {
-                let heads: &[usize] = match stratum {
-                    StratumPlan::NonRecursive { heads, .. } | StratumPlan::Recursive { heads, .. } => heads,
-                    StratumPlan::KeyedWalk(kw) => std::slice::from_ref(&kw.walk_rel),
-                };
-                for &h in heads {
-                    rc[si] += stores[h].len() as u64;
-                }
+        // Release dead internal relations immediately after their final consumer stratum finishes so large
+        // per-doc buffers (e.g. `head_by_node` / `rows` / `KeyIndex`) don't accumulate across 300+ strata.
+        for &rid in &cone.stratum_dead_rels[si] {
+            if !ws.is_static_rel[rid] {
+                let st = &mut stores[rid];
+                st.reset(0);
+                st.shrink_if_huge();
             }
         }
     }
@@ -872,7 +889,17 @@ fn run_doc(
         } else if st.rows.is_empty() {
             exits.push(Vec::new());
         } else {
-            let mut rows = std::mem::take(&mut st.rows);
+            // For small exit buffers keep `st.rows` capacity warm on the worker and hand off an exact-sized Vec;
+            // for larger exits move zero-copy and trim >2x overallocation so `ConeValue` stays compact in flight.
+            let mut rows = if st.rows.len() <= 256 {
+                st.rows.clone()
+            } else {
+                let mut taken = std::mem::take(&mut st.rows);
+                if taken.capacity() > taken.len().saturating_mul(2) {
+                    taken.shrink_to_fit();
+                }
+                taken
+            };
             if !sparse_local.is_empty() && !rows.is_empty() {
                 let cols = &cone.rels[rid].cols;
                 let w = cols.len();
@@ -2725,13 +2752,43 @@ fn eval_step(
             }
             if st.kind == StoreKind::NodeIndexed && key_cols.first() == Some(&0) {
                 let node = read_rc(key_srcs[0], regs) as u32;
+                let w = st.width;
+                if !st.head_indexed {
+                    let target = i64::from(node);
+                    for row in st.rows.chunks_exact(w) {
+                        if row[0] != target {
+                            continue;
+                        }
+                        let mut ok = true;
+                        for &(a, b) in eq_checks {
+                            if row[a as usize] != row[b as usize] {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            for (c, &cb) in cols.iter().enumerate() {
+                                if c == 0 {
+                                    continue;
+                                }
+                                if !apply_col_bind(cb, row[c], regs) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok {
+                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                        }
+                    }
+                    return;
+                }
                 let ni = node as usize;
                 if ni >= st.head_by_node.len() || st.head_by_node[ni] == u32::MAX {
                     return;
                 }
                 if key_cols.len() == 1 || !st.is_node_overflow() {
                     let mut cur = st.head_by_node[ni];
-                    let w = st.width;
                     while cur != u32::MAX {
                         let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
                         let mut ok = true;
@@ -2876,21 +2933,35 @@ fn eval_step(
                 && (key_cols.len() == 1 || !st.is_node_overflow())
             {
                 let node = read_rc(key_srcs[0], regs) as u32;
-                let ni = node as usize;
+                let w = st.width;
                 let mut found = false;
-                if ni < st.head_by_node.len() {
-                    let mut cur = st.head_by_node[ni];
-                    let w = st.width;
-                    while cur != u32::MAX {
-                        let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
-                        let ok = const_checks.iter().all(|&(c, v)| row[c as usize] == v)
+                if !st.head_indexed {
+                    let target = i64::from(node);
+                    for row in st.rows.chunks_exact(w) {
+                        if row[0] == target
+                            && const_checks.iter().all(|&(c, v)| row[c as usize] == v)
                             && reg_checks.iter().all(|&(c, r)| row[c as usize] == regs[r as usize])
-                            && eq_checks.iter().all(|&(a, b)| row[a as usize] == row[b as usize]);
-                        if ok {
+                            && eq_checks.iter().all(|&(a, b)| row[a as usize] == row[b as usize])
+                        {
                             found = true;
                             break;
                         }
-                        cur = st.next_row[cur as usize];
+                    }
+                } else {
+                    let ni = node as usize;
+                    if ni < st.head_by_node.len() {
+                        let mut cur = st.head_by_node[ni];
+                        while cur != u32::MAX {
+                            let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
+                            let ok = const_checks.iter().all(|&(c, v)| row[c as usize] == v)
+                                && reg_checks.iter().all(|&(c, r)| row[c as usize] == regs[r as usize])
+                                && eq_checks.iter().all(|&(a, b)| row[a as usize] == row[b as usize]);
+                            if ok {
+                                found = true;
+                                break;
+                            }
+                            cur = st.next_row[cur as usize];
+                        }
                     }
                 }
                 found
@@ -3008,15 +3079,27 @@ fn eval_step(
                     && key_cols.first() == Some(&0)
                     && (key_cols.len() == 1 || !st.is_node_overflow())
                 {
-                    let ni = read_rc(group_srcs[0], regs) as u32 as usize;
-                    if ni < st.head_by_node.len() {
-                        let mut cur = st.head_by_node[ni];
-                        while cur != u32::MAX {
-                            let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
-                            if key_cols.iter().zip(group_srcs.iter()).skip(1).all(|(&kc, &gs)| row[kc as usize] == read_rc(gs, regs)) {
+                    let node = read_rc(group_srcs[0], regs) as u32;
+                    if !st.head_indexed {
+                        let target = i64::from(node);
+                        for row in st.rows.chunks_exact(w) {
+                            if row[0] == target
+                                && key_cols.iter().zip(group_srcs.iter()).skip(1).all(|(&kc, &gs)| row[kc as usize] == read_rc(gs, regs))
+                            {
                                 push_row(row);
                             }
-                            cur = st.next_row[cur as usize];
+                        }
+                    } else {
+                        let ni = node as usize;
+                        if ni < st.head_by_node.len() {
+                            let mut cur = st.head_by_node[ni];
+                            while cur != u32::MAX {
+                                let row = &st.rows[cur as usize * w..(cur as usize + 1) * w];
+                                if key_cols.iter().zip(group_srcs.iter()).skip(1).all(|(&kc, &gs)| row[kc as usize] == read_rc(gs, regs)) {
+                                    push_row(row);
+                                }
+                                cur = st.next_row[cur as usize];
+                            }
                         }
                     }
                 } else if let Some(ix) = st.indexes.iter().find(|ix| ix.cols.as_slice() == key_cols.as_slice()) {
@@ -3079,6 +3162,62 @@ fn eval_step(
     }
 }
 
+impl CompiledCone {
+    /// Frees heap strings in `syms` not referenced by any `ColType::Sym` column of `docs`'s exits so dead
+    /// intermediate-stratum strings do not stay pinned in `ConeValue` across concurrent chunks.
+    fn prune_unused_shard_syms(&self, syms: &mut Vec<String>, docs: &[DocOut]) {
+        if syms.is_empty() {
+            return;
+        }
+        let sym_exits: Vec<(usize, usize, Vec<usize>)> = self
+            .exit_rel_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(ei, &rid)| {
+                let cols = &self.rels[rid].cols;
+                let sc: Vec<usize> = cols
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(c, &ct)| (ct == ColType::Sym).then_some(c))
+                    .collect();
+                (!sc.is_empty()).then_some((ei, cols.len(), sc))
+            })
+            .collect();
+        if sym_exits.is_empty() {
+            *syms = Vec::new();
+            return;
+        }
+        let mut used = vec![0u64; syms.len().div_ceil(64)];
+        let mut any = false;
+        for doc in docs {
+            for (ei, w, sc) in &sym_exits {
+                let rows = &doc.exits[*ei];
+                if rows.is_empty() || *w == 0 {
+                    continue;
+                }
+                for row in rows.chunks_exact(*w) {
+                    for &c in sc {
+                        let idx = row[c] as usize;
+                        if idx < syms.len() {
+                            used[idx >> 6] |= 1u64 << (idx & 63);
+                            any = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !any {
+            *syms = Vec::new();
+            return;
+        }
+        for (i, s) in syms.iter_mut().enumerate() {
+            if (used[i >> 6] & (1u64 << (i & 63))) == 0 && !s.is_empty() {
+                *s = String::new();
+            }
+        }
+    }
+}
+
 impl Executor for CompiledCone {
     fn name(&self) -> &'static str {
         self.name
@@ -3122,7 +3261,8 @@ impl Executor for CompiledCone {
                         for &di in doc_chunk {
                             docs.push(run_doc(self, batch, di, &externals, &mut ws));
                         }
-                        let (syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+                        let (mut syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+                        self.prune_unused_shard_syms(&mut syms, &docs);
                         (ShardOut { syms, docs }, tns, sns, srows)
                     })
                     .collect()
@@ -3145,7 +3285,8 @@ impl Executor for CompiledCone {
             for &di in &active {
                 docs.push(run_doc(self, batch, di, &externals, &mut ws));
             }
-            let (syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+            let (mut syms, tns, sns, srows) = ws.finish_and_recycle(self, &externals);
+            self.prune_unused_shard_syms(&mut syms, &docs);
             tot_tape_ns = tns;
             if let (Some(sv), Some(rv)) = (sns, srows) {
                 tot_stratum_ns = sv;
