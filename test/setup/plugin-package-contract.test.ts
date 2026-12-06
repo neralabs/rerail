@@ -5,6 +5,7 @@ import { basename, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { posixShell } from "../support/platform/posix-shell.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const HOSTS = ["claude", "codex", "cursor"] as const;
@@ -109,56 +110,93 @@ function esbuildOutputs(script: string): string[] {
   });
 }
 
-function installCommand(markdown: string, shell: "sh" | "powershell"): string | undefined {
-  const fence = new RegExp(`^ *\`\`\`${shell}\\r?\\n *([^\\r\\n]+)\\r?\\n *\`\`\`$`, "gmu");
-  const installer = /(?:^|\s)@neralabs\/rerail(?:@\S+)?\s+setup(?:\s|$)/u;
-  for (const [, command] of markdown.matchAll(fence)) {
-    if (command !== undefined && installer.test(command)) return command;
+function installBlock(markdown: string, shell: "sh" | "powershell"): string {
+  const language = shell === "sh" ? "sh|bash" : "powershell|ps1|pwsh";
+  const fence = new RegExp(`^([ \\t]*)(\`{3,}|~{3,})(?:${language})[ \\t]*\\n([\\s\\S]*?)^\\1\\2[ \\t]*$`, "gimu");
+  const installer = /^[ \t]*(?![# \t])[^#\n]*@neralabs\/rerail(?=[@'"; \t]|$)/mu;
+  for (const match of markdown.replaceAll("\r\n", "\n").matchAll(fence)) {
+    const [, indent = "", , block = ""] = match;
+    if (installer.test(block.replace(/<#[\s\S]*?#>/gu, ""))) {
+      return block.replace(new RegExp(`^${indent}`, "gmu"), "");
+    }
   }
-  return undefined;
+  throw new Error(`No ${shell} code block invokes the Rerail installer`);
 }
 
-const CODEX_INSTALL_SKILL = "plugins/codex/skills/install/SKILL.md";
+const CODEX_INSTALL_DOCS = ["plugins/codex/skills/install/SKILL.md", "plugins/codex/README.md"];
+const NPX_OUTPUT = "rerail-test-npx:";
 
 async function codexPackagePin(): Promise<string> {
   const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
   return `@neralabs/rerail@${version}`;
 }
 
-function expectPowerShellSetupArgs(args: string[], pin: string): void {
+function expectSetupArgs(args: string[], pin: string, expectedFlags: string[]): void {
   const [yes, packageSpec, subcommand, ...flags] = args;
   expect([yes, packageSpec, subcommand]).toEqual(["--yes", pin, "setup"]);
-  expect(new Set(flags)).toEqual(new Set(["--relay", "--powershell"]));
+  expect(new Set(flags)).toEqual(new Set(expectedFlags));
+}
+
+// Off Windows, check the literal install invocation. Windows runs the whole block with PowerShell itself.
+function literalPowerShellArgs(block: string): string[] {
+  const source = block.replace(/`\n/gu, "").replace(/<#[\s\S]*?#>/gu, " ");
+  const invocation = /^[ \t]*(?:npx\.cmd|&[ \t]*(?:npx\.cmd|'npx\.cmd'|"npx\.cmd"))[ \t]+([^\n]*)/imu.exec(source);
+  expect(invocation, "The PowerShell example must invoke npx.cmd").not.toBeNull();
+  const args = invocation?.[1] ?? "";
+  return Array.from(args.matchAll(/[#;].*|'([^']*)'|"([^"]*)"|[^\s#;]+/gu))
+    .filter(([token]) => !/^[#;]/u.test(token))
+    .map(([token, single, double]) => single ?? double ?? token);
+}
+
+async function posixSetupArgs(block: string): Promise<string[]> {
+  const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
+  try {
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "npx"), `#!/bin/sh\nprintf '${NPX_OUTPUT}%s\\n' "$@"\n`, { mode: 0o755 });
+    const result = spawnSync(posixShell(), ["-ec", `PATH=bin\n${block}`], {
+      cwd: root, encoding: "utf8", timeout: 10_000, windowsHide: true,
+    });
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    return result.stdout.split(/\r?\n/u).filter(line => line.startsWith(NPX_OUTPUT)).map(line => line.slice(NPX_OUTPUT.length));
+  } finally {
+    await removeFolder(root);
+  }
+}
+
+async function windowsPowerShellSetupArgs(block: string): Promise<string[]> {
+  const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
+  try {
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    // Restricted PowerShell must resolve npm's batch shim, not its script. Neither shim installs anything.
+    await writeFile(join(bin, "npx.ps1"), "throw 'The PowerShell npm shim was selected'\r\n");
+    await writeFile(join(bin, "npx.cmd"), `@echo ${NPX_OUTPUT}%*\r\n`);
+    const script = `$ErrorActionPreference = 'Stop'\n$env:Path = "$($PWD.Path)\\bin"\n${block}`;
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted",
+      "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+      cwd: root, encoding: "utf8", timeout: 10_000, windowsHide: true,
+    });
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    const calls = result.stdout.split(/\r?\n/u).filter(line => line.startsWith(NPX_OUTPUT));
+    expect(calls, "The PowerShell example must run npm's batch launcher once").toHaveLength(1);
+    return calls[0]!.slice(NPX_OUTPUT.length).trim().split(/\s+/u);
+  } finally {
+    await removeFolder(root);
+  }
 }
 
 describe("Codex installer plugin", () => {
-  it.each([CODEX_INSTALL_SKILL, "plugins/codex/README.md"])("gives runnable relay commands in %s", async path => {
-    const markdown = await readFile(path, "utf8");
-    const pin = await codexPackagePin();
-    expect(installCommand(markdown, "sh")).toBe(`npx --yes ${pin} setup --relay`);
-    const [launcher, ...args] = installCommand(markdown, "powershell")?.trim().split(/\s+/u) ?? [];
-    expect(launcher).toBe("npx.cmd");
-    expectPowerShellSetupArgs(args, pin);
-  });
+  it.each(CODEX_INSTALL_DOCS)("gives a POSIX relay command in %s", async path => {
+    const block = installBlock(await readFile(path, "utf8"), "sh");
+    expectSetupArgs(await posixSetupArgs(block), await codexPackagePin(), ["--relay"]);
+  }, 15_000);
 
-  it.skipIf(process.platform !== "win32")("runs the install skill command under restricted Windows PowerShell", async () => {
-    const markdown = await readFile(CODEX_INSTALL_SKILL, "utf8");
-    const command = installCommand(markdown, "powershell") ?? installCommand(markdown, "sh");
-    if (command === undefined) throw new Error("The Codex skill has no installer command");
-    const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
-    try {
-      // Let PowerShell choose between npm's two entry points without installing a package in the test.
-      await writeFile(join(root, "npx.ps1"), "throw 'The PowerShell npm shim was selected'\r\n");
-      await writeFile(join(root, "npx.cmd"), "@echo %*\r\n");
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted", "-Command",
-        `$env:Path = \"$env:RERAIL_TEST_NPX;$env:Path\"; ${command}`], {
-        env: { ...process.env, RERAIL_TEST_NPX: root }, encoding: "utf8", timeout: 10_000, windowsHide: true,
-      });
-      expect(result.status, result.stderr || String(result.error)).toBe(0);
-      expectPowerShellSetupArgs(result.stdout.trim().split(/\s+/u), await codexPackagePin());
-    } finally {
-      await removeFolder(root);
-    }
+  it.each(CODEX_INSTALL_DOCS)("gives a PowerShell relay command in %s", async path => {
+    const block = installBlock(await readFile(path, "utf8"), "powershell");
+    const args = process.platform === "win32" ? await windowsPowerShellSetupArgs(block) : literalPowerShellArgs(block);
+    expectSetupArgs(args, await codexPackagePin(), ["--relay", "--powershell"]);
   }, 15_000);
 });
 
