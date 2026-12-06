@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "vitest";
 
 import type { Engine } from "../../conformance/languages/checks/engine.js";
-import { loadsGate, currentContract, loadAsBundled, type RuleDocument } from "../../conformance/languages/checks/loads.js";
+import { loadsGate, currentContract, loadAsBundled, rerailLoadsGate, type RuleDocument } from "../../conformance/languages/checks/loads.js";
+import { unsupportedRerailRule, type RrDescription } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const RAW = {
@@ -24,6 +25,8 @@ function fakeEngine(inScope: (path: string) => boolean = () => true): Engine {
       codeRuleSchema: { safeParse: () => ({ success: true, data: RESOLVED }) },
       stableJsonText: (value: unknown) => JSON.stringify(value),
       loadPackRuleDocuments: () => [{ kind: "code", rule: { id: "eslint:no-eval" } }],
+      describeRerailRules: () => [],
+      unsupportedRerailRule,
     },
     compile: () => ({ canonicalJson: JSON.stringify({ id: "eslint:no-eval" }), inScope }),
   };
@@ -102,4 +105,43 @@ test("loads fails a document written for an earlier contract and compiles it as 
   } finally {
     await removeFolder(scratch);
   }
+});
+
+/** A port written in `.rerail`, as the engine describes it: B005, which reads `.py` files. */
+const B005: RrDescription = {
+  path: "/p/packs/python/rules/ruff-b005-strip-with-multi-characters.rerail",
+  ok: true,
+  id: "ruff-b005-strip-with-multi-characters",
+  revision: 1,
+  description: null,
+  mode: "steer",
+  language: "python",
+  scope: { include: ["**/*.py"], exclude: ["vendor/**"], text: [], toolCalls: false },
+  codes: ["B005"],
+  tests: 0,
+  suppresses: true,
+  fixes: false,
+  files: [],
+};
+const PORT = { id: "ruff-b005-strip-with-multi-characters", upstreamRule: "B005" };
+const why = "upstream lints it";
+const failed = (checks: readonly { id: string; ok: boolean }[]) => checks.filter((check) => !check.ok).map((check) => check.id);
+
+test("loads judges a port written in .rerail by the engine's reading: its id, its codes, its pack reader's refusal and its scope", () => {
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), B005, PORT, ["src/a.py"], why)), []);
+  assert.deepEqual(rerailLoadsGate(fakeEngine(), B005, PORT, ["src/a.py"], why).map((check) => check.id), ["rerail", "bundled-load", "identity", "codes", "in-scope"]);
+  // The engine refuses the file: nothing else is judged.
+  const refused = rerailLoadsGate(fakeEngine(), { path: B005.path, ok: false, error: "x.rerail:3: expected `)`" }, PORT, ["src/a.py"], why);
+  assert.deepEqual(refused.map((check) => [check.id, check.ok]), [["rerail", false]]);
+  assert.match(refused[0]!.detail, /expected `\)`/u);
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), B005, { ...PORT, id: "ruff-b005" }, ["src/a.py"], why)), ["identity"]);
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), { ...B005, codes: ["B005", "B006"] }, PORT, ["src/a.py"], why)), ["codes"]);
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), { ...B005, codes: [] }, PORT, ["src/a.py"], why)), ["codes"]);
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), B005, { ...PORT, mode: "block" }, ["src/a.py"], why)), ["bundled-load"]);
+  const missed = rerailLoadsGate(fakeEngine(), B005, PORT, ["src/a.py", "vendor/b.py", "c.pyi"], why).find((check) => check.id === "in-scope")!;
+  assert.equal(missed.ok, false);
+  assert.equal(missed.detail, `does not apply to vendor/b.py, c.pyi: ${why}`);
+  // No include: every path but the excluded.
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), { ...B005, scope: { ...B005.scope, include: [] } }, PORT, ["c.pyi"], why)), []);
+  assert.deepEqual(failed(rerailLoadsGate(fakeEngine(), B005, PORT, [], why)), ["in-scope"]);
 });

@@ -5,7 +5,7 @@
 #   ENGINE=<rerail-engine binary> [PACK_RULES=<main's pack rules dir>] [RERAIL_RR_LIB=<engine lib dir>] \
 #       docs/rule-syntax/site/regen_main_pack.sh [ids file]
 #
-# PACK_RULES holds main's <id>.json files (default: the pack's pinned copy, packs/python-main/source/rules, main's
+# PACK_RULES holds main's <id>.json files (and <id>.rerail, a rule written in .rerail, taken as it is) (default: the pack's pinned copy, packs/python-main/source/rules, main's
 # Python pack 0.1.8); RERAIL_RR_LIB defaults to the repo's docs/rule-syntax/lib. The ids file (default: every JSON there) names the rules to
 # translate. Each rule goes through the engine's translator (`rerail-engine translate-json`, decision 0175), the same
 # one that reads a JSON rule file at run time; nothing is edited by hand. The reader check's verdicts go to
@@ -24,11 +24,18 @@ trash=$(mktemp -d /tmp/ai-trash.rerail-main-pack.XXXXXX)
 find "$out" -maxdepth 1 -name '*.rerail' -exec mv {} "$trash"/ \;
 if [ "$ids" = - ]; then
     set -- "$PACK_RULES"/*.json
+    written=$(ls "$PACK_RULES"/*.rerail 2>/dev/null || true)
 else
     set --
-    for id in $(cat "$ids"); do set -- "$@" "$PACK_RULES/$id.json"; done
+    written=
+    for id in $(cat "$ids"); do
+        if [ -f "$PACK_RULES/$id.rerail" ]; then written="$written $PACK_RULES/$id.rerail"; else set -- "$@" "$PACK_RULES/$id.json"; fi
+    done
 fi
 nice -n 19 "$ENGINE" translate-json "$@" --out "$out"
+# A rule the pack holds as .rerail (its logic said in Datalog, R13 §7b: the eight whose JSON had back-references) is
+# the pack's file as it is.
+for f in $written; do cp "$f" "$out"/; done
 
 check="$trash/check.json"
 ls "$out"/*.rerail | xargs nice -n 19 "$ENGINE" check-rr > "$check" 2>/dev/null || true

@@ -139,13 +139,45 @@ fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let root = folder("rr-host-lines", &[("m.py", "x = 1\ny = \"é\"\n")]);
     let file = FileSpans::read(&root, "m.py", Some("python")).unwrap();
     let _ = std::fs::remove_dir_all(&root);
-    let line = file.span(None, 2).unwrap();
+    let line = file.span(None, 2, 0).unwrap();
     assert_eq!((line.start_byte, line.end_byte, line.start_line, line.start_column, line.end_line, line.end_column), (6, 14, 1, 0, 1, 8));
-    let whole = file.span(None, 0).unwrap();
+    let whole = file.span(None, 0, 0).unwrap();
     assert_eq!((whole.start_byte, whole.end_byte, whole.start_line, whole.end_line), (0, 0, 0, 0));
     // The file's lines are the facts' (decision 0612, core.rerail's `src_line`): the empty line after the final
     // terminator is line 3, at the file's end; past it, none.
-    let last = file.span(None, 3).unwrap();
+    let last = file.span(None, 3, 0).unwrap();
     assert_eq!((last.start_byte, last.end_byte, last.start_line, last.start_column, last.end_line, last.end_column), (15, 15, 2, 0, 2, 0));
-    assert!(file.span(None, 4).is_none());
+    assert!(file.span(None, 4, 0).is_none());
+}
+
+/// A finding at a place a match made (no node of the file) is at the column the run read, and one whose line has a
+/// `# noqa` naming a code its violation's `suppress` lists is left out (Ruff's comment, as a JSON rule's reads it).
+#[test]
+fn a_placed_finding_is_at_its_column_and_noqa_silences_one() {
+    const TODO: &str = ".policy \"rr-host-todo\" revision 1
+.language python
+.mode log
+.violation Todo(at: span) \"a TODO\"
+    suppress ruff \"TD001\"
+Todo(at) :- src_line(_, _, sp), match(\".*?(?<at>TODO).*\", sp).
+";
+    let source = "x = 1  # TODO here\ny = 2  # TODO there  # noqa: TD001\nz = 3  # noqa: E501 TODO\n";
+    let root = folder("rr-host-todo", &[("t.py", source)]);
+    let rules = folder("rr-host-todo-rules", &[("todo.rerail", TODO)]);
+    let result = run_over(&root, &[rules.join("todo.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(result["failures"], json!([]), "{result:#}");
+    let mut found: Vec<(i64, Value)> = result["findings"].as_array().unwrap().iter().map(|f| (f["line"].as_i64().unwrap(), f["span"].clone())).collect();
+    found.sort_by_key(|f| f.0);
+    let at = byte_offset(source, "TODO here");
+    let third = byte_offset(source, "TODO\n");
+    let line3 = byte_offset(source, "z = 3");
+    assert_eq!(
+        found,
+        vec![
+            (1, json!({"startByte": at, "endByte": at, "startLine": 0, "startColumn": at, "endLine": 0, "endColumn": at})),
+            (3, json!({"startByte": third, "endByte": third, "startLine": 2, "startColumn": third - line3, "endLine": 2, "endColumn": third - line3})),
+        ],
+        "{result:#}"
+    );
 }
