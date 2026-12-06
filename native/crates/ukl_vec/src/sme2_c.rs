@@ -1379,7 +1379,7 @@ fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize
         }
         // Every exit jump to `join` must produce values provably bit-identical to `f_args` when `mask` is all-false!
         // For internal join params inside `sub`, check recursively against their incoming edges in `sub`.
-        let mut sub_param_ok = |t_v: V, f_v: V| -> bool {
+        let sub_param_ok = |t_v: V, f_v: V| -> bool {
             fn check(f: &Func, sub: &HashSet<usize>, preds: &[Vec<usize>], dead: &HashSet<usize>, t_v: V, f_v: V, mask: V, depth: u32) -> bool {
                 if eq_when_mask_false(f, t_v, f_v, mask, 8) {
                     return true;
