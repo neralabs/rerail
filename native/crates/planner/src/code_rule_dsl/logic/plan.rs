@@ -5183,8 +5183,18 @@ impl<'a> Run<'a, '_> {
         plan_site("a stratum's seed");
         let seed_lines: Vec<(&Body<'_>, Option<usize>)> = seed_bodies.iter().map(|b| (b, None)).collect();
         let mut ahead = self.model.plan_ahead(pf, &seed_lines);
-        let mut gpu_seed_orders = if class_run::gpu_plan_on() {
-            class_run::plan_stratum_gpu(&self.model, &seed_lines)
+        let mut gpu_seed_orders: HashMap<_, Vec<Step>> = if class_run::gpu_plan_on() {
+            let un_planned: Vec<(usize, (&Body<'_>, Option<usize>))> = seed_lines
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(b, f))| !ahead.contains_key(&line_id(b, f)))
+                .map(|(idx, &line)| (idx, line))
+                .collect();
+            let batch_lines: Vec<(&Body<'_>, Option<usize>)> = un_planned.iter().map(|&(_, l)| l).collect();
+            class_run::plan_stratum_gpu(&self.model, &batch_lines)
+                .into_iter()
+                .filter_map(|(bi, steps)| un_planned.get(bi).map(|&(orig_si, _)| (orig_si, steps)))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -5197,11 +5207,6 @@ impl<'a> Run<'a, '_> {
                 Some(got) => got,
                 None => {
                     if let Some(gpu_steps) = gpu_seed_orders.remove(&si)
-                        && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
-                    {
-                        priced
-                    } else if class_run::gpu_plan_on()
-                        && let Some(gpu_steps) = class_run::plan_body_gpu(&self.model, b, None)
                         && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
                     {
                         priced
@@ -5359,9 +5364,14 @@ impl<'a> Run<'a, '_> {
         self.heavy_for(rules.iter().copied(), false, None);
         let mut ahead = self.model.plan_ahead(pf, &round);
         let mut gpu_round_orders: HashMap<_, Vec<Step>> = if class_run::gpu_plan_on() {
-            class_run::plan_stratum_gpu(&self.model, &round)
+            let un_planned: Vec<(&Body<'_>, Option<usize>)> = round
+                .iter()
+                .copied()
+                .filter(|&(b, f)| !ahead.contains_key(&line_id(b, f)))
+                .collect();
+            class_run::plan_stratum_gpu(&self.model, &un_planned)
                 .into_iter()
-                .filter_map(|(idx, steps)| round.get(idx).map(|&(b, f)| (line_id(b, f), steps)))
+                .filter_map(|(idx, steps)| un_planned.get(idx).map(|&(b, f)| (line_id(b, f), steps)))
                 .collect()
         } else {
             HashMap::new()

@@ -33,6 +33,8 @@ pub struct JoinModel {
     /// What `calibrate` measured: a dispatch's CPU, and a host walk's per step, in seconds.
     pub costs: (f64, f64),
     pub trained_on: usize,
+    /// Lazily projected `FlatPredictNode` residual forest for fused GPU join-order DP (`plan_batch_ukl`).
+    flat_residual: std::sync::OnceLock<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>>,
 }
 
 /// The rounds waiting for a dispatch, each with its slot, and whether one is under way.
@@ -180,7 +182,7 @@ impl JoinModel {
             let _ = f.prepare_columns(b, &kinds, ARMED_ROWS);
         }
         let names = CATEGORICAL.map(|c| (rules.columns[c].strings.iter().map(|(k, v)| (k.clone(), *v)).collect(), rules.columns[c].unseen));
-        let mut model = JoinModel { rules, forest, scale, device, names, queue: Default::default(), counts: Default::default(), cpu: Default::default(), device_rows: DEVICE_ROWS, costs: (0.0, 0.0), trained_on: samples.len() };
+        let mut model = JoinModel { rules, forest, scale, device, names, queue: Default::default(), counts: Default::default(), cpu: Default::default(), device_rows: DEVICE_ROWS, costs: (0.0, 0.0), trained_on: samples.len(), flat_residual: std::sync::OnceLock::new() };
         model.calibrate(samples);
         Ok(model)
     }
@@ -222,6 +224,106 @@ impl JoinModel {
         let (forest, bucketizer) = self.device.as_ref().ok_or("no forest on the device")?;
         let (got, _) = forest.predict_columns_timed(bucketizer, &self.rows(steps).columns())?;
         Ok(got.iter().map(|p| self.scale.from_unit(p[1])).collect())
+    }
+
+    /// Projects this `JoinModel`'s GPU-trained `FlatForest` + `BucketRules` + `TargetScale` into compact
+    /// `FlatPredictNode` tuples `(feature_or_leaf, split_bucket, right_child, leaf_value)` over `StepKey`'s 8
+    /// quantized step-feature buckets (`[rel_id, meta, bound_mask, card_b, in_b, ndv_b, fan_b, rpk_b]`), so
+    /// `plan_batch_ukl` evaluates learned join residuals directly inside the GPU DP transition loop.
+    pub fn flat_residual_forest(&self) -> Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)> {
+        Arc::clone(self.flat_residual.get_or_init(|| {
+            let n_trees = self.forest.roots.len();
+            if n_trees == 0 {
+                return Arc::new((Vec::new(), Vec::new()));
+            }
+            let total_w: f64 = self.forest.weights.iter().map(|&w| f64::from(w)).sum::<f64>().max(1e-9);
+            let mut nodes: Vec<(i32, u32, u32, f32)> = Vec::new();
+            let mut roots: Vec<u32> = Vec::with_capacity(n_trees);
+
+            fn quantize_log2_local(x: f64) -> u32 {
+                if !x.is_finite() || x <= 0.0 {
+                    return 0;
+                }
+                (((x + 1.0).log2() * 4.0).clamp(0.0, 255.0) as u32) + 1
+            }
+
+            fn subtree_mean(forest: &FlatForest, scale: &TargetScale, at: i32, depth: usize) -> f64 {
+                if at < 0 {
+                    let leaf = (-at - 1) as usize;
+                    let p1 = forest.leaf_preds.get(leaf * 2 + 1).copied().unwrap_or(0.5);
+                    return scale.from_unit(p1).clamp(-6.0, 6.0);
+                }
+                if depth > 64 {
+                    return 0.0;
+                }
+                let Some(n) = forest.nodes.get(at as usize) else { return 0.0 };
+                0.5 * (subtree_mean(forest, scale, n.child_true, depth + 1)
+                    + subtree_mean(forest, scale, n.child_false, depth + 1))
+            }
+
+            fn map_split(rules: &BucketRules, feature: u16, ordinal: u8, split_bucket: u32) -> Option<(i32, u32)> {
+                if ordinal != 1 {
+                    return None;
+                }
+                let col = rules.columns.get(feature as usize)?;
+                if col.num_splits == 0 || split_bucket <= col.numeric_offset {
+                    return None;
+                }
+                let s_idx = (split_bucket - col.numeric_offset - 1) as usize;
+                let key = *rules.split_keys.get(col.split_start as usize + s_idx)?;
+                let thr = rerail_forest::dataset_feature_space::from_order_key(key);
+                if !thr.is_finite() {
+                    return None;
+                }
+                match feature {
+                    4 => Some((2, thr.floor().max(0.0).min(u32::MAX as f64) as u32)),
+                    6 => Some((3, quantize_log2_local((thr.exp() - 1.0).max(0.0)))),
+                    13 => Some((4, quantize_log2_local((thr.exp() - 1.0).max(0.0)))),
+                    7 => Some((5, quantize_log2_local((thr.exp() - 1.0).max(0.0)))),
+                    12 => Some((6, quantize_log2_local(thr.clamp(-30.0, 30.0).exp()))),
+                    8 => Some((7, quantize_log2_local((thr.exp() - 1.0).max(0.0)))),
+                    _ => None,
+                }
+            }
+
+            fn emit_node(
+                forest: &FlatForest,
+                rules: &BucketRules,
+                scale: &TargetScale,
+                at: i32,
+                tree_scale: f64,
+                depth: usize,
+                out: &mut Vec<(i32, u32, u32, f32)>,
+            ) {
+                if at < 0 || depth >= 24 {
+                    let v = subtree_mean(forest, scale, at, depth) * tree_scale;
+                    out.push((-1, 0, 0, v as f32));
+                    return;
+                }
+                let Some(n) = forest.nodes.get(at as usize) else {
+                    out.push((-1, 0, 0, 0.0));
+                    return;
+                };
+                if let Some((feat, sb)) = map_split(rules, n.feature, n.ordinal, n.split_bucket) {
+                    let my_idx = out.len();
+                    out.push((feat, sb, 0, 0.0));
+                    emit_node(forest, rules, scale, n.child_true, tree_scale, depth + 1, out);
+                    let right_idx = out.len() as u32;
+                    out[my_idx].2 = right_idx;
+                    emit_node(forest, rules, scale, n.child_false, tree_scale, depth + 1, out);
+                } else {
+                    let v = subtree_mean(forest, scale, at, depth) * tree_scale;
+                    out.push((-1, 0, 0, v as f32));
+                }
+            }
+
+            for (&root, &w) in self.forest.roots.iter().zip(&self.forest.weights) {
+                let tree_scale = (f64::from(w) / total_w) * (n_trees as f64);
+                roots.push(nodes.len() as u32);
+                emit_node(&self.forest, &self.rules, &self.scale, root, tree_scale, 0, &mut nodes);
+            }
+            Arc::new((nodes, roots))
+        }))
     }
 
     /// Rounds asked, dispatches made, and rounds walked on the host, so far.
@@ -521,6 +623,9 @@ impl rerail_accel::models::LearnedJoin for JoinModel {
     }
     fn costs(&self) -> (f64, f64) {
         self.costs
+    }
+    fn flat_residual_forest(&self) -> Option<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>> {
+        Some(JoinModel::flat_residual_forest(self))
     }
 }
 
