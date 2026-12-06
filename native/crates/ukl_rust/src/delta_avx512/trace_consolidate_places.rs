@@ -23,12 +23,12 @@ pub unsafe fn consolidate_places_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "consolidate_places: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 274944);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 204800);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(12).read_unaligned(), fp.add(3584 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(25).read_unaligned(), fp.add(6912 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(26).read_unaligned(), fp.add(7168 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(27).read_unaligned(), fp.add(7424 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680 + lane * 4), 4); } 
+		for lane in 0..16 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..16 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(26).read_unaligned(), fp.add(7168 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(27).read_unaligned(), fp.add(7424 + lane * 8), 8); } for lane in 0..16 { core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680 + lane * 4), 4); } 
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8357ef802c5fa6ca(cx);
+		i6a46fe897c3a4ade(cx);
 	}
 }
