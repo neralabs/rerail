@@ -10,6 +10,8 @@ pub mod label_parents_w8;
 pub mod label_parents_sve2_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod label_leaves_sve2_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
 /// (`delta_wasm`, decision 0753).
@@ -26,12 +28,16 @@ pub mod delta_avx2;
 pub mod delta_avx512;
 #[cfg(target_arch = "wasm32")]
 pub mod delta_wasm;
-/// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
-/// (`x86::avx2`, `x86::avx512`).
+/// `label_parents` and `label_leaves` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each),
+/// run where the processor has them (`x86::avx2`, `x86::avx512`).
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx2_w8;
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx512_w16;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx2_w8;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx512_w16;
 /// `label_parents` and `label_leaves` on wasm's 128-bit SIMD at 8 lanes (the browser's / WASI build).
 #[cfg(target_arch = "wasm32")]
 pub mod label_parents_wasm_w8;
@@ -196,8 +202,10 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     if d == LABEL_PASSES_16 {
         if rerail_ukl_lanes::sve2::available() {
             out.push(("label_parents", label_parents_sve2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_sve2_w8::label_leaves_w8));
         } else {
             out.push(("label_parents", label_parents_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_w8::label_leaves_w8));
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -206,8 +214,10 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
         // records), beating AVX2 w8 (158.6 Mnodes/s), so AVX-512 w16 is preferred again on AVX-512 CPUs.
         if x86::avx512() {
             out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+            out.push(("label_leaves", label_leaves_avx512_w16::label_leaves_w16));
         } else if x86::avx2() {
             out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_avx2_w8::label_leaves_w8));
         }
     }
     #[cfg(target_arch = "wasm32")]

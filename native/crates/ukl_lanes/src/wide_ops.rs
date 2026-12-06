@@ -2569,9 +2569,7 @@ pub fn decode_varint_deltas_u32(bytes: &[u8], out: &mut [u32], max_exclusive: Op
                 }
             }
             pre = pre.checked_add(delta).ok_or(())?;
-            if let Some(lim) = max_exclusive
-                && pre >= lim
-            {
+            if pre > max_allowed {
                 return Err(());
             }
             out[written] = pre;

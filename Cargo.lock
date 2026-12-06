@@ -10679,6 +10679,7 @@ dependencies = [
  "rerail-gpu",
  "rerail-json-aot",
  "rerail-reads",
+ "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl-aot",
  "rerail-ukl-label",
