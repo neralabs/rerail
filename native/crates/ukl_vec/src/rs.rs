@@ -19,7 +19,7 @@
 
 use crate::Error;
 use crate::k::{Builtin, Kind, M, NO_SLOT, Op, View};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type R<T> = Result<T, Error>;
 
@@ -205,21 +205,8 @@ fn offset_addr(a: V, inner: u32) -> R<V> {
     })
 }
 
-/// An element of a thread's array (`Em::elem`): one for every lane (a Rust place), or each lane's own.
-enum Elem {
-    One(String),
-    Lanes(LaneElems),
-}
-
-/// Each running lane's element of a thread's array, at an offset of each lane (`Em::lane_elems`): the array (a Rust
-/// place), its elements' bytes, and the elements (a `[u32; w]` of the lanes'), each within the array. Made once an
-/// access: its index evaluated once (`buf[i++]`, `a[n++] += c`), its loads and stores `Em::lane_load`'s and
-/// `Em::lane_store`'s.
-struct LaneElems {
-    name: String,
-    bytes: u32,
-    es: String,
-}
+/// `Em::elem`'s error for an element at an offset of each lane, which `Em::lane_load` and `Em::lane_store` take.
+const LANE_ELEM: &str = "an element of a thread's array at an offset of each lane";
 
 /// Whether Rust expression `s` names `j` (a lane's turn's index, of a loop over the lanes).
 fn names_j(s: &str) -> bool {
@@ -515,9 +502,6 @@ struct Em<'a> {
     /// The store being written (`Kind::Store` of a variable), for `dead_off`'s reads after it.
     store_at: Option<usize>,
     again: bool,
-    /// The variables whose address a pass took and made each lane's (`expr_at`'s `V::Ref`): named where the lanes do
-    /// not settle (a parameter's address: its lanes are its caller's, so marking it changes nothing).
-    addressed: BTreeSet<String>,
     out: String,
     ind: usize,
     n: u32,
@@ -619,7 +603,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / t.lanes(), t, l: t.lanes(), bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, addressed: Default::default(), out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / t.lanes(), t, l: t.lanes(), bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
     // A call at `NARROW` lanes is NEON's two registers of a module of 32 lanes.
     if sharing && w == 32 && t == Target::Neon {
         e.narrow = narrow_calls(prog, &k.tape);
@@ -645,7 +629,6 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
             break;
         }
         e.again = false;
-        e.addressed.clear();
         e.out.clear();
         e.n = 0;
         e.seen.clear();
@@ -700,8 +683,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
         return Err(x);
     }
     if e.again {
-        let named = if e.addressed.is_empty() { String::new() } else { format!(" (the address taken of {}: a parameter's? copy it into a local first)", e.addressed.iter().cloned().collect::<Vec<_>>().join(", ")) };
-        return err(format!("the variables' lanes did not settle{named}"));
+        return err("the variables' lanes did not settle");
     }
     if let Some(p) = e.pending.take() {
         return err(p);
@@ -2879,12 +2861,11 @@ impl Em<'_> {
                 arrays.insert(off);
                 continue;
             }
-            // A thread's structure of other uses (copied into more than once, its address passed, or copied once from
-            // bytes it cannot be read where they lie: `unaliased`, as each lane's choice of two structures): its bytes,
-            // a row a lane, read and written as memory is. (One of a pointer's size or less is one, not a scalar,
-            // where it is accessed past its first byte.)
+            // A thread's structure of other uses (copied into more than once, its address passed): its bytes, a row
+            // a lane, read and written as memory is. (One of a pointer's size or less is one, not a scalar, where it
+            // is accessed past its first byte.)
             let inner = (i..end).any(|j| self.v.kind(j) == Kind::Local && self.vid(j) == off && self.v.w(j, 2) != 0);
-            if (self.v.w(i, 1) > 8 || inner) && (!self.aliasable(n, off) || self.unaliased.contains(&(ctx, off))) {
+            if (self.v.w(i, 1) > 8 || inner) && !self.aliasable(n, off) {
                 let (name, size) = (format!("x{off}"), self.v.w(i, 1));
                 // One copy where every write of it is of one value (`ONE`): its bytes are the same in every lane.
                 if (i..end).all(|j| self.v.kind(j) != Kind::Local || self.vid(j) != off || self.v.one(j)) {
@@ -3178,9 +3159,9 @@ impl Em<'_> {
         found.map(|(n, e, b)| (n, e, b, ix))
     }
 
-    /// If address `a` is an element of a thread's array (`array`): the element, as a Rust place; at an offset of each
-    /// lane, each lane's (`lane_elems`). Its index is evaluated once here, whichever it is.
-    fn elem(&mut self, a: usize, cx: &Cx) -> R<Option<Elem>> {
+    /// If address `a` is an element of a thread's array (`array`): the element, as a Rust place. (At an offset of
+    /// each lane, the error `LANE_ELEM`: its lanes' elements are `lane_load`'s and `lane_store`'s.)
+    fn elem(&mut self, a: usize, cx: &Cx) -> R<Option<String>> {
         let Some((name, elems, bytes, ix)) = self.elem_base(a, cx) else { return Ok(None) };
         // The access's width: the elements' or (of 8-byte elements) a word, its element's half (the low word's
         // registers, then the high's).
@@ -3200,7 +3181,7 @@ impl Em<'_> {
                 },
             };
             let k = konst64(&s);
-            return Ok(Some(Elem::One(match (am, bytes) {
+            return Ok(Some(match (am, bytes) {
                 (Some(4), 8) => {
                     let half = |e: String, h: String| format!("(*({name}[{e}].as_mut_ptr().add(({h}) * {p}) as *mut [uint32x4_t; {p}]))");
                     match k {
@@ -3227,73 +3208,64 @@ impl Em<'_> {
                     }
                 }
                 _ => return err(format!("a {}-byte access of a thread's array of {bytes}-byte elements", am.unwrap_or(0))),
-            })));
+            }));
         }
-        let Some(ix) = ix else { return Ok(Some(Elem::One(format!("{name}[0]")))) };
-        // One value in the lanes that run, kept as each lane's (a variable set where lanes are apart): an index
-        // times the element's bytes, the index the largest of the running lanes' (they all hold it). The index is
-        // evaluated once, alone: evaluating the offset first would run its effects (`buf[i++]`) twice.
-        if self.v.level(ix) == crate::k::Level::Uniform
-            && self.v.kind(ix) == Kind::Bin
-            && Op::of(self.v.w(ix, 0)) == Op::Mul
-            && self.v.kind(self.v.child(ix, 0)) == Kind::Cast
-            && M(self.v.w(self.v.child(ix, 0), 0)).bytes() == 4
-            && self.v.kind(self.v.child(ix, 1)) == Kind::Const
-            && self.v.w(self.v.child(ix, 1), 1) == bytes
-            && self.v.w(self.v.child(ix, 1), 2) == 0
-        {
-            let t = self.tmp();
-            match self.expr(self.v.child(self.v.child(ix, 0), 0), cx)? {
-                V::S(s, _) => {
-                    if let Some(k) = konst64(&s) {
-                        if k >= u64::from(elems) {
-                            return err(format!("an element of a thread's array at byte {}", k * u64::from(bytes)));
-                        }
-                        return Ok(Some(Elem::One(format!("{name}[{k}]"))));
-                    }
-                    self.line(format!("let {t} = ({s}) as usize;"));
-                }
-                x => {
-                    let l = self.lanes(&x, M::U32)?;
-                    self.line(format!("let {t} = maxv_on(&{}, &{l}) as usize;", cx.cur));
-                }
-            }
-            return Ok(Some(Elem::One(format!("{name}[{t}]"))));
-        }
-        // Its byte offset: one value for all lanes, else each lane's.
+        let Some(ix) = ix else { return Ok(Some(format!("{name}[0]"))) };
+        // Its byte offset: one value for all lanes.
         let s = match self.expr(ix, cx)? {
             V::S(s, _) => s,
-            x => return Ok(Some(Elem::Lanes(self.lane_elems(name, elems, bytes, &x, cx)?))),
+            // One value in the lanes that run, kept as each lane's (a variable set where lanes are apart): an index
+            // times the element's bytes, the index the largest of the running lanes' (they all hold it).
+            _ if self.v.level(ix) == crate::k::Level::Uniform
+                && self.v.kind(ix) == Kind::Bin
+                && Op::of(self.v.w(ix, 0)) == Op::Mul
+                && self.v.kind(self.v.child(ix, 0)) == Kind::Cast
+                && M(self.v.w(self.v.child(ix, 0), 0)).bytes() == 4
+                && self.v.kind(self.v.child(ix, 1)) == Kind::Const
+                && self.v.w(self.v.child(ix, 1), 1) == bytes
+                && self.v.w(self.v.child(ix, 1), 2) == 0 =>
+            {
+                let x = self.expr(self.v.child(self.v.child(ix, 0), 0), cx)?;
+                let l = self.lanes(&x, M::U32)?;
+                let t = self.tmp();
+                self.line(format!("let {t} = maxv_on(&{}, &{l}) as usize;", cx.cur));
+                return Ok(Some(format!("{name}[{t}]")));
+            }
+            _ => return err(LANE_ELEM),
         };
         if let Some(k) = konst64(&s) {
             let b = u64::from(bytes);
             if k % b != 0 || k / b >= u64::from(elems) {
                 return err(format!("an element of a thread's array at byte {k}"));
             }
-            return Ok(Some(Elem::One(format!("{name}[{}]", k / b))));
+            return Ok(Some(format!("{name}[{}]", k / b)));
         }
         let t = self.tmp();
         self.line(format!("let {t} = ({s}) as usize / {bytes};"));
-        Ok(Some(Elem::One(format!("{name}[{t}]"))))
+        Ok(Some(format!("{name}[{t}]")))
     }
 
-    /// Array `name` (of `elems` elements of `bytes`) at byte offset `x`, each lane's (`elem`'s): each running lane's
-    /// element (a `[u32; w]`), each within the array.
-    fn lane_elems(&mut self, name: String, elems: u32, bytes: u32, x: &V, cx: &Cx) -> R<LaneElems> {
-        let l = self.lanes(x, M::U64)?;
+    /// Address `a` in a thread's array at an offset of each lane (`elem`'s `LANE_ELEM`): the array, its elements and
+    /// their bytes, and each lane's element (a `[u32; w]`), each within the array.
+    fn lane_elems(&mut self, a: usize, m: M, cx: &Cx) -> R<(String, u32, u32, String)> {
+        let Some((name, elems, bytes, Some(ix))) = self.elem_base(a, cx) else { return err(LANE_ELEM) };
+        if m.bytes() != bytes {
+            return err(format!("a {}-byte access of a thread's array of {bytes}-byte elements at an offset of each lane", m.bytes()));
+        }
+        let x = self.expr(ix, cx)?;
+        let l = self.lanes(&x, M::U64)?;
         let (p, w) = (self.p, self.w);
         let (es, on) = (self.tmp(), self.tmp());
         let cur = if cx.full { self.ones() } else { cx.cur.clone() };
         self.line(format!("let {on}: [u32; {w}] = words{p}({cur});"));
         // Each running lane's element (its byte offset's, the low word's: an array's offsets are small), checked.
         self.line(format!("let {es}: [u32; {w}] = core::array::from_fn(|j| if {on}[j] != 0 {{ let e = words{p}(lo({l}))[j] / {bytes}; assert!(e < {elems}); e }} else {{ 0 }});"));
-        Ok(LaneElems { name, bytes, es })
+        Ok((name, elems, bytes, es))
     }
 
     /// Each lane's element of a thread's array at its own offset (`lane_elems`): its registers' word at the lane.
-    fn lane_load(&mut self, at: &LaneElems, m: M) -> R<V> {
-        let LaneElems { name, bytes, es } = at;
-        let bytes = Self::lane_width(m, *bytes)?;
+    fn lane_load(&mut self, a: usize, m: M, cx: &Cx) -> R<V> {
+        let (name, _, bytes, es) = self.lane_elems(a, m, cx)?;
         let (p, w) = (self.p, self.w);
         let t = self.tmp();
         if bytes == 8 {
@@ -3304,19 +3276,10 @@ impl Em<'_> {
         Ok(V::L(t, m))
     }
 
-    /// An access of `m` to elements of `bytes` at an offset of each lane: of their width only.
-    fn lane_width(m: M, bytes: u32) -> R<u32> {
-        if m.bytes() != bytes {
-            return err(format!("a {}-byte access of a thread's array of {bytes}-byte elements at an offset of each lane", m.bytes()));
-        }
-        Ok(bytes)
-    }
-
     /// Each running lane's element of a thread's array at its own offset (`lane_elems`) set to its `x`.
-    fn lane_store(&mut self, at: &LaneElems, m: M, x: &V, cx: &Cx) -> R<()> {
-        let LaneElems { name, bytes, es } = at;
-        let bytes = Self::lane_width(m, *bytes)?;
+    fn lane_store(&mut self, a: usize, m: M, x: &V, cx: &Cx) -> R<()> {
         let l = self.lanes(x, m)?;
+        let (name, _, bytes, es) = self.lane_elems(a, m, cx)?;
         let (p, w) = (self.p, self.w);
         let cur = if cx.full { self.ones() } else { cx.cur.clone() };
         let (on, xs) = (self.tmp(), self.tmp());
@@ -4751,16 +4714,6 @@ impl Em<'_> {
         })
     }
 
-    /// Whether expression `n` reads memory (a load of anything but a variable) or calls (a function, an inlined one, a
-    /// builtin) or writes: what a short circuit's right side runs only where the left side does not decide.
-    fn reads_or_calls(&self, n: usize) -> bool {
-        (n..n + self.v.size(n)).any(|i| match self.v.kind(i) {
-            Kind::Load => self.v.kind(self.v.child(i, 0)) != Kind::Local,
-            Kind::Call | Kind::Inline | Kind::Builtin | Kind::Store | Kind::Update => true,
-            _ => false,
-        })
-    }
-
     fn expr_at(&mut self, n: usize, cx: &Cx) -> R<V> {
         let v = &self.v;
         let p = v.p(n);
@@ -4803,7 +4756,6 @@ impl Em<'_> {
                     Some(var) if var.fixed.is_none() && p[2] == 0 => {
                         if !var.lanes {
                             self.lanes.insert((cx.ctx, off), true);
-                            self.addressed.insert(var.name.clone());
                             self.again = true;
                         }
                         V::Ref(var.name.clone(), var.m)
@@ -4813,10 +4765,11 @@ impl Em<'_> {
             }
             Kind::Load => {
                 let m = M(p[0]);
-                match self.elem(kids[0], cx)? {
-                    Some(Elem::One(e)) => return Ok(V::L(e, m)),
-                    Some(Elem::Lanes(at)) => return self.lane_load(&at, m),
-                    None => {}
+                match self.elem(kids[0], cx) {
+                    Ok(Some(e)) => return Ok(V::L(e, m)),
+                    Ok(None) => {}
+                    Err(e) if e.0.ends_with(LANE_ELEM) => return self.lane_load(kids[0], m, cx),
+                    Err(e) => return Err(e),
                 }
                 if m.is_agg() {
                     if self.struct_of(kids[0], cx).is_some() {
@@ -4878,16 +4831,17 @@ impl Em<'_> {
             Kind::Store => {
                 let m = M(p[0]);
                 let x = self.expr(kids[1], cx)?;
-                match self.elem(kids[0], cx)? {
-                    Some(Elem::One(e)) => {
+                match self.elem(kids[0], cx) {
+                    Ok(Some(e)) => {
                         self.set_elem(&e, m, &x, cx)?;
                         return Ok(x);
                     }
-                    Some(Elem::Lanes(at)) => {
-                        self.lane_store(&at, m, &x, cx)?;
+                    Ok(None) => {}
+                    Err(e) if e.0.ends_with(LANE_ELEM) => {
+                        self.lane_store(kids[0], m, &x, cx)?;
                         return Ok(x);
                     }
-                    None => {}
+                    Err(e) => return Err(e),
                 }
                 if let Some(var) = self.var_of(kids[0], cx) {
                     let at = self.store_at.replace(n);
@@ -4909,17 +4863,20 @@ impl Em<'_> {
             Kind::Update => {
                 let (op, lm, om, post) = (Op::of(p[0]), M(p[1]), M(p[2]), p[3] != 0);
                 // An element of each lane's own: its old value gathered, the operation, the new scattered.
-                let elem = self.elem(kids[0], cx)?;
-                if let Some(Elem::Lanes(at)) = &elem {
-                    let old = self.lane_load(at, lm)?;
+                let (lane, elem) = match self.elem(kids[0], cx) {
+                    Err(e) if e.0.ends_with(LANE_ELEM) => (true, None),
+                    r => (false, r?),
+                };
+                if lane {
+                    let old = self.lane_load(kids[0], lm, cx)?;
                     let x = self.expr(kids[1], cx)?;
                     let op = if op == Op::None { Op::Add } else { op };
                     let saved = if post { Some(self.hold(&old)?) } else { None };
                     let new = self.bin(op, om, &old, &x)?;
-                    self.lane_store(at, lm, &new, cx)?;
+                    self.lane_store(kids[0], lm, &new, cx)?;
                     return Ok(saved.unwrap_or(new));
                 }
-                if let Some(Elem::One(e)) = elem {
+                if let Some(e) = elem {
                     let old = V::L(e.clone(), lm);
                     let x = self.expr(kids[1], cx)?;
                     let op = if op == Op::None { Op::Add } else { op };
@@ -5056,7 +5013,11 @@ impl Em<'_> {
                     let x = truth(x, *xm);
                     // A right side of lanes that reads no memory (but variables) and calls nothing: evaluated whole,
                     // the left side's mask and its (no branch to skip a few operations).
-                    let cheap = !self.reads_or_calls(kids[1]);
+                    let cheap = !(kids[1]..kids[1] + self.v.size(kids[1])).any(|i| match self.v.kind(i) {
+                        Kind::Load => self.v.kind(self.v.child(i, 0)) != Kind::Local,
+                        Kind::Call | Kind::Inline | Kind::Builtin | Kind::Store | Kind::Update => true,
+                        _ => false,
+                    });
                     if lanes && cheap {
                         let b = self.expr(kids[1], cx)?;
                         let kb = self.mask(&b)?;
@@ -5091,11 +5052,10 @@ impl Em<'_> {
                     self.line("}");
                     return Ok(if lanes { V::K(t) } else { V::S(t, M::B) });
                 }
-                // Each lane's: a right side with no effect that reads only variables evaluated whole and combined;
-                // one with an effect, or that reads memory or calls (a load the left side guards, `n > 0 && d[n - 1]`,
-                // is out of its array in the lanes the left side decides), under its lanes (the next step).
-                // Evaluated in the lanes that run whose left side does not decide (none, none evaluate it).
-                if self.effects(kids[1]) || self.reads_or_calls(kids[1]) {
+                // Each lane's: a right side with no effect evaluated whole and combined; one with, under its lanes
+                // (the next step).
+                // One with: evaluated in the lanes that run whose left side does not decide (none, none evaluate it).
+                if self.effects(kids[1]) {
                     let ka = self.mask(&a)?;
                     let cur = cx.cur.clone();
                     let on = match (and, cx.full) {
@@ -5306,23 +5266,6 @@ impl Em<'_> {
                     for i in 0..bytes / b {
                         let a = self.at_byte(d.clone(), i * b)?;
                         self.store(m, &a, &V::L(format!("{place}[{i}]"), m), cx)?;
-                    }
-                    return Ok(d);
-                }
-                // A thread's scalar (its address taken) copied whole, to or from: a load of its type and a store, each
-                // through its address (a `Ref`'s loads and stores are of the variable, in place, under the mask).
-                let whole = [&d, &s].into_iter().find_map(|x| match x {
-                    V::Ref(_, m) if m.bytes() == bytes && matches!(bytes, 4 | 8) => Some(*m),
-                    _ => None,
-                });
-                if let Some(m) = whole {
-                    let x = match &s {
-                        V::Ref(place, _) => V::L(place.clone(), m),
-                        s => self.load(m, s, cx)?,
-                    };
-                    match &d {
-                        V::Ref(place, _) => self.assign(&Var { name: place.clone(), m, lanes: true, iota: false, fixed: None }, x, cx)?,
-                        d => self.store(m, d, &x, cx)?,
                     }
                     return Ok(d);
                 }
@@ -5551,8 +5494,7 @@ impl Em<'_> {
     /// them), its instance of one value, once a lane at its arguments (a rare case: a side list's search the
     /// chunk's other lanes do not take), else the lanes' instance.
     fn arm(&mut self, arm: usize, cx: &Cx) -> R<V> {
-        // A call's callee (word 3): a node of another kind has no such word.
-        let id = if self.v.kind(arm) == Kind::Call { self.v.w(arm, 3) } else { u32::MAX };
+        let id = self.v.w(arm, 3);
         let eligible = self.v.kind(arm) == Kind::Call
             && self.bodies.get(&id).is_some_and(|&b| {
                 let r = M(self.v.w(b, 4));
@@ -5630,7 +5572,7 @@ impl Em<'_> {
         let w = self.w;
         Ok(match x {
             V::S(..) | V::None => x.clone(),
-            V::Ref(..) | V::Arr(..) => return err(format!("a thread variable's address at one lane, {x:?} (rs.rs:{})", std::panic::Location::caller().line())),
+            V::Ref(..) | V::Arr(..) => return err(format!("a thread variable's address at one lane (rs.rs:{})", std::panic::Location::caller().line())),
             V::Iota(f, _) => V::S(format!("({f}).wrapping_add(j as u32)"), M::U32),
             V::Lin(f, s) => V::S(format!("({f}).wrapping_add(({s}).wrapping_mul(j as u32))"), M::U32),
             V::At { base, idx, scale } => {
@@ -5669,32 +5611,6 @@ impl Em<'_> {
     fn call(&mut self, id: u32, vals: Vec<V>, cx: &Cx) -> R<V> {
         let Some(&b) = self.bodies.get(&id) else { return err(format!("a call of function {id}, which has no body")) };
         let vals = vals.into_iter().map(|v| self.named_arg(v)).collect::<R<Vec<V>>>()?;
-        // An aggregate passed by value that a thread variable holds in its registers (its address taken: an 8- or
-        // 4-byte structure): C's copy, each lane's value in an array of the call's, and each lane's address of its own.
-        let vals = vals
-            .into_iter()
-            .enumerate()
-            .map(|(k, v)| match v {
-                V::Ref(place, rm) if M(self.v.w(b, 8 + 2 * k)).is_agg() && matches!(rm.bytes(), 4 | 8) => {
-                    let (w, p) = (self.w, self.p);
-                    let (a, t, ad) = (self.tmp(), self.tmp(), self.tmp());
-                    if rm.bytes() == 8 {
-                        self.line(format!("let {a} = core::mem::transmute::<[uint32x4_t; {}], [u32; {}]>({place});", 2 * p, 2 * w));
-                        self.line(format!("let {t}: [u64; {w}] = core::array::from_fn(|j| ({a}[{w} + j] as u64) << 32 | {a}[j] as u64);"));
-                    } else {
-                        self.line(format!("let {t} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({place});"));
-                    }
-                    let size = rm.bytes();
-                    self.line(format!(
-                        "let {ad} = core::mem::transmute::<[u32; {}], [uint32x4_t; {}]>(core::array::from_fn(|i| {{ let x = {t}.as_ptr() as u64 + {size} * (i % {w}) as u64; if i < {w} {{ x as u32 }} else {{ (x >> 32) as u32 }} }}));",
-                        2 * w,
-                        2 * p
-                    ));
-                    V::L(ad, M::PTR)
-                }
-                v => v,
-            })
-            .collect::<Vec<V>>();
         let ret = M(self.v.w(b, 4));
         let mut args = vec!["l".to_string(), "lid0".to_string()];
         // A function with barriers: the kernel's phase of it, and the chunk's state.

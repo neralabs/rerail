@@ -82,13 +82,12 @@ pub const MAX_ARITY: usize = 16;
 
 /// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, the K-form's
 /// relations the single-file wave writes (`kform::RELATIONS`' first eight: no rule derives `k_shape`), a join shape
-/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), the regex
-/// relations (`match`, `match_all`, `match_group`: `k0_pass` binds their groups or refuses them), K-form's step kinds
+/// hint's setting and waits (`shape`, `after`, `bound`: `k0_pass` reads them, `k_shape` holds the waits), K-form's step kinds
 /// (`intern::STEP_KINDS`). The first `CHAIN_NAMES` are the language's names before its step kinds
 /// (`intern::language_names`).
-pub const CHAIN_NAMES: [&str; 27] = [
+pub const CHAIN_NAMES: [&str; 24] = [
     "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order", "shape",
-    "after", "bound", "match", "match_all", "match_group",
+    "after", "bound",
 ];
 pub const NAMES: usize = CHAIN_NAMES.len() + 4;
 /// The K-form's relations' first name, and their count.
@@ -99,12 +98,6 @@ pub const KFORM: usize = 8;
 pub const N_SHAPE: usize = 21;
 pub const N_AFTER: usize = 22;
 pub const N_BOUND: usize = 23;
-/// The regex relations (R13 T7): a whole match of a pattern, each match of it, and a group over a span.
-pub const N_MATCH: usize = 24;
-pub const N_MATCH_ALL: usize = 25;
-pub const N_MATCH_GROUP: usize = 26;
-/// K-form's step kinds (`intern::STEP_KINDS`): an atom, a negated atom, a comparison, a function's call.
-pub const N_ATOM: usize = CHAIN_NAMES.len();
 pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
 pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
 /// A function's call (`fn`; R13, the *Incremental Primitives* page §9).
@@ -202,16 +195,6 @@ pub const OP_CHECK: u32 = 8;
 /// column's (`adds`): the index of its value in the wave's value room (`SRC_VALUE`). A result bound already, or a
 /// constant, is tested against the value; `_` asks only that it has one.
 pub const OP_MAP: u32 = 9;
-/// A match (R13 T10; the *R13 Regexes and Semver* page §7, A): `match` (the whole text; its `where`'s `WH_ALL` clear) or
-/// `match_all` (each match), over a text, its rows its matches. Its entries: the pattern and the text, `match_all`'s
-/// ordinal, start and end, then each named group by its place among the pattern's (`k0::groups_at`); `_` an entry
-/// asked for nothing. A positive one that binds an entry counts a tuple a match that holds (each entry it reads or holds
-/// a constant for equal, every group it binds present), its frame column the first of its row's values in the wave's
-/// value room (each entry it binds, in order: `loc_col` the value's place among them); one that binds none, whether one
-/// does; a negated one (`neg`), whether none does.
-pub const OP_ROWS: u32 = 10;
-/// An `OP_ROWS` step's `where`: `match_all`'s.
-pub const WH_ALL: u32 = 1;
 
 /// A chain's wave: the single-file wave's, the cross-file wave's (a cold chain or a term), or a recheck chain (0328: a
 /// head row a lost derivation made a candidate, derived again over the after side or retracted).
@@ -392,23 +375,6 @@ impl<'t> Kf<'t> {
         n
     }
 
-    /// Step `(k, j)`'s entries: one past its last argument's place (a match's groups may leave places between).
-    fn span(&self, m: i64, rule: i64, k: i64, j: i64) -> usize {
-        let mut n = 0;
-        self.each2(ARG, m, rule, &mut |id| {
-            if self.get(ARG, id, 2) == k && self.get(ARG, id, 3) == j && self.get(ARG, id, 4) >= 0 {
-                n = n.max(self.get(ARG, id, 4) as usize + 1);
-            }
-        });
-        n
-    }
-
-    /// Step `id`'s entries: a match's places (`span`), any other's arguments.
-    fn entries(&self, names: &[i64; NAMES], m: i64, rule: i64, id: RowId) -> usize {
-        let (sk, sj) = self.key(id);
-        if rows_of(names, self.get(STEP, id, 4), self.get(STEP, id, 5)).is_some() { self.span(m, rule, sk, sj) } else { self.arity(m, rule, sk, sj) }
-    }
-
     /// The step of rule `rule` whose key is the least past `after` (`None`: from the first), in key order.
     fn next_step(&self, m: i64, rule: i64, after: Option<(i64, i64)>) -> Option<RowId> {
         let mut best: Option<(i64, i64, RowId)> = None;
@@ -444,34 +410,9 @@ pub fn fn_of(ch: &[u8], rel: i64, nargs: usize) -> Option<(crate::functions::F, 
     })
 }
 
-/// Whether a step of kind `kind` and relation `rel` reads no relation: a comparison, a function's call or a match.
-fn reads_none(names: &[i64; NAMES], kind: i64, rel: i64) -> bool {
-    kind == names[N_CMP] || kind == names[N_FN] || rows_of(names, kind, rel).is_some()
-}
-
-/// Whether a step of kind `kind` and relation `rel` is a match (`OP_ROWS`): an atom of `match` or `match_all`, negated
-/// or not; `match_all`'s.
-fn rows_of(names: &[i64; NAMES], kind: i64, rel: i64) -> Option<bool> {
-    let regex = rel != 0 && (rel == names[N_MATCH] || rel == names[N_MATCH_ALL]);
-    (regex && kind != 0 && (kind == names[N_ATOM] || kind == names[N_NOT])).then_some(rel == names[N_MATCH_ALL])
-}
-
-/// Whether match step `id`'s pattern and text are known once the entries before word `s` of `w` ran (`bound`): a
-/// constant, or a variable bound. It runs no sooner.
-fn rows_ready(k: &Kf<'_>, m: i64, rule: i64, id: RowId, bound: impl Fn(i64) -> bool) -> bool {
-    let (sk, sj) = k.key(id);
-    (0..2).all(|i| match k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) {
-        Some((TAG_SYM | TAG_NUM, _)) => true,
-        Some((TAG_BIND, v)) => bound(v),
-        _ => false,
-    })
-}
-
-/// Whether an entry of match step `id` past its text is a variable no step before it bound (`bound`): one it binds
-/// (positive), or a refusal (negated).
-fn rows_free(k: &Kf<'_>, m: i64, rule: i64, id: RowId, bound: impl Fn(i64) -> bool) -> bool {
-    let (sk, sj) = k.key(id);
-    (2..k.span(m, rule, sk, sj)).any(|i| matches!(k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)), Some((TAG_BIND, v)) if !bound(v)))
+/// Whether step kind `kind` reads no relation: a comparison or a function's call.
+fn reads_none(names: &[i64; NAMES], kind: i64) -> bool {
+    kind == names[N_CMP] || kind == names[N_FN]
 }
 
 /// A function's argument `i` among a call's: the first two swapped for a function whose call swaps them (`@like`).
@@ -537,7 +478,7 @@ fn single_file(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64) -> bool {
     let (mut any, mut doc, mut at) = (false, None, None);
     while let Some(id) = k.next_step(m, rule, at) {
         at = Some(k.key(id));
-        if reads_none(names, k.get(STEP, id, 4), k.get(STEP, id, 5)) {
+        if reads_none(names, k.get(STEP, id, 4)) {
             continue;
         }
         let (sk, sj) = k.key(id);
@@ -571,14 +512,6 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure 
         if arity > MAX_ARITY && why == 0 {
             why = WHY_TOO_WIDE;
         }
-        if rows_of(names, k.get(STEP, id, 4), k.get(STEP, id, 5)).is_some() {
-            let e = k.span(m, rule, sk, sj);
-            if e > MAX_ARITY && why == 0 {
-                why = WHY_TOO_WIDE;
-            }
-            cols += e;
-            continue;
-        }
         if k.get(STEP, id, 4) == names[N_FN] {
             match fn_of(ch, k.get(STEP, id, 5), arity.saturating_sub(1)) {
                 Some((f, _)) => cols += crate::functions::entries(f).max(arity),
@@ -603,7 +536,7 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &[u8], item: usize) -> Measure 
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            terms += u32::from(!reads_none(names, k.get(STEP, id, 4), k.get(STEP, id, 5)));
+            terms += u32::from(!reads_none(names, k.get(STEP, id, 4)));
         }
     }
     let head = k.arity(m, rule, -1, -1);
@@ -690,12 +623,6 @@ fn is_test(k: &Kf<'_>, names: &[i64; NAMES], w: &W<'_>, s: usize, m: i64, rule: 
         let term = |i: usize| k.step_arg(names, m, rule, id, i).map_or((0, 0), |t| k.term(m, t));
         return fn_step(&w.b[..], rel, k.arity(m, rule, sk, sj), term, |v| w.bound(s, v).is_some()).is_some();
     }
-    if rows_of(names, kind, rel).is_some() {
-        // A match: placed as soon as its pattern and text are known, when it binds nothing (a test); one that binds is
-        // a join of unknown fan-out, placed as a join is.
-        let bound = |v: i64| w.bound(s, v).is_some();
-        return rows_ready(k, m, rule, id, bound) && !rows_free(k, m, rule, id, bound);
-    }
     let (mut binds, mut wild) = (false, false);
     for i in 0..k.arity(m, rule, sk, sj) {
         let Some((tag, name)) = k.arg(m, rule, sk, sj, i).map(|t| k.term(m, t)) else { return false };
@@ -744,7 +671,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            if !reads_none(names, k.get(STEP, id, 4), k.get(STEP, id, 5)) {
+            if !reads_none(names, k.get(STEP, id, 4)) {
                 reads += 1;
                 if c > 0 && reads == c {
                     (term, term_at) = (Some(id), n);
@@ -811,13 +738,10 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             let lead = p > 0 || term.is_some() || recheck;
             let test = (0..n as usize).filter(left).find(|&x| lead && is_test(k, names, &w, s, m, rule, keys[x], single, recheck, head));
             test.or_else(|| {
-                // A match runs once its pattern and text are known: the first step left that can, else the first left
-                // (refused where it is lowered).
-                let ready = |x: usize| rows_of(names, k.get(STEP, keys[x], 4), k.get(STEP, keys[x], 5)).is_none() || rows_ready(k, m, rule, keys[x], |v| w.bound(s, v).is_some());
-                let kq = (0..n as usize).filter(left).find(|&x| ready(x)).or_else(|| (0..n as usize).find(left))?;
+                let kq = (0..n as usize).find(left)?;
                 let joins = |x: usize| ![names[N_CMP], names[N_NOT], names[N_FN]].contains(&k.get(STEP, keys[x], 4));
                 match ord {
-                    Some(ord) if joins(kq) && ready(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x) && ready(x)),
+                    Some(ord) if joins(kq) => ord.iter().map(|&x| x as usize).find(|&x| x < n as usize && left(&x) && joins(x)),
                     _ => Some(kq),
                 }
             })
@@ -831,13 +755,6 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let arity = k.arity(m, rule, sk, sj);
         if kind == names[N_FN] {
             match lower_fn(k, names, &mut w, s, m, rule, id, width) {
-                Ok((next, wide)) => (s, width) = (next, wide),
-                Err(why) => return why,
-            }
-            continue;
-        }
-        if let Some(all) = rows_of(names, kind, rel) {
-            match lower_rows(k, &mut w, s, m, rule, id, width, all, kind == names[N_NOT]) {
                 Ok((next, wide)) => (s, width) = (next, wide),
                 Err(why) => return why,
             }
@@ -1058,55 +975,6 @@ fn lower_fn(k: &Kf<'_>, names: &[i64; NAMES], w: &mut W<'_>, s: usize, m: i64, r
     w.set(s + 6, adds);
     w.set(s + 7, mask);
     Ok((s + STEP_WORDS + COL_WORDS * (nv + 1), width))
-}
-
-/// Match step `id` written at word `s` (`OP_ROWS`): `match_all`'s with `all`, negated with `neg`. Its entries: the
-/// pattern and the text (each a constant, or read), then each place past them (`k0::groups_at`): read or a constant
-/// (tested), `_` (asked for nothing), or, positive, bound (its value the next of its row's in the value room, the frame
-/// column it adds, `width`, the row's first). Its next word and the frame's width, or why it is refused.
-#[allow(clippy::too_many_arguments)]
-fn lower_rows(k: &Kf<'_>, w: &mut W<'_>, s: usize, m: i64, rule: i64, id: RowId, mut width: u32, all: bool, neg: bool) -> Result<(usize, u32), u32> {
-    let (sk, sj) = k.key(id);
-    let n = k.span(m, rule, sk, sj);
-    if n < 2 {
-        return Err(WHY_BAD_TERM);
-    }
-    let term = |i: usize| k.arg(m, rule, sk, sj, i).map_or((TAG_WILD, 0), |t| k.term(m, t));
-    let binds = !neg && (2..n).any(|i| matches!(term(i), (TAG_BIND, v) if w.bound(s, v).is_none()));
-    let adds = if binds { width } else { NONE32 };
-    width += u32::from(binds);
-    for (x, v) in [OP_ROWS, k.get(STEP, id, 5) as u32, n as u32, u32::from(all) | u32::from(neg) << 16, sk as u32, sj as u32, adds, 0].into_iter().enumerate() {
-        w.set(s + x, v);
-    }
-    let (mut mask, mut j) = (0u32, 0u32);
-    for x in 0..n {
-        let e = s + STEP_WORDS + COL_WORDS * x;
-        w.set(e, 0);
-        let (tag, val) = term(x);
-        let (tag, l) = match tag {
-            TAG_BIND => match w.bound(e, val) {
-                Some(f) if f >= s => (TAG_SAME, w.get(f + 1)),
-                Some(f) => (TAG_READ, w.get(f + 1)),
-                None if x >= 2 && !neg => {
-                    j += 1;
-                    (TAG_BIND, loc(adds, SRC_VALUE, j - 1))
-                }
-                None => return Err(if neg { WHY_NOT_UNBOUND } else { WHY_FN_UNBOUND }),
-            },
-            TAG_WILD if x >= 2 => (TAG_WILD, 0),
-            TAG_SYM | TAG_NUM => (tag, 0),
-            TAG_WILD => return Err(WHY_FN_UNBOUND),
-            _ => return Err(WHY_BAD_TERM),
-        };
-        if matches!(tag, TAG_READ | TAG_SYM | TAG_NUM) {
-            mask |= 1 << x;
-        }
-        w.set(e, tag);
-        w.set(e + 1, l);
-        w.set64(e + 2, val);
-    }
-    w.set(s + 7, mask);
-    Ok((s + STEP_WORDS + COL_WORDS * n, width))
 }
 
 fn launch<'c, 't>(c: &Ctx<'c, '_, 't>) -> (ChainsP, &'c Table<'t>) {
@@ -1535,7 +1403,7 @@ fn maps_in(ch: &[u8], o: usize) -> u32 {
     let mut s = o + 4 * CHAIN_WORDS;
     let mut n = 0;
     for _ in 0..word::<u32>(ch, o + 24) {
-        n += u32::from(matches!(word::<u32>(ch, s), OP_MAP | OP_ROWS));
+        n += u32::from(word::<u32>(ch, s) == OP_MAP);
         s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
     }
     n
@@ -1559,10 +1427,6 @@ fn projects(ch: &[u8], o: usize) -> bool {
             if (tag == TAG_BIND && !read(name) && op != OP_MAP) || (tag == TAG_WILD && (op == OP_SOURCE || op == OP_JOIN)) {
                 return true;
             }
-        }
-        // A `match_all` that binds, its ordinal asked for nothing: two matches may give one row.
-        if op == OP_ROWS && word::<u32>(ch, s + 12) & WH_ALL != 0 && word::<u32>(ch, s + 24) != NONE32 && entry(s + 4 * (STEP_WORDS + COL_WORDS * 2)).0 == TAG_WILD {
-            return true;
         }
         s += 4 * (STEP_WORDS + COL_WORDS * arity);
     }
@@ -1997,15 +1861,8 @@ impl Line<'_, '_> {
         ![self.names[N_CMP], self.names[N_NOT], self.names[N_FN]].contains(&self.kind(x))
     }
     fn arity(&self, x: usize) -> usize {
-        self.k.entries(self.names, self.m, self.rule, self.keys[x])
-    }
-    /// Whether step `x` is a match (`OP_ROWS`).
-    fn is_rows(&self, x: usize) -> bool {
-        rows_of(self.names, self.kind(x), self.rel(x)).is_some()
-    }
-    /// Whether step `x` can run once the steps `placed` ran: a match once its pattern and text are known.
-    fn ready(&self, x: usize, placed: u64) -> bool {
-        !self.is_rows(x) || rows_ready(self.k, self.m, self.rule, self.keys[x], |v| self.bound(v, placed))
+        let (sk, sj) = self.k.key(self.keys[x]);
+        self.k.arity(self.m, self.rule, sk, sj)
     }
     /// Step `x`'s column `i`: its tag and value (the UKL's `ch_term` of `ch_arg`).
     fn term(&self, x: usize, i: usize) -> (u32, i64) {
@@ -2069,15 +1926,6 @@ impl Line<'_, '_> {
             let ready = fn_step(self.ch, self.rel(x), self.arity(x), |i| self.term(x, i), |v| self.bound(v, placed)).is_some();
             return (mask, ready);
         }
-        if self.is_rows(x) {
-            // A match: its known places, and whether it runs binding nothing (a test).
-            for i in 0..self.arity(x).min(MAX_ARITY) {
-                if matches!(self.term(x, i), (TAG_SYM | TAG_NUM, _)) || matches!(self.term(x, i), (TAG_BIND, v) if self.bound(v, placed)) {
-                    mask |= 1 << i;
-                }
-            }
-            return (mask, self.ready(x, placed) && !rows_free(self.k, self.m, self.rule, self.keys[x], |v| self.bound(v, placed)));
-        }
         for i in 0..self.arity(x).min(MAX_ARITY) {
             match self.term(x, i) {
                 (TAG_SYM | TAG_NUM, _) => mask |= 1 << i,
@@ -2104,7 +1952,7 @@ impl Line<'_, '_> {
     /// priced). A relation the run binds no entry to is empty, as the wave reads it (`wave::rel_find`'s callers): a
     /// relation no edit and no rule has written, as `r` in `!r(5, _)`.
     fn head(&self, x: usize) -> Option<(Option<u32>, usize)> {
-        if self.is_rows(x) || view_of(self.names, self.rel(x), self.arity(x)).is_some() {
+        if view_of(self.names, self.rel(x), self.arity(x)).is_some() {
             return None;
         }
         let Some((b, a, arity)) = self.entry(x) else { return Some((None, self.arity(x))) };
@@ -2130,7 +1978,7 @@ impl Line<'_, '_> {
         let mut p = self.priced(x, placed, true)?;
         let after = placed | 1 << x;
         let free = |y: usize| (0..self.arity(y)).any(|i| self.term(y, i).0 == TAG_WILD);
-        if !self.joins(x) || self.is_rows(x) || self.cols(x, placed).1 || free(x) {
+        if !self.joins(x) || self.cols(x, placed).1 || free(x) {
             return Some(p);
         }
         let new = |v: i64| !self.bound(v, placed);
@@ -2156,17 +2004,7 @@ impl Line<'_, '_> {
     /// the first rule of the sequence that applies (an observed one only with `seen`), at most one for a test. `None`:
     /// not priced.
     fn priced(&self, x: usize, placed: u64, seen: bool) -> Option<Priced> {
-        if self.is_rows(x) {
-            // A match reads no relation: its fan-out a binding as the line last ran, else one (none observed yet), at
-            // most one as a test.
-            let (mask, test) = self.cols(x, placed);
-            let (mut fan, mut basis) = self.observed(x, mask).filter(|_| seen).map_or((Q, BASIS_NO_STATS), |f| (f, BASIS_OBSERVED));
-            if test {
-                (fan, basis) = (fan.min(Q), basis | BASIS_TEST);
-            }
-            return Some(Priced { probe: 0, fan, walk: fan, basis, rows: 0, build: 0 });
-        }
-        if !self.joins(x) && reads_none(self.names, self.kind(x), self.rel(x)) {
+        if !self.joins(x) && reads_none(self.names, self.kind(x)) {
             // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it
             // passed.
             let (fan, basis) = self.observed(x, self.cols(x, placed).0).filter(|_| seen).map_or((Q, BASIS_CMP), |f| (f.min(Q), BASIS_OBSERVED));
@@ -2277,9 +2115,9 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
         // The next join: key order's first left, the cheapest a binding (ties to key order), or the given order's
         // first left; among the joins its hints admit, else (hints that wait on each other) among them all.
         let mut pick: Option<(usize, Priced, bool)> = None;
-        let any = (0..l.n).any(|x| placed >> x & 1 == 0 && l.joins(x) && l.ready(x, placed) && l.admitted(x, placed));
+        let any = (0..l.n).any(|x| placed >> x & 1 == 0 && l.joins(x) && l.admitted(x, placed));
         let candidates = (0..MAX_STEPS).map(|y| if mode == Pick::Given { given[y] as usize } else { y });
-        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x) && l.ready(x, placed) && (!any || l.admitted(x, placed))) {
+        for x in candidates.filter(|&x| x < l.n && placed >> x & 1 == 0 && l.joins(x) && (!any || l.admitted(x, placed))) {
             let p = l.price(x, placed)?;
             let shares = l.cols(x, placed).0 != 0;
             let better = match &pick {
@@ -2370,7 +2208,7 @@ fn search(l: &Line<'_, '_>, start: u64, sc: &mut [u8], at: usize) -> Option<Orde
         }
         let (b, placed) = (word::<u64>(sc, s_at(s) + 8), word::<u64>(sc, s_at(s) + 16));
         // The joins left that the hints admit, else (hints that wait on each other) them all.
-        let free = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0 && l.ready(jx[*i], placed);
+        let free = |i: &usize| s >> i & 1 == 0 && placed >> jx[*i] & 1 == 0;
         let any = (0..jn).filter(free).any(|i| l.admitted(jx[i], placed));
         let left = |i: &usize| free(i) && (!any || l.admitted(jx[*i], placed));
         let any_shares = (0..jn).filter(left).any(|i| l.cols(jx[i], placed).0 != 0);

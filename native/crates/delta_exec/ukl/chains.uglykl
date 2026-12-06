@@ -79,19 +79,6 @@ UKL_INLINE uint32_t ch_arity(Kf k, int64_t m, int64_t rule, int64_t kk, int64_t 
     return n;
 }
 
-// Step `(kk, j)`'s entries: one past its last argument's place (the twin's `Kf::span`: a match's groups may leave
-// places between).
-UKL_INLINE uint32_t ch_span(Kf k, int64_t m, int64_t rule, int64_t kk, int64_t j) {
-    if (k.arg == NONE) return 0u;
-    uint32_t n = 0u;
-    Probe p = probe_of2(k.t, k.arg, 0u, m, 1u, rule);
-    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-        int64_t i = state_get(k.t, k.arg, id, 4u);
-        if (state_get(k.t, k.arg, id, 2u) == kk && state_get(k.t, k.arg, id, 3u) == j && i >= 0 && (uint32_t)i + 1u > n) n = (uint32_t)i + 1u;
-    }
-    return n;
-}
-
 // Whether key `(a, b)` is before `(c, d)`.
 UKL_INLINE bool ch_before(int64_t a, int64_t b, int64_t c, int64_t d) { return a < c || (a == c && b < d); }
 
@@ -122,23 +109,8 @@ UKL_INLINE uint32_t ch_step_arg(Kf k, CBlk ch, int64_t m, int64_t rule, uint32_t
     return ch_arg(k, m, rule, sk, sj, last && state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_FN) ? -1 : (int64_t)i);
 }
 
-// Whether a step of kind `kind` and relation `rel` is a match (`CH_OP_ROWS`, the twin's `rows_of`): an atom of `match`
-// or `match_all`, negated or not. 0: none; 1 `match`; 2 `match_all`.
-UKL_INLINE uint32_t ch_rows_of(CBlk ch, int64_t kind, int64_t rel) {
-    bool regex = rel != 0 && (rel == ch_name(ch, CH_N_MATCH) || rel == ch_name(ch, CH_N_MATCH_ALL));
-    if (!regex || kind == 0 || (kind != ch_name(ch, CH_N_ATOM) && kind != ch_name(ch, CH_N_NOT))) return 0u;
-    return rel == ch_name(ch, CH_N_MATCH_ALL) ? 2u : 1u;
-}
-
-// Whether a step of kind `kind` and relation `rel` reads no relation: a comparison, a function's call or a match.
-UKL_INLINE bool ch_reads_none(CBlk ch, int64_t kind, int64_t rel) { return kind == ch_name(ch, CH_N_CMP) || kind == ch_name(ch, CH_N_FN) || ch_rows_of(ch, kind, rel) != 0u; }
-
-// Step `id`'s entries: a match's places (`ch_span`), any other's arguments (the twin's `Kf::entries`).
-UKL_INLINE uint32_t ch_entries(Kf k, CBlk ch, int64_t m, int64_t rule, uint32_t id) {
-    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
-    bool rows = ch_rows_of(ch, state_get(k.t, k.step, id, 4u), state_get(k.t, k.step, id, 5u)) != 0u;
-    return rows ? ch_span(k, m, rule, sk, sj) : ch_arity(k, m, rule, sk, sj);
-}
+// Whether step kind `kind` reads no relation: a comparison or a function's call.
+UKL_INLINE bool ch_reads_none(CBlk ch, int64_t kind) { return kind == ch_name(ch, CH_N_CMP) || kind == ch_name(ch, CH_N_FN); }
 
 // Function name `x`'s word `w` in the chain block (0 its symbol, 1 its word, then its function's inverse readings').
 UKL_INLINE uint32_t ch_fn_word(CBlk ch, uint32_t x, uint32_t w) { return U32(ch, CH_FNS_AT + CH_FN_BYTES * x + 4u * w); }
@@ -227,7 +199,7 @@ UKL_INLINE bool ch_single(Kf k, CBlk ch, int64_t m, int64_t rule) {
         ak = ch_sk(k, id);
         aj = ch_sj(k, id);
         from = false;
-        if (ch_reads_none(ch, state_get(k.t, k.step, id, 4u), state_get(k.t, k.step, id, 5u))) continue;
+        if (ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) continue;
         if (ch_view_of(ch, state_get(k.t, k.step, id, 5u), ch_arity(k, m, rule, ak, aj)) == NONE) return false;
         uint32_t x = ch_arg(k, m, rule, ak, aj, 0u);
         if (x == NONE) return false;
@@ -261,13 +233,6 @@ UKL_INLINE void ch_measure(Kf k, Blk ch, uint32_t item) {
         uint32_t arity = ch_arity(k, m, rule, ak, aj);
         steps++;
         if (arity > CH_MAX_ARITY && why == 0u) why = CH_WHY_TOO_WIDE;
-        if (ch_rows_of(ch, state_get(k.t, k.step, id, 4u), state_get(k.t, k.step, id, 5u)) != 0u) {
-            // A match: its places, past its arguments where its groups leave places between.
-            uint32_t e = ch_span(k, m, rule, ak, aj);
-            if (e > CH_MAX_ARITY && why == 0u) why = CH_WHY_TOO_WIDE;
-            cols += e;
-            continue;
-        }
         if (state_get(k.t, k.step, id, 4u) == ch_name(ch, CH_N_FN)) {
             // A function's step takes the room of the most entries its function or an inverse of it reads.
             uint32_t x = ch_fn_of(ch, state_get(k.t, k.step, id, 5u), arity == 0u ? 0u : arity - 1u);
@@ -414,85 +379,6 @@ UKL_INLINE uint32_t ch_lower_fn(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m,
     return 0u;
 }
 
-// Whether match step `id`'s pattern and text are known at word `s` of the chain at `o` (the twin's `rows_ready`, its
-// variables those the entries before `s` bound): a constant, or a variable bound. It runs no sooner.
-UKL_INLINE bool ch_rows_ready(Kf k, CBlk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id) {
-    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
-    for (uint32_t i = 0u; i < 2u; i++) {
-        uint32_t x = ch_arg(k, m, rule, sk, sj, i);
-        int64_t v = 0;
-        uint32_t tag = x == NONE ? 0u : ch_term(k, m, (int64_t)x, &v);
-        if (tag == CH_TAG_BIND ? ch_bound(ch, o, s, v) == NONE : tag != CH_TAG_SYM && tag != CH_TAG_NUM) return false;
-    }
-    return true;
-}
-
-// Whether an entry of match step `id` past its text is a variable no entry before word `s` bound (the twin's
-// `rows_free`): one it binds (positive), or a refusal (negated).
-UKL_INLINE bool ch_rows_free(Kf k, CBlk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id) {
-    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
-    for (uint32_t i = 2u, n = ch_span(k, m, rule, sk, sj); i < n; i++) {
-        uint32_t x = ch_arg(k, m, rule, sk, sj, i);
-        int64_t v = 0;
-        if (x != NONE && ch_term(k, m, (int64_t)x, &v) == CH_TAG_BIND && ch_bound(ch, o, s, v) == NONE) return true;
-    }
-    return false;
-}
-
-// Whether step `id` can run at word `s`: a match once its pattern and text are known, any other step.
-UKL_INLINE bool ch_ready(Kf k, CBlk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id) {
-    return ch_rows_of(ch, state_get(k.t, k.step, id, 4u), state_get(k.t, k.step, id, 5u)) == 0u || ch_rows_ready(k, ch, o, s, m, rule, id);
-}
-
-// Match step `id` written at word `s` of the chain at `o` (the twin's `lower_rows`, `CH_OP_ROWS`): `match_all`'s with
-// `all`, negated with `neg`. Its entries: the pattern and the text (each a constant, or read), then each place past
-// them: read or a constant (tested), `_` (asked for nothing), or, positive, bound (its value the next of its row's in
-// the value room, the frame column it adds, `*width`, the row's first). Its next word in `*next`; why it is refused
-// (0: not).
-UKL_INLINE uint32_t ch_lower_rows(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int64_t rule, uint32_t id, bool all, bool neg, UKL_PRIVATE uint32_t* width, UKL_PRIVATE uint32_t* next) {
-    int64_t sk = ch_sk(k, id), sj = ch_sj(k, id);
-    uint32_t n = ch_span(k, m, rule, sk, sj);
-    if (n < 2u) return CH_WHY_BAD_TERM;
-    bool binds = !neg && ch_rows_free(k, ch, o, s, m, rule, id);
-    uint32_t adds = binds ? *width : NONE;
-    if (binds) *width = *width + 1u;
-    CW(s) = CH_OP_ROWS;
-    CW(s + 1u) = (uint32_t)state_get(k.t, k.step, id, 5u);
-    CW(s + 2u) = n;
-    CW(s + 3u) = (all ? CH_WH_ALL : 0u) | (neg ? 1u : 0u) << 16u;
-    CW(s + 4u) = (uint32_t)sk;
-    CW(s + 5u) = (uint32_t)sj;
-    CW(s + 6u) = adds;
-    CW(s + 7u) = 0u;
-    uint32_t mask = 0u, j = 0u;
-    for (uint32_t x = 0u; x < n; x++) {
-        uint32_t e = s + CH_STEP_WORDS + CH_COL_WORDS * x;
-        CW(e) = 0u;
-        uint32_t a = ch_arg(k, m, rule, sk, sj, x), l = 0u;
-        int64_t val = 0;
-        uint32_t tag = a == NONE ? CH_TAG_WILD : ch_term(k, m, (int64_t)a, &val);
-        if (tag == CH_TAG_BIND) {
-            uint32_t f = ch_bound(ch, o, e, val);
-            if (f != NONE && f >= s) { tag = CH_TAG_SAME; l = CW(f + 1u); }
-            else if (f != NONE) { tag = CH_TAG_READ; l = CW(f + 1u); }
-            else if (x >= 2u && !neg) { l = ch_loc(adds, CH_SRC_VALUE, j); j++; }
-            else return neg ? CH_WHY_NOT_UNBOUND : CH_WHY_FN_UNBOUND;
-        } else if (tag == CH_TAG_WILD) {
-            if (x < 2u) return CH_WHY_FN_UNBOUND;
-        } else if (tag != CH_TAG_SYM && tag != CH_TAG_NUM) {
-            return CH_WHY_BAD_TERM;
-        }
-        if (tag == CH_TAG_READ || tag == CH_TAG_SYM || tag == CH_TAG_NUM) mask |= 1u << x;
-        CW(e) = tag;
-        CW(e + 1u) = l;
-        CW(e + 2u) = (uint32_t)val;
-        CW(e + 3u) = (uint32_t)((uint64_t)val >> 32u);
-    }
-    CW(s + 7u) = mask;
-    *next = s + CH_STEP_WORDS + CH_COL_WORDS * n;
-    return 0u;
-}
-
 // Rule `rule`'s `x`-th step in key order (NONE: none).
 UKL_INLINE uint32_t ch_key_step(Kf k, int64_t m, int64_t rule, uint32_t x) {
     uint32_t id = ch_next_step(k, m, rule, true, 0, 0);
@@ -512,11 +398,6 @@ UKL_INLINE bool ch_is_test(Kf k, Blk ch, uint32_t o, uint32_t s, int64_t m, int6
         uint32_t ar = ch_arity(k, m, rule, sk, sj), b, w, x;
         if (!ch_fn_state(k, ch, o, s, m, rule, id, ar, &b, &w)) return false;
         return ch_fn_pattern(ch, rel, ar, b, w, &x) != NONE;
-    }
-    if (ch_rows_of(ch, kind, rel) != 0u) {
-        // A match: placed as soon as its pattern and text are known, when it binds nothing (a test); one that binds is
-        // a join of unknown fan-out, placed as a join is.
-        return ch_rows_ready(k, ch, o, s, m, rule, id) && !ch_rows_free(k, ch, o, s, m, rule, id);
     }
     bool binds = false, wild = false;
     for (uint32_t i = 0u, arity = ch_arity(k, m, rule, sk, sj); i < arity; i++) {
@@ -556,7 +437,7 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             ak = ch_sk(k, id);
             aj = ch_sj(k, id);
             from = false;
-            if (!ch_reads_none(ch, state_get(k.t, k.step, id, 4u), state_get(k.t, k.step, id, 5u))) {
+            if (!ch_reads_none(ch, state_get(k.t, k.step, id, 4u))) {
                 reads++;
                 if (c > 0u && reads == c) { term = id; term_at = n; }
             }
@@ -629,21 +510,17 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             for (uint32_t x = 0u; x < n && q == NONE && lead; x++)
                 if ((placed >> x & 1u) == 0u && ch_is_test(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x), single, recheck, head)) q = x;
             bool tested = q != NONE;
-            // A match runs once its pattern and text are known: the first step left that can, else the first left
-            // (refused where it is lowered).
-            for (uint32_t x = 0u; x < n && q == NONE; x++)
-                if ((placed >> x & 1u) == 0u && ch_ready(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x))) q = x;
             for (uint32_t x = 0u; x < n && q == NONE; x++)
                 if ((placed >> x & 1u) == 0u) q = x;
             // No test due: the next join the first left in the order.
             if (q != NONE && ordered && !tested) {
                 int64_t kq = state_get(k.t, k.step, ch_key_step(k, m, rule, q), 4u);
-                if (kq != cmp && kq != not_ && kq != fn && ch_ready(k, ch, o, s, m, rule, ch_key_step(k, m, rule, q))) {
+                if (kq != cmp && kq != not_ && kq != fn) {
                     q = NONE;
                     for (uint32_t y = 0u; y < CH_MAX_STEPS && q == NONE; y++) {
                         uint32_t x = ob[oat + y];
                         int64_t kx = x < n ? state_get(k.t, k.step, ch_key_step(k, m, rule, x), 4u) : cmp;
-                        if (x < n && (placed >> x & 1u) == 0u && kx != cmp && kx != not_ && kx != fn && ch_ready(k, ch, o, s, m, rule, ch_key_step(k, m, rule, x))) q = x;
+                        if (x < n && (placed >> x & 1u) == 0u && kx != cmp && kx != not_ && kx != fn) q = x;
                     }
                 }
             }
@@ -656,14 +533,6 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         if (kind == fn) {
             uint32_t next = s;
             uint32_t why = ch_lower_fn(k, ch, o, s, m, rule, id, &width, &next);
-            if (why != 0u) return why;
-            s = next;
-            continue;
-        }
-        uint32_t rows = ch_rows_of(ch, kind, rel);
-        if (rows != 0u) {
-            uint32_t next = s;
-            uint32_t why = ch_lower_rows(k, ch, o, s, m, rule, id, rows == 2u, kind == not_, &width, &next);
             if (why != 0u) return why;
             s = next;
             continue;
@@ -936,7 +805,7 @@ DELTA_LANES(chains_place)
 UKL_INLINE uint32_t ch_maps_in(CBlk ch, uint32_t o) {
     uint32_t s = o + 4u * CH_CHAIN_WORDS, n = 0u;
     for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
-        if (U32(ch, s) == CH_OP_MAP || U32(ch, s) == CH_OP_ROWS) n++;
+        if (U32(ch, s) == CH_OP_MAP) n++;
         s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
     }
     return n;
@@ -962,8 +831,6 @@ UKL_INLINE bool ch_projects(CBlk ch, uint32_t o) {
             }
             if (!read) return true;
         }
-        // A `match_all` that binds, its ordinal asked for nothing: two matches may give one row.
-        if (op == CH_OP_ROWS && (U32(ch, s + 12u) & CH_WH_ALL) != 0u && U32(ch, s + 24u) != NONE && U32(ch, s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * 2u)) == CH_TAG_WILD) return true;
         s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * arity);
     }
     return false;
@@ -1331,10 +1198,10 @@ UKL_INLINE bool po_joins(Kf k, PoLine l, uint32_t x) {
     int64_t kd = po_kind(k, l, x);
     return kd != ch_name(l.ch, CH_N_CMP) && kd != ch_name(l.ch, CH_N_NOT) && kd != ch_name(l.ch, CH_N_FN);
 }
-// Step `x`'s entries (the twin's `Line::arity`: a match's places).
-UKL_INLINE uint32_t po_arity(Kf k, PoLine l, uint32_t x) { return ch_entries(k, l.ch, l.m, l.rule, ch_key_step(k, l.m, l.rule, x)); }
-// Whether step `x` is a match (`CH_OP_ROWS`).
-UKL_INLINE bool po_is_rows(Kf k, PoLine l, uint32_t x) { return ch_rows_of(l.ch, po_kind(k, l, x), po_rel(k, l, x)) != 0u; }
+UKL_INLINE uint32_t po_arity(Kf k, PoLine l, uint32_t x) {
+    uint32_t id = ch_key_step(k, l.m, l.rule, x);
+    return ch_arity(k, l.m, l.rule, ch_sk(k, id), ch_sj(k, id));
+}
 // Step `x`'s column `i`: its tag (0: none), its value in `v`.
 UKL_INLINE uint32_t po_term(Kf k, PoLine l, uint32_t x, uint32_t i, UKL_PRIVATE int64_t* v) {
     uint32_t a = ch_step_arg(k, l.ch, l.m, l.rule, ch_key_step(k, l.m, l.rule, x), i);
@@ -1362,27 +1229,6 @@ UKL_INLINE bool po_bound(Kf k, PoLine l, int64_t v, uint64_t placed) {
     }
     return false;
 }
-// Whether match step `x`'s pattern and text are known once the steps `placed` ran (the twin's `rows_ready`).
-UKL_INLINE bool po_rows_ready(Kf k, PoLine l, uint32_t x, uint64_t placed) {
-    for (uint32_t i = 0u; i < 2u; i++) {
-        int64_t v = 0;
-        uint32_t tag = po_term(k, l, x, i, &v);
-        if (tag == CH_TAG_BIND ? !po_bound(k, l, v, placed) : tag != CH_TAG_SYM && tag != CH_TAG_NUM) return false;
-    }
-    return true;
-}
-// Whether an entry of match step `x` past its text is a variable not bound once `placed` ran (the twin's `rows_free`).
-UKL_INLINE bool po_rows_free(Kf k, PoLine l, uint32_t x, uint64_t placed) {
-    for (uint32_t i = 2u, n = po_arity(k, l, x); i < n; i++) {
-        int64_t v = 0;
-        if (po_term(k, l, x, i, &v) == CH_TAG_BIND && !po_bound(k, l, v, placed)) return true;
-    }
-    return false;
-}
-// Whether step `x` can run once the steps `placed` ran (the twin's `Line::ready`): a match once its pattern and text are
-// known.
-UKL_INLINE bool po_ready(Kf k, PoLine l, uint32_t x, uint64_t placed) { return !po_is_rows(k, l, x) || po_rows_ready(k, l, x, placed); }
-
 // Whether another join of the line than `x` (with `placed_only`, one of the steps `placed`) is an atom of relation
 // `name` (`after`), or binds variable `name` (else).
 UKL_INLINE bool po_waits_on(Kf k, PoLine l, uint32_t x, uint64_t placed, bool placed_only, bool after, int64_t name) {
@@ -1421,16 +1267,6 @@ UKL_INLINE bool po_admitted(Kf k, PoLine l, uint32_t x, uint64_t placed) {
 UKL_INLINE uint32_t po_cols(Kf k, PoLine l, uint32_t x, uint64_t placed, UKL_PRIVATE uint32_t* all) {
     uint32_t mask = 0u, wild = 0u, bad = 0u, ar = po_arity(k, l, x);
     *all = 1u;
-    if (po_is_rows(k, l, x)) {
-        // A match: its known places, and whether it runs binding nothing (a test).
-        for (uint32_t i = 0u; i < ar && i < CH_MAX_ARITY; i++) {
-            int64_t v;
-            uint32_t tag = po_term(k, l, x, i, &v);
-            if (tag == CH_TAG_SYM || tag == CH_TAG_NUM || (tag == CH_TAG_BIND && po_bound(k, l, v, placed))) mask |= 1u << i;
-        }
-        *all = po_rows_ready(k, l, x, placed) && !po_rows_free(k, l, x, placed) ? 1u : 0u;
-        return mask;
-    }
     for (uint32_t i = 0u; i < ar && i < CH_MAX_ARITY; i++) {
         int64_t v;
         uint32_t tag = po_term(k, l, x, i, &v);
@@ -1589,20 +1425,7 @@ UKL_INLINE PoPriced po_price(Kf k, PoLine l, uint32_t x, uint64_t placed) {
     uint32_t mask = po_cols(k, l, x, placed, &test);
     bool seen = U32(l.memo, l.e + PO_ME_OBS_MASK + 4u * x) == mask;
     uint64_t obs = U64(l.memo, l.e + PO_ME_OBS + 8u * x);
-    if (po_is_rows(k, l, x)) {
-        // A match reads no relation: its fan-out a binding as the line last ran, else one (none observed yet), at most
-        // one as a test.
-        p.ok = 1u;
-        p.fan = seen ? obs : PO_Q;
-        p.basis = seen ? PO_BASIS_OBSERVED : PO_BASIS_NO_STATS;
-        if (test != 0u) {
-            if (p.fan > PO_Q) p.fan = PO_Q;
-            p.basis |= PO_BASIS_TEST;
-        }
-        p.walk = p.fan;
-        return p;
-    }
-    if (!po_joins(k, l, x) && ch_reads_none(l.ch, po_kind(k, l, x), po_rel(k, l, x))) {
+    if (!po_joins(k, l, x) && ch_reads_none(l.ch, po_kind(k, l, x))) {
         // A comparison reads no relation (it has no entry among the relations bound): fan-out one, or what it passed.
         p.ok = 1u;
         p.fan = seen ? (obs < PO_Q ? obs : PO_Q) : PO_Q;
@@ -1704,10 +1527,10 @@ UKL_INLINE bool po_walk(Kf k, PoLine l, uint64_t placed, uint32_t mode, UKL_PRIV
         // Among the joins its hints admit, else (hints that wait on each other) among them all.
         bool any = false;
         for (uint32_t x = 0u; x < l.n && !any; x++)
-            if ((placed >> x & 1u) == 0u && po_joins(k, l, x) && po_ready(k, l, x, placed) && po_admitted(k, l, x, placed)) any = true;
+            if ((placed >> x & 1u) == 0u && po_joins(k, l, x) && po_admitted(k, l, x, placed)) any = true;
         for (uint32_t y = 0u; y < CH_MAX_STEPS; y++) {
             uint32_t x = mode == PO_PICK_GIVEN ? (uint32_t)l.memo[e + PO_ME_ORDER + y] : y;
-            if (x >= l.n || (placed >> x & 1u) != 0u || !po_joins(k, l, x) || !po_ready(k, l, x, placed)) continue;
+            if (x >= l.n || (placed >> x & 1u) != 0u || !po_joins(k, l, x)) continue;
             if (any && !po_admitted(k, l, x, placed)) continue;
             PoPriced p = po_price(k, l, x, placed);
             if (p.ok == 0u) return false;
@@ -1815,17 +1638,17 @@ UKL_INLINE bool po_search(Kf k, PoLine l, uint64_t start, Blk sc, uint32_t at, B
         bool any = false, any_shares = false;
         for (uint32_t i = 0u; i < jn; i++) {
             uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i];
-            if ((s >> i & 1u) == 0u && (placed >> x & 1u) == 0u && po_ready(k, l, x, placed) && po_admitted(k, l, x, placed)) any = true;
+            if ((s >> i & 1u) == 0u && (placed >> x & 1u) == 0u && po_admitted(k, l, x, placed)) any = true;
         }
         for (uint32_t i = 0u; i < jn; i++) {
             uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i], all;
-            if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u || !po_ready(k, l, x, placed)) continue;
+            if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u) continue;
             if (any && !po_admitted(k, l, x, placed)) continue;
             if (po_cols(k, l, x, placed, &all) != 0u) any_shares = true;
         }
         for (uint32_t i = 0u; i < jn; i++) {
             uint32_t x = (uint32_t)sc[at + PO_DP_JX_AT + i], all;
-            if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u || !po_ready(k, l, x, placed)) continue;
+            if ((s >> i & 1u) != 0u || (placed >> x & 1u) != 0u) continue;
             if (any && !po_admitted(k, l, x, placed)) continue;
             if (any_shares && po_cols(k, l, x, placed, &all) == 0u) continue;
             PoPriced p = po_price(k, l, x, placed);

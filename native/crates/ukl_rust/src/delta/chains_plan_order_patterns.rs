@@ -45,7 +45,7 @@ pub unsafe fn plan_order_patterns_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i461f2928d583f439(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i08d2e481fa8ddd1b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

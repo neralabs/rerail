@@ -72,12 +72,9 @@ export function rerailProofFailures(id: string, described: RerailDescription): s
   ];
 }
 
-/**
- * Whether `path` is in a `.rerail` rule's scope as the engine read it (`describeRr`'s `scope`): some include glob (any
- * path when none) and no exclude glob.
- */
-export function inScope(scope: { readonly include: readonly string[]; readonly exclude: readonly string[] }, path: string): boolean {
-  const { include, exclude } = scope;
+/** Whether `path` is in the scope the engine read from the rule: some include glob (any path when none) and no exclude glob. */
+function inScope(described: RerailDescription, path: string): boolean {
+  const { include, exclude } = described.scope;
   return (include.length === 0 || include.some(glob => matchesGlob(path, glob))) && !exclude.some(glob => matchesGlob(path, glob));
 }
 
@@ -126,7 +123,7 @@ function judged(id: string, described: RerailDescription, side: "caught" | "pass
 async function rerailExampleFailures(id: string, described: RerailDescription, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
   const path = example.path;
   if (path === undefined) return [`${id}: the ${side} example has no path`];
-  if (!inScope(described.scope, path)) return [`${id}: the ${side} example's path ${path} is outside the rule's scope`];
+  if (!inScope(described, path)) return [`${id}: the ${side} example's path ${path} is outside the rule's scope`];
   const found = await findingsOn(described, path, example);
   return "failure" in found ? [`${id}: the ${side} example (${path}): ${found.failure}`] : judged(id, described, side, path, found.codes);
 }

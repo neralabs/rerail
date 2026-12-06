@@ -141,7 +141,5 @@ metal = "0.33.0"
 rerail-facts-base = { path = ".", features = ["test-hooks"] }
 # The tests open stores (the library holds one through `FactStore`).
 rerail-store = { path = "../store", features = ["test-hooks"] }
-# The delta twins' `ed25519_ok` (R13's function table), its answers held to this crate's (`crypto::twin_tests`).
-rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }
 ast-grep-language = { version = "=0.51.0", default-features = false, features = ["tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-css", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-json", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-scala", "tree-sitter-swift"] }
 rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }

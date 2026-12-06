@@ -29,9 +29,8 @@ pub fn run(request: &str) -> Result<String, String> {
     let ran = run_each(&request);
     // The cost samples the run made are written, as the CLI's commands write theirs (decision 0100 §14).
     crate::code_rule_dsl::logic::costs::flush();
-    let mut ran = ran?;
-    let (findings, unread) = findings::of(&request.root, &ran.out, &ran.report)?;
-    ran.failures.extend(unread);
+    let ran = ran?;
+    let findings = findings::of(&request.root, &ran.out, &ran.report)?;
     let files = ran.report["runs"].as_array().into_iter().flatten().filter_map(|run| run["files"].as_u64()).max().unwrap_or(0);
     serde_json::to_string(&json!({"findings": findings, "failures": ran.failures, "files": files})).map_err(|e| e.to_string())
 }

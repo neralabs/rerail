@@ -295,7 +295,7 @@
         "tool": "ruff",
         "rule": "B005"
       },
-      "policy": "rules/ruff-b005-strip-with-multi-characters.rerail",
+      "policy": "rules/ruff-b005-strip-with-multi-characters.json",
       "capabilities": [
         "suppression",
         "value"
@@ -3483,7 +3483,7 @@
         "tool": "ruff",
         "rule": "D215"
       },
-      "policy": "rules/ruff-d215-overindented-section-underline.rerail",
+      "policy": "rules/ruff-d215-overindented-section-underline.json",
       "capabilities": [
         "syntax",
         "value",
@@ -3612,7 +3612,7 @@
         "tool": "ruff",
         "rule": "D406"
       },
-      "policy": "rules/ruff-d406-missing-new-line-after-section-name.rerail",
+      "policy": "rules/ruff-d406-missing-new-line-after-section-name.json",
       "capabilities": [
         "syntax",
         "value",
@@ -3640,7 +3640,7 @@
         "tool": "ruff",
         "rule": "D408"
       },
-      "policy": "rules/ruff-d408-missing-section-underline-after-name.rerail",
+      "policy": "rules/ruff-d408-missing-section-underline-after-name.json",
       "capabilities": [
         "syntax",
         "value",
@@ -3654,7 +3654,7 @@
         "tool": "ruff",
         "rule": "D409"
       },
-      "policy": "rules/ruff-d409-mismatched-section-underline-length.rerail",
+      "policy": "rules/ruff-d409-mismatched-section-underline-length.json",
       "capabilities": [
         "syntax",
         "value",
@@ -3682,7 +3682,7 @@
         "tool": "ruff",
         "rule": "D411"
       },
-      "policy": "rules/ruff-d411-no-blank-line-before-section.rerail",
+      "policy": "rules/ruff-d411-no-blank-line-before-section.json",
       "capabilities": [
         "syntax",
         "scope",
@@ -3696,7 +3696,7 @@
         "tool": "ruff",
         "rule": "D412"
       },
-      "policy": "rules/ruff-d412-blank-lines-between-header-and-content.rerail",
+      "policy": "rules/ruff-d412-blank-lines-between-header-and-content.json",
       "capabilities": [
         "syntax",
         "scope",
@@ -7990,7 +7990,7 @@
         "tool": "ruff",
         "rule": "UP015"
       },
-      "policy": "rules/ruff-up015-redundant-open-modes.rerail",
+      "policy": "rules/ruff-up015-redundant-open-modes.json",
       "capabilities": [
         "syntax",
         "value",

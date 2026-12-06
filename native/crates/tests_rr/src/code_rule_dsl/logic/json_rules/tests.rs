@@ -10,32 +10,20 @@ fn repo() -> std::path::PathBuf {
 
 /// Every JSON rule of main's pinned pack translates to the pack's `<id>.rerail`, byte for byte: the generated pack is
 /// what the engine reads from the JSON, so a translator change regenerates it (`site/regen_main_pack.sh`, or
-/// `RERAIL_BLESS=1`, which writes each file that differs). A rule the pack holds as `.rerail` (the eight whose
-/// back-references are said in Datalog, R13 §7b) is the pack's file as it is.
+/// `RERAIL_BLESS=1`, which writes each file that differs).
 #[test]
 fn json_rules_pack_is_current() {
     let pack = repo().join("docs/rule-syntax/packs/python-main");
-    let mut sources: Vec<_> = std::fs::read_dir(pack.join("source/rules"))
-        .expect("the pinned rules")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json" || x == "rerail"))
-        .collect();
-    sources.sort();
-    let written = sources.iter().filter(|p| p.extension().is_some_and(|x| x == "rerail")).count();
-    assert_eq!((sources.len(), written), (537, 8), "main's pack 0.1.8 has 537 Python rules, 8 of them written in .rerail");
+    let mut jsons: Vec<_> = std::fs::read_dir(pack.join("source/rules")).expect("the pinned rules").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    jsons.sort();
+    assert_eq!(jsons.len(), 537, "main's pack 0.1.8 has 537 Python rules");
     let translator = super::Translator::new();
     let mut differ = Vec::new();
-    for source in &sources {
-        let id = source.file_stem().expect("a stem").to_string_lossy().into_owned();
+    for json in &jsons {
+        let id = json.file_stem().expect("a stem").to_string_lossy().into_owned();
         let golden = pack.join(format!("{id}.rerail"));
         let want = std::fs::read_to_string(&golden).unwrap_or_else(|e| panic!("{}: {e}", golden.display()));
-        let made = if source.extension().is_some_and(|x| x == "rerail") {
-            std::fs::read_to_string(source).map_err(|e| format!("{}: {e}", source.display()))
-        } else {
-            translator.translate_file(source)
-        };
-        match made {
+        match translator.translate_file(json) {
             Ok(got) if got == want => {}
             // RERAIL_BLESS=1 writes the translator's output as the pack (what `site/regen_main_pack.sh` writes, without
             // an engine build); the diff is then read, not taken on trust.
@@ -44,7 +32,7 @@ fn json_rules_pack_is_current() {
             Err(e) => differ.push(format!("{id}: {e}")),
         }
     }
-    assert!(differ.is_empty(), "{} of {} rules differ:\n{}", differ.len(), sources.len(), differ.join("\n"));
+    assert!(differ.is_empty(), "{} of {} rules differ:\n{}", differ.len(), jsons.len(), differ.join("\n"));
 }
 
 #[test]
@@ -113,27 +101,6 @@ fn json_rules_text_tests_are_textglobs() {
     ];
     for (rx, want) in cases {
         assert_eq!(textglob::text_test(rx, "s").unwrap().as_deref(), want, "{rx}");
-    }
-}
-
-/// A back-reference is refused wherever a `regex` holds one (R13 §7b: K0 refuses it, and its logic is said in Datalog
-/// in a `.rerail` rule): `\1`, Python's `(?P=x)`, `\k<x>`, in a util's value test as in a rule's. An escaped
-/// backslash before a digit (`\\1`, a backslash then `1`) is no back-reference.
-#[test]
-fn json_rules_refuse_a_backreference() {
-    let rule = |rx: &str| {
-        format!(
-            r#"{{"format":"rerail.policy/v1","id":"bref","revision":1,"mode":"steer","description":"x","scope":{{"include":["**/*"],"exclude":[]}},
-"clauses":[{{"id":"c","forbid":{{"ast":{{"language":"python","rule":{{"kind":"string","value":{{"regex":{}}}}}}}}},"message":"x"}}]}}"#,
-            serde_json::to_string(rx).unwrap()
-        )
-    };
-    for rx in ["(?s)(.).*\\1", "(?P<c>.)(?P=c)", "(?<c>.)\\k<c>"] {
-        let refused = super::Translator::new().translate_text(&rule(rx), "bref").unwrap_err();
-        assert!(refused.contains("back-reference") && refused.contains(&format!("{rx:?}")), "{rx}: {refused}");
-    }
-    for rx in ["a\\\\1", "\\d+", "x{1,2}"] {
-        super::Translator::new().translate_text(&rule(rx), "bref").unwrap_or_else(|e| panic!("{rx}: {e}"));
     }
 }
 

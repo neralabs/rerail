@@ -7,7 +7,7 @@ description = "A delta executor that loads itself from one tape (decision 0736):
 
 [features]
 default = []
-test-hooks = ["dep:regex", "rerail-blocks/test-hooks", "rerail-delta-twins/test-hooks", "rerail-uglycl/test-hooks", "rerail-ukl-rows/test-hooks", "rerail-rr-syntax/test-hooks", "rerail-observe/test-hooks", "rerail-store/test-hooks", "rerail-store-base/test-hooks", "rerail-accel/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-twins/test-hooks", "rerail-uglycl/test-hooks", "rerail-ukl-rows/test-hooks", "rerail-rr-syntax/test-hooks", "rerail-observe/test-hooks", "rerail-store/test-hooks", "rerail-store-base/test-hooks", "rerail-accel/test-hooks"]
 
 [dependencies]
 # Relations, bistates and their change operations (decision 0678): every fact this executor keeps lies in them.
@@ -32,9 +32,6 @@ rerail-uglycl = { path = "../uglycl" }
 rerail-ukl-rows = { path = "../ukl_rows" }
 # A blob's name, its content's sha256 (P§12 item 1), as the store names its objects.
 sha2 = "0.11"
-# The ladder's oracle of the regex functions and matches (R13 T10, `ladder::spec`): the main engine's regex, at its
-# version. Tests only.
-regex = { version = "=1.13.1", optional = true }
 
 [dev-dependencies]
 rerail-delta-exec = { path = ".", features = ["test-hooks"] }
