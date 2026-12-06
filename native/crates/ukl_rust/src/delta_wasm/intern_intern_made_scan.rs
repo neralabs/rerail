@@ -27,8 +27,8 @@ pub unsafe fn intern_made_scan_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(3, 768, 24, true, false), (4, 1536, 8, false, true), (5, 1792, 8, false, true), (7, 2304, 8, false, true), (8, 2560, 8, false, true), (11, 3328, 8, false, true), (12, 3584, 8, false, true), (13, 3840, 8, true, true), (16, 4608, 8, false, true), (20, 5632, 8, false, true)]);
+		fill(fp, argv, &[(3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, false, true), (7, 2304, 8, false, true), (8, 2560, 8, false, true), (11, 3328, 8, false, true), (12, 3584, 8, false, true), (13, 3840, 8, true, true), (16, 4608, 8, false, true), (20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i059a4659f2459ed9(cx);
+		id3c2165e15fa9dae(cx);
 	}
 }

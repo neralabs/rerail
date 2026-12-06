@@ -376,7 +376,15 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
     }
     loop {
         done.clear();
-        let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        // Development hooks, to find a call the JIT compiles wrong: the functions `RERAIL_JIT_KEEP_EXTRA` names kept
+        // calls too, those `RERAIL_JIT_INLINE_EXTRA` names inlined (each a comma-separated list of names).
+        if let Ok(extra) = std::env::var("RERAIL_JIT_KEEP_EXTRA") {
+            calls.extend(cands_all.iter().filter(|k| extra.split(',').any(|e| e == k.0)).cloned());
+        }
+        if let Ok(fewer) = std::env::var("RERAIL_JIT_INLINE_EXTRA") {
+            calls.retain(|k| !fewer.split(',').any(|e| e == k.0));
+        }
         match crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id))) {
             Ok(ssa) => return Ok(ssa),
             Err(e) if e.0.contains("too large to compile") => {

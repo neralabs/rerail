@@ -850,6 +850,9 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
     };
     // A call's structure result's variable (`Func::temps`): read under the lanes that wrote it alone.
     let temp = |o: Of| matches!(o, Of::Var(off, size) if f.temps.contains(&(off, size)));
+    // The arguments stored, copied or zeroed through: written, whatever the write (a uniform value under the whole
+    // mask keeps a variable one, but its caller's bytes change all the same: `k0_item`'s `w->d = ...`).
+    let mut through: Vec<u32> = Vec::new();
     // A variable written once, by an instruction in no loop (`in_loop`), of a uniform value: every lane that reads it
     // after ran that write, under whatever mask (`once`, checked against `writes_n` at the end).
     let in_loop = loop_blocks(f);
@@ -863,6 +866,11 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
                 && let Of::Var(o, n) = get(i.a)
             {
                 *writes_n.entry((o, n)).or_default() += 1;
+            }
+            if matches!(i.op, O::Store | O::Copy | O::Zero)
+                && let Of::Arg(a) = get(i.a)
+            {
+                through.push(a);
             }
             // Its mask whole for the running lanes, or a write `once` may take.
             let whole = |m: V, o: Of, once: &mut Vec<(u32, u32)>| {
@@ -936,6 +944,9 @@ fn one_vars(f: &Func, built: &[Option<Func>]) -> (HashSet<(u32, u32)>, Vec<bool>
     for (a, b) in clash {
         writes(a, false, &mut bad);
         writes(b, false, &mut bad);
+    }
+    for a in through {
+        writes(Of::Arg(a), false, &mut bad);
     }
     for v in once {
         if writes_n.get(&v).copied().unwrap_or(0) != 1 {
@@ -4832,9 +4843,16 @@ impl<'a, 't> Fb<'a, 't> {
             let (fa, ga) = (&base.args, &self.built[g].as_ref().expect("a version built").args);
             fa.iter().zip(ga).all(|(x, y)| x.1 != Shape::Uniform || y.1 == Shape::Uniform)
         };
+        // And each argument it takes uniform that `f` takes in lanes is one here, or checked so (`assumed`, a library
+        // function's): a round that took every variable one asked for the version, and a kernel's call passing lanes
+        // would read only the first's (`drop_parts_drop`'s `at + run + e.exclusive`).
+        let fits = |g: usize, me: &Self| {
+            let ga = &me.built[g].as_ref().expect("a version built").args;
+            base.args.iter().zip(ga).zip(xs).all(|((x, y), &v)| y.1 != Shape::Uniform || x.1 == Shape::Uniform || one || !me.levels || me.is_uniform(v))
+        };
         let g = match (one.then(|| self.one_of.and_then(|o| o.get(&fun))).flatten(), self.sites.get(&(self.ver, self.site, f))) {
             (Some(&g), _) if self.built.get(g).is_some_and(Option::is_some) => g,
-            (_, Some(&g)) if !self.refuted.contains(&site) && more_uniform(g) => g,
+            (_, Some(&g)) if !self.refuted.contains(&site) && more_uniform(g) && fits(g, self) => g,
             _ => f,
         };
         let callee = self.built[g].as_ref().expect("a callee built before its callers");

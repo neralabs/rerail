@@ -32,6 +32,6 @@ pub unsafe fn house_probe_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (20, 5632, 8, false, true), (21, 5888, 8, false, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i74067a2518ba26dc(cx);
+		i58cb77eb3acf158d(cx);
 	}
 }
