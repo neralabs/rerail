@@ -667,32 +667,12 @@ fn push_kinds(bytes: &[u8], base: u32, count: u32, set: &mut Builder) -> rusqlit
     set.segment(base, bytes, count).map_err(invalid)
 }
 
-/// A posting segment's positions (preorders as varint deltas, from 0) in a file of `count` nodes.
+/// A posting segment's positions (preorders as varint deltas, from 0) in a file of `count` nodes (`E15`).
 fn decode(bytes: &[u8], count: u32) -> rusqlite::Result<Vec<u32>> {
-    let invalid = || rusqlite::Error::UserFunctionError("invalid posting".into());
-    let (mut at, mut pre) = (0, 0_u32);
-    let mut positions = Vec::new();
-    while at < bytes.len() {
-        let mut delta = 0_u32;
-        let mut shift = 0;
-        loop {
-            let byte = *bytes.get(at).ok_or_else(invalid)?;
-            at += 1;
-            if shift == 28 && byte > 15 {
-                return Err(invalid());
-            }
-            delta |= u32::from(byte & 127) << shift;
-            if byte & 128 == 0 {
-                break;
-            }
-            shift += 7;
-            if shift > 28 {
-                return Err(invalid());
-            }
-        }
-        pre = pre.checked_add(delta).filter(|&pre| pre < count).ok_or_else(invalid)?;
-        positions.push(pre);
-    }
+    let mut positions = vec![0u32; bytes.len()];
+    let n = rerail_ukl_lanes::wide_ops::decode_varint_deltas_u32(bytes, &mut positions, Some(count))
+        .map_err(|()| rusqlite::Error::UserFunctionError("invalid posting".into()))?;
+    positions.truncate(n);
     positions.dedup();
     Ok(positions)
 }

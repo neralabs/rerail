@@ -251,7 +251,13 @@ DELTA_LANES(square_map)
 
 /// The CPU's targets (decisions 0747, 0753): each one's name (`ukl-delta-rust`'s), its module in rerail-ukl-rust,
 /// and its group (one SIMD group: NEON's two registers, AVX2's ymm, AVX-512's zmm, wasm SIMD128's two v128s).
-pub const CPU_TARGETS: [(&str, &str, u32); 4] = [("neon", "delta", 8), ("avx2", "delta_avx2", 8), ("avx512", "delta_avx512", 16), ("wasm", "delta_wasm", 8)];
+pub const CPU_TARGETS: [(&str, &str, u32); 5] = [
+    ("neon", "delta", 8),
+    ("sve2", "delta_sve2", 8),
+    ("avx2", "delta_avx2", 8),
+    ("avx512", "delta_avx512", 16),
+    ("wasm", "delta_wasm", 8),
+];
 
 /// The CPU device's programs for groups of `group`: each operation module's source, then the tests' samples (`square`,
 /// `cube`), each as `program_text` makes it. What rerail-ukl-rust's files are the Rust of (`ukl-sources`).
@@ -261,18 +267,21 @@ pub fn cpu_programs(group: u32) -> Vec<(String, String)> {
     s.into_iter().map(|(m, t)| (m, program_text(&t, group))).collect()
 }
 
+/// The modules' assembled UKL sources, built once per process.
+fn static_sources() -> &'static std::collections::HashMap<&'static str, &'static str> {
+    static SOURCES: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| MODULES.iter().map(|&(m, text)| (m, &*Box::leak(module_source(m, text).into_boxed_str()))).collect())
+}
+
 /// Module `module`'s assembled UKL source, built once per process.
 fn static_module_source(module: &str) -> &'static str {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static SOURCES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    let map = SOURCES.get_or_init(|| {
-        MODULES
-            .iter()
-            .map(|&(m, text)| (m, &*Box::leak(module_source(m, text).into_boxed_str())))
-            .collect()
-    });
-    map[module]
+    static_sources()[module]
+}
+
+/// The module whose assembled source `source` is (the one every operation of it is given): a device's program is the
+/// module's, compiled once for all its operations.
+pub fn module_of(source: &str) -> Option<&'static str> {
+    static_sources().iter().find(|(_, s)| std::ptr::eq(s.as_ptr(), source.as_ptr())).map(|(m, _)| *m)
 }
 
 /// Operation `sig_name`'s UKL version name, built once per process.

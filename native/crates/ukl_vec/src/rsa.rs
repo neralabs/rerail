@@ -459,7 +459,8 @@ pub fn kernel_text(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u
     let words = cv.p(0);
     let (frame, tg, np) = (words[0], words[1], words[2] as usize);
     let params: Vec<(u32, M)> = (0..np).map(|j| (words[crate::code::HEADER + 2 * j], M(words[crate::code::HEADER + 2 * j + 1]))).collect();
-    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group };
+    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group, kargs: HashMap::new() };
+    m.kargs = kernel_args(ssa);
     m.module()?;
     Ok(crate::rs::for_target(&m.out, t))
 }
@@ -497,6 +498,69 @@ struct Mo<'a> {
     /// Gathers and scatters called, not inlined (the prelude's `_o`): a library of many kernels' functions, the CPU
     /// programs' (`one_group`), whose size each multiplies; a kernel alone (the label's) inlines its hot loop's.
     called: bool,
+    /// A called function's uniform arguments every call passes the kernel's own argument `j` (`kernel_args`):
+    /// `(function, argument) → j`, read where it is used, as the kernel reads it, not passed.
+    kargs: HashMap<(usize, u32), u32>,
+}
+
+/// Each called function's uniform arguments that every call (of those the kernel's versions reach) passes the kernel's
+/// argument `j`, or its caller's argument that is: `(function, argument) → j`. A kernel's arguments are read through
+/// `cx.argv`, which every function has: such an argument passed was an integer register, or a stack slot, at each of
+/// its calls, and one again in each function it is passed on to (`delta_tab` and every kernel's `_inner`, 24 to 33 of
+/// the kernel's arguments, the delta library's calls 9,000 of them).
+fn kernel_args(ssa: &Ssa) -> HashMap<(usize, u32), u32> {
+    // Each argument's value: unknown yet (no call seen), the kernel's argument `j`, or another.
+    #[derive(Clone, Copy, PartialEq)]
+    enum K {
+        Top,
+        J(u32),
+        No,
+    }
+    let reached = reached(ssa);
+    let mut at: HashMap<(usize, u32), K> = HashMap::new();
+    for (g, f) in ssa.funcs.iter().enumerate().skip(1).filter(|&(g, _)| reached[g]) {
+        for (a, &(_, sh)) in f.args.iter().enumerate() {
+            at.insert((g, a as u32), if sh == Shape::Uniform { K::Top } else { K::No });
+        }
+    }
+    let callers: Vec<(Option<usize>, &Func)> = [(None, &ssa.funcs[0]), (None, &ssa.full)].into_iter().chain(ssa.funcs.iter().enumerate().skip(1).filter(|&(g, _)| reached[g]).map(|(g, f)| (Some(g), f))).collect();
+    loop {
+        let mut next = at.clone();
+        for &(me, f) in &callers {
+            for blk in &f.blocks {
+                for &x in &blk.insts {
+                    let i = f.inst(x);
+                    if i.op != O::Call {
+                        continue;
+                    }
+                    let g = i.a as usize;
+                    for (a, &v) in f.args_of(i).iter().enumerate() {
+                        let Some(&cur) = next.get(&(g, a as u32)) else { continue };
+                        let u = f.inst(v);
+                        let val = if u.op != O::Arg || u.shape != Shape::Uniform {
+                            K::No
+                        } else {
+                            match me {
+                                None => K::J(u.a),
+                                Some(c) => at.get(&(c, u.a)).copied().unwrap_or(K::No),
+                            }
+                        };
+                        let meet = match (cur, val) {
+                            (K::Top, v) | (v, K::Top) => v,
+                            (K::J(p), K::J(q)) if p == q => K::J(p),
+                            _ => K::No,
+                        };
+                        next.insert((g, a as u32), meet);
+                    }
+                }
+            }
+        }
+        if next == at {
+            break;
+        }
+        at = next;
+    }
+    at.into_iter().filter_map(|(k, v)| if let K::J(j) = v { Some((k, j)) } else { None }).collect()
 }
 
 /// Where a function's hoisted reads go (`Fp::splice_hoisted`).
@@ -635,7 +699,7 @@ impl<'a> Mo<'a> {
         if let Some(why) = &why {
             let _ = writeln!(self.out, "//!\n//! Groups of one chunk: {why}.\n");
         }
-        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
+        self.out += "#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]\n\n";
         self.out += "use crate::Launch;\n";
         let _ = writeln!(self.out, "use {};", self.t.arch());
         self.out += "use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};\n";
@@ -702,6 +766,10 @@ impl<'a> Mo<'a> {
             sg = SG,
             l = self.l
         );
+        let _ = writeln!(
+            self.out,
+            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at\n/// its place and the lane times its bytes, else once, in the first lane's.\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {{\n\tfor &(j, off, n, each) in at {{\n\t\tlet s = argv.wrapping_add(j).read_unaligned();\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
+        );
     }
 
     /// The kernel's entry: its arguments' checks, its group's frames and state, each chunk's run of its regions.
@@ -732,6 +800,7 @@ impl<'a> Mo<'a> {
         // `core::ptr::copy`: `copy_nonoverlapping`'s check that the bytes do not overlap (a build's with debug
         // assertions) was five instructions of each lane's copy, a third of a kernel's entry.
         let mut fill = String::new();
+        let mut table: Vec<String> = Vec::new();
         if self.uses_frame {
             let ssa = self.ssa;
             let addressed: Vec<(u32, bool)> = ssa.funcs.iter().chain(std::iter::once(&ssa.full)).flat_map(|f| f.insts.iter().filter(|i| i.op == O::FrameAddr).map(|i| (i.a, i.c != 0))).collect();
@@ -743,20 +812,22 @@ impl<'a> Mo<'a> {
                     continue;
                 }
                 // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
-                if at.iter().all(|&(a, uni)| uni && a < off * SG + bytes) {
-                    if m == M::PTR && self.t == Target::Wasm {
+                let each = !at.iter().all(|&(a, uni)| uni && a < off * SG + bytes);
+                if m == M::PTR && self.t == Target::Wasm {
+                    if !each {
                         let _ = write!(fill, "(fp.add({}) as *mut u64).write_unaligned((argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64); ", off * SG);
                     } else {
-                        let _ = write!(fill, "core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({}), {bytes}); ", off * SG);
+                        let _ = write!(fill, "{{ let p = (argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..{w} {{ (fp.add({} + lane * {bytes}) as *mut u64).write_unaligned(p); }} }} ", off * SG);
                     }
-                    continue;
-                }
-                if m == M::PTR && self.t == Target::Wasm {
-                    let _ = write!(fill, "{{ let p = (argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..{w} {{ (fp.add({} + lane * {bytes}) as *mut u64).write_unaligned(p); }} }} ", off * SG);
                 } else {
-                    let _ = write!(fill, "for lane in 0..{w} {{ core::ptr::copy(argv.wrapping_add({j}).read_unaligned(), fp.add({} + lane * {bytes}), {bytes}); }} ", off * SG);
+                    table.push(format!("({j}, {}, {bytes}, {each})", off * SG));
                 }
             }
+        }
+        // One call of the module's `fill` with the places' table: a loop unrolled for each argument and lane was 7% of
+        // the delta library's code.
+        if !table.is_empty() {
+            let _ = write!(fill, "fill(fp, argv, &[{}]);", table.join(", "));
         }
         if regioned {
             let _ = writeln!(o, "\tfor c in 0..{chunks} {{\n\t\tlet fp = frames.add(c * {fb});\n\t\t{fill}\n\t\t(states.add(c * {st}) as *mut u32).write(0);\n\t}}");
@@ -1168,7 +1239,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let un = |m: M| !m.float() && !m.is_agg() && m != M::B && !m.signed() && m.bytes() <= 4;
         let r = match i.op {
             _ if i.shape == Shape::Uniform => Ad::Uni(self.u64_of(x)),
-            O::FrameAddr => Ad::At { base: format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
+            O::FrameAddr => Ad::At { base: format!("(fp as u64).wrapping_add({})", self.fr(i.a)), ix: None, scale: u64::from(i.b) },
             O::Cast if un(M(i.b)) && Self::wide(i.m) => Ad::At { base: "0u64".into(), ix: Some(i.a), scale: 1 },
             O::Bin => {
                 let op = Op::of(u32::from(i.sub));
@@ -1261,13 +1332,31 @@ impl<'m, 'a> Fp<'m, 'a> {
     fn function(&mut self) -> R<String> {
         let Role::Callee(id) = self.role else { unreachable!() };
         let f = self.f;
-        let mut ps = vec!["cx: Cx".to_string(), format!("k: R<{}>", self.p)];
+        // On NEON, a C function, its mask's and lanes' registers each a parameter: the C ABI passes them in v0–v7
+        // (Rust's passes each register array by a pointer to a copy the caller makes: 1.04 instructions a register a
+        // call, and a pointer an integer register, the arguments past x7 then stored to the stack).
+        let split = self.m.t == Target::Neon;
+        let mut ps = vec!["cx: &Cx".to_string(), "fp: *mut u8".to_string()];
+        let mut unsplit = String::new();
+        let mut reads = String::new();
+        let mut lanes = |ps: &mut Vec<String>, name: String, n: u32| {
+            if split {
+                let rs: Vec<String> = (0..n).map(|r| format!("{name}_{r}")).collect();
+                ps.extend(rs.iter().map(|r| format!("{r}: uint32x4_t")));
+                let _ = writeln!(unsplit, "\tlet {name} = R([{}]);", rs.join(", "));
+            } else {
+                ps.push(format!("{name}: R<{n}>"));
+            }
+        };
+        lanes(&mut ps, "k".to_string(), self.p);
         for (j, &(m, sh)) in f.args.iter().enumerate() {
-            let ty = match sh {
-                Shape::Uniform => Self::uty(m)?.to_string(),
-                _ => self.lty(m),
-            };
-            ps.push(format!("a{j}: {ty}"));
+            match sh {
+                Shape::Uniform if self.m.kargs.contains_key(&(id, j as u32)) => {
+                    let _ = writeln!(reads, "\tlet a{j}: {} = {};", Self::uty(m)?, self.argv(self.m.kargs[&(id, j as u32)], m)?);
+                }
+                Shape::Uniform => ps.push(format!("a{j}: {}", Self::uty(m)?)),
+                _ => lanes(&mut ps, format!("a{j}"), self.regs(m)),
+            }
         }
         let ret = match f.ret.1 {
             Shape::Uniform if f.ret.0 != M::VOID => format!(" -> {}", Self::uty(f.ret.0)?),
@@ -1291,7 +1380,9 @@ impl<'m, 'a> Fp<'m, 'a> {
         } else {
             ""
         };
-        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe fn b{id}_{}({}){ret} {{", f.name, f.name, ps.join(", "));
+        let abi = if split { "extern \"C\" " } else { "" };
+        let _ = writeln!(head, "/// `{}`, called.\n{never}unsafe {abi}fn b{id}_{}({}){ret} {{\n{unsplit}{reads}", f.name, f.name, ps.join(", "));
+        head.pop();
         Ok(format!("{head}{}}}\n\n", self.out))
     }
 
@@ -1324,7 +1415,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         if starts.is_empty() {
             // One region: the chunk's run of the whole function.
             let mut head = String::new();
-            let _ = writeln!(head, "/// `{name}`'s chunk of {}.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}) {{", if v == 1 { "every lane" } else { "some lanes" });
+            let _ = writeln!(head, "/// `{name}`'s chunk of {}.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}) {{\n\tlet (fp, cx) = (cx.fp, &cx);", if v == 1 { "every lane" } else { "some lanes" });
             self.graph((0, 0), &[]);
             self.fold = self.fold_candidates(&self.keep);
             self.declare()?;
@@ -1384,7 +1475,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             self.tree(entry)?;
             self.splice_hoisted();
             // Out of line: its dispatch is a chunk's state's, and every region in one function spills across them.
-            let _ = writeln!(text, "/// `{name}`'s region {k} ({l:?}) of a chunk of {}: the region it runs next.\n#[inline(never)]\nunsafe fn b0_{name}_{suffix}{k}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n{}}}\n", if v == 1 { "every lane" } else { "some lanes" }, self.out);
+            let _ = writeln!(text, "/// `{name}`'s region {k} ({l:?}) of a chunk of {}: the region it runs next.\n#[inline(never)]\nunsafe fn b0_{name}_{suffix}{k}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n\tlet (fp, cx) = (cx.fp, &cx);\n{}}}\n", if v == 1 { "every lane" } else { "some lanes" }, self.out);
         }
         let ka = if v == 1 { "" } else { ", k" };
         let _ = writeln!(text, "/// `{name}`'s chunk of {}: its next region.\nunsafe fn b0_{name}_{suffix}(cx: Cx{kp}, st: *mut u8) -> u32 {{\n\tmatch (st as *const u32).read() {{", if v == 1 { "every lane" } else { "some lanes" });
@@ -2024,6 +2115,20 @@ impl<'m, 'a> Fp<'m, 'a> {
         }
     }
 
+    /// The kernel's argument `j`, of type `m`: an aggregate's address, else its value.
+    fn argv(&self, j: u32, m: M) -> R<String> {
+        let (_, pm) = self.m.params[j as usize];
+        Ok(if pm.is_agg() {
+            format!("(*cx.argv.add({j}) as u64)")
+        } else if m == M::PTR && self.m.t == Target::Wasm {
+            // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
+            // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
+            format!("((*cx.argv.add({j}) as *const usize).read_unaligned() as u64)")
+        } else {
+            format!("(*cx.argv.add({j}) as *const {}).read_unaligned()", Self::uty(m)?)
+        })
+    }
+
     fn def(&mut self, x: V, e: impl AsRef<str>) {
         if self.fold.contains(&x) && !self.unfold.borrow().contains(&x) {
             self.folded.borrow_mut().insert(x, (e.as_ref().to_string(), 0));
@@ -2043,16 +2148,8 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Arg => match self.role {
                 Role::Callee(_) => {}
                 Role::Kernel(_) => {
-                    let (_, pm) = self.m.params[i.a as usize];
-                    if pm.is_agg() {
-                        self.def(x, format!("(*cx.argv.add({}) as u64)", i.a));
-                    } else if m == M::PTR && self.m.t == Target::Wasm {
-                        // On wasm32 pointers are 32-bit; reading `usize` zero-extends both 4-byte `*const u8` slots
-                        // and little-endian 8-byte `u64` device addresses without reading past a 4-byte stack slot.
-                        self.def(x, format!("((*cx.argv.add({}) as *const usize).read_unaligned() as u64)", i.a));
-                    } else {
-                        self.def(x, format!("(*cx.argv.add({}) as *const {}).read_unaligned()", i.a, Self::uty(m)?));
-                    }
+                    let e = self.argv(i.a, m)?;
+                    self.def(x, e);
                 }
             },
             O::Entry => match self.role {
@@ -2145,11 +2242,11 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Shared => self.def(x, format!("(cx.tg as u64).wrapping_add({})", i.a)),
             O::FrameAddr if i.shape == Shape::Uniform => {
                 // A variable one for the lanes (`Fb::ones`): the chunk's first lane's place.
-                self.def(x, format!("(cx.fp as u64).wrapping_add({})", self.fr(i.a)));
+                self.def(x, format!("(fp as u64).wrapping_add({})", self.fr(i.a)));
             }
             O::FrameAddr => {
                 // Each lane's address: the chunk's lanes `j` at `j` strides (its loads and stores read the form).
-                self.def(x, format!("fla((cx.fp as u64).wrapping_add({}), {})", self.fr(i.a), i.b));
+                self.def(x, format!("fla((fp as u64).wrapping_add({}), {})", self.fr(i.a), i.b));
             }
             O::Load => self.load(x, i)?,
             O::Store => self.store(x, i)?,
@@ -2197,15 +2294,36 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
-                let mut args = vec![format!("Cx {{ fp: cx.fp.wrapping_add({}), ..cx }}", u64::from(region) * u64::from(SG)), self.mask(i.d)];
+                let split = self.m.t == Target::Neon;
+                let mut args = vec!["cx".to_string(), format!("fp.wrapping_add({})", u64::from(region) * u64::from(SG))];
+                // A callee's mask and lanes, on NEON each register an argument (`function`): an expression's value first
+                // bound, in the arguments' order.
+                let mut binds = Vec::new();
+                let mut lanes = |args: &mut Vec<String>, e: String, n: u32| {
+                    if !split {
+                        return args.push(e);
+                    }
+                    let e = if e.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                        e
+                    } else {
+                        binds.push(format!("let c{}: R<{n}> = {e};", binds.len()));
+                        format!("c{}", binds.len() - 1)
+                    };
+                    args.extend((0..n).map(|r| format!("{e}[{r}]")));
+                };
+                lanes(&mut args, self.mask(i.d), self.p);
                 for (j, &v) in self.f.args_of(i).to_vec().iter().enumerate() {
                     let (am, sh) = callee.args[j];
-                    args.push(match sh {
-                        Shape::Uniform => self.n(v),
-                        _ => self.lanes(v, am),
-                    });
+                    if self.m.kargs.contains_key(&(i.a as usize, j as u32)) {
+                        continue;
+                    }
+                    match sh {
+                        Shape::Uniform => args.push(self.n(v)),
+                        _ => lanes(&mut args, self.lanes(v, am), self.regs(am)),
+                    }
                 }
                 let call = format!("b{}_{}({})", i.a, self.m.ssa.funcs[i.a as usize].name, args.join(", "));
+                let call = if binds.is_empty() { call } else { format!("{{ {} {call} }}", binds.join(" ")) };
                 if i.shape == Shape::None || m == M::VOID || callee.ret.1 == Shape::None {
                     self.line(format!("{call};"));
                 } else if callee.ret.1 == Shape::Uniform && i.shape == Shape::Lanes {
@@ -2228,7 +2346,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             return None;
         }
         match self.form(i.a) {
-            Ad::At { base, ix: None, scale } if base.starts_with("(cx.fp") || base.starts_with("(fa") => {
+            Ad::At { base, ix: None, scale } if base.starts_with("(fp") || base.starts_with("(fa") => {
                 Some(format!("{base}.wrapping_add(first(&{}) as u64 * {scale})", self.mask(k)))
             }
             _ => None,
@@ -3000,7 +3118,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                 if Self::wide(m) { format!("splat64({v})") } else { format!("splat({v})") }
             }
             Ad::At { base, ix, scale } => {
-                let frame = base.starts_with("(cx.fp") || base.starts_with("(fa");
+                let frame = base.starts_with("(fp") || base.starts_with("(fa");
                 let contiguous = match ix {
                     None => scale == u64::from(m.bytes()),
                     Some(v) => self.steps(v).is_some_and(|(_, s)| s * scale == u64::from(m.bytes())),
@@ -3064,7 +3182,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         } };
         let e = if m == M::B { format!("cne_r({e}, {})", self.zero(M::U32)) } else { e };
         // A frame variable's lanes in a function that writes none: read once, at its top.
-        let frame = matches!(self.form(i.a), Ad::At { ref base, ix: None, .. } if base.starts_with("(cx.fp"));
+        let frame = matches!(self.form(i.a), Ad::At { ref base, ix: None, .. } if base.starts_with("(fp"));
         if frame && self.frame_ro && !refs_value(&e) {
             let n = match self.hoisted.iter().find(|(t, _)| *t == e) {
                 Some((_, n)) => n.clone(),
@@ -3087,7 +3205,13 @@ impl<'m, 'a> Fp<'m, 'a> {
         let i = self.inst(a);
         match i.op {
             O::Global | O::Shared => true,
-            O::Arg => matches!(self.role, Role::Kernel(_)) && self.m.params.get(i.a as usize).is_some_and(|&(_, m)| m.is_agg()),
+            O::Arg => {
+                let j = match self.role {
+                    Role::Kernel(_) => Some(i.a),
+                    Role::Callee(id) => self.m.kargs.get(&(id, i.a)).copied(),
+                };
+                j.and_then(|j| self.m.params.get(j as usize)).is_some_and(|&(_, m)| m.is_agg())
+            }
             O::Bin if Op::of(u32::from(i.sub)) == Op::Add => (self.safe(i.a) && self.konst(i.b).is_some()) || (self.safe(i.b) && self.konst(i.a).is_some()),
             _ => false,
         }

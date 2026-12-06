@@ -15,6 +15,11 @@ pub mod label_leaves_w8;
 /// (`delta_wasm`, decision 0753).
 #[cfg(target_arch = "aarch64")]
 pub mod delta;
+/// Hardware SVE2 delta-executor kernels (8 lanes: predicated `ld1w`/`st1w` gathers/scatters, masked
+/// loads/stores, `cnt z.s`), compiled on Linux aarch64 where non-streaming SVE2 exists (zero macOS
+/// compile cost) and runtime-dispatched via `rerail_ukl_lanes::sve2::available()`.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub mod delta_sve2;
 #[cfg(target_arch = "x86_64")]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
@@ -62,10 +67,40 @@ pub type Kernel = unsafe fn(*const *const u8, &Launch);
 
 /// Kernel `k` over `groups` groups of `block` threads (1-D), `argv` its arguments (each the address of its bytes).
 ///
+/// Phase 5 (E12): large launches (`groups >= 256` on non-WASM hosts) fan workgroups across CPU cores via
+/// `std::thread::scope`, matching `compute_kernel_cpu`'s independent-workgroup execution model while keeping
+/// zero thread-spawn overhead for small grids.
+///
 /// # Safety
 ///
-/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes.
+/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes, and `k`'s workgroups are
+/// safe to run concurrently across threads (as UKL GPU workgroups are).
 pub unsafe fn launch(k: Kernel, argv: &[*const u8], groups: u32, block: u32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if groups >= 256 {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min((groups / 128) as usize);
+        if threads > 1 {
+            let ptr = argv.as_ptr() as usize;
+            let chunk = groups.div_ceil(threads as u32);
+            std::thread::scope(|s| {
+                for t in 0..threads as u32 {
+                    let lo = t.saturating_mul(chunk);
+                    let hi = (lo.saturating_add(chunk)).min(groups);
+                    if lo >= hi {
+                        break;
+                    }
+                    s.spawn(move || {
+                        let ap = ptr as *const *const u8;
+                        for g in lo..hi {
+                            let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
+                            unsafe { k(ap, &l) };
+                        }
+                    });
+                }
+            });
+            return;
+        }
+    }
     for g in 0..groups {
         let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
         unsafe { k(argv.as_ptr(), &l) };
@@ -114,6 +149,10 @@ pub fn cpu_group() -> u32 {
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
 #[cfg(target_arch = "aarch64")]
 fn delta_set() -> Option<DeltaSet> {
+    #[cfg(target_os = "linux")]
+    if rerail_ukl_lanes::sve2::available() {
+        return Some((&delta_sve2::PROGRAMS, delta_sve2::kernels));
+    }
     Some((&delta::PROGRAMS, delta::kernels))
 }
 #[cfg(target_arch = "x86_64")]
@@ -163,6 +202,8 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     }
     #[cfg(target_arch = "x86_64")]
     if d == LABEL_PASSES_16 {
+        // Post-E11 live EPYC 9R45 measurement: AVX-512 w16 jumped 3.56x (55.5 -> 197.2 Mnodes/s on
+        // records), beating AVX2 w8 (158.6 Mnodes/s), so AVX-512 w16 is preferred again on AVX-512 CPUs.
         if x86::avx512() {
             out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
         } else if x86::avx2() {

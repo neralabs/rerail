@@ -269,6 +269,60 @@ fn contiguous(at: &[u32]) -> Option<u32> {
     at[j..].iter().enumerate().all(|(x, &v)| v.wrapping_sub(lo) as usize == j + x).then_some(lo)
 }
 
+/// `no_std` x86-64 CPUID + XGETBV feature cache (used by `col::unpack_bits` and `order::first_print`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod cpu {
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    const INIT: u8 = 1;
+    const AVX2: u8 = 2;
+    const AVX512: u8 = 4;
+    static FLAGS: AtomicU8 = AtomicU8::new(0);
+
+    #[cold]
+    fn detect() -> u8 {
+        use core::arch::x86_64::{__cpuid_count, _xgetbv};
+        let mut f = INIT;
+        let max_leaf = __cpuid_count(0, 0).eax;
+        if max_leaf >= 7 {
+            let l1 = __cpuid_count(1, 0);
+            let osxsave = (l1.ecx & (1 << 27)) != 0;
+            let avx = (l1.ecx & (1 << 28)) != 0;
+            if osxsave && avx {
+                let xcr0 = unsafe { _xgetbv(0) };
+                let ymm = (xcr0 & 0x6) == 0x6;
+                let zmm = (xcr0 & 0xE6) == 0xE6;
+                let l7 = __cpuid_count(7, 0);
+                if ymm && (l7.ebx & (1 << 5)) != 0 {
+                    f |= AVX2;
+                }
+                // AVX-512F (bit 16) + AVX-512BW (bit 30)
+                if zmm && (l7.ebx & ((1 << 16) | (1 << 30))) == ((1 << 16) | (1 << 30)) {
+                    f |= AVX512;
+                }
+            }
+        }
+        FLAGS.store(f, Ordering::Relaxed);
+        f
+    }
+
+    #[inline(always)]
+    fn flags() -> u8 {
+        let f = FLAGS.load(Ordering::Relaxed);
+        if f != 0 { f } else { detect() }
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_avx2() -> bool {
+        (flags() & AVX2) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_avx512() -> bool {
+        (flags() & AVX512) != 0
+    }
+}
+
 /// Packed values `lo..lo + out.len()` (each `bits` wide, plus `base`) into `out`, in order: the bit position stepped,
 /// not multiplied a value, two words read a value as `rd` reads them.
 #[inline(always)]
@@ -276,9 +330,433 @@ fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [
     unpack_bits(words, lo * bits as usize, bits, mask, base, out);
 }
 
-/// `unpack` from bit `bit` on.
+/// Phase 6 (E14): SIMD-accelerated `unpack_bits` across NEON, runtime AVX-512F, and runtime AVX2
+/// (`no_std`, zero deps):
+/// - Byte-aligned `bits` in `{8, 16, 32, 64}`: direct SIMD widening + `base` add (zero bit-shifts).
+/// - Packed `1..=14` bits: 4 values extracted from 1 unaligned `u64` load into SIMD lanes.
+/// - Packed `15..=28` bits: 2 values extracted from 1 unaligned `u64` load into SIMD lanes.
+/// - Packed `29..=57` bits: 1 unaligned `u64` load per value (zero cross-word merge).
+/// - `58..=64` (unaligned) or big-endian: two-word scalar fallback.
 #[inline]
 fn unpack_bits(words: &[u64], bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+    let n = out.len();
+    if n == 0 {
+        return;
+    }
+    if bits == 0 {
+        out.fill(base);
+        return;
+    }
+
+    #[cfg(target_endian = "little")]
+    {
+        let bp = words.as_ptr().cast::<u8>();
+        let mut i = 0usize;
+        let mut bpos = bit;
+
+        // 1. Byte-aligned fast paths (bits = 8, 16, 32, 64 when bit & 7 == 0).
+        if (bpos & 7) == 0 && matches!(bits, 8 | 16 | 32 | 64) {
+            let p = unsafe { bp.add(bpos >> 3) };
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                use core::arch::aarch64::*;
+                let vb = vdupq_n_s64(base);
+                let op = out.as_mut_ptr();
+                match bits {
+                    8 => {
+                        while i + 8 <= n {
+                            let u8s = vld1_u8(p.add(i));
+                            let u16s = vmovl_u8(u8s);
+                            let u32_lo = vmovl_u16(vget_low_u16(u16s));
+                            let u32_hi = vmovl_u16(vget_high_u16(u16s));
+                            vst1q_s64(op.add(i), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_lo))), vb));
+                            vst1q_s64(op.add(i + 2), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_lo)), vb));
+                            vst1q_s64(op.add(i + 4), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_hi))), vb));
+                            vst1q_s64(op.add(i + 6), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_hi)), vb));
+                            i += 8;
+                        }
+                        while i < n {
+                            *op.add(i) = base.wrapping_add(i64::from(*p.add(i)));
+                            i += 1;
+                        }
+                        return;
+                    }
+                    16 => {
+                        while i + 8 <= n {
+                            let u16s = vld1q_u16(p.add(i * 2).cast());
+                            let u32_lo = vmovl_u16(vget_low_u16(u16s));
+                            let u32_hi = vmovl_u16(vget_high_u16(u16s));
+                            vst1q_s64(op.add(i), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_lo))), vb));
+                            vst1q_s64(op.add(i + 2), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_lo)), vb));
+                            vst1q_s64(op.add(i + 4), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_hi))), vb));
+                            vst1q_s64(op.add(i + 6), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_hi)), vb));
+                            i += 8;
+                        }
+                        while i < n {
+                            *op.add(i) = base.wrapping_add(i64::from((p.add(i * 2) as *const u16).read_unaligned()));
+                            i += 1;
+                        }
+                        return;
+                    }
+                    32 => {
+                        while i + 8 <= n {
+                            let u32_lo = vld1q_u32(p.add(i * 4).cast());
+                            let u32_hi = vld1q_u32(p.add((i + 4) * 4).cast());
+                            vst1q_s64(op.add(i), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_lo))), vb));
+                            vst1q_s64(op.add(i + 2), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_lo)), vb));
+                            vst1q_s64(op.add(i + 4), vaddq_s64(vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(u32_hi))), vb));
+                            vst1q_s64(op.add(i + 6), vaddq_s64(vreinterpretq_s64_u64(vmovl_high_u32(u32_hi)), vb));
+                            i += 8;
+                        }
+                        while i < n {
+                            *op.add(i) = base.wrapping_add(i64::from((p.add(i * 4) as *const u32).read_unaligned()));
+                            i += 1;
+                        }
+                        return;
+                    }
+                    64 => {
+                        while i + 4 <= n {
+                            let a0 = vld1q_s64(p.add(i * 8).cast());
+                            let a1 = vld1q_s64(p.add((i + 2) * 8).cast());
+                            vst1q_s64(op.add(i), vaddq_s64(a0, vb));
+                            vst1q_s64(op.add(i + 2), vaddq_s64(a1, vb));
+                            i += 4;
+                        }
+                        while i < n {
+                            *op.add(i) = base.wrapping_add((p.add(i * 8) as *const i64).read_unaligned());
+                            i += 1;
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if n >= 8 && cpu::has_avx512() {
+                    #[target_feature(enable = "avx512f")]
+                    unsafe fn avx512_aligned(p: *const u8, bits: u32, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let vb = _mm512_set1_epi64(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            match bits {
+                                8 => {
+                                    while i + 8 <= n {
+                                        let v = _mm_loadl_epi64(p.add(i).cast());
+                                        _mm512_storeu_si512(op.add(i).cast(), _mm512_add_epi64(_mm512_cvtepu8_epi64(v), vb));
+                                        i += 8;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from(*p.add(i))); i += 1; }
+                                }
+                                16 => {
+                                    while i + 8 <= n {
+                                        let v = _mm_loadu_si128(p.add(i * 2).cast());
+                                        _mm512_storeu_si512(op.add(i).cast(), _mm512_add_epi64(_mm512_cvtepu16_epi64(v), vb));
+                                        i += 8;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from((p.add(i * 2) as *const u16).read_unaligned())); i += 1; }
+                                }
+                                32 => {
+                                    while i + 8 <= n {
+                                        let v = _mm256_loadu_si256(p.add(i * 4).cast());
+                                        _mm512_storeu_si512(op.add(i).cast(), _mm512_add_epi64(_mm512_cvtepu32_epi64(v), vb));
+                                        i += 8;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from((p.add(i * 4) as *const u32).read_unaligned())); i += 1; }
+                                }
+                                _ => {
+                                    while i + 8 <= n {
+                                        let v = _mm512_loadu_si512(p.add(i * 8).cast());
+                                        _mm512_storeu_si512(op.add(i).cast(), _mm512_add_epi64(v, vb));
+                                        i += 8;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add((p.add(i * 8) as *const i64).read_unaligned()); i += 1; }
+                                }
+                            }
+                        }
+                    }
+                    unsafe { avx512_aligned(p, bits, base, out) };
+                    return;
+                }
+                if n >= 4 && cpu::has_avx2() {
+                    #[target_feature(enable = "avx2")]
+                    unsafe fn avx2_aligned(p: *const u8, bits: u32, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let vb = _mm256_set1_epi64x(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            match bits {
+                                8 => {
+                                    while i + 4 <= n {
+                                        let v = _mm_cvtsi32_si128((p.add(i) as *const i32).read_unaligned());
+                                        _mm256_storeu_si256(op.add(i).cast(), _mm256_add_epi64(_mm256_cvtepu8_epi64(v), vb));
+                                        i += 4;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from(*p.add(i))); i += 1; }
+                                }
+                                16 => {
+                                    while i + 4 <= n {
+                                        let v = _mm_loadl_epi64(p.add(i * 2).cast());
+                                        _mm256_storeu_si256(op.add(i).cast(), _mm256_add_epi64(_mm256_cvtepu16_epi64(v), vb));
+                                        i += 4;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from((p.add(i * 2) as *const u16).read_unaligned())); i += 1; }
+                                }
+                                32 => {
+                                    while i + 4 <= n {
+                                        let v = _mm_loadu_si128(p.add(i * 4).cast());
+                                        _mm256_storeu_si256(op.add(i).cast(), _mm256_add_epi64(_mm256_cvtepu32_epi64(v), vb));
+                                        i += 4;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add(i64::from((p.add(i * 4) as *const u32).read_unaligned())); i += 1; }
+                                }
+                                _ => {
+                                    while i + 4 <= n {
+                                        let v = _mm256_loadu_si256(p.add(i * 8).cast());
+                                        _mm256_storeu_si256(op.add(i).cast(), _mm256_add_epi64(v, vb));
+                                        i += 4;
+                                    }
+                                    while i < n { *op.add(i) = base.wrapping_add((p.add(i * 8) as *const i64).read_unaligned()); i += 1; }
+                                }
+                            }
+                        }
+                    }
+                    unsafe { avx2_aligned(p, bits, base, out) };
+                    return;
+                }
+            }
+        }
+
+        // 2. Arbitrary packed bit widths `1..=14`: 4 consecutive values fit in 1 unaligned `u64` load
+        // (`(bpos & 7) + 4 * bits <= 7 + 56 = 63 <= 64`).
+        if bits <= 14 {
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                let bstep = bits as usize;
+                use core::arch::aarch64::*;
+                let op = out.as_mut_ptr();
+                let vmask = vdupq_n_u64(mask);
+                let vbase = vdupq_n_s64(base);
+                let sh01 = vld1q_s64([0i64, -(bits as i64)].as_ptr());
+                let sh23 = vld1q_s64([-2i64 * (bits as i64), -3i64 * (bits as i64)].as_ptr());
+                while i + 4 <= n {
+                    let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                    let vr = vdupq_n_u64(raw);
+                    let lo = vandq_u64(vshlq_u64(vr, sh01), vmask);
+                    let hi = vandq_u64(vshlq_u64(vr, sh23), vmask);
+                    vst1q_s64(op.add(i), vaddq_s64(vreinterpretq_s64_u64(lo), vbase));
+                    vst1q_s64(op.add(i + 2), vaddq_s64(vreinterpretq_s64_u64(hi), vbase));
+                    bpos += 4 * bstep;
+                    i += 4;
+                }
+                while i < n {
+                    let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                    *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                    bpos += bstep;
+                    i += 1;
+                }
+                return;
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if n >= 8 && cpu::has_avx512() {
+                    #[target_feature(enable = "avx512f")]
+                    unsafe fn avx512_p14(bp: *const u8, mut bpos: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let bstep = bits as usize;
+                        let sh = _mm512_set_epi64(
+                            3 * bits as i64, 2 * bits as i64, bits as i64, 0,
+                            3 * bits as i64, 2 * bits as i64, bits as i64, 0,
+                        );
+                        let vmask = _mm512_set1_epi64(mask as i64);
+                        let vbase = _mm512_set1_epi64(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            while i + 8 <= n {
+                                let r0 = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                let b1 = bpos + 4 * bstep;
+                                let r1 = (bp.add(b1 >> 3) as *const u64).read_unaligned() >> (b1 & 7);
+                                let v = _mm512_inserti64x4::<1>(
+                                    _mm512_castsi256_si512(_mm256_set1_epi64x(r0 as i64)),
+                                    _mm256_set1_epi64x(r1 as i64),
+                                );
+                                let res = _mm512_add_epi64(_mm512_and_si512(_mm512_srlv_epi64(v, sh), vmask), vbase);
+                                _mm512_storeu_si512(op.add(i).cast(), res);
+                                bpos += 8 * bstep;
+                                i += 8;
+                            }
+                            while i < n {
+                                let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                                bpos += bstep;
+                                i += 1;
+                            }
+                        }
+                    }
+                    unsafe { avx512_p14(bp, bpos, bits, mask, base, out) };
+                    return;
+                }
+                if n >= 4 && cpu::has_avx2() {
+                    #[target_feature(enable = "avx2")]
+                    unsafe fn avx2_p14(bp: *const u8, mut bpos: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let bstep = bits as usize;
+                        let sh = _mm256_set_epi64x(3 * bits as i64, 2 * bits as i64, bits as i64, 0);
+                        let vmask = _mm256_set1_epi64x(mask as i64);
+                        let vbase = _mm256_set1_epi64x(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            while i + 4 <= n {
+                                let r0 = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                let v = _mm256_set1_epi64x(r0 as i64);
+                                let res = _mm256_add_epi64(_mm256_and_si256(_mm256_srlv_epi64(v, sh), vmask), vbase);
+                                _mm256_storeu_si256(op.add(i).cast(), res);
+                                bpos += 4 * bstep;
+                                i += 4;
+                            }
+                            while i < n {
+                                let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                                bpos += bstep;
+                                i += 1;
+                            }
+                        }
+                    }
+                    unsafe { avx2_p14(bp, bpos, bits, mask, base, out) };
+                    return;
+                }
+            }
+        }
+
+        // 3. Arbitrary packed bit widths `15..=28`: 2 consecutive values fit in 1 unaligned `u64` load.
+        if bits <= 28 {
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                let bstep = bits as usize;
+                use core::arch::aarch64::*;
+                let op = out.as_mut_ptr();
+                let vmask = vdupq_n_u64(mask);
+                let vbase = vdupq_n_s64(base);
+                let sh01 = vld1q_s64([0i64, -(bits as i64)].as_ptr());
+                while i + 4 <= n {
+                    let r0 = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                    let b1 = bpos + 2 * bstep;
+                    let r1 = (bp.add(b1 >> 3) as *const u64).read_unaligned() >> (b1 & 7);
+                    let v0 = vandq_u64(vshlq_u64(vdupq_n_u64(r0), sh01), vmask);
+                    let v1 = vandq_u64(vshlq_u64(vdupq_n_u64(r1), sh01), vmask);
+                    vst1q_s64(op.add(i), vaddq_s64(vreinterpretq_s64_u64(v0), vbase));
+                    vst1q_s64(op.add(i + 2), vaddq_s64(vreinterpretq_s64_u64(v1), vbase));
+                    bpos += 4 * bstep;
+                    i += 4;
+                }
+                while i < n {
+                    let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                    *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                    bpos += bstep;
+                    i += 1;
+                }
+                return;
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if n >= 8 && cpu::has_avx512() {
+                    #[target_feature(enable = "avx512f")]
+                    unsafe fn avx512_p28(bp: *const u8, mut bpos: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let bstep = bits as usize;
+                        let sh = _mm512_set_epi64(bits as i64, 0, bits as i64, 0, bits as i64, 0, bits as i64, 0);
+                        let vmask = _mm512_set1_epi64(mask as i64);
+                        let vbase = _mm512_set1_epi64(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            while i + 8 <= n {
+                                let r0 = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                let b1 = bpos + 2 * bstep;
+                                let r1 = (bp.add(b1 >> 3) as *const u64).read_unaligned() >> (b1 & 7);
+                                let b2 = bpos + 4 * bstep;
+                                let r2 = (bp.add(b2 >> 3) as *const u64).read_unaligned() >> (b2 & 7);
+                                let b3 = bpos + 6 * bstep;
+                                let r3 = (bp.add(b3 >> 3) as *const u64).read_unaligned() >> (b3 & 7);
+                                let v = _mm512_set_epi64(r3 as i64, r3 as i64, r2 as i64, r2 as i64, r1 as i64, r1 as i64, r0 as i64, r0 as i64);
+                                let res = _mm512_add_epi64(_mm512_and_si512(_mm512_srlv_epi64(v, sh), vmask), vbase);
+                                _mm512_storeu_si512(op.add(i).cast(), res);
+                                bpos += 8 * bstep;
+                                i += 8;
+                            }
+                            while i < n {
+                                let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                                bpos += bstep;
+                                i += 1;
+                            }
+                        }
+                    }
+                    unsafe { avx512_p28(bp, bpos, bits, mask, base, out) };
+                    return;
+                }
+                if n >= 4 && cpu::has_avx2() {
+                    #[target_feature(enable = "avx2")]
+                    unsafe fn avx2_p28(bp: *const u8, mut bpos: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+                        use core::arch::x86_64::*;
+                        let n = out.len();
+                        let op = out.as_mut_ptr();
+                        let bstep = bits as usize;
+                        let sh = _mm256_set_epi64x(bits as i64, 0, bits as i64, 0);
+                        let vmask = _mm256_set1_epi64x(mask as i64);
+                        let vbase = _mm256_set1_epi64x(base);
+                        let mut i = 0usize;
+                        unsafe {
+                            while i + 4 <= n {
+                                let r0 = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                let b1 = bpos + 2 * bstep;
+                                let r1 = (bp.add(b1 >> 3) as *const u64).read_unaligned() >> (b1 & 7);
+                                let v = _mm256_set_epi64x(r1 as i64, r1 as i64, r0 as i64, r0 as i64);
+                                let res = _mm256_add_epi64(_mm256_and_si256(_mm256_srlv_epi64(v, sh), vmask), vbase);
+                                _mm256_storeu_si256(op.add(i).cast(), res);
+                                bpos += 4 * bstep;
+                                i += 4;
+                            }
+                            while i < n {
+                                let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                                *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                                bpos += bstep;
+                                i += 1;
+                            }
+                        }
+                    }
+                    unsafe { avx2_p28(bp, bpos, bits, mask, base, out) };
+                    return;
+                }
+            }
+        }
+
+        // 4. `bits <= 57`: single unaligned `u64` load per value (zero cross-word merge).
+        if bits <= 57 {
+            let bstep = bits as usize;
+            let op = out.as_mut_ptr();
+            unsafe {
+                while i < n {
+                    let raw = (bp.add(bpos >> 3) as *const u64).read_unaligned() >> (bpos & 7);
+                    *op.add(i) = base.wrapping_add((raw & mask) as i64);
+                    bpos += bstep;
+                    i += 1;
+                }
+            }
+            return;
+        }
+    }
+
     let mut bit = bit;
     for o in out.iter_mut() {
         let (w, sh) = (bit >> 6, (bit & 63) as u32);
@@ -737,6 +1215,65 @@ impl Dec<'_> {
                 let a = search(lo, hi, key, |i| self.on_line(i));
                 if a == hi || self.on_line(a) != key { (a, a) } else { (a, upper_from(a, hi, key, |i| self.on_line(i))) }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unpack_tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    fn unpack_scalar_ref(words: &[u64], mut bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+        for o in out.iter_mut() {
+            let (w, sh) = (bit >> 6, (bit & 63) as u32);
+            let (a, b) = (words[w], words[w + 1]);
+            *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
+            bit += bits as usize;
+        }
+    }
+
+    #[test]
+    fn simd_unpack_bits_matches_scalar_all_widths_and_bench() {
+        // Deterministic pseudo-random packed bit stream with trailing spare word.
+        let n_words = 2048usize;
+        let words: std::vec::Vec<u64> = (0..n_words)
+            .map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_1234_5678)
+            .collect();
+        for bits in 0u32..=64 {
+            let mask = if bits == 0 { 0 } else if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            for &bit_off in &[0usize, 1, 3, 7, 8, 13, 31, 63] {
+                for &len in &[0usize, 1, 3, 4, 7, 8, 15, 16, 33, 129] {
+                    let base = if (bits + len as u32) & 1 == 0 { -1_000_000_007i64 } else { 42i64 };
+                    let mut got = vec![0i64; len];
+                    let mut want = vec![0i64; len];
+                    unpack_bits(&words, bit_off, bits, mask, base, &mut got);
+                    unpack_scalar_ref(&words, bit_off, bits, mask, base, &mut want);
+                    assert_eq!(got, want, "unpack_bits mismatch bits={bits} off={bit_off} len={len}");
+                }
+            }
+        }
+        // Benchmark 1024-row unpack across representative widths (8, 12, 16, 20, 32).
+        for &bits in &[8u32, 12, 16, 20, 32] {
+            let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let mut out = vec![0i64; 1024];
+            let iters = 20_000usize;
+            let t0 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_scalar_ref(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_sc = t0.elapsed().as_secs_f64();
+            let t1 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_bits(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_hw = t1.elapsed().as_secs_f64();
+            let gv_sc = (1024.0 * iters as f64) / dt_sc / 1e9;
+            let gv_hw = (1024.0 * iters as f64) / dt_hw / 1e9;
+            std::eprintln!("BENCH [E14 IntCol unpack_bits {bits:2}b] hw={gv_hw:.2} Gvals/s vs scalar={gv_sc:.2} Gvals/s ({:.2}x)", dt_sc / dt_hw);
         }
     }
 }

@@ -1,7 +1,7 @@
 //! `parent_step` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -168,6 +168,21 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -181,7 +196,12 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-unsafe fn b1_clif_f16_get(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<2>) -> R<4> {
+unsafe extern "C" fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k_0: uint32x4_t, k_1: uint32x4_t, a3: u32, a4_0: uint32x4_t, a4_1: uint32x4_t) -> R<4> {
+	let k = R([k_0, k_1]);
+	let a4 = R([a4_0, a4_1]);
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	let mut v8: R<2>;
 	let mut v23: u64;
 	let mut v34: u32;
@@ -556,6 +576,7 @@ unsafe fn b1_clif_f16_get(cx: Cx, k: R<2>, a0: u64, a1: u64, a2: u64, a3: u32, a
 
 /// `parent_step`'s chunk of some lanes.
 unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<2>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -660,7 +681,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
 			v60 = any(&v59);
 			if v60 {
 				v63 = sub_r(v48, splat(1u32 as u32));
-				v64 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(8704), ..cx }, v59, v5, v6, v5, 0u32, v63);
+				v64 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v59[0], v59[1], 0u32, v63[0], v63[1]);
 				v67 = eq64(and_r(v64, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v68 = and_r(v59, v67);
 				v70 = bsl_w(v68, cat_w(v63, R([vdupq_n_u32(0); 2])), splat64(v58 as u64));
@@ -717,6 +738,7 @@ unsafe fn b0_parent_step_p(cx: Cx, k: R<2>) {
 
 /// `parent_step`'s chunk of every lane.
 unsafe fn b0_parent_step_f(cx: Cx) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v4: R<2>;
 	let mut v5: u64;
 	let mut v6: u64;
@@ -819,7 +841,7 @@ unsafe fn b0_parent_step_f(cx: Cx) {
 			v59 = any(&v58);
 			if v59 {
 				v62 = sub_r(v48, splat(1u32 as u32));
-				v63 = b1_clif_f16_get(Cx { fp: cx.fp.wrapping_add(8704), ..cx }, v58, v5, v6, v5, 0u32, v62);
+				v63 = b1_clif_f16_get(cx, fp.wrapping_add(8704), v58[0], v58[1], 0u32, v62[0], v62[1]);
 				v66 = eq64(and_r(v63, splat64(1u64 as u64)), splat64(0u64 as u64));
 				v67 = and_r(v58, v66);
 				v69 = bsl_w(v67, cat_w(v62, R([vdupq_n_u32(0); 2])), splat64(v57 as u64));

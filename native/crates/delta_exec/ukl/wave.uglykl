@@ -790,7 +790,7 @@ UKL_INLINE void wv_below(Xt x, UKL_PRIVATE Probe* p, uint32_t e, uint32_t own) {
 // after state's ids past the before state's) then each gone (−1: each id a member above the before state kills, at the
 // lowest that does, or, when the after state's members do not reach the before state's head, the before state's ids
 // walked), an input's in the passes its sign and its chain's head take (`fx_wants`).
-UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
+UKL_LARGE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at) {
     uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), n = 0u;
     if (e == NONE) return 0u;
     if (st_side(x.ch, s) != CH_SIDE_CHANGE) {
@@ -1033,7 +1033,9 @@ UKL_INLINE uint32_t wv_xoutputs(Xt x, CBlk cands, uint32_t s, Blk out, uint32_t 
 
 // Tuple `i`'s outputs under kernel `k` at step `s`: their count, or (`out` not 0) each written from tuple place `at`
 // of `out`. A chain's end carried on is its one output, unchanged.
-UKL_INLINE uint32_t wv_outputs(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, CBlk cands, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t k, Blk out, uint32_t at) {
+// A call (`UKL_LARGE`), as `wv_xwalk` is: inlined at `wv_bound`'s three sites they made it 4 MB of source, and NVRTC did
+// not finish the module in 18 minutes.
+UKL_LARGE uint32_t wv_outputs(DT t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, CBlk cands, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t k, Blk out, uint32_t at) {
     if (wv_is_end(st_op(ch, s))) {
         if (out != 0) wv_put(fin, i, out, at, 1, NONE, 0u);
         return 1u;

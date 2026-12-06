@@ -29,17 +29,21 @@ pub fn is_tape_pred(name: &str) -> bool {
             | "within"
             | "precedes"
             | "split_dot"
-            | "host_node"
     ) || is_transduced_ks_pred(name)
 }
 
-/// Checks if a `guest_of` atom is purely negated with wild host (`!guest_of(n, _)`), which `DocTape::is_guest`
-/// answers directly in O(1) without reading `guest_of` as a relation (avoiding any `rr_embed_req` cycle!).
+/// Checks if a `guest_of` or `host_node` atom is purely negated with wild host (`!guest_of(n, _)` / `!host_node(n, _)`),
+/// which `DocTape::is_guest` answers directly in O(1) without reading it as an external relation.
 fn is_neg_guest_check(v: &Version, a: AtomRef<'_>) -> bool {
     a.neg()
-        && v.rel_name(a.rel()) == "guest_of"
+        && matches!(v.rel_name(a.rel()), "guest_of" | "host_node")
         && a.args().count() == 2
         && matches!(a.args().nth(1), Some(TermRef::Wild))
+}
+
+/// Returns true if `r` positively reads `host_node` (only holds on guest documents, empty on host documents).
+fn rule_reads_pos_host_node(v: &Version, r: RuleRef<'_>) -> bool {
+    r.body().any(|l| matches!(l.view(), Lit::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "host_node"))
 }
 
 /// Transduced kind-set predicates (`rr_near_child_*`, `rr_inside_*`, `rr_has_*`, `rr_nearest_*`).
@@ -240,6 +244,9 @@ fn rule_supported(v: &Version, r: RuleRef<'_>, kind_sets: &FxHashMap<String, Vec
                     return false;
                 }
                 let name = v.rel_name(a.rel());
+                if name == "ann_host" || (name == "host_node" && !is_neg_guest_check(v, a)) {
+                    return false;
+                }
                 if is_transduced_ks_pred(name) && resolve_transduced_ks(name, kind_sets).is_none() {
                     return false;
                 }
@@ -595,6 +602,11 @@ pub fn discover_per_file_cones(
             || requests.contains(name)
             || crate::code_rule_dsl::logic::rr::is_request(name)
             || crate::code_rule_dsl::typing::file_local::POSITIONS.contains(&name)
+            // Phase/stage inputs (`phase__rel`, e.g., an asked phase's `q__ask_in`) are keyed per-file in the corpus
+            // memo (`by_path`/`by_key`, decision 0705) by how their Datalog rules join `doc`/keys, and in asked phases
+            // partition round-2 partial hits from held non-ask relations. Absorbing them into a `.form` replaces the
+            // join with `!phase__rel(_, _)`, downgrading memo keying to `All` and breaking partial hits.
+            || name.contains("__")
             || name.contains("ann_host")
             || name.contains("ann_parse")
             || name.starts_with("rr_embed_")
@@ -799,6 +811,14 @@ pub fn discover_per_file_cones(
     };
 
     let diag = std::env::var_os("RERAIL_CONE_VM_PROF").is_some();
+    // Inside a guest/annotation context subprogram (`ann_start` / `pt_hstart` are `.from python ...` inputs), positive
+    // `host_node` rules are active and must never be skipped. On host programs, a relation with host rules plus a
+    // secondary `host_node(...)` rule (e.g. `wstart` in `scopes.rerail`) keeps its host rules in `cone_vm`, while
+    // relations defined *solely* by `ann_host` or `host_node` (e.g. `pt_hstart`, `pt_whost`, `ann_start`) are rejected.
+    let is_guest_program = inputs.contains("ann_start") || inputs.contains("pt_hstart");
+    let skip_secondary_guest_rule = |rs: &[RuleRef<'_>], rule: RuleRef<'_>| -> bool {
+        !is_guest_program && rule_reads_pos_host_node(v, rule) && rs.iter().any(|other| !rule_reads_pos_host_node(v, *other))
+    };
     // Pass 1: Identify every SCC whose relations are individually per-file & compilable.
     // `staged` / `cross_file` relations are admitted ONLY when they carry a `node`/`doc` column and every rule
     // defining them is strictly doc-anchored (`is_doc_local_rule`), pulling doc-local staged exits like
@@ -847,9 +867,16 @@ pub fn discover_per_file_cones(
                 } else if let Some(rs) = rules_by_head.get(&r) {
                     if rs.is_empty() {
                         Some("no_rules".into())
-                    } else if let Some(bad) = rs.iter().find(|rule| !rule_supported(v, **rule, &kind_sets)) {
+                    } else if let Some(bad) = rs
+                        .iter()
+                        .find(|rule| !skip_secondary_guest_rule(rs, **rule) && !rule_supported(v, **rule, &kind_sets))
+                    {
                         Some(format!("rule_unsupported({})", v.show_rule(*bad)))
-                    } else if is_scf && !rs.iter().all(|rule| is_doc_local_rule(v, *rule, &doc_pins, &is_global_const)) {
+                    } else if is_scf
+                        && !rs
+                            .iter()
+                            .all(|rule| skip_secondary_guest_rule(rs, *rule) || is_doc_local_rule(v, *rule, &doc_pins, &is_global_const))
+                    {
                         Some("staged_not_doc_local".into())
                     } else {
                         None
@@ -885,13 +912,16 @@ pub fn discover_per_file_cones(
                 continue;
             }
             let ok = scc.iter().all(|&r| {
-                rules_by_head.get(&r).into_iter().flatten().all(|rule| {
+                let rs = rules_by_head.get(&r).map(Vec::as_slice).unwrap_or(&[]);
+                rs.iter().all(|rule| {
+                    if skip_secondary_guest_rule(rs, *rule) {
+                        return true;
+                    }
                     let reads_ok = rule.reads().all(|a| {
                         let dep = a.rel();
                         let dname = v.rel_name(dep);
                         eligible_rel.contains(&dep)
                             || allowed_external_base(dname)
-                            || dname == "ann_host"
                             || is_neg_guest_check(v, a)
                     });
                     if !reads_ok {
@@ -914,7 +944,7 @@ pub fn discover_per_file_cones(
                                 .map(|a| v.rel_name(a.rel()))
                                 .filter(|dn| {
                                     let dep = v.find(dn).and_then(|x| v.rel_of(x));
-                                    !(dep.is_some_and(|d| eligible_rel.contains(&d)) || allowed_external_base(dn) || *dn == "ann_host")
+                                    !(dep.is_some_and(|d| eligible_rel.contains(&d)) || allowed_external_base(dn))
                                 })
                                 .collect();
                             eprintln!("[cone_vm diag] pass2 drop {name}: depends on {bad:?}");
@@ -1078,44 +1108,82 @@ pub fn discover_per_file_cones(
         None
     };
 
-    let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
-    let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
-    for r in v.rules() {
-        let h = r.head().rel();
-        if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
-            for a in r.reads() {
-                if eligible_rel.contains(&a.rel()) {
-                    if is_trivial_tape_alias(a.rel()) {
-                        outside_trivial.insert(a.rel());
-                    } else {
-                        read_by_outside.insert(a.rel());
+    // A `.form` exit whose ordering rule (`forms::ordering_rule`) binds neither a `node` column nor a declared `doc`
+    // column (`ProgramFields::docs`) cannot be located by `file_local::Locate`, which disables per-file memoization for
+    // the entire phase/program (e.g. `py_names`'s `obj_at(p: symbol, k: symbol)` and `attr_at(p: symbol, k: symbol)`).
+    // Iteratively peel any such candidate exit (with its SCC) out of `eligible_rel` so its rule stays in `v` for
+    // `Locate` to attach a document column while its located upstream dependencies remain inside `cone_vm`.
+    let doc_cols_v = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(v);
+    let has_doc_rel = v.decl_of("doc").is_some();
+    let has_form_location = |r: RelId| -> bool {
+        let name = v.rel_name(r);
+        if has_doc_rel && doc_cols_v.get(name).is_some_and(|ds| !ds.is_empty()) {
+            return true;
+        }
+        v.decl_of(name).is_some_and(|decl| decl.cols().any(|(_, t)| v.text(t) == "node"))
+    };
+    let scc_of: FxHashMap<RelId, usize> = strata
+        .sccs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, scc)| scc.iter().map(move |&r| (r, i)))
+        .collect();
+    let (read_by_outside, outside_trivial) = loop {
+        let mut read_by_outside: BTreeSet<RelId> = BTreeSet::new();
+        let mut outside_trivial: BTreeSet<RelId> = BTreeSet::new();
+        for r in v.rules() {
+            let h = r.head().rel();
+            if !eligible_rel.contains(&h) && live_outside.as_ref().is_none_or(|lo| lo.contains(&h)) {
+                for a in r.reads() {
+                    if eligible_rel.contains(&a.rel()) {
+                        if is_trivial_tape_alias(a.rel()) {
+                            outside_trivial.insert(a.rel());
+                        } else {
+                            read_by_outside.insert(a.rel());
+                        }
                     }
                 }
             }
         }
-    }
-    for n in &about.natives {
-        if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
-            for &dep in &n.reads {
-                if eligible_rel.contains(&dep) {
-                    if is_trivial_tape_alias(dep) {
-                        outside_trivial.insert(dep);
-                    } else {
-                        read_by_outside.insert(dep);
+        for n in &about.natives {
+            if !eligible_rel.contains(&n.rel) && live_outside.as_ref().is_none_or(|lo| lo.contains(&n.rel)) {
+                for &dep in &n.reads {
+                    if eligible_rel.contains(&dep) {
+                        if is_trivial_tape_alias(dep) {
+                            outside_trivial.insert(dep);
+                        } else {
+                            read_by_outside.insert(dep);
+                        }
                     }
                 }
             }
         }
-    }
-    for &o in &outputs {
-        if eligible_rel.contains(&o) {
-            if is_trivial_tape_alias(o) {
-                outside_trivial.insert(o);
+        for &o in &outputs {
+            if eligible_rel.contains(&o) {
+                if is_trivial_tape_alias(o) {
+                    outside_trivial.insert(o);
+                } else {
+                    read_by_outside.insert(o);
+                }
+            }
+        }
+        let unlocated_exits: Vec<RelId> = read_by_outside.iter().copied().filter(|&r| !has_form_location(r)).collect();
+        if unlocated_exits.is_empty() {
+            break (read_by_outside, outside_trivial);
+        }
+        for r in unlocated_exits {
+            if let Some(&si) = scc_of.get(&r) {
+                for &m in &strata.sccs[si] {
+                    eligible_rel.remove(&m);
+                }
             } else {
-                read_by_outside.insert(o);
+                eligible_rel.remove(&r);
             }
         }
-    }
+        if eligible_rel.len() < 3 {
+            return Vec::new();
+        }
+    };
     if read_by_outside.is_empty() {
         return Vec::new();
     }
@@ -1150,6 +1218,7 @@ pub fn discover_per_file_cones(
     let is_external_read = |name: &str| -> bool {
         !is_tape_pred(name)
             && name != "ann_host"
+            && name != "host_node"
             && name != "guest_of"
             && !(has_facts(name) && !rules_by_head.contains_key(&v.find(name).and_then(|a| v.rel_of(a)).unwrap_or(RelId(u32::MAX))))
     };
@@ -1164,6 +1233,9 @@ pub fn discover_per_file_cones(
                 continue;
             }
             for rule in rules_by_head.get(&r).into_iter().flatten() {
+                if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+                    continue;
+                }
                 for a in rule.reads() {
                     let dep = a.rel();
                     if live.contains(&dep) {
@@ -1212,6 +1284,9 @@ pub fn discover_per_file_cones(
         let mut ref_fact_names: BTreeSet<String> = BTreeSet::new();
         for &r in &live {
             for rule in rules_by_head.get(&r).into_iter().flatten() {
+                if !is_guest_program && rule_reads_pos_host_node(v, *rule) {
+                    continue;
+                }
                 for a in rule.reads() {
                     let dep = a.rel();
                     if !live.contains(&dep) {
@@ -1329,26 +1404,107 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             exit_idx: None,
         });
         rel_id_of.insert(ext_name.clone(), rid);
-        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col });
+        // Prove whether a global external (no `doc_col` / `node_col`) is ALWAYS read with a `Sym` column bound to
+        // `doc(_, p, _)` in the same rule (e.g. `py_names__reads_at(p, m)`, `py_names__asked_at(p, k)`).
+        let path_col: Option<usize> = if doc_col.is_none() && node_col.is_none() {
+            let mut cands: Vec<usize> = cols
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &ct)| (ct == ColType::Sym).then_some(i))
+                .collect();
+            let mut seen_read = false;
+            'rules: for &r in &disc.relations {
+                let rs = rules_by_head.get(&r).map(Vec::as_slice).unwrap_or(&[]);
+                for rule in rs {
+                    if rule_reads_pos_host_node(v, *rule) && rs.iter().any(|o| !rule_reads_pos_host_node(v, *o)) {
+                        continue;
+                    }
+                    let mut reads_ext = false;
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if v.rel_name(a.rel()) == ext_name => reads_ext = true,
+                            Lit::Agg { atom, .. } if v.rel_name(atom.rel()) == ext_name => {
+                                cands.clear();
+                                break 'rules;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !reads_ext {
+                        continue;
+                    }
+                    seen_read = true;
+                    let mut path_vars: FxHashSet<Slot> = FxHashSet::default();
+                    let mut eqs: Vec<(Slot, Slot)> = Vec::new();
+                    for l in rule.body() {
+                        match l.view() {
+                            Lit::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "doc" => {
+                                if let Some(TermRef::Var(s)) = a.args().nth(1) {
+                                    path_vars.insert(s);
+                                }
+                            }
+                            Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                                if let (Some(a), Some(b)) = (l.var(), r.var()) {
+                                    eqs.push((a, b));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    loop {
+                        let mut grew = false;
+                        for &(a, b) in &eqs {
+                            if path_vars.contains(&a) && path_vars.insert(b) {
+                                grew = true;
+                            } else if path_vars.contains(&b) && path_vars.insert(a) {
+                                grew = true;
+                            }
+                        }
+                        if !grew {
+                            break;
+                        }
+                    }
+                    for l in rule.body() {
+                        if let Lit::Atom(a) = l.view()
+                            && v.rel_name(a.rel()) == ext_name
+                        {
+                            let args: Vec<TermRef<'_>> = a.args().collect();
+                            cands.retain(|&ci| matches!(args.get(ci), Some(TermRef::Var(s)) if path_vars.contains(s)));
+                            if cands.is_empty() {
+                                break 'rules;
+                            }
+                        }
+                    }
+                }
+            }
+            if seen_read { cands.into_iter().next() } else { None }
+        } else {
+            None
+        };
+        externals.push(ExternalRead { rel_id: rid, name: ext_name.clone(), cols, doc_col, node_col, path_col });
     }
 
     // Register static fact tables referenced by cone rules.
     let mut fact_names: BTreeSet<String> = BTreeSet::new();
     for &r in &disc.relations {
         for rule in rules_by_head.get(&r).into_iter().flatten() {
+            if rule_reads_pos_host_node(v, *rule) {
+                continue;
+            }
             for a in rule.reads() {
                 let dep = a.rel();
                 if disc.relations.contains(&dep) {
                     continue;
                 }
                 let dn = v.rel_name(dep);
-                if is_tape_pred(dn) || dn == "ann_host" || dn == "guest_of" || rel_id_of.contains_key(dn) {
+                if is_tape_pred(dn) || dn == "ann_host" || dn == "host_node" || dn == "guest_of" || rel_id_of.contains_key(dn) {
                     continue;
                 }
                 fact_names.insert(dn.to_owned());
             }
         }
     }
+    let mut static_str_sets: FxHashMap<usize, Vec<String>> = FxHashMap::default();
     for fname in fact_names {
         let cols = decl_cols(&fname)?;
         let rid = rels.len();
@@ -1360,6 +1516,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             exit_idx: None,
         });
         rel_id_of.insert(fname.clone(), rid);
+        let is_str_set = cols.len() == 1 && cols[0] == ColType::Sym;
+        let mut set_strs: Vec<String> = Vec::new();
         let mut rows: Vec<Vec<i64>> = Vec::new();
         for f in v.all_facts() {
             if v.text(f.name()) != fname {
@@ -1369,13 +1527,22 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 let mut out = Vec::with_capacity(cols.len());
                 for (cell, &ct) in row.zip(&cols) {
                     match (cell, ct) {
-                        (Cell::Str(a), ColType::Sym) => out.push(i64::from(intern_const(v.text(a)))),
+                        (Cell::Str(a), ColType::Sym) => {
+                            let s = v.text(a);
+                            if is_str_set && set_strs.len() <= 64 {
+                                set_strs.push(s.to_owned());
+                            }
+                            out.push(i64::from(intern_const(s)));
+                        }
                         (Cell::Int(i), _) => out.push(i),
                         _ => out.push(0),
                     }
                 }
                 rows.push(out);
             }
+        }
+        if is_str_set && !set_strs.is_empty() && set_strs.len() <= 64 {
+            static_str_sets.insert(rid, set_strs);
         }
         static_facts.push(StaticFact { rel_id: rid, cols, rows });
     }
@@ -1456,9 +1623,9 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     };
 
     // Identify virtual `node_start` internal aliases: non-exit 2-col relations defined by a single rule
-    // `R(n, s) :- node(_, n, _, s, _)` (or a transitive 1-literal alias `R2(n, s) :- R(n, s)`), never read negatively
-    // or directly inside a `Lit::Agg`. Inlining these to `Op::NodeStart` avoids materializing millions of rows
-    // (e.g., `start(n, s)` / `rf_start(n, s)` across every node of every file!).
+    // `R(n, s) :- node(_, n, _, s, _), [doc_guards...]` (or a transitive 1-literal alias `R2(n, s) :- R(n, s)`),
+    // never read negatively or directly inside a `Lit::Agg`. Inlining these to `Op::NodeStart` avoids materializing
+    // millions of rows (e.g., `start(n, s)` / `rf_start(n, s)` — 8.96M rows / ~350 ms!).
     let mut forbidden_virtual: FxHashSet<usize> = FxHashSet::default();
     for &r in &disc.relations {
         for rule in rules_by_head.get(&r).into_iter().flatten() {
@@ -1479,7 +1646,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
         }
     }
-    let mut node_start_rels: FxHashSet<usize> = FxHashSet::default();
+    let mut node_start_rels: FxHashMap<usize, NodeStartGuard> = FxHashMap::default();
     let mut vs_changed = true;
     while vs_changed {
         vs_changed = false;
@@ -1489,7 +1656,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
             let r = scc[0];
             let rid = rel_id_of[v.rel_name(r)];
-            if rels[rid].is_exit || node_start_rels.contains(&rid) || forbidden_virtual.contains(&rid) {
+            if rels[rid].is_exit || node_start_rels.contains_key(&rid) || forbidden_virtual.contains(&rid) {
                 continue;
             }
             let Some(rs) = rules_by_head.get(&r) else { continue };
@@ -1505,7 +1672,30 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             if hn == hs {
                 continue;
             }
-            let body: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+            let mut guard = NodeStartGuard { max_doc_lt: i64::MAX, require_host: false };
+            let mut body: Vec<Lit<'_>> = Vec::new();
+            for l in rule.body() {
+                let lv = l.view();
+                match lv {
+                    Lit::Atom(a) if a.neg() && v.rel_name(a.rel()) == "guest_of" && is_neg_guest_check(v, a) => {
+                        guard.require_host = true;
+                    }
+                    Lit::Atom(a) if a.neg() && matches!(v.rel_name(a.rel()), "ann_host" | "host_node") => {
+                        // Already ignored on host batches in `plan_body`.
+                    }
+                    Lit::Cmp { l: lhs, op: CmpOp::Lt, r: TermRef::Int(lim) }
+                        if matches!(lhs, TermRef::Call(f, _) if v.text(f) == "doc") =>
+                    {
+                        guard.max_doc_lt = guard.max_doc_lt.min(lim);
+                    }
+                    Lit::Cmp { l: lhs, op: CmpOp::Le, r: TermRef::Int(lim) }
+                        if matches!(lhs, TermRef::Call(f, _) if v.text(f) == "doc") =>
+                    {
+                        guard.max_doc_lt = guard.max_doc_lt.min(lim.saturating_add(1));
+                    }
+                    _ => body.push(lv),
+                }
+            }
             if body.len() != 1 {
                 continue;
             }
@@ -1534,22 +1724,57 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 && aargs[1].var() == Some(hn)
                 && aargs[3].var() == Some(hs)
                 && unused_distinct(aargs[0], aargs[2], aargs[4]);
-            let is_alias = aargs.len() == 2
-                && aargs[0].var() == Some(hn)
-                && aargs[1].var() == Some(hs)
-                && rel_id_of.get(aname).is_some_and(|id| node_start_rels.contains(id));
-            if is_direct || is_alias {
-                node_start_rels.insert(rid);
+            let alias_guard = if aargs.len() == 2 && aargs[0].var() == Some(hn) && aargs[1].var() == Some(hs) {
+                rel_id_of.get(aname).and_then(|id| node_start_rels.get(id)).copied()
+            } else {
+                None
+            };
+            if is_direct {
+                node_start_rels.insert(rid, guard);
+                vs_changed = true;
+            } else if let Some(ag) = alias_guard {
+                node_start_rels.insert(
+                    rid,
+                    NodeStartGuard {
+                        max_doc_lt: guard.max_doc_lt.min(ag.max_doc_lt),
+                        require_host: guard.require_host || ag.require_host,
+                    },
+                );
                 vs_changed = true;
             }
         }
+    }
+
+    let mut is_global_ext = vec![false; rels.len()];
+    for ext in &externals {
+        if ext.doc_col.is_none() && ext.node_col.is_none() {
+            is_global_ext[ext.rel_id] = true;
+        }
+    }
+
+    // Static topological cardinality estimates (`1..=100`) per relation so `lit_cost` prefers starting joins from
+    // sparse relations (e.g., `first_for` ~15, `tp_owner` ~15) instead of identifier-sized relations (`nameref` ~80)!
+    let mut rel_est_card: Vec<u32> = vec![35; rels.len()];
+    for ext in &externals {
+        rel_est_card[ext.rel_id] = if matches!(
+            ext.name.as_str(),
+            "doc" | "pkg" | "unpackaged" | "tape_error" | "guest_of" | "references_given" | "references_include" | "references_exclude" | "references_sibling" | "references_field"
+        ) {
+            1
+        } else {
+            25
+        };
+    }
+    for sf in &static_facts {
+        rel_est_card[sf.rel_id] = (sf.rows.len() as u32).clamp(1, 30);
     }
 
     // 2. Compile each SCC into a `StratumPlan` (NonRecursive, Recursive, or Stage B KeyedWalk!).
     let mut strata_plans: Vec<StratumPlan> = Vec::with_capacity(cone_sccs.len());
     for scc in &cone_sccs {
         let scc_ids: Vec<usize> = scc.iter().map(|r| rel_id_of[v.rel_name(*r)]).collect();
-        if scc_ids.len() == 1 && node_start_rels.contains(&scc_ids[0]) {
+        if scc_ids.len() == 1 && node_start_rels.contains_key(&scc_ids[0]) {
+            rel_est_card[scc_ids[0]] = 95;
             continue;
         }
         let scc_set: FxHashSet<usize> = scc_ids.iter().copied().collect();
@@ -1557,6 +1782,9 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         let mut scc_rules: Vec<RuleRef<'_>> = Vec::new();
         for &r in scc {
             for rule in rules_by_head.get(&r).into_iter().flatten() {
+                if rule_reads_pos_host_node(v, *rule) {
+                    continue;
+                }
                 if !is_rec && rule.reads().any(|a| !a.neg() && scc.contains(&a.rel())) {
                     is_rec = true;
                 }
@@ -1564,14 +1792,85 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
         }
 
-        if !is_rec {
-            let mut compiled = Vec::with_capacity(scc_rules.len());
-            for rule in scc_rules {
-                if rule_reads_ann_host(v, rule) {
+        // Update static cardinality estimates for SCC heads from their non-recursive body literals.
+        for &r in scc {
+            let hrid = rel_id_of[v.rel_name(r)];
+            let mut max_c = 1u32;
+            for rule in rules_by_head.get(&r).into_iter().flatten() {
+                if rule_reads_pos_host_node(v, *rule) {
                     continue;
                 }
+                let mut rmin = 95u32;
+                for l in rule.body() {
+                    match l.view() {
+                        Lit::Atom(a) if !a.neg() => {
+                            let an = v.rel_name(a.rel());
+                            let c = match an {
+                                "kind" => match a.args().nth(1) {
+                                    Some(TermRef::Str(ka)) if v.text(ka) == "identifier" => 80,
+                                    Some(TermRef::Str(_)) => 15,
+                                    _ => 60,
+                                },
+                                "node" => 95,
+                                "field" | "child" => 55,
+                                "docof" | "within" | "precedes" | "text" | "node_order" | "split_dot" => 95,
+                                _ if is_transduced_ks_pred(an) => 95,
+                                _ => rel_id_of.get(an).map_or(35, |&id| {
+                                    if scc_set.contains(&id) { 95 } else if static_str_sets.contains_key(&id) { 18 } else { rel_est_card[id] }
+                                }),
+                            };
+                            rmin = rmin.min(c);
+                        }
+                        _ => {}
+                    }
+                }
+                max_c = max_c.max(rmin);
+            }
+            rel_est_card[hrid] = max_c.clamp(1, 95);
+        }
+
+        if !is_rec {
+            let active_rules: Vec<RuleRef<'_>> =
+                scc_rules.into_iter().filter(|r| !rule_reads_pos_host_node(v, *r)).collect();
+            // Identity-alias elimination: if a non-exit single-head SCC has exactly one active rule
+            // `A(v0, ..., vk) :- B(v0, ..., vk)` with identical column schema and no extra filters, alias
+            // `A` directly to `B` and skip materializing millions of copied rows (e.g., `wstart` <- `wstart_tape`)!
+            if scc_ids.len() == 1 && !rels[scc_ids[0]].is_exit && active_rules.len() == 1 {
+                let rid = scc_ids[0];
+                let rule = active_rules[0];
+                let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+                let mut hvars: Vec<Slot> = Vec::with_capacity(hargs.len());
+                let mut distinct_vars = true;
+                for t in &hargs {
+                    match t.var() {
+                        Some(s) if !hvars.contains(&s) => hvars.push(s),
+                        _ => {
+                            distinct_vars = false;
+                            break;
+                        }
+                    }
+                }
+                if distinct_vars {
+                    let body_lits: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+                    if body_lits.len() == 1
+                        && let Lit::Atom(a) = body_lits[0]
+                        && !a.neg()
+                        && let Some(&target_rid) = rel_id_of.get(v.rel_name(a.rel()))
+                        && target_rid != rid
+                        && !node_start_rels.contains_key(&target_rid)
+                        && rels[target_rid].cols == rels[rid].cols
+                        && a.args().count() == hvars.len()
+                        && a.args().zip(&hvars).all(|(arg, &hv)| arg.var() == Some(hv))
+                    {
+                        rel_id_of.insert(v.rel_name(scc[0]).to_owned(), target_rid);
+                        continue;
+                    }
+                }
+            }
+            let mut compiled = Vec::with_capacity(active_rules.len());
+            for rule in active_rules {
                 compiled.push(
-                    compile_rule(v, rule, &rels, &rel_id_of, &node_start_rels, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                    compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                         .map_err(|e| (Some(rule.head().rel()), e))?,
                 );
             }
@@ -1582,9 +1881,6 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         let mut seed_raw = Vec::new();
         let mut rec_raw = Vec::new();
         for rule in scc_rules {
-            if rule_reads_ann_host(v, rule) {
-                continue;
-            }
             if rule.reads().any(|a| !a.neg() && scc.contains(&a.rel())) {
                 rec_raw.push(rule);
             } else {
@@ -1600,7 +1896,10 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             &rec_raw,
             &rels,
             &rel_id_of,
+            &rel_est_card,
+            &static_str_sets,
             &node_start_rels,
+            &is_global_ext,
             &kind_sets_map,
             &mut tape_schema,
             &mut intern_const,
@@ -1614,14 +1913,14 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         let mut seed_rules = Vec::with_capacity(seed_raw.len());
         for rule in seed_raw {
             seed_rules.push(
-                compile_rule(v, rule, &rels, &rel_id_of, &node_start_rels, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                     .map_err(|e| (Some(rule.head().rel()), e))?,
             );
         }
         let mut rec_rules = Vec::with_capacity(rec_raw.len());
         for rule in rec_raw {
             rec_rules.push(
-                compile_rule(v, rule, &rels, &rel_id_of, &node_start_rels, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))
+                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))
                     .map_err(|e| (Some(rule.head().rel()), e))?,
             );
         }
@@ -1845,6 +2144,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         stratum_req_kinds,
         stratum_req_rels,
         dyn_matchers: std::sync::RwLock::new(FxHashMap::default()),
+        global_cache: std::sync::Mutex::new(Vec::new()),
+        worker_pool: std::sync::Mutex::new(Vec::new()),
         code_tables: std::sync::RwLock::new(Vec::new()),
     })
 }
@@ -1991,6 +2292,9 @@ fn compute_stratum_req_kinds(rels: &[RelMeta], strata: &[StratumPlan]) -> Vec<Ve
                     let mut s = BTreeSet::new();
                     s.insert(*kind_id);
                     Some(s)
+                }
+                Op::ScanInKs { kind_ids, .. } if !kind_ids.is_empty() && kind_ids.len() <= 8 => {
+                    Some(kind_ids.iter().copied().collect())
                 }
                 Op::ScanRel { rel_id, delta_only: false, .. }
                 | Op::ProbeRel { rel_id, delta_only: false, .. } => prov[*rel_id].clone(),
@@ -2171,8 +2475,10 @@ fn compute_stratum_req_kinds(rels: &[RelMeta], strata: &[StratumPlan]) -> Vec<Ve
         .collect()
 }
 
-fn rule_reads_ann_host(v: &Version, r: RuleRef<'_>) -> bool {
-    r.body().any(|l| matches!(l.view(), Lit::Atom(a) if !a.neg() && matches!(v.rel_name(a.rel()), "ann_host" | "host_node")))
+#[derive(Clone, Copy)]
+struct NodeStartGuard {
+    max_doc_lt: i64,
+    require_host: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2183,7 +2489,10 @@ fn try_compile_keyed_walk(
     rec_raw: &[RuleRef<'_>],
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashSet<usize>,
+    rel_est_card: &[u32],
+    static_str_sets: &FxHashMap<usize, Vec<String>>,
+    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    is_global_ext: &[bool],
     kind_sets_map: &FxHashMap<String, Vec<String>>,
     tape_schema: &mut TapeSchema,
     intern_const: &mut impl FnMut(&str) -> u32,
@@ -2287,7 +2596,7 @@ fn try_compile_keyed_walk(
     };
     let mut seed_rules = Vec::with_capacity(seed_raw.len());
     for &sr in seed_raw {
-        seed_rules.push(compile_rule(v, sr, rels, rel_id_of, node_start_rels, kind_sets_map, tape_schema, intern_const, None)?);
+        seed_rules.push(compile_rule(v, sr, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, kind_sets_map, tape_schema, intern_const, None)?);
     }
     Ok(Some(KeyedWalkPlan {
         walk_rel,
@@ -2816,7 +3125,10 @@ fn compile_rule(
     rule: RuleRef<'_>,
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashSet<usize>,
+    rel_est_card: &[u32],
+    static_str_sets: &FxHashMap<usize, Vec<String>>,
+    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    is_global_ext: &[bool],
     kind_sets_map: &FxHashMap<String, Vec<String>>,
     tape_schema: &mut TapeSchema,
     intern_const: &mut impl FnMut(&str) -> u32,
@@ -2871,13 +3183,26 @@ fn compile_rule(
     }
     let mut next_reg = reg_of.len() as u8;
 
+    let mut head_vars: FxHashSet<Slot> = FxHashSet::default();
+    for t in rule.head().args() {
+        collect_term_vars(t, &mut head_vars);
+    }
     let mut head_args = Vec::new();
     for t in rule.head().args() {
         let (e, _) = lower_term(v, t, &reg_of, &slot_ty, intern_const)?;
         head_args.push(e);
     }
+    let head_fast: Option<Vec<RegOrConst>> = head_args
+        .iter()
+        .map(|e| match e {
+            Expr::Reg(r) => Some(RegOrConst::Reg(*r)),
+            Expr::ConstInt(i) => Some(RegOrConst::Const(*i)),
+            Expr::ConstSym(s) => Some(RegOrConst::Const(i64::from(*s))),
+            _ => None,
+        })
+        .collect();
 
-    let ops = plan_body(v, &body, rels, rel_id_of, node_start_rels, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, None)
+    let ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, None)
         .map_err(|e| format!("{e} in rule: {}", v.show_rule(rule)))?;
 
     let mut delta_variants = Vec::new();
@@ -2888,23 +3213,33 @@ fn compile_rule(
                 && let Some(&rid) = rel_id_of.get(v.rel_name(a.rel()))
                 && scc.contains(&rid)
             {
-                let d_ops = plan_body(v, &body, rels, rel_id_of, node_start_rels, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, Some(bi))
+                let d_ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, Some(bi))
                     .map_err(|e| format!("{e} in delta rule: {}", v.show_rule(rule)))?;
                 delta_variants.push((rid, d_ops));
             }
         }
     }
 
-    Ok(RulePlan { head_rel, head_args, n_regs: next_reg as usize, ops, delta_variants })
+    Ok(RulePlan { head_rel, head_args, head_fast, n_regs: next_reg as usize, ops, delta_variants })
+}
+
+struct FusedKindSet {
+    node_slot: Slot,
+    names: Vec<String>,
+    has_ident: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn plan_body(
     v: &Version,
     body: &[Lit<'_>],
+    head_vars: &FxHashSet<Slot>,
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashSet<usize>,
+    rel_est_card: &[u32],
+    static_str_sets: &FxHashMap<usize, Vec<String>>,
+    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    is_global_ext: &[bool],
     reg_of: &FxHashMap<Slot, u8>,
     slot_ty: &FxHashMap<Slot, ColType>,
     kind_sets_map: &FxHashMap<String, Vec<String>>,
@@ -2917,13 +3252,100 @@ fn plan_body(
     let mut done = vec![false; body.len()];
     let mut ops: Vec<Op> = Vec::with_capacity(body.len());
 
-    // Ignore negated `ann_host` / `host_node` (always empty on host-batch documents).
-    for (i, l) in body.iter().enumerate() {
+    // Slots representing the current document's path (`doc(_, p, _)`): partial-key global probes keyed solely
+    // by `p` (e.g. `py_names__asked_at(p, k)`, `py_names__reads_at(p, m)`) fan out 20-500x per file and must
+    // schedule AFTER per-doc node relations and symbol-keyed probes.
+    let mut doc_path_slots: FxHashSet<Slot> = FxHashSet::default();
+    for l in body {
         if let Lit::Atom(a) = l
-            && a.neg()
-            && matches!(v.rel_name(a.rel()), "ann_host" | "host_node")
+            && !a.neg()
+            && v.rel_name(a.rel()) == "doc"
+            && let Some(TermRef::Var(s)) = a.args().nth(1)
         {
-            done[i] = true;
+            doc_path_slots.insert(s);
+        }
+    }
+
+    // Fuse `kind($n, $k)` + `S($k)` (for static 1-col Sym set `S`) or `@equals($k, @set(...)) = 1` when `$k`
+    // is NOT in the head and appears ONLY in those two literals -> O(1) `Op::CheckInKs` / `Op::ScanInKs`!
+    let mut var_uses: FxHashMap<Slot, usize> = FxHashMap::default();
+    for (i, l) in body.iter().enumerate() {
+        if done[i] {
+            continue;
+        }
+        let mut vs = FxHashSet::default();
+        match l {
+            Lit::Atom(a) => {
+                for t in a.args() { collect_term_vars(t, &mut vs); }
+            }
+            Lit::Cmp { l, r, .. } => {
+                collect_term_vars(*l, &mut vs);
+                collect_term_vars(*r, &mut vs);
+            }
+            Lit::Nearest { n, a, .. } => {
+                vs.insert(*n);
+                vs.insert(*a);
+            }
+            Lit::Agg { var, op, over, atom } => {
+                vs.insert(*var);
+                if let Some(o) = over { vs.insert(*o); }
+                if let Some(b) = op.bound() { vs.insert(b); }
+                for t in atom.args() { collect_term_vars(t, &mut vs); }
+            }
+            Lit::Ast { .. } => {}
+        }
+        for s in vs {
+            *var_uses.entry(s).or_insert(0) += 1;
+        }
+    }
+    let mut fused_ks: Vec<FusedKindSet> = Vec::new();
+    let mut fused_done: Vec<bool> = Vec::new();
+    let empty_bound: FxHashSet<Slot> = FxHashSet::default();
+    for ki in 0..body.len() {
+        if done[ki] || delta_body_idx == Some(ki) {
+            continue;
+        }
+        let Lit::Atom(ka) = &body[ki] else { continue };
+        if ka.neg() || v.rel_name(ka.rel()) != "kind" {
+            continue;
+        }
+        let kargs: Vec<TermRef<'_>> = ka.args().collect();
+        if kargs.len() != 2 {
+            continue;
+        }
+        let (Some(ns), Some(ks_slot)) = (kargs[0].var(), kargs[1].var()) else { continue };
+        if ns == ks_slot || head_vars.contains(&ks_slot) || var_uses.get(&ks_slot).copied() != Some(2) {
+            continue;
+        }
+        for si in 0..body.len() {
+            if si == ki || done[si] || delta_body_idx == Some(si) {
+                continue;
+            }
+            let matched_names: Option<Vec<String>> = match &body[si] {
+                Lit::Atom(sa) if !sa.neg() => {
+                    let sargs: Vec<TermRef<'_>> = sa.args().collect();
+                    if sargs.len() == 1 && sargs[0].var() == Some(ks_slot) {
+                        rel_id_of
+                            .get(v.rel_name(sa.rel()))
+                            .and_then(|rid| static_str_sets.get(rid))
+                            .cloned()
+                    } else {
+                        None
+                    }
+                }
+                Lit::Cmp { l, op: CmpOp::Eq, r } => is_bind_sym_set(v, *l, *r, &empty_bound)
+                    .or_else(|| is_bind_sym_set(v, *r, *l, &empty_bound))
+                    .and_then(|(s, vals)| (s == ks_slot).then(|| vals.into_iter().map(str::to_owned).collect())),
+                _ => None,
+            };
+            if let Some(names) = matched_names {
+                let has_ident = names.iter().any(|s| s == "identifier");
+                done[ki] = true;
+                done[si] = true;
+                fused_ks.push(FusedKindSet { node_slot: ns, names, has_ident });
+                fused_done.push(false);
+                break;
+            }
         }
     }
 
@@ -2932,24 +3354,63 @@ fn plan_body(
         done[di] = true;
     }
 
-    let remaining = |done: &[bool]| done.iter().filter(|&&d| !d).count();
-    while remaining(&done) > 0 {
-        let mut best: Option<(u32, usize)> = None;
+    let remaining = |done: &[bool], fdone: &[bool]| {
+        done.iter().filter(|&&d| !d).count() + fdone.iter().filter(|&&d| !d).count()
+    };
+    while remaining(&done, &fused_done) > 0 {
+        let mut best_lit: Option<(u32, usize)> = None;
         for (i, l) in body.iter().enumerate() {
             if done[i] {
                 continue;
             }
-            if let Some(cost) = lit_cost(v, l, rels, rel_id_of, node_start_rels, &bound) {
-                if best.is_none_or(|(bc, _)| cost < bc) {
-                    best = Some((cost, i));
+            if let Some(cost) = lit_cost(v, l, rels, rel_id_of, rel_est_card, node_start_rels, is_global_ext, &doc_path_slots, &bound) {
+                if best_lit.is_none_or(|(bc, _)| cost < bc) {
+                    best_lit = Some((cost, i));
                 }
             }
         }
-        let Some((_, pick)) = best else {
-            return Err(format!("cone_vm: could not schedule remaining body literals (bound={})", bound.len()));
-        };
-        emit_lit(v, &body[pick], false, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
-        done[pick] = true;
+        let cart_pen: u32 = if bound.is_empty() { 0 } else { 45 };
+        let mut best_fused: Option<(u32, usize)> = None;
+        for (fi, fk) in fused_ks.iter().enumerate() {
+            if fused_done[fi] {
+                continue;
+            }
+            let cost = if bound.contains(&fk.node_slot) {
+                2
+            } else {
+                (if fk.has_ident { 45 } else { 38 }) + cart_pen
+            };
+            if best_fused.is_none_or(|(bc, _)| cost < bc) {
+                best_fused = Some((cost, fi));
+            }
+        }
+        match (best_lit, best_fused) {
+            (Some((lc, li)), Some((fc, _))) if lc <= fc => {
+                emit_lit(v, &body[li], false, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
+                done[li] = true;
+            }
+            (Some((_, li)), None) => {
+                emit_lit(v, &body[li], false, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
+                done[li] = true;
+            }
+            (_, Some((_, fi))) => {
+                let fk = &fused_ks[fi];
+                if bound.contains(&fk.node_slot) {
+                    let ks = tape_schema.intern_kind_set_in_only(fk.names.clone());
+                    ops.push(Op::CheckInKs { node_reg: reg_of[&fk.node_slot], ks });
+                } else {
+                    bound.insert(fk.node_slot);
+                    let mut kind_ids: Vec<u16> = fk.names.iter().map(|nm| tape_schema.intern_kind(nm)).collect();
+                    kind_ids.sort_unstable();
+                    kind_ids.dedup();
+                    ops.push(Op::ScanInKs { kind_ids, node_reg: reg_of[&fk.node_slot] });
+                }
+                fused_done[fi] = true;
+            }
+            (None, None) => {
+                return Err(format!("cone_vm: could not schedule remaining body literals (bound={})", bound.len()));
+            }
+        }
     }
     Ok(ops)
 }
@@ -2990,12 +3451,16 @@ fn is_bind_sym_set<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lit_cost(
     v: &Version,
     l: &Lit<'_>,
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashSet<usize>,
+    rel_est_card: &[u32],
+    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    is_global_ext: &[bool],
+    doc_path_slots: &FxHashSet<Slot>,
     bound: &FxHashSet<Slot>,
 ) -> Option<u32> {
     let vars_bound = |t: TermRef<'_>| {
@@ -3073,7 +3538,7 @@ fn lit_cost(
                 if !all_b {
                     return None;
                 }
-                return Some(if is_tape_pred(name) { 3 } else { 4 });
+                return Some(if is_tape_pred(name) || matches!(name, "guest_of" | "host_node") { 3 } else { 4 });
             }
             match name {
                 "kind" => {
@@ -3154,7 +3619,8 @@ fn lit_cost(
                 _ if name.starts_with("rr_near_child_") => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                     let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
-                    if n_b { Some(2) } else if a_b { Some(18) } else { None }
+                    let f_const = matches!(args.get(3), Some(TermRef::Str(_)));
+                    if n_b { Some(2) } else if a_b { Some(if f_const { 10 } else { 18 }) } else { None }
                 }
                 _ if name.starts_with("rr_nearest_") => {
                     let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
@@ -3173,7 +3639,7 @@ fn lit_cost(
                 }
                 _ => {
                     let rid = *rel_id_of.get(name)?;
-                    if node_start_rels.contains(&rid) {
+                    if node_start_rels.contains_key(&rid) {
                         let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                         return Some(if n_b { 2 } else { 90 + cart_pen });
                     }
@@ -3182,7 +3648,27 @@ fn lit_cost(
                         .filter(|t| matches!(t, TermRef::Int(_) | TermRef::Str(_) | TermRef::Call(_, _)) || matches!(t, TermRef::Var(s) if bound.contains(s)))
                         .count();
                     let col0_bound = args.first().is_some_and(|t| matches!(t, TermRef::Var(s) if bound.contains(s)));
-                    if bound_keys == args.len() && !args.is_empty() {
+                    if is_global_ext[rid] {
+                        if bound_keys == args.len() && !args.is_empty() {
+                            Some(6)
+                        } else if bound_keys > 0 {
+                            let mut has_bvar = false;
+                            let mut all_doc_path = true;
+                            for t in &args {
+                                if let TermRef::Var(s) = t
+                                    && bound.contains(s)
+                                {
+                                    has_bvar = true;
+                                    if !doc_path_slots.contains(s) {
+                                        all_doc_path = false;
+                                    }
+                                }
+                            }
+                            Some(if has_bvar && all_doc_path { 65 } else { 52 })
+                        } else {
+                            Some(120 + cart_pen)
+                        }
+                    } else if bound_keys == args.len() && !args.is_empty() {
                         Some(4)
                     } else if col0_bound && matches!(rels[rid].store_kind, StoreKind::NodeBits | StoreKind::NodeIndexed) {
                         Some(6)
@@ -3193,7 +3679,7 @@ fn lit_cost(
                     } else if matches!(name, "str" | "value" | "node_text") {
                         Some(42 + cart_pen)
                     } else {
-                        Some(35 + cart_pen)
+                        Some(20 + rel_est_card[rid] / 3 + cart_pen)
                     }
                 }
             }
@@ -3226,7 +3712,7 @@ fn emit_lit(
     delta_only: bool,
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashSet<usize>,
+    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
     reg_of: &FxHashMap<Slot, u8>,
     slot_ty: &FxHashMap<Slot, ColType>,
     kind_sets_map: &FxHashMap<String, Vec<String>>,
@@ -3799,8 +4285,8 @@ fn emit_lit(
                             }
                         }
                         "rr_has_" => {
-                            // `rr_has_<ks>(n, a)`: `n` (descendant in `ks`), `a` (ancestor).
-                            let ks = tape_schema.intern_kind_set(names, false);
+                            // `rr_has_<ks>(n, a)`: `n` (descendant in `ks`), `a` (ancestor) — only uses `in_ks`, never `near_ks`!
+                            let ks = tape_schema.intern_kind_set_in_only(names);
                             let nb = args[0].var().is_some_and(|s| bound.contains(&s));
                             let ab = args[1].var().is_some_and(|s| bound.contains(&s));
                             if nb {
@@ -3823,14 +4309,24 @@ fn emit_lit(
                 }
                 _ => {
                     let rid = rel_id_of.get(name).copied().ok_or_else(|| format!("cone_vm: missing rel {name}"))?;
-                    if node_start_rels.contains(&rid) && args.len() == 2 {
+                    if let Some(&guard) = node_start_rels.get(&rid) && args.len() == 2 {
                         if let Some(ns) = args[0].var() && bound.contains(&ns) {
                             let start_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
-                            ops.push(Op::NodeStart { node_reg: reg_of[&ns], start_bind });
+                            ops.push(Op::NodeStart {
+                                node_reg: reg_of[&ns],
+                                start_bind,
+                                max_doc_lt: guard.max_doc_lt,
+                                require_host: guard.require_host,
+                            });
                         } else {
                             let node_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
                             let start_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
-                            ops.push(Op::ScanNodeStart { node_bind, start_bind });
+                            ops.push(Op::ScanNodeStart {
+                                node_bind,
+                                start_bind,
+                                max_doc_lt: guard.max_doc_lt,
+                                require_host: guard.require_host,
+                            });
                         }
                         return Ok(());
                     }
@@ -3952,7 +4448,7 @@ fn emit_neg_atom(
             ops.push(Op::CheckPrecedes { a_reg: a, b_reg: b, neg: true });
             Ok(())
         }
-        "guest_of" => {
+        "guest_of" | "host_node" => {
             ops.push(Op::CheckNotGuest);
             Ok(())
         }
@@ -4013,11 +4509,6 @@ fn emit_neg_atom(
             };
             ops.push(Op::AntiOpAt { node_reg: nr, idx_src, sym_src });
             Ok(())
-        }
-        "host_node" => {
-            // `!host_node(n)` holds iff this document is a guest.
-            ops.push(Op::Cmp { l: Expr::ConstInt(1), op: CmpOp::Eq, r: Expr::ConstInt(0), ty: ColType::Int });
-            return Err("cone_vm: neg host_node unsupported".into());
         }
         "split_dot" => {
             let mut to_check = |t: TermRef<'_>, ops: &mut Vec<Op>| -> Result<ColBind, String> {

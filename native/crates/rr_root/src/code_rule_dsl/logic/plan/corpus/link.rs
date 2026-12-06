@@ -24,7 +24,7 @@ pub(super) trait Part: Sized + Send {
     /// Whether a link of this form is kept (decision 0373): `link_counted`, `linked_version` and `spliced` are.
     const KEEPS: bool = false;
     /// What the link takes of a part's rules.
-    type Rules;
+    type Rules: Send;
     /// A part from its version.
     fn of_version(v: Arc<Version>) -> Result<Self>;
     /// A part lowered in its library's scope (`Text::lower_in`), given the run's rows (decision 0249); `found`, its
@@ -35,7 +35,7 @@ pub(super) trait Part: Sized + Send {
     /// No fields: the linked program's before its rules, which `Merged` merges each part's into.
     fn fields() -> Builder<'static>;
     /// A part's header as `into_parts` takes it out.
-    type Header;
+    type Header: Send;
     /// The header's fields.
     fn header_fields(h: &Self::Header) -> &dyn ProgramFields;
     /// The program's fields: what is read of it besides its rules.

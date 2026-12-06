@@ -1,2745 +1,3392 @@
 //! Some of `shared`'s instances (`rs::share_parts`), each its siblings' through it.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
-use crate::x86::avx2::*;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use rerail_ukl_lanes::x86::avx2::*;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use rerail_ukl_lanes::x86::avx2_w8::*;
 use super::shared::*;
 
-/// `merge_sketch_items_inner`.
+/// `wv_mode`, called.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i74d353cffc5cc52d(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, arg2: *const u8, x3: *const u8, arg4: *const u8, arg5: *const u8) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut x7: u32 = 0;
-	let mut x8: *const u8 = core::ptr::null();
-	let mut x9: *const u8 = core::ptr::null();
-	let mut x10 = Z1;
-	let mut live = splat(u32::MAX);
-	if (((gid0) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((gid0) as u64) || ((0u32) as u64) > ((gid0) as u64 + 7))) {
-		return;
-	} else {
-		let t0 = iota(gid0);
-		let t1 = Z1;
-		let t2: R<1> = R([vcneq_u32(t0[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-		{
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		if any(&live) {
-			if (((x3 as *const u32).read_unaligned()) == (0u32)) {
-				let t4 = bits(&live);
-				let mut t5 = t4;
-				while t5 != 0 {
-					let j = t5.trailing_zeros() as usize;
-					t5 &= t5 - 1;
-					i07c9c1b771c1a842(l, lid0, arg0);
-				}
-			}
-			x7 = 0u32;
-			loop {
-				if !(x7 < (x3.wrapping_add(8usize) as *const u32).read_unaligned()) { break; }
-				x8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				x9 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				let mut t6 = splat(if (x8.wrapping_add((32u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned() != 0u32 { u32::MAX } else { 0 });
-				if ((((x8.wrapping_add(((((32u32).wrapping_add((x3 as *const u32).read_unaligned())) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()) != (0u32))) {
-					let t7: R<1>;
-					let t8 = bits(&live);
-					let mut t9 = [0u32; 8];
-					let mut t10 = t8;
-					while t10 != 0 {
-						let j = t10.trailing_zeros() as usize;
-						t10 &= t10 - 1;
-						let t11 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), x9);
-						t9[j] = if t11 { u32::MAX } else { 0 };
-					}
-					t7 = core::mem::transmute::<[u32; 8], R<1>>(t9);
-					t6 = R([vmvnq_u32(t7[0])]);
-				}
-				x10 = t6;
-				let t12: R<1> = R([vandq_u32(x10[0], live[0])]);
-				if any(&t12) {
-					(x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned((x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned().wrapping_add(1u32));
-				}
-				let mut t13 = Z1;
-				let t14: R<1> = R([vandq_u32(live[0], x10[0])]);
-				let t15: R<1> = R([vbicq_u32(live[0], x10[0])]);
-				if any(&t14) {
-					let t16: R<1>;
-					let t17 = bits(&t14);
-					if t17.count_ones() <= 2 {
-						let mut t18 = [0u32; 8];
-						let mut t19 = t17;
-						while t19 != 0 {
-							let j = t19.trailing_zeros() as usize;
-							t19 &= t19 - 1;
-							let t20: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-							let t21: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-							let t22: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t23: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t24 = i24a353961dbd38e6(l, lid0, splat(u32::MAX), arg0, t20, t21, x3, t22, t23);
-							t18[j] = t24;
-						}
-						t16 = core::mem::transmute::<[u32; 8], R<1>>(t18);
-					} else {
-						let t25: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-						let t26: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-						let t27: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t28: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t29 = i24a353961dbd38e6(l, lid0, t14, arg0, t25, t26, x3, t27, t28);
-						t16 = splat(t29);
-					}
-					t13 = R([vbslq_u32(t14[0], t16[0], t13[0])]);
-				}
-				{
-					t13 = R([vbslq_u32(t15[0], t1[0], t13[0])]);
-				}
-				let t30 = bits(&live);
-				let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t13);
-				let mut t32 = t30;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					if86a1b14a932516f(l, lid0, x8, x3, t31[j]);
-				}
-				let t33 = x7;
-				x7 = x7.wrapping_add(1u32);
-			}
-			let t34 = bits(&live);
-			let mut t35 = t34;
-			while t35 != 0 {
-				let j = t35.trailing_zeros() as usize;
-				t35 &= t35 - 1;
-				i8a5db54fa690bdfb(l, lid0, arg5, x3);
-			}
-		}
-	}
-}
-
-/// `consolidate_header_items_inner`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i75118ede846f80fb(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, arg2: *const u8, x3: *const u8, arg4: *const u8, arg5: *const u8) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut x7: u32 = 0;
-	let mut x8: *const u8 = core::ptr::null();
-	let mut x9: *const u8 = core::ptr::null();
-	let mut x10 = Z1;
-	let mut live = splat(u32::MAX);
-	if (((gid0) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((gid0) as u64) || ((0u32) as u64) > ((gid0) as u64 + 7))) {
-		return;
-	} else {
-		let t0 = iota(gid0);
-		let t1 = Z1;
-		let t2: R<1> = R([vcneq_u32(t0[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-		{
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		if any(&live) {
-			if (((x3 as *const u32).read_unaligned()) == (0u32)) {
-				let t4 = bits(&live);
-				let mut t5 = t4;
-				while t5 != 0 {
-					let j = t5.trailing_zeros() as usize;
-					t5 &= t5 - 1;
-					i07c9c1b771c1a842(l, lid0, arg0);
-				}
-			}
-			x7 = 0u32;
-			loop {
-				if !(x7 < (x3.wrapping_add(8usize) as *const u32).read_unaligned()) { break; }
-				x8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				x9 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				let mut t6 = splat(if (x8.wrapping_add((32u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned() != 0u32 { u32::MAX } else { 0 });
-				if ((((x8.wrapping_add(((((32u32).wrapping_add((x3 as *const u32).read_unaligned())) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()) != (0u32))) {
-					let t7: R<1>;
-					let t8 = bits(&live);
-					let mut t9 = [0u32; 8];
-					let mut t10 = t8;
-					while t10 != 0 {
-						let j = t10.trailing_zeros() as usize;
-						t10 &= t10 - 1;
-						let t11 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), x9);
-						t9[j] = if t11 { u32::MAX } else { 0 };
-					}
-					t7 = core::mem::transmute::<[u32; 8], R<1>>(t9);
-					t6 = R([vmvnq_u32(t7[0])]);
-				}
-				x10 = t6;
-				let t12: R<1> = R([vandq_u32(x10[0], live[0])]);
-				if any(&t12) {
-					(x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned((x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned().wrapping_add(1u32));
-				}
-				let mut t13 = Z1;
-				let t14: R<1> = R([vandq_u32(live[0], x10[0])]);
-				let t15: R<1> = R([vbicq_u32(live[0], x10[0])]);
-				if any(&t14) {
-					let t16: R<1>;
-					let t17 = bits(&t14);
-					if t17.count_ones() <= 2 {
-						let mut t18 = [0u32; 8];
-						let mut t19 = t17;
-						while t19 != 0 {
-							let j = t19.trailing_zeros() as usize;
-							t19 &= t19 - 1;
-							let t20: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-							let t21: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-							let t22: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t23: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t24 = ib561f31ac89c0197(l, lid0, splat(u32::MAX), arg0, t20, t21, x3, t22, t23);
-							t18[j] = t24;
-						}
-						t16 = core::mem::transmute::<[u32; 8], R<1>>(t18);
-					} else {
-						let t25: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-						let t26: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-						let t27: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t28: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t29 = ib561f31ac89c0197(l, lid0, t14, arg0, t25, t26, x3, t27, t28);
-						t16 = splat(t29);
-					}
-					t13 = R([vbslq_u32(t14[0], t16[0], t13[0])]);
-				}
-				{
-					t13 = R([vbslq_u32(t15[0], t1[0], t13[0])]);
-				}
-				let t30 = bits(&live);
-				let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t13);
-				let mut t32 = t30;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					if86a1b14a932516f(l, lid0, x8, x3, t31[j]);
-				}
-				let t33 = x7;
-				x7 = x7.wrapping_add(1u32);
-			}
-			let t34 = bits(&live);
-			let mut t35 = t34;
-			while t35 != 0 {
-				let j = t35.trailing_zeros() as usize;
-				t35 &= t35 - 1;
-				i8a5db54fa690bdfb(l, lid0, arg5, x3);
-			}
-		}
-	}
-}
-
-/// `wv_rhead`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i754bee682957cf06(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: i32) -> u32 {
-    let a0: *const u8 = (x0.wrapping_add(16usize) as *const *const u8).read_unaligned();
-	let mut live = k;
-	let mut res: u32 = 0;
-	if !any(&live) { return res; }
-	let t0 = i096e30986a79374c(l, lid0, live, a0, x1, 4u32);
-	if ((t0) != (4294967295u32)) {
-		res = i096e30986a79374c(l, lid0, live, a0, x1, 2u32);
-		return res;
-	}
-	let t1 = i1f502b1cead83b08(l, lid0, live, x0.wrapping_add(40usize));
-	if !(t1) {
-		res = i096e30986a79374c(l, lid0, live, a0, x1, 3u32);
-		return res;
-	}
-	res = i470b51067f3ebedb(l, lid0, live, a0, x1, x2, x3);
-	return res;
-}
-
-/// `rl_n`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7565f67111ae4a23(l: &Launch, lid0: u32, k: R<1>, x0: R<2>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = x0 + splat64(320u64);
-	res = lda_u32(t0, live);
-	return res;
-}
-
-/// `merge_enckeys_items_inner`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i756912f11df4b957(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, arg2: *const u8, x3: *const u8, arg4: *const u8, arg5: *const u8) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut x7: u32 = 0;
-	let mut x8: *const u8 = core::ptr::null();
-	let mut x9: *const u8 = core::ptr::null();
-	let mut x10 = Z1;
-	let mut live = splat(u32::MAX);
-	if (((gid0) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((gid0) as u64) || ((0u32) as u64) > ((gid0) as u64 + 7))) {
-		return;
-	} else {
-		let t0 = iota(gid0);
-		let t1 = Z1;
-		let t2: R<1> = R([vcneq_u32(t0[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-		{
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		if any(&live) {
-			if (((x3 as *const u32).read_unaligned()) == (0u32)) {
-				let t4 = bits(&live);
-				let mut t5 = t4;
-				while t5 != 0 {
-					let j = t5.trailing_zeros() as usize;
-					t5 &= t5 - 1;
-					i07c9c1b771c1a842(l, lid0, arg0);
-				}
-			}
-			x7 = 0u32;
-			loop {
-				if !(x7 < (x3.wrapping_add(8usize) as *const u32).read_unaligned()) { break; }
-				x8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				x9 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				let mut t6 = splat(if (x8.wrapping_add((32u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned() != 0u32 { u32::MAX } else { 0 });
-				if ((((x8.wrapping_add(((((32u32).wrapping_add((x3 as *const u32).read_unaligned())) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()) != (0u32))) {
-					let t7: R<1>;
-					let t8 = bits(&live);
-					let mut t9 = [0u32; 8];
-					let mut t10 = t8;
-					while t10 != 0 {
-						let j = t10.trailing_zeros() as usize;
-						t10 &= t10 - 1;
-						let t11 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), x9);
-						t9[j] = if t11 { u32::MAX } else { 0 };
-					}
-					t7 = core::mem::transmute::<[u32; 8], R<1>>(t9);
-					t6 = R([vmvnq_u32(t7[0])]);
-				}
-				x10 = t6;
-				let t12: R<1> = R([vandq_u32(x10[0], live[0])]);
-				if any(&t12) {
-					(x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned((x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned().wrapping_add(1u32));
-				}
-				let mut t13 = Z1;
-				let t14: R<1> = R([vandq_u32(live[0], x10[0])]);
-				let t15: R<1> = R([vbicq_u32(live[0], x10[0])]);
-				if any(&t14) {
-					let t16: R<1>;
-					let t17 = bits(&t14);
-					if t17.count_ones() <= 2 {
-						let mut t18 = [0u32; 8];
-						let mut t19 = t17;
-						while t19 != 0 {
-							let j = t19.trailing_zeros() as usize;
-							t19 &= t19 - 1;
-							let t20: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-							let t21: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-							let t22: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t23: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t24 = ib348964e7ebb1307(l, lid0, splat(u32::MAX), arg0, t20, t21, x3, t22, t23);
-							t18[j] = t24;
-						}
-						t16 = core::mem::transmute::<[u32; 8], R<1>>(t18);
-					} else {
-						let t25: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-						let t26: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-						let t27: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t28: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t29 = ib348964e7ebb1307(l, lid0, t14, arg0, t25, t26, x3, t27, t28);
-						t16 = splat(t29);
-					}
-					t13 = R([vbslq_u32(t14[0], t16[0], t13[0])]);
-				}
-				{
-					t13 = R([vbslq_u32(t15[0], t1[0], t13[0])]);
-				}
-				let t30 = bits(&live);
-				let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t13);
-				let mut t32 = t30;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					if86a1b14a932516f(l, lid0, x8, x3, t31[j]);
-				}
-				let t33 = x7;
-				x7 = x7.wrapping_add(1u32);
-			}
-			let t34 = bits(&live);
-			let mut t35 = t34;
-			while t35 != 0 {
-				let j = t35.trailing_zeros() as usize;
-				t35 &= t35 - 1;
-				i8a5db54fa690bdfb(l, lid0, arg5, x3);
-			}
-		}
-	}
-}
-
-/// `member_kills`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i758579ce2a110a23(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32, x1b: *const u8, x1i: u32, x2: R<2>, x3: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = iota(x0i);
-	let t1 = ix_on(live, t0);
-	let t2 = ld_u8(x0b.wrapping_add(64u64 as usize) as *const u8, t1, 80);
-	let t3: R<1> = R([vtstq_u32(t2[0], t2[0])]);
-	let mut t4 = Z1;
-	let t5: R<1> = R([vandq_u32(live[0], t3[0])]);
-	let t6: R<1> = R([vbicq_u32(live[0], t3[0])]);
-	if any(&t5) {
-		let t7 = i94c9c8dbe2b963e8(l, lid0, t5, x0b, x0i, x1b, x1i, x3);
-		let t8 = splat(0i32 as u32);
-		let t9: R<1> = R([vcltq_s32(vreinterpretq_s32_u32(t7[0]), vreinterpretq_s32_u32(t8[0]))]);
-		let t10: R<1> = R([vshrq_n_u32::<31>(t9[0])]);
-		t4 = R([vbslq_u32(t5[0], t10[0], t4[0])]);
-	}
-	if any(&t6) {
-		let t11 = i295c6991b10672d2(l, lid0, t6, x0b, x0i, x2, x3);
-		let t12: R<1> = R([vshrq_n_u32::<31>(t11[0])]);
-		t4 = R([vbslq_u32(t6[0], t12[0], t4[0])]);
-	}
-	res = R([vtstq_u32(t4[0], t4[0])]);
-	return res;
-}
-
-/// `merge_places_items_inner`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i758e8b443d0ffbbd(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, arg2: *const u8, x3: *const u8, arg4: *const u8, arg5: *const u8) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut x7: u32 = 0;
-	let mut x8: *const u8 = core::ptr::null();
-	let mut x9: *const u8 = core::ptr::null();
-	let mut x10 = Z1;
-	let mut live = splat(u32::MAX);
-	if (((gid0) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((gid0) as u64) || ((0u32) as u64) > ((gid0) as u64 + 7))) {
-		return;
-	} else {
-		let t0 = iota(gid0);
-		let t1 = Z1;
-		let t2: R<1> = R([vcneq_u32(t0[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-		{
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		if any(&live) {
-			if (((x3 as *const u32).read_unaligned()) == (0u32)) {
-				let t4 = bits(&live);
-				let mut t5 = t4;
-				while t5 != 0 {
-					let j = t5.trailing_zeros() as usize;
-					t5 &= t5 - 1;
-					i07c9c1b771c1a842(l, lid0, arg0);
-				}
-			}
-			x7 = 0u32;
-			loop {
-				if !(x7 < (x3.wrapping_add(8usize) as *const u32).read_unaligned()) { break; }
-				x8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				x9 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				let mut t6 = splat(if (x8.wrapping_add((32u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned() != 0u32 { u32::MAX } else { 0 });
-				if ((((x8.wrapping_add(((((32u32).wrapping_add((x3 as *const u32).read_unaligned())) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()) != (0u32))) {
-					let t7: R<1>;
-					let t8 = bits(&live);
-					let mut t9 = [0u32; 8];
-					let mut t10 = t8;
-					while t10 != 0 {
-						let j = t10.trailing_zeros() as usize;
-						t10 &= t10 - 1;
-						let t11 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), x9);
-						t9[j] = if t11 { u32::MAX } else { 0 };
-					}
-					t7 = core::mem::transmute::<[u32; 8], R<1>>(t9);
-					t6 = R([vmvnq_u32(t7[0])]);
-				}
-				x10 = t6;
-				let t12: R<1> = R([vandq_u32(x10[0], live[0])]);
-				if any(&t12) {
-					(x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned((x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned().wrapping_add(1u32));
-				}
-				let mut t13 = Z1;
-				let t14: R<1> = R([vandq_u32(live[0], x10[0])]);
-				let t15: R<1> = R([vbicq_u32(live[0], x10[0])]);
-				if any(&t14) {
-					let t16: R<1>;
-					let t17 = bits(&t14);
-					if t17.count_ones() <= 2 {
-						let mut t18 = [0u32; 8];
-						let mut t19 = t17;
-						while t19 != 0 {
-							let j = t19.trailing_zeros() as usize;
-							t19 &= t19 - 1;
-							let t20: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-							let t21: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-							let t22: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t23: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t24 = i87929c38e73e6f4c(l, lid0, splat(u32::MAX), arg0, t20, t21, x3, t22, t23);
-							t18[j] = t24;
-						}
-						t16 = core::mem::transmute::<[u32; 8], R<1>>(t18);
-					} else {
-						let t25: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-						let t26: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-						let t27: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t28: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t29 = i87929c38e73e6f4c(l, lid0, t14, arg0, t25, t26, x3, t27, t28);
-						t16 = splat(t29);
-					}
-					t13 = R([vbslq_u32(t14[0], t16[0], t13[0])]);
-				}
-				{
-					t13 = R([vbslq_u32(t15[0], t1[0], t13[0])]);
-				}
-				let t30 = bits(&live);
-				let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t13);
-				let mut t32 = t30;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					if86a1b14a932516f(l, lid0, x8, x3, t31[j]);
-				}
-				let t33 = x7;
-				x7 = x7.wrapping_add(1u32);
-			}
-			let t34 = bits(&live);
-			let mut t35 = t34;
-			while t35 != 0 {
-				let j = t35.trailing_zeros() as usize;
-				t35 &= t35 - 1;
-				i8a5db54fa690bdfb(l, lid0, arg5, x3);
-			}
-		}
-	}
-}
-
-/// `chunk_rows`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i75b98f2d17020c08(l: &Launch, lid0: u32, k: R<1>, x0: R<1>, x1: R<1>) -> R<2> {
-	let mut live = k;
-	let mut res = Z2;
-	let t0: R<1> = R([vshlq_u32(x0[0], vdupq_n_s32(-2))]);
-	let t1: R<1> = R([vaddq_u32(x1[0], t0[0])]);
-	let t2 = splat(2u32);
-	let t3: R<1> = R([vsubq_u32(t1[0], t2[0])]);
-	let t4: R<1> = R([t3[0]]);
-	res = shlv64(splat64(1u64), t4);
-	return res;
-}
-
-/// `house_word`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i762bee3b00dd7ed0(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32) -> R<2> {
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let t0: R<2>;
-	if (40u32) == 8u32 && ((x1.wrapping_mul(40u32).wrapping_add(320u32).wrapping_add((8u32).wrapping_mul(x2))) as u64) + 7 * ((40u32) as u64) <= u32::MAX as u64 && all(&live) {
-		let t1 = (x0 as *const u8).add((x1.wrapping_mul(40u32).wrapping_add(320u32).wrapping_add(8u32.wrapping_mul(x2)) as usize) * 1);
-		let t2 = vld2q_u32((t1 as *const u32).add(0));
-		t0 = R([t2.0, t2.1]);
-	} else {
-		let mut t3 = Z2;
-		if ((x1.wrapping_mul(40u32).wrapping_add(320u32).wrapping_add((8u32).wrapping_mul(x2))) as u64) + 7 * ((40u32) as u64) <= u32::MAX as u64 && all(&live) {
-			let t4 = (x0 as *const u8).add((x1.wrapping_mul(40u32).wrapping_add(320u32).wrapping_add(8u32.wrapping_mul(x2)) as usize) * 1);
-			let t5 = (40u32 as usize) * 1;
-			t3 = ldj_u64(|j| t4.add(j * t5) as *const u8);
+pub(super) unsafe fn i6b9be8926b18dd28(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<2>, a2: R<2>, a3: u64, a4: R<1>, a5: R<1>) -> R<2> {
+	let mut v6: R<1>;
+	let mut v26: R<1>;
+	let mut v29: R<1>;
+	let mut v30: R<1>;
+	let mut v33: R<1>;
+	let mut v34: R<1>;
+	let mut v37: R<1>;
+	let mut v38: R<1>;
+	let mut v40: R<1>;
+	let mut v42: R<1>;
+	let mut v43: R<1>;
+	let mut v44: R<1>;
+	let mut v45: bool;
+	let mut v47: R<2>;
+	let mut v49: R<1>;
+	let mut v52: R<1>;
+	let mut v53: R<1>;
+	let mut v54: R<1>;
+	let mut v55: u64;
+	let mut v56: R<1>;
+	let mut v57: bool;
+	let mut v60: R<1>;
+	let mut v61: R<1>;
+	let mut v62: u64;
+	let mut v63: R<2>;
+	let mut v64: R<1>;
+	let mut v65: R<1>;
+	let mut v66: bool;
+	let mut v69: R<2>;
+	let mut v71: R<1>;
+	let mut v72: R<1>;
+	let mut v73: R<1>;
+	let mut v74: R<1>;
+	let mut v75: R<1>;
+	let mut v76: R<1>;
+	let mut v82: R<1>;
+	let mut v83: R<1>;
+	let mut v86: R<1>;
+	let mut v87: R<1>;
+	let mut v89: R<1>;
+	let mut v92: R<1>;
+	let mut v93: R<1>;
+	let mut v94: bool;
+	let mut v97: R<2>;
+	let mut v98: R<1>;
+	let mut v102: R<1>;
+	let mut v103: R<1>;
+	let mut v104: R<2>;
+	let mut v105: R<1>;
+	let mut v106: R<1>;
+	let mut v109: R<2>;
+	let mut v110: R<1>;
+	let mut v113: R<1>;
+	let mut v114: R<2>;
+	let mut v115: R<1>;
+	let mut v116: bool;
+	let mut v118: R<1>;
+	let mut v119: R<1>;
+	let mut v120: R<1>;
+	let mut v121: bool;
+	let mut v126: R<1>;
+	let mut v127: R<1>;
+	let mut v129: R<1>;
+	let mut v132: R<1>;
+	let mut v135: R<1>;
+	let mut v136: R<1>;
+	let mut v137: R<1>;
+	let mut v138: bool;
+	let mut v140: R<2>;
+	let mut v141: R<1>;
+	let mut v145: R<1>;
+	let mut v146: R<1>;
+	let mut v147: R<2>;
+	let mut v148: R<1>;
+	let mut v149: R<1>;
+	let mut v150: u64;
+	let mut v153: R<2>;
+	let mut v154: R<1>;
+	let mut v157: R<1>;
+	let mut v158: R<2>;
+	let mut v159: R<1>;
+	let mut v161: R<1>;
+	let mut v162: R<1>;
+	let mut v166: R<2>;
+	'b3: {
+		v6 = k;
+		v26 = add_r(a5, splat(12u32 as u32));
+		v29 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v6, v26), 1);
+		v30 = and_r(v29, splat(255u32 as u32));
+		v33 = lda_u32_o(add64(add64(a1, splat64(32u64 as u64)), splat64(4u64 as u64)), v6);
+		v34 = add_r(a5, splat(32u32 as u32));
+		v37 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v6, v34), 1);
+		v38 = ceq_r(v37, splat(2u32 as u32));
+		v40 = orr_r(v38, ceq_r(v37, splat(4u32 as u32)));
+		v42 = orr_r(v40, ceq_r(v37, splat(5u32 as u32)));
+		v43 = v42;
+		v44 = and_r(v6, v43);
+		v45 = any(&v44);
+		if v45 {
+			v47 = i47528d2b59e12868(cx, fp.wrapping_add(3584), v44, a0, a1, a2, a3, a4, v34);
+			v49 = bsl_r(v44, ne64(v47, a2), v42);
+			v52 = v49;
+			break 'b3;
 		} else {
-			let t6: R<1> = R([vmlaq_u32(vdupq_n_u32(x1.wrapping_mul(40u32).wrapping_add(320u32).wrapping_add(8u32.wrapping_mul(x2))), vld1q_u32(LANE[0].as_ptr()), vdupq_n_u32(40u32))]);
-			let t7 = ix_on(live, t6);
-			t3 = ld_u64(x0 as *const u8, t7, 1);
+			v52 = v42;
+			break 'b3;
 		}
-		t0 = t3;
 	}
-	res = t0;
-	return res;
-}
-
-/// `src_get`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7632a52de54e25da(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32, x1: R<1>, x2: R<1>) -> R<2> {
-	let mut x5: u32 = 0;
-	let [mut x3, mut x4] = [Z1; 2];
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let t0 = iota(x0i);
-	let t1 = ix_on(live, t0);
-	let t2 = ld_u64(x0b.wrapping_add(8u64 as usize) as *const u8, t1, 120);
-	let t3 = ne64(t2, splat64(0u64));
-	let t4: R<1> = R([vandq_u32(live[0], t3[0])]);
-	if any(&t4) {
-		let t5 = ix_on(t4, t0);
-		let t6 = ld_u64(x0b.wrapping_add(8u64 as usize) as *const u8, t5, 120);
-		let t7: R<2>;
-		let t8 = bits(&t4);
-		if t8.count_ones() <= 2 {
-			let t9 = core::mem::transmute::<R<2>, [u32; 16]>(t6);
-			let t10 = core::mem::transmute::<R<1>, [u32; 8]>(x1);
-			let t11 = core::mem::transmute::<R<1>, [u32; 8]>(x2);
-			let mut t12 = [0u32; 16];
-			let mut t13 = t8;
-			while t13 != 0 {
-				let j = t13.trailing_zeros() as usize;
-				t13 &= t13 - 1;
-				let t14 = i4f183bad7316eb74(l, lid0, splat(u32::MAX), ((t9[8 + j] as u64) << 32 | t9[j] as u64) as usize as *const u8, t10[j], t11[j]);
-				let t15: u64 = t14 as u64;
-				t12[j] = t15 as u32;
-				t12[8 + j] = (t15 >> 32) as u32;
-			}
-			t7 = core::mem::transmute::<[u32; 16], R<2>>(t12);
-		} else {
-			t7 = ida10d64194e4ab8c(l, lid0, t4, t6, x1, x2);
-		}
-		res = R(core::array::from_fn(|r| vbslq_u32(t4[0], t7[r], res[r])));
-		live = R([vbicq_u32(live[0], t4[0])]);
-	}
-	if any(&live) {
-		let t16 = id459e2cec9f35c5d(l, lid0, live, x0b, x0i, x1, &mut x3, &mut x4);
-		let mut t17 = Z2;
-		let t18: R<1> = R([vandq_u32(live[0], x4[0])]);
-		let t19: R<1> = R([vbicq_u32(live[0], x4[0])]);
-		if any(&t18) {
-			let t20 = ix_on(t18, t0);
-			let t21 = ld_u64(x0b as *const u8, t20, 120);
-			let t22 = ix_on(t18, t0);
-			let t23 = ld_u32(x0b.wrapping_add(32u64 as usize) as *const u8, t22, 120);
-			let t24 = if51983b66f5be3e4(l, lid0, t18, t21, t23, x3, x2);
-			t17 = R(core::array::from_fn(|r| vbslq_u32(t18[0], t24[r], t17[r])));
-		}
-		if any(&t19) {
-			let t25 = i40203ab05b57a920(l, lid0, t19, t16.as_ptr() as *const u8, 0u32, x3, x2);
-			t17 = R(core::array::from_fn(|r| vbslq_u32(t19[0], t25[r], t17[r])));
-		}
-		res = R(core::array::from_fn(|r| vbslq_u32(live[0], t17[r], res[r])));
-		live = R([vbicq_u32(live[0], live[0])]);
-	}
-	res
-}
-
-/// `st_col`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76407ef7fb0397e1(l: &Launch, lid0: u32, k: R<1>, x0: R<1>, x1: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = splat(4u32);
-	let t1: R<1> = R([vmulq_u32(t0[0], x1[0])]);
-	let t2 = splat(8u32);
-	let t3: R<1> = R([vaddq_u32(t2[0], t1[0])]);
-	let t4: R<1> = R([vmulq_u32(t0[0], t3[0])]);
-	res = R([vaddq_u32(x0[0], t4[0])]);
-	return res;
-}
-
-/// `layer_serves`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7645494af888d4f3(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32, x1: R<2>, x2: R<1>) -> R<1> {
-	let mut x4: u32 = 0;
-	let mut x5: u32 = 0;
-	let mut x11: u32 = 0;
-	let [mut x3, mut x6, mut x8, mut x9, mut x10] = [Z1; 5];
-	let mut x7 = Z2;
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = Z1;
-	let t1: R<1> = R([vceqq_u32(x2[0], t0[0])]);
-	let t2: R<1> = R([vandq_u32(live[0], t1[0])]);
-	{
-		let t3 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-		res = R([vbslq_u32(t2[0], t3[0], res[0])]);
-		live = R([vbicq_u32(live[0], t2[0])]);
-	}
-	if any(&live) {
-		let t4 = iota(x0i);
-		let t5 = ix_on(live, t4);
-		let t6 = ld_u32(x0b.wrapping_add(56u64 as usize) as *const u8, t5, 80);
-		x3 = R([vcleq_u32(x2[0], t6[0])]);
-		x4 = 0u32;
-		let mut t7 = live;
-		loop {
-			let t8 = bits(&t7);
-			if t8.count_ones() <= 2 {
-				let mut t9 = t8;
-				while t9 != 0 {
-					let j = t9.trailing_zeros() as usize;
-					t9 &= t9 - 1;
-					let t10 = core::mem::transmute::<R<2>, [u32; 16]>(x1);
-					let mut x1_j: u64 = (t10[8 + j] as u64) << 32 | t10[j] as u64;
-					let t11 = core::mem::transmute::<R<1>, [u32; 8]>(x2);
-					let mut x2_j: u32 = t11[j];
-					let t12 = core::mem::transmute::<R<1>, [u32; 8]>(x3);
-					let mut x3_j: bool = t12[j] != 0;
-					let mut x4_j: u32 = x4;
-					loop {
-						let mut t13: bool = x4_j < x2_j;
-						if t13 {
-							t13 = x3_j;
-						}
-						if !t13 { break; }
-						x3_j = ((((((x0b as *const u8).wrapping_add((x0i.wrapping_add(j as u32) as usize).wrapping_mul(80)) as usize as u64) as u64).wrapping_add(24u64) as *const *const u8).read_unaligned().wrapping_add((x4_j as u64) as usize) as *const u8).read_unaligned() as u32) == ((x1_j.wrapping_shr((4u32.wrapping_mul(x4_j) as u64) as u32) as u32) & 15u32);
-						let t14 = x4_j;
-						x4_j = x4_j.wrapping_add(1u32);
-					}
-					let mut t15 = words1(x3);
-					t15[j] = if x3_j { u32::MAX } else { 0 };
-					x3 = regs1(t15);
-				}
-				break;
-			}
-			let t16 = splat(x4);
-			let t17: R<1> = R([vcltq_u32(t16[0], x2[0])]);
-			let t18: R<1> = R([vandq_u32(t17[0], x3[0])]);
-			t7 = R([vandq_u32(t7[0], t18[0])]);
-			if !any(&t7) { break; }
-			let t19 = ix_on(t7, t4);
-			let t20 = ld_u64(x0b.wrapping_add(24u64 as usize) as *const u8, t19, 80);
-			let t21 = t20 + splat64(x4 as u64);
-			let t22 = lda_u8(t21, t7);
-			let t23 = shr64(x1, (4u32.wrapping_mul(x4) as u64) as u32);
-			let t24: R<1> = R([t23[0]]);
-			let t25 = splat(15u32);
-			let t26: R<1> = R([vandq_u32(t24[0], t25[0])]);
-			let t27: R<1> = R([vceqq_u32(t22[0], t26[0])]);
-			x3 = R([vbslq_u32(t7[0], t27[0], x3[0])]);
-			let t28: R<1> = R([vandq_u32(t7[0], live[0])]);
-			let t29 = x4;
-			x4 = x4.wrapping_add(1u32);
-		}
-		let t30: R<1> = R([vandq_u32(live[0], x3[0])]);
-		{
-			let t31 = splat(if 1i32 != 0 { u32::MAX } else { 0 });
-			res = R([vbslq_u32(t30[0], t31[0], res[0])]);
-			live = R([vbicq_u32(live[0], t30[0])]);
-		}
-		if any(&live) {
-			let t32 = splat(1u32);
-			let t33: R<1> = R([vceqq_u32(x2[0], t32[0])]);
-			let t34: R<1> = R([vandq_u32(live[0], t33[0])]);
-			let mut t35: R<1> = t33;
-			if any(&t34) {
-				let t36 = ix_on(t34, t4);
-				let t37 = ld_u64(x0b.wrapping_add(32u64 as usize) as *const u8, t36, 80);
-				let t38 = ne64(t37, splat64(0u64));
-				t35 = R([vbslq_u32(t34[0], t38[0], t35[0])]);
-			}
-			let t39: R<1> = R([vandq_u32(live[0], t35[0])]);
-			let mut t40: R<1> = t35;
-			if any(&t39) {
-				let t41 = ix_on(t39, t4);
-				let t42 = ld_u32(x0b.wrapping_add(40u64 as usize) as *const u8, t41, 80);
-				let t43 = splat(2u32);
-				let t44: R<1> = R([vcneq_u32(t42[0], t43[0])]);
-				t40 = R([vbslq_u32(t39[0], t44[0], t40[0])]);
-			}
-			let t45: R<1> = R([vandq_u32(live[0], t40[0])]);
-			let mut t46: R<1> = t40;
-			if any(&t45) {
-				let t47 = ix_on(t45, t4);
-				let t48 = ld_u64(x0b.wrapping_add(32u64 as usize) as *const u8, t47, 80);
-				let t49: R<1> = R([x1[0]]);
-				let t50 = splat(15u32);
-				let t51: R<1> = R([vandq_u32(t49[0], t50[0])]);
-				let t52: R<2>;
-				let t53 = bits(&t45);
-				if t53.count_ones() <= 2 {
-					let t54 = core::mem::transmute::<R<2>, [u32; 16]>(t48);
-					let t55 = core::mem::transmute::<R<1>, [u32; 8]>(t51);
-					let mut t56 = [0u32; 16];
-					let mut t57 = t53;
-					while t57 != 0 {
-						let j = t57.trailing_zeros() as usize;
-						t57 &= t57 - 1;
-						let t58 = i82c196956b6d4d35(l, lid0, splat(u32::MAX), ((t54[8 + j] as u64) << 32 | t54[j] as u64) as usize as *const u8, t55[j]);
-						let t59: u64 = t58 as usize as u64;
-						t56[j] = t59 as u32;
-						t56[8 + j] = (t59 >> 32) as u32;
-					}
-					t52 = core::mem::transmute::<[u32; 16], R<2>>(t56);
-				} else {
-					t52 = i041a820f3f3153ad(l, lid0, t45, t48, t51);
-				}
-				let t60 = ne64(t52, splat64(0u64));
-				t46 = R([vbslq_u32(t45[0], t60[0], t46[0])]);
-			}
-			let t61: R<1> = R([vandq_u32(live[0], t46[0])]);
-			{
-				let t62 = splat(if 1i32 != 0 { u32::MAX } else { 0 });
-				res = R([vbslq_u32(t61[0], t62[0], res[0])]);
-				live = R([vbicq_u32(live[0], t61[0])]);
-			}
-			if any(&live) {
-				x5 = 0u32;
-				let t63: R<1>;
-				let t64 = bits(&live);
-				if t64.count_ones() <= 2 {
-					let mut t65 = [0u32; 8];
-					let mut t66 = t64;
-					while t66 != 0 {
-						let j = t66.trailing_zeros() as usize;
-						t66 &= t66 - 1;
-						let t67 = id58af15ebada9a13(l, lid0, splat(u32::MAX), (x0b as *const u8).wrapping_add((x0i.wrapping_add(j as u32) as usize).wrapping_mul(80)));
-						t65[j] = t67;
-					}
-					t63 = core::mem::transmute::<[u32; 8], R<1>>(t65);
-				} else {
-					t63 = i1d154bedb7f4de09(l, lid0, live, x0b, x0i);
-				}
-				x6 = t63;
-				let mut t68 = live;
-				loop {
-					let t69 = splat(x5);
-					let t70: R<1> = R([vcltq_u32(t69[0], x6[0])]);
-					t68 = R([vandq_u32(t68[0], t70[0])]);
-					if !any(&t68) { break; }
-					let t71: R<2>;
-					let t72 = bits(&t68);
-					if t72.count_ones() <= 2 {
-						let mut t73 = [0u32; 16];
-						let mut t74 = t72;
-						while t74 != 0 {
-							let j = t74.trailing_zeros() as usize;
-							t74 &= t74 - 1;
-							let t75 = i2c591d154bbbacce(l, lid0, splat(u32::MAX), (x0b as *const u8).wrapping_add((x0i.wrapping_add(j as u32) as usize).wrapping_mul(80)), x5);
-							let t76: u64 = t75 as usize as u64;
-							t73[j] = t76 as u32;
-							t73[8 + j] = (t76 >> 32) as u32;
-						}
-						t71 = core::mem::transmute::<[u32; 16], R<2>>(t73);
+	'b8: {
+		v53 = v52;
+		v54 = and_r(v6, v53);
+		v55 = 0u64.wrapping_shl(32u64 as u32);
+		v56 = bic_r(v6, v54);
+		v57 = any(&v56);
+		if v57 {
+			v60 = ceq_r(v30, splat(6u32 as u32));
+			v61 = and_r(v56, v60);
+			v62 = 1u64.wrapping_shl(32u64 as u32);
+			v63 = bsl_w(v61, splat64(v62 as u64), splat64(v55 as u64));
+			v64 = orr_r(v54, v61);
+			v65 = bic_r(v56, v64);
+			v66 = any(&v65);
+			if v66 {
+				'b11: {
+					v71 = ceq_r(v30, splat(2u32 as u32));
+					v72 = v71;
+					v73 = bic_r(v65, v72);
+					v74 = ceq_r(v30, splat(3u32 as u32));
+					v75 = v74;
+					v76 = bic_r(v73, v75);
+					v82 = add_r(a5, mul_r(splat(4u32 as u32), add_r(splat(8u32 as u32), mul_r(splat(4u32 as u32), bsl_r(v73, bsl_r(v76, splat(1u32 as u32), splat(2u32 as u32)), splat(3u32 as u32))))));
+					v83 = add_r(a5, splat(48u32 as u32));
+					v86 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v65, v82), 1);
+					v87 = ceq_r(v86, splat(2u32 as u32));
+					v89 = orr_r(v87, ceq_r(v86, splat(4u32 as u32)));
+					v92 = orr_r(v89, ceq_r(v86, splat(5u32 as u32)));
+					v93 = and_r(v65, v92);
+					v94 = any(&v93);
+					if v94 {
+						v97 = i47528d2b59e12868(cx, fp.wrapping_add(3584), v93, a0, a1, a2, a3, a4, v82);
+						v98 = lt64s(v97, splat64((0i64 as i64) as u64));
+						v102 = orr_r(v98, ge64s(v97, cat_w(v33, R([vdupq_n_u32(0); 1]))));
+						v103 = and_r(v93, v102);
+						v104 = bsl_w(v103, splat64(v55 as u64), v63);
+						v105 = orr_r(v64, v103);
+						v106 = bic_r(v93, v105);
+						v109 = bsl_w(v106, orr_r(splat64(v62 as u64), v97), v104);
+						v110 = orr_r(v105, v106);
+						(v113, v114) = (v110, v109);
+						break 'b11;
 					} else {
-						t71 = i8c672693af5a6bcf(l, lid0, t68, x0b, x0i, x5);
+						(v113, v114) = (v64, v63);
+						break 'b11;
 					}
-					x7 = t71;
-					let t77 = addrs_w(x7, t68);
-					let t78 = x7 + splat64(0u64);
-					let t79: [usize; 8] = core::array::from_fn(|j| t77[j].wrapping_add(0u64 as u64 as usize));
-					x8 = ldj_u32(|j| (t79[j] as *const u8) as *const u8);
-					let t80 = x7 + splat64(4u64);
-					let t81: [usize; 8] = core::array::from_fn(|j| t77[j].wrapping_add(4u64 as u64 as usize));
-					x9 = ldj_u32(|j| (t81[j] as *const u8) as *const u8);
-					let t82 = splat(2u32);
-					let t83: R<1> = R([vceqq_u32(x9[0], t82[0])]);
-					let t84 = splat(3u32);
-					let t85: R<1> = R([vceqq_u32(x9[0], t84[0])]);
-					let t86: R<1> = R([vorrq_u32(t83[0], t85[0])]);
-					let mut t87 = Z1;
-					let t88: R<1> = R([vandq_u32(t68[0], t86[0])]);
-					let t89: R<1> = R([vbicq_u32(t68[0], t86[0])]);
-					{
-						let t90: R<1> = R([vcgeq_u32(x8[0], x2[0])]);
-						let t91: R<1> = R([vshrq_n_u32::<31>(t90[0])]);
-						t87 = R([vbslq_u32(t88[0], t91[0], t87[0])]);
-					}
-					{
-						let t92: R<1> = R([vceqq_u32(x9[0], t0[0])]);
-						let t93: R<1> = R([vceqq_u32(x8[0], x2[0])]);
-						let t94: R<1> = R([vandq_u32(t92[0], t93[0])]);
-						let t95: R<1> = R([vshrq_n_u32::<31>(t94[0])]);
-						t87 = R([vbslq_u32(t89[0], t95[0], t87[0])]);
-					}
-					x10 = R([vtstq_u32(t87[0], t87[0])]);
-					x11 = 0u32;
-					let mut t96 = t68;
-					loop {
-						let t97 = splat(x11);
-						let t98: R<1> = R([vcltq_u32(t97[0], x2[0])]);
-						let t99: R<1> = R([vandq_u32(t98[0], x10[0])]);
-						t96 = R([vandq_u32(t96[0], t99[0])]);
-						if !any(&t96) { break; }
-						let t100: R<1>;
-						let t101 = bits(&t96);
-						if t101.count_ones() <= 2 {
-							let t102 = core::mem::transmute::<R<2>, [u32; 16]>(x7);
-							let mut t103 = [0u32; 8];
-							let mut t104 = t101;
-							while t104 != 0 {
-								let j = t104.trailing_zeros() as usize;
-								t104 &= t104 - 1;
-								let t105 = i812924939c0dbe85(l, lid0, splat(u32::MAX), ((t102[8 + j] as u64) << 32 | t102[j] as u64) as usize as *const u8, x11);
-								t103[j] = t105;
-							}
-							t100 = core::mem::transmute::<[u32; 8], R<1>>(t103);
+				}
+				v115 = bic_r(v65, v113);
+				v116 = any(&v115);
+				if v116 {
+					'b16: {
+						v118 = orr_r(v71, v74);
+						v119 = v118;
+						v120 = and_r(v115, v119);
+						v121 = any(&v120);
+						if v121 {
+							v126 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v120, v83), 1);
+							v127 = ceq_r(v126, splat(2u32 as u32));
+							v129 = orr_r(v127, ceq_r(v126, splat(4u32 as u32)));
+							v132 = bsl_r(v120, orr_r(v129, ceq_r(v126, splat(5u32 as u32))), v118);
+							v135 = v132;
+							break 'b16;
 						} else {
-							let t106 = splat(x11);
-							t100 = i71630803d8011a34(l, lid0, t96, x7, t106);
+							v135 = v118;
+							break 'b16;
 						}
-						let t107 = shr64(x1, (4u32.wrapping_mul(x11) as u64) as u32);
-						let t108: R<1> = R([t107[0]]);
-						let t109 = splat(15u32);
-						let t110: R<1> = R([vandq_u32(t108[0], t109[0])]);
-						let t111: R<1> = R([vceqq_u32(t100[0], t110[0])]);
-						x10 = R([vbslq_u32(t96[0], t111[0], x10[0])]);
-						let t112: R<1> = R([vandq_u32(t96[0], live[0])]);
-						let t113 = x11;
-						x11 = x11.wrapping_add(1u32);
 					}
-					let t114: R<1> = R([vandq_u32(t68[0], x10[0])]);
-					{
-						let t115 = splat(if 1i32 != 0 { u32::MAX } else { 0 });
-						res = R([vbslq_u32(t114[0], t115[0], res[0])]);
-						live = R([vbicq_u32(live[0], t114[0])]);
+					'b19: {
+						v136 = v135;
+						v137 = and_r(v115, v136);
+						v138 = any(&v137);
+						if v138 {
+							v140 = i47528d2b59e12868(cx, fp.wrapping_add(3584), v137, a0, a1, a2, a3, a4, v83);
+							v141 = lt64s(v140, splat64((0i64 as i64) as u64));
+							v145 = orr_r(v141, ge64s(v140, cat_w(v33, R([vdupq_n_u32(0); 1]))));
+							v146 = and_r(v137, v145);
+							v147 = bsl_w(v146, splat64(v55 as u64), v114);
+							v148 = orr_r(v113, v146);
+							v149 = bic_r(v137, v148);
+							v150 = 2u64.wrapping_shl(32u64 as u32);
+							v153 = bsl_w(v149, orr_r(splat64(v150 as u64), v140), v147);
+							v154 = orr_r(v148, v149);
+							(v157, v158) = (v154, v153);
+							break 'b19;
+						} else {
+							(v157, v158) = (v113, v114);
+							break 'b19;
+						}
 					}
-					let t116: R<1> = R([vandq_u32(t68[0], live[0])]);
-					let t117 = x5;
-					x5 = x5.wrapping_add(1u32);
-					t68 = R([vandq_u32(t68[0], live[0])]);
-				}
-				if any(&live) {
-					let t118 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-					res = R([vbslq_u32(live[0], t118[0], res[0])]);
-					live = R([vbicq_u32(live[0], live[0])]);
-				}
-			}
-		}
-	}
-	res
-}
-
-/// `ch_pattern_insert`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i764692aa7deb6730(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32, x3: u32, x4: u32) -> bool {
-	let mut x5: u32 = 0;
-	let mut x6: u32 = 0;
-	let mut x7: u32 = 0;
-	let mut x8: u32 = 0;
-	let mut live = k;
-	let mut res: bool = false;
-	if !any(&live) { return res; }
-	let t0 = ie46e91091797adb7(l, lid0, live, x3, x4);
-	x5 = t0 & x2.wrapping_sub(1u32);
-	't1: loop {
-		if !true { break; }
-		x6 = x1.wrapping_add(8u32.wrapping_mul(x5));
-		x7 = (x0.wrapping_add((x6 as u64) as usize) as *const u32).read_unaligned();
-		x8 = (x0.wrapping_add((x6.wrapping_add(4u32) as u64) as usize) as *const u32).read_unaligned();
-		if ((x7) == (0u32)) {
-			(x0.wrapping_add((x6 as u64) as usize) as *mut u32).write_unaligned(x3);
-			(x0.wrapping_add((x6.wrapping_add(4u32) as u64) as usize) as *mut u32).write_unaligned(x4);
-			res = 1i32 != 0;
-			return res;
-		}
-		let mut t2: bool = x7 == x3;
-		if t2 {
-			t2 = x8 == x4;
-		}
-		if t2 {
-			res = 0i32 != 0;
-			return res;
-		}
-		x5 = x5.wrapping_add(1u32) & x2.wrapping_sub(1u32);
-	}
-	res
-}
-
-/// `delta_key_next_at`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76770aa9d4fe605b(l: &Launch, lid0: u32, k: R<1>, x0: u64, x1: u32) -> u64 {
-	let mut live = k;
-	let mut res: u64 = 0;
-	res = i6d83eb77cf3ec40b(l, lid0, live, x0.wrapping_add(4u64.wrapping_mul((x1 as u64).wrapping_add(1u64))));
-	return res;
-}
-
-/// `perm_span`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76916c19f6a6947e(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: R<2>) -> [[u8; 8]; 8] {
-	let [mut x4, mut x5_0, mut x5_4] = [Z1; 3];
-	let [mut x2, mut x3] = [Z2; 2];
-	let mut live = k;
-	let mut res: [[u8; 8]; 8] = [[0u8; 8]; 8];
-	if !any(&live) { return res; }
-	x2 = x0 + splat64(8u64);
-	let t0 = addrs_w(x2, live);
-	x3 = x0 + splat64(72u64);
-	let t1 = addrs_w(x3, live);
-	x4 = i5383e6322176828e(l, lid0, live, x2, x1);
-	let t2 = Z1;
-	x5_0 = t2;
-	x5_4 = t2;
-	x5_0 = t2;
-	x5_4 = t2;
-	let t3 = i2e9b44fd035b876b(l, lid0, live, x2);
-	let t4: R<1> = R([vcltq_u32(x4[0], t3[0])]);
-	let t5: R<1> = R([vandq_u32(live[0], t4[0])]);
-	let mut t6: R<1> = t4;
-	if any(&t5) {
-		let t7: R<2>;
-		let t8 = bits(&t5);
-		if t8.count_ones() <= 2 {
-			let t9 = core::mem::transmute::<R<2>, [u32; 16]>(x2);
-			let t10 = core::mem::transmute::<R<1>, [u32; 8]>(x4);
-			let mut t11 = [0u32; 16];
-			let mut t12 = t8;
-			while t12 != 0 {
-				let j = t12.trailing_zeros() as usize;
-				t12 &= t12 - 1;
-				let t13 = i69b7e33750a67faf(l, lid0, splat(u32::MAX), ((t9[8 + j] as u64) << 32 | t9[j] as u64) as usize as *const u8, t10[j]);
-				let t14: u64 = t13 as u64;
-				t11[j] = t14 as u32;
-				t11[8 + j] = (t14 >> 32) as u32;
-			}
-			t7 = core::mem::transmute::<[u32; 16], R<2>>(t11);
-		} else {
-			t7 = i2cab3e7538638aa3(l, lid0, t5, x2, x4);
-		}
-		let t15 = eq64(t7, x1);
-		t6 = R([vbslq_u32(t5[0], t15[0], t6[0])]);
-	}
-	let t16: R<1> = R([vandq_u32(live[0], t6[0])]);
-	{
-		let t17: R<2>;
-		let t18 = bits(&t16);
-		if t18.count_ones() <= 2 {
-			let t19 = core::mem::transmute::<R<2>, [u32; 16]>(x3);
-			let t20 = core::mem::transmute::<R<1>, [u32; 8]>(x4);
-			let mut t21 = [0u32; 16];
-			let mut t22 = t18;
-			while t22 != 0 {
-				let j = t22.trailing_zeros() as usize;
-				t22 &= t22 - 1;
-				let t23 = i69b7e33750a67faf(l, lid0, splat(u32::MAX), ((t19[8 + j] as u64) << 32 | t19[j] as u64) as usize as *const u8, t20[j]);
-				let t24: u64 = t23 as u64;
-				t21[j] = t24 as u32;
-				t21[8 + j] = (t24 >> 32) as u32;
-			}
-			t17 = core::mem::transmute::<[u32; 16], R<2>>(t21);
-		} else {
-			t17 = i2cab3e7538638aa3(l, lid0, t16, x3, x4);
-		}
-		let t25: R<1> = R([t17[0]]);
-		x5_0 = R([vbslq_u32(t16[0], t25[0], x5_0[0])]);
-		let t26 = splat(1u32);
-		let t27: R<1> = R([vaddq_u32(x4[0], t26[0])]);
-		let t28: R<2>;
-		let t29 = bits(&t16);
-		if t29.count_ones() <= 2 {
-			let t30 = core::mem::transmute::<R<2>, [u32; 16]>(x3);
-			let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t27);
-			let mut t32 = [0u32; 16];
-			let mut t33 = t29;
-			while t33 != 0 {
-				let j = t33.trailing_zeros() as usize;
-				t33 &= t33 - 1;
-				let t34 = i69b7e33750a67faf(l, lid0, splat(u32::MAX), ((t30[8 + j] as u64) << 32 | t30[j] as u64) as usize as *const u8, t31[j]);
-				let t35: u64 = t34 as u64;
-				t32[j] = t35 as u32;
-				t32[8 + j] = (t35 >> 32) as u32;
-			}
-			t28 = core::mem::transmute::<[u32; 16], R<2>>(t32);
-		} else {
-			t28 = i2cab3e7538638aa3(l, lid0, t16, x3, t27);
-		}
-		let t36: R<1> = R([t28[0]]);
-		x5_4 = R([vbslq_u32(t16[0], t36[0], x5_4[0])]);
-	}
-	let mut t37 = [[0u8; 8]; 8];
-	let t38 = core::mem::transmute::<R<1>, [u32; 8]>(x5_0);
-	let t39 = core::mem::transmute::<R<1>, [u32; 8]>(x5_4);
-	for j in 0..8 { (t37[j].as_mut_ptr().add(0) as *mut u32).write_unaligned(t38[j]); (t37[j].as_mut_ptr().add(4) as *mut u32).write_unaligned(t39[j]); }
-	for j in 0..8 { { res[j] = (((t37.as_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(8)) as *const [u8; 8]).read_unaligned(); } }
-	return res;
-}
-
-/// `clif_f16_start_stated`.
-#[inline(never)]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7695187dc5b9870f(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8, x2: u32) -> R<1> {
-	let mut x3: u32 = 0;
-	let mut x4: u64 = 0;
-	let mut x5: u32 = 0;
-	let mut x6: u32 = 0;
-	let mut x7: u64 = 0;
-	let mut x8: u64 = 0;
-	let mut x9: u64 = 0;
-	let mut x10: u64 = 0;
-	let mut x12: u32 = 0;
-	let mut x11 = Z2;
-	let mut live = k;
-	let mut res = Z1;
-	x3 = x2.wrapping_shr(3u32 as u32);
-	x4 = if2b148b56e0cd067(l, lid0, live, x0, x1, x3);
-	x5 = x3.wrapping_mul(8u32);
-	x6 = x2.wrapping_sub(x5);
-	if ((x6) == (0u32)) {
-		res = splat(x4 as u32);
-		return res;
-	}
-	let t0 = i1949ce74b563d1ed(l, lid0, live, x0, x1, 1u32);
-	if ((t0) == (1u32)) {
-		let t1 = i232915115eac4db6(l, lid0, live, x0, x1, 2u32, x5.wrapping_shr(10u32 as u32));
-		x7 = ifdf990ae77f4e02b(l, lid0, live, x0, x1, t1, x5 & 1023u32, 8u32);
-		x8 = (!0u64).wrapping_shr((7u32.wrapping_sub(x6).wrapping_mul(8u32) as u64) as u32) & (!255u64);
-		x7 = x7 & x8;
-		x9 = !x7;
-		x10 = (!((x9 & 9187201950435737471u64).wrapping_add(9187201950435737471u64) | x9)) & 9259542123273814144u64;
-		if ((((x10) & (x8))) == (0u64)) {
-			x7 = (x7 & 71777214294589695u64).wrapping_add(x7.wrapping_shr(8u64 as u32) & 71777214294589695u64);
-			x7 = (x7 & 281470681808895u64).wrapping_add(x7.wrapping_shr(16u64 as u32) & 281470681808895u64);
-			x7 = (x7 & 4294967295u64).wrapping_add(x7.wrapping_shr(32u64 as u32));
-			res = splat(x4.wrapping_add(x7) as u32);
-			return res;
-		}
-	}
-	x11 = splat64(x4);
-	x12 = x5.wrapping_add(1u32);
-	loop {
-		if !(x12 <= x2) { break; }
-		let t2 = ied1403fe4c287308(l, lid0, live, x0, x1, 1u32, x12);
-		x11 = x11 + t2;
-		let t3 = x12;
-		x12 = x12.wrapping_add(1u32);
-	}
-	res = R([x11[0]]);
-	return res;
-}
-
-/// `cache_col`.
-#[inline]
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76a13cc84f2dae8f(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>, x2: u32) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = ix_on(live, x1);
-	res = ld_u16(x0.wrapping_add(8u64 as usize).wrapping_add((2u32.wrapping_mul(x2) as u64) as usize) as *const u8, t0, 1);
-	return res;
-}
-
-/// `wv_kernel`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76b4a9e67fb9676f(l: &Launch, lid0: u32, k: R<1>, x0: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = splat(4u32);
-	let t1: R<1> = R([vceqq_u32(x0[0], t0[0])]);
-	let mut t2 = Z1;
-	let t3: R<1> = R([vandq_u32(live[0], t1[0])]);
-	let t4: R<1> = R([vbicq_u32(live[0], t1[0])]);
-	{
-		let t5 = splat(3u32);
-		t2 = R([vbslq_u32(t3[0], t5[0], t2[0])]);
-	}
-	{
-		let t6 = splat(7u32);
-		let t7: R<1> = R([vceqq_u32(x0[0], t6[0])]);
-		let mut t8 = Z1;
-		let t9: R<1> = R([vandq_u32(t4[0], t7[0])]);
-		let t10: R<1> = R([vbicq_u32(t4[0], t7[0])]);
-		{
-			let t11 = splat(1u32);
-			t8 = R([vbslq_u32(t9[0], t11[0], t8[0])]);
-		}
-		{
-			let t12 = splat(8u32);
-			let t13: R<1> = R([vceqq_u32(x0[0], t12[0])]);
-			let mut t14 = Z1;
-			let t15: R<1> = R([vandq_u32(t10[0], t13[0])]);
-			let t16: R<1> = R([vbicq_u32(t10[0], t13[0])]);
-			{
-				let t17 = splat(6u32);
-				t14 = R([vbslq_u32(t15[0], t17[0], t14[0])]);
-			}
-			{
-				let t18 = splat(10u32);
-				let t19: R<1> = R([vceqq_u32(x0[0], t18[0])]);
-				let mut t20 = Z1;
-				let t21: R<1> = R([vandq_u32(t16[0], t19[0])]);
-				let t22: R<1> = R([vbicq_u32(t16[0], t19[0])]);
-				{
-					let t23 = splat(9u32);
-					t20 = R([vbslq_u32(t21[0], t23[0], t20[0])]);
-				}
-				{
-					t20 = R([vbslq_u32(t22[0], x0[0], t20[0])]);
-				}
-				t14 = R([vbslq_u32(t16[0], t20[0], t14[0])]);
-			}
-			t8 = R([vbslq_u32(t10[0], t14[0], t8[0])]);
-		}
-		t2 = R([vbslq_u32(t4[0], t8[0], t2[0])]);
-	}
-	res = t2;
-	return res;
-}
-
-/// `src_item`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76ba6c18d34bf5db(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32, mut x1: R<1>, x2: &mut R<1>, x3: &mut R<1>) -> [[u8; 80]; 8] {
-	let mut x4 = [[0u8; 80]; 8];
-	let mut x5: u32 = 0;
-	let [mut x6, mut x7] = [Z1; 2];
-	let mut live = k;
-	let mut res: [[u8; 80]; 8] = [[0u8; 80]; 8];
-	if !any(&live) { return res; }
-	let t0 = iota(x0i);
-	let t1 = ix_on(live, t0);
-	let t2 = ld_u64(x0b as *const u8, t1, 192);
-	let t3 = ix_on(live, t0);
-	let t4 = ld_u32(x0b.wrapping_add(32u64 as usize) as *const u8, t3, 192);
-	let t5 = i6822bfd85dc4834e(l, lid0, live, t2, t4);
-	let t6 = core::mem::transmute::<R<1>, [u32; 8]>(live);
-	for j in 0..8 { if t6[j] != 0 { core::ptr::copy(((t5.as_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80)), ((x4.as_mut_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80)) as *mut u8, 80); } }
-	x5 = 0u32;
-	let mut t7 = live;
-	loop {
-		let t8 = splat(if true { u32::MAX } else { 0 });
-		t7 = R([vandq_u32(t7[0], t8[0])]);
-		if !any(&t7) { break; }
-		let t9 = iota(0u32);
-		let t10 = ix_on(t7, t9);
-		let t11 = ld_u32((x4.as_mut_ptr() as *const u8).wrapping_add(48u64 as usize) as *const u8, t10, 80);
-		let t12 = ix_on(t7, t9);
-		let t13 = ld_u32((x4.as_mut_ptr() as *const u8).wrapping_add(44u64 as usize) as *const u8, t12, 80);
-		x6 = R([vsubq_u32(t11[0], t13[0])]);
-		let t14: R<1>;
-		let t15 = bits(&t7);
-		if t15.count_ones() <= 2 {
-			let mut t16 = [0u32; 8];
-			let mut t17 = t15;
-			while t17 != 0 {
-				let j = t17.trailing_zeros() as usize;
-				t17 &= t17 - 1;
-				let t18: *const u8 = ((x4.as_mut_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80));
-				let t19 = iee711960cdf35c4e(l, lid0, splat(u32::MAX), t18);
-				t16[j] = t19;
-			}
-			t14 = core::mem::transmute::<[u32; 8], R<1>>(t16);
-		} else {
-			t14 = i509417f24d424a76(l, lid0, t7, x4.as_mut_ptr() as *const u8, 0u32);
-		}
-		x7 = t14;
-		let t20: R<1> = R([vaddq_u32(x6[0], x7[0])]);
-		let t21: R<1> = R([vcltq_u32(x1[0], t20[0])]);
-		let t22: R<1> = R([vbicq_u32(t7[0], t21[0])]);
-		let mut t23: R<1> = t21;
-		if any(&t22) {
-			let t24 = ix_on(t22, t0);
-			let t25 = ld_u32(x0b.wrapping_add(36u64 as usize) as *const u8, t24, 192);
-			let t26 = splat(x5.wrapping_add(1u32));
-			let t27: R<1> = R([vceqq_u32(t26[0], t25[0])]);
-			t23 = R([vbslq_u32(t22[0], t27[0], t23[0])]);
-		}
-		let t28: R<1> = R([vandq_u32(t7[0], t23[0])]);
-		if any(&t28) {
-			let t29: R<1> = R([vcgeq_u32(x1[0], x6[0])]);
-			(*x3) = R([vbslq_u32(t28[0], t29[0], (*x3)[0])]);
-			let mut t30 = Z1;
-			let t31: R<1> = R([vandq_u32(t28[0], (*x3)[0])]);
-			let t32: R<1> = R([vbicq_u32(t28[0], (*x3)[0])]);
-			if any(&t31) {
-				let t33 = ix_on(t31, t9);
-				let t34 = ld_u64((x4.as_mut_ptr() as *const u8).wrapping_add(16u64 as usize) as *const u8, t33, 80);
-				let t35 = ix_on(t31, t9);
-				let t36 = ld_u64((x4.as_mut_ptr() as *const u8).wrapping_add(16u64 as usize) as *const u8, t35, 80);
-				let t37: R<1>;
-				let t38 = bits(&t31);
-				if t38.count_ones() <= 2 {
-					let t39 = core::mem::transmute::<R<2>, [u32; 16]>(t36);
-					let mut t40 = [0u32; 8];
-					let mut t41 = t38;
-					while t41 != 0 {
-						let j = t41.trailing_zeros() as usize;
-						t41 &= t41 - 1;
-						let t42 = ie713fe6cb41d6eb5(l, lid0, splat(u32::MAX), ((t39[8 + j] as u64) << 32 | t39[j] as u64) as usize as *const u8);
-						t40[j] = t42;
-					}
-					t37 = core::mem::transmute::<[u32; 8], R<1>>(t40);
+					v159 = bic_r(v115, v157);
+					v161 = ceq_r(v33, splat(0u32 as u32));
+					v162 = bic_r(v159, v161);
+					v166 = bsl_w(v159, shl64(cat_w(bsl_r(v162, splat(3u32 as u32), splat(0u32 as u32)), R([vdupq_n_u32(0); 1])), (32u64 as u32) % 64), v158);
+					v69 = v166;
+					break 'b8;
 				} else {
-					t37 = i802454d4e888592b(l, lid0, t31, t36);
+					v69 = v114;
+					break 'b8;
 				}
-				let t43: R<1> = R([vaddq_u32(t37[0], x1[0])]);
-				let t44: R<1> = R([vsubq_u32(t43[0], x6[0])]);
-				let t45: R<2>;
-				let t46 = bits(&t31);
-				if t46.count_ones() <= 2 {
-					let t47 = core::mem::transmute::<R<2>, [u32; 16]>(t34);
-					let t48 = core::mem::transmute::<R<1>, [u32; 8]>(t44);
-					let mut t49 = [0u32; 16];
-					let mut t50 = t46;
-					while t50 != 0 {
-						let j = t50.trailing_zeros() as usize;
-						t50 &= t50 - 1;
-						let t51 = i3a417d984f1399d3(l, lid0, splat(u32::MAX), ((t47[8 + j] as u64) << 32 | t47[j] as u64) as usize as *const u8, t48[j], 1u32);
-						t49[j] = vgetq_lane_u32::<0>(t51[0]);
-						t49[8 + j] = vgetq_lane_u32::<0>(t51[1]);
-					}
-					t45 = core::mem::transmute::<[u32; 16], R<2>>(t49);
-				} else {
-					let t52 = splat(1u32);
-					t45 = i8662c43f4e55a1aa(l, lid0, t31, t34, t44, t52);
-				}
-				let t53: R<1> = R([t45[0]]);
-				t30 = R([vbslq_u32(t31[0], t53[0], t30[0])]);
-			}
-			if any(&t32) {
-				let t54 = ix_on(t32, t9);
-				let t55 = ld_u32((x4.as_mut_ptr() as *const u8).wrapping_add(44u64 as usize) as *const u8, t54, 80);
-				let t56: R<1> = R([vaddq_u32(t55[0], x1[0])]);
-				t30 = R([vbslq_u32(t32[0], t56[0], t30[0])]);
-			}
-			(*(core::ptr::addr_of_mut!(*x2) as *mut [R<1>; 1]))[0] = R([vbslq_u32(t28[0], t30[0], (*(core::ptr::addr_of_mut!(*x2) as *mut [R<1>; 1]))[0].0[0])]);
-			let t57 = core::mem::transmute::<R<1>, [u32; 8]>(t28);
-			for j in 0..8 { if t57[j] != 0 { res[j] = (((x4.as_mut_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80)) as *const [u8; 80]).read_unaligned(); } }
-			live = R([vbicq_u32(live[0], t28[0])]);
-		}
-		let t58: R<1> = R([vandq_u32(t7[0], live[0])]);
-		if any(&t58) {
-			let t59: R<1> = R([vaddq_u32(x6[0], x7[0])]);
-			x1 = R([vsubq_u32(x1[0], t59[0])]);
-			let t60 = ix_on(t58, t0);
-			let t61 = ld_u64(x0b as *const u8, t60, 192);
-			let t62 = ix_on(t58, t9);
-			let t63 = ld_u32((x4.as_mut_ptr() as *const u8).wrapping_add(52u64 as usize) as *const u8, t62, 80);
-			let t64 = i6822bfd85dc4834e(l, lid0, t58, t61, t63);
-			let t65 = core::mem::transmute::<R<1>, [u32; 8]>(t58);
-			for j in 0..8 { if t65[j] != 0 { core::ptr::copy(((t64.as_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80)), ((x4.as_mut_ptr() as *const u8) as *const u8).wrapping_add((0u32.wrapping_add(j as u32) as usize).wrapping_mul(80)) as *mut u8, 80); } }
-		}
-		let t66: R<1> = R([vandq_u32(t7[0], live[0])]);
-		let t67 = x5;
-		x5 = x5.wrapping_add(1u32);
-		t7 = R([vandq_u32(t7[0], live[0])]);
-	}
-	res
-}
-
-/// `semi_change_header_inner`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i76efa7ea1bf850af(l: &Launch, lid0: u32, arg0: *const u8, mut arg1: *const u8, mut arg2: *const u8, x3: *const u8, mut arg4: *const u8, mut arg5: *const u8, x6: u32, x7: u32) {
-    let a0: u32 = (x3.wrapping_add(12usize) as *const u32).read_unaligned();
-    let a1: u32 = (x3.wrapping_add(16usize) as *const u32).read_unaligned();
-    let a2: u32 = (x3 as *const u32).read_unaligned();
-	let mut x8: u32 = 0;
-	let mut x9: u32 = 0;
-	let mut x10: u32 = 0;
-	let mut live = splat(u32::MAX);
-	x8 = ib87c6892dfcb26ac(l, lid0, arg5, x3, x6);
-	if ((x8) == (4294967295u32)) {
-		return;
-	}
-	x9 = i3582eea3a10c77e6(l, lid0, arg5, x3, x8);
-	arg1 = arg1.wrapping_add(((x8.wrapping_mul(a0) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	arg2 = arg2.wrapping_add(((x8.wrapping_mul(a1) as u64) as u64 as usize as *const u8) as usize);
-	arg4 = arg4.wrapping_add(((x8.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	arg5 = arg5.wrapping_add(((x8.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	x10 = x7.wrapping_add(x6.wrapping_sub(x9).wrapping_mul(8u32));
-	let t0 = iota(x10);
-	let t1 = splat((arg4.wrapping_add((0u32.wrapping_add(a2) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-	let t2: R<1> = R([vcgeq_u32(t0[0], t1[0])]);
-	let t3: R<1> = R([vmvnq_u32(t2[0])]);
-	let mut t4: R<1> = t2;
-	if any(&t3) {
-		let t5: R<1>;
-		let t6 = bits(&t3);
-		if t6.count_ones() <= 2 {
-			let mut t7 = [0u32; 8];
-			let mut t8 = t6;
-			while t8 != 0 {
-				let j = t8.trailing_zeros() as usize;
-				t8 &= t8 - 1;
-				let t9 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), arg5);
-				t7[j] = if t9 { u32::MAX } else { 0 };
-			}
-			t5 = core::mem::transmute::<[u32; 8], R<1>>(t7);
-		} else {
-			let t10 = i43961c6d73e6846f(l, lid0, t3, arg5);
-			t5 = splat(if t10 { u32::MAX } else { 0 });
-		}
-		t4 = R([vbslq_u32(t3[0], t5[0], t4[0])]);
-	}
-	{
-		live = R([vbicq_u32(live[0], t4[0])]);
-	}
-	if any(&live) {
-		if ((((((arg2.wrapping_add(56usize) as *const u32).read_unaligned()).wrapping_shr((0u32) as u32)) & (1u32))) != 0) {
-			let t11 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(2u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			let t12 = i23fa898e87babca6(l, lid0, live, arg0, (arg2.wrapping_add(8usize) as *const u64).read_unaligned() as u32);
-			i8173ce7b6f0c2fdd(l, lid0, live, t11, t12);
-			let t13 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(2u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			let t14 = i063dfadfd87d1465(l, lid0, live, arg0, (arg1.wrapping_add(2u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			ia76c3198d4ef67f3(l, lid0, live, t13, (t14.wrapping_add(24usize) as *const u64).read_unaligned());
-		}
-		if ((((((arg2.wrapping_add(56usize) as *const u32).read_unaligned()).wrapping_shr((1u32) as u32)) & (1u32))) != 0) {
-			let t15 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t15.wrapping_add(344usize) as *mut u32).write_unaligned(1u32);
-			let t16 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t16.wrapping_add(348usize) as *mut u32).write_unaligned(0u32);
-			let t17 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t17.wrapping_add(352usize) as *mut u32).write_unaligned(0u32);
-			let t18 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t18.wrapping_add(356usize) as *mut u32).write_unaligned(0u32);
-			let t19 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t19.wrapping_add(360usize) as *mut u32).write_unaligned(0u32);
-			let t20 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t20.wrapping_add(364usize) as *mut u32).write_unaligned(0u32);
-			let t21 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t21.wrapping_add(368usize) as *mut u32).write_unaligned(0u32);
-			let t22 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t22.wrapping_add(372usize) as *mut u32).write_unaligned(0u32);
-			let t23 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t23.wrapping_add(376usize) as *mut u32).write_unaligned(0u32);
-			let t24 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t24.wrapping_add(380usize) as *mut u32).write_unaligned(0u32);
-			let t25 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t25.wrapping_add(384usize) as *mut u32).write_unaligned(0u32);
-			let t26 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t26.wrapping_add(388usize) as *mut u32).write_unaligned(0u32);
-			let t27 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t27.wrapping_add(392usize) as *mut u32).write_unaligned(0u32);
-			let t28 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t28.wrapping_add(396usize) as *mut u32).write_unaligned(0u32);
-			let t29 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t29.wrapping_add(400usize) as *mut u32).write_unaligned(0u32);
-			let t30 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t30.wrapping_add(404usize) as *mut u32).write_unaligned(0u32);
-			let t31 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t31.wrapping_add(408usize) as *mut u32).write_unaligned(0u32);
-			let t32 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t32.wrapping_add(412usize) as *mut u32).write_unaligned(0u32);
-			let t33 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t33.wrapping_add(416usize) as *mut u32).write_unaligned(0u32);
-			let t34 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t34.wrapping_add(420usize) as *mut u32).write_unaligned(0u32);
-			let t35 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t35.wrapping_add(424usize) as *mut u32).write_unaligned(0u32);
-			let t36 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t36.wrapping_add(428usize) as *mut u32).write_unaligned(0u32);
-			let t37 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t37.wrapping_add(432usize) as *mut u32).write_unaligned(0u32);
-			let t38 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t38.wrapping_add(436usize) as *mut u32).write_unaligned(0u32);
-			let t39 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t39.wrapping_add(440usize) as *mut u32).write_unaligned(0u32);
-			let t40 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t40.wrapping_add(444usize) as *mut u32).write_unaligned(0u32);
-			let t41 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t41.wrapping_add(448usize) as *mut u32).write_unaligned(0u32);
-			let t42 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t42.wrapping_add(452usize) as *mut u32).write_unaligned(0u32);
-			let t43 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t43.wrapping_add(456usize) as *mut u32).write_unaligned(0u32);
-			let t44 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t44.wrapping_add(460usize) as *mut u32).write_unaligned(0u32);
-			let t45 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t45.wrapping_add(464usize) as *mut u32).write_unaligned(0u32);
-			let t46 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			(t46.wrapping_add(468usize) as *mut u32).write_unaligned(0u32);
-			let t47 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			let t48 = i063dfadfd87d1465(l, lid0, live, arg0, (arg1.wrapping_add(4u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-			ia76c3198d4ef67f3(l, lid0, live, t47, (t48.wrapping_add(24usize) as *const u64).read_unaligned());
-		}
-	}
-}
-
-/// `member_kills`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i772a7e8b89bc42c8(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1b: *const u8, x1i: u32, x2: R<2>, x3: R<1>) -> R<1> {
-    let a0: bool = (x0.wrapping_add(64usize) as *const bool).read_unaligned();
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0: R<1>;
-	if a0 {
-		let t1 = icd8658e789d06b21(l, lid0, live, x0, x1b, x1i, x3);
-		let t2 = splat(0i32 as u32);
-		let t3: R<1> = R([vcltq_s32(vreinterpretq_s32_u32(t1[0]), vreinterpretq_s32_u32(t2[0]))]);
-		t0 = R([vshrq_n_u32::<31>(t3[0])]);
-	} else {
-		let t4 = ic5af1c098e64a06c(l, lid0, live, x0, x2, x3);
-		t0 = R([vshrq_n_u32::<31>(t4[0])]);
-	}
-	res = R([vtstq_u32(t0[0], t0[0])]);
-	return res;
-}
-
-/// `wv_scans`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7748aecea744287c(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>) -> R<1> {
-	let mut x3: u32 = 0;
-	let [mut x2, mut x4, mut x5] = [Z1; 3];
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = ix_on(live, x1);
-	x2 = ld_u32(x0 as *const u8, t0, 1);
-	let t1 = splat(1u32);
-	let t2: R<1> = R([vcneq_u32(x2[0], t1[0])]);
-	let t3 = splat(2u32);
-	let t4: R<1> = R([vcneq_u32(x2[0], t3[0])]);
-	let t5: R<1> = R([vandq_u32(t2[0], t4[0])]);
-	let t6: R<1> = R([vbicq_u32(live[0], t5[0])]);
-	let mut t7: R<1> = t5;
-	if any(&t6) {
-		let t8: R<1>;
-		let t9 = bits(&t6);
-		if t9.count_ones() <= 2 {
-			let t10 = core::mem::transmute::<R<1>, [u32; 8]>(x1);
-			let mut t11 = [0u32; 8];
-			let mut t12 = t9;
-			while t12 != 0 {
-				let j = t12.trailing_zeros() as usize;
-				t12 &= t12 - 1;
-				let t13 = i2eefbc2c77567abc(l, lid0, splat(u32::MAX), x0, t10[j]);
-				t11[j] = t13;
-			}
-			t8 = core::mem::transmute::<[u32; 8], R<1>>(t11);
-		} else {
-			let t14 = splat64(x0 as usize as u64);
-			t8 = i1501218a68f73c85(l, lid0, t6, t14, x1);
-		}
-		let t15 = splat(255u32);
-		let t16: R<1> = R([vcneq_u32(t8[0], t15[0])]);
-		t7 = R([vbslq_u32(t6[0], t16[0], t7[0])]);
-	}
-	let t17: R<1> = R([vbicq_u32(live[0], t7[0])]);
-	let mut t18: R<1> = t7;
-	if any(&t17) {
-		let t19: R<1>;
-		let t20 = bits(&t17);
-		if t20.count_ones() <= 2 {
-			let t21 = core::mem::transmute::<R<1>, [u32; 8]>(x1);
-			let mut t22 = [0u32; 8];
-			let mut t23 = t20;
-			while t23 != 0 {
-				let j = t23.trailing_zeros() as usize;
-				t23 &= t23 - 1;
-				let t24 = if7097213ed0d2a53(l, lid0, splat(u32::MAX), x0, t21[j]);
-				t22[j] = t24;
-			}
-			t19 = core::mem::transmute::<[u32; 8], R<1>>(t22);
-		} else {
-			let t25 = splat64(x0 as usize as u64);
-			t19 = i4e7f85ed6c92bde8(l, lid0, t17, t25, x1);
-		}
-		let t26: R<1> = R([vceqq_u32(t19[0], t3[0])]);
-		t18 = R([vbslq_u32(t17[0], t26[0], t18[0])]);
-	}
-	let t27: R<1> = R([vandq_u32(live[0], t18[0])]);
-	{
-		let t28 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-		res = R([vbslq_u32(t27[0], t28[0], res[0])]);
-		live = R([vbicq_u32(live[0], t27[0])]);
-	}
-	if any(&live) {
-		x3 = 0u32;
-		let t29: R<1>;
-		let t30 = bits(&live);
-		if t30.count_ones() <= 2 {
-			let t31 = core::mem::transmute::<R<1>, [u32; 8]>(x1);
-			let mut t32 = [0u32; 8];
-			let mut t33 = t30;
-			while t33 != 0 {
-				let j = t33.trailing_zeros() as usize;
-				t33 &= t33 - 1;
-				let t34 = iab2b78b9b400bc01(l, lid0, splat(u32::MAX), x0, t31[j]);
-				t32[j] = t34;
-			}
-			t29 = core::mem::transmute::<[u32; 8], R<1>>(t32);
-		} else {
-			let t35 = splat64(x0 as usize as u64);
-			t29 = i6b371e870e33c626(l, lid0, live, t35, x1);
-		}
-		x4 = t29;
-		let mut t36 = live;
-		loop {
-			let t37 = splat(x3);
-			let t38: R<1> = R([vcltq_u32(t37[0], x4[0])]);
-			t36 = R([vandq_u32(t36[0], t38[0])]);
-			if !any(&t36) { break; }
-			let t39: R<1>;
-			let t40 = bits(&t36);
-			if t40.count_ones() <= 2 {
-				let t41 = core::mem::transmute::<R<1>, [u32; 8]>(x1);
-				let mut t42 = [0u32; 8];
-				let mut t43 = t40;
-				while t43 != 0 {
-					let j = t43.trailing_zeros() as usize;
-					t43 &= t43 - 1;
-					let t44 = ifc74e0efb45e3bd0(l, lid0, splat(u32::MAX), t41[j], x3);
-					t42[j] = t44;
-				}
-				t39 = core::mem::transmute::<[u32; 8], R<1>>(t42);
 			} else {
-				let t45 = splat(x3);
-				t39 = i76407ef7fb0397e1(l, lid0, t36, x1, t45);
+				v69 = v63;
+				break 'b8;
 			}
-			let t46 = ix_on(t36, t39);
-			x5 = ld_u32(x0 as *const u8, t46, 1);
-			let t47: R<1> = R([vceqq_u32(x5[0], t3[0])]);
-			let t48 = splat(4u32);
-			let t49: R<1> = R([vceqq_u32(x5[0], t48[0])]);
-			let t50: R<1> = R([vorrq_u32(t47[0], t49[0])]);
-			let t51 = splat(5u32);
-			let t52: R<1> = R([vceqq_u32(x5[0], t51[0])]);
-			let t53: R<1> = R([vorrq_u32(t50[0], t52[0])]);
-			let t54: R<1> = R([vandq_u32(t36[0], t53[0])]);
-			{
-				let t55 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-				res = R([vbslq_u32(t54[0], t55[0], res[0])]);
-				live = R([vbicq_u32(live[0], t54[0])]);
-			}
-			let t56: R<1> = R([vandq_u32(t36[0], live[0])]);
-			let t57 = x3;
-			x3 = x3.wrapping_add(1u32);
-			t36 = R([vandq_u32(t36[0], live[0])]);
-		}
-		if any(&live) {
-			let t58 = splat(if 1i32 != 0 { u32::MAX } else { 0 });
-			res = R([vbslq_u32(live[0], t58[0], res[0])]);
-			live = R([vbicq_u32(live[0], live[0])]);
+		} else {
+			v69 = splat64(v55 as u64);
+			break 'b8;
 		}
 	}
-	res
+	return v69;
 }
 
-/// `wave_gate_gate_items_inner`.
+/// `wv_compare`, called.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i777c9681163b4c6d(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, arg2: *const u8, x3: *const u8, arg4: *const u8, arg5: *const u8) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut x7: u32 = 0;
-	let mut x8: *const u8 = core::ptr::null();
-	let mut x9: *const u8 = core::ptr::null();
-	let mut x10 = Z1;
-	let mut live = splat(u32::MAX);
-	if (((gid0) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((gid0) as u64) || ((0u32) as u64) > ((gid0) as u64 + 7))) {
-		return;
-	} else {
-		let t0 = iota(gid0);
-		let t1 = Z1;
-		let t2: R<1> = R([vcneq_u32(t0[0], t1[0])]);
-		let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-		{
-			live = R([vbicq_u32(live[0], t3[0])]);
-		}
-		if any(&live) {
-			if (((x3 as *const u32).read_unaligned()) == (0u32)) {
-				let t4 = bits(&live);
-				let mut t5 = t4;
-				while t5 != 0 {
-					let j = t5.trailing_zeros() as usize;
-					t5 &= t5 - 1;
-					i07c9c1b771c1a842(l, lid0, arg0);
-				}
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6c143e8e5d2b7c7d(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<1>, a1: R<2>, a2: R<2>) -> R<1> {
+	let mut v0: R<1>;
+	let mut v10: R<1>;
+	let mut v11: R<1>;
+	let mut v12: R<1>;
+	let mut v13: R<1>;
+	let mut v14: bool;
+	let mut v17: R<1>;
+	let mut v18: R<1>;
+	let mut v20: R<1>;
+	let mut v21: R<1>;
+	let mut v22: R<1>;
+	let mut v23: bool;
+	let mut v26: R<1>;
+	let mut v29: R<1>;
+	let mut v30: R<1>;
+	let mut v32: R<1>;
+	let mut v33: R<1>;
+	let mut v34: R<1>;
+	let mut v36: R<1>;
+	let mut v37: R<1>;
+	let mut v39: R<1>;
+	let mut v40: R<1>;
+	let mut v41: R<1>;
+	let mut v43: R<1>;
+	let mut v44: R<1>;
+	let mut v46: R<1>;
+	let mut v47: R<1>;
+	let mut v48: R<1>;
+	let mut v50: R<1>;
+	'b5: {
+		v0 = k;
+		v10 = ceq_r(a0, splat(0u32 as u32));
+		v11 = and_r(v0, v10);
+		v12 = eq64(a1, a2);
+		v13 = bic_r(v0, v11);
+		v14 = any(&v13);
+		if v14 {
+			v17 = ceq_r(a0, splat(1u32 as u32));
+			v18 = and_r(v13, v17);
+			v20 = bsl_r(v18, ne64(a1, a2), v12);
+			v21 = orr_r(v11, v18);
+			v22 = bic_r(v13, v21);
+			v23 = any(&v22);
+			if v23 {
+				v29 = ceq_r(a0, splat(2u32 as u32));
+				v30 = and_r(v22, v29);
+				v32 = bsl_r(v30, lt64s(a1, a2), v20);
+				v33 = orr_r(v21, v30);
+				v34 = bic_r(v22, v33);
+				v36 = ceq_r(a0, splat(3u32 as u32));
+				v37 = and_r(v34, v36);
+				v39 = bsl_r(v37, ge64s(a2, a1), v32);
+				v40 = orr_r(v33, v37);
+				v41 = bic_r(v34, v40);
+				v43 = ceq_r(a0, splat(4u32 as u32));
+				v44 = and_r(v41, v43);
+				v46 = bsl_r(v44, lt64s(a2, a1), v39);
+				v47 = orr_r(v40, v44);
+				v48 = bic_r(v41, v47);
+				v50 = bsl_r(v48, ge64s(a1, a2), v46);
+				v26 = v50;
+				break 'b5;
+			} else {
+				v26 = v20;
+				break 'b5;
 			}
-			x7 = 0u32;
-			loop {
-				if !(x7 < (x3.wrapping_add(8usize) as *const u32).read_unaligned()) { break; }
-				x8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				x9 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-				let mut t6 = splat(if (x8.wrapping_add((32u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned() != 0u32 { u32::MAX } else { 0 });
-				if ((((x8.wrapping_add(((((32u32).wrapping_add((x3 as *const u32).read_unaligned())) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()) != (0u32))) {
-					let t7: R<1>;
-					let t8 = bits(&live);
-					let mut t9 = [0u32; 8];
-					let mut t10 = t8;
-					while t10 != 0 {
-						let j = t10.trailing_zeros() as usize;
-						t10 &= t10 - 1;
-						let t11 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), x9);
-						t9[j] = if t11 { u32::MAX } else { 0 };
-					}
-					t7 = core::mem::transmute::<[u32; 8], R<1>>(t9);
-					t6 = R([vmvnq_u32(t7[0])]);
+		} else {
+			v26 = v12;
+			break 'b5;
+		}
+	}
+	return v26;
+}
+
+/// `state_owner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6c44633fe03daf4f(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>, a2: u32) -> R<1> {
+	let mut v0: R<1>;
+	let mut v4: u32;
+	let mut v5: R<1>;
+	let mut v11: R<1>;
+	let mut v12: R<1>;
+	let mut v13: R<1>;
+	let mut v14: R<1>;
+	let mut v15: R<1>;
+	let mut v16: R<1>;
+	let mut v17: R<1>;
+	let mut v18: R<1>;
+	let mut v19: bool;
+	let mut v25: R<1>;
+	let mut v26: R<1>;
+	let mut v27: bool;
+	let mut v30: R<2>;
+	let mut v32: R<2>;
+	let mut v35: R<1>;
+	let mut v37: R<1>;
+	let mut v39: R<1>;
+	let mut v40: R<1>;
+	let mut v41: R<1>;
+	let mut v42: R<1>;
+	let mut v44: R<1>;
+	let mut v45: R<1>;
+	let mut v47: R<1>;
+	let mut v48: R<1>;
+	let mut v49: R<1>;
+	let mut v51: R<1>;
+	let mut v52: R<1>;
+	let mut v53: R<1>;
+	let mut v54: R<1>;
+	let mut v55: R<1>;
+	let mut v21: R<1>;
+	v0 = k;
+	v4 = 0u32;
+	v5 = R([vdupq_n_u32(0); 1]);
+	(v11, v12, v13, v14, v15, v16, v17, v18) = (v0, a1, splat(v4 as u32), splat(v4 as u32), splat(v4 as u32), splat(v4 as u32), splat(v4 as u32), v5);
+	'l1: loop {
+		'b6: {
+			v19 = any(&v11);
+			if v19 {
+				v25 = cne_r(v12, splat(4294967295u32 as u32));
+				v26 = and_r(v11, v25);
+				v27 = any(&v26);
+				if v27 {
+					v30 = fla((fp as u64).wrapping_add(8960), 80);
+					i7de1537e5475e705(cx, fp.wrapping_add(12288), v26, splat64(a0 as u64), v12);
+					v32 = fla((fp as u64).wrapping_add(20992), 80);
+					cpyb((fp as u64).wrapping_add(8960), (fp as u64).wrapping_add(20992), &v26, 80);
+					v35 = ld_u32(((fp as u64).wrapping_add(8960).wrapping_add(44u64)) as *const u8, iota(0), 80);
+					v37 = ld_u32(((fp as u64).wrapping_add(8960).wrapping_add(48u64)) as *const u8, iota(0), 80);
+					v39 = ld_u32(((fp as u64).wrapping_add(8960).wrapping_add(52u64)) as *const u8, iota(0), 80);
+					v40 = bsl_r(v26, v35, v13);
+					v41 = bsl_r(v26, v37, v14);
+					v42 = bsl_r(v26, v39, v15);
+					v44 = cge_r(splat(a2 as u32), v40);
+					v45 = and_r(v26, v44);
+					v47 = clt_r(splat(a2 as u32), v41);
+					v48 = and_r(v45, v47);
+					v49 = bic_r(v45, v47);
+					v51 = bsl_r(v49, splat(4294967295u32 as u32), bsl_r(v48, v12, v16));
+					v52 = bsl_r(v45, v51, v17);
+					v53 = orr_r(v18, v45);
+					v54 = bic_r(v26, v53);
+					v55 = bsl_r(v54, v42, v12);
+					(v11, v12, v13, v14, v15, v16, v17, v18) = (v54, v55, v40, v41, v42, v51, v52, v53);
+					continue 'l1;
+				} else {
+					break 'b6;
 				}
-				x10 = t6;
-				let t12: R<1> = R([vandq_u32(x10[0], live[0])]);
-				if any(&t12) {
-					(x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned((x8.wrapping_add((160u32.wrapping_add((x3 as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned().wrapping_add(1u32));
-				}
-				let mut t13 = Z1;
-				let t14: R<1> = R([vandq_u32(live[0], x10[0])]);
-				let t15: R<1> = R([vbicq_u32(live[0], x10[0])]);
-				if any(&t14) {
-					let t16: R<1>;
-					let t17 = bits(&t14);
-					if t17.count_ones() <= 2 {
-						let mut t18 = [0u32; 8];
-						let mut t19 = t17;
-						while t19 != 0 {
-							let j = t19.trailing_zeros() as usize;
-							t19 &= t19 - 1;
-							let t20: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-							let t21: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-							let t22: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t23: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-							let t24 = ic231b790186eee6d(l, lid0, splat(u32::MAX), arg0, t20, t21, x3, t22, t23);
-							t18[j] = t24;
+			} else {
+				break 'b6;
+			}
+		}
+		v21 = bic_r(v0, v18);
+		return bsl_r(v21, splat(4294967295u32 as u32), v17);
+	}
+}
+
+/// `wave_join_write_inner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6c64735c84dfd482(cx: &Cx, fp: *mut u8, k: R<1>, a27: u32, a28: R<1>) {
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
+	let a3: u64 = (*cx.argv.add(3) as u64);
+	let a4: u64 = (*cx.argv.add(4) as *const u64).read_unaligned();
+	let a5: u64 = (*cx.argv.add(5) as *const u64).read_unaligned();
+	let a6: u64 = (*cx.argv.add(6) as *const u64).read_unaligned();
+	let a7: u64 = (*cx.argv.add(7) as *const u64).read_unaligned();
+	let a8: u64 = (*cx.argv.add(8) as *const u64).read_unaligned();
+	let a9: u64 = (*cx.argv.add(9) as *const u64).read_unaligned();
+	let a10: u64 = (*cx.argv.add(10) as *const u64).read_unaligned();
+	let a11: u64 = (*cx.argv.add(11) as *const u64).read_unaligned();
+	let a12: u64 = (*cx.argv.add(12) as *const u64).read_unaligned();
+	let a13: u64 = (*cx.argv.add(13) as *const u64).read_unaligned();
+	let a14: u64 = (*cx.argv.add(14) as *const u64).read_unaligned();
+	let a15: u64 = (*cx.argv.add(15) as *const u64).read_unaligned();
+	let a16: u64 = (*cx.argv.add(16) as *const u64).read_unaligned();
+	let a17: u64 = (*cx.argv.add(17) as *const u64).read_unaligned();
+	let a18: u64 = (*cx.argv.add(18) as *const u64).read_unaligned();
+	let a19: u64 = (*cx.argv.add(19) as *const u64).read_unaligned();
+	let a20: u64 = (*cx.argv.add(20) as *const u64).read_unaligned();
+	let a21: u64 = (*cx.argv.add(21) as *const u64).read_unaligned();
+	let a22: u64 = (*cx.argv.add(22) as *const u64).read_unaligned();
+	let a23: u64 = (*cx.argv.add(23) as *const u64).read_unaligned();
+	let a24: u64 = (*cx.argv.add(24) as *const u64).read_unaligned();
+	let a25: u64 = (*cx.argv.add(25) as *const u64).read_unaligned();
+	let a26: u64 = (*cx.argv.add(26) as *const u64).read_unaligned();
+	let mut v10: R<1>;
+	let mut v55: u32;
+	let mut v57: u32;
+	let mut v58: u32;
+	let mut v59: u64;
+	let mut v60: u64;
+	let mut v62: u64;
+	let mut v65: u32;
+	let mut v69: u32;
+	let mut v73: u64;
+	let mut v76: u64;
+	let mut v82: u64;
+	let mut v83: u64;
+	let mut v84: u64;
+	let mut v86: u32;
+	let mut v87: bool;
+	let mut v94: bool;
+	let mut v91: u32;
+	let mut v92: bool;
+	let mut v97: u64;
+	let mut v98: u64;
+	let mut v99: u32;
+	let mut v100: u64;
+	let mut v102: u32;
+	let mut v103: u64;
+	let mut v105: u32;
+	let mut v107: u32;
+	let mut v108: u64;
+	let mut v110: u64;
+	let mut v115: R<1>;
+	let mut v120: u32;
+	let mut v122: R<1>;
+	let mut v123: R<1>;
+	let mut v124: R<1>;
+	let mut v125: bool;
+	let mut v128: u32;
+	let mut v129: u64;
+	let mut v131: u32;
+	let mut v132: u64;
+	let mut v134: u32;
+	let mut v138: R<1>;
+	let mut v141: R<1>;
+	let mut v142: u32;
+	let mut v145: R<1>;
+	let mut v146: R<1>;
+	let mut v147: R<1>;
+	let mut v148: R<1>;
+	let mut v149: bool;
+	let mut v152: u64;
+	let mut v153: u32;
+	let mut v154: u64;
+	let mut v155: R<1>;
+	let mut v157: R<1>;
+	let mut v158: R<1>;
+	let mut v159: R<1>;
+	let mut v160: R<1>;
+	let mut v161: bool;
+	let mut v164: R<1>;
+	let mut v165: R<1>;
+	let mut v166: R<1>;
+	let mut v167: R<1>;
+	let mut v168: bool;
+	let mut v172: u32;
+	let mut v173: u64;
+	let mut v175: u32;
+	let mut v176: u64;
+	let mut v177: u32;
+	let mut v178: u64;
+	let mut v179: u32;
+	let mut v180: u64;
+	let mut v182: u32;
+	let mut v183: u64;
+	let mut v185: R<1>;
+	let mut v188: bool;
+	let mut v191: u32;
+	let mut v192: u64;
+	let mut v194: u32;
+	let mut v195: u64;
+	let mut v196: u32;
+	let mut v197: u64;
+	let mut v198: u32;
+	let mut v199: u64;
+	let mut v201: u32;
+	let mut v202: u64;
+	let mut v204: R<1>;
+	v10 = k;
+	v55 = (((a3.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+	v57 = (((a3.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+	v58 = (((a3 as u64)) as *const u32).read_unaligned();
+	v59 = (fp as u64).wrapping_add(7936);
+	v60 = (fp as u64).wrapping_add(13568);
+	i55014eab7f2cb483(cx, fp.wrapping_add(25088), v10);
+	v62 = (fp as u64).wrapping_add(41984);
+	core::ptr::copy((v62 as u64) as *const u8, (v60 as u64) as *mut u8, 176);
+	core::ptr::copy((v60 as u64) as *const u8, (v59 as u64) as *mut u8, 176);
+	v65 = i1589d6829c219f01(cx, fp.wrapping_add(25088), v10, a27);
+	if ((v65 == 4294967295u32)) {
+		return ;
+	} else {
+		'b5: {
+			v69 = i31c96e1c255d59d3(cx, fp.wrapping_add(25088), v10, v65);
+			v73 = a1.wrapping_add((((v65.wrapping_mul(v55) as u64)).wrapping_mul(4u64)));
+			v76 = a2.wrapping_add(((v65.wrapping_mul(v57) as u64)));
+			v82 = ((v65.wrapping_mul((((137u32 & ((!15u32)))).wrapping_add(192u32))) as u64)).wrapping_mul(4u64);
+			v83 = a4.wrapping_add(v82);
+			v84 = a5.wrapping_add(v82);
+			v86 = (((v84.wrapping_add(360u64) as u64)) as *const u32).read_unaligned();
+			v87 = (v86 != 0u32);
+			if v87 {
+				v94 = v87;
+				break 'b5;
+			} else {
+				v91 = (((v84.wrapping_add(364u64) as u64)) as *const u32).read_unaligned();
+				v92 = (v91 != 0u32);
+				v94 = v92;
+				break 'b5;
+			}
+		}
+		if v94 {
+			return ;
+		} else {
+			v97 = (fp as u64).wrapping_add(19712);
+			v98 = v73.wrapping_add(24u64);
+			v99 = (((v98 as u64)) as *const u32).read_unaligned();
+			v100 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v10, v59, v99);
+			v102 = (((v73.wrapping_add(64u64) as u64)) as *const u32).read_unaligned();
+			v103 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v10, v59, v102);
+			v105 = (((v76.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+			v107 = (((v76.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+			v108 = (fp as u64).wrapping_add(21248);
+			i084f30362d0bc79a(cx, fp.wrapping_add(25088), v10, v73, v100, v103, 8u32, v105, v107);
+			v110 = (fp as u64).wrapping_add(28160);
+			core::ptr::copy((v110 as u64) as *const u8, (v108 as u64) as *mut u8, 48);
+			core::ptr::copy((v108 as u64) as *const u8, (v97 as u64) as *mut u8, 48);
+			v115 = add_r(splat(a27.wrapping_sub(v69).wrapping_mul(8u32) as u32), a28);
+			v120 = (((v83.wrapping_add((((0u32.wrapping_add(v58) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+			v122 = cge_r(v115, splat(v120 as u32));
+			v123 = and_r(v10, v122);
+			v124 = bic_r(v10, v123);
+			v125 = any(&v124);
+			if v125 {
+				v128 = (((v73.wrapping_add(0u64) as u64)) as *const u32).read_unaligned();
+				v129 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v124, v59, v128);
+				v131 = (((v73.wrapping_add(4u64) as u64)) as *const u32).read_unaligned();
+				v132 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v124, v59, v131);
+				v134 = (((v132.wrapping_add(324u64) as u64)) as *const u32).read_unaligned();
+				v138 = add_r(splat(384u32 as u32), mul_r(splat(4u32 as u32), add_r(mul_r(splat(v134 as u32), v115), splat(3u32 as u32))));
+				v141 = ldg_u32_o((0u64.wrapping_add((v132 as u64))) as *const u8, ix_on(v124, v138), 1);
+				v142 = (((v76 as u64)) as *const u32).read_unaligned();
+				v145 = cne_r(R(core::array::from_fn(|r| vshlq_u32(v141.0[r], vdupq_n_s32(-(((28u32 as u32) % 32) as i32))))), splat(2u32 as u32));
+				v146 = and_r(v124, v145);
+				v147 = orr_r(v123, v146);
+				v148 = bic_r(v124, v147);
+				v149 = any(&v148);
+				if v149 {
+					v152 = v73.wrapping_add(20u64);
+					v153 = (((v152 as u64)) as *const u32).read_unaligned();
+					v154 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v148, v59, v153);
+					v155 = if215711fc740445a(cx, fp.wrapping_add(25088), v148, v129, v154, v132, v115, v142, 2u32);
+					v157 = ceq_r(v155, splat(4294967295u32 as u32));
+					v158 = and_r(v148, v157);
+					v159 = orr_r(v147, v158);
+					v160 = bic_r(v148, v159);
+					v161 = any(&v160);
+					if v161 {
+						'b16: {
+							v164 = if9aaa95a7e0d2ffb(cx, fp.wrapping_add(25088), v160, v129, v132, v115, v142);
+							v165 = v164;
+							v166 = and_r(v160, v165);
+							v167 = bic_r(v160, v165);
+							v168 = any(&v166);
+							if v168 {
+								v172 = (((v73.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+								v173 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v166, v59, v172);
+								v175 = (((v73.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+								v176 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v166, v59, v175);
+								v177 = (((v152 as u64)) as *const u32).read_unaligned();
+								v178 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v166, v59, v177);
+								v179 = (((v98 as u64)) as *const u32).read_unaligned();
+								v180 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v166, v59, v179);
+								v182 = (((v73.wrapping_add(28u64) as u64)) as *const u32).read_unaligned();
+								v183 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v166, v59, v182);
+								v185 = ibbd11a28a3e204f7(cx, fp.wrapping_add(25088), v166, v59, v129, v173, v176, v178, v180, v97, v132, v115, v155, 2u32, v183, and_r(v141, splat(268435455u32 as u32)));
+								break 'b16;
+							} else {
+								break 'b16;
+							}
 						}
-						t16 = core::mem::transmute::<[u32; 8], R<1>>(t18);
+						v188 = any(&v167);
+						if v188 {
+							v191 = (((v73.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+							v192 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v167, v59, v191);
+							v194 = (((v73.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+							v195 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v167, v59, v194);
+							v196 = (((v152 as u64)) as *const u32).read_unaligned();
+							v197 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v167, v59, v196);
+							v198 = (((v98 as u64)) as *const u32).read_unaligned();
+							v199 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v167, v59, v198);
+							v201 = (((v73.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+							v202 = i66e97e4abdc83e73(cx, fp.wrapping_add(25088), v167, v59, v201);
+							v204 = ibbd11a28a3e204f7(cx, fp.wrapping_add(25088), v167, v59, v129, v192, v195, v197, v199, v97, v132, v115, v155, 2u32, v202, and_r(v141, splat(268435455u32 as u32)));
+							return ;
+						} else {
+							return ;
+						}
 					} else {
-						let t25: *const u8 = arg1.wrapping_add((x7.wrapping_mul((x3.wrapping_add(12usize) as *const u32).read_unaligned()) as u64).wrapping_mul(4u64) as usize);
-						let t26: *const u8 = arg2.wrapping_add((x7.wrapping_mul((x3.wrapping_add(16usize) as *const u32).read_unaligned()) as u64) as usize);
-						let t27: *const u8 = arg4.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t28: *const u8 = arg5.wrapping_add((x7.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as usize);
-						let t29 = ic231b790186eee6d(l, lid0, t14, arg0, t25, t26, x3, t27, t28);
-						t16 = splat(t29);
-					}
-					t13 = R([vbslq_u32(t14[0], t16[0], t13[0])]);
-				}
-				{
-					t13 = R([vbslq_u32(t15[0], t1[0], t13[0])]);
-				}
-				let t30 = bits(&live);
-				let t31 = core::mem::transmute::<R<1>, [u32; 8]>(t13);
-				let mut t32 = t30;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					if86a1b14a932516f(l, lid0, x8, x3, t31[j]);
-				}
-				let t33 = x7;
-				x7 = x7.wrapping_add(1u32);
-			}
-			let t34 = bits(&live);
-			let mut t35 = t34;
-			while t35 != 0 {
-				let j = t35.trailing_zeros() as usize;
-				t35 &= t35 - 1;
-				i8a5db54fa690bdfb(l, lid0, arg5, x3);
-			}
-		}
-	}
-}
-
-/// `square_map_inner`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i779b8b49728da34b(l: &Launch, lid0: u32, arg0: *const u8, mut arg1: *const u8, mut arg2: *const u8, x3: *const u8, mut arg4: *const u8, mut arg5: *const u8, x6: u32, x7: u32) {
-    let a0: u32 = (x3.wrapping_add(12usize) as *const u32).read_unaligned();
-    let a1: u32 = (x3.wrapping_add(16usize) as *const u32).read_unaligned();
-    let a2: u32 = (x3 as *const u32).read_unaligned();
-	let mut x8: u32 = 0;
-	let mut x9: u32 = 0;
-	let mut x10: u32 = 0;
-	let mut x11: *const u8 = core::ptr::null();
-	let mut x12: *const u8 = core::ptr::null();
-	let mut x13: u64 = 0;
-	let mut x14 = Z2;
-	let mut live = splat(u32::MAX);
-	x8 = ib87c6892dfcb26ac(l, lid0, arg5, x3, x6);
-	if ((x8) == (4294967295u32)) {
-		return;
-	}
-	x9 = i3582eea3a10c77e6(l, lid0, arg5, x3, x8);
-	arg1 = arg1.wrapping_add(((x8.wrapping_mul(a0) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	arg2 = arg2.wrapping_add(((x8.wrapping_mul(a1) as u64) as u64 as usize as *const u8) as usize);
-	arg4 = arg4.wrapping_add(((x8.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	arg5 = arg5.wrapping_add(((x8.wrapping_mul((137u32 & (!15u32)).wrapping_add(192u32)) as u64).wrapping_mul(4u64) as u64 as usize as *const u8) as usize);
-	x10 = x7.wrapping_add(x6.wrapping_sub(x9).wrapping_mul(8u32));
-	let t0 = iota(x10);
-	let t1 = splat((arg4.wrapping_add((0u32.wrapping_add(a2) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-	let t2: R<1> = R([vcgeq_u32(t0[0], t1[0])]);
-	let t3: R<1> = R([vmvnq_u32(t2[0])]);
-	let mut t4: R<1> = t2;
-	if any(&t3) {
-		let t5: R<1>;
-		let t6 = bits(&t3);
-		if t6.count_ones() <= 2 {
-			let mut t7 = [0u32; 8];
-			let mut t8 = t6;
-			while t8 != 0 {
-				let j = t8.trailing_zeros() as usize;
-				t8 &= t8 - 1;
-				let t9 = i43961c6d73e6846f(l, lid0, splat(u32::MAX), arg5);
-				t7[j] = if t9 { u32::MAX } else { 0 };
-			}
-			t5 = core::mem::transmute::<[u32; 8], R<1>>(t7);
-		} else {
-			let t10 = i43961c6d73e6846f(l, lid0, t3, arg5);
-			t5 = splat(if t10 { u32::MAX } else { 0 });
-		}
-		t4 = R([vbslq_u32(t3[0], t5[0], t4[0])]);
-	}
-	{
-		live = R([vbicq_u32(live[0], t4[0])]);
-	}
-	if any(&live) {
-		x11 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(0u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-		x12 = i23fa898e87babca6(l, lid0, live, arg0, (arg1.wrapping_add(1u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-		x13 = (x11.wrapping_add(328usize) as *const u64).read_unaligned();
-		(x12.wrapping_add(320usize) as *mut u64).write_unaligned(16u64.wrapping_add(8u64.wrapping_mul(x13)));
-		(x12.wrapping_add(328usize) as *mut u64).write_unaligned(x13);
-		let t11 = (x11.wrapping_add(336usize) as *const u8).add((x10 as usize) * 8);
-		let mut t12: R<2>;
-		if all(&live) {
-			let t13 = vld2q_u32((t11 as *const u32).add(0));
-			t12 = R([t13.0, t13.1]);
-		} else {
-			let t14 = ix_on(live, t0);
-			t12 = ld_u64(x11.wrapping_add(336usize) as *const u8, t14, 8);
-		}
-		x14 = t12;
-		let t15 = x14 * x14;
-		let t16 = t15 * x14;
-		let t17 = (x12.wrapping_add(336usize) as *const u8).add((x10 as usize) * 8);
-		if all(&live) {
-			vst2q_u32((t17 as *mut u32).add(0), Reg2(t16[0], t16[1]));
-		} else {
-			stj_u64(live, t16, |j| (t17 as *mut u64).add(j) as *mut u8);
-		}
-	}
-}
-
-/// `kill_less`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i77a8abf871356497(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32, x2: u32) -> bool {
-    let a0: *const u8 = (x0 as *const *const u8).read_unaligned();
-    let a1: u32 = (x0.wrapping_add(8usize) as *const u32).read_unaligned();
-    let a2: u32 = (x0.wrapping_add(12usize) as *const u32).read_unaligned();
-	let mut x3: u32 = 0;
-	let mut x4: u32 = 0;
-	let mut x5: u32 = 0;
-	let mut x6: u32 = 0;
-	let mut live = k;
-	let mut res: bool = false;
-	if !any(&live) { return res; }
-	x3 = (a0.wrapping_add((a1.wrapping_add(4u32.wrapping_mul(x1)) as u64) as usize) as *const u32).read_unaligned();
-	x4 = (a0.wrapping_add((a1.wrapping_add(4u32.wrapping_mul(x2)) as u64) as usize) as *const u32).read_unaligned();
-	if ((x3) != (x4)) {
-		res = x3 < x4;
-		return res;
-	}
-	x5 = (a0.wrapping_add((a2.wrapping_add(4u32.wrapping_mul(x1)) as u64) as usize) as *const u32).read_unaligned();
-	x6 = (a0.wrapping_add((a2.wrapping_add(4u32.wrapping_mul(x2)) as u64) as usize) as *const u32).read_unaligned();
-	if ((x5) != (x6)) {
-		res = x5 < x6;
-		return res;
-	}
-	res = x1 < x2;
-	return res;
-}
-
-/// `layer_part_of`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i78259ec671f084b9(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>) -> R<2> {
-    let a0: u32 = (x0.wrapping_add(60usize) as *const u32).read_unaligned();
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let t0: R<2>;
-	if ((a0) == (4294967295u32)) {
-		t0 = splat64(0i64 as u64);
-	} else {
-		let t1 = splat(a0);
-		t0 = i5ed71a725af5884e(l, lid0, live, x0, x1, t1);
-	}
-	res = t0;
-	return res;
-}
-
-/// `pl_seen`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i7891e1f8175390e0(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<1>, x2: u32) -> R<2> {
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let t0: R<2>;
-	if ((x2) < (64u32)) {
-		let t1 = splat(424u32);
-		let t2: R<1> = R([vaddq_u32(x1[0], t1[0])]);
-		let t3 = splat(4u32.wrapping_mul(x2));
-		let t4: R<1> = R([vaddq_u32(t2[0], t3[0])]);
-		let t5 = ix_on(live, t4);
-		let t6 = ld_u32(x0 as *const u8, t5, 1);
-		t0 = cat_w(lo(t6), Z1);
-	} else {
-		t0 = splat64(0u64);
-	}
-	res = t0;
-	return res;
-}
-
-/// `k0_term`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i78989d09ad3fdbc7(l: &Launch, lid0: u32, k: R<1>, x0: &mut [R<2>; 37], x1b: *const u8, x1i: u32, x2: R<1>, x3: &mut R<1>) -> R<1> {
-	let mut x4 = Z1;
-	let mut x5 = Z2;
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	x4 = i556e993bc294b943(l, lid0, live, &mut (*x0), x2);
-	let t0 = splat(42u32);
-	let t1: R<1> = R([vceqq_u32(x4[0], t0[0])]);
-	let t2: R<1> = R([vandq_u32(live[0], t1[0])]);
-	if any(&t2) {
-		let t3 = i97b09f2a8134fd28(l, lid0, t2, &mut (*x0), x2);
-		let t4 = cat_w(lo(x2), Z1);
-		let t5 = splat64(0i64 as u64);
-		i84643caefc2cab0a(l, lid0, t2, x1b, x1i, 3u32, (*x0)[22], t4, t3, t5, t5, t5);
-	}
-	let t6: R<1> = R([vbicq_u32(live[0], t1[0])]);
-	if any(&t6) {
-		let t7 = splat(46u32);
-		let t8: R<1> = R([vceqq_u32(x4[0], t7[0])]);
-		let t9: R<1> = R([vandq_u32(t6[0], t8[0])]);
-		if any(&t9) {
-			let t10 = i6381ce578ad4f82e(l, lid0, t9, &mut (*x0), x2);
-			let t11 = Z1;
-			let t12: R<1> = R([vceqq_u32(t10[0], t11[0])]);
-			let t13: R<1> = R([vandq_u32(t9[0], t12[0])]);
-			if any(&t13) {
-				let mut t14 = t13;
-				loop {
-					(*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0] = R([vbslq_u32(t14[0], x2[0], (*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0].0[0])]);
-					res = R([vbslq_u32(t14[0], t11[0], res[0])]);
-					live = R([vbicq_u32(live[0], t14[0])]);
-					t14 = R([vandq_u32(t14[0], live[0])]);
-					if any(&t14) {
-						let t15 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-						t14 = R([vandq_u32(t14[0], t15[0])]);
-					}
-					if !any(&t14) { break; }
-				}
-			}
-			let t16: R<1> = R([vandq_u32(t9[0], live[0])]);
-			if any(&t16) {
-				let t17 = i6381ce578ad4f82e(l, lid0, t16, &mut (*x0), x2);
-				let t18 = cat_w(lo(x2), Z1);
-				let t19 = cat_w(lo(t17), Z1);
-				let t20 = splat64(0i64 as u64);
-				i84643caefc2cab0a(l, lid0, t16, x1b, x1i, 4u32, (*x0)[22], t18, t19, t20, t20, t20);
-			}
-		}
-		let t21: R<1> = R([vbicq_u32(t6[0], t8[0])]);
-		if any(&t21) {
-			let t22 = splat(44u32);
-			let t23: R<1> = R([vceqq_u32(x4[0], t22[0])]);
-			let t24: R<1> = R([vandq_u32(t21[0], t23[0])]);
-			if any(&t24) {
-				let t25 = i9f6cbc2c496b6ffa(l, lid0, t24, &mut (*x0), x2, &mut x5);
-				let t26: R<1> = R([vmvnq_u32(t25[0])]);
-				let t27: R<1> = R([vandq_u32(t24[0], t26[0])]);
-				if any(&t27) {
-					let mut t28 = t27;
-					loop {
-						(*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0] = R([vbslq_u32(t28[0], x2[0], (*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0].0[0])]);
-						let t29 = splat(1u32);
-						res = R([vbslq_u32(t28[0], t29[0], res[0])]);
-						live = R([vbicq_u32(live[0], t28[0])]);
-						t28 = R([vandq_u32(t28[0], live[0])]);
-						if any(&t28) {
-							let t30 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-							t28 = R([vandq_u32(t28[0], t30[0])]);
-						}
-						if !any(&t28) { break; }
-					}
-				}
-				let t31: R<1> = R([vandq_u32(t24[0], live[0])]);
-				if any(&t31) {
-					let t32 = cat_w(lo(x2), Z1);
-					let t33 = splat64(0i64 as u64);
-					i84643caefc2cab0a(l, lid0, t31, x1b, x1i, 5u32, (*x0)[22], t32, x5, t33, t33, t33);
-				}
-			}
-			let t34: R<1> = R([vbicq_u32(t21[0], t23[0])]);
-			if any(&t34) {
-				let t35 = splat(43u32);
-				let t36: R<1> = R([vceqq_u32(x4[0], t35[0])]);
-				let t37: R<1> = R([vandq_u32(t34[0], t36[0])]);
-				if any(&t37) {
-					let t38 = cat_w(lo(x2), Z1);
-					let t39 = splat64(0i64 as u64);
-					i84643caefc2cab0a(l, lid0, t37, x1b, x1i, 6u32, (*x0)[22], t38, t39, t39, t39, t39);
-				}
-				let t40: R<1> = R([vbicq_u32(t34[0], t36[0])]);
-				if any(&t40) {
-					let mut t41 = t40;
-					loop {
-						(*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0] = R([vbslq_u32(t41[0], x2[0], (*(core::ptr::addr_of_mut!(*x3) as *mut [R<1>; 1]))[0].0[0])]);
-						let t42 = splat(2u32);
-						res = R([vbslq_u32(t41[0], t42[0], res[0])]);
-						live = R([vbicq_u32(live[0], t41[0])]);
-						t41 = R([vandq_u32(t41[0], live[0])]);
-						if any(&t41) {
-							let t43 = splat(if 0i32 != 0 { u32::MAX } else { 0 });
-							t41 = R([vandq_u32(t41[0], t43[0])]);
-						}
-						if !any(&t41) { break; }
-					}
-				}
-			}
-		}
-	}
-	if any(&live) {
-		let t44 = splat(4294967295u32);
-		res = R([vbslq_u32(live[0], t44[0], res[0])]);
-		live = R([vbicq_u32(live[0], live[0])]);
-	}
-	res
-}
-
-/// `wv_mode`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i78a26902744bdd28(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: R<2>, x2: R<2>, x3: *const u8, x4: u32, x5: R<1>) -> R<2> {
-	let [mut x6, mut x7, mut x8, mut x9, mut x10] = [Z1; 5];
-	let [mut x11, mut x12] = [Z2; 2];
-	let mut live = k;
-	let mut res = Z2;
-	let t0 = splat64(x0 as usize as u64);
-	x6 = i1501218a68f73c85(l, lid0, live, t0, x5);
-	x7 = i603cbd761f180792(l, lid0, live, x1);
-	let t1 = Z1;
-	x8 = i76407ef7fb0397e1(l, lid0, live, x5, t1);
-	let t2 = splat64(x0 as usize as u64);
-	let t3 = i8923314ba697ade8(l, lid0, live, t2, x8);
-	let t4: R<1> = R([vandq_u32(live[0], t3[0])]);
-	let mut t5: R<1> = t3;
-	if any(&t4) {
-		let t6: R<2>;
-		let t7 = bits(&t4);
-		if t7.count_ones() <= 2 {
-			let t8 = core::mem::transmute::<R<2>, [u32; 16]>(x1);
-			let t9 = core::mem::transmute::<R<2>, [u32; 16]>(x2);
-			let t10 = core::mem::transmute::<R<1>, [u32; 8]>(x8);
-			let mut t11 = [0u32; 16];
-			let mut t12 = t7;
-			while t12 != 0 {
-				let j = t12.trailing_zeros() as usize;
-				t12 &= t12 - 1;
-				let t13 = i5be08ecf2d074d8e(l, lid0, splat(u32::MAX), x0, ((t8[8 + j] as u64) << 32 | t8[j] as u64) as usize as *const u8, ((t9[8 + j] as u64) << 32 | t9[j] as u64) as i64, x3, x4.wrapping_add(j as u32), t10[j]);
-				t11[j] = vgetq_lane_u32::<0>(t13[0]);
-				t11[8 + j] = vgetq_lane_u32::<0>(t13[1]);
-			}
-			t6 = core::mem::transmute::<[u32; 16], R<2>>(t11);
-		} else {
-			let t14 = iota(x4);
-			t6 = i4608031718b744ef(l, lid0, t4, x0, x1, x2, x3, t14, x8);
-		}
-		let t15 = ne64(t6, x2);
-		t5 = R([vbslq_u32(t4[0], t15[0], t5[0])]);
-	}
-	let t16: R<1> = R([vandq_u32(live[0], t5[0])]);
-	{
-		let t17 = splat64(0u64.wrapping_shl(32u64 as u32));
-		res = R(core::array::from_fn(|r| vbslq_u32(t16[0], t17[r], res[r])));
-		live = R([vbicq_u32(live[0], t16[0])]);
-	}
-	if any(&live) {
-		let t18 = splat(6u32);
-		let t19: R<1> = R([vceqq_u32(x6[0], t18[0])]);
-		let t20: R<1> = R([vandq_u32(live[0], t19[0])]);
-		{
-			let t21 = splat64(1u64.wrapping_shl(32u64 as u32));
-			res = R(core::array::from_fn(|r| vbslq_u32(t20[0], t21[r], res[r])));
-			live = R([vbicq_u32(live[0], t20[0])]);
-		}
-		if any(&live) {
-			let t22 = splat(2u32);
-			let t23: R<1> = R([vceqq_u32(x6[0], t22[0])]);
-			let mut t24 = Z1;
-			let t25: R<1> = R([vandq_u32(live[0], t23[0])]);
-			let t26: R<1> = R([vbicq_u32(live[0], t23[0])]);
-			{
-				let t27 = splat(3u32);
-				t24 = R([vbslq_u32(t25[0], t27[0], t24[0])]);
-			}
-			{
-				let t28 = splat(3u32);
-				let t29: R<1> = R([vceqq_u32(x6[0], t28[0])]);
-				let mut t30 = Z1;
-				let t31: R<1> = R([vandq_u32(t26[0], t29[0])]);
-				let t32: R<1> = R([vbicq_u32(t26[0], t29[0])]);
-				{
-					t30 = R([vbslq_u32(t31[0], t22[0], t30[0])]);
-				}
-				{
-					let t33 = splat(1u32);
-					t30 = R([vbslq_u32(t32[0], t33[0], t30[0])]);
-				}
-				t24 = R([vbslq_u32(t26[0], t30[0], t24[0])]);
-			}
-			let t34: R<1>;
-			let t35 = bits(&live);
-			if t35.count_ones() <= 2 {
-				let t36 = core::mem::transmute::<R<1>, [u32; 8]>(x5);
-				let t37 = core::mem::transmute::<R<1>, [u32; 8]>(t24);
-				let mut t38 = [0u32; 8];
-				let mut t39 = t35;
-				while t39 != 0 {
-					let j = t39.trailing_zeros() as usize;
-					t39 &= t39 - 1;
-					let t40 = ifc74e0efb45e3bd0(l, lid0, splat(u32::MAX), t36[j], t37[j]);
-					t38[j] = t40;
-				}
-				t34 = core::mem::transmute::<[u32; 8], R<1>>(t38);
-			} else {
-				t34 = i76407ef7fb0397e1(l, lid0, live, x5, t24);
-			}
-			x9 = t34;
-			let t41: R<1>;
-			let t42 = bits(&live);
-			if t42.count_ones() <= 2 {
-				let t43 = core::mem::transmute::<R<1>, [u32; 8]>(x5);
-				let mut t44 = [0u32; 8];
-				let mut t45 = t42;
-				while t45 != 0 {
-					let j = t45.trailing_zeros() as usize;
-					t45 &= t45 - 1;
-					let t46 = ifc74e0efb45e3bd0(l, lid0, splat(u32::MAX), t43[j], 1u32);
-					t44[j] = t46;
-				}
-				t41 = core::mem::transmute::<[u32; 8], R<1>>(t44);
-			} else {
-				let t47 = splat(1u32);
-				t41 = i76407ef7fb0397e1(l, lid0, live, x5, t47);
-			}
-			x10 = t41;
-			let t48: R<1>;
-			let t49 = bits(&live);
-			if t49.count_ones() <= 2 {
-				let t50 = core::mem::transmute::<R<1>, [u32; 8]>(x9);
-				let mut t51 = [0u32; 8];
-				let mut t52 = t49;
-				while t52 != 0 {
-					let j = t52.trailing_zeros() as usize;
-					t52 &= t52 - 1;
-					let t53 = id042711a209e12bd(l, lid0, splat(u32::MAX), x0, t50[j]);
-					t51[j] = if t53 { u32::MAX } else { 0 };
-				}
-				t48 = core::mem::transmute::<[u32; 8], R<1>>(t51);
-			} else {
-				let t54 = splat64(x0 as usize as u64);
-				t48 = i8923314ba697ade8(l, lid0, live, t54, x9);
-			}
-			let t55: R<1> = R([vandq_u32(live[0], t48[0])]);
-			if any(&t55) {
-				let t56: R<2>;
-				let t57 = bits(&t55);
-				if t57.count_ones() <= 2 {
-					let t58 = core::mem::transmute::<R<2>, [u32; 16]>(x1);
-					let t59 = core::mem::transmute::<R<2>, [u32; 16]>(x2);
-					let t60 = core::mem::transmute::<R<1>, [u32; 8]>(x9);
-					let mut t61 = [0u32; 16];
-					let mut t62 = t57;
-					while t62 != 0 {
-						let j = t62.trailing_zeros() as usize;
-						t62 &= t62 - 1;
-						let t63 = i5be08ecf2d074d8e(l, lid0, splat(u32::MAX), x0, ((t58[8 + j] as u64) << 32 | t58[j] as u64) as usize as *const u8, ((t59[8 + j] as u64) << 32 | t59[j] as u64) as i64, x3, x4.wrapping_add(j as u32), t60[j]);
-						t61[j] = vgetq_lane_u32::<0>(t63[0]);
-						t61[8 + j] = vgetq_lane_u32::<0>(t63[1]);
-					}
-					t56 = core::mem::transmute::<[u32; 16], R<2>>(t61);
-				} else {
-					let t64 = iota(x4);
-					t56 = i4608031718b744ef(l, lid0, t55, x0, x1, x2, x3, t64, x9);
-				}
-				x11 = t56;
-				let t65 = lt64s(x11, splat64(0i64 as u64));
-				let t66: R<1> = R([x7[0]]);
-				let t67 = ge64s(x11, cat_w(t66, Z1));
-				let t68: R<1> = R([vorrq_u32(t65[0], t67[0])]);
-				let t69: R<1> = R([vandq_u32(t55[0], t68[0])]);
-				{
-					let t70 = splat64(0u64.wrapping_shl(32u64 as u32));
-					res = R(core::array::from_fn(|r| vbslq_u32(t69[0], t70[r], res[r])));
-					live = R([vbicq_u32(live[0], t69[0])]);
-				}
-				let t71: R<1> = R([vandq_u32(t55[0], live[0])]);
-				if any(&t71) {
-					let t72 = splat64(1u64.wrapping_shl(32u64 as u32)) | x11;
-					res = R(core::array::from_fn(|r| vbslq_u32(t71[0], t72[r], res[r])));
-					live = R([vbicq_u32(live[0], t71[0])]);
-				}
-			}
-			if any(&live) {
-				let t73: R<1> = R([vceqq_u32(x6[0], t22[0])]);
-				let t74 = splat(3u32);
-				let t75: R<1> = R([vceqq_u32(x6[0], t74[0])]);
-				let t76: R<1> = R([vorrq_u32(t73[0], t75[0])]);
-				let t77: R<1> = R([vandq_u32(live[0], t76[0])]);
-				let mut t78: R<1> = t76;
-				if any(&t77) {
-					let t79: R<1>;
-					let t80 = bits(&t77);
-					if t80.count_ones() <= 2 {
-						let t81 = core::mem::transmute::<R<1>, [u32; 8]>(x10);
-						let mut t82 = [0u32; 8];
-						let mut t83 = t80;
-						while t83 != 0 {
-							let j = t83.trailing_zeros() as usize;
-							t83 &= t83 - 1;
-							let t84 = id042711a209e12bd(l, lid0, splat(u32::MAX), x0, t81[j]);
-							t82[j] = if t84 { u32::MAX } else { 0 };
-						}
-						t79 = core::mem::transmute::<[u32; 8], R<1>>(t82);
-					} else {
-						let t85 = splat64(x0 as usize as u64);
-						t79 = i8923314ba697ade8(l, lid0, t77, t85, x10);
-					}
-					t78 = R([vbslq_u32(t77[0], t79[0], t78[0])]);
-				}
-				let t86: R<1> = R([vandq_u32(live[0], t78[0])]);
-				if any(&t86) {
-					let t87: R<2>;
-					let t88 = bits(&t86);
-					if t88.count_ones() <= 2 {
-						let t89 = core::mem::transmute::<R<2>, [u32; 16]>(x1);
-						let t90 = core::mem::transmute::<R<2>, [u32; 16]>(x2);
-						let t91 = core::mem::transmute::<R<1>, [u32; 8]>(x10);
-						let mut t92 = [0u32; 16];
-						let mut t93 = t88;
-						while t93 != 0 {
-							let j = t93.trailing_zeros() as usize;
-							t93 &= t93 - 1;
-							let t94 = i5be08ecf2d074d8e(l, lid0, splat(u32::MAX), x0, ((t89[8 + j] as u64) << 32 | t89[j] as u64) as usize as *const u8, ((t90[8 + j] as u64) << 32 | t90[j] as u64) as i64, x3, x4.wrapping_add(j as u32), t91[j]);
-							t92[j] = vgetq_lane_u32::<0>(t94[0]);
-							t92[8 + j] = vgetq_lane_u32::<0>(t94[1]);
-						}
-						t87 = core::mem::transmute::<[u32; 16], R<2>>(t92);
-					} else {
-						let t95 = iota(x4);
-						t87 = i4608031718b744ef(l, lid0, t86, x0, x1, x2, x3, t95, x10);
-					}
-					x12 = t87;
-					let t96 = lt64s(x12, splat64(0i64 as u64));
-					let t97: R<1> = R([x7[0]]);
-					let t98 = ge64s(x12, cat_w(t97, Z1));
-					let t99: R<1> = R([vorrq_u32(t96[0], t98[0])]);
-					let t100: R<1> = R([vandq_u32(t86[0], t99[0])]);
-					{
-						let t101 = splat64(0u64.wrapping_shl(32u64 as u32));
-						res = R(core::array::from_fn(|r| vbslq_u32(t100[0], t101[r], res[r])));
-						live = R([vbicq_u32(live[0], t100[0])]);
-					}
-					let t102: R<1> = R([vandq_u32(t86[0], live[0])]);
-					if any(&t102) {
-						let t103 = splat64(2u64.wrapping_shl(32u64 as u32)) | x12;
-						res = R(core::array::from_fn(|r| vbslq_u32(t102[0], t103[r], res[r])));
-						live = R([vbicq_u32(live[0], t102[0])]);
-					}
-				}
-				if any(&live) {
-					let t104: R<1> = R([vceqq_u32(x7[0], t1[0])]);
-					let mut t105 = Z1;
-					let t106: R<1> = R([vandq_u32(live[0], t104[0])]);
-					let t107: R<1> = R([vbicq_u32(live[0], t104[0])]);
-					{
-						t105 = R([vbslq_u32(t106[0], t1[0], t105[0])]);
-					}
-					{
-						t105 = R([vbslq_u32(t107[0], t74[0], t105[0])]);
-					}
-					let t108: R<1> = R([t105[0]]);
-					let t109 = shl64(cat_w(t108, Z1), 32u64 as u32);
-					res = R(core::array::from_fn(|r| vbslq_u32(live[0], t109[r], res[r])));
-					live = R([vbicq_u32(live[0], live[0])]);
-				}
-			}
-		}
-	}
-	res
-}
-
-/// `ch_perm`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i78ce11b17dacbd26(l: &Launch, lid0: u32, k: R<1>, x0: u32, x1: bool) -> u32 {
-	let mut live = k;
-	let mut res: u32 = 0;
-	let mut t0: bool = x1;
-	if t0 {
-		t0 = x0 < 2u32;
-	}
-	let t1: u32;
-	if t0 {
-		t1 = 1u32.wrapping_sub(x0);
-	} else {
-		t1 = x0;
-	}
-	res = t1;
-	return res;
-}
-
-/// `semi_group`.
-#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i790f786760347c58(l: &Launch, lid0: u32, arg0: *const u8, arg2: *const u8, x2: bool, x3: *const u8, x4: *const u8, x5: *const u8, x6: u32, x7: u32, arg8: *const u8, arg8_x9: *const u8) {
-	let mut x10: u64 = 0;
-	let mut x11: u64 = 0;
-	let mut x12: bool = false;
-	let mut x13: bool = false;
-	let mut x14: u32 = 0;
-	let mut x15: u32 = 0;
-	let mut x16: u32 = 0;
-	let mut x17: u32 = 0;
-	let mut x18: bool = false;
-	let mut x19: u32 = 0;
-	let mut x22: u32 = 0;
-	let mut x28: u32 = 0;
-	let mut x29: u32 = 0;
-	let mut x33: u32 = 0;
-	let mut x34: u32 = 0;
-	let mut x40: u32 = 0;
-	let mut x41: u32 = 0;
-	let [mut x20, mut x21, mut x23, mut x24, mut x25, mut x27, mut x30, mut x31, mut x32, mut x35, mut x36, mut x37, mut x43, mut x44, mut x45, mut x38_0, mut x39_0, mut x46_0, mut x47_0, mut x48_0, mut x38_4, mut x39_4, mut x46_4, mut x47_4, mut x48_4] = [Z1; 25];
-	let [mut x26, mut x42] = [Z2; 2];
-	let mut live = splat(u32::MAX);
-	let t0 = iba981afb3b278e7a(l, lid0, splat(u32::MAX), arg2);
-	let t1 = i4ecaf2ebb6448d25(l, lid0, splat(u32::MAX), arg2);
-	let mut t2: bool = (t0.as_ptr().wrapping_add(4usize) as *const u32).read_unaligned() != 4294967295u32;
-	if t2 {
-		let mut t3: bool = !x2;
-		if !t3 {
-			t3 = (t1.as_ptr().wrapping_add(4usize) as *const u32).read_unaligned() != 4294967295u32;
-		}
-		t2 = t3;
-	}
-	x12 = t2;
-	let mut t4: bool = x5 != (0u64 as u64 as usize as *const u8);
-	if t4 {
-		t4 = (t1.as_ptr().wrapping_add(4usize) as *const u32).read_unaligned() != 4294967295u32;
-	}
-	x13 = t4;
-	let t5 = i43d14417e5c076d2(l, lid0, arg0, t0.as_ptr());
-	let t6 = i43d14417e5c076d2(l, lid0, arg0, t1.as_ptr());
-	let t7: u32;
-	if x12 {
-		t7 = (t5.as_ptr().wrapping_add(16usize) as *const u32).read_unaligned();
-	} else {
-		t7 = 0u32;
-	}
-	x16 = t7;
-	let mut t8: bool = x2;
-	if t8 {
-		let mut t9: bool = x13;
-		if !t9 {
-			let mut t10: bool = x12;
-			if t10 {
-				t10 = !(t5.as_ptr().wrapping_add(20usize) as *const bool).read_unaligned();
-			}
-			t9 = t10;
-		}
-		t8 = t9;
-	}
-	let t11: u32;
-	if t8 {
-		t11 = (t6.as_ptr().wrapping_add(16usize) as *const u32).read_unaligned();
-	} else {
-		t11 = 0u32;
-	}
-	x17 = t11;
-	let mut t12: bool = x12;
-	if t12 {
-		t12 = x2;
-	}
-	let mut t13: bool = t12;
-	if t13 {
-		t13 = !(t5.as_ptr().wrapping_add(20usize) as *const bool).read_unaligned();
-	}
-	x18 = t13;
-	x19 = (arg2.wrapping_add(52usize) as *const i32).read_unaligned() as u32;
-	let t14 = Z1;
-	x20 = t14;
-	x21 = t14;
-	x22 = x6;
-	loop {
-		let t15 = iota(x22);
-		let t16 = splat(x16);
-		let t17: R<1> = R([vcltq_u32(t15[0], t16[0])]);
-		if !all(&t17) { break; }
-		x24 = i70b66c185e2f7269(l, lid0, splat(u32::MAX), arg0, t5.as_ptr(), t15);
-		let t18 = splat(4294967295u32);
-		let t19: R<1> = R([vcneq_u32(x24[0], t18[0])]);
-		let mut t20: R<1> = t19;
-		if any(&t19) {
-			let t21 = ib42663157aabff0c(l, lid0, t19, arg0, arg2, x2, x24, &mut x23);
-			let t22 = splat(0i32 as u32);
-			let t23: R<1> = R([vcneq_u32(t21[0], t22[0])]);
-			t20 = R([vbslq_u32(t19[0], t23[0], t20[0])]);
-		}
-		let mut t24 = Z1;
-		let t25: R<1> = R([vmvnq_u32(t20[0])]);
-		{
-			let t26 = splat(1u32);
-			t24 = R([vbslq_u32(t20[0], t26[0], t24[0])]);
-		}
-		{
-			t24 = R([vbslq_u32(t25[0], t14[0], t24[0])]);
-		}
-		x20 = R([vaddq_u32(x20[0], t24[0])]);
-		x22 = x22.wrapping_add(x7);
-	}
-	let mut t27 = live;
-	loop {
-		let t28 = iota(x22);
-		let t29 = splat(x16);
-		let t30: R<1> = R([vcltq_u32(t28[0], t29[0])]);
-		t27 = R([vandq_u32(t27[0], t30[0])]);
-		if !any(&t27) { break; }
-		x24 = i70b66c185e2f7269(l, lid0, t27, arg0, t5.as_ptr(), t28);
-		let t31 = splat(4294967295u32);
-		let t32: R<1> = R([vcneq_u32(x24[0], t31[0])]);
-		let t33: R<1> = R([vandq_u32(t27[0], t32[0])]);
-		let mut t34: R<1> = t32;
-		if any(&t33) {
-			let t35 = ib42663157aabff0c(l, lid0, t33, arg0, arg2, x2, x24, &mut x23);
-			let t36 = splat(0i32 as u32);
-			let t37: R<1> = R([vcneq_u32(t35[0], t36[0])]);
-			t34 = R([vbslq_u32(t33[0], t37[0], t34[0])]);
-		}
-		let mut t38 = Z1;
-		let t39: R<1> = R([vandq_u32(t27[0], t34[0])]);
-		let t40: R<1> = R([vbicq_u32(t27[0], t34[0])]);
-		{
-			let t41 = splat(1u32);
-			t38 = R([vbslq_u32(t39[0], t41[0], t38[0])]);
-		}
-		{
-			t38 = R([vbslq_u32(t40[0], t14[0], t38[0])]);
-		}
-		let t42: R<1> = R([vaddq_u32(x20[0], t38[0])]);
-		x20 = R([vbslq_u32(t27[0], t42[0], x20[0])]);
-		let t43: R<1> = R([vandq_u32(t27[0], live[0])]);
-		x22 = x22.wrapping_add(x7);
-	}
-	let t44 = iota(x6);
-	x25 = t44;
-	let mut t45 = live;
-	loop {
-		let t46 = splat(x17);
-		let t47: R<1> = R([vcltq_u32(x25[0], t46[0])]);
-		t45 = R([vandq_u32(t45[0], t47[0])]);
-		if !any(&t45) { break; }
-		let mut t48 = Z1;
-		let t49 = t6.as_ptr();
-		let t50 = t1.as_ptr();
-		let t51 = (arg2.wrapping_add(44usize) as *const u32).read_unaligned();
-		x27 = i0e807abc4914f90d(l, lid0, t45, arg0, t49, t50, t51, x25, &mut x26);
-		let t52 = splat(0i32 as u32);
-		let t53: R<1> = R([vceqq_u32(x27[0], t52[0])]);
-		let t54: R<1> = R([vandq_u32(t45[0], t53[0])]);
-		if any(&t54) {
-			t48 = R([vorrq_u32(t48[0], t54[0])]);
-		}
-		let t55: R<1> = R([vbicq_u32(vandq_u32(t45[0], live[0]), t48[0])]);
-		if any(&t55) {
-			let t56: u32;
-			if x13 {
-				t56 = 1u32;
-			} else {
-				t56 = 0u32;
-			}
-			let t57 = splat(t56);
-			let t58: R<1> = R([vaddq_u32(x21[0], t57[0])]);
-			x21 = R([vbslq_u32(t55[0], t58[0], x21[0])]);
-			if x18 {
-				let t59 = i117c703a3d7840a5(l, lid0, t55, arg0, t0.as_ptr(), (arg2.wrapping_add(40usize) as *const u32).read_unaligned(), (arg2.wrapping_add(32usize) as *const u32).read_unaligned(), x26, t52, 0u64 as u64 as usize as *const u8, t14, 0u64 as u64 as usize as *const u8, t14, x19);
-				let t60: R<1> = R([vaddq_u32(x20[0], t59[0])]);
-				x20 = R([vbslq_u32(t55[0], t60[0], x20[0])]);
-			}
-		}
-		let t61: R<1> = R([vandq_u32(t45[0], live[0])]);
-		let t62 = splat(x7);
-		let t63: R<1> = R([vaddq_u32(x25[0], t62[0])]);
-		x25 = R([vbslq_u32(t61[0], t63[0], x25[0])]);
-	}
-	let t64 = i6223205258cc3a4b(l, lid0, splat(u32::MAX), x20, x6, x7, arg8);
-	x20 = splat(t64);
-	let t65 = i6223205258cc3a4b(l, lid0, splat(u32::MAX), x21, x6, x7, arg8);
-	x21 = splat(t65);
-	if (((x6) as u64 + 7) <= u32::MAX as u64 && (((0u32) as u64) < ((x6) as u64) || ((0u32) as u64) > ((x6) as u64 + 7))) {
-	} else {
-		let t66: R<1> = R([vceqq_u32(t44[0], t14[0])]);
-		let t67: R<1> = R([vandq_u32(live[0], t66[0])]);
-		{
-			let t68: R<1>;
-			if x12 {
-				let t69 = splat64(x3 as usize as u64);
-				t68 = i5e3ec8b09dba24e5(l, lid0, t67, t69, x20);
-			} else {
-				t68 = splat(4294967295u32);
-			}
-			let t70 = bits(&t67);
-			if t70 != 0 {
-			    let j = 31 - t70.leading_zeros() as usize;
-			    (arg8_x9.wrapping_add(0u64.wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(core::mem::transmute::<R<1>, [u32; 8]>(t68)[j]);
-			}
-			let t71: R<1>;
-			if x13 {
-				let t72 = splat64(x5 as usize as u64);
-				t71 = i5e3ec8b09dba24e5(l, lid0, t67, t72, x21);
-			} else {
-				t71 = splat(4294967295u32);
-			}
-			let t73 = bits(&t67);
-			if t73 != 0 {
-			    let j = 31 - t73.leading_zeros() as usize;
-			    (arg8_x9.wrapping_add(1u64.wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(core::mem::transmute::<R<1>, [u32; 8]>(t71)[j]);
-			}
-		}
-	}
-	i20df2760bcb5ce2d(l, lid0, splat(u32::MAX));
-	x28 = (arg8_x9.wrapping_add(0u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-	x29 = (arg8_x9.wrapping_add(1u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-	x30 = t14;
-	x31 = t14;
-	x32 = t14;
-	x33 = 0u32;
-	loop {
-		if !(x33 < x16) { break; }
-		x34 = x6.wrapping_add(x33);
-		let t74 = splat(4294967295u32);
-		x35 = t74;
-		let t75 = iota(x34);
-		let t76 = splat(x16);
-		let t77: R<1> = R([vcltq_u32(t75[0], t76[0])]);
-		let mut t78 = Z1;
-		let t79: R<1> = R([vmvnq_u32(t77[0])]);
-		if any(&t77) {
-			let t80 = i70b66c185e2f7269(l, lid0, t77, arg0, t5.as_ptr(), t75);
-			t78 = R([vbslq_u32(t77[0], t80[0], t78[0])]);
-		}
-		{
-			t78 = R([vbslq_u32(t79[0], t74[0], t78[0])]);
-		}
-		x36 = t78;
-		let t81: R<1> = R([vcneq_u32(x36[0], t74[0])]);
-		let mut t82 = Z1;
-		let t83: R<1> = R([vmvnq_u32(t81[0])]);
-		if any(&t81) {
-			let t84 = ib42663157aabff0c(l, lid0, t81, arg0, arg2, x2, x36, &mut x35);
-			t82 = R([vbslq_u32(t81[0], t84[0], t82[0])]);
-		}
-		{
-			let t85 = splat(0i32 as u32);
-			t82 = R([vbslq_u32(t83[0], t85[0], t82[0])]);
-		}
-		x37 = t82;
-		let t86 = splat(0i32 as u32);
-		let t87: R<1> = R([vcneq_u32(x37[0], t86[0])]);
-		let mut t88 = Z1;
-		let t89: R<1> = R([vmvnq_u32(t87[0])]);
-		{
-			let t90 = splat(1u32);
-			t88 = R([vbslq_u32(t87[0], t90[0], t88[0])]);
-		}
-		{
-			t88 = R([vbslq_u32(t89[0], t14[0], t88[0])]);
-		}
-		let t91 = ib959f363e7329cc2(l, lid0, splat(u32::MAX), t88, x6, x7, arg8);
-		let t92 = iota(0u32);
-		x38_0 = ld_u32((t91.as_ptr() as *const u8) as *const u8, t92, 8);
-		x38_4 = ld_u32((t91.as_ptr() as *const u8).wrapping_add(4) as *const u8, t92, 8);
-		let t93: R<1> = R([vcneq_u32(x37[0], t86[0])]);
-		let t94 = splat(x19);
-		let t95: R<1> = R([vceqq_u32(x37[0], t94[0])]);
-		let t96: R<1> = R([vandq_u32(t93[0], t95[0])]);
-		let mut t97 = Z1;
-		let t98: R<1> = R([vmvnq_u32(t96[0])]);
-		{
-			let t99 = splat(1u32);
-			t97 = R([vbslq_u32(t96[0], t99[0], t97[0])]);
-		}
-		{
-			t97 = R([vbslq_u32(t98[0], t14[0], t97[0])]);
-		}
-		let t100 = ib959f363e7329cc2(l, lid0, splat(u32::MAX), t97, x6, x7, arg8);
-		x39_0 = ld_u32((t100.as_ptr() as *const u8) as *const u8, t92, 8);
-		x39_4 = ld_u32((t100.as_ptr() as *const u8).wrapping_add(4) as *const u8, t92, 8);
-		let t101: R<1> = R([vcneq_u32(x37[0], t86[0])]);
-		let t102 = splat(if x28 != 4294967295u32 { u32::MAX } else { 0 });
-		let t103: R<1> = R([vandq_u32(t101[0], t102[0])]);
-		if any(&t103) {
-			x40 = 0u32;
-			loop {
-				if !(x40 < (arg2.wrapping_add(32usize) as *const u32).read_unaligned()) { break; }
-				let t104 = splat(x28);
-				let t105: R<1> = R([vaddq_u32(t104[0], x30[0])]);
-				let t106: R<1> = R([vaddq_u32(t105[0], x38_0[0])]);
-				let t107 = splat64(arg0 as usize as u64);
-				let t108 = splat(x40);
-				let t109 = ie26c776c012e6ba3(l, lid0, t103, t107, x35, x36, t108);
-				let t110 = bits(&t103);
-				if t110.count_ones() <= 2 {
-					let t111 = core::mem::transmute::<R<1>, [u32; 8]>(t106);
-					let t112 = core::mem::transmute::<R<2>, [u32; 16]>(t109);
-					let mut t113 = t110;
-					while t113 != 0 {
-						let j = t113.trailing_zeros() as usize;
-						t113 &= t113 - 1;
-						ie8cfb02f572f0a47(l, lid0, splat(u32::MAX), x3, t111[j], x40, ((t112[8 + j] as u64) << 32 | t112[j] as u64) as i64);
+						return ;
 					}
 				} else {
-					let t114 = splat64(x3 as usize as u64);
-					let t115 = splat(x40);
-					ib268247b768f5e80(l, lid0, t103, t114, t106, t115, t109);
-				}
-				let t116 = x40;
-				x40 = x40.wrapping_add(1u32);
-			}
-			let t117 = splat(x28);
-			let t118: R<1> = R([vaddq_u32(t117[0], x30[0])]);
-			let t119: R<1> = R([vaddq_u32(t118[0], x38_0[0])]);
-			let t120 = splat64(x3 as usize as u64);
-			i7180a5603ce6cfe3(l, lid0, t103, t120, t119, x37);
-		}
-		let t121: R<1> = R([vcneq_u32(x37[0], t86[0])]);
-		let t122 = splat(x19);
-		let t123: R<1> = R([vceqq_u32(x37[0], t122[0])]);
-		let t124: R<1> = R([vandq_u32(t121[0], t123[0])]);
-		if any(&t124) {
-			let t125: R<1> = R([vaddq_u32(x31[0], x39_0[0])]);
-			let t126 = splat64(arg0 as usize as u64);
-			let t127 = splat((arg2.wrapping_add(40usize) as *const u32).read_unaligned());
-			let t128 = ie26c776c012e6ba3(l, lid0, t124, t126, x35, x36, t127);
-			let t129 = bits(&t124);
-			if t129.count_ones() <= 2 {
-				let t130 = core::mem::transmute::<R<1>, [u32; 8]>(t125);
-				let t131 = core::mem::transmute::<R<2>, [u32; 16]>(t128);
-				let mut t132 = t129;
-				while t132 != 0 {
-					let j = t132.trailing_zeros() as usize;
-					t132 &= t132 - 1;
-					i80ebbc824f838156(l, lid0, splat(u32::MAX), x4, t130[j], ((t131[8 + j] as u64) << 32 | t131[j] as u64) as i64);
+					return ;
 				}
 			} else {
-				idd78f41517331159(l, lid0, t124, x4, t125, t128);
+				return ;
 			}
 		}
-		x30 = R([vaddq_u32(x30[0], x38_4[0])]);
-		x31 = R([vaddq_u32(x31[0], x39_4[0])]);
-		x33 = x33.wrapping_add(x7);
 	}
-	x41 = 0u32;
-	loop {
-		if !(x41 < x17) { break; }
-		x42 = splat64(0i64 as u64);
-		let t133 = iota(x6.wrapping_add(x41));
-		let t134 = splat(u32::MAX);
-		let t135 = t6.as_ptr();
-		let t136 = t1.as_ptr();
-		let t137 = (arg2.wrapping_add(44usize) as *const u32).read_unaligned();
-		x43 = i0e807abc4914f90d(l, lid0, t134, arg0, t135, t136, t137, t133, &mut x42);
-		let t138 = splat(1i32 as u32);
-		let t139: R<1> = R([vceqq_u32(x43[0], t138[0])]);
-		let t140: R<1> = R([vshrq_n_u32::<31>(t139[0])]);
-		let t141 = splat(if (arg2.wrapping_add(48usize) as *const u32).read_unaligned() != 0u32 { 1 } else { 0 });
-		let t142: R<1> = R([vcneq_u32(t140[0], t141[0])]);
-		let mut t143 = Z1;
-		let t144: R<1> = R([vmvnq_u32(t142[0])]);
-		{
-			t143 = R([vbslq_u32(t142[0], t138[0], t143[0])]);
-		}
-		{
-			let t145 = splat((-1i32) as u32);
-			t143 = R([vbslq_u32(t144[0], t145[0], t143[0])]);
-		}
-		x44 = t143;
-		let t146 = splat(0i32 as u32);
-		let t147: R<1> = R([vcneq_u32(x43[0], t146[0])]);
-		let t148: R<1> = R([vandq_u32(vdupq_n_u32(if x18 { u32::MAX } else { 0 }), t147[0])]);
-		let mut t149 = Z1;
-		let t150: R<1> = R([vmvnq_u32(t148[0])]);
-		if any(&t148) {
-			let t151 = i0d660d3031d9f9b9(l, lid0, t148, arg0, t0.as_ptr(), (arg2.wrapping_add(40usize) as *const u32).read_unaligned(), (arg2.wrapping_add(32usize) as *const u32).read_unaligned(), x42, x44, 0u64 as u64 as usize as *const u8, t14, 0u64 as u64 as usize as *const u8, t14, x19);
-			t149 = R([vbslq_u32(t148[0], t151[0], t149[0])]);
-		}
-		{
-			t149 = R([vbslq_u32(t150[0], t14[0], t149[0])]);
-		}
-		x45 = t149;
-		let t152: R<1> = R([vcneq_u32(x43[0], t146[0])]);
-		let t153: R<1> = R([vandq_u32(vdupq_n_u32(if x13 { u32::MAX } else { 0 }), t152[0])]);
-		let mut t154 = Z1;
-		let t155: R<1> = R([vmvnq_u32(t153[0])]);
-		{
-			let t156 = splat(1u32);
-			t154 = R([vbslq_u32(t153[0], t156[0], t154[0])]);
-		}
-		{
-			t154 = R([vbslq_u32(t155[0], t14[0], t154[0])]);
-		}
-		let t157 = ib959f363e7329cc2(l, lid0, splat(u32::MAX), t154, x6, x7, arg8);
-		let t158 = iota(0u32);
-		x46_0 = ld_u32((t157.as_ptr() as *const u8) as *const u8, t158, 8);
-		x46_4 = ld_u32((t157.as_ptr() as *const u8).wrapping_add(4) as *const u8, t158, 8);
-		let t159 = ib959f363e7329cc2(l, lid0, splat(u32::MAX), x45, x6, x7, arg8);
-		x47_0 = ld_u32((t159.as_ptr() as *const u8) as *const u8, t158, 8);
-		x47_4 = ld_u32((t159.as_ptr() as *const u8).wrapping_add(4) as *const u8, t158, 8);
-		let t160 = splat(x19);
-		let t161: R<1> = R([vceqq_u32(x44[0], t160[0])]);
-		let mut t162 = Z1;
-		let t163: R<1> = R([vmvnq_u32(t161[0])]);
-		{
-			t162 = R([vbslq_u32(t161[0], x45[0], t162[0])]);
-		}
-		{
-			t162 = R([vbslq_u32(t163[0], t14[0], t162[0])]);
-		}
-		let t164 = ib959f363e7329cc2(l, lid0, splat(u32::MAX), t162, x6, x7, arg8);
-		x48_0 = ld_u32((t164.as_ptr() as *const u8) as *const u8, t158, 8);
-		x48_4 = ld_u32((t164.as_ptr() as *const u8).wrapping_add(4) as *const u8, t158, 8);
-		let t165: R<1> = R([vcneq_u32(x43[0], t146[0])]);
-		let t166: R<1> = R([vandq_u32(vdupq_n_u32(if x13 { u32::MAX } else { 0 }), t165[0])]);
-		let t167 = splat(if x29 != 4294967295u32 { u32::MAX } else { 0 });
-		let t168: R<1> = R([vandq_u32(t166[0], t167[0])]);
-		{
-			let t169 = splat(x29);
-			let t170: R<1> = R([vaddq_u32(t169[0], x32[0])]);
-			let t171: R<1> = R([vaddq_u32(t170[0], x46_0[0])]);
-			let t172 = bits(&t168);
-			if t172.count_ones() <= 2 {
-				let t173 = core::mem::transmute::<R<1>, [u32; 8]>(t171);
-				let t174 = core::mem::transmute::<R<2>, [u32; 16]>(x42);
-				let mut t175 = t172;
-				while t175 != 0 {
-					let j = t175.trailing_zeros() as usize;
-					t175 &= t175 - 1;
-					ie8cfb02f572f0a47(l, lid0, splat(u32::MAX), x5, t173[j], 0u32, ((t174[8 + j] as u64) << 32 | t174[j] as u64) as i64);
+}
+
+/// `anti_rows_header_items_inner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6c6dc87a9ac0e3b1(cx: &Cx, fp: *mut u8, k: R<1>, a27: R<1>) {
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
+	let a3: u64 = (*cx.argv.add(3) as u64);
+	let a4: u64 = (*cx.argv.add(4) as *const u64).read_unaligned();
+	let a5: u64 = (*cx.argv.add(5) as *const u64).read_unaligned();
+	let a6: u64 = (*cx.argv.add(6) as *const u64).read_unaligned();
+	let a7: u64 = (*cx.argv.add(7) as *const u64).read_unaligned();
+	let a8: u64 = (*cx.argv.add(8) as *const u64).read_unaligned();
+	let a9: u64 = (*cx.argv.add(9) as *const u64).read_unaligned();
+	let a10: u64 = (*cx.argv.add(10) as *const u64).read_unaligned();
+	let a11: u64 = (*cx.argv.add(11) as *const u64).read_unaligned();
+	let a12: u64 = (*cx.argv.add(12) as *const u64).read_unaligned();
+	let a13: u64 = (*cx.argv.add(13) as *const u64).read_unaligned();
+	let a14: u64 = (*cx.argv.add(14) as *const u64).read_unaligned();
+	let a15: u64 = (*cx.argv.add(15) as *const u64).read_unaligned();
+	let a16: u64 = (*cx.argv.add(16) as *const u64).read_unaligned();
+	let a17: u64 = (*cx.argv.add(17) as *const u64).read_unaligned();
+	let a18: u64 = (*cx.argv.add(18) as *const u64).read_unaligned();
+	let a19: u64 = (*cx.argv.add(19) as *const u64).read_unaligned();
+	let a20: u64 = (*cx.argv.add(20) as *const u64).read_unaligned();
+	let a21: u64 = (*cx.argv.add(21) as *const u64).read_unaligned();
+	let a22: u64 = (*cx.argv.add(22) as *const u64).read_unaligned();
+	let a23: u64 = (*cx.argv.add(23) as *const u64).read_unaligned();
+	let a24: u64 = (*cx.argv.add(24) as *const u64).read_unaligned();
+	let a25: u64 = (*cx.argv.add(25) as *const u64).read_unaligned();
+	let a26: u64 = (*cx.argv.add(26) as *const u64).read_unaligned();
+	let mut v6: R<1>;
+	let mut v34: u32;
+	let mut v40: bool;
+	let mut v41: u32;
+	let mut v43: u32;
+	let mut v44: u64;
+	let mut v45: u64;
+	let mut v47: u64;
+	let mut v51: R<1>;
+	let mut v52: R<1>;
+	let mut v53: R<1>;
+	let mut v54: bool;
+	let mut v59: u64;
+	let mut v61: u64;
+	let mut v69: u32;
+	let mut v70: R<1>;
+	let mut v71: R<1>;
+	let mut v72: R<1>;
+	let mut v78: u64;
+	let mut v79: u64;
+	let mut v80: u64;
+	let mut v85: u32;
+	let mut v86: bool;
+	let mut v96: u32;
+	let mut v97: bool;
+	let mut v100: R<1>;
+	let mut v101: R<1>;
+	let mut v112: R<1>;
+	let mut v108: u32;
+	let mut v110: R<1>;
+	let mut v102: R<1>;
+	let mut v103: R<1>;
+	let mut v104: bool;
+	let mut v113: R<1>;
+	let mut v114: bool;
+	let mut v116: R<1>;
+	let mut v121: u64;
+	let mut v122: u32;
+	let mut v127: R<1>;
+	let mut v129: u64;
+	let mut v131: R<1>;
+	let mut v132: u32;
+	let mut v133: R<1>;
+	let mut v136: R<1>;
+	let mut v137: R<1>;
+	let mut v138: R<1>;
+	let mut v139: u32;
+	let mut v142: u32;
+	v6 = k;
+	v34 = 0u32;
+	v40 = false;
+	v41 = (((a3 as u64)) as *const u32).read_unaligned();
+	v43 = (((a3.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+	v44 = (fp as u64).wrapping_add(7680);
+	v45 = (fp as u64).wrapping_add(13312);
+	i55014eab7f2cb483(cx, fp.wrapping_add(20480), v6);
+	v47 = (fp as u64).wrapping_add(37376);
+	core::ptr::copy((v47 as u64) as *const u8, (v45 as u64) as *mut u8, 176);
+	core::ptr::copy((v45 as u64) as *const u8, (v44 as u64) as *mut u8, 176);
+	v51 = cne_r(a27, splat(0u32 as u32));
+	v52 = and_r(v6, v51);
+	v53 = bic_r(v6, v52);
+	v54 = any(&v53);
+	if v54 {
+		'b7: {
+			if ((v41 == 0u32)) {
+				v59 = (fp as u64).wrapping_add(20480);
+				core::ptr::copy((v44 as u64) as *const u8, (v59 as u64) as *mut u8, 176);
+				v61 = id8df326d953993b2(cx, fp.wrapping_add(27136), v53, v59);
+				if ((v61 != 0u64)) {
+					(((v61 as u64)) as *mut u32).write_unaligned(0u32);
+					break 'b7;
+				} else {
+					break 'b7;
 				}
 			} else {
-				let t176 = splat64(x5 as usize as u64);
-				ib268247b768f5e80(l, lid0, t168, t176, t171, t14, x42);
+				break 'b7;
 			}
-			let t177 = splat(x29);
-			let t178: R<1> = R([vaddq_u32(t177[0], x32[0])]);
-			let t179: R<1> = R([vaddq_u32(t178[0], x46_0[0])]);
-			let t180 = splat64(x5 as usize as u64);
-			i7180a5603ce6cfe3(l, lid0, t168, t180, t179, x43);
 		}
-		let t181: R<1> = R([vcneq_u32(x45[0], t14[0])]);
-		if any(&t181) {
-			let t182: *const u8;
-			if ((x28) != (4294967295u32)) {
-				t182 = x3;
+		'b12: {
+			if v54 {
+				if ((0u32 < v43)) {
+					(v69, v70, v71, v72) = (0u32, splat(if v40 { u32::MAX } else { 0 }), splat(v34 as u32), splat(v34 as u32));
+					'l13: loop {
+						'b18: {
+							v78 = ((v69.wrapping_mul((((137u32 & ((!15u32)))).wrapping_add(192u32))) as u64)).wrapping_mul(4u64);
+							v79 = a4.wrapping_add(v78);
+							v80 = a5.wrapping_add(v78);
+							v85 = (((v79.wrapping_add((((32u32.wrapping_add(v41) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+							v86 = (v85 != 0u32);
+							if v86 {
+								'b19: {
+									v96 = (((v80.wrapping_add(360u64) as u64)) as *const u32).read_unaligned();
+									v97 = (v96 != 0u32);
+									if v97 {
+										v112 = splat(if v97 { u32::MAX } else { 0 });
+										break 'b19;
+									} else {
+										v108 = (((v80.wrapping_add(364u64) as u64)) as *const u32).read_unaligned();
+										v110 = bsl_r(v53, splat(if ((v108 != 0u32)) { u32::MAX } else { 0 }), splat(if v97 { u32::MAX } else { 0 }));
+										v112 = v110;
+										break 'b19;
+									}
+								}
+								v113 = bsl_r(v53, v112, v70);
+								v114 = (words1(v113)[first(&v53) & 7] != 0);
+								v116 = bsl_r(v53, splat(if ((!v114)) { u32::MAX } else { 0 }), splat(if v86 { u32::MAX } else { 0 }));
+								(v100, v101) = (v116, v113);
+								break 'b18;
+							} else {
+								(v100, v101) = (splat(if v86 { u32::MAX } else { 0 }), v70);
+								break 'b18;
+							}
+						}
+						'b22: {
+							v102 = v100;
+							v103 = and_r(v53, v102);
+							v104 = any(&v103);
+							if v104 {
+								v121 = v79.wrapping_add((((160u32.wrapping_add(v41) as u64)).wrapping_mul(4u64)));
+								v122 = (((v121 as u64)) as *const u32).read_unaligned();
+								(((v121 as u64)) as *mut u32).write_unaligned(v122.wrapping_add(1u32));
+								break 'b22;
+							} else {
+								break 'b22;
+							}
+						}
+						'b25: {
+							v127 = bic_r(v53, v102);
+							if v104 {
+								v129 = (fp as u64).wrapping_add(20480);
+								core::ptr::copy((v44 as u64) as *const u8, (v129 as u64) as *mut u8, 176);
+								v131 = bsl_r(v103, splat(1u32 as u32), v71);
+								v132 = 1u32;
+								v133 = bsl_r(v103, splat(v132 as u32), v72);
+								(v136, v137) = (v133, v131);
+								break 'b25;
+							} else {
+								(v136, v137) = (v72, v71);
+								break 'b25;
+							}
+						}
+						v138 = bsl_r(v127, splat(0u32 as u32), v136);
+						v139 = (words1(v138)[first(&v53) & 7] as u32);
+						i85a55303f8996ecd(cx, fp.wrapping_add(20480), v53, v79, v139);
+						if v54 {
+							v142 = v69.wrapping_add(1u32);
+							if v54 {
+								if ((v142 < v43)) {
+									(v69, v70, v71, v72) = (v142, v101, v137, v138);
+									continue 'l13;
+								} else {
+									break 'b12;
+								}
+							} else {
+								break 'b12;
+							}
+						} else {
+							break 'b12;
+						}
+					}
+				} else {
+					break 'b12;
+				}
 			} else {
-				t182 = 0u64 as u64 as usize as *const u8;
+				break 'b12;
 			}
-			let t183 = splat(x28);
-			let t184: R<1> = R([vaddq_u32(t183[0], x30[0])]);
-			let t185: R<1> = R([vaddq_u32(t184[0], x47_0[0])]);
-			let t186: R<1> = R([vaddq_u32(x31[0], x48_0[0])]);
-			let t187 = i0d660d3031d9f9b9(l, lid0, t181, arg0, t0.as_ptr(), (arg2.wrapping_add(40usize) as *const u32).read_unaligned(), (arg2.wrapping_add(32usize) as *const u32).read_unaligned(), x42, x44, t182, t185, x4, t186, x19);
 		}
-		x32 = R([vaddq_u32(x32[0], x46_4[0])]);
-		x30 = R([vaddq_u32(x30[0], x47_4[0])]);
-		x31 = R([vaddq_u32(x31[0], x48_4[0])]);
-		x41 = x41.wrapping_add(x7);
+		if8b3e8c18ebdcca6(cx, fp.wrapping_add(20480), v53);
+		return ;
+	} else {
+		return ;
 	}
-	i1524a186ede64168(l, lid0, splat(u32::MAX));
-	let t188 = if4f1923ae23a554f(l, lid0, x4, x31, x6, x7, arg8);
 }
 
-/// `wv_levelled`.
+/// `clif_f16_width`, called.
 #[inline]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i793a484afe7d18bd(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: u32) -> bool {
-	let mut live = k;
-	let mut res: bool = false;
-	if !any(&live) { return res; }
-	res = (x0.wrapping_add(((x0.wrapping_add(324usize) as *const u32).read_unaligned().wrapping_add(128u32.wrapping_mul(x1)).wrapping_add(8u32) as u64) as usize) as *const u32).read_unaligned() != 0u32;
-	return res;
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6c8307ce4e80357b(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32) -> u32 {
+	let mut v0: R<1>;
+	let mut v11: u32;
+	v0 = k;
+	v11 = (((a1.wrapping_add((((16u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+	return ((v11.wrapping_shr(4u32.wrapping_mul(a3) as u32) & 15u32));
 }
 
-/// `k0_places`.
-#[inline]
+/// `sk_add_shared`, called.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i794954fa85863b28(l: &Launch, lid0: u32, k: R<1>, x0: u32) -> u32 {
-	let mut live = k;
-	let mut res: u32 = 0;
-	res = 436u32.wrapping_add(4u32.wrapping_mul(x0.wrapping_add(1u32)));
-	return res;
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6caca95f13f08e2e(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<2>) -> R<2> {
+	let mut v11: R<1>;
+	let mut v27: R<2>;
+	let mut v28: R<2>;
+	let mut v30: R<2>;
+	let mut v32: R<1>;
+	let mut v34: R<2>;
+	let mut v36: R<1>;
+	let mut v37: R<2>;
+	let mut v38: R<1>;
+	let mut v39: bool;
+	let mut v65: R<1>;
+	let mut v66: R<1>;
+	let mut v67: bool;
+	let mut v71: R<2>;
+	let mut v73: R<1>;
+	let mut v41: R<1>;
+	let mut v43: u64;
+	let mut v46: R<1>;
+	let mut v49: R<2>;
+	let mut v52: R<1>;
+	let mut v53: R<1>;
+	let mut v55: R<1>;
+	let mut v58: R<1>;
+	let mut v60: u64;
+	let mut v76: u64;
+	let mut v77: R<1>;
+	let mut v79: R<1>;
+	let mut v80: R<1>;
+	let mut v83: R<1>;
+	let mut v89: R<1>;
+	let mut v118: R<2>;
+	let mut v91: u64;
+	let mut v92: i64;
+	let mut v93: R<2>;
+	let mut v95: u64;
+	let mut v96: i64;
+	let mut v97: R<2>;
+	let mut v98: i64;
+	let mut v99: R<1>;
+	let mut v101: R<1>;
+	let mut v104: R<1>;
+	let mut v105: R<1>;
+	let mut v107: R<1>;
+	let mut v113: R<1>;
+	let mut v116: R<2>;
+	v11 = k;
+	v27 = a1;
+	v28 = i449bce478da9d16b(cx, fp.wrapping_add(3072), v11, 0u64, 0u32, v27);
+	v30 = v28;
+	v32 = lo::<1, 2>(shr64(v30, (56u64 as u32) % 64));
+	v34 = orr_r(shl64(v30, (8u64 as u32) % 64), splat64(128u64 as u64));
+	(v36, v37, v38) = (v11, v34, splat(0u32 as u32));
+	'l1: loop {
+		'b6: {
+			v39 = any(&v36);
+			if v39 {
+				v65 = eq64(and_r(v37, splat64(9223372036854775808u64 as u64)), splat64(0u64 as u64));
+				v66 = and_r(v36, v65);
+				v67 = any(&v66);
+				if v67 {
+					v71 = bsl_w(v66, shl64(v37, (1u64 as u32) % 64), v37);
+					v73 = bsl_r(v66, add_r(v38, splat(1u32 as u32)), v38);
+					(v36, v37, v38) = (v66, v71, v73);
+					continue 'l1;
+				} else {
+					break 'b6;
+				}
+			} else {
+				break 'b6;
+			}
+		}
+		'b9: {
+			v41 = add_r(v38, splat(1u32 as u32));
+			i0b990c01f1efca2d(cx, fp.wrapping_add(2048), v11, a0, v32, v41);
+			v43 = a0.wrapping_add(336u64);
+			v46 = lo::<1, 2>(and_r(shr64(v30, (8u64 as u32) % 64), splat64(255u64 as u64)));
+			v49 = add64(splat64(v43 as u64), mul64(cat_w(v46, R([vdupq_n_u32(0); 1])), splat64(4u64 as u64)));
+			v52 = eq64(and_r(v30, splat64(1u64 as u64)), splat64(0u64 as u64));
+			v53 = bic_r(v11, v52);
+			v55 = bsl_r(v53, splat((-1i64 as i32) as u32), splat((1i64 as i32) as u32));
+			{ let a = at(0u64.wrapping_add((v43 as u64)), v46, 4); let xs = words1(v55); let ys = [0; 8]; let b = bits(&v11); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs1(o) };
+			v60 = (((a0.wrapping_add(8u64) as u64)) as *const u64).read_unaligned();
+			if ((v60 == 3u64)) {
+				v76 = a0.wrapping_add(51536u64);
+				v77 = mul_r(v32, splat(32u32 as u32));
+				v79 = clt_r(v41, splat(32u32 as u32));
+				v80 = bic_r(v11, v79);
+				v83 = sub_r(add_r(v77, bsl_r(v80, splat(32u32 as u32), v41)), splat(1u32 as u32));
+				{ let a = at(0u64.wrapping_add((v76 as u64)), v83, 4); let xs = words1(splat(1u32 as u32)); let ys = [0; 8]; let b = bits(&v11); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs1(o) };
+				v118 = splat64(0u64 as u64);
+				break 'b9;
+			} else {
+				v91 = a0.wrapping_add(2384u64);
+				v92 = (a0 as i64);
+				v93 = v27;
+				v95 = ((v92 as u64)).wrapping_add(24u64);
+				v96 = (((v95 as u64)) as *const i64).read_unaligned();
+				v97 = sub64(v93, splat64(v96 as u64));
+				v98 = (((v95 as u64)) as *const i64).read_unaligned();
+				v99 = ge64s(v93, splat64(v98 as u64));
+				v101 = and_r(v99, ge64s(v97, splat64((0i64 as i64) as u64)));
+				v104 = and_r(v101, lt64s(v97, splat64((4096i64 as i64) as u64)));
+				v105 = bic_r(v11, v104);
+				v107 = bsl_r(v105, splat(4294967295u32 as u32), (lo::<1, 2>(v97)));
+				v113 = { let a = at(0u64.wrapping_add((v91 as u64)), v107, 4); let xs = words1(splat(1u32 as u32)); let ys = [0; 8]; let b = bits(&v11); let mut o = [0; 8]; for j in 0..8 { if b >> j & 1 != 0 { o[j] = AtomicU32::from_ptr(a[j] as *mut u32).fetch_add((xs[j] as u32), Relaxed) as _; } } regs1(o) };
+				v116 = add64(mul64(splat64(2u64 as u64), cat_w(v113, R([vdupq_n_u32(0); 1]))), splat64(1u64 as u64));
+				v118 = v116;
+				break 'b9;
+			}
+		}
+		return v118;
+	}
 }
 
-/// `clif_f16_length`.
-#[inline]
+/// `runs_net`, called.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i79569cdd1e46beb2(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8, x2: u32) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = ied1403fe4c287308(l, lid0, live, x0, x1, 2u32, x2);
-	res = R([t0[0]]);
-	return res;
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6cdb46b6c563543f(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<1>) -> R<1> {
+	let mut v1: R<1>;
+	let mut v5: u64;
+	let mut v7: R<1>;
+	let mut v8: R<1>;
+	let mut v9: bool;
+	let mut v12: R<2>;
+	let mut v18: R<1>;
+	let mut v19: R<1>;
+	let mut v23: R<1>;
+	let mut v21: R<1>;
+	'b3: {
+		v1 = k;
+		v5 = (l64(a0)[first(&v1) & 7] as u64);
+		v7 = eq64(a0, splat64(v5 as u64));
+		v8 = bic_r(v1, v7);
+		v9 = any(&v8);
+		if v9 {
+			v12 = lda_u64_o(add64(a0, splat64(608u64 as u64)), v1);
+			v18 = lda_u32_o(add64(a0, add64(v12, cat_w(mul_r(splat(4u32 as u32), a1), R([vdupq_n_u32(0); 1])))), v1);
+			v19 = ib1d9f4ea9d9e49ec(cx, fp.wrapping_add(1024), v1, a0, v18);
+			v23 = v19;
+			break 'b3;
+		} else {
+			v21 = ia159b13efcc5ed9d(cx, fp.wrapping_add(0), v1, v5, a1);
+			v23 = v21;
+			break 'b3;
+		}
+	}
+	return v23;
+}
+
+/// `replace_rows_replace_items_inner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6d328e05e57b6390(cx: &Cx, fp: *mut u8, k: R<1>, a27: R<1>) {
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
+	let a3: u64 = (*cx.argv.add(3) as u64);
+	let a4: u64 = (*cx.argv.add(4) as *const u64).read_unaligned();
+	let a5: u64 = (*cx.argv.add(5) as *const u64).read_unaligned();
+	let a6: u64 = (*cx.argv.add(6) as *const u64).read_unaligned();
+	let a7: u64 = (*cx.argv.add(7) as *const u64).read_unaligned();
+	let a8: u64 = (*cx.argv.add(8) as *const u64).read_unaligned();
+	let a9: u64 = (*cx.argv.add(9) as *const u64).read_unaligned();
+	let a10: u64 = (*cx.argv.add(10) as *const u64).read_unaligned();
+	let a11: u64 = (*cx.argv.add(11) as *const u64).read_unaligned();
+	let a12: u64 = (*cx.argv.add(12) as *const u64).read_unaligned();
+	let a13: u64 = (*cx.argv.add(13) as *const u64).read_unaligned();
+	let a14: u64 = (*cx.argv.add(14) as *const u64).read_unaligned();
+	let a15: u64 = (*cx.argv.add(15) as *const u64).read_unaligned();
+	let a16: u64 = (*cx.argv.add(16) as *const u64).read_unaligned();
+	let a17: u64 = (*cx.argv.add(17) as *const u64).read_unaligned();
+	let a18: u64 = (*cx.argv.add(18) as *const u64).read_unaligned();
+	let a19: u64 = (*cx.argv.add(19) as *const u64).read_unaligned();
+	let a20: u64 = (*cx.argv.add(20) as *const u64).read_unaligned();
+	let a21: u64 = (*cx.argv.add(21) as *const u64).read_unaligned();
+	let a22: u64 = (*cx.argv.add(22) as *const u64).read_unaligned();
+	let a23: u64 = (*cx.argv.add(23) as *const u64).read_unaligned();
+	let a24: u64 = (*cx.argv.add(24) as *const u64).read_unaligned();
+	let a25: u64 = (*cx.argv.add(25) as *const u64).read_unaligned();
+	let a26: u64 = (*cx.argv.add(26) as *const u64).read_unaligned();
+	let mut v6: R<1>;
+	let mut v34: u32;
+	let mut v40: bool;
+	let mut v41: u32;
+	let mut v43: u32;
+	let mut v44: u64;
+	let mut v45: u64;
+	let mut v47: u64;
+	let mut v51: R<1>;
+	let mut v52: R<1>;
+	let mut v53: R<1>;
+	let mut v54: bool;
+	let mut v59: u64;
+	let mut v61: u64;
+	let mut v69: u32;
+	let mut v70: R<1>;
+	let mut v71: R<1>;
+	let mut v72: R<1>;
+	let mut v78: u64;
+	let mut v79: u64;
+	let mut v80: u64;
+	let mut v85: u32;
+	let mut v86: bool;
+	let mut v96: u32;
+	let mut v97: bool;
+	let mut v100: R<1>;
+	let mut v101: R<1>;
+	let mut v112: R<1>;
+	let mut v108: u32;
+	let mut v110: R<1>;
+	let mut v102: R<1>;
+	let mut v103: R<1>;
+	let mut v104: bool;
+	let mut v113: R<1>;
+	let mut v114: bool;
+	let mut v116: R<1>;
+	let mut v121: u64;
+	let mut v122: u32;
+	let mut v127: R<1>;
+	let mut v129: u64;
+	let mut v131: R<1>;
+	let mut v132: u32;
+	let mut v133: R<1>;
+	let mut v136: R<1>;
+	let mut v137: R<1>;
+	let mut v138: R<1>;
+	let mut v139: u32;
+	let mut v142: u32;
+	v6 = k;
+	v34 = 0u32;
+	v40 = false;
+	v41 = (((a3 as u64)) as *const u32).read_unaligned();
+	v43 = (((a3.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+	v44 = (fp as u64).wrapping_add(7680);
+	v45 = (fp as u64).wrapping_add(13312);
+	i55014eab7f2cb483(cx, fp.wrapping_add(20480), v6);
+	v47 = (fp as u64).wrapping_add(37376);
+	core::ptr::copy((v47 as u64) as *const u8, (v45 as u64) as *mut u8, 176);
+	core::ptr::copy((v45 as u64) as *const u8, (v44 as u64) as *mut u8, 176);
+	v51 = cne_r(a27, splat(0u32 as u32));
+	v52 = and_r(v6, v51);
+	v53 = bic_r(v6, v52);
+	v54 = any(&v53);
+	if v54 {
+		'b7: {
+			if ((v41 == 0u32)) {
+				v59 = (fp as u64).wrapping_add(20480);
+				core::ptr::copy((v44 as u64) as *const u8, (v59 as u64) as *mut u8, 176);
+				v61 = id8df326d953993b2(cx, fp.wrapping_add(27136), v53, v59);
+				if ((v61 != 0u64)) {
+					(((v61 as u64)) as *mut u32).write_unaligned(0u32);
+					break 'b7;
+				} else {
+					break 'b7;
+				}
+			} else {
+				break 'b7;
+			}
+		}
+		'b12: {
+			if v54 {
+				if ((0u32 < v43)) {
+					(v69, v70, v71, v72) = (0u32, splat(if v40 { u32::MAX } else { 0 }), splat(v34 as u32), splat(v34 as u32));
+					'l13: loop {
+						'b18: {
+							v78 = ((v69.wrapping_mul((((137u32 & ((!15u32)))).wrapping_add(192u32))) as u64)).wrapping_mul(4u64);
+							v79 = a4.wrapping_add(v78);
+							v80 = a5.wrapping_add(v78);
+							v85 = (((v79.wrapping_add((((32u32.wrapping_add(v41) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+							v86 = (v85 != 0u32);
+							if v86 {
+								'b19: {
+									v96 = (((v80.wrapping_add(360u64) as u64)) as *const u32).read_unaligned();
+									v97 = (v96 != 0u32);
+									if v97 {
+										v112 = splat(if v97 { u32::MAX } else { 0 });
+										break 'b19;
+									} else {
+										v108 = (((v80.wrapping_add(364u64) as u64)) as *const u32).read_unaligned();
+										v110 = bsl_r(v53, splat(if ((v108 != 0u32)) { u32::MAX } else { 0 }), splat(if v97 { u32::MAX } else { 0 }));
+										v112 = v110;
+										break 'b19;
+									}
+								}
+								v113 = bsl_r(v53, v112, v70);
+								v114 = (words1(v113)[first(&v53) & 7] != 0);
+								v116 = bsl_r(v53, splat(if ((!v114)) { u32::MAX } else { 0 }), splat(if v86 { u32::MAX } else { 0 }));
+								(v100, v101) = (v116, v113);
+								break 'b18;
+							} else {
+								(v100, v101) = (splat(if v86 { u32::MAX } else { 0 }), v70);
+								break 'b18;
+							}
+						}
+						'b22: {
+							v102 = v100;
+							v103 = and_r(v53, v102);
+							v104 = any(&v103);
+							if v104 {
+								v121 = v79.wrapping_add((((160u32.wrapping_add(v41) as u64)).wrapping_mul(4u64)));
+								v122 = (((v121 as u64)) as *const u32).read_unaligned();
+								(((v121 as u64)) as *mut u32).write_unaligned(v122.wrapping_add(1u32));
+								break 'b22;
+							} else {
+								break 'b22;
+							}
+						}
+						'b25: {
+							v127 = bic_r(v53, v102);
+							if v104 {
+								v129 = (fp as u64).wrapping_add(20480);
+								core::ptr::copy((v44 as u64) as *const u8, (v129 as u64) as *mut u8, 176);
+								v131 = bsl_r(v103, splat(1u32 as u32), v71);
+								v132 = 1u32;
+								v133 = bsl_r(v103, splat(v132 as u32), v72);
+								(v136, v137) = (v133, v131);
+								break 'b25;
+							} else {
+								(v136, v137) = (v72, v71);
+								break 'b25;
+							}
+						}
+						v138 = bsl_r(v127, splat(0u32 as u32), v136);
+						v139 = (words1(v138)[first(&v53) & 7] as u32);
+						i85a55303f8996ecd(cx, fp.wrapping_add(20480), v53, v79, v139);
+						if v54 {
+							v142 = v69.wrapping_add(1u32);
+							if v54 {
+								if ((v142 < v43)) {
+									(v69, v70, v71, v72) = (v142, v101, v137, v138);
+									continue 'l13;
+								} else {
+									break 'b12;
+								}
+							} else {
+								break 'b12;
+							}
+						} else {
+							break 'b12;
+						}
+					}
+				} else {
+					break 'b12;
+				}
+			} else {
+				break 'b12;
+			}
+		}
+		if8b3e8c18ebdcca6(cx, fp.wrapping_add(20480), v53);
+		return ;
+	} else {
+		return ;
+	}
+}
+
+/// `phase_encruns`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6d8480b5996c4e6f(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) {
+	let mut v1: R<1>;
+	let mut v19: i64;
+	let mut v21: u32;
+	let mut v23: u32;
+	let mut v25: u32;
+	let mut v27: u32;
+	let mut v29: u32;
+	let mut v30: u64;
+	let mut v31: u64;
+	let mut v36: u32;
+	let mut v37: R<1>;
+	let mut v38: R<1>;
+	let mut v39: R<2>;
+	let mut v40: R<1>;
+	let mut v41: R<2>;
+	let mut v43: R<2>;
+	let mut v46: R<1>;
+	let mut v49: R<1>;
+	let mut v52: R<1>;
+	let mut v54: R<1>;
+	let mut v55: R<1>;
+	let mut v56: bool;
+	let mut v58: u64;
+	let mut v60: u64;
+	let mut v61: u32;
+	let mut v62: u64;
+	let mut v63: u32;
+	let mut v70: R<1>;
+	let mut v73: R<1>;
+	let mut v75: R<1>;
+	let mut v81: R<1>;
+	let mut v82: R<1>;
+	let mut v84: R<1>;
+	let mut v85: R<1>;
+	let mut v86: R<1>;
+	let mut v88: R<1>;
+	let mut v89: R<1>;
+	let mut v90: R<1>;
+	let mut v91: bool;
+	let mut v93: u64;
+	let mut v95: u64;
+	let mut v96: u32;
+	let mut v97: u64;
+	let mut v98: u32;
+	let mut v105: R<1>;
+	let mut v108: R<1>;
+	let mut v110: R<1>;
+	let mut v111: R<1>;
+	let mut v112: R<1>;
+	let mut v113: bool;
+	let mut v117: R<2>;
+	let mut v120: R<2>;
+	let mut v121: R<2>;
+	let mut v123: R<1>;
+	let mut v124: R<1>;
+	let mut v125: R<2>;
+	let mut v126: R<1>;
+	let mut v127: bool;
+	let mut v130: R<1>;
+	let mut v131: R<1>;
+	let mut v132: bool;
+	let mut v135: R<2>;
+	let mut v136: R<1>;
+	let mut v139: R<1>;
+	let mut v140: R<1>;
+	let mut v141: bool;
+	let mut v145: R<1>;
+	let mut v150: R<1>;
+	let mut v155: R<1>;
+	let mut v158: R<1>;
+	let mut v159: R<2>;
+	let mut v160: R<1>;
+	let mut v161: bool;
+	let mut v163: R<1>;
+	'b3: {
+		v1 = k;
+		v19 = 0i64;
+		v21 = (((a0.wrapping_add(328u64) as u64)) as *const u32).read_unaligned();
+		v23 = (((a0.wrapping_add(308u64) as u64)) as *const u32).read_unaligned();
+		v25 = (((a0.wrapping_add(292u64) as u64)) as *const u32).read_unaligned();
+		v27 = (((a0.wrapping_add(304u64) as u64)) as *const u32).read_unaligned();
+		v29 = (((a0.wrapping_add(296u64) as u64)) as *const u32).read_unaligned();
+		v30 = a0.wrapping_add(240u64);
+		v31 = (((v30 as u64)) as *const u64).read_unaligned();
+		if ((v21 > 1u32)) {
+			v36 = v21;
+			break 'b3;
+		} else {
+			v36 = 1u32;
+			break 'b3;
+		}
+	}
+	'b6: {
+		v37 = bsl_r(v1, { let w0 = words1(a1); let w1 = words1(splat(v36 as u32)); regs1(core::array::from_fn(|j| ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 1]));
+		v38 = bsl_r(v1, { let w0 = words1(a1); let w1 = words1(splat(v36 as u32)); regs1(core::array::from_fn(|j| ((((w0[j] as u32)).checked_rem(((w1[j] as u32))).unwrap_or(0)) as u32))) }, R([vdupq_n_u32(0); 1]));
+		v39 = fla((fp as u64).wrapping_add(12288), 32);
+		v40 = add_r(splat(v23 as u32), v37);
+		v41 = fla((fp as u64).wrapping_add(13312), 32);
+		ic94b6479f2b25e90(cx, fp.wrapping_add(16896), v1, v30, v40, 0u32, 0u32);
+		v43 = fla((fp as u64).wrapping_add(22016), 32);
+		cpyb((fp as u64).wrapping_add(13312), (fp as u64).wrapping_add(22016), &v1, 32);
+		cpyb((fp as u64).wrapping_add(12288), (fp as u64).wrapping_add(13312), &v1, 32);
+		v46 = mul_r(splat(4u32 as u32), v37);
+		v49 = add_r(splat(v25 as u32), mul_r(v46, splat(v27.wrapping_add(1u32) as u32)));
+		v52 = add_r(splat(v29 as u32), mul_r(mul_r(splat(8u32 as u32), v37), splat(v27 as u32)));
+		v54 = ceq_r(v38, splat(0u32 as u32));
+		v55 = and_r(v1, v54);
+		v56 = any(&v55);
+		if v56 {
+			v58 = (fp as u64).wrapping_add(16896);
+			core::ptr::copy((v30 as u64) as *const u8, (v58 as u64) as *mut u8, 104);
+			v60 = (fp as u64).wrapping_add(16936);
+			v61 = (((v60 as u64)) as *const u32).read_unaligned();
+			v62 = (fp as u64).wrapping_add(16992);
+			v63 = (((v62 as u64)) as *const u32).read_unaligned();
+			v70 = add_r(add_r(splat(v61 as u32), mul_r(add_r(mul_r(add_r(mul_r(v40, splat(v63 as u32)), splat(0u32 as u32)), splat(6u32 as u32)), splat(0u32 as u32)), splat(128u32 as u32))), splat(56u32 as u32));
+			v73 = ldg_u32_o((0u64.wrapping_add((v31 as u64))) as *const u8, ix_on(v55, v70), 1);
+			v75 = add_r(v49, mul_r(splat(4u32 as u32), v73));
+			stg_u32_o((0u64.wrapping_add((v31 as u64))) as *mut u8, v75, 1, v55, splat(v27 as u32));
+			break 'b6;
+		} else {
+			break 'b6;
+		}
+	}
+	v81 = mul_r(v38, splat(128u32 as u32));
+	v82 = add_r(v81, splat(128u32 as u32));
+	v84 = clt_r(splat(v27 as u32), v82);
+	v85 = bic_r(v1, v84);
+	v86 = bsl_r(v85, v82, splat(v27 as u32));
+	v88 = cge_r(v81, v86);
+	v89 = and_r(v1, v88);
+	v90 = bic_r(v1, v89);
+	v91 = any(&v90);
+	if v91 {
+		'b11: {
+			v93 = (fp as u64).wrapping_add(16896);
+			core::ptr::copy((v30 as u64) as *const u8, (v93 as u64) as *mut u8, 104);
+			v95 = (fp as u64).wrapping_add(16932);
+			v96 = (((v95 as u64)) as *const u32).read_unaligned();
+			v97 = (fp as u64).wrapping_add(16984);
+			v98 = (((v97 as u64)) as *const u32).read_unaligned();
+			v105 = add_r(add_r(splat(v96 as u32), mul_r(add_r(mul_r(add_r(mul_r(v40, splat(v98 as u32)), v38), splat(6u32 as u32)), splat(0u32 as u32)), splat(64u32 as u32))), splat(60u32 as u32));
+			v108 = ldg_u32_o((0u64.wrapping_add((v31 as u64))) as *const u8, ix_on(v90, v105), 1);
+			v110 = cgt_r(v81, splat(0u32 as u32));
+			v111 = and_r(v90, v110);
+			v112 = bic_r(v90, v110);
+			v113 = any(&v111);
+			if v113 {
+				v117 = i1260fca8b0f087d0(cx, fp.wrapping_add(16896), v111, splat64(a0 as u64), v39, sub_r(v81, splat(1u32 as u32)));
+				v120 = v117;
+				break 'b11;
+			} else {
+				v120 = splat64(v19 as u64);
+				break 'b11;
+			}
+		}
+		v121 = bsl_w(v112, splat64((0i64 as i64) as u64), v120);
+		(v123, v124, v125, v126) = (v90, v81, v121, v108);
+		'l12: loop {
+			v127 = any(&v123);
+			if v127 {
+				v130 = clt_r(v124, v86);
+				v131 = and_r(v123, v130);
+				v132 = any(&v131);
+				if v132 {
+					'b19: {
+						v135 = i2e509071fa4b4bf1(cx, fp.wrapping_add(16896), v131, a0, v39, v124);
+						v136 = ceq_r(v124, splat(0u32 as u32));
+						v139 = orr_r(v136, ne64(v135, v125));
+						v140 = and_r(v131, v139);
+						v141 = any(&v140);
+						if v141 {
+							v145 = add_r(v49, mul_r(splat(4u32 as u32), v126));
+							{ let i = words1(v145); stj_u32(v140, v124, |j| ((0u64.wrapping_add((v31 as u64))).wrapping_add(i[j] as u64 * 1)) as *mut u8); }
+							v150 = add_r(v52, mul_r(splat(8u32 as u32), v126));
+							{ let i = words1(v150); stj_u64(v140, v135, |j| ((0u64.wrapping_add((v31 as u64))).wrapping_add(i[j] as u64 * 1)) as *mut u8); }
+							v155 = bsl_r(v140, add_r(v126, splat(1u32 as u32)), v126);
+							v158 = v155;
+							break 'b19;
+						} else {
+							v158 = v126;
+							break 'b19;
+						}
+					}
+					v159 = bsl_w(v131, v135, v125);
+					v160 = bic_r(v131, v89);
+					v161 = any(&v160);
+					if v161 {
+						v163 = add_r(v124, splat(1u32 as u32));
+						(v123, v124, v125, v126) = (v160, v163, v159, v158);
+						continue 'l12;
+					} else {
+						return ;
+					}
+				} else {
+					return ;
+				}
+			} else {
+				return ;
+			}
+		}
+	} else {
+		return ;
+	}
+}
+
+/// `enc_slope`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6d8b7121e6f2b817(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<2>, a2: R<1>) -> R<2> {
+	let mut v6: R<1>;
+	let mut v16: R<1>;
+	let mut v17: R<1>;
+	let mut v18: R<1>;
+	let mut v19: bool;
+	let mut v21: R<2>;
+	let mut v22: R<2>;
+	let mut v25: R<2>;
+	let mut v28: R<2>;
+	let mut v30: R<2>;
+	let mut v37: R<2>;
+	let mut v39: R<2>;
+	let mut v41: R<2>;
+	let mut v45: R<2>;
+	let mut v46: R<1>;
+	let mut v50: R<2>;
+	let mut v52: R<2>;
+	let mut v56: R<2>;
+	let mut v58: R<1>;
+	let mut v59: R<1>;
+	let mut v60: R<1>;
+	let mut v61: R<2>;
+	let mut v62: R<2>;
+	let mut v63: R<2>;
+	let mut v64: R<2>;
+	let mut v65: R<2>;
+	let mut v66: R<2>;
+	let mut v67: R<2>;
+	let mut v68: R<2>;
+	let mut v73: R<2>;
+	let mut v77: R<2>;
+	let mut v79: R<2>;
+	let mut v80: R<2>;
+	let mut v81: R<2>;
+	let mut v83: R<2>;
+	let mut v85: R<2>;
+	let mut v86: R<2>;
+	let mut v88: R<2>;
+	let mut v91: R<2>;
+	let mut v92: R<2>;
+	let mut v94: R<2>;
+	let mut v96: R<2>;
+	let mut v99: R<2>;
+	let mut v102: R<2>;
+	'b3: {
+		v6 = k;
+		v16 = clt_r(a2, splat(2u32 as u32));
+		v17 = and_r(v6, v16);
+		v18 = bic_r(v6, v17);
+		v19 = any(&v18);
+		if v19 {
+			v21 = fla((fp as u64).wrapping_add(768), 16);
+			v22 = fla((fp as u64).wrapping_add(7424), 16);
+			stj_u64(v18, a1, |j| (((fp as u64).wrapping_add(7424)).wrapping_add(j as u64 * 16)) as *mut u8);
+			v25 = fla((fp as u64).wrapping_add(7432), 16);
+			stj_u64(v18, sar64(a1, ((63i64 as i64) as u32) % 64), |j| (((fp as u64).wrapping_add(7432)).wrapping_add(j as u64 * 16)) as *mut u8);
+			v28 = fla((fp as u64).wrapping_add(8192), 16);
+			cpyb((fp as u64).wrapping_add(8192), (fp as u64).wrapping_add(7424), &v18, 16);
+			v30 = fla((fp as u64).wrapping_add(1792), 16);
+			cpyb((fp as u64).wrapping_add(1792), (fp as u64).wrapping_add(8192), &v18, 16);
+			stj_u64(v18, a0, |j| (((fp as u64).wrapping_add(7424)).wrapping_add(j as u64 * 16)) as *mut u8);
+			stj_u64(v18, sar64(a0, ((63i64 as i64) as u32) % 64), |j| (((fp as u64).wrapping_add(7432)).wrapping_add(j as u64 * 16)) as *mut u8);
+			cpyb((fp as u64).wrapping_add(8192), (fp as u64).wrapping_add(7424), &v18, 16);
+			v37 = fla((fp as u64).wrapping_add(2304), 16);
+			cpyb((fp as u64).wrapping_add(2304), (fp as u64).wrapping_add(8192), &v18, 16);
+			v39 = fla((fp as u64).wrapping_add(1280), 16);
+			i3d10b10a2a828b81(cx, fp.wrapping_add(7168), v18, v30, v37);
+			v41 = fla((fp as u64).wrapping_add(8704), 16);
+			cpyb((fp as u64).wrapping_add(1280), (fp as u64).wrapping_add(8704), &v18, 16);
+			cpyb((fp as u64).wrapping_add(768), (fp as u64).wrapping_add(1280), &v18, 16);
+			v45 = ld_u64(((fp as u64).wrapping_add(1280).wrapping_add(8u64)) as *const u8, iota(0), 16);
+			v46 = lt64s(v45, splat64((0i64 as i64) as u64));
+			stj_u64(v18, splat64(0u64 as u64), |j| (((fp as u64).wrapping_add(7424)).wrapping_add(j as u64 * 16)) as *mut u8);
+			stj_u64(v18, splat64((0i64 as i64) as u64), |j| (((fp as u64).wrapping_add(7432)).wrapping_add(j as u64 * 16)) as *mut u8);
+			cpyb((fp as u64).wrapping_add(8192), (fp as u64).wrapping_add(7424), &v18, 16);
+			v50 = fla((fp as u64).wrapping_add(4096), 16);
+			cpyb((fp as u64).wrapping_add(4096), (fp as u64).wrapping_add(8192), &v18, 16);
+			v52 = fla((fp as u64).wrapping_add(3584), 16);
+			i3d10b10a2a828b81(cx, fp.wrapping_add(7168), v18, v50, v21);
+			cpyb((fp as u64).wrapping_add(3584), (fp as u64).wrapping_add(8704), &v18, 16);
+			cpyb((fp as u64).wrapping_add(7424), (fp as u64).wrapping_add(3584), &v18, 16);
+			v56 = fla((fp as u64).wrapping_add(7936), 16);
+			cpyb((fp as u64).wrapping_add(7936), (fp as u64).wrapping_add(768), &v18, 16);
+			v58 = v46;
+			v59 = and_r(v18, v58);
+			v60 = bic_r(v18, v58);
+			v61 = ld_u64(((fp as u64).wrapping_add(7424)) as *const u8, iota(0), 16);
+			v62 = ld_u64(((fp as u64).wrapping_add(7936)) as *const u8, iota(0), 16);
+			v63 = bsl_w(v60, v62, v61);
+			v64 = ld_u64(((fp as u64).wrapping_add(7432)) as *const u8, iota(0), 16);
+			v65 = fla((fp as u64).wrapping_add(7944), 16);
+			v66 = ld_u64(((fp as u64).wrapping_add(7944)) as *const u8, iota(0), 16);
+			v67 = bsl_w(v60, v66, v64);
+			v68 = fla((fp as u64).wrapping_add(9216), 16);
+			stj_u64(v18, v63, |j| (((fp as u64).wrapping_add(9216).wrapping_add(0u64)).wrapping_add(j as u64 * 16)) as *mut u8);
+			stj_u64(v18, v67, |j| (((fp as u64).wrapping_add(9216).wrapping_add(8u64)).wrapping_add(j as u64 * 16)) as *mut u8);
+			v73 = fla((fp as u64).wrapping_add(3072), 16);
+			cpyb((fp as u64).wrapping_add(3072), (fp as u64).wrapping_add(9216), &v18, 16);
+			cpyb((fp as u64).wrapping_add(768), (fp as u64).wrapping_add(3072), &v18, 16);
+			v77 = ld_u64(((fp as u64).wrapping_add(3072).wrapping_add(0u64)) as *const u8, iota(0), 16);
+			v79 = cat_w(sub_r(a2, splat(1u32 as u32)), R([vdupq_n_u32(0); 1]));
+			v80 = shl64(v77, (16u64 as u32) % 64);
+			v81 = shr64(v77, (48u64 as u32) % 64);
+			v83 = shl64(bsl_w(v18, { let w0 = l64(v81); let w1 = l64(v79); r64(core::array::from_fn(|j| ((((w0[j] as u64)).checked_rem(((w1[j] as u64))).unwrap_or(0)) as u64))) }, R([vdupq_n_u32(0); 2])), (32u64 as u32) % 64);
+			v85 = orr_r(v83, shr64(v80, (32u64 as u32) % 64));
+			v86 = bsl_w(v18, { let w0 = l64(v85); let w1 = l64(v79); r64(core::array::from_fn(|j| ((((w0[j] as u64)).checked_div(((w1[j] as u64))).unwrap_or(0)) as u64))) }, R([vdupq_n_u32(0); 2]));
+			v88 = shl64(bsl_w(v18, { let w0 = l64(v85); let w1 = l64(v79); r64(core::array::from_fn(|j| ((((w0[j] as u64)).checked_rem(((w1[j] as u64))).unwrap_or(0)) as u64))) }, R([vdupq_n_u32(0); 2])), (32u64 as u32) % 64);
+			v91 = orr_r(v88, and_r(v80, splat64(((4294967295u32 as u64)) as u64)));
+			v92 = shl64(v86, (32u64 as u32) % 64);
+			v94 = orr_r(v92, bsl_w(v18, { let w0 = l64(v91); let w1 = l64(v79); r64(core::array::from_fn(|j| ((((w0[j] as u64)).checked_div(((w1[j] as u64))).unwrap_or(0)) as u64))) }, R([vdupq_n_u32(0); 2])));
+			v96 = sub64(splat64(0u64 as u64), v94);
+			v99 = bsl_w(v18, bsl_w(v60, v94, v96), splat64((0i64 as i64) as u64));
+			v102 = v99;
+			break 'b3;
+		} else {
+			v102 = splat64((0i64 as i64) as u64);
+			break 'b3;
+		}
+	}
+	return v102;
+}
+
+/// `ch_stratum`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6d9ed6ebe691bc73(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<2>) -> R<1> {
+	let mut v0: R<1>;
+	let mut v8: u32;
+	let mut v24: R<1>;
+	let mut v12: R<2>;
+	let mut v13: R<2>;
+	let mut v15: R<2>;
+	let mut v18: R<1>;
+	let mut v20: R<1>;
+	let mut v21: R<1>;
+	let mut v22: bool;
+	let mut v26: R<1>;
+	let mut v27: R<2>;
+	let mut v29: R<2>;
+	let mut v31: R<2>;
+	let mut v33: R<1>;
+	'b3: {
+		v0 = k;
+		v8 = (((a0.wrapping_add(204u64) as u64)) as *const u32).read_unaligned();
+		if ((v8 == 4294967295u32)) {
+			v24 = splat(4294967295u32 as u32);
+			break 'b3;
+		} else {
+			v12 = fla((fp as u64).wrapping_add(14080), 352);
+			v13 = fla((fp as u64).wrapping_add(25344), 352);
+			idb560672a1c04c5b(cx, fp.wrapping_add(37376), v0, a0, v8, 0u32, a1);
+			v15 = fla((fp as u64).wrapping_add(66560), 352);
+			cpyb((fp as u64).wrapping_add(25344), (fp as u64).wrapping_add(66560), &v0, 352);
+			cpyb((fp as u64).wrapping_add(14080), (fp as u64).wrapping_add(25344), &v0, 352);
+			v18 = i2a584ef6f9b2fc77(cx, fp.wrapping_add(37376), v0, v12);
+			v20 = ceq_r(v18, splat(4294967295u32 as u32));
+			v21 = bic_r(v0, v20);
+			v22 = any(&v21);
+			if v22 {
+				v26 = i44a083cce78e90e0(cx, fp.wrapping_add(17408), v21, a0, v8, v18);
+				v27 = fla((fp as u64).wrapping_add(14080), 80);
+				i3291427a7694ae4b(cx, fp.wrapping_add(17408), v21, a0, v26);
+				v29 = fla((fp as u64).wrapping_add(26112), 80);
+				cpyb((fp as u64).wrapping_add(14080), (fp as u64).wrapping_add(26112), &v21, 80);
+				v31 = i151aedc7069fe6e7(cx, fp.wrapping_add(17408), v21, v27, v18, splat(1u32 as u32));
+				v33 = bsl_r(v21, (lo::<1, 2>(v31)), splat(4294967295u32 as u32));
+				v24 = v33;
+				break 'b3;
+			} else {
+				v24 = splat(4294967295u32 as u32);
+				break 'b3;
+			}
+		}
+	}
+	return v24;
+}
+
+/// `clif_f17_number`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6e51a95fd1617f9d(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32) -> u32 {
+	let mut v1: R<1>;
+	let mut v16: u32;
+	let mut v17: u64;
+	let mut v18: u32;
+	let mut v23: u32;
+	let mut v38: u32;
+	let mut v27: u32;
+	let mut v32: u32;
+	let mut v34: u32;
+	let mut v35: u32;
+	let mut v36: u32;
+	'b3: {
+		v1 = k;
+		v16 = (((a1.wrapping_add((((28u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+		v17 = i0fd78bb25ac90b7e(cx, fp.wrapping_add(2048), v1, a0, v16, a3, 1u32);
+		v18 = (v17 as u32);
+		v23 = (((a1.wrapping_add((((76u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+		if ((v18 < v23)) {
+			v38 = v18;
+			break 'b3;
+		} else {
+			v27 = v18.wrapping_sub(v23);
+			v32 = (((a1.wrapping_add((((80u32.checked_div(4u32).unwrap_or(0) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+			v34 = v23.wrapping_add(v27.wrapping_mul(v32));
+			v35 = i75292d8800a24250(cx, fp.wrapping_add(2048), v1, a0, a1, a2, 0u32, a3);
+			v36 = v34.wrapping_add(v35);
+			v38 = v36;
+			break 'b3;
+		}
+	}
+	return v38;
+}
+
+/// `k0_args`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6e6976057bc92179(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<2>, a2: R<1>, a3: R<1>, a4: R<1>, a5: R<2>) -> R<1> {
+	let mut v0: R<1>;
+	let mut v8: R<1>;
+	let mut v11: u32;
+	let mut v17: R<2>;
+	let mut v18: R<2>;
+	let mut v19: R<2>;
+	let mut v20: R<2>;
+	let mut v21: R<1>;
+	let mut v23: R<1>;
+	let mut v24: R<1>;
+	let mut v25: R<1>;
+	let mut v26: R<1>;
+	let mut v27: R<1>;
+	let mut v28: bool;
+	let mut v36: R<1>;
+	let mut v37: R<1>;
+	let mut v38: bool;
+	let mut v30: R<1>;
+	let mut v31: R<1>;
+	let mut v41: R<1>;
+	let mut v43: R<1>;
+	let mut v44: R<1>;
+	let mut v45: R<1>;
+	let mut v46: R<1>;
+	let mut v47: bool;
+	let mut v32: R<1>;
+	let mut v51: R<2>;
+	let mut v52: R<2>;
+	let mut v53: R<2>;
+	let mut v54: i64;
+	let mut v56: R<1>;
+	let mut v57: R<2>;
+	let mut v60: R<1>;
+	let mut v62: R<1>;
+	let mut v63: R<1>;
+	let mut v64: R<1>;
+	let mut v65: R<1>;
+	let mut v68: R<1>;
+	let mut v69: R<1>;
+	let mut v70: R<1>;
+	let mut v71: R<1>;
+	let mut v72: bool;
+	let mut v74: R<1>;
+	v0 = k;
+	v8 = R([vdupq_n_u32(0); 1]);
+	v11 = 0u32;
+	v17 = add64(a0, splat64(8u64 as u64));
+	v18 = lda_u64(v17, v0);
+	v19 = add64(a0, splat64(32u64 as u64));
+	v20 = lda_u64(v17, v0);
+	v21 = i61094a2e07a2d79a(cx, fp.wrapping_add(4096), v0, v18, v19, v20, a4);
+	(v23, v24, v25, v26, v27) = (v0, v21, v8, splat((0i64 as i32) as u32), splat(v11 as u32));
+	'l1: loop {
+		'b6: {
+			v28 = any(&v23);
+			if v28 {
+				v36 = cne_r(v24, splat(4294967295u32 as u32));
+				v37 = and_r(v23, v36);
+				v38 = any(&v37);
+				if v38 {
+					'b9: {
+						v41 = icc2fdcbe18d953ef(cx, fp.wrapping_add(3072), v37, a0, v24);
+						v43 = ceq_r(v41, R([vdupq_n_u32(0); 1]));
+						v44 = and_r(v37, v43);
+						v45 = bic_r(v37, v44);
+						v46 = bic_r(v45, v25);
+						v47 = any(&v46);
+						if v47 {
+							v51 = lda_u64(add64(a0, splat64(168u64 as u64)), v46);
+							v52 = cat_w(a2, R([vdupq_n_u32(0); 1]));
+							v53 = sx64(a3);
+							v54 = ((-1i64 as i32) as i64);
+							v56 = bsl_r(v46, add_r(v26, splat((1i64 as i32) as u32)), v26);
+							v57 = sx64(v26);
+							i7f55220621f0a184(cx, fp.wrapping_add(3072), v46, a1, 2u32, v51, v52, v53, v54, v57, cat_w(v24, R([vdupq_n_u32(0); 1])));
+							v60 = i62018a5f9f471454(cx, fp.wrapping_add(3072), v46, a0, a1, v24, a5);
+							v62 = cne_r(v60, splat(4294967295u32 as u32));
+							v63 = and_r(v46, v62);
+							v64 = bsl_r(v63, v60, v27);
+							v65 = orr_r(v25, v63);
+							(v68, v69, v70) = (v65, v56, v64);
+							break 'b9;
+						} else {
+							(v68, v69, v70) = (v25, v26, v27);
+							break 'b9;
+						}
+					}
+					v71 = bic_r(v37, v68);
+					v72 = any(&v71);
+					if v72 {
+						v74 = i8f3d0d4524326e68(cx, fp.wrapping_add(3072), v71, a0, a4, v24);
+						(v23, v24, v25, v26, v27) = (v71, v74, v68, v69, v70);
+						continue 'l1;
+					} else {
+						(v30, v31) = (v68, v70);
+						break 'b6;
+					}
+				} else {
+					(v30, v31) = (v25, v27);
+					break 'b6;
+				}
+			} else {
+				(v30, v31) = (v25, v27);
+				break 'b6;
+			}
+		}
+		v32 = bic_r(v0, v30);
+		return bsl_r(v32, splat(4294967295u32 as u32), v31);
+	}
+}
+
+/// `k0_walk`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6ea3cf113aa7a46b(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<2>, a2: R<1>, a3: R<2>) -> R<1> {
+	let mut v1: R<1>;
+	let mut v6: R<1>;
+	let mut v8: u32;
+	let mut v46: R<1>;
+	let mut v49: R<1>;
+	let mut v50: R<1>;
+	let mut v51: bool;
+	let mut v56: R<1>;
+	let mut v57: u32;
+	let mut v58: R<1>;
+	let mut v59: bool;
+	let mut v61: R<2>;
+	let mut v62: R<2>;
+	let mut v63: R<2>;
+	let mut v64: R<2>;
+	let mut v65: R<1>;
+	let mut v70: R<1>;
+	let mut v71: R<1>;
+	let mut v72: R<1>;
+	let mut v73: R<1>;
+	let mut v74: R<1>;
+	let mut v75: R<1>;
+	let mut v68: R<1>;
+	let mut v76: bool;
+	let mut v86: R<1>;
+	let mut v87: R<1>;
+	let mut v88: bool;
+	let mut v78: R<1>;
+	let mut v79: R<1>;
+	let mut v91: R<1>;
+	let mut v95: R<1>;
+	let mut v97: R<1>;
+	let mut v98: R<1>;
+	let mut v100: R<1>;
+	let mut v101: R<1>;
+	let mut v102: R<1>;
+	let mut v104: R<1>;
+	let mut v105: R<1>;
+	let mut v107: R<1>;
+	let mut v108: R<1>;
+	let mut v109: bool;
+	let mut v81: R<1>;
+	let mut v82: R<1>;
+	let mut v83: bool;
+	let mut v112: R<1>;
+	let mut v116: R<1>;
+	let mut v117: R<1>;
+	let mut v120: R<1>;
+	let mut v121: R<1>;
+	let mut v122: R<1>;
+	let mut v123: bool;
+	let mut v125: R<1>;
+	let mut v127: R<1>;
+	let mut v128: R<1>;
+	let mut v129: bool;
+	let mut v133: R<1>;
+	let mut v134: R<1>;
+	let mut v137: R<1>;
+	let mut v138: R<1>;
+	let mut v139: R<1>;
+	let mut v140: bool;
+	let mut v142: R<1>;
+	let mut v144: R<1>;
+	let mut v145: R<1>;
+	let mut v146: bool;
+	let mut v150: R<1>;
+	let mut v151: R<1>;
+	let mut v154: R<1>;
+	let mut v155: R<1>;
+	let mut v156: R<1>;
+	let mut v157: bool;
+	let mut v159: R<2>;
+	let mut v463: u64;
+	let mut v160: R<1>;
+	let mut v162: R<1>;
+	let mut v163: R<1>;
+	let mut v164: R<1>;
+	let mut v165: R<1>;
+	let mut v166: R<1>;
+	let mut v167: bool;
+	let mut v170: R<2>;
+	let mut v171: R<2>;
+	let mut v172: R<2>;
+	let mut v173: R<2>;
+	let mut v175: R<1>;
+	let mut v177: R<1>;
+	let mut v178: R<1>;
+	let mut v179: bool;
+	let mut v182: R<1>;
+	let mut v184: R<1>;
+	let mut v185: R<1>;
+	let mut v186: R<1>;
+	let mut v187: R<1>;
+	let mut v190: R<1>;
+	let mut v191: R<1>;
+	let mut v192: R<1>;
+	let mut v193: bool;
+	let mut v195: R<1>;
+	let mut v197: R<1>;
+	let mut v198: R<1>;
+	let mut v199: R<1>;
+	let mut v200: R<1>;
+	let mut v201: R<1>;
+	let mut v202: bool;
+	let mut v205: R<1>;
+	let mut v208: R<1>;
+	let mut v209: R<1>;
+	let mut v210: bool;
+	let mut v214: R<1>;
+	let mut v215: R<1>;
+	let mut v218: R<1>;
+	let mut v219: R<1>;
+	let mut v220: R<1>;
+	let mut v221: bool;
+	let mut v223: R<2>;
+	let mut v224: R<2>;
+	let mut v225: R<1>;
+	let mut v228: R<1>;
+	let mut v229: R<1>;
+	let mut v230: R<1>;
+	let mut v231: R<1>;
+	let mut v232: R<1>;
+	let mut v233: R<1>;
+	let mut v234: R<1>;
+	let mut v235: R<1>;
+	let mut v236: bool;
+	let mut v244: R<1>;
+	let mut v245: R<1>;
+	let mut v246: bool;
+	let mut v238: R<1>;
+	let mut v239: R<1>;
+	let mut v249: R<1>;
+	let mut v251: R<1>;
+	let mut v252: R<1>;
+	let mut v253: R<1>;
+	let mut v254: R<1>;
+	let mut v255: bool;
+	let mut v240: R<1>;
+	let mut v241: R<1>;
+	let mut v258: R<1>;
+	let mut v260: R<1>;
+	let mut v262: R<1>;
+	let mut v263: R<1>;
+	let mut v264: R<1>;
+	let mut v265: bool;
+	let mut v268: R<1>;
+	let mut v269: R<1>;
+	let mut v270: R<1>;
+	let mut v271: R<1>;
+	let mut v272: R<1>;
+	let mut v273: R<1>;
+	let mut v278: R<2>;
+	let mut v279: R<1>;
+	let mut v281: R<1>;
+	let mut v282: R<1>;
+	let mut v283: R<1>;
+	let mut v284: R<1>;
+	let mut v287: R<1>;
+	let mut v288: R<1>;
+	let mut v274: R<1>;
+	let mut v275: bool;
+	let mut v289: bool;
+	let mut v460: R<1>;
+	let mut v292: R<1>;
+	let mut v293: R<1>;
+	let mut v294: R<1>;
+	let mut v295: bool;
+	let mut v298: R<1>;
+	let mut v299: R<1>;
+	let mut v300: R<1>;
+	let mut v301: R<1>;
+	let mut v307: R<1>;
+	let mut v309: R<1>;
+	let mut v310: R<1>;
+	let mut v311: bool;
+	let mut v314: R<1>;
+	let mut v315: R<1>;
+	let mut v316: R<1>;
+	let mut v302: R<1>;
+	let mut v303: R<1>;
+	let mut v305: R<1>;
+	let mut v320: R<1>;
+	let mut v321: R<1>;
+	let mut v324: R<1>;
+	let mut v325: R<1>;
+	let mut v317: bool;
+	let mut v326: R<1>;
+	let mut v327: R<1>;
+	let mut v328: bool;
+	let mut v361: R<1>;
+	let mut v362: R<1>;
+	let mut v363: R<1>;
+	let mut v364: bool;
+	let mut v330: R<1>;
+	let mut v332: R<1>;
+	let mut v334: R<1>;
+	let mut v335: R<1>;
+	let mut v336: bool;
+	let mut v367: R<1>;
+	let mut v369: R<1>;
+	let mut v370: R<1>;
+	let mut v371: bool;
+	let mut v374: R<1>;
+	let mut v375: R<1>;
+	let mut v376: R<1>;
+	let mut v340: R<1>;
+	let mut v341: R<1>;
+	let mut v344: R<1>;
+	let mut v345: R<1>;
+	let mut v380: R<1>;
+	let mut v381: R<1>;
+	let mut v384: R<1>;
+	let mut v385: R<1>;
+	let mut v377: bool;
+	let mut v346: R<1>;
+	let mut v347: R<1>;
+	let mut v348: bool;
+	let mut v386: R<1>;
+	let mut v387: R<1>;
+	let mut v388: bool;
+	let mut v456: R<1>;
+	let mut v457: R<1>;
+	let mut v351: R<2>;
+	let mut v352: R<1>;
+	let mut v354: R<1>;
+	let mut v355: R<1>;
+	let mut v356: R<1>;
+	let mut v357: R<1>;
+	let mut v390: R<2>;
+	let mut v391: R<2>;
+	let mut v392: i64;
+	let mut v394: R<2>;
+	let mut v395: R<2>;
+	let mut v399: R<1>;
+	let mut v400: u32;
+	let mut v401: R<1>;
+	let mut v402: R<1>;
+	let mut v403: R<1>;
+	let mut v408: R<1>;
+	let mut v412: R<1>;
+	let mut v410: R<1>;
+	let mut v413: u32;
+	let mut v414: R<1>;
+	let mut v416: R<1>;
+	let mut v417: R<1>;
+	let mut v418: bool;
+	let mut v421: R<1>;
+	let mut v422: R<1>;
+	let mut v425: R<1>;
+	let mut v426: R<1>;
+	let mut v427: R<1>;
+	let mut v428: bool;
+	let mut v430: R<2>;
+	let mut v431: i64;
+	let mut v434: R<1>;
+	let mut v436: R<1>;
+	let mut v437: R<1>;
+	let mut v438: R<1>;
+	let mut v439: R<1>;
+	let mut v442: R<1>;
+	let mut v443: R<1>;
+	let mut v444: R<1>;
+	let mut v445: bool;
+	let mut v447: u32;
+	'b3: {
+		v1 = k;
+		v6 = R([vdupq_n_u32(0); 1]);
+		v8 = 0u32;
+		v46 = i1296a7b4afbd95a5(cx, fp.wrapping_add(6144), v1, a0, a2);
+		v49 = cne_r(and_r(v46, splat(65535u32 as u32)), splat(21u32 as u32));
+		v50 = and_r(v1, v49);
+		v51 = any(&v50);
+		if v51 {
+			sta_u32(a3, v50, a2);
+			(v56, v57) = (v50, 4u32);
+			break 'b3;
+		} else {
+			(v56, v57) = (v6, v8);
+			break 'b3;
+		}
+	}
+	'b7: {
+		v58 = bic_r(v1, v56);
+		v59 = any(&v58);
+		if v59 {
+			v61 = add64(a0, splat64(8u64 as u64));
+			v62 = lda_u64(v61, v58);
+			v63 = add64(a0, splat64(32u64 as u64));
+			v64 = lda_u64(v61, v58);
+			v65 = i61094a2e07a2d79a(cx, fp.wrapping_add(6144), v58, v62, v63, v64, a2);
+			(v70, v71, v72, v73, v74, v75) = (v58, v65, splat(v8 as u32), splat(0u32 as u32), splat(v8 as u32), splat(4294967295u32 as u32));
+			'l6: loop {
+				'b12: {
+					v76 = any(&v70);
+					if v76 {
+						v86 = cne_r(v71, splat(4294967295u32 as u32));
+						v87 = and_r(v70, v86);
+						v88 = any(&v87);
+						if v88 {
+							v91 = i1296a7b4afbd95a5(cx, fp.wrapping_add(6144), v87, a0, v71);
+							v95 = bsl_r(v87, R(core::array::from_fn(|r| vshlq_u32(and_r(v91, splat(((!2147483648u32)) as u32)).0[r], vdupq_n_s32(-(((16u32 as u32) % 32) as i32))))), v72);
+							v97 = ceq_r(v95, splat(26u32 as u32));
+							v98 = and_r(v87, v97);
+							v100 = ceq_r(v73, splat(0u32 as u32));
+							v101 = and_r(v98, v100);
+							v102 = bic_r(v98, v100);
+							v104 = bsl_r(v102, v75, bsl_r(v101, v71, v74));
+							v105 = bsl_r(v98, v104, v75);
+							v107 = bsl_r(v98, add_r(v73, splat(1u32 as u32)), v73);
+							v108 = bic_r(v87, v56);
+							v109 = any(&v108);
+							if v109 {
+								v112 = i8f3d0d4524326e68(cx, fp.wrapping_add(5120), v108, a0, a2, v71);
+								(v70, v71, v72, v73, v74, v75) = (v108, v112, v95, v107, v104, v105);
+								continue 'l6;
+							} else {
+								(v78, v79) = (v107, v105);
+								break 'b12;
+							}
+						} else {
+							(v78, v79) = (v73, v75);
+							break 'b12;
+						}
+					} else {
+						(v78, v79) = (v73, v75);
+						break 'b12;
+					}
+				}
+				'b17: {
+					v81 = cne_r(v78, splat(1u32 as u32));
+					v82 = and_r(v58, v81);
+					v83 = any(&v82);
+					if v83 {
+						sta_u32(a3, v82, a2);
+						v116 = bsl_r(v82, splat(5u32 as u32), splat(v57 as u32));
+						v117 = orr_r(v56, v82);
+						(v120, v121) = (v117, v116);
+						break 'b17;
+					} else {
+						(v120, v121) = (v56, splat(v57 as u32));
+						break 'b17;
+					}
+				}
+				v122 = bic_r(v58, v120);
+				v123 = any(&v122);
+				if v123 {
+					'b22: {
+						v125 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v122, a0, v79, 29u32);
+						v127 = cne_r(v125, splat(4294967295u32 as u32));
+						v128 = and_r(v122, v127);
+						v129 = any(&v128);
+						if v129 {
+							sta_u32(a3, v128, v79);
+							v133 = bsl_r(v128, splat(6u32 as u32), v121);
+							v134 = orr_r(v120, v128);
+							(v137, v138) = (v134, v133);
+							break 'b22;
+						} else {
+							(v137, v138) = (v120, v121);
+							break 'b22;
+						}
+					}
+					v139 = bic_r(v122, v137);
+					v140 = any(&v139);
+					if v140 {
+						'b27: {
+							v142 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v139, a0, a2, 28u32);
+							v144 = cne_r(v142, splat(4294967295u32 as u32));
+							v145 = and_r(v139, v144);
+							v146 = any(&v145);
+							if v146 {
+								sta_u32(a3, v145, a2);
+								v150 = bsl_r(v145, splat(7u32 as u32), v138);
+								v151 = orr_r(v137, v145);
+								(v154, v155) = (v151, v150);
+								break 'b27;
+							} else {
+								(v154, v155) = (v137, v138);
+								break 'b27;
+							}
+						}
+						v156 = bic_r(v139, v154);
+						v157 = any(&v156);
+						if v157 {
+							v159 = fla((fp as u64).wrapping_add(1792), 4);
+							v463 = (fp as u64).wrapping_add(1792);
+							v160 = i91650a946eb1c348(cx, fp.wrapping_add(5120), v156, a0, v79, v463, a3);
+							v162 = cne_r(v160, splat(4294967295u32 as u32));
+							v163 = and_r(v156, v162);
+							v164 = bsl_r(v163, v160, v155);
+							v165 = orr_r(v154, v163);
+							v166 = bic_r(v156, v165);
+							v167 = any(&v166);
+							if v167 {
+								'b34: {
+									v170 = add64(a0, splat64(168u64 as u64));
+									v171 = lda_u64(v170, v166);
+									v172 = cat_w(a2, R([vdupq_n_u32(0); 1]));
+									v173 = { let lo: R<1> = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(1792)).wrapping_add(0) as *const u32).add(8 * r)))); let hi: R<1> = R(core::array::from_fn::<_, 1, _>(|r| vld1q_u32((((fp as u64).wrapping_add(1792)).wrapping_add(128) as *const u32).add(8 * r)))); R::<2>(core::array::from_fn(|r| if r < 1 { lo.0[r] } else { hi.0[r - 1] })) };
+									i7f55220621f0a184(cx, fp.wrapping_add(5120), v166, a1, 0u32, v171, v172, v173, (0i64 as i64), splat64((0i64 as i64) as u64), splat64((0i64 as i64) as u64));
+									v175 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v166, a0, v79, 30u32);
+									v177 = cne_r(v175, splat(4294967295u32 as u32));
+									v178 = and_r(v166, v177);
+									v179 = any(&v178);
+									if v179 {
+										v182 = i6e6976057bc92179(cx, fp.wrapping_add(5120), v178, a0, a1, a2, splat((-1i64 as i32) as u32), v175, a3);
+										v184 = cne_r(v182, splat(4294967295u32 as u32));
+										v185 = and_r(v178, v184);
+										v186 = bsl_r(v185, v182, v164);
+										v187 = orr_r(v165, v185);
+										(v190, v191) = (v187, v186);
+										break 'b34;
+									} else {
+										(v190, v191) = (v165, v164);
+										break 'b34;
+									}
+								}
+								v192 = bic_r(v166, v190);
+								v193 = any(&v192);
+								if v193 {
+									v195 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v192, a0, a2, 27u32);
+									v197 = ceq_r(v195, splat(4294967295u32 as u32));
+									v198 = and_r(v192, v197);
+									v199 = bsl_r(v198, splat(4294967295u32 as u32), v191);
+									v200 = orr_r(v190, v198);
+									v201 = bic_r(v192, v200);
+									v202 = any(&v201);
+									if v202 {
+										'b41: {
+											v205 = i1296a7b4afbd95a5(cx, fp.wrapping_add(6144), v201, a0, v195);
+											v208 = cne_r(and_r(v205, splat(65535u32 as u32)), splat(23u32 as u32));
+											v209 = and_r(v201, v208);
+											v210 = any(&v209);
+											if v210 {
+												sta_u32(a3, v209, v195);
+												v214 = bsl_r(v209, splat(8u32 as u32), v199);
+												v215 = orr_r(v200, v209);
+												(v218, v219) = (v215, v214);
+												break 'b41;
+											} else {
+												(v218, v219) = (v200, v199);
+												break 'b41;
+											}
+										}
+										v220 = bic_r(v201, v218);
+										v221 = any(&v220);
+										if v221 {
+											v223 = lda_u64(v61, v220);
+											v224 = lda_u64(v61, v220);
+											v225 = i61094a2e07a2d79a(cx, fp.wrapping_add(6144), v220, v223, v63, v224, v195);
+											(v228, v229, v230, v231, v232, v233, v234, v235) = (v220, v225, v218, splat(v8 as u32), splat((0i64 as i32) as u32), v219, splat(v8 as u32), splat(v8 as u32));
+											'l44: loop {
+												'b49: {
+													v236 = any(&v228);
+													if v236 {
+														v244 = cne_r(v229, splat(4294967295u32 as u32));
+														v245 = and_r(v228, v244);
+														v246 = any(&v245);
+														if v246 {
+															'b54: {
+																v249 = icc2fdcbe18d953ef(cx, fp.wrapping_add(5120), v245, a0, v229);
+																v251 = ceq_r(v249, R([vdupq_n_u32(0); 1]));
+																v252 = and_r(v245, v251);
+																v253 = bic_r(v245, v252);
+																v254 = bic_r(v253, v230);
+																v255 = any(&v254);
+																if v255 {
+																	'b55: {
+																		v258 = i1296a7b4afbd95a5(cx, fp.wrapping_add(6144), v254, a0, v229);
+																		v260 = bsl_r(v254, and_r(v258, splat(65535u32 as u32)), v231);
+																		v262 = ceq_r(v260, splat(25u32 as u32));
+																		v263 = and_r(v254, v262);
+																		v264 = bic_r(v254, v262);
+																		v265 = any(&v263);
+																		if v265 {
+																			v278 = lda_u64(add64(a0, splat64(176u64 as u64)), v263);
+																			v279 = id0c52077b6349778(cx, fp.wrapping_add(5120), v263, a0, a1, a2, v232, v278, v229, a3);
+																			v281 = cne_r(v279, splat(4294967295u32 as u32));
+																			v282 = and_r(v263, v281);
+																			v283 = bsl_r(v282, v279, v233);
+																			v284 = orr_r(v230, v282);
+																			(v287, v288) = (v283, v284);
+																			break 'b55;
+																		} else {
+																			(v287, v288) = (v233, v230);
+																			break 'b55;
+																		}
+																	}
+																	'b62: {
+																		v289 = any(&v264);
+																		if v289 {
+																			'b65: {
+																				v292 = ceq_r(v260, splat(26u32 as u32));
+																				v293 = and_r(v264, v292);
+																				v294 = bic_r(v264, v292);
+																				v295 = any(&v293);
+																				if v295 {
+																					'b66: {
+																						v307 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v293, a0, v229, 33u32);
+																						v309 = ceq_r(v307, splat(4294967295u32 as u32));
+																						v310 = and_r(v293, v309);
+																						v311 = any(&v310);
+																						if v311 {
+																							sta_u32(a3, v310, v229);
+																							v320 = bsl_r(v310, splat(9u32 as u32), v287);
+																							v321 = orr_r(v288, v310);
+																							(v324, v325) = (v321, v320);
+																							break 'b66;
+																						} else {
+																							(v324, v325) = (v288, v287);
+																							break 'b66;
+																						}
+																					}
+																					v326 = bic_r(v293, v252);
+																					v327 = bic_r(v326, v324);
+																					v328 = any(&v327);
+																					if v328 {
+																						'b78: {
+																							v330 = i1296a7b4afbd95a5(cx, fp.wrapping_add(6144), v327, a0, v307);
+																							v332 = bsl_r(v327, and_r(v330, splat(65535u32 as u32)), v234);
+																							v334 = cne_r(v332, splat(25u32 as u32));
+																							v335 = and_r(v327, v334);
+																							v336 = any(&v335);
+																							if v336 {
+																								sta_u32(a3, v335, v307);
+																								v340 = bsl_r(v335, splat(10u32 as u32), v325);
+																								v341 = orr_r(v324, v335);
+																								(v344, v345) = (v341, v340);
+																								break 'b78;
+																							} else {
+																								(v344, v345) = (v324, v325);
+																								break 'b78;
+																							}
+																						}
+																						v346 = bic_r(v327, v252);
+																						v347 = bic_r(v346, v344);
+																						v348 = any(&v347);
+																						if v348 {
+																							v351 = lda_u64(add64(a0, splat64(184u64 as u64)), v347);
+																							v352 = id0c52077b6349778(cx, fp.wrapping_add(5120), v347, a0, a1, a2, v232, v351, v307, a3);
+																							v354 = cne_r(v352, splat(4294967295u32 as u32));
+																							v355 = and_r(v347, v354);
+																							v356 = bsl_r(v355, v352, v345);
+																							v357 = orr_r(v344, v355);
+																							(v314, v315, v316) = (v356, v357, v332);
+																							break 'b65;
+																						} else {
+																							(v314, v315, v316) = (v345, v344, v332);
+																							break 'b65;
+																						}
+																					} else {
+																						(v314, v315, v316) = (v325, v324, v234);
+																						break 'b65;
+																					}
+																				} else {
+																					(v314, v315, v316) = (v287, v288, v234);
+																					break 'b65;
+																				}
+																			}
+																			v317 = any(&v294);
+																			if v317 {
+																				'b77: {
+																					v361 = ceq_r(v260, splat(27u32 as u32));
+																					v362 = and_r(v294, v361);
+																					v363 = bic_r(v294, v361);
+																					v364 = any(&v362);
+																					if v364 {
+																						'b79: {
+																							v367 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v362, a0, v229, 35u32);
+																							v369 = ceq_r(v367, splat(4294967295u32 as u32));
+																							v370 = and_r(v362, v369);
+																							v371 = any(&v370);
+																							if v371 {
+																								sta_u32(a3, v370, v229);
+																								v380 = bsl_r(v370, splat(11u32 as u32), v314);
+																								v381 = orr_r(v315, v370);
+																								(v384, v385) = (v381, v380);
+																								break 'b79;
+																							} else {
+																								(v384, v385) = (v315, v314);
+																								break 'b79;
+																							}
+																						}
+																						v386 = bic_r(v362, v252);
+																						v387 = bic_r(v386, v384);
+																						v388 = any(&v387);
+																						if v388 {
+																							v390 = lda_u64(v170, v387);
+																							v391 = sx64(v232);
+																							v392 = ((-1i64 as i32) as i64);
+																							v394 = lda_u64(add64(a0, splat64(192u64 as u64)), v387);
+																							v395 = i46e3abf15aaaf2e4(cx, fp.wrapping_add(5120), v387, a0, v367);
+																							i7f55220621f0a184(cx, fp.wrapping_add(5120), v387, a1, 1u32, v390, v172, v391, v392, v394, v395);
+																							if v388 {
+																								(v399, v400, v401, v402, v403) = (v387, 0u32, v235, v385, v384);
+																								'l88: loop {
+																									'b91: {
+																										if ((v400 == 0u32)) {
+																											v408 = bsl_r(v399, splat(34u32 as u32), v401);
+																											v412 = v408;
+																											break 'b91;
+																										} else {
+																											v410 = bsl_r(v399, splat(36u32 as u32), v401);
+																											v412 = v410;
+																											break 'b91;
+																										}
+																									}
+																									'b94: {
+																										v413 = (words1(v412)[first(&v399) & 7] as u32);
+																										v414 = ie179b955e9b907f3(cx, fp.wrapping_add(5120), v399, a0, v229, v413);
+																										v416 = ceq_r(v414, splat(4294967295u32 as u32));
+																										v417 = and_r(v399, v416);
+																										v418 = any(&v417);
+																										if v418 {
+																											sta_u32(a3, v417, v229);
+																											v421 = bsl_r(v417, splat(12u32 as u32), v402);
+																											v422 = orr_r(v403, v417);
+																											(v425, v426) = (v422, v421);
+																											break 'b94;
+																										} else {
+																											(v425, v426) = (v403, v402);
+																											break 'b94;
+																										}
+																									}
+																									'b97: {
+																										v427 = bic_r(v399, v425);
+																										v428 = any(&v427);
+																										if v428 {
+																											v430 = lda_u64(v170, v427);
+																											v431 = (v400 as i64);
+																											i7f55220621f0a184(cx, fp.wrapping_add(5120), v427, a1, 2u32, v430, v172, v391, v392, splat64(v431 as u64), cat_w(v414, R([vdupq_n_u32(0); 1])));
+																											v434 = i62018a5f9f471454(cx, fp.wrapping_add(5120), v427, a0, a1, v414, a3);
+																											v436 = cne_r(v434, splat(4294967295u32 as u32));
+																											v437 = and_r(v427, v436);
+																											v438 = bsl_r(v437, v434, v426);
+																											v439 = orr_r(v425, v437);
+																											(v442, v443) = (v439, v438);
+																											break 'b97;
+																										} else {
+																											(v442, v443) = (v425, v426);
+																											break 'b97;
+																										}
+																									}
+																									v444 = bic_r(v399, v442);
+																									v445 = any(&v444);
+																									if v445 {
+																										v447 = v400.wrapping_add(1u32);
+																										if v445 {
+																											if ((v447 < 2u32)) {
+																												(v399, v400, v401, v402, v403) = (v444, v447, v412, v443, v442);
+																												continue 'l88;
+																											} else {
+																												(v374, v375, v376) = (v443, v442, v412);
+																												break 'b77;
+																											}
+																										} else {
+																											(v374, v375, v376) = (v443, v442, v412);
+																											break 'b77;
+																										}
+																									} else {
+																										(v374, v375, v376) = (v443, v442, v412);
+																										break 'b77;
+																									}
+																								}
+																							} else {
+																								(v374, v375, v376) = (v385, v384, v235);
+																								break 'b77;
+																							}
+																						} else {
+																							(v374, v375, v376) = (v385, v384, v235);
+																							break 'b77;
+																						}
+																					} else {
+																						(v374, v375, v376) = (v314, v315, v235);
+																						break 'b77;
+																					}
+																				}
+																				v377 = any(&v363);
+																				if v377 {
+																					sta_u32(a3, v363, v229);
+																					v456 = bsl_r(v363, splat(13u32 as u32), v374);
+																					v457 = orr_r(v375, v363);
+																					(v298, v299, v300, v301) = (v457, v456, v316, v376);
+																					break 'b62;
+																				} else {
+																					(v298, v299, v300, v301) = (v375, v374, v316, v376);
+																					break 'b62;
+																				}
+																			} else {
+																				(v298, v299, v300, v301) = (v315, v314, v316, v235);
+																				break 'b62;
+																			}
+																		} else {
+																			(v298, v299, v300, v301) = (v288, v287, v234, v235);
+																			break 'b62;
+																		}
+																	}
+																	v302 = bic_r(v254, v252);
+																	v303 = bic_r(v302, v298);
+																	v305 = bsl_r(v303, add_r(v232, splat((1i64 as i32) as u32)), v232);
+																	(v268, v269, v270, v271, v272, v273) = (v298, v260, v305, v299, v300, v301);
+																	break 'b54;
+																} else {
+																	(v268, v269, v270, v271, v272, v273) = (v230, v231, v232, v233, v234, v235);
+																	break 'b54;
+																}
+															}
+															v274 = bic_r(v245, v268);
+															v275 = any(&v274);
+															if v275 {
+																v460 = i8f3d0d4524326e68(cx, fp.wrapping_add(5120), v274, a0, v195, v229);
+																(v228, v229, v230, v231, v232, v233, v234, v235) = (v274, v460, v268, v269, v270, v271, v272, v273);
+																continue 'l44;
+															} else {
+																(v238, v239) = (v268, v271);
+																break 'b49;
+															}
+														} else {
+															(v238, v239) = (v230, v233);
+															break 'b49;
+														}
+													} else {
+														(v238, v239) = (v230, v233);
+														break 'b49;
+													}
+												}
+												v240 = bic_r(v220, v238);
+												v241 = bsl_r(v240, splat(4294967295u32 as u32), v239);
+												v68 = v241;
+												break 'b7;
+											}
+										} else {
+											v68 = v219;
+											break 'b7;
+										}
+									} else {
+										v68 = v199;
+										break 'b7;
+									}
+								} else {
+									v68 = v191;
+									break 'b7;
+								}
+							} else {
+								v68 = v164;
+								break 'b7;
+							}
+						} else {
+							v68 = v155;
+							break 'b7;
+						}
+					} else {
+						v68 = v138;
+						break 'b7;
+					}
+				} else {
+					v68 = v121;
+					break 'b7;
+				}
+			}
+		} else {
+			v68 = splat(v57 as u32);
+			break 'b7;
+		}
+	}
+	return v68;
+}
+
+/// `anti_rows_clear_items`'s chunk of every lane.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6ebd6d13b3f18e30(cx: Cx) {
+	let (fp, cx) = (cx.fp, &cx);
+	let mut v1: R<1>;
+	let mut v2: u64;
+	let mut v3: u64;
+	let mut v4: u64;
+	let mut v5: u64;
+	let mut v6: u64;
+	let mut v7: u64;
+	let mut v8: u64;
+	let mut v9: u64;
+	let mut v10: u64;
+	let mut v11: u64;
+	let mut v12: u64;
+	let mut v13: u64;
+	let mut v14: u64;
+	let mut v15: u64;
+	let mut v16: u64;
+	let mut v17: u64;
+	let mut v18: u64;
+	let mut v19: u64;
+	let mut v20: u64;
+	let mut v21: u64;
+	let mut v22: u64;
+	let mut v23: u64;
+	let mut v24: u64;
+	let mut v25: u64;
+	let mut v26: u64;
+	let mut v27: u64;
+	let mut v28: u64;
+	let mut v29: u64;
+	let mut v30: u32;
+	let mut v36: u32;
+	let mut v40: u32;
+	let mut v45: u32;
+	let mut v50: u32;
+	let mut v64: R<1>;
+	let mut v54: u32;
+	let mut v59: u32;
+	'b5: {
+		v1 = R([vdupq_n_u32(u32::MAX); 1]);
+		v2 = (*cx.argv.add(0) as *const u64).read_unaligned();
+		v3 = (*cx.argv.add(1) as *const u64).read_unaligned();
+		v4 = (*cx.argv.add(2) as *const u64).read_unaligned();
+		v5 = (*cx.argv.add(3) as u64);
+		v6 = (*cx.argv.add(4) as *const u64).read_unaligned();
+		v7 = (*cx.argv.add(5) as *const u64).read_unaligned();
+		v8 = (*cx.argv.add(6) as *const u64).read_unaligned();
+		v9 = (*cx.argv.add(7) as *const u64).read_unaligned();
+		v10 = (*cx.argv.add(8) as *const u64).read_unaligned();
+		v11 = (*cx.argv.add(9) as *const u64).read_unaligned();
+		v12 = (*cx.argv.add(10) as *const u64).read_unaligned();
+		v13 = (*cx.argv.add(11) as *const u64).read_unaligned();
+		v14 = (*cx.argv.add(12) as *const u64).read_unaligned();
+		v15 = (*cx.argv.add(13) as *const u64).read_unaligned();
+		v16 = (*cx.argv.add(14) as *const u64).read_unaligned();
+		v17 = (*cx.argv.add(15) as *const u64).read_unaligned();
+		v18 = (*cx.argv.add(16) as *const u64).read_unaligned();
+		v19 = (*cx.argv.add(17) as *const u64).read_unaligned();
+		v20 = (*cx.argv.add(18) as *const u64).read_unaligned();
+		v21 = (*cx.argv.add(19) as *const u64).read_unaligned();
+		v22 = (*cx.argv.add(20) as *const u64).read_unaligned();
+		v23 = (*cx.argv.add(21) as *const u64).read_unaligned();
+		v24 = (*cx.argv.add(22) as *const u64).read_unaligned();
+		v25 = (*cx.argv.add(23) as *const u64).read_unaligned();
+		v26 = (*cx.argv.add(24) as *const u64).read_unaligned();
+		v27 = (*cx.argv.add(25) as *const u64).read_unaligned();
+		v28 = (*cx.argv.add(26) as *const u64).read_unaligned();
+		v29 = (*cx.argv.add(27) as *const u64).read_unaligned();
+		v30 = (*cx.argv.add(28) as *const u32).read_unaligned();
+		if ((v29 != 0)) {
+			v36 = (if (0u32 as usize) < 3 { cx.l.group[(0u32 as usize)] } else { 0 }) as u32;
+			v40 = (((v29.wrapping_add((((v30 as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+			if ((v36 >= v40)) {
+				return;
+			} else {
+				v45 = (if (1u32 as usize) < 3 { cx.l.group[(1u32 as usize)] } else { 0 }) as u32;
+				v50 = (((v29.wrapping_add((((v30.wrapping_add(1u32) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+				if ((v45 >= v50)) {
+					return;
+				} else {
+					v54 = (if (2u32 as usize) < 3 { cx.l.group[(2u32 as usize)] } else { 0 }) as u32;
+					v59 = (((v29.wrapping_add((((v30.wrapping_add(2u32) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+					if ((v54 >= v59)) {
+						return;
+					} else {
+						break 'b5;
+					}
+				}
+			}
+		} else {
+			break 'b5;
+		}
+	}
+	v64 = iota(cx.lid0.wrapping_add(cx.l.group[0].wrapping_mul(cx.l.block[0])));
+	i18e014e8cd6272cf(cx, fp.wrapping_add(8192), v1, v64);
+	return;
+}
+
+/// `merge_passes_again_inner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6fa343c1a50f70f6(cx: &Cx, fp: *mut u8, k: R<1>, a27: R<1>) {
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
+	let a3: u64 = (*cx.argv.add(3) as u64);
+	let a4: u64 = (*cx.argv.add(4) as *const u64).read_unaligned();
+	let a5: u64 = (*cx.argv.add(5) as *const u64).read_unaligned();
+	let a6: u64 = (*cx.argv.add(6) as *const u64).read_unaligned();
+	let a7: u64 = (*cx.argv.add(7) as *const u64).read_unaligned();
+	let a8: u64 = (*cx.argv.add(8) as *const u64).read_unaligned();
+	let a9: u64 = (*cx.argv.add(9) as *const u64).read_unaligned();
+	let a10: u64 = (*cx.argv.add(10) as *const u64).read_unaligned();
+	let a11: u64 = (*cx.argv.add(11) as *const u64).read_unaligned();
+	let a12: u64 = (*cx.argv.add(12) as *const u64).read_unaligned();
+	let a13: u64 = (*cx.argv.add(13) as *const u64).read_unaligned();
+	let a14: u64 = (*cx.argv.add(14) as *const u64).read_unaligned();
+	let a15: u64 = (*cx.argv.add(15) as *const u64).read_unaligned();
+	let a16: u64 = (*cx.argv.add(16) as *const u64).read_unaligned();
+	let a17: u64 = (*cx.argv.add(17) as *const u64).read_unaligned();
+	let a18: u64 = (*cx.argv.add(18) as *const u64).read_unaligned();
+	let a19: u64 = (*cx.argv.add(19) as *const u64).read_unaligned();
+	let a20: u64 = (*cx.argv.add(20) as *const u64).read_unaligned();
+	let a21: u64 = (*cx.argv.add(21) as *const u64).read_unaligned();
+	let a22: u64 = (*cx.argv.add(22) as *const u64).read_unaligned();
+	let a23: u64 = (*cx.argv.add(23) as *const u64).read_unaligned();
+	let a24: u64 = (*cx.argv.add(24) as *const u64).read_unaligned();
+	let a25: u64 = (*cx.argv.add(25) as *const u64).read_unaligned();
+	let a26: u64 = (*cx.argv.add(26) as *const u64).read_unaligned();
+	let mut v5: R<1>;
+	let mut v35: u32;
+	let mut v43: bool;
+	let mut v45: u32;
+	let mut v46: u32;
+	let mut v48: u32;
+	let mut v50: u32;
+	let mut v51: u64;
+	let mut v52: u64;
+	let mut v54: u64;
+	let mut v58: R<1>;
+	let mut v59: R<1>;
+	let mut v60: R<1>;
+	let mut v61: bool;
+	let mut v65: R<1>;
+	let mut v66: u32;
+	let mut v67: R<1>;
+	let mut v68: R<1>;
+	let mut v69: R<1>;
+	let mut v85: R<1>;
+	let mut v86: bool;
+	let mut v75: u64;
+	let mut v76: u64;
+	let mut v77: u64;
+	let mut v81: u64;
+	let mut v82: u32;
+	let mut v99: R<1>;
+	let mut v104: u32;
+	let mut v105: bool;
+	let mut v93: R<1>;
+	let mut v94: R<1>;
+	let mut v95: R<1>;
+	let mut v113: R<1>;
+	let mut v109: u32;
+	let mut v111: R<1>;
+	let mut v96: R<1>;
+	let mut v97: bool;
+	let mut v114: R<1>;
+	let mut v115: bool;
+	let mut v156: u32;
+	let mut v118: bool;
+	let mut v123: u64;
+	let mut v126: u64;
+	let mut v127: bool;
+	let mut v130: R<1>;
+	let mut v134: R<1>;
+	let mut v132: R<1>;
+	let mut v140: u64;
+	let mut v141: u32;
+	let mut v147: u32;
+	let mut v148: R<1>;
+	let mut v152: R<1>;
+	let mut v150: R<1>;
+	let mut v153: u32;
+	v5 = k;
+	v35 = 0u32;
+	v43 = false;
+	v45 = (((a3.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+	v46 = (((a3 as u64)) as *const u32).read_unaligned();
+	v48 = (((a3.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+	v50 = (((a3.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+	v51 = (fp as u64).wrapping_add(7680);
+	v52 = (fp as u64).wrapping_add(13312);
+	i55014eab7f2cb483(cx, fp.wrapping_add(20480), v5);
+	v54 = (fp as u64).wrapping_add(37376);
+	core::ptr::copy((v54 as u64) as *const u8, (v52 as u64) as *mut u8, 176);
+	core::ptr::copy((v52 as u64) as *const u8, (v51 as u64) as *mut u8, 176);
+	v58 = cne_r(a27, splat(0u32 as u32));
+	v59 = and_r(v5, v58);
+	v60 = bic_r(v5, v59);
+	v61 = any(&v60);
+	if v61 {
+		'b7: {
+			if v61 {
+				if ((0u32 < v45)) {
+					(v65, v66, v67, v68, v69) = (v60, 0u32, splat(if v43 { u32::MAX } else { 0 }), splat(v35 as u32), splat(v35 as u32));
+					'l8: loop {
+						'b16: {
+							'b13: {
+								v75 = ((v66.wrapping_mul((((137u32 & ((!15u32)))).wrapping_add(192u32))) as u64)).wrapping_mul(4u64);
+								v76 = a4.wrapping_add(v75);
+								v77 = a5.wrapping_add(v75);
+								v81 = v76.wrapping_add((((32u32.wrapping_add(v46) as u64)).wrapping_mul(4u64)));
+								v82 = (((base_on(&v65, (v81 as u64)) as u64)) as *const u32).read_unaligned();
+								if ((v82 == 0u32)) {
+									v99 = v67;
+									break 'b13;
+								} else {
+									'b17: {
+										v104 = (((base_on(&v65, (v77.wrapping_add(360u64) as u64)) as u64)) as *const u32).read_unaligned();
+										v105 = (v104 != 0u32);
+										if v105 {
+											v113 = splat(if v105 { u32::MAX } else { 0 });
+											break 'b17;
+										} else {
+											v109 = (((base_on(&v65, (v77.wrapping_add(364u64) as u64)) as u64)) as *const u32).read_unaligned();
+											v111 = bsl_r(v65, splat(if ((v109 != 0u32)) { u32::MAX } else { 0 }), splat(if v105 { u32::MAX } else { 0 }));
+											v113 = v111;
+											break 'b17;
+										}
+									}
+									v114 = bsl_r(v65, v113, v67);
+									v115 = (words1(v114)[first(&v65) & 7] != 0);
+									if v115 {
+										v99 = v114;
+										break 'b13;
+									} else {
+										v118 = any(&v65);
+										if v118 {
+											'b30: {
+												v123 = a1.wrapping_add((((v66.wrapping_mul(v48) as u64)).wrapping_mul(4u64)));
+												v126 = a2.wrapping_add(((v66.wrapping_mul(v50) as u64)));
+												v127 = i5f82225223d94284(cx, fp.wrapping_add(20480), v65, v51, v123, v126, v76, v77);
+												if v127 {
+													v130 = bsl_r(v65, splat(1u32 as u32), v68);
+													v134 = v130;
+													break 'b30;
+												} else {
+													v132 = bsl_r(v65, splat(0u32 as u32), v68);
+													v134 = v132;
+													break 'b30;
+												}
+											}
+											'b33: {
+												(((v81 as u64)) as *mut u32).write_unaligned((words1(v134)[last(&v65)] as u32));
+												if v127 {
+													v140 = v76.wrapping_add((((160u32.wrapping_add(v46) as u64)).wrapping_mul(4u64)));
+													v141 = (((v140 as u64)) as *const u32).read_unaligned();
+													(((v140 as u64)) as *mut u32).write_unaligned(v141.wrapping_add(1u32));
+													break 'b33;
+												} else {
+													break 'b33;
+												}
+											}
+											'b36: {
+												if v127 {
+													v147 = i601da7bf16aca322(cx, fp.wrapping_add(20480), v65, v51, v123, v126, v76, v77);
+													v148 = bsl_r(v65, splat(v147 as u32), v69);
+													v152 = v148;
+													break 'b36;
+												} else {
+													v150 = bsl_r(v65, splat(0u32 as u32), v69);
+													v152 = v150;
+													break 'b36;
+												}
+											}
+											v153 = (words1(v152)[first(&v65) & 7] as u32);
+											i85a55303f8996ecd(cx, fp.wrapping_add(20480), v65, v76, v153);
+											(v93, v94, v95) = (v114, v134, v152);
+											break 'b16;
+										} else {
+											(v93, v94, v95) = (v114, v68, v69);
+											break 'b16;
+										}
+									}
+								}
+							}
+							i85a55303f8996ecd(cx, fp.wrapping_add(20480), v65, v76, 0u32);
+							(v93, v94, v95) = (v99, v68, v69);
+							break 'b16;
+						}
+						v96 = bic_r(v65, v59);
+						v97 = any(&v96);
+						if v97 {
+							v156 = v66.wrapping_add(1u32);
+							if v97 {
+								if ((v156 < v45)) {
+									(v65, v66, v67, v68, v69) = (v96, v156, v93, v94, v95);
+									continue 'l8;
+								} else {
+									break 'b7;
+								}
+							} else {
+								break 'b7;
+							}
+						} else {
+							break 'b7;
+						}
+					}
+				} else {
+					break 'b7;
+				}
+			} else {
+				break 'b7;
+			}
+		}
+		v85 = bic_r(v60, v59);
+		v86 = any(&v85);
+		if v86 {
+			if8b3e8c18ebdcca6(cx, fp.wrapping_add(20480), v85);
+			return ;
+		} else {
+			return ;
+		}
+	} else {
+		return ;
+	}
+}
+
+/// `merge_rowsout_items_inner`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i6ff7f9b12910ffa6(cx: &Cx, fp: *mut u8, k: R<1>, a27: R<1>) {
+	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
+	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
+	let a2: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
+	let a3: u64 = (*cx.argv.add(3) as u64);
+	let a4: u64 = (*cx.argv.add(4) as *const u64).read_unaligned();
+	let a5: u64 = (*cx.argv.add(5) as *const u64).read_unaligned();
+	let a6: u64 = (*cx.argv.add(6) as *const u64).read_unaligned();
+	let a7: u64 = (*cx.argv.add(7) as *const u64).read_unaligned();
+	let a8: u64 = (*cx.argv.add(8) as *const u64).read_unaligned();
+	let a9: u64 = (*cx.argv.add(9) as *const u64).read_unaligned();
+	let a10: u64 = (*cx.argv.add(10) as *const u64).read_unaligned();
+	let a11: u64 = (*cx.argv.add(11) as *const u64).read_unaligned();
+	let a12: u64 = (*cx.argv.add(12) as *const u64).read_unaligned();
+	let a13: u64 = (*cx.argv.add(13) as *const u64).read_unaligned();
+	let a14: u64 = (*cx.argv.add(14) as *const u64).read_unaligned();
+	let a15: u64 = (*cx.argv.add(15) as *const u64).read_unaligned();
+	let a16: u64 = (*cx.argv.add(16) as *const u64).read_unaligned();
+	let a17: u64 = (*cx.argv.add(17) as *const u64).read_unaligned();
+	let a18: u64 = (*cx.argv.add(18) as *const u64).read_unaligned();
+	let a19: u64 = (*cx.argv.add(19) as *const u64).read_unaligned();
+	let a20: u64 = (*cx.argv.add(20) as *const u64).read_unaligned();
+	let a21: u64 = (*cx.argv.add(21) as *const u64).read_unaligned();
+	let a22: u64 = (*cx.argv.add(22) as *const u64).read_unaligned();
+	let a23: u64 = (*cx.argv.add(23) as *const u64).read_unaligned();
+	let a24: u64 = (*cx.argv.add(24) as *const u64).read_unaligned();
+	let a25: u64 = (*cx.argv.add(25) as *const u64).read_unaligned();
+	let a26: u64 = (*cx.argv.add(26) as *const u64).read_unaligned();
+	let mut v6: R<1>;
+	let mut v36: u32;
+	let mut v44: bool;
+	let mut v45: u32;
+	let mut v47: u32;
+	let mut v49: u32;
+	let mut v51: u32;
+	let mut v52: u64;
+	let mut v53: u64;
+	let mut v55: u64;
+	let mut v59: R<1>;
+	let mut v60: R<1>;
+	let mut v61: R<1>;
+	let mut v62: bool;
+	let mut v67: u64;
+	let mut v69: u64;
+	let mut v77: u32;
+	let mut v78: R<1>;
+	let mut v79: R<1>;
+	let mut v85: u64;
+	let mut v86: u64;
+	let mut v87: u64;
+	let mut v92: u32;
+	let mut v93: bool;
+	let mut v103: u32;
+	let mut v104: bool;
+	let mut v107: R<1>;
+	let mut v108: R<1>;
+	let mut v119: R<1>;
+	let mut v115: u32;
+	let mut v117: R<1>;
+	let mut v109: R<1>;
+	let mut v110: R<1>;
+	let mut v111: bool;
+	let mut v120: R<1>;
+	let mut v121: bool;
+	let mut v123: R<1>;
+	let mut v128: u64;
+	let mut v129: u32;
+	let mut v134: R<1>;
+	let mut v139: u64;
+	let mut v143: u32;
+	let mut v144: R<1>;
+	let mut v147: R<1>;
+	let mut v148: R<1>;
+	let mut v149: u32;
+	let mut v152: u32;
+	v6 = k;
+	v36 = 0u32;
+	v44 = false;
+	v45 = (((a3 as u64)) as *const u32).read_unaligned();
+	v47 = (((a3.wrapping_add(8u64) as u64)) as *const u32).read_unaligned();
+	v49 = (((a3.wrapping_add(12u64) as u64)) as *const u32).read_unaligned();
+	v51 = (((a3.wrapping_add(16u64) as u64)) as *const u32).read_unaligned();
+	v52 = (fp as u64).wrapping_add(7680);
+	v53 = (fp as u64).wrapping_add(13312);
+	i55014eab7f2cb483(cx, fp.wrapping_add(20480), v6);
+	v55 = (fp as u64).wrapping_add(37376);
+	core::ptr::copy((v55 as u64) as *const u8, (v53 as u64) as *mut u8, 176);
+	core::ptr::copy((v53 as u64) as *const u8, (v52 as u64) as *mut u8, 176);
+	v59 = cne_r(a27, splat(0u32 as u32));
+	v60 = and_r(v6, v59);
+	v61 = bic_r(v6, v60);
+	v62 = any(&v61);
+	if v62 {
+		'b7: {
+			if ((v45 == 0u32)) {
+				v67 = (fp as u64).wrapping_add(20480);
+				core::ptr::copy((v52 as u64) as *const u8, (v67 as u64) as *mut u8, 176);
+				v69 = id8df326d953993b2(cx, fp.wrapping_add(27136), v61, v67);
+				if ((v69 != 0u64)) {
+					(((v69 as u64)) as *mut u32).write_unaligned(0u32);
+					break 'b7;
+				} else {
+					break 'b7;
+				}
+			} else {
+				break 'b7;
+			}
+		}
+		'b12: {
+			if v62 {
+				if ((0u32 < v47)) {
+					(v77, v78, v79) = (0u32, splat(if v44 { u32::MAX } else { 0 }), splat(v36 as u32));
+					'l13: loop {
+						'b18: {
+							v85 = ((v77.wrapping_mul((((137u32 & ((!15u32)))).wrapping_add(192u32))) as u64)).wrapping_mul(4u64);
+							v86 = a4.wrapping_add(v85);
+							v87 = a5.wrapping_add(v85);
+							v92 = (((v86.wrapping_add((((32u32.wrapping_add(v45) as u64)).wrapping_mul(4u64))) as u64)) as *const u32).read_unaligned();
+							v93 = (v92 != 0u32);
+							if v93 {
+								'b19: {
+									v103 = (((v87.wrapping_add(360u64) as u64)) as *const u32).read_unaligned();
+									v104 = (v103 != 0u32);
+									if v104 {
+										v119 = splat(if v104 { u32::MAX } else { 0 });
+										break 'b19;
+									} else {
+										v115 = (((v87.wrapping_add(364u64) as u64)) as *const u32).read_unaligned();
+										v117 = bsl_r(v61, splat(if ((v115 != 0u32)) { u32::MAX } else { 0 }), splat(if v104 { u32::MAX } else { 0 }));
+										v119 = v117;
+										break 'b19;
+									}
+								}
+								v120 = bsl_r(v61, v119, v78);
+								v121 = (words1(v120)[first(&v61) & 7] != 0);
+								v123 = bsl_r(v61, splat(if ((!v121)) { u32::MAX } else { 0 }), splat(if v93 { u32::MAX } else { 0 }));
+								(v107, v108) = (v123, v120);
+								break 'b18;
+							} else {
+								(v107, v108) = (splat(if v93 { u32::MAX } else { 0 }), v78);
+								break 'b18;
+							}
+						}
+						'b22: {
+							v109 = v107;
+							v110 = and_r(v61, v109);
+							v111 = any(&v110);
+							if v111 {
+								v128 = v86.wrapping_add((((160u32.wrapping_add(v45) as u64)).wrapping_mul(4u64)));
+								v129 = (((v128 as u64)) as *const u32).read_unaligned();
+								(((v128 as u64)) as *mut u32).write_unaligned(v129.wrapping_add(1u32));
+								break 'b22;
+							} else {
+								break 'b22;
+							}
+						}
+						'b25: {
+							v134 = bic_r(v61, v109);
+							if v111 {
+								v139 = a1.wrapping_add((((v77.wrapping_mul(v49) as u64)).wrapping_mul(4u64)));
+								v143 = i34efb59c7b7c4106(cx, fp.wrapping_add(20480), v110, v52, v139, a2.wrapping_add(((v77.wrapping_mul(v51) as u64))), v86, v87);
+								v144 = bsl_r(v110, splat(v143 as u32), v79);
+								v147 = v144;
+								break 'b25;
+							} else {
+								v147 = v79;
+								break 'b25;
+							}
+						}
+						v148 = bsl_r(v134, splat(0u32 as u32), v147);
+						v149 = (words1(v148)[first(&v61) & 7] as u32);
+						i85a55303f8996ecd(cx, fp.wrapping_add(20480), v61, v86, v149);
+						if v62 {
+							v152 = v77.wrapping_add(1u32);
+							if v62 {
+								if ((v152 < v47)) {
+									(v77, v78, v79) = (v152, v108, v148);
+									continue 'l13;
+								} else {
+									break 'b12;
+								}
+							} else {
+								break 'b12;
+							}
+						} else {
+							break 'b12;
+						}
+					}
+				} else {
+					break 'b12;
+				}
+			} else {
+				break 'b12;
+			}
+		}
+		if8b3e8c18ebdcca6(cx, fp.wrapping_add(20480), v61);
+		return ;
+	} else {
+		return ;
+	}
+}
+
+/// `wv_settled`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i70319ef0a8819274(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: R<1>, a3: u32, a4: u32) -> R<1> {
+	let mut v0: R<1>;
+	let mut v11: u32;
+	let mut v17: R<1>;
+	let mut v20: R<1>;
+	let mut v23: R<1>;
+	let mut v27: R<1>;
+	let mut v30: R<1>;
+	let mut v33: R<1>;
+	let mut v36: R<1>;
+	let mut v37: R<1>;
+	let mut v38: R<1>;
+	let mut v39: R<1>;
+	let mut v43: R<1>;
+	let mut v44: R<1>;
+	let mut v45: R<1>;
+	let mut v46: bool;
+	let mut v51: R<1>;
+	let mut v53: R<1>;
+	let mut v56: R<1>;
+	let mut v60: R<1>;
+	let mut v58: bool;
+	let mut v62: R<1>;
+	let mut v63: R<1>;
+	let mut v64: R<1>;
+	let mut v65: bool;
+	let mut v67: R<1>;
+	let mut v70: R<1>;
+	let mut v83: R<1>;
+	let mut v86: R<1>;
+	let mut v71: R<1>;
+	let mut v72: R<1>;
+	let mut v75: R<1>;
+	let mut v78: R<1>;
+	let mut v81: R<1>;
+	let mut v88: R<1>;
+	'b5: {
+		v0 = k;
+		v11 = 0u32;
+		v17 = mul_r(splat(8u32 as u32), a2);
+		v20 = add_r(splat(448u32 as u32), mul_r(splat(4u32 as u32), add_r(v17, splat(0u32 as u32))));
+		v23 = ldg_u32_o((0u64.wrapping_add((a1 as u64))) as *const u8, ix_on(v0, v20), 1);
+		v27 = add_r(splat(384u32 as u32), mul_r(splat(4u32 as u32), add_r(mul_r(splat(8u32 as u32), v23), splat(4u32 as u32))));
+		v30 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v0, v27), 1);
+		v33 = add_r(splat(448u32 as u32), mul_r(splat(4u32 as u32), add_r(v17, splat(5u32 as u32))));
+		v36 = ldg_u32_o((0u64.wrapping_add((a1 as u64))) as *const u8, ix_on(v0, v33), 1);
+		v37 = ceq_r(v30, splat(4294967295u32 as u32));
+		v38 = v37;
+		v39 = bic_r(v0, v38);
+		v43 = orr_r(v37, cne_r(R(core::array::from_fn(|r| vshlq_u32(v30.0[r], vdupq_n_s32(-3)))), splat(a3 as u32)));
+		v44 = and_r(v0, v43);
+		v45 = bic_r(v0, v44);
+		v46 = any(&v45);
+		if v46 {
+			'b6: {
+				if ((a4 == 4u32)) {
+					v53 = ceq_r(v36, splat(5u32 as u32));
+					v56 = and_r(orr_r(v53, ceq_r(v36, splat(6u32 as u32))), splat(1));
+					v60 = v56;
+					break 'b6;
+				} else {
+					'b11: {
+						v58 = (a4 == 3u32);
+						if v58 {
+							v67 = ceq_r(v36, splat(0u32 as u32));
+							v70 = v67;
+							break 'b11;
+						} else {
+							v70 = splat(if v58 { u32::MAX } else { 0 });
+							break 'b11;
+						}
+					}
+					v71 = v70;
+					v72 = and_r(v45, v71);
+					v75 = add_r(splat(448u32 as u32), mul_r(splat(4u32 as u32), add_r(v17, splat(2u32 as u32))));
+					v78 = ldg_u32_o(base_on(&v72, 0u64.wrapping_add((a1 as u64))), ix_on(v72, v75), 1);
+					v81 = and_r(and_r(v70, ceq_r(v78, splat(0u32 as u32))), splat(1));
+					v60 = v81;
+					break 'b6;
+				}
+			}
+			'b12: {
+				v62 = cne_r(v60, R([vdupq_n_u32(0); 1]));
+				v63 = and_r(v45, v62);
+				v64 = bic_r(v45, v62);
+				v65 = any(&v63);
+				if v65 {
+					v83 = and_r(v30, splat(7));
+					v86 = v83;
+					break 'b12;
+				} else {
+					v86 = splat(v11 as u32);
+					break 'b12;
+				}
+			}
+			v88 = bsl_r(v45, bsl_r(v64, splat(4294967295u32 as u32), v86), splat(4294967295u32 as u32));
+			v51 = v88;
+			break 'b5;
+		} else {
+			v51 = splat(4294967295u32 as u32);
+			break 'b5;
+		}
+	}
+	return v51;
+}
+
+/// `wv_wave`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i703b3d3480fa5fbc(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
+	let mut v1: R<1>;
+	let mut v7: u32;
+	let mut v9: R<1>;
+	let mut v12: R<1>;
+	let mut v13: R<1>;
+	let mut v16: R<1>;
+	v1 = k;
+	v7 = (((a0.wrapping_add(488u64) as u64)) as *const u32).read_unaligned();
+	v9 = add_r(splat(v7 as u32), mul_r(splat(4u32 as u32), a1));
+	v12 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v1, v9), 1);
+	v13 = add_r(v12, splat(20u32 as u32));
+	v16 = ldg_u32_o((0u64.wrapping_add((a0 as u64))) as *const u8, ix_on(v1, v13), 1);
+	return v16;
+}
+
+/// `delta_start`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i70546beccdf8096b(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u32) -> u32 {
+	let mut v6: R<1>;
+	let mut v10: u32;
+	let mut v11: R<1>;
+	let mut v17: u32;
+	let mut v18: u32;
+	let mut v19: u32;
+	let mut v20: R<1>;
+	let mut v27: R<1>;
+	let mut v28: u32;
+	let mut v29: u32;
+	let mut v21: u64;
+	let mut v23: u32;
+	let mut v30: R<1>;
+	let mut v35: u32;
+	let mut v36: u32;
+	let mut v37: R<1>;
+	let mut v45: R<1>;
+	let mut v46: u32;
+	let mut v47: u32;
+	let mut v48: u32;
+	let mut v40: u32;
+	let mut v42: u32;
+	let mut v49: R<1>;
+	let mut v50: bool;
+	let mut v54: u32;
+	let mut v55: u32;
+	let mut v57: u32;
+	let mut v58: bool;
+	let mut v61: u32;
+	let mut v62: bool;
+	let mut v65: bool;
+	let mut v68: u32;
+	'b4: {
+		v6 = k;
+		v10 = 0u32;
+		v11 = R([vdupq_n_u32(0); 1]);
+		if ((a1 != 4294967295u32)) {
+			(v17, v18, v19, v20) = (a1, 0u32, v10, v11);
+			'l3: loop {
+				'b7: {
+					v21 = i66e97e4abdc83e73(cx, fp.wrapping_add(7168), v6, a0, v17);
+					v23 = (((v21.wrapping_add(328u64) as u64)) as *const u32).read_unaligned();
+					if ((!((v23 == 810440018u32)))) {
+						v35 = i899aa7b497dbbd07(cx, fp.wrapping_add(7168), v6, v21);
+						v36 = v18.wrapping_add(v35);
+						v37 = orr_r(v20, v6);
+						(v45, v46, v47, v48) = (v37, v17, v18, v36);
+						break 'b7;
+					} else {
+						'b12: {
+							v40 = (((v21.wrapping_add(336u64) as u64)) as *const u32).read_unaligned();
+							v42 = (((v21.wrapping_add(332u64) as u64)) as *const u32).read_unaligned();
+							if ((v40 < v42)) {
+								v54 = v40;
+								break 'b12;
+							} else {
+								v54 = v42;
+								break 'b12;
+							}
+						}
+						'b17: {
+							v55 = v18.wrapping_add(v54);
+							v57 = (((v21.wrapping_add(64u64) as u64)) as *const u32).read_unaligned();
+							v58 = (v57 == 809911634u32);
+							if v58 {
+								v61 = (((v21.wrapping_add(68u64) as u64)) as *const u32).read_unaligned();
+								v62 = (v61 > 0u32);
+								v65 = v62;
+								break 'b17;
+							} else {
+								v65 = v58;
+								break 'b17;
+							}
+						}
+						if v65 {
+							v68 = (((v21.wrapping_add(72u64) as u64)) as *const u32).read_unaligned();
+							(v45, v46, v47, v48) = (v20, v68, v55, v19);
+							break 'b7;
+						} else {
+							(v45, v46, v47, v48) = (v20, 4294967295u32, v55, v19);
+							break 'b7;
+						}
+					}
+				}
+				v49 = bic_r(v6, v45);
+				v50 = any(&v49);
+				if v50 {
+					if ((v46 != 4294967295u32)) {
+						(v17, v18, v19, v20) = (v46, v47, v48, v45);
+						continue 'l3;
+					} else {
+						(v27, v28, v29) = (v45, v47, v48);
+						break 'b4;
+					}
+				} else {
+					(v27, v28, v29) = (v45, v47, v48);
+					break 'b4;
+				}
+			}
+		} else {
+			(v27, v28, v29) = (v11, 0u32, v10);
+			break 'b4;
+		}
+	}
+	v30 = bic_r(v6, v27);
+	return (if any(&v30) { v28 } else { v29 });
+}
+
+/// `rr_string`, called.
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i70854da706aadd7a(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<1>, a2: R<2>) -> R<1> {
+	let mut v2: R<1>;
+	let mut v14: R<2>;
+	let mut v16: R<2>;
+	let mut v19: R<2>;
+	let mut v21: R<1>;
+	let mut v23: R<1>;
+	let mut v24: R<1>;
+	let mut v26: R<1>;
+	let mut v29: R<1>;
+	let mut v30: R<1>;
+	let mut v31: R<1>;
+	let mut v34: R<1>;
+	let mut v37: R<1>;
+	let mut v38: R<1>;
+	let mut v39: R<1>;
+	let mut v40: R<1>;
+	let mut v43: R<1>;
+	let mut v47: R<1>;
+	let mut v48: R<1>;
+	let mut v49: R<1>;
+	let mut v50: bool;
+	let mut v52: R<2>;
+	let mut v55: R<2>;
+	let mut v58: R<2>;
+	let mut v60: R<2>;
+	let mut v63: R<1>;
+	let mut v64: R<1>;
+	let mut v67: R<1>;
+	'b3: {
+		v2 = k;
+		v14 = fla((fp as u64).wrapping_add(1536), 24);
+		i2a7f2c933b2374b9(cx, fp.wrapping_add(3584), v2, a0, a1);
+		v16 = fla((fp as u64).wrapping_add(5120), 24);
+		cpyb((fp as u64).wrapping_add(1536), (fp as u64).wrapping_add(5120), &v2, 24);
+		v19 = ld_u64(((fp as u64).wrapping_add(1536).wrapping_add(0u64)) as *const u8, iota(0), 24);
+		v21 = ld_u32(((fp as u64).wrapping_add(1536).wrapping_add(8u64)) as *const u8, iota(0), 24);
+		v23 = ld_u32(((fp as u64).wrapping_add(1536).wrapping_add(12u64)) as *const u8, iota(0), 24);
+		v24 = i1296a7b4afbd95a5(cx, fp.wrapping_add(4608), v2, a0, a1);
+		v26 = cne_r(and_r(v24, splat(65535u32 as u32)), splat(46u32 as u32));
+		v29 = orr_r(v26, clt_r(sub_r(v23, v21), splat(2u32 as u32)));
+		v30 = v29;
+		v31 = bic_r(v2, v30);
+		v34 = lda_u8_o(add64(v19, cat_w(v21, R([vdupq_n_u32(0); 1]))), v31);
+		v37 = orr_r(v29, cne_r(v34, splat((34i64 as i32) as u32)));
+		v38 = v37;
+		v39 = bic_r(v2, v38);
+		v40 = sub_r(v23, splat(1u32 as u32));
+		v43 = lda_u8_o(add64(v19, cat_w(v40, R([vdupq_n_u32(0); 1]))), v39);
+		v47 = orr_r(v37, cne_r(v43, splat((34i64 as i32) as u32)));
+		v48 = and_r(v2, v47);
+		v49 = bic_r(v2, v48);
+		v50 = any(&v49);
+		if v50 {
+			v52 = fla((fp as u64).wrapping_add(2304), 24);
+			zrob((fp as u64).wrapping_add(2304), &v49, 24);
+			stj_u64(v49, v19, |j| (((fp as u64).wrapping_add(2304)).wrapping_add(j as u64 * 24)) as *mut u8);
+			v55 = fla((fp as u64).wrapping_add(2312), 24);
+			stj_u32(v49, add_r(v21, splat(1u32 as u32)), |j| (((fp as u64).wrapping_add(2312)).wrapping_add(j as u64 * 24)) as *mut u8);
+			v58 = fla((fp as u64).wrapping_add(2316), 24);
+			stj_u32(v49, v40, |j| (((fp as u64).wrapping_add(2316)).wrapping_add(j as u64 * 24)) as *mut u8);
+			v60 = fla((fp as u64).wrapping_add(2320), 24);
+			stj_u8(v49, and_r(splat(if true { u32::MAX } else { 0 }), splat(1)), |j| (((fp as u64).wrapping_add(2320)).wrapping_add(j as u64 * 24)) as *mut u8);
+			cpy(l64(a2), at((fp as u64).wrapping_add(2304), iota(0), 24), &v49, 24);
+			v63 = iba306789c71480ec(cx, fp.wrapping_add(3584), v49, v52);
+			v64 = bsl_r(v49, v63, splat(if false { u32::MAX } else { 0 }));
+			v67 = v64;
+			break 'b3;
+		} else {
+			v67 = splat(if false { u32::MAX } else { 0 });
+			break 'b3;
+		}
+	}
+	return v67;
 }
 

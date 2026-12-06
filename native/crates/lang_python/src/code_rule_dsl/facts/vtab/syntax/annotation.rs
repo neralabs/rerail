@@ -449,9 +449,8 @@ impl Annotations {
                 && let Some(&(s, at)) = by_range.get(&(start as u32, end as u32))
             {
                 self.hosts.push(s);
-                let inner = std::mem::take(&mut nested[k]);
-                if !inner.is_empty() {
-                    self.nested.insert(at, inner);
+                if !nested[k].is_empty() {
+                    self.nested.insert(at, std::mem::take(&mut nested[k]));
                 }
             }
         }

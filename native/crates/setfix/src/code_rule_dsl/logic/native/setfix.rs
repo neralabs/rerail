@@ -9286,14 +9286,21 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
 
 /// `retain` of rows given flat, `types.len()` cells each (a Rust form's): sorted and their repeats dropped where they
 /// lie, no row a vector of its own.
-pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<()> {
+pub fn retain_cells(conn: impl Scoped, table: &str, cells: Vector<i64>, types: Vec<u8>) -> Result<()> {
+    let _ = retain_cells_count(conn, table, cells, types)?;
+    Ok(())
+}
+
+/// Like `retain_cells`, returning the deduplicated row count without computing column sketches (used for pure-export
+/// form outputs that have no reader inside the current run).
+pub fn retain_cells_count(conn: impl Scoped, table: &str, mut cells: Vector<i64>, types: Vec<u8>) -> Result<usize> {
     let conn = conn.db();
     let k = types.len();
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
     holds_sorted(conn, table, InRel::of_cells_unsorted_flag(cells, n, types, false));
-    Ok(())
+    Ok(n)
 }
 
 /// Like `retain_cells`, and also computes column sketches in-place (attaching them to the `InRel`) and returns the
@@ -10446,12 +10453,22 @@ pub fn each_held_batch(src: &dyn crate::code_rule_dsl::facts::vtab::Source, widt
 /// A native relation's rows as a source; `live`, a relation with dead rows' live row ids (dense, as a source's are);
 /// `orders`, each column's rows (the source's) sorted by value, built on first probe: SQL that reads a kept relation
 /// (a session's, or one a new process read back, t32 4.1) probes it as it probes any held source, not by a scan.
-struct Derived(Arc<InRel>, Option<Vec<String>>, Option<Vector<u32>>, Vec<std::sync::OnceLock<Vector<u32>>>, std::sync::OnceLock<Arc<rerail_exec::plan_at::held::HeldRel>>);
+/// `.4` caches the shared `HeldRel` (`plan_at::held::Held::bind`), and `.5` caches one `Arc<InRel>` per `(base, types)`
+/// so all chunk workers reading a phase export share its `idx` (`SortedHash`, `Order`, block indexes, etc.) instead of
+/// rebuilding them once per chunk.
+struct Derived(
+    Arc<InRel>,
+    Option<Vec<String>>,
+    Option<Vector<u32>>,
+    Vec<std::sync::OnceLock<Vector<u32>>>,
+    std::sync::OnceLock<Arc<rerail_exec::plan_at::held::HeldRel>>,
+    parking_lot::Mutex<Vec<(bool, Vec<u8>, Arc<InRel>)>>,
+);
 impl Derived {
     fn source(rel: Arc<InRel>, names: Option<Vec<String>>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
         let live = (rel.ndead > 0).then(|| (0..rel.len() as u32).filter(|&id| !is_dead(&rel.dead, id)).collect());
         let orders = (0..rel.k).map(|_| std::sync::OnceLock::new()).collect();
-        Arc::new(Derived(rel, names, live, orders, std::sync::OnceLock::new()))
+        Arc::new(Derived(rel, names, live, orders, std::sync::OnceLock::new(), parking_lot::Mutex::new(Vec::new())))
     }
     /// Column `c`'s rows, sorted by value.
     fn order(&self, c: usize) -> &[u32] {
@@ -12394,6 +12411,20 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
     let made = |n: usize, rows: Rows, view: Option<View>, sorted: runs::Sorted, dead: rerail_blocks::vector::Vector<u64>, ndead: usize| InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None, record: Some(Arc::clone(&rec)) };
     if let Some(view) = &rec.view {
         cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), view.src.as_ref());
+        // A `LayerSource` bound whole (Option A canonical `.blk` phase export): share one `Arc<InRel>` across
+        // all chunk workers so `SortedHash` / `Order` are built once per run, not once per chunk.
+        if view.ids.is_none() && view.eqs.is_empty() && view.cols.iter().enumerate().all(|(i, &c)| i == c)
+            && let Some(ls) = view.src.as_any().and_then(|a| a.downcast_ref::<crate::code_rule_dsl::facts::layer_source::LayerSource>())
+        {
+            let rel = ls.shared_inrel(base, types, || {
+                let rel = Arc::new(made(0, Rows::new(k), Some(View::of_held(Arc::clone(view))), runs::Sorted::no_rows(), crate::code_rule_dsl::facts::rows::vector_in(None, 0), 0));
+                let _ = rel.name.set(table.clone());
+                rel
+            });
+            loaded(0, thread_cpu() - c0, 0);
+            keep(&rel);
+            return Ok(rel);
+        }
         // A view of a bound source: a filtered view's rows are counted on its first scan (`InRel::len`), not here.
         let rel = Arc::new(made(0, Rows::new(k), Some(View::of_held(Arc::clone(view))), runs::Sorted::no_rows(), crate::code_rule_dsl::facts::rows::vector_in(None, 0), 0));
         loaded(0, thread_cpu() - c0, 0);
@@ -12406,6 +12437,30 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
     }
     if let Some(from) = &rec.from {
         cone_capture::source(table.split(" WHERE ").next().unwrap_or(table), from.as_ref());
+        // A held relation bound whole (an export the chunks handed on): cache one `Arc<InRel>` per `(base, types)`
+        // on `Derived` so all chunk workers share its `idx` (`SortedHash`, `Order`, etc.) instead of rebuilding per chunk.
+        if let Some(d) = from.as_any().and_then(|a| a.downcast_ref::<Derived>())
+            && d.0.view.is_none() && d.0.k == k
+        {
+            let held = &d.0;
+            let rel = {
+                let mut cache = d.5.lock();
+                if let Some((_, _, cached)) = cache.iter().find(|(b, t, _)| *b == base && t.as_slice() == types) {
+                    Arc::clone(cached)
+                } else {
+                    let rel = Arc::new(made(held.n, held.rows.clone(), None, held.sorted.clone(), held.dead.clone(), held.ndead));
+                    let _ = rel.name.set(table.clone());
+                    if !base {
+                        serving::build_at_freeze(std::slice::from_ref(&rel));
+                    }
+                    cache.push((base, types.to_vec(), Arc::clone(&rel)));
+                    rel
+                }
+            };
+            loaded(0, thread_cpu() - c0, 0);
+            keep(&rel);
+            return Ok(rel);
+        }
         // A held relation bound whole (an export the chunks handed on): its rows bound where they lie, as the
         // relation's own, its order record and dead rows the held relation's.
         let held = held_rel(from.as_ref(), k).ok_or_else(|| err(format!("{table}: bound over a held relation setfix does not hold")))?;

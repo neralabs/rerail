@@ -400,9 +400,12 @@ dj_manager_method(m, q, a, x) :- class(_, m, q), (own_ref(q, a, s) ; anc(q, o), 
 dj_place(n, p) :- docof(n, d), doc(d, path, _), node_line_number(n, l), p = cat(path, ":", to_string(l)).
 // dj_bare_super(f): f's body, its docstring aside, is one statement calling the base class's method of f's name, maybe
 // returned: `super().<name>(…)`, or the old style `models.Model.<name>(self, …)`.
+// Only queried by `dj_own_hook` for `save` / `delete` overrides; restricting `x` here avoids compiling a dynamic regex
+// for every unrelated 1-statement function in the corpus.
 .decl dj_bare_super(f: node)
-dj_bare_super(f) :- def_name(f, x), field(f, "body", b), dj_code_len(f, b, 1), body_stmt(b, s, _), !doc_stmt(s, _),
-    text(s, t), match(cat("(?s)(return\\s+)?(super\\([^)]*\\)\\.", x, "\\(.*\\)|[\\w.]+\\.", x, "\\(\\s*self\\b.*\\))"), t).
+dj_bare_super(f) :- def_name(f, x), (x = "save" ; x = "delete"), field(f, "body", b), dj_code_len(f, b, 1),
+    body_stmt(b, s, _), !doc_stmt(s, _), text(s, t),
+    match(cat("(?s)(return\\s+)?(super\\([^)]*\\)\\.", x, "\\(.*\\)|[\\w.]+\\.", x, "\\(\\s*self\\b.*\\))"), t).
 .decl dj_code_len(f: node, b: node, k: number)
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, n), docstring(f, _), k = n - 1.
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, k), !docstring(f, _).

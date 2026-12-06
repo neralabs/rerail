@@ -66,6 +66,19 @@ pub unsafe fn vmulhiq_u32(a: Reg, b: Reg) -> Reg {
     }
 }
 
+/// Phase 5 (E11): Fused 64-bit multiply sharing one `_mm256_mul_epu32` pair for both low and high halves.
+#[inline(always)]
+pub unsafe fn vmul64_pair(al: Reg, ah: Reg, bl: Reg, bh: Reg) -> (Reg, Reg) {
+    unsafe {
+        let even = _mm256_mul_epu32(al, bl);
+        let odd = _mm256_mul_epu32(_mm256_srli_epi64::<32>(al), _mm256_srli_epi64::<32>(bl));
+        let lo = _mm256_blend_epi32::<0xAA>(even, _mm256_slli_epi64::<32>(odd));
+        let hi0 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(even), odd);
+        let hi = _mm256_add_epi32(_mm256_add_epi32(hi0, _mm256_mullo_epi32(al, bh)), _mm256_mullo_epi32(bl, ah));
+        (lo, hi)
+    }
+}
+
 #[inline(always)]
 pub unsafe fn vandq_u32(a: Reg, b: Reg) -> Reg {
     unsafe { _mm256_and_si256(a, b) }
@@ -177,6 +190,19 @@ pub unsafe fn vshrq_n_u32<const N: i32>(a: Reg) -> Reg {
 pub unsafe fn vshrq_n_s32<const N: i32>(a: RegI) -> RegI {
     unsafe { _mm256_srai_epi32::<N>(a) }
 }
+/// Single-direction scalar-count shifts (1 `vpslld`/`vpsrld`/`vpsrad` instruction vs 5 in `vshlq_u32`).
+#[inline(always)]
+pub unsafe fn vshl_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_sll_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
+#[inline(always)]
+pub unsafe fn vshr_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_srl_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
+#[inline(always)]
+pub unsafe fn vsar_u32_s(a: Reg, c: u32) -> Reg {
+    unsafe { _mm256_sra_epi32(a, _mm_cvtsi32_si128(c as i32)) }
+}
 
 /// Each byte's set bits; the sums of each pair of bytes, as 16-bit lanes; of each pair of those, as 32-bit lanes:
 /// with them, each lane's set bits (`vpaddlq_u16(vpaddlq_u8(vcntq_u8(...)))`).
@@ -256,11 +282,26 @@ pub unsafe fn store_masked_u32(ptr: *mut u32, val: Reg, mask: Reg) {
     unsafe { _mm256_maskstore_epi32(ptr as *mut i32, mask, val) }
 }
 
-/// Hardware predicated 32-bit vector gather (`vpgatherdd`, scale = 4):
-/// reads `base[idx[j]]` for active lanes (`mask[j]` top bit set) and returns 0 for inactive lanes.
+/// Predicated 8-lane 32-bit gather (scale = 4, unsigned `u32` indices):
+/// uses `vmovmskps` + active-lane scalar loop to avoid microcoded `vpgatherdd` penalties on
+/// AMD Zen 4/5 and Downfall-mitigated Intel CPUs while preserving unsigned `u32` indexing.
 #[inline(always)]
 pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
-    unsafe { _mm256_mask_i32gather_epi32::<4>(_mm256_setzero_si256(), base as *const i32, idx, mask) }
+    unsafe {
+        let mut m = _mm256_movemask_ps(_mm256_castsi256_ps(mask)) as u32;
+        if m == 0 {
+            return _mm256_setzero_si256();
+        }
+        let mut ixs = [0u32; 8];
+        _mm256_storeu_si256(ixs.as_mut_ptr().cast(), idx);
+        let mut out = [0u32; 8];
+        while m != 0 {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            out[j] = *base.add(ixs[j] as usize);
+        }
+        _mm256_loadu_si256(out.as_ptr().cast())
+    }
 }
 
 // ============================================================================

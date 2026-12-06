@@ -484,6 +484,54 @@ impl ColRead {
             i += n as u32;
         }
     }
+
+    /// Rows `lo..lo + out.len()` into `out`: resolves chunk & encoding once per chunk span, using direct
+    /// slice copies for raw 8-byte chunks, widening loops for raw 4-byte chunks, and `IntCol::read_range`
+    /// directly into `out` for sealed chunks.
+    #[inline]
+    pub fn read_slice(&self, lo: u32, out: &mut [i64]) {
+        if out.is_empty() {
+            return;
+        }
+        // SAFETY: as `get`'s: rows `lo..lo + out.len()` were claimed and reserved.
+        let d = unsafe { &*self.dir };
+        if d.has_runs() {
+            for (o, i) in out.iter_mut().zip(lo..) {
+                *o = self.get(i);
+            }
+            return;
+        }
+        let signed = d.runs == SIGNED;
+        let mut at = 0usize;
+        while at < out.len() {
+            let i = lo + at as u32;
+            let (chunk, place) = chunk_of(i, self.min_log);
+            let n = ((chunk_rows(chunk, self.min_log) - place as u64).min((out.len() - at) as u64)) as usize;
+            if let Some(sealed) = d.sealed(chunk) {
+                sealed.read_range(place, &mut out[at..at + n]);
+                at += n;
+                continue;
+            }
+            let p = d.at(self.min_log, i);
+            census::note(census::Read::Raw(d as *const _ as usize, d.raw_kind(), census::RANGE, n));
+            unsafe {
+                if self.width == 4 && signed {
+                    let src = core::slice::from_raw_parts(p.cast::<i32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else if self.width == 4 {
+                    let src = core::slice::from_raw_parts(p.cast::<u32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else {
+                    out[at..at + n].copy_from_slice(core::slice::from_raw_parts(p.cast::<i64>(), n));
+                }
+            }
+            at += n;
+        }
+    }
 }
 
 impl Rows {

@@ -22,9 +22,9 @@ pub struct TapeSchema {
     /// Distinct field names referenced by `field(p, "F", c)` constants in the cone.
     pub fields: Vec<String>,
     pub field_index: FxHashMap<String, u16>,
-    /// Kind sets referenced by `Lit::Nearest` or `rr_near_child_*` / `rr_inside_*` / `rr_has_*`.
-    /// `(sorted kind names, needs_near_child)`.
-    pub kind_sets: Vec<(Vec<String>, bool)>,
+    /// Kind sets referenced by `Lit::Nearest` or `rr_near_child_*` / `rr_inside_*` / `rr_has_*` / fused `CheckInKs`.
+    /// `(sorted kind names, needs_near, needs_near_child)`.
+    pub kind_sets: Vec<(Vec<String>, bool, bool)>,
     /// Whether any rule reads `kind(n, var)` with a non-constant kind variable (needs `kind_name_str` per code).
     pub reads_kind_var: bool,
     /// Whether any rule reads `field(p, var, c)` with a non-constant field variable.
@@ -58,17 +58,30 @@ impl TapeSchema {
         id
     }
 
-    pub fn intern_kind_set(&mut self, mut names: Vec<String>, needs_child: bool) -> usize {
+    pub fn intern_kind_set(&mut self, names: Vec<String>, needs_child: bool) -> usize {
+        self.intern_kind_set_mode(names, true, needs_child)
+    }
+
+    /// Registers a kind set used only for membership checks (`in_ks` / `HasKs` / fused `CheckInKs`),
+    /// avoiding allocating or computing `near_ks` during `DocTape::read_into`.
+    pub fn intern_kind_set_in_only(&mut self, names: Vec<String>) -> usize {
+        self.intern_kind_set_mode(names, false, false)
+    }
+
+    pub fn intern_kind_set_mode(&mut self, mut names: Vec<String>, needs_near: bool, needs_child: bool) -> usize {
         names.sort();
         names.dedup();
-        if let Some(pos) = self.kind_sets.iter().position(|(ns, _)| *ns == names) {
-            if needs_child {
+        if let Some(pos) = self.kind_sets.iter().position(|(ns, _, _)| *ns == names) {
+            if needs_near || needs_child {
                 self.kind_sets[pos].1 = true;
+            }
+            if needs_child {
+                self.kind_sets[pos].2 = true;
             }
             return pos;
         }
         let pos = self.kind_sets.len();
-        self.kind_sets.push((names, needs_child));
+        self.kind_sets.push((names, needs_near || needs_child, needs_child));
         pos
     }
 }
@@ -94,23 +107,25 @@ pub struct CachedCodeTable {
     pub sparse_root_codes: Vec<u32>,
 }
 
-/// Per-worker L1 cache of decoded `CachedCodeTable` backed by a shared L2 cache on `CompiledCone`.
-pub struct TapeCodeCache<'a> {
-    schema: &'a TapeSchema,
-    shared: &'a std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+/// Per-worker L1 cache of decoded `CachedCodeTable` backed by a shared L2 cache on `CompiledCone` (owned/`'static`
+/// so `WorkerState` remains pooled across chunks on `CompiledCone::worker_pool`).
+#[derive(Default)]
+pub struct TapeCodeCache {
     cached_key: (usize, u8),
     cached: Option<std::sync::Arc<CachedCodeTable>>,
 }
 
-impl<'a> TapeCodeCache<'a> {
-    pub fn new(
-        schema: &'a TapeSchema,
-        shared: &'a std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
-    ) -> Self {
-        TapeCodeCache { schema, shared, cached_key: (0, 0), cached: None }
+impl TapeCodeCache {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn table_for(&mut self, f: FactsIn<'_>) -> std::sync::Arc<CachedCodeTable> {
+    pub fn table_for(
+        &mut self,
+        schema: &TapeSchema,
+        shared: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+        f: FactsIn<'_>,
+    ) -> std::sync::Arc<CachedCodeTable> {
         let key = (f.code_table_key(), f.tag);
         if key.0 != 0 && self.cached_key == key
             && let Some(ref tbl) = self.cached
@@ -118,7 +133,7 @@ impl<'a> TapeCodeCache<'a> {
             return std::sync::Arc::clone(tbl);
         }
         if key.0 != 0 {
-            if let Ok(guard) = self.shared.read()
+            if let Ok(guard) = shared.read()
                 && let Some((_, tbl)) = guard.iter().find(|(k, _)| *k == key)
             {
                 let tbl = std::sync::Arc::clone(tbl);
@@ -129,7 +144,7 @@ impl<'a> TapeCodeCache<'a> {
         }
         let nc = f.code_count();
         let mut info = Vec::with_capacity(nc);
-        let extra_words = self.schema.kind_sets.len().saturating_sub(64).div_ceil(64);
+        let extra_words = schema.kind_sets.len().saturating_sub(64).div_ceil(64);
         let mut extra_ks = if extra_words > 0 { Vec::with_capacity(nc) } else { Vec::new() };
         let mut sparse_root_codes = Vec::new();
         let lang_kinds = crate::code_rule_dsl::language::from_tape_tag(f.tag).map(|d| d.kinds());
@@ -142,14 +157,14 @@ impl<'a> TapeCodeCache<'a> {
             };
             let kname = ktable.and_then(|k| k.kind_name(kind_code(atom))).unwrap_or("");
             let fname = if fc == 0 { "" } else { ktable.and_then(|k| k.field_name(fc)).unwrap_or("") };
-            let kind_id = self.schema.kind_index.get(kname).copied().unwrap_or(NO_ID);
-            let field_id = if fname.is_empty() { NO_ID } else { self.schema.field_index.get(fname).copied().unwrap_or(NO_ID) };
-            if kind_id != NO_ID && self.schema.sparse_root_kinds.contains(&kind_id) {
+            let kind_id = schema.kind_index.get(kname).copied().unwrap_or(NO_ID);
+            let field_id = if fname.is_empty() { NO_ID } else { schema.field_index.get(fname).copied().unwrap_or(NO_ID) };
+            if kind_id != NO_ID && schema.sparse_root_kinds.contains(&kind_id) {
                 sparse_root_codes.push(c);
             }
             let mut ks_mask = 0u64;
             let mut extra = if extra_words > 0 { vec![0u64; extra_words] } else { Vec::new() };
-            for (ksi, (names, _)) in self.schema.kind_sets.iter().enumerate() {
+            for (ksi, (names, _, _)) in schema.kind_sets.iter().enumerate() {
                 if names.binary_search_by(|s| s.as_str().cmp("*")).is_ok()
                     || names.binary_search_by(|s| s.as_str().cmp(kname)).is_ok()
                 {
@@ -171,7 +186,7 @@ impl<'a> TapeCodeCache<'a> {
         }
         let tbl = std::sync::Arc::new(CachedCodeTable { info, extra_ks, sparse_root_codes });
         if key.0 != 0 {
-            if let Ok(mut guard) = self.shared.write()
+            if let Ok(mut guard) = shared.write()
                 && !guard.iter().any(|(k, _)| *k == key)
             {
                 guard.push((key, std::sync::Arc::clone(&tbl)));
@@ -186,8 +201,8 @@ impl<'a> TapeCodeCache<'a> {
 /// Reusable per-worker scratch allocations backing `DocTape<'a>`, avoiding ~40 `Vec` allocations per document!
 #[derive(Default)]
 pub struct DocTapeBuf {
-    tid: Vec<u32>,
-    end: Vec<u32>,
+    /// Exclusive local-ID end of subtree `l` (`l + 1 .. sub_end[l]` are all strict descendants of `l`).
+    sub_end: Vec<u32>,
     start: Vec<u32>,
     stop: Vec<u32>,
     par: Vec<u32>,
@@ -209,8 +224,6 @@ pub struct DocTapeBuf {
     sparse_codes: Vec<u32>,
     sparse_roots: Vec<u32>,
     sparse_local: Vec<u32>,
-    near_ks: Vec<Vec<u32>>,
-    near_child_ks: Vec<Vec<u32>>,
     ks_masks: Vec<u64>,
     node_codes: Vec<u32>,
     extra_ks_per_node: Vec<Vec<u64>>,
@@ -230,8 +243,7 @@ pub struct DocTape<'a> {
     /// True iff this document is a guest fragment (`p.key() != p.file()`).
     pub is_guest: bool,
     pub n: usize,
-    pub tid: &'a [u32],
-    pub end: &'a [u32],
+    pub sub_end: &'a [u32],
     pub start: &'a [u32],
     pub stop: &'a [u32],
     pub par: &'a [u32],
@@ -247,10 +259,6 @@ pub struct DocTape<'a> {
     /// Flat CSR nodes by `kind_id`: nodes of kind `k` are `&by_kind_buf[by_kind_off[k]..by_kind_off[k+1]]`.
     pub by_kind_off: &'a [u32],
     pub by_kind_buf: &'a [u32],
-    /// Precomputed `nearest(l, a, ks)` per kind set `ks`: `near_ks[ks][l]`.
-    pub near_ks: &'a [Vec<u32>],
-    /// Precomputed `rr_near_child_ks(a, c, l)` (`c` = child of `a` holding `l`) when `schema.kind_sets[ks].1`.
-    pub near_child_ks: &'a [Vec<u32>],
     /// Per-node kind-set bitmask (for `ks < 64`) enabling O(1) `in_ks(l, ks)`.
     pub ks_masks: &'a [u64],
     /// Union of `ks_masks` over all nodes in this document (bit `ks` == 0 means no node in this doc is in kind set `ks`).
@@ -269,10 +277,11 @@ impl<'a> DocTape<'a> {
         p: &'a Projected,
         doc_key: i64,
         schema: &TapeSchema,
-        cache: &mut TapeCodeCache<'_>,
+        shared_tables: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+        cache: &mut TapeCodeCache,
     ) -> Self {
         let f = p.f();
-        let tbl = cache.table_for(f);
+        let tbl = cache.table_for(schema, shared_tables, f);
         let code_info = tbl.info.as_slice();
         let nk = schema.kinds.len();
         let skip_comments = p.place_kind() == PlaceAmong::PastComments;
@@ -284,8 +293,7 @@ impl<'a> DocTape<'a> {
                 buf.sparse_codes.push(c);
             }
         }
-        buf.tid.clear();
-        buf.end.clear();
+        buf.sub_end.clear();
         buf.start.clear();
         buf.stop.clear();
         buf.par.clear();
@@ -319,8 +327,7 @@ impl<'a> DocTape<'a> {
                 file_key: i64::from(p.file()),
                 is_guest: p.key() != p.file(),
                 n: 0,
-                tid: &buf.tid,
-                end: &buf.end,
+                sub_end: &buf.sub_end,
                 start: &buf.start,
                 stop: &buf.stop,
                 par: &buf.par,
@@ -334,8 +341,6 @@ impl<'a> DocTape<'a> {
                 child_buf: &buf.child_buf,
                 by_kind_off: &buf.by_kind_off,
                 by_kind_buf: &buf.by_kind_buf,
-                near_ks: &buf.near_ks[..0],
-                near_child_ks: &buf.near_child_ks[..0],
                 ks_masks: &buf.ks_masks,
                 ks_present_mask: 0,
                 extra_ks_per_node: &buf.extra_ks_per_node,
@@ -375,8 +380,10 @@ impl<'a> DocTape<'a> {
                 if local == NONE {
                     return;
                 }
+                let u = buf.par.len() as u32;
                 while buf.open.last().is_some_and(|&(_, oe, _)| oe <= t_id) {
-                    buf.open.pop();
+                    let (ol, _, _) = buf.open.pop().unwrap();
+                    buf.sub_end[ol as usize] = u;
                 }
                 let ci = &code_info[code as usize];
                 let p_id = buf.open.last().map_or(NONE, |o| o.0);
@@ -391,7 +398,6 @@ impl<'a> DocTape<'a> {
                         cur
                     }
                 };
-                let u = buf.tid.len() as u32;
                 if p_id != NONE {
                     buf.deg[p_id as usize] += 1;
                 }
@@ -400,8 +406,7 @@ impl<'a> DocTape<'a> {
                     buf.kind_cnt[ci.kind_id as usize] += 1;
                     buf.kind_hits.push((ci.kind_id, u));
                 }
-                buf.tid.push(t_id);
-                buf.end.push(tend);
+                buf.sub_end.push(0);
                 buf.start.push(tstart);
                 buf.stop.push(tstop);
                 buf.par.push(p_id);
@@ -409,12 +414,22 @@ impl<'a> DocTape<'a> {
                 buf.counts_in_place.push(cip);
                 buf.kind_id.push(ci.kind_id);
                 buf.field_id.push(ci.field_id);
+                if schema.reads_kind_var {
+                    buf.kind_name.push(ci.kind_name);
+                }
+                if schema.reads_field_var {
+                    buf.field_name.push(ci.field_name);
+                }
                 buf.sparse_local.push(local);
                 buf.open.push((u, tend, 0));
             });
+            let end_u = buf.par.len() as u32;
+            for &(ol, _, _) in &buf.open {
+                buf.sub_end[ol as usize] = end_u;
+            }
         }
 
-        let n = buf.tid.len();
+        let n = buf.par.len();
         buf.child_off.clear();
         buf.child_buf.clear();
         if !schema.skip_children {
@@ -465,8 +480,7 @@ impl<'a> DocTape<'a> {
             file_key: i64::from(p.file()),
             is_guest: p.key() != p.file(),
             n,
-            tid: &buf.tid,
-            end: &buf.end,
+            sub_end: &buf.sub_end,
             start: &buf.start,
             stop: &buf.stop,
             par: &buf.par,
@@ -480,8 +494,6 @@ impl<'a> DocTape<'a> {
             child_buf: &buf.child_buf,
             by_kind_off: &buf.by_kind_off,
             by_kind_buf: &buf.by_kind_buf,
-            near_ks: &buf.near_ks[..0],
-            near_child_ks: &buf.near_child_ks[..0],
             ks_masks: &buf.ks_masks,
             ks_present_mask: 0,
             extra_ks_per_node: &buf.extra_ks_per_node,
@@ -496,24 +508,24 @@ impl<'a> DocTape<'a> {
         p: &'a Projected,
         doc_key: i64,
         schema: &TapeSchema,
-        cache: &mut TapeCodeCache<'_>,
+        shared_tables: &std::sync::RwLock<Vec<((usize, u8), std::sync::Arc<CachedCodeTable>)>>,
+        cache: &mut TapeCodeCache,
     ) -> Self {
         let f = p.f();
         if !schema.sparse_root_kinds.is_empty() && f.has_tape() && !f.is_empty() && p.len() > 0 {
-            return Self::read_sparse(buf, batch, doc_idx, p, doc_key, schema, cache);
+            return Self::read_sparse(buf, batch, doc_idx, p, doc_key, schema, shared_tables, cache);
         }
         let cap = p.len() as usize;
         buf.sparse_local.clear();
         buf.kind_hits.clear();
-        let tbl = cache.table_for(f);
+        let tbl = cache.table_for(schema, shared_tables, f);
         let code_info = tbl.info.as_slice();
         let extra_ks = tbl.extra_ks.as_slice();
         let nk = schema.kinds.len();
         let nks = schema.kind_sets.len();
         let skip_comments = p.place_kind() == PlaceAmong::PastComments;
 
-        buf.tid.clear(); buf.tid.reserve(cap);
-        buf.end.clear(); buf.end.reserve(cap);
+        buf.sub_end.clear(); buf.sub_end.resize(cap, 0);
         buf.start.clear(); buf.start.reserve(cap);
         buf.stop.clear(); buf.stop.reserve(cap);
         buf.par.clear(); buf.par.reserve(cap);
@@ -543,7 +555,8 @@ impl<'a> DocTape<'a> {
             }
             let (l, _) = proj.next().unwrap();
             while buf.open.last().is_some_and(|&(_, oe, _)| oe <= t_id) {
-                buf.open.pop();
+                let (ol, _, _) = buf.open.pop().unwrap();
+                buf.sub_end[ol as usize] = l;
             }
             let ci = &code_info[code as usize];
             let p_id = buf.open.last().map_or(NONE, |o| o.0);
@@ -565,8 +578,6 @@ impl<'a> DocTape<'a> {
                 buf.kind_cnt[ci.kind_id as usize] += 1;
                 buf.kind_hits.push((ci.kind_id, l));
             }
-            buf.tid.push(t_id);
-            buf.end.push(tend);
             buf.start.push(tstart);
             buf.stop.push(tstop);
             buf.par.push(p_id);
@@ -590,7 +601,11 @@ impl<'a> DocTape<'a> {
             buf.open.push((l, tend, 0));
         });
 
-        let n = buf.tid.len();
+        let n = buf.par.len();
+        for &(ol, _, _) in &buf.open {
+            buf.sub_end[ol as usize] = n as u32;
+        }
+        buf.sub_end.truncate(n);
         // Flat CSR children.
         buf.child_off.clear();
         buf.child_buf.clear();
@@ -634,90 +649,6 @@ impl<'a> DocTape<'a> {
             buf.kcur[kid as usize] = slot + 1;
         }
 
-        // Fused preorder nearest + near_child arrays for all kind sets (reusing Vec allocations across docs!).
-        if buf.near_ks.len() < nks {
-            buf.near_ks.resize_with(nks, Vec::new);
-        }
-        if buf.near_child_ks.len() < nks {
-            buf.near_child_ks.resize_with(nks, Vec::new);
-        }
-        for ksi in 0..nks {
-            let need_c = schema.kind_sets[ksi].1;
-            let near = &mut buf.near_ks[ksi];
-            near.clear();
-            if ksi < 64 && (any_ks_mask & (1u64 << ksi)) == 0 {
-                buf.near_child_ks[ksi].clear();
-                continue;
-            }
-            near.reserve(n);
-            if need_c {
-                let nc = &mut buf.near_child_ks[ksi];
-                nc.clear();
-                nc.reserve(n);
-            } else {
-                buf.near_child_ks[ksi].clear();
-            }
-            if ksi < 64 {
-                let bit = 1u64 << ksi;
-                if !need_c {
-                    for l in 0..n {
-                        let p_id = buf.par[l];
-                        let val = if p_id != NONE {
-                            let pi = p_id as usize;
-                            if (buf.ks_masks[pi] & bit) != 0 { p_id } else { near[pi] }
-                        } else {
-                            NONE
-                        };
-                        near.push(val);
-                    }
-                } else {
-                    let nchild = &mut buf.near_child_ks[ksi];
-                    for l in 0..n {
-                        let p_id = buf.par[l];
-                        if p_id != NONE {
-                            let pi = p_id as usize;
-                            if (buf.ks_masks[pi] & bit) != 0 {
-                                near.push(p_id);
-                                nchild.push(l as u32);
-                            } else {
-                                near.push(near[pi]);
-                                nchild.push(nchild[pi]);
-                            }
-                        } else {
-                            near.push(NONE);
-                            nchild.push(NONE);
-                        }
-                    }
-                }
-            } else {
-                let w = (ksi - 64) / 64;
-                let bit = 1u64 << ((ksi - 64) % 64);
-                let nchild = &mut buf.near_child_ks[ksi];
-                for l in 0..n {
-                    let p_id = buf.par[l];
-                    if p_id != NONE {
-                        let pi = p_id as usize;
-                        if (extra_ks[buf.node_codes[pi] as usize][w] & bit) != 0 {
-                            near.push(p_id);
-                            if need_c {
-                                nchild.push(l as u32);
-                            }
-                        } else {
-                            near.push(near[pi]);
-                            if need_c {
-                                nchild.push(nchild[pi]);
-                            }
-                        }
-                    } else {
-                        near.push(NONE);
-                        if need_c {
-                            nchild.push(NONE);
-                        }
-                    }
-                }
-            }
-        }
-
         buf.extra_ks_per_node.clear();
         if nks > 64 {
             buf.extra_ks_per_node.reserve(n);
@@ -737,8 +668,7 @@ impl<'a> DocTape<'a> {
             file_key,
             is_guest,
             n,
-            tid: &buf.tid,
-            end: &buf.end,
+            sub_end: &buf.sub_end,
             start: &buf.start,
             stop: &buf.stop,
             par: &buf.par,
@@ -752,8 +682,6 @@ impl<'a> DocTape<'a> {
             child_buf: &buf.child_buf,
             by_kind_off: &buf.by_kind_off,
             by_kind_buf: &buf.by_kind_buf,
-            near_ks: &buf.near_ks[..nks],
-            near_child_ks: &buf.near_child_ks[..nks],
             ks_masks: &buf.ks_masks,
             ks_present_mask: any_ks_mask,
             extra_ks_per_node: &buf.extra_ks_per_node,
@@ -767,25 +695,71 @@ impl<'a> DocTape<'a> {
     }
 
     #[inline]
+    pub fn tape_id(&self, u: u32) -> u32 {
+        self.p.node(self.local_id(u))
+    }
+
+    #[inline]
     pub fn ks_is_absent(&self, ks: usize) -> bool {
         ks < 64 && (self.ks_present_mask & (1u64 << ks)) == 0
     }
 
+    /// On-demand nearest strict ancestor in kind set `ks` (walks ~4-6 parent hops in L1 cache instead of
+    /// eagerly materializing 15-25 full-document `near_ks` arrays across all 9.6M nodes!).
     #[inline]
     pub fn near_of(&self, ks: usize, l: usize) -> u32 {
         if self.ks_is_absent(ks) || l >= self.n {
+            return NONE;
+        }
+        if ks < 64 {
+            let bit = 1u64 << ks;
+            let mut cur = self.par[l];
+            while cur != NONE {
+                if (self.ks_masks[cur as usize] & bit) != 0 {
+                    return cur;
+                }
+                cur = self.par[cur as usize];
+            }
             NONE
         } else {
-            self.near_ks[ks][l]
+            let mut cur = self.par[l];
+            while cur != NONE {
+                if self.in_ks(cur, ks) {
+                    return cur;
+                }
+                cur = self.par[cur as usize];
+            }
+            NONE
         }
     }
 
+    /// On-demand `(nearest_anc, child_of_anc_holding_l)` for `rr_near_child_ks`.
     #[inline]
-    pub fn near_child_of(&self, ks: usize, l: usize) -> u32 {
+    pub fn near_and_child_of(&self, ks: usize, l: usize) -> (u32, u32) {
         if self.ks_is_absent(ks) || l >= self.n {
-            NONE
+            return (NONE, NONE);
+        }
+        let mut child = l as u32;
+        let mut cur = self.par[l];
+        if ks < 64 {
+            let bit = 1u64 << ks;
+            while cur != NONE {
+                if (self.ks_masks[cur as usize] & bit) != 0 {
+                    return (cur, child);
+                }
+                child = cur;
+                cur = self.par[cur as usize];
+            }
+            (NONE, NONE)
         } else {
-            self.near_child_ks[ks][l]
+            while cur != NONE {
+                if self.in_ks(cur, ks) {
+                    return (cur, child);
+                }
+                child = cur;
+                cur = self.par[cur as usize];
+            }
+            (NONE, NONE)
         }
     }
 
@@ -813,7 +787,7 @@ impl<'a> DocTape<'a> {
     #[inline]
     pub fn within(&self, n: u32, a: u32) -> bool {
         let (ni, ai) = (n as usize, a as usize);
-        ni > ai && ni < self.n && ai < self.n && self.tid[ni] < self.end[ai]
+        ni > ai && ai < self.n && ni < self.sub_end[ai] as usize
     }
 
     /// Whether node `l` belongs to kind set `ks`.

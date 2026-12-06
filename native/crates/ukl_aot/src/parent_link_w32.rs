@@ -1,7 +1,7 @@
 //! `parent_link` at 32 lanes (8 NEON registers), written by rerail-ukl-vec's Rust of its SSA (`rsa.rs`): do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -168,6 +168,21 @@ unsafe fn zrowg(t: [u64; 32], k: &R<8>, n: usize) {
 		}
 	}
 }
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
+/// its place and the lane times its bytes, else once, in the first lane's.
+#[inline(never)]
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
+	for &(j, off, n, each) in at {
+		let s = argv.wrapping_add(j).read_unaligned();
+		if each {
+			for lane in 0..32 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -181,6 +196,7 @@ pub(super) struct Cx<'a> {
 
 /// `parent_link`'s chunk of some lanes.
 unsafe fn b0_parent_link_p(cx: Cx, k: R<8>) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v0: R<8>;
 	let mut v1: u64;
 	let mut v2: u64;
@@ -331,6 +347,7 @@ unsafe fn b0_parent_link_p(cx: Cx, k: R<8>) {
 
 /// `parent_link`'s chunk of every lane.
 unsafe fn b0_parent_link_f(cx: Cx) {
+	let (fp, cx) = (cx.fp, &cx);
 	let mut v0: R<8>;
 	let mut v1: u64;
 	let mut v2: u64;

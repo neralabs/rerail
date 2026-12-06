@@ -710,3 +710,327 @@ void ukl_sme2_scan16_rows_f32_batch(float *dst, const float *src, size_t num_til
         svst1_f32(pt, dst + (r + 3) * 16, v3);
     }
 }
+
+// 512-bit streaming 256-entry ByteSet bitmask matcher (for format-16 `code_groups`):
+// Tests each code byte against `mem256[b] != 0` (0/1 table) via 512-bit `svtbl2_u8` and packs
+// 512 code bytes into 8 exact contiguous uint64_t masks in ONE Z register via `svdot_u32` + `svuzp1`.
+// When `has_hi == 0` (common case: matched codes < 128), runs ONE `svtbl2_u8` per 64 bytes!
+__arm_locally_streaming
+void ukl_sme2_match_byteset256_masks_u8(
+    uint64_t *out_masks,
+    const uint8_t *codes,
+    size_t n,
+    const uint8_t *mem256,
+    uint32_t has_hi
+) {
+    static const uint8_t BITPOS[64] = {
+        1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128,
+        1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128,
+    };
+    svbool_t pt = svptrue_b8();
+    svbool_t pt32 = svptrue_b32();
+    svbool_t pt64 = svptrue_b64();
+    svuint8_t bp = svld1_u8(pt, BITPOS);
+    svuint32_t z32 = svdup_n_u32(0);
+    svuint8x2_t t_lo = svcreate2_u8(svld1_u8(pt, mem256), svld1_u8(pt, mem256 + 64));
+    svuint8x2_t t_hi = has_hi
+        ? svcreate2_u8(svld1_u8(pt, mem256 + 128), svld1_u8(pt, mem256 + 192))
+        : t_lo;
+    size_t i = 0;
+    size_t w = 0;
+    if (!has_hi) {
+        for (; i + 512 <= n; i += 512, w += 8) {
+            svuint32_t d0 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i)),       bp);
+            svuint32_t d1 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 64)),  bp);
+            svuint32_t d2 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 128)), bp);
+            svuint32_t d3 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 192)), bp);
+            svuint32_t d4 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 256)), bp);
+            svuint32_t d5 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 320)), bp);
+            svuint32_t d6 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 384)), bp);
+            svuint32_t d7 = svdot_u32(z32, svtbl2_u8(t_lo, svld1_u8(pt, codes + i + 448)), bp);
+
+            svuint32_t p02 = svaddp_u32_x(pt32, d0, d2);
+            svuint32_t p13 = svaddp_u32_x(pt32, d1, d3);
+            svuint32_t p46 = svaddp_u32_x(pt32, d4, d6);
+            svuint32_t p57 = svaddp_u32_x(pt32, d5, d7);
+            svuint16_t h03 = svuzp1_u16(svreinterpret_u16_u32(svuzp1_u32(p02, p13)), svreinterpret_u16_u32(svuzp2_u32(p02, p13)));
+            svuint16_t h47 = svuzp1_u16(svreinterpret_u16_u32(svuzp1_u32(p46, p57)), svreinterpret_u16_u32(svuzp2_u32(p46, p57)));
+            svuint64_t masks = svreinterpret_u64_u8(svuzp1_u8(svreinterpret_u8_u16(h03), svreinterpret_u8_u16(h47)));
+            svst1_u64(pt64, out_masks + w, masks);
+        }
+    } else {
+        for (; i + 512 <= n; i += 512, w += 8) {
+            svuint8_t v0 = svld1_u8(pt, codes + i);
+            svuint8_t v1 = svld1_u8(pt, codes + i + 64);
+            svuint8_t v2 = svld1_u8(pt, codes + i + 128);
+            svuint8_t v3 = svld1_u8(pt, codes + i + 192);
+            svuint8_t v4 = svld1_u8(pt, codes + i + 256);
+            svuint8_t v5 = svld1_u8(pt, codes + i + 320);
+            svuint8_t v6 = svld1_u8(pt, codes + i + 384);
+            svuint8_t v7 = svld1_u8(pt, codes + i + 448);
+            svuint32_t d0 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v0), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v0, 128))), bp);
+            svuint32_t d1 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v1), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v1, 128))), bp);
+            svuint32_t d2 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v2), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v2, 128))), bp);
+            svuint32_t d3 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v3), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v3, 128))), bp);
+            svuint32_t d4 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v4), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v4, 128))), bp);
+            svuint32_t d5 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v5), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v5, 128))), bp);
+            svuint32_t d6 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v6), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v6, 128))), bp);
+            svuint32_t d7 = svdot_u32(z32, svorr_u8_x(pt, svtbl2_u8(t_lo, v7), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v7, 128))), bp);
+
+            svuint32_t p02 = svaddp_u32_x(pt32, d0, d2);
+            svuint32_t p13 = svaddp_u32_x(pt32, d1, d3);
+            svuint32_t p46 = svaddp_u32_x(pt32, d4, d6);
+            svuint32_t p57 = svaddp_u32_x(pt32, d5, d7);
+            svuint16_t h03 = svuzp1_u16(svreinterpret_u16_u32(svuzp1_u32(p02, p13)), svreinterpret_u16_u32(svuzp2_u32(p02, p13)));
+            svuint16_t h47 = svuzp1_u16(svreinterpret_u16_u32(svuzp1_u32(p46, p57)), svreinterpret_u16_u32(svuzp2_u32(p46, p57)));
+            svuint64_t masks = svreinterpret_u64_u8(svuzp1_u8(svreinterpret_u8_u16(h03), svreinterpret_u8_u16(h47)));
+            svst1_u64(pt64, out_masks + w, masks);
+        }
+    }
+    for (; i < n; i += 64, w += 1) {
+        svbool_t pg = svwhilelt_b8((uint64_t)i, (uint64_t)n);
+        svuint8_t v = svld1_u8(pg, codes + i);
+        svuint8_t hit = has_hi
+            ? svorr_u8_x(pt, svtbl2_u8(t_lo, v), svtbl2_u8(t_hi, svsub_n_u8_x(pt, v, 128)))
+            : svtbl2_u8(t_lo, v);
+        hit = svsel_u8(pg, hit, svdup_n_u8(0));
+        svuint32_t d = svdot_u32(z32, hit, bp);
+        svuint32_t p = svaddp_u32_x(pt32, d, d);
+        svuint32_t u = svuzp1_u32(p, p);
+        svuint16_t h = svuzp1_u16(svreinterpret_u16_u32(u), svreinterpret_u16_u32(u));
+        svuint8_t b = svuzp1_u8(svreinterpret_u8_u16(h), svreinterpret_u8_u16(h));
+        out_masks[w] = svlasta_u64(svwhilelt_b64((uint64_t)0, (uint64_t)0), svreinterpret_u64_u8(b));
+    }
+}
+
+// 512-bit SME2 Batcher 16x8 u64 sorting network + ZA 64-bit tile transpose (`setfix::keysort::sort_lanes`):
+// Each block holds 128 u64 keys (16 rows x 8 lanes). Native hardware `svmin_u64_x`/`svmax_u64_x`
+// executes each of the 63 compare-exchanges in 2 instructions (vs 12 NEON instructions!), and
+// ZA 64-bit tile 0 transposes the two 8x8 halves into 8 contiguous sorted 16-element runs.
+__arm_locally_streaming __arm_new("za")
+void ukl_sme2_sort_u64_blocks_16x8(const uint64_t *src, uint64_t *dst, size_t num_blocks) {
+    svbool_t pt = svptrue_b64();
+    #define UKL_CE(a, b) do { \
+        svuint64_t _x = (a), _y = (b); \
+        (a) = svmin_u64_x(pt, _x, _y); \
+        (b) = svmax_u64_x(pt, _x, _y); \
+    } while (0)
+
+    for (size_t b = 0; b < num_blocks; ++b) {
+        const uint64_t *s = src + b * 128;
+        uint64_t *d = dst + b * 128;
+        svuint64_t v0  = svld1_u64(pt, s +   0);
+        svuint64_t v1  = svld1_u64(pt, s +   8);
+        svuint64_t v2  = svld1_u64(pt, s +  16);
+        svuint64_t v3  = svld1_u64(pt, s +  24);
+        svuint64_t v4  = svld1_u64(pt, s +  32);
+        svuint64_t v5  = svld1_u64(pt, s +  40);
+        svuint64_t v6  = svld1_u64(pt, s +  48);
+        svuint64_t v7  = svld1_u64(pt, s +  56);
+        svuint64_t v8  = svld1_u64(pt, s +  64);
+        svuint64_t v9  = svld1_u64(pt, s +  72);
+        svuint64_t v10 = svld1_u64(pt, s +  80);
+        svuint64_t v11 = svld1_u64(pt, s +  88);
+        svuint64_t v12 = svld1_u64(pt, s +  96);
+        svuint64_t v13 = svld1_u64(pt, s + 104);
+        svuint64_t v14 = svld1_u64(pt, s + 112);
+        svuint64_t v15 = svld1_u64(pt, s + 120);
+
+        // Batcher odd-even merge sort of 16 inputs (63 compare-exchanges):
+        // p = 1
+        UKL_CE(v0, v1); UKL_CE(v2, v3); UKL_CE(v4, v5); UKL_CE(v6, v7);
+        UKL_CE(v8, v9); UKL_CE(v10, v11); UKL_CE(v12, v13); UKL_CE(v14, v15);
+        // p = 2, k = 2
+        UKL_CE(v0, v2); UKL_CE(v1, v3); UKL_CE(v4, v6); UKL_CE(v5, v7);
+        UKL_CE(v8, v10); UKL_CE(v9, v11); UKL_CE(v12, v14); UKL_CE(v13, v15);
+        // p = 2, k = 1
+        UKL_CE(v1, v2); UKL_CE(v5, v6); UKL_CE(v9, v10); UKL_CE(v13, v14);
+        // p = 4, k = 4
+        UKL_CE(v0, v4); UKL_CE(v1, v5); UKL_CE(v2, v6); UKL_CE(v3, v7);
+        UKL_CE(v8, v12); UKL_CE(v9, v13); UKL_CE(v10, v14); UKL_CE(v11, v15);
+        // p = 4, k = 2
+        UKL_CE(v2, v4); UKL_CE(v3, v5); UKL_CE(v10, v12); UKL_CE(v11, v13);
+        // p = 4, k = 1
+        UKL_CE(v1, v2); UKL_CE(v3, v4); UKL_CE(v5, v6);
+        UKL_CE(v9, v10); UKL_CE(v11, v12); UKL_CE(v13, v14);
+        // p = 8, k = 8
+        UKL_CE(v0, v8); UKL_CE(v1, v9); UKL_CE(v2, v10); UKL_CE(v3, v11);
+        UKL_CE(v4, v12); UKL_CE(v5, v13); UKL_CE(v6, v14); UKL_CE(v7, v15);
+        // p = 8, k = 4
+        UKL_CE(v4, v8); UKL_CE(v5, v9); UKL_CE(v6, v10); UKL_CE(v7, v11);
+        // p = 8, k = 2
+        UKL_CE(v2, v4); UKL_CE(v3, v5); UKL_CE(v6, v8); UKL_CE(v7, v9);
+        UKL_CE(v10, v12); UKL_CE(v11, v13);
+        // p = 8, k = 1
+        UKL_CE(v1, v2); UKL_CE(v3, v4); UKL_CE(v5, v6); UKL_CE(v7, v8);
+        UKL_CE(v9, v10); UKL_CE(v11, v12); UKL_CE(v13, v14);
+
+        // Hardware ZA 64-bit tile transpose: top 8x8 -> dst[l * 16 + 0..8], bottom 8x8 -> dst[l * 16 + 8..16].
+        svwrite_hor_za64_u64_m(0, 0, pt, v0);
+        svwrite_hor_za64_u64_m(0, 1, pt, v1);
+        svwrite_hor_za64_u64_m(0, 2, pt, v2);
+        svwrite_hor_za64_u64_m(0, 3, pt, v3);
+        svwrite_hor_za64_u64_m(0, 4, pt, v4);
+        svwrite_hor_za64_u64_m(0, 5, pt, v5);
+        svwrite_hor_za64_u64_m(0, 6, pt, v6);
+        svwrite_hor_za64_u64_m(0, 7, pt, v7);
+        for (uint32_t l = 0; l < 8; ++l) {
+            svst1_u64(pt, d + l * 16, svread_ver_za64_u64_m(svundef_u64(), pt, 0, l));
+        }
+
+        svwrite_hor_za64_u64_m(0, 0, pt, v8);
+        svwrite_hor_za64_u64_m(0, 1, pt, v9);
+        svwrite_hor_za64_u64_m(0, 2, pt, v10);
+        svwrite_hor_za64_u64_m(0, 3, pt, v11);
+        svwrite_hor_za64_u64_m(0, 4, pt, v12);
+        svwrite_hor_za64_u64_m(0, 5, pt, v13);
+        svwrite_hor_za64_u64_m(0, 6, pt, v14);
+        svwrite_hor_za64_u64_m(0, 7, pt, v15);
+        for (uint32_t l = 0; l < 8; ++l) {
+            svst1_u64(pt, d + l * 16 + 8, svread_ver_za64_u64_m(svundef_u64(), pt, 0, l));
+        }
+    }
+    #undef UKL_CE
+}
+
+// Phase 5 (E9): 512-bit Streaming SVE2 interleaved key_mix (`rerail_blocks::mix` / `join_site::mix_lanes`).
+// Processes 8 u64 keys (16 u32 halves [x0,y0,...]) per Z register with zero deinterleave/reinterleave,
+// unrolled 2x (16 keys / iteration): 9 vector instructions per 8 full 64-bit hashes.
+#define UKL_SME2_KEY_MIX_STEP(h_u32, v_u32, pt32, pt64, k_mul, k_sh) do { \
+    svuint32_t _hv = sveor_u32_x((pt32), (h_u32), (v_u32)); \
+    svuint32_t _sw = svreinterpret_u32_u64(svrevw_u64_x((pt64), svreinterpret_u64_u32(_hv))); \
+    svuint32_t _rot = svrevh_u32_x((pt32), _sw); \
+    svuint32_t _ab = svmul_u32_x((pt32), sveor_u32_x((pt32), _hv, _rot), (k_mul)); \
+    _ab = sveor_u32_x((pt32), _ab, svlsr_u32_x((pt32), _ab, (k_sh))); \
+    svuint32_t _ab_sw = svreinterpret_u32_u64(svrevw_u64_x((pt64), svreinterpret_u64_u32(_ab))); \
+    (h_u32) = sveor_u32_x((pt32), _ab, svlsr_n_u32_x((pt32), _ab_sw, 16)); \
+} while (0)
+
+__arm_locally_streaming
+void ukl_sme2_key_mix_u64(uint64_t *h, const uint64_t *v, size_t n) {
+    static const uint32_t MUL_PAIR[16] = {
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+    };
+    static const uint32_t SH_PAIR[16] = {
+        15u, 13u, 15u, 13u, 15u, 13u, 15u, 13u,
+        15u, 13u, 15u, 13u, 15u, 13u, 15u, 13u,
+    };
+    svbool_t pt32 = svptrue_b32();
+    svbool_t pt64 = svptrue_b64();
+    svuint32_t k_mul = svld1_u32(pt32, MUL_PAIR);
+    svuint32_t k_sh = svld1_u32(pt32, SH_PAIR);
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        svuint32_t h0 = svreinterpret_u32_u64(svld1_u64(pt64, h + i));
+        svuint32_t v0 = svreinterpret_u32_u64(svld1_u64(pt64, v + i));
+        svuint32_t h1 = svreinterpret_u32_u64(svld1_u64(pt64, h + i + 8));
+        svuint32_t v1 = svreinterpret_u32_u64(svld1_u64(pt64, v + i + 8));
+        UKL_SME2_KEY_MIX_STEP(h0, v0, pt32, pt64, k_mul, k_sh);
+        UKL_SME2_KEY_MIX_STEP(h1, v1, pt32, pt64, k_mul, k_sh);
+        svst1_u64(pt64, h + i, svreinterpret_u64_u32(h0));
+        svst1_u64(pt64, h + i + 8, svreinterpret_u64_u32(h1));
+    }
+    for (; i < n; i += 8) {
+        svbool_t pg = svwhilelt_b64((uint64_t)i, (uint64_t)n);
+        svuint32_t h0 = svreinterpret_u32_u64(svld1_u64(pg, h + i));
+        svuint32_t v0 = svreinterpret_u32_u64(svld1_u64(pg, v + i));
+        UKL_SME2_KEY_MIX_STEP(h0, v0, pt32, pt64, k_mul, k_sh);
+        svst1_u64(pg, h + i, svreinterpret_u64_u32(h0));
+    }
+}
+
+__arm_locally_streaming
+void ukl_sme2_key_mix_const_u64(uint64_t *h, uint64_t val, size_t n) {
+    static const uint32_t MUL_PAIR[16] = {
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+        0x9E3779B1u, 0x85EBCA77u, 0x9E3779B1u, 0x85EBCA77u,
+    };
+    static const uint32_t SH_PAIR[16] = {
+        15u, 13u, 15u, 13u, 15u, 13u, 15u, 13u,
+        15u, 13u, 15u, 13u, 15u, 13u, 15u, 13u,
+    };
+    svbool_t pt32 = svptrue_b32();
+    svbool_t pt64 = svptrue_b64();
+    svuint32_t k_mul = svld1_u32(pt32, MUL_PAIR);
+    svuint32_t k_sh = svld1_u32(pt32, SH_PAIR);
+    svuint32_t vc = svreinterpret_u32_u64(svdup_n_u64(val));
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        svuint32_t h0 = svreinterpret_u32_u64(svld1_u64(pt64, h + i));
+        svuint32_t h1 = svreinterpret_u32_u64(svld1_u64(pt64, h + i + 8));
+        UKL_SME2_KEY_MIX_STEP(h0, vc, pt32, pt64, k_mul, k_sh);
+        UKL_SME2_KEY_MIX_STEP(h1, vc, pt32, pt64, k_mul, k_sh);
+        svst1_u64(pt64, h + i, svreinterpret_u64_u32(h0));
+        svst1_u64(pt64, h + i + 8, svreinterpret_u64_u32(h1));
+    }
+    for (; i < n; i += 8) {
+        svbool_t pg = svwhilelt_b64((uint64_t)i, (uint64_t)n);
+        svuint32_t h0 = svreinterpret_u32_u64(svld1_u64(pg, h + i));
+        UKL_SME2_KEY_MIX_STEP(h0, vc, pt32, pt64, k_mul, k_sh);
+        svst1_u64(pg, h + i, svreinterpret_u64_u32(h0));
+    }
+}
+#undef UKL_SME2_KEY_MIX_STEP
+
+// Phase 5 (E13): 512-bit Streaming SVE2 fused single-pass bitmap op + popcount (`node_space::NodeSet`
+// for `prefilter::sets::evaluate`). op: 0 = AND, 1 = ANDNOT (dst & ~src), 2 = OR.
+// Processes 16 u64 words (1024 bits) per loop iteration with zero second pass over memory.
+__arm_locally_streaming
+uint64_t ukl_sme2_bitmap_op_popcnt_u64(uint64_t *dst, const uint64_t *src, size_t n, uint32_t op) {
+    svbool_t pt = svptrue_b64();
+    svuint64_t acc0 = svdup_n_u64(0);
+    svuint64_t acc1 = svdup_n_u64(0);
+    size_t i = 0;
+    if (op == 0) {
+        for (; i + 16 <= n; i += 16) {
+            svuint64_t r0 = svand_u64_x(pt, svld1_u64(pt, dst + i), svld1_u64(pt, src + i));
+            svuint64_t r1 = svand_u64_x(pt, svld1_u64(pt, dst + i + 8), svld1_u64(pt, src + i + 8));
+            svst1_u64(pt, dst + i, r0);
+            svst1_u64(pt, dst + i + 8, r1);
+            acc0 = svadd_u64_x(pt, acc0, svcnt_u64_x(pt, r0));
+            acc1 = svadd_u64_x(pt, acc1, svcnt_u64_x(pt, r1));
+        }
+        for (; i < n; i += 8) {
+            svbool_t pg = svwhilelt_b64((uint64_t)i, (uint64_t)n);
+            svuint64_t r0 = svand_u64_x(pg, svld1_u64(pg, dst + i), svld1_u64(pg, src + i));
+            svst1_u64(pg, dst + i, r0);
+            acc0 = svadd_u64_m(pg, acc0, svcnt_u64_z(pg, r0));
+        }
+    } else if (op == 1) {
+        for (; i + 16 <= n; i += 16) {
+            svuint64_t r0 = svbic_u64_x(pt, svld1_u64(pt, dst + i), svld1_u64(pt, src + i));
+            svuint64_t r1 = svbic_u64_x(pt, svld1_u64(pt, dst + i + 8), svld1_u64(pt, src + i + 8));
+            svst1_u64(pt, dst + i, r0);
+            svst1_u64(pt, dst + i + 8, r1);
+            acc0 = svadd_u64_x(pt, acc0, svcnt_u64_x(pt, r0));
+            acc1 = svadd_u64_x(pt, acc1, svcnt_u64_x(pt, r1));
+        }
+        for (; i < n; i += 8) {
+            svbool_t pg = svwhilelt_b64((uint64_t)i, (uint64_t)n);
+            svuint64_t r0 = svbic_u64_x(pg, svld1_u64(pg, dst + i), svld1_u64(pg, src + i));
+            svst1_u64(pg, dst + i, r0);
+            acc0 = svadd_u64_m(pg, acc0, svcnt_u64_z(pg, r0));
+        }
+    } else {
+        for (; i + 16 <= n; i += 16) {
+            svuint64_t r0 = svorr_u64_x(pt, svld1_u64(pt, dst + i), svld1_u64(pt, src + i));
+            svuint64_t r1 = svorr_u64_x(pt, svld1_u64(pt, dst + i + 8), svld1_u64(pt, src + i + 8));
+            svst1_u64(pt, dst + i, r0);
+            svst1_u64(pt, dst + i + 8, r1);
+            acc0 = svadd_u64_x(pt, acc0, svcnt_u64_x(pt, r0));
+            acc1 = svadd_u64_x(pt, acc1, svcnt_u64_x(pt, r1));
+        }
+        for (; i < n; i += 8) {
+            svbool_t pg = svwhilelt_b64((uint64_t)i, (uint64_t)n);
+            svuint64_t r0 = svorr_u64_x(pg, svld1_u64(pg, dst + i), svld1_u64(pg, src + i));
+            svst1_u64(pg, dst + i, r0);
+            acc0 = svadd_u64_m(pg, acc0, svcnt_u64_z(pg, r0));
+        }
+    }
+    return svaddv_u64(pt, svadd_u64_x(pt, acc0, acc1));
+}

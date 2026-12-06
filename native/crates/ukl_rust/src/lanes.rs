@@ -302,6 +302,8 @@ where
     joined(a ^ (b >> s32(16)), b ^ (a >> s32(16)))
 }
 
+pub use rerail_ukl_lanes::wide_ops::{key_mix_at_u16_slice, key_mix_const_slice, key_mix_slice};
+
 /// `clif_bloom_hash` of each lane's key, as its low and high halves (the probe's bits, then its word's choice).
 #[inline(always)]
 pub fn bloom_hash<const N: usize>(key: V<N>) -> (R<N>, R<N>)

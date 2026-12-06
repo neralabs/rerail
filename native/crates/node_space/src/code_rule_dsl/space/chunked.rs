@@ -145,34 +145,28 @@ impl View<'_> {
     }
 }
 
-/// Members in `words`. Four accumulators, so the counts vectorize.
+/// Members in `words`, via 512-bit SME2 / AVX-512VPOPCNTDQ / NEON / AVX2 (`E13`).
+#[inline]
 fn count(words: &[u64]) -> usize {
-    let mut acc = [0u64; 4];
-    let (chunks, rest) = words.as_chunks::<4>();
-    for c in chunks {
-        for i in 0..4 {
-            acc[i] += u64::from(c[i].count_ones());
-        }
-    }
-    (acc.iter().sum::<u64>() + rest.iter().map(|w| u64::from(w.count_ones())).sum::<u64>()) as usize
+    rerail_ukl_lanes::wide_ops::popcnt_sum_u64(words) as usize
 }
 
-/// `out &= other` (equal lengths), returning the members left.
+/// `out &= other` (equal lengths), returning the members left in one fused SIMD pass (`E13`).
+#[inline]
 fn and_count(out: &mut [u64], other: &[u64]) -> usize {
-    out.iter_mut().zip(other).for_each(|(o, b)| *o &= b);
-    count(out)
+    rerail_ukl_lanes::wide_ops::bitmap_and_popcnt_u64(out, other)
 }
 
-/// `out &= !other` (equal lengths), returning the members left.
+/// `out &= !other` (equal lengths), returning the members left in one fused SIMD pass (`E13`).
+#[inline]
 fn and_not_count(out: &mut [u64], other: &[u64]) -> usize {
-    out.iter_mut().zip(other).for_each(|(o, b)| *o &= !b);
-    count(out)
+    rerail_ukl_lanes::wide_ops::bitmap_andnot_popcnt_u64(out, other)
 }
 
-/// `out |= other` (equal lengths), returning the members.
+/// `out |= other` (equal lengths), returning the members in one fused SIMD pass (`E13`).
+#[inline]
 fn or_count(out: &mut [u64], other: &[u64]) -> usize {
-    out.iter_mut().zip(other).for_each(|(o, b)| *o |= b);
-    count(out)
+    rerail_ukl_lanes::wide_ops::bitmap_or_popcnt_u64(out, other)
 }
 
 /// Appends the members of `words` (`n` of them), plus `offset`, to `out`: one tight loop.
@@ -226,15 +220,20 @@ fn prefix_xor(w: u64) -> u64 {
     #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
     {
         // SAFETY: the `aes` target feature (PMULL) is enabled for this build.
-        unsafe { std::arch::aarch64::vmull_p64(w, !0) as u64 }
+        return unsafe { std::arch::aarch64::vmull_p64(w, !0) as u64 };
     }
-    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        use std::arch::x86_64::*;
-        // SAFETY: the `pclmulqdq` target feature is enabled for this build.
-        unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(w as i64), _mm_set1_epi8(-1))) as u64 }
+        if std::arch::is_x86_feature_detected!("pclmulqdq") {
+            #[target_feature(enable = "pclmulqdq")]
+            unsafe fn clmul(w: u64) -> u64 {
+                use std::arch::x86_64::*;
+                unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(w as i64), _mm_set1_epi8(-1))) as u64 }
+            }
+            return unsafe { clmul(w) };
+        }
     }
-    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "aes"), all(target_arch = "x86_64", target_feature = "pclmulqdq"))))]
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
     {
         let mut w = w;
         for shift in [1, 2, 4, 8, 16, 32] {

@@ -1532,6 +1532,17 @@ impl LocalRel {
         }
     }
 
+    /// Closes the current round without eagerly re-syncing `orders`: sets `delta = (round_start, n)` and advances
+    /// `round_start = n`. Probe sites (`ensure_order` / `ensure_order_upto` / `into_held`) sync orders lazily on
+    /// demand, avoiding O(rounds * rows) re-sorts and allocations for scan-only recursive relations.
+    pub fn advance_round_lazy(&mut self) -> bool {
+        let lo = self.round_start;
+        let hi = self.n;
+        self.delta = (lo, hi);
+        self.round_start = hi;
+        hi > lo
+    }
+
     /// Freezes this relation into a `HeldRel` for publishing a `HeadRole::Exit` head to `RunAt::publish_exit`,
     /// freezing zero-copy whenever `ndead == 0` and rows already lie in `<= 64` natural ascending runs on
     /// `first_order` (avoiding wasted sorts/copies), while sorting explicitly `ordered`/`kept` or heavily

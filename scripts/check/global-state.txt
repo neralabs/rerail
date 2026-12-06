@@ -116,6 +116,7 @@ native/crates/d_relational/src/code_rule_dsl/waves/relational/pipeline.rs::PURE	
 native/crates/d_relational/src/code_rule_dsl/waves/relational/pipeline/readers.rs::IDENTIFIER	stays	a regex of a literal
 native/crates/d_relational/src/code_rule_dsl/waves/relational/shared/capture.rs::NEXT	stays	an id counter: append-only
 native/crates/d_relational/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the crate's own test binary registers what boot does)
+native/crates/delta_core/src/col.rs::FLAGS	machine	CPU AVX2/AVX-512 ISA feature probe
 native/crates/delta_core/src/col.rs::HOOK	review	
 native/crates/delta_exec/src/answer.rs::ANSWER_LOAD	review	
 native/crates/delta_exec/src/answer.rs::PARSE	review	
@@ -569,6 +570,8 @@ native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kerne
 native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
 native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
 native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (ARM64 SVE2)
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	review	
 native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	review	
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement

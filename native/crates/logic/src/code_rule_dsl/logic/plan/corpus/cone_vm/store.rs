@@ -11,6 +11,36 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+/// Compiled dynamic matcher with an optional literal prefix fast-reject filter (100% sound for `glob`
+/// patterns like `dir/**/*.py`: rejects non-matching paths in ~2 ns before invoking `Matcher::is_match`).
+#[derive(Clone)]
+pub struct DynMatcher {
+    pub req_prefix: String,
+    pub inner: std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>,
+}
+
+impl DynMatcher {
+    pub fn new(op: &str, pat: &str, inner: std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>) -> Self {
+        let req_prefix = if op == "glob" && !pat.contains(crate::code_rule_dsl::logic::strings::SET_SEP) {
+            let end = pat
+                .find(|c: char| matches!(c, '*' | '?' | '[' | '{' | '\\'))
+                .unwrap_or(pat.len());
+            pat[..end].to_owned()
+        } else {
+            String::new()
+        };
+        DynMatcher { req_prefix, inner }
+    }
+
+    #[inline]
+    pub fn is_match(&self, s: &str) -> bool {
+        if !self.req_prefix.is_empty() && !s.starts_with(self.req_prefix.as_str()) {
+            return false;
+        }
+        self.inner.is_match(s)
+    }
+}
+
 /// Fast per-document string interner backed by `hashbrown::HashTable<u32>` (zero duplicate `String` keys,
 /// zero global `SymbolTable` locking), plus shard-local lock-free cache for dynamic `StrTest` matchers.
 pub struct SymInterner {
@@ -55,6 +85,26 @@ impl SymInterner {
     pub fn get(&self, id: u32) -> &str {
         self.syms.get(id as usize).map_or("", String::as_str)
     }
+
+    /// Takes the shard's interned strings (for `ShardOut`) and resets this interner back to `const_strs`,
+    /// preserving `of` table capacity for pooled `WorkerState` reuse across chunks.
+    pub fn take_and_reset(&mut self, const_strs: &[String]) -> Vec<String> {
+        let taken = std::mem::replace(&mut self.syms, Vec::with_capacity(const_strs.len().max(256)));
+        self.of.clear();
+        self.dyn_matchers.clear();
+        for s in const_strs {
+            self.intern(s);
+        }
+        taken
+    }
+}
+
+/// Read-only global external relation built ONCE per source across all chunks and worker threads,
+/// avoiding O(chunks * workers * |global_rel|) memory and CPU blowup for Stage 2+ phase exports.
+pub struct SharedGlobalRel {
+    pub cols: Vec<super::ir::ColType>,
+    pub syms: SymInterner,
+    pub store: RelStore,
 }
 
 /// Compact key representation for hash indexes (1, 2, 3, or N columns, zero heap alloc for <= 3 cols!).
@@ -191,7 +241,8 @@ fn hash_slice(row: &[i64]) -> u64 {
 }
 
 const NO_ROW: u32 = u32::MAX;
-/// Per-node chain length threshold above which `NodeIndexed` promotes to a `HashTable<u32>` for O(1) dedup.
+/// Per-node chain length threshold above which `NodeIndexed` promotes to a `HashTable<u32>` for O(1) dedup
+/// and triggers `KeyIndex` hash lookup on multi-column probes (`bound_in(s, x)`, `rf_fn_n(s, x, k)`, etc.).
 const NODE_CHAIN_OVERFLOW: usize = 16;
 
 /// Per-document relation storage inside `DocExec`.
@@ -223,6 +274,8 @@ pub struct RelStore {
     pub indexes: Vec<KeyIndex>,
     /// Lazy aggregate indexes (for `Count`, `Min`, `Max`, `Sum`, `Bounded`).
     pub agg_indexes: FxHashMap<AggIndexKey, AggIndexData>,
+    /// Optional shared read-only global store bound for `ExtRows::Global` inputs (zero per-worker copies).
+    pub shared_global: Option<std::sync::Arc<SharedGlobalRel>>,
 }
 
 impl RelStore {
@@ -245,6 +298,7 @@ impl RelStore {
             has_empty_row: false,
             indexes: Vec::new(),
             agg_indexes: FxHashMap::default(),
+            shared_global: None,
         }
     }
 
@@ -309,6 +363,51 @@ impl RelStore {
         }
     }
 
+    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
+    /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
+    pub fn shrink_if_huge(&mut self) {
+        const MAX_VEC_CAP: usize = 32_768;
+        const MAX_MAP_CAP: usize = 8_192;
+        if self.rows.capacity() > MAX_VEC_CAP {
+            self.rows = Vec::new();
+        }
+        if self.node_bits.capacity() > MAX_VEC_CAP / 8 {
+            self.node_bits = Vec::new();
+        }
+        if self.node_list.capacity() > MAX_VEC_CAP {
+            self.node_list = Vec::new();
+        }
+        if self.head_by_node.capacity() > MAX_VEC_CAP {
+            self.head_by_node = Vec::new();
+        }
+        if self.next_row.capacity() > MAX_VEC_CAP {
+            self.next_row = Vec::new();
+        }
+        if self.touched_nodes.capacity() > MAX_VEC_CAP {
+            self.touched_nodes = Vec::new();
+        }
+        if self.dedup_rows.capacity() > MAX_MAP_CAP {
+            self.dedup_rows = hashbrown::HashTable::new();
+        }
+        if self.dedup_1.capacity() > MAX_MAP_CAP {
+            self.dedup_1 = FxHashSet::default();
+        }
+        if self.dedup_2.capacity() > MAX_MAP_CAP {
+            self.dedup_2 = FxHashSet::default();
+        }
+        if self.dedup_3.capacity() > MAX_MAP_CAP {
+            self.dedup_3 = FxHashSet::default();
+        }
+        for ix in &mut self.indexes {
+            if ix.map.capacity() > MAX_MAP_CAP {
+                ix.map = FxHashMap::default();
+            }
+        }
+        if self.agg_indexes.capacity() > 64 {
+            self.agg_indexes = FxHashMap::default();
+        }
+    }
+
     #[inline]
     pub fn is_node_overflow(&self) -> bool {
         self.node_overflow
@@ -316,6 +415,9 @@ impl RelStore {
 
     #[inline]
     pub fn len(&self) -> usize {
+        if let Some(g) = &self.shared_global {
+            return g.store.len();
+        }
         match self.kind {
             StoreKind::NodeBits => self.node_list.len(),
             _ if self.width == 0 => usize::from(self.has_empty_row),
@@ -487,6 +589,114 @@ impl RelStore {
         }
         self.rows.extend_from_slice(row);
         true
+    }
+
+    /// Fast exact-membership check for 2-column relations (`bound_in(s, x)`, etc.) avoiding slice setup.
+    #[inline]
+    pub fn contains_2(&self, a: i64, b: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            if self.node_overflow {
+                let mut h = FxBuildHasher.build_hasher();
+                h.write_i64(a);
+                h.write_i64(b);
+                let hash = h.finish();
+                return self.dedup_rows.find(hash, |&id| {
+                    let base = id as usize * 2;
+                    self.rows[base] == a && self.rows[base + 1] == b
+                }).is_some();
+            }
+            let n = a as usize;
+            if n >= self.head_by_node.len() {
+                return false;
+            }
+            let mut cur = self.head_by_node[n];
+            while cur != NO_ROW {
+                if self.rows[cur as usize * 2 + 1] == b {
+                    return true;
+                }
+                cur = self.next_row[cur as usize];
+            }
+            return false;
+        }
+        self.dedup_2.contains(&(a, b))
+    }
+
+    /// Fast specialized 2-column insert (hot path for `nameref`, `wstart_tape`, `wstart`, `def_outside`, etc.).
+    #[inline]
+    pub fn insert_2(&mut self, a: i64, b: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            let n = a as usize;
+            if n < self.doc_nodes {
+                if self.head_by_node.len() < self.doc_nodes {
+                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                }
+                if !self.node_overflow {
+                    let mut cur = self.head_by_node[n];
+                    let mut steps = 0usize;
+                    while cur != NO_ROW {
+                        if self.rows[cur as usize * 2 + 1] == b {
+                            return false;
+                        }
+                        steps += 1;
+                        cur = self.next_row[cur as usize];
+                    }
+                    let row_id = (self.rows.len() / 2) as u32;
+                    self.rows.push(a);
+                    self.rows.push(b);
+                    let prev = self.head_by_node[n];
+                    if prev == NO_ROW {
+                        self.touched_nodes.push(n as u32);
+                    }
+                    self.next_row.push(prev);
+                    self.head_by_node[n] = row_id;
+                    if steps >= NODE_CHAIN_OVERFLOW {
+                        self.promote_node_dedup();
+                    }
+                    return true;
+                }
+            }
+        }
+        self.insert(&[a, b])
+    }
+
+    /// Fast specialized 3-column insert (hot path for `walk`, `look`, `rf_bind`, etc.).
+    #[inline]
+    pub fn insert_3(&mut self, a: i64, b: i64, c: i64) -> bool {
+        if self.kind == StoreKind::NodeIndexed {
+            let n = a as usize;
+            if n < self.doc_nodes {
+                if self.head_by_node.len() < self.doc_nodes {
+                    self.head_by_node.resize(self.doc_nodes, NO_ROW);
+                }
+                if !self.node_overflow {
+                    let mut cur = self.head_by_node[n];
+                    let mut steps = 0usize;
+                    while cur != NO_ROW {
+                        let base = cur as usize * 3;
+                        if self.rows[base + 1] == b && self.rows[base + 2] == c {
+                            return false;
+                        }
+                        steps += 1;
+                        cur = self.next_row[cur as usize];
+                    }
+                    let row_id = (self.rows.len() / 3) as u32;
+                    self.rows.push(a);
+                    self.rows.push(b);
+                    self.rows.push(c);
+                    let prev = self.head_by_node[n];
+                    if prev == NO_ROW {
+                        self.touched_nodes.push(n as u32);
+                    }
+                    self.next_row.push(prev);
+                    self.head_by_node[n] = row_id;
+                    if steps >= NODE_CHAIN_OVERFLOW {
+                        self.promote_node_dedup();
+                    }
+                    return true;
+                }
+            }
+        }
+        self.insert(&[a, b, c])
     }
 
     #[inline]

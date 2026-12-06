@@ -670,7 +670,13 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
     use rerail_ukl_vec::rs::Target;
     let write = std::env::var_os("UKL_RS_WRITE").is_some();
     // The operations' modules and the tests' samples, as `ukl-sources` writes them (`ukl::cpu_programs`).
-    for (target, module, group) in [(Target::Neon, "delta", 8), (Target::Avx2, "delta_avx2", 8), (Target::Avx512, "delta_avx512", 16), (Target::Wasm, "delta_wasm", 8)] {
+    for (target, module, group) in [
+        (Target::Neon, "delta", 8),
+        (Target::Sve2, "delta_sve2", 8),
+        (Target::Avx2, "delta_avx2", 8),
+        (Target::Avx512, "delta_avx512", 16),
+        (Target::Wasm, "delta_wasm", 8),
+    ] {
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src")).join(module);
         let programs = rerail_delta_exec::ukl::cpu_programs(group);
         for (_, text) in &programs {

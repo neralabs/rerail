@@ -1506,7 +1506,9 @@ impl PlacementTracker {
 #[derive(Default)]
 pub struct UklConeCache {
     programs: RwLock<HashMap<(u64, usize), Option<Arc<UklConeProgram>>>>,
+    compiled_kernels: RwLock<std::collections::HashSet<(u64, usize)>>,
     orders: RwLock<HashMap<OrderCacheKey, (Weak<Facts>, LocalOrderBlock)>>,
+    pub(crate) view_hash: std::sync::Mutex<Vec<crate::runner::SharedViewHashSlot>>,
     program_hits: AtomicU64,
     order_hits: AtomicU64,
     order_builds: AtomicU64,
@@ -1523,6 +1525,26 @@ impl UklConeCache {
     pub fn shared() -> Arc<Self> {
         static SHARED: OnceLock<Arc<UklConeCache>> = OnceLock::new();
         Arc::clone(SHARED.get_or_init(|| Arc::new(UklConeCache::new())))
+    }
+
+    /// Returns whether the UKL GPU kernel for `(plan_digest, root_pi)` has already been compiled on the device
+    /// (warm cache hit, ~0 ms compile latency vs ~15 ms cold `MTLCompilerService` compile).
+    #[inline]
+    pub fn is_kernel_compiled(&self, plan_digest: u64, root_pi: usize) -> bool {
+        self.compiled_kernels
+            .read()
+            .is_ok_and(|g| g.contains(&(plan_digest, root_pi)))
+    }
+
+    /// Marks `(plan_digest, root_pi)` as compiled on the device so future chunks/strata reuse it at the warm threshold.
+    #[inline]
+    pub fn mark_kernel_compiled(&self, plan_digest: u64, root_pi: usize) {
+        if let Ok(mut g) = self.compiled_kernels.write() {
+            if g.len() > 2048 {
+                g.clear();
+            }
+            g.insert((plan_digest, root_pi));
+        }
     }
 
     /// Lowers `(plan, root_pi)` once per `(plan.digest, root_pi)` and reuses the `Arc<UklConeProgram>` on cache hits.

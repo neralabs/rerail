@@ -1574,7 +1574,7 @@ pub fn run_cone_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, None)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, false, None)
 }
 
 /// Simultaneous Hybrid CPU+GPU scheduler using an explicit [`crate::ukl_cone::UklConeCache`] (for `ClassExecutor`
@@ -1586,7 +1586,7 @@ pub fn run_cone_hybrid_cached<R: RunAt + ?Sized>(
     gpu_fraction: f32,
     cache: &crate::ukl_cone::UklConeCache,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, Some(cache))
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), false, false, Some(cache))
 }
 
 /// Simultaneous Hybrid CPU+GPU scheduler parameterized by a measured/learned `PlacementModel` (B3/C2).
@@ -1598,7 +1598,21 @@ pub fn run_cone_hybrid_with_model<R: RunAt + ?Sized>(
     gpu_fraction_override: Option<f32>,
     model: &PlacementModel,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false, None)
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false, false, None)
+}
+
+/// Like [`run_cone_hybrid_with_model`], using an explicit persistent [`crate::ukl_cone::UklConeCache`] and
+/// optional `honor_work_floor` gating (preventing cold `MTLCompilerService` shader compilation on tiny strata).
+pub fn run_cone_hybrid_with_model_cached<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    jit: &dyn JitRegistry,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
+    honor_work_floor: bool,
+    cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<GpuExecutionReport> {
+    run_cone_hybrid_inner(plan, at, jit, gpu_fraction_override, model, false, honor_work_floor, Some(cache))
 }
 
 /// Like [`run_cone_hybrid`], but forces the general `ConePlan` → UKL (`ukl_cone`) path even when a `BUILT` chain
@@ -1609,7 +1623,7 @@ pub fn run_cone_ukl_hybrid<R: RunAt + ?Sized>(
     jit: &dyn JitRegistry,
     gpu_fraction: f32,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, None)
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, false, None)
 }
 
 /// Like [`run_cone_ukl_hybrid`], using an explicit [`crate::ukl_cone::UklConeCache`] to reuse lowered UKL programs
@@ -1621,17 +1635,28 @@ pub fn run_cone_ukl_hybrid_cached<R: RunAt + ?Sized>(
     gpu_fraction: f32,
     cache: &crate::ukl_cone::UklConeCache,
 ) -> anyhow::Result<GpuExecutionReport> {
-    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, Some(cache))
+    run_cone_hybrid_inner(plan, at, jit, Some(gpu_fraction), &PlacementModel::default(), true, false, Some(cache))
 }
 
 /// Executes a multi-root acyclic cone (`roots.len() > 1`) in ONE batched GPU command buffer via `UklConeWave`,
 /// deduplicating each root's output into its target `LocalRel` and publishing exits. Returns `Ok(None)` if any root
-/// cannot lower to UKL or uses unsupported features (caller falls back cleanly to CPU).
+/// cannot lower to UKL, uses unsupported features, or falls below `min_rows_floor` / `cold_rows_floor`.
 pub fn run_cone_wave_ukl<R: RunAt + ?Sized>(
     plan: &ConePlan,
     roots: &[usize],
     at: &mut R,
     cache: &crate::ukl_cone::UklConeCache,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
+    run_cone_wave_ukl_gated(plan, roots, at, cache, 0, 0)
+}
+
+fn run_cone_wave_ukl_gated<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    roots: &[usize],
+    at: &mut R,
+    cache: &crate::ukl_cone::UklConeCache,
+    min_rows_floor: u64,
+    cold_rows_floor: u64,
 ) -> anyhow::Result<Option<GpuExecutionReport>> {
     let t0 = Instant::now();
     if roots.is_empty() || !plan.gates.is_empty() || !plan.requests.is_empty() {
@@ -1646,6 +1671,22 @@ pub fn run_cone_wave_ukl<R: RunAt + ?Sized>(
     let mut inputs = Vec::with_capacity(plan.inputs.len());
     for s in &plan.inputs {
         inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    if min_rows_floor > 0 || cold_rows_floor > 0 {
+        let mut total_scan: u64 = 0;
+        let mut all_compiled = true;
+        for &pi in roots {
+            if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first() {
+                total_scan = total_scan.saturating_add(inputs[*inp].n as u64);
+            }
+            if !cache.is_kernel_compiled(plan.digest, pi) {
+                all_compiled = false;
+            }
+        }
+        let needed = if all_compiled { min_rows_floor } else { cold_rows_floor.max(min_rows_floor) };
+        if total_scan < needed {
+            return Ok(None);
+        }
     }
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
     let mut preps = Vec::with_capacity(roots.len());
@@ -1669,6 +1710,9 @@ pub fn run_cone_wave_ukl<R: RunAt + ?Sized>(
         wave.push(p, p.default_window);
     }
     let outs = wave.run()?;
+    for &pi in roots {
+        cache.mark_kernel_compiled(plan.digest, pi);
+    }
 
     let (cap, cut) = at.width_limits();
     let mut merged = LocalRels::for_heads(&plan.heads, &plan.first_orders, &plan.producer_writes);
@@ -1730,6 +1774,16 @@ pub fn run_cone_recursive_ukl<R: RunAt + ?Sized>(
     at: &mut R,
     cache: &crate::ukl_cone::UklConeCache,
 ) -> anyhow::Result<Option<GpuExecutionReport>> {
+    run_cone_recursive_ukl_gated(plan, at, cache, 0, 0)
+}
+
+fn run_cone_recursive_ukl_gated<R: RunAt + ?Sized>(
+    plan: &ConePlan,
+    at: &mut R,
+    cache: &crate::ukl_cone::UklConeCache,
+    min_rows_floor: u64,
+    cold_rows_floor: u64,
+) -> anyhow::Result<Option<GpuExecutionReport>> {
     let t0 = Instant::now();
     if !plan.gates.is_empty() || !plan.requests.is_empty() {
         return Ok(None);
@@ -1745,16 +1799,37 @@ pub fn run_cone_recursive_ukl<R: RunAt + ?Sized>(
             return Ok(None);
         }
     }
+
+    let mut inputs = Vec::with_capacity(plan.inputs.len());
+    for s in &plan.inputs {
+        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
+    }
+    if min_rows_floor > 0 || cold_rows_floor > 0 {
+        let mut seed_scan: u64 = 0;
+        let mut all_compiled = true;
+        for &pi in seeds {
+            if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first() {
+                seed_scan = seed_scan.saturating_add(inputs[*inp].n as u64);
+            }
+            if !cache.is_kernel_compiled(plan.digest, pi) {
+                all_compiled = false;
+            }
+        }
+        for &pi in steps {
+            if !cache.is_kernel_compiled(plan.digest, pi) {
+                all_compiled = false;
+            }
+        }
+        let needed = if all_compiled { min_rows_floor } else { cold_rows_floor.max(min_rows_floor) };
+        if seed_scan < needed {
+            return Ok(None);
+        }
+    }
     // Verify all seed & step pipelines lower cleanly to UKL before running.
     for &pi in seeds.iter().chain(steps.iter()) {
         if cache.lower_cached(plan, pi).is_none() {
             return Ok(None);
         }
-    }
-
-    let mut inputs = Vec::with_capacity(plan.inputs.len());
-    for s in &plan.inputs {
-        inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
     }
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
 
@@ -1852,6 +1927,9 @@ pub fn run_cone_recursive_ukl<R: RunAt + ?Sized>(
         append_wave(&step_preps, r_outs, &mut locals);
     }
 
+    for &pi in seeds.iter().chain(steps.iter()) {
+        cache.mark_kernel_compiled(plan.digest, pi);
+    }
     for tbl in locals.capped_heads() {
         at.on_width_cap(&tbl, cap, cut)?;
     }
@@ -1882,8 +1960,14 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     gpu_fraction_override: Option<f32>,
     model: &PlacementModel,
     force_general_ukl: bool,
+    honor_work_floor: bool,
     cache: Option<&crate::ukl_cone::UklConeCache>,
 ) -> anyhow::Result<GpuExecutionReport> {
+    const MIN_GPU_ROWS: u64 = 4_096;
+    const MIN_GPU_WORK: u64 = 25_000;
+    const COLD_UKL_ROWS: u64 = 65_536;
+    const COLD_UKL_WORK: u64 = 250_000;
+
     let t0 = Instant::now();
     let shared_cache;
     let active_cache = match cache {
@@ -1894,38 +1978,94 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
     };
     let want_gpu = gpu_fraction_override.is_none_or(|f| f > 0.0);
+    let (wave_min, wave_cold) = if honor_work_floor && !force_general_ukl {
+        (MIN_GPU_ROWS, COLD_UKL_ROWS)
+    } else {
+        (0, 0)
+    };
     // Recursive cones: stay GPU-resident across delta rounds via `join_classes::device` or general `ukl_cone`!
-    if matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }]) && want_gpu {
-        if !force_general_ukl
-            && let Some(rep) = run_cone_recursive_gpu(plan, at)?
-        {
-            return Ok(rep);
+    // Check scan-row floor BEFORE calling `gpu_available()` so small strata never pay ~140ms Metal cold init!
+    if let [ConeStage::Recursive { seeds, steps, .. }] = plan.stages.as_slice()
+        && want_gpu
+    {
+        let mut rec_scan_ok = wave_min == 0;
+        if !rec_scan_ok {
+            let mut seed_scan: u64 = 0;
+            for &pi in seeds {
+                if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first()
+                    && let Ok(rel) = at.held(&plan.inputs[*inp])
+                {
+                    seed_scan = seed_scan.saturating_add(rel.n as u64);
+                }
+            }
+            rec_scan_ok = seed_scan >= wave_min;
         }
-        let has_dev = if force_general_ukl {
-            rerail_gpu::shared::get().is_some()
-        } else {
-            gpu_available()
-        };
-        if has_dev
-            && let Some(rep) = run_cone_recursive_ukl(plan, at, active_cache)?
-        {
-            return Ok(rep);
+        if rec_scan_ok {
+            if !force_general_ukl
+                && let Some(rep) = run_cone_recursive_gpu(plan, at)?
+            {
+                return Ok(rep);
+            }
+            let all_compiled = seeds
+                .iter()
+                .chain(steps.iter())
+                .all(|&pi| active_cache.is_kernel_compiled(plan.digest, pi));
+            let needed = if all_compiled { wave_min } else { wave_cold.max(wave_min) };
+            let mut seed_scan: u64 = 0;
+            if needed > 0 {
+                for &pi in seeds {
+                    if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first()
+                        && let Ok(rel) = at.held(&plan.inputs[*inp])
+                    {
+                        seed_scan = seed_scan.saturating_add(rel.n as u64);
+                    }
+                }
+            }
+            if seed_scan >= needed {
+                let has_dev = if force_general_ukl {
+                    rerail_gpu::shared::get().is_some()
+                } else {
+                    gpu_available()
+                };
+                if has_dev
+                    && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, wave_cold)?
+                {
+                    return Ok(rep);
+                }
+            }
         }
     }
     // Multi-root single-stage acyclic cones: batch all roots into ONE GPU wave (`UklConeWave`)!
+    // Check scan-row floor BEFORE calling `gpu_available()` so small strata never pay ~140ms Metal cold init!
     if let [ConeStage::Acyclic { roots }] = plan.stages.as_slice()
         && roots.len() > 1
         && want_gpu
     {
-        let has_dev = if force_general_ukl {
-            rerail_gpu::shared::get().is_some()
-        } else {
-            gpu_available()
-        };
-        if has_dev
-            && let Some(rep) = run_cone_wave_ukl(plan, roots, at, active_cache)?
-        {
-            return Ok(rep);
+        let mut wave_ok = wave_min == 0;
+        if !wave_ok {
+            let all_compiled = roots.iter().all(|&pi| active_cache.is_kernel_compiled(plan.digest, pi));
+            let needed = if all_compiled { wave_min } else { wave_cold.max(wave_min) };
+            let mut total_scan: u64 = 0;
+            for &pi in roots {
+                if let Some(OpPlan::Scan { src: ScanSrc::Input(inp), .. }) = plan.pipelines[pi].ops.first()
+                    && let Ok(rel) = at.held(&plan.inputs[*inp])
+                {
+                    total_scan = total_scan.saturating_add(rel.n as u64);
+                }
+            }
+            wave_ok = total_scan >= needed;
+        }
+        if wave_ok {
+            let has_dev = if force_general_ukl {
+                rerail_gpu::shared::get().is_some()
+            } else {
+                gpu_available()
+            };
+            if has_dev
+                && let Some(rep) = run_cone_wave_ukl_gated(plan, roots, at, active_cache, wave_min, wave_cold)?
+            {
+                return Ok(rep);
+            }
         }
     }
     // Single-stage single-root acyclic non-lattice cones (including multi-stage `SinkPlan::Stream` chains fused into
@@ -1952,6 +2092,21 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         return Ok(GpuExecutionReport { wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
     }
 
+    // Fast-path: check root scan cardinality BEFORE binding all inputs or initializing Metal (~140ms cold init)!
+    if honor_work_floor && !force_general_ukl {
+        let scan_rel = at
+            .held(&plan.inputs[*scan_inp])
+            .map_err(|e| anyhow::anyhow!("cone {}: bind {:?}: {e}", plan.name, plan.inputs[*scan_inp]))?;
+        if (scan_rel.n as u64) < MIN_GPU_ROWS {
+            runner::run_cone(plan, at, jit)?;
+            return Ok(GpuExecutionReport {
+                decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: 0, est_gpu_cost: 0 },
+                wall_ns: t0.elapsed().as_nanos() as u64,
+                ..Default::default()
+            });
+        }
+    }
+
     let mut inputs = Vec::with_capacity(plan.inputs.len());
     for s in &plan.inputs {
         inputs.push(at.held(s).map_err(|e| anyhow::anyhow!("cone {}: bind {s:?}: {e}", plan.name))?);
@@ -1959,15 +2114,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     let input_rows: Vec<u32> = inputs.iter().map(|r| r.n as u32).collect();
     let total_rows = input_rows[*scan_inp];
     let descs = plan.plan_descriptors(root_pi, &input_rows);
-    let has_gpu = if force_general_ukl {
-        rerail_gpu::shared::get().is_some()
-    } else {
-        gpu_available()
-    };
-    let decision = match gpu_fraction_override {
-        Some(f) if *model == PlacementModel::default() => choose_placement(&descs, total_rows, has_gpu, f),
-        other => choose_placement_with(&descs, total_rows, has_gpu, other, model),
-    };
     let total_work_units: u64 = {
         let mut cr = u64::from(total_rows);
         let mut wu = 0u64;
@@ -1980,13 +2126,37 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
         wu
     };
+    if honor_work_floor && !force_general_ukl && total_work_units < MIN_GPU_WORK {
+        let tc0 = Instant::now();
+        runner::run_cone(plan, at, jit)?;
+        let cpu_ns = tc0.elapsed().as_nanos() as u64;
+        active_cache.placement_tracker().record_cpu(total_work_units, cpu_ns);
+        return Ok(GpuExecutionReport {
+            decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: 0, est_gpu_cost: 0 },
+            wall_ns: t0.elapsed().as_nanos() as u64,
+            ..Default::default()
+        });
+    }
+    let has_gpu = if force_general_ukl {
+        rerail_gpu::shared::get().is_some()
+    } else {
+        gpu_available()
+    };
+    let decision = match gpu_fraction_override {
+        Some(f) if *model == PlacementModel::default() => choose_placement(&descs, total_rows, has_gpu, f),
+        other => choose_placement_with(&descs, total_rows, has_gpu, other, model),
+    };
 
     if decision.target == PLACEMENT_CPU {
         let tc0 = Instant::now();
         runner::run_cone(plan, at, jit)?;
         let cpu_ns = tc0.elapsed().as_nanos() as u64;
         active_cache.placement_tracker().record_cpu(total_work_units, cpu_ns);
-        return Ok(GpuExecutionReport { decision, wall_ns: t0.elapsed().as_nanos() as u64, ..Default::default() });
+        return Ok(GpuExecutionReport {
+            decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, ..decision },
+            wall_ns: t0.elapsed().as_nanos() as u64,
+            ..Default::default()
+        });
     }
 
     // Prepare frozen shared blocks & build/reuse in-block hash indexes (on GPU in 100% GPU mode via
@@ -1994,10 +2164,18 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     // concurrent CPU+GPU reads!
     let gpu_only = decision.target == PLACEMENT_GPU;
     let mut input_orders: Vec<Vec<rerail_exec::local::LocalOrder>> = vec![Vec::new(); inputs.len()];
+    let mut used_general_ukl = false;
     let backend_plan = if !force_general_ukl {
         if let Some(p) = prepare_gpu_pipeline_with(plan, root_pi, &inputs, gpu_only)? {
             Some(GpuBackendPlan::Built(p))
+        } else if honor_work_floor
+            && !active_cache.is_kernel_compiled(plan.digest, root_pi)
+            && total_work_units < COLD_UKL_WORK
+        {
+            // Avoid ~15ms cold `MTLCompilerService` shader compilation when CPU AOT / JIT finishes in < 1ms.
+            None
         } else {
+            used_general_ukl = true;
             crate::ukl_cone::prepare_ukl_cone_cached(
                 plan,
                 root_pi,
@@ -2010,6 +2188,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             .map(GpuBackendPlan::GeneralUkl)
         }
     } else {
+        used_general_ukl = true;
         crate::ukl_cone::prepare_ukl_cone_cached(
             plan,
             root_pi,
@@ -2064,6 +2243,9 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             ..Default::default()
         });
     };
+    if used_general_ukl {
+        active_cache.mark_kernel_compiled(plan.digest, root_pi);
+    }
 
     let gpu_rows = gout.rows;
     let mut cpu_rows = 0u32;

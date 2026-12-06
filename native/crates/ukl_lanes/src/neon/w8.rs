@@ -1094,18 +1094,20 @@ unsafe extern "C" fn stgf_u64_c(b: *mut u8, ix0: uint32x4_t, ix1: uint32x4_t, s:
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
 pub static NO_LANE: [u8; 4096] = [0; 4096];
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, `NO_LANE`'s.
 #[inline(always)]
 pub unsafe fn addrs(lo: R<2>, hi: R<2>, k: R<2>) -> [usize; 8] {
-	let (l, h, b) = (words2(lo), words2(hi), bits(&k));
-	if b == 0 {
-		return [NO_LANE.as_ptr() as usize; 8];
-	}
-	let f = b.trailing_zeros() as usize % 8;
+	let z = vdupq_n_u64(NO_LANE.as_ptr() as u64);
 	let mut a = [0usize; 8];
-	for j in 0..8 {
-		let i = if b >> j & 1 != 0 { j } else { f };
-		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	for r in 0..2 {
+		let (v0, m0) = (vzip1q_u32(lo[r], hi[r]), vzip1q_u32(k[r], k[r]));
+		let (v1, m1) = (vzip2q_u32(lo[r], hi[r]), vzip2q_u32(k[r], k[r]));
+		let v0 = vbslq_u64(vreinterpretq_u64_u32(m0), vreinterpretq_u64_u32(v0), z);
+		let v1 = vbslq_u64(vreinterpretq_u64_u32(m1), vreinterpretq_u64_u32(v1), z);
+		a[4 * r] = vgetq_lane_u64::<0>(v0) as usize;
+		a[4 * r + 1] = vgetq_lane_u64::<1>(v0) as usize;
+		a[4 * r + 2] = vgetq_lane_u64::<0>(v1) as usize;
+		a[4 * r + 3] = vgetq_lane_u64::<1>(v1) as usize;
 	}
 	a
 }
@@ -1118,10 +1120,11 @@ pub unsafe fn addrs_w(a: R<4>, k: R<2>) -> [usize; 8] {
 pub unsafe fn bsl_w(k: R<2>, a: R<4>, b: R<4>) -> R<4> {
 	R(core::array::from_fn(|r| vbslq_u32(k[r % 2], a[r], b[r])))
 }
-/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.
+/// Each lane's 64-bit values' sum, difference, product, shifts, order and equality, of their halves.
 #[inline(always)]
 pub unsafe fn add64(a: R<4>, b: R<4>) -> R<4> {
-	R(core::array::from_fn(|r| if r < 2 { vaddq_u32(a[r], b[r]) } else { vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - 2], b[r - 2]), a[r - 2])) }))
+	let lo: R<2> = R(core::array::from_fn(|r| vaddq_u32(a[r], b[r])));
+	R(core::array::from_fn(|r| if r < 2 { lo[r] } else { vadcq_u32(a[r], b[r], vcltq_u32(lo[r - 2], a[r - 2])) }))
 }
 #[inline(always)]
 pub unsafe fn sub64(a: R<4>, b: R<4>) -> R<4> {
@@ -1129,21 +1132,35 @@ pub unsafe fn sub64(a: R<4>, b: R<4>) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn mul64(a: R<4>, b: R<4>) -> R<4> {
-	R(core::array::from_fn(|r| if r < 2 { vmulq_u32(a[r], b[r]) } else { vmlaq_u32(vmlaq_u32(vmulhiq_u32(a[r - 2], b[r - 2]), a[r - 2], b[r]), b[r - 2], a[r]) }))
+	let mut out = Z4;
+	for r in 0..2 {
+		let p0 = vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a[r]), vget_low_u32(b[r])));
+		let p1 = vreinterpretq_u32_u64(vmull_high_u32(a[r], b[r]));
+		out[r] = vuzp1q_u32(p0, p1);
+		out[r + 2] = vmlaq_u32(vmlaq_u32(vuzp2q_u32(p0, p1), a[r], b[r + 2]), b[r], a[r + 2]);
+	}
+	out
 }
 #[inline(always)]
 pub unsafe fn shl64(a: R<4>, c: u32) -> R<4> {
-	let (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));
-	R(core::array::from_fn(|r| if r < 2 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 2], d)) }))
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return R(core::array::from_fn(|r| if r < 2 { Z } else { a[r - 2] })); }
+	let (s, d) = (vdupq_n_s32(c as i32), vdupq_n_s32(c as i32 - 32));
+	R(core::array::from_fn(|r| if r < 2 { vshlq_u32(a[r], s) } else { vorrq_u32(vshlq_u32(a[r], s), vshlq_u32(a[r - 2], d)) }))
 }
 #[inline(always)]
 pub unsafe fn shr64(a: R<4>, c: u32) -> R<4> {
-	let (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return R(core::array::from_fn(|r| if r < 2 { a[r + 2] } else { Z })); }
+	let (n, u) = (vdupq_n_s32(-(c as i32)), vdupq_n_s32(32 - c as i32));
 	R(core::array::from_fn(|r| if r < 2 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 2], u)) } else { vshlq_u32(a[r], n) }))
 }
 #[inline(always)]
 pub unsafe fn sar64(a: R<4>, c: u32) -> R<4> {
 	let c = c & 63;
+	if c == 0 { return a; }
 	let sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));
 	if c >= 32 {
 		return R(core::array::from_fn(|r| if r < 2 { sr(a[r + 2], c as i32 - 32) } else { sr(a[r], 31) }));

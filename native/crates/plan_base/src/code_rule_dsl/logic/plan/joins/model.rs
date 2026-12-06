@@ -187,4 +187,8 @@ impl super::Pricer for ModelPricer {
                 .collect(),
         )
     }
+
+    fn flat_residual_forest(&self) -> Option<std::sync::Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>> {
+        self.model.flat_residual_forest()
+    }
 }

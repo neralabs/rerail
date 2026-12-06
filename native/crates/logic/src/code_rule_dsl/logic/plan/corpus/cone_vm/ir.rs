@@ -67,6 +67,10 @@ pub struct ExternalRead {
     /// First `ColType::Node` column index (if any) so node-keyed external inputs (e.g. `proven_type`, `str`)
     /// can be partitioned in O(rows) via `Batch::cell_at` into `ByDocIdx`!
     pub node_col: Option<usize>,
+    /// `ColType::Sym` column index proven to equal `doc(_, p, _)` on every read of this external in the cone
+    /// (e.g. `py_names__reads_at(p, m)` / `py_names__asked_at(p, k)`), enabling O(1)-memory path filtering on
+    /// small incremental edit chunks instead of materializing a full-corpus `SharedGlobalRel`.
+    pub path_col: Option<usize>,
 }
 
 /// Operand referencing either a register slot or a compile-time constant (`Int` or pre-interned `Sym` ID).
@@ -232,6 +236,10 @@ pub enum Op {
     },
     /// Test `kind(node_reg, kind_id)` in O(1).
     CheckKind { node_reg: u8, kind_id: u16, neg: bool },
+    /// Fused `kind(node_reg, k), S(k)` -> O(1) bitmask membership check `tape.in_ks(node_reg, ks)` (zero string intern!).
+    CheckInKs { node_reg: u8, ks: usize },
+    /// Fused unbound `kind(node_reg, k), S(k)` -> scans ONLY `by_kind_buf` for each `kind_id` in `S`.
+    ScanInKs { kind_ids: Vec<u16>, node_reg: u8 },
     /// Read/check `kind(node_reg, kind_sym)` where `kind_sym` is a variable (uses `tape.kind_name`).
     ReadKindSym { node_reg: u8, sym_bind: ColBind },
     /// Read/check `node(d, node_reg, k, start, stop)` when `node_reg` is already bound (O(1) array loads).
@@ -245,9 +253,10 @@ pub enum Op {
     /// `node_order(node_reg, ord_bind)` -> O(1) `(doc_key << 32) | order(node_reg)`.
     NodeOrder { node_reg: u8, ord_bind: ColBind },
     /// Virtual inlined `start(n, s)` / `rf_start(n, s)` when `n` is bound (O(1) load `tape.start[n]`).
-    NodeStart { node_reg: u8, start_bind: ColBind },
+    /// `max_doc_lt` (`i64::MAX` when unbounded) and `require_host` preserve `@doc(n) < C` / `!guest_of` guards!
+    NodeStart { node_reg: u8, start_bind: ColBind, max_doc_lt: i64, require_host: bool },
     /// Virtual inlined `start(n, s)` when `n` is unbound (scans `0..tape.n`).
-    ScanNodeStart { node_bind: ColBind, start_bind: ColBind },
+    ScanNodeStart { node_bind: ColBind, start_bind: ColBind, max_doc_lt: i64, require_host: bool },
     /// `docof(node_reg, doc_bind)` -> O(1) bind/check `tape.file_key`.
     DocOfNode { doc_bind: ColBind },
     /// `!guest_of(n, _)` -> O(1) check `!tape.is_guest` (no external `guest_of` read needed!).
@@ -377,6 +386,8 @@ pub enum Op {
 pub struct RulePlan {
     pub head_rel: usize,
     pub head_args: Vec<Expr>,
+    /// Fast path when every head arg is a simple `Reg` or `Const` (95%+ of rules): avoids `eval_expr` per row!
+    pub head_fast: Option<Vec<RegOrConst>>,
     pub n_regs: usize,
     /// Non-recursive (or seed) execution plan.
     pub ops: Vec<Op>,
@@ -456,6 +467,24 @@ pub struct CompiledCone {
     /// so patterns from external relations (e.g. `references_include`'s 89 globs) compile ONCE per `CompiledCone`
     /// instead of once per rayon shard × 65 chunks!
     pub dyn_matchers: std::sync::RwLock<FxHashMap<(u8, String), Option<CompiledMatcher>>>,
+    /// Cross-batch single-flight cache of read-only `SharedGlobalRel`s (at most 1 live entry per `rel_id`).
+    pub(super) global_cache: std::sync::Mutex<Vec<super::exec::GlobalCacheSlot>>,
+    /// Reusable pool of `WorkerState`s avoiding per-chunk `RelStore` / `DocTapeBuf` / `KeyIndex` churn.
+    pub(super) worker_pool: std::sync::Mutex<Vec<super::exec::WorkerState>>,
     /// Cross-batch / cross-worker cache of decoded `CodeTable` metadata keyed by `(code_table_key, tag)`.
     pub code_tables: std::sync::RwLock<Vec<((usize, u8), Arc<super::tape::CachedCodeTable>)>>,
+}
+
+impl CompiledCone {
+    /// Releases idle pooled `WorkerState` buffers and prunes `global_cache` entries whose backing `VtabSource`
+    /// has been dropped (called between phases/runs so prior phases do not pin peak worker/global memory).
+    pub fn release_caches(&self) {
+        if let Ok(mut pool) = self.worker_pool.lock() {
+            pool.clear();
+            pool.shrink_to_fit();
+        }
+        if let Ok(mut cache) = self.global_cache.lock() {
+            cache.retain(|slot| slot.is_source_alive());
+        }
+    }
 }

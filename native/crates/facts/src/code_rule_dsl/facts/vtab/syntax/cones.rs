@@ -208,6 +208,15 @@ fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str], calle
         }
     }
     let key = format!("{} {}", e.name(), mine.join(" "));
+    // Content-addressed `auto.*` cones are unique to one program/phase and deduplicated per batch via
+    // `Batch::cone_value`; keeping them in the process-wide `HELD` table pins multi-GB `ConeValue`s across
+    // phases with ~0% cross-phase reuse and hashes millions of global phase-export rows per chunk.
+    if e.name().starts_with("auto.") {
+        return call.batch.cone_value(&key, || {
+            let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
+            e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
+        });
+    }
     call.batch.cone_value(&key, || held(e, call.batch, &mine, &reads, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
         e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
@@ -227,7 +236,7 @@ struct Held {
 
 /// The values kept, at most `HELD_MAX`, the least lately used dropped first.
 static HELD: std::sync::Mutex<(Vec<Held>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
-const HELD_MAX: usize = 4096;
+const HELD_MAX: usize = 256;
 
 /// `e`'s value over `batch`'s documents with reads `names` (`reads`' rows), kept for the run: each program the stage cut
 /// makes runs over its own batches, and a stage holding part of an executor's cone made the value again (python.refs

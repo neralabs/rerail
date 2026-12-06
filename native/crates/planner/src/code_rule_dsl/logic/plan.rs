@@ -1366,14 +1366,31 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        let (n, live) = {
-            let _span = super::profile::span(|| "form rows: held".to_owned());
-            let need_sketches = !self.unread_exits.contains(rel);
-            component::retain_cells_live_opt(self.db, rel, out.cells, vec![b'i'; width], need_sketches)?
+        let is_read = {
+            let v = &self.versions.placed(self.version).v;
+            v.rel(rel).is_some_and(|rid| {
+                v.rules().any(|r| r.reads().any(|a| a.rel() == rid))
+                    || self.fields().natives().iter().any(|n| n.reads.contains(&rid))
+            })
         };
-        self.native_rels.insert(rel.to_owned());
-        let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
-        live_stats(&mut self.model, rel, live);
+        let n = if is_read {
+            let (n, live) = {
+                let _span = super::profile::span(|| "form rows: held".to_owned());
+                let need_sketches = !self.unread_exits.contains(rel);
+                component::retain_cells_live_opt(self.db, rel, out.cells, vec![b'i'; width], need_sketches)?
+            };
+            self.native_rels.insert(rel.to_owned());
+            let live = rerail_blocks::maps::long(|| LiveRel::of_native(live));
+            live_stats(&mut self.model, rel, live);
+            n
+        } else {
+            let n = {
+                let _span = super::profile::span(|| "form rows: held".to_owned());
+                component::retain_cells_count(self.db, rel, out.cells, vec![b'i'; width])?
+            };
+            self.native_rels.insert(rel.to_owned());
+            n
+        };
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
         super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
         Ok(n)
@@ -4093,6 +4110,38 @@ impl<'a> Run<'a, '_> {
             input_held.push(r.clone());
         }
         let release = |given: &[String]| super::native::component::take_versions(self.db, given);
+        // Estimate candidate rows for rechecks across all changed reads (both changed base inputs in `ins`
+        // and changed derived relations in `moved`): positive reads' removals (`Minus`), negated reads' additions
+        // (`Plus`), and aggregates' both sides. Previously summing `ins` alone left `recheck_rows = 1.0` whenever
+        // a cross-file stratum's removals came from derived reads (e.g. `py_names` round-2 `asks_at`).
+        let stratum_recheck_rows: f64 = moved
+            .iter()
+            .map(|rel| {
+                let (gone, added) = match ins.get(rel) {
+                    Some(([_, mi, pl, _], _)) => (mi.len(), pl.len()),
+                    None => held(rel).map_or((0, 0), |x| {
+                        (
+                            x.version_ids(super::native::component::Ver::Minus).map_or(0, |v| v.len()),
+                            x.version_ids(super::native::component::Ver::Plus).map_or(0, |v| v.len()),
+                        )
+                    }),
+                };
+                let pos = bodies.iter().any(|b| {
+                    (0..b.len()).any(|k| {
+                        matches!(b.view(k), Lit::Atom(a) if !a.neg() && b.rel(a) == rel.as_str())
+                            || matches!(b.view(k), Lit::Agg { atom: a, .. } if b.rel(a) == rel.as_str())
+                    })
+                });
+                let neg = bodies.iter().any(|b| {
+                    (0..b.len()).any(|k| {
+                        matches!(b.view(k), Lit::Atom(a) if a.neg() && b.rel(a) == rel.as_str())
+                            || matches!(b.view(k), Lit::Agg { atom: a, .. } if b.rel(a) == rel.as_str())
+                    })
+                });
+                usize::from(pos) * gone + usize::from(neg) * added
+            })
+            .sum::<usize>()
+            .max(1) as f64;
         for (bi, b) in bodies.iter().enumerate() {
             let head_i = ri[vs.head_at(rules[bi])];
             // The items of `spec` made for literal `at` of the plan `order` (`JoinSpec::from`: its step).
@@ -4359,7 +4408,7 @@ impl<'a> Run<'a, '_> {
             // rule's own order: correct with the head bound too, its binds then tests (0364 R7 counts it).
             let bound = b.with_head_bound();
             // Its candidates, about: the rows its stratum's changed reads lost (`Stats::recheck_rows`).
-            self.model.stats.recheck_rows = ins.values().map(|(v, _)| v[1].len()).sum::<usize>().max(1) as f64;
+            self.model.stats.recheck_rows = stratum_recheck_rows;
             self.model.late(pf, &bound, None, false)?;
             plan_site("the maintain mode's recheck");
             let mut recheck_shown = String::new();
@@ -4548,8 +4597,11 @@ impl<'a> Run<'a, '_> {
             Ok(Specced::Ended(false)) => Ok(Native::Declined),
             Ok(Specced::Made(mut s)) => {
                 let joins = std::mem::take(&mut s.joins);
-                let ce_mode = rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok();
-                let nonrec_default = ce_mode.is_none()
+                let ce_mode = (!class_run::cone_capture_on())
+                    .then(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok())
+                    .flatten();
+                let nonrec_default = !class_run::cone_capture_on()
+                    && ce_mode.is_none()
                     && s.probes.is_empty()
                     && s.ngates == 0
                     && !s.sql_probe.iter().any(|p| *p);
@@ -5226,8 +5278,18 @@ impl<'a> Run<'a, '_> {
         plan_site("a stratum's seed");
         let seed_lines: Vec<(&Body<'_>, Option<usize>)> = seed_bodies.iter().map(|b| (b, None)).collect();
         let mut ahead = self.model.plan_ahead(pf, &seed_lines);
-        let mut gpu_seed_orders = if class_run::gpu_plan_on() {
-            class_run::plan_stratum_gpu(&self.model, &seed_lines)
+        let mut gpu_seed_orders: HashMap<_, Vec<Step>> = if class_run::gpu_plan_on() {
+            let un_planned: Vec<(usize, (&Body<'_>, Option<usize>))> = seed_lines
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(b, f))| !ahead.contains_key(&line_id(b, f)))
+                .map(|(idx, &line)| (idx, line))
+                .collect();
+            let batch_lines: Vec<(&Body<'_>, Option<usize>)> = un_planned.iter().map(|&(_, l)| l).collect();
+            class_run::plan_stratum_gpu(&self.model, &batch_lines)
+                .into_iter()
+                .filter_map(|(bi, steps)| un_planned.get(bi).map(|&(orig_si, _)| (orig_si, steps)))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -5240,11 +5302,6 @@ impl<'a> Run<'a, '_> {
                 Some(got) => got,
                 None => {
                     if let Some(gpu_steps) = gpu_seed_orders.remove(&si)
-                        && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
-                    {
-                        priced
-                    } else if class_run::gpu_plan_on()
-                        && let Some(gpu_steps) = class_run::plan_body_gpu(&self.model, b, None)
                         && let Ok(priced) = self.model.plan_inner(pf, b, None, Some(&gpu_steps), profiling)
                     {
                         priced
@@ -5402,9 +5459,14 @@ impl<'a> Run<'a, '_> {
         self.heavy_for(rules.iter().copied(), false, None);
         let mut ahead = self.model.plan_ahead(pf, &round);
         let mut gpu_round_orders: HashMap<_, Vec<Step>> = if class_run::gpu_plan_on() {
-            class_run::plan_stratum_gpu(&self.model, &round)
+            let un_planned: Vec<(&Body<'_>, Option<usize>)> = round
+                .iter()
+                .copied()
+                .filter(|&(b, f)| !ahead.contains_key(&line_id(b, f)))
+                .collect();
+            class_run::plan_stratum_gpu(&self.model, &un_planned)
                 .into_iter()
-                .filter_map(|(idx, steps)| round.get(idx).map(|&(b, f)| (line_id(b, f), steps)))
+                .filter_map(|(idx, steps)| un_planned.get(idx).map(|&(b, f)| (line_id(b, f), steps)))
                 .collect()
         } else {
             HashMap::new()
