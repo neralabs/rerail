@@ -6,13 +6,19 @@
  *
  * Engine packages are not rewritten: core pins each at its own exact version, so no tag selects them.
  *
+ * Given a local build (local-build.ts), it also serves the build's packages as npmjs would once they are published to
+ * `next`: each one's version in its packument, its tarball, and the key its signature verifies with among npmjs's own.
+ * Everything else is still npmjs's.
+ *
  * A journey can make it misbehave as npm sees a registry misbehave ({@link RegistryFault}), and reads the requests it
  * received, with when each came and when its answer ended.
  */
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
+import { createReadStream } from "node:fs";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+import { tarballPath, withBuildKey, withBuildVersion, type BuildPackage, type LocalBuild, type PackumentDocument } from "./local-build.js";
 
 /**
  * How the registry misbehaves, for every request it receives from then on:
@@ -57,10 +63,33 @@ const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-connection", "tr
 /** A package name as npm writes it in a path: `name`, or `@scope/name`. */
 const PACKAGE_NAME = /^(@[^/]+\/)?[^/@][^/]*$/u;
 
+/** Where a registry lists the keys it signs its packages with. */
+const KEYS_PATH = "/-/npm/v1/keys";
+
+/** The path a request names, decoded, without its query. */
+function requestPath(url: string): string {
+  return decodeURIComponent(url.split("?")[0] ?? "");
+}
+
 /** The package a packument request names (`/@scope%2fname`, `/@scope/name` or `/name`), or undefined for any other request. */
 function packumentName(method: string | undefined, url: string): string | undefined {
-  const path = decodeURIComponent((url.split("?")[0] ?? "").slice(1));
+  const path = requestPath(url).slice(1);
   return method === "GET" && PACKAGE_NAME.test(path) && !path.startsWith("-/") ? path : undefined;
+}
+
+/** `document` with `latest` naming `version`, which the packument must hold. */
+function withLatest(document: PackumentDocument, name: string, version: string): PackumentDocument {
+  if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make latest`);
+  return { ...document, "dist-tags": { ...document["dist-tags"], latest: version } };
+}
+
+/**
+ * A change to the JSON the upstream answers a request with. `absentOk` says the upstream may have no such document
+ * (404), and the change then starts from none: a package of a local build that npmjs has never held.
+ */
+interface Rewrite {
+  change(document: PackumentDocument | undefined): object;
+  absentOk: boolean;
 }
 
 function decompress(body: Buffer, encoding: string | undefined): Buffer {
@@ -96,9 +125,51 @@ function forwardedHeaders(headers: IncomingHttpHeaders, host: string, rewriting:
   return kept;
 }
 
-/** Starts the registry on a free local port. `upstream` is the registry it forwards to (default npmjs). */
-export async function startCandidateRegistry(options: { upstream?: string } = {}): Promise<CandidateRegistry> {
+/** The headers of the upstream's `answer` that are passed on: all but the hop-by-hop ones. */
+function answerHeaders(answer: IncomingMessage): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = {};
+  for (const [header, value] of Object.entries(answer.headers)) if (!HOP_HEADERS.has(header)) headers[header] = value;
+  return headers;
+}
+
+/** `headers` for the rewritten `body`; `absent` says the upstream had no document, so no JSON content type to keep. */
+function rewrittenHeaders(headers: OutgoingHttpHeaders, body: Buffer, absent: boolean): OutgoingHttpHeaders {
+  const kept = { ...headers };
+  // The body changed: its length, encoding and entity tag no longer describe it.
+  delete kept["content-encoding"];
+  delete kept.etag;
+  delete kept["last-modified"];
+  // Never cached: the next `setLatest` must show on npm's next request.
+  kept["cache-control"] = "no-cache, no-store";
+  kept["content-length"] = body.length;
+  if (absent) kept["content-type"] = "application/json";
+  return kept;
+}
+
+/**
+ * What the registry answers in place of the upstream's `answer`, whose body is `raw`: the document changed by
+ * `rewrite`, or the answer as it came when it is no document (an error, or a 404 the rewrite does not allow).
+ */
+function rewrittenAnswer(answer: IncomingMessage, raw: Buffer, rewrite: Rewrite): { status: number; headers: OutgoingHttpHeaders; body: Buffer } {
+  const status = answer.statusCode ?? 502;
+  const headers = answerHeaders(answer);
+  const absent = status === 404 && rewrite.absentOk;
+  if (status !== 200 && !absent) return { status, headers, body: raw };
+  const document = absent ? undefined : (JSON.parse(decompress(raw, answer.headers["content-encoding"]).toString("utf8")) as PackumentDocument);
+  const body = Buffer.from(JSON.stringify(rewrite.change(document)));
+  return { status: 200, headers: rewrittenHeaders(headers, body, absent), body };
+}
+
+/**
+ * Starts the registry on a free local port. `upstream` is the registry it forwards to (default npmjs), and `build` a
+ * local build whose packages it serves too.
+ */
+export async function startCandidateRegistry(options: { upstream?: string; build?: LocalBuild | undefined } = {}): Promise<CandidateRegistry> {
   const upstream = new URL(options.upstream ?? NPMJS);
+  const build = options.build;
+  const built = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [each.name, each]));
+  const tarballs = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [tarballPath(each), each]));
+  const builtAt = build?.indexedAt ?? "";
   const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
   const latest = new Map<string, string>();
   const sockets = new Set<import("node:net").Socket>();
@@ -111,8 +182,8 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
     else response.writeHead(502, { "content-type": "text/plain" }).end(`candidate registry: ${message}`);
   }
 
-  /** The upstream's answer to `incoming`, with its body whole in memory; for a packument we rewrite. */
-  function packument(incoming: IncomingMessage, response: ServerResponse, name: string, version: string): void {
+  /** The upstream's JSON answer to `incoming`, with its body whole in memory, changed by `rewrite` and sent whole. */
+  function rewritten(incoming: IncomingMessage, response: ServerResponse, rewrite: Rewrite): void {
     const upstreamRequest = send(
       { protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port, method: "GET", path: incoming.url ?? "/", headers: forwardedHeaders(incoming.headers, upstream.host, true) },
       (answer) => {
@@ -121,25 +192,8 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
         answer.on("error", (error) => fail(response, error));
         answer.on("end", () => {
           try {
-            const raw = Buffer.concat(chunks);
-            const headers: OutgoingHttpHeaders = {};
-            for (const [header, value] of Object.entries(answer.headers)) if (!HOP_HEADERS.has(header)) headers[header] = value;
-            if (answer.statusCode !== 200) {
-              response.writeHead(answer.statusCode ?? 502, headers).end(raw);
-              return;
-            }
-            const document = JSON.parse(decompress(raw, answer.headers["content-encoding"]).toString("utf8")) as { "dist-tags"?: Record<string, string>; versions?: Record<string, unknown> };
-            if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make latest`);
-            document["dist-tags"] = { ...document["dist-tags"], latest: version };
-            const body = Buffer.from(JSON.stringify(document));
-            // The body changed: its length, encoding and entity tag no longer describe it.
-            delete headers["content-encoding"];
-            delete headers.etag;
-            delete headers["last-modified"];
-            // Never cached: the next `setLatest` must show on npm's next request.
-            headers["cache-control"] = "no-cache, no-store";
-            headers["content-length"] = body.length;
-            response.writeHead(200, headers).end(body);
+            const { status, headers, body } = rewrittenAnswer(answer, Buffer.concat(chunks), rewrite);
+            response.writeHead(status, headers).end(body);
           } catch (error) {
             fail(response, error);
           }
@@ -155,9 +209,7 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
     const upstreamRequest = send(
       { protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port, method: incoming.method, path: incoming.url ?? "/", headers: forwardedHeaders(incoming.headers, upstream.host, false) },
       (answer) => {
-        const headers: OutgoingHttpHeaders = {};
-        for (const [header, value] of Object.entries(answer.headers)) if (!HOP_HEADERS.has(header)) headers[header] = value;
-        response.writeHead(answer.statusCode ?? 502, headers);
+        response.writeHead(answer.statusCode ?? 502, answerHeaders(answer));
         answer.pipe(response);
         answer.on("error", () => response.destroy());
       },
@@ -166,11 +218,43 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
     incoming.pipe(upstreamRequest);
   }
 
+  /** The change to the packument of `name`: the build's version of it added, then `latest` set, where either applies. */
+  function packumentRewrite(name: string): Rewrite | undefined {
+    const own = built.get(name);
+    const version = latest.get(name);
+    if (own === undefined && version === undefined) return undefined;
+    return {
+      absentOk: own !== undefined,
+      change(document) {
+        const held = own === undefined ? (document ?? {}) : withBuildVersion(document, own, builtAt);
+        return version === undefined ? held : withLatest(held, name, version);
+      },
+    };
+  }
+
+  /** How the answer to `incoming` is changed, or undefined when it is the upstream's own. */
+  function rewriteOf(incoming: IncomingMessage): Rewrite | undefined {
+    if (incoming.method !== "GET") return undefined;
+    const url = incoming.url ?? "/";
+    if (build !== undefined && requestPath(url) === KEYS_PATH) return { absentOk: true, change: (listed) => withBuildKey(listed as { keys?: unknown[] } | undefined, build.key) };
+    const name = packumentName(incoming.method, url);
+    return name === undefined ? undefined : packumentRewrite(name);
+  }
+
+  /** A tarball of the local build, sent from its file: no registry has it. */
+  function sendTarball(incoming: IncomingMessage, response: ServerResponse, own: BuildPackage): void {
+    response.writeHead(200, { "content-type": "application/octet-stream", "content-length": own.size });
+    if (incoming.method === "HEAD") return void response.end();
+    createReadStream(own.file).on("error", (error) => fail(response, error)).pipe(response);
+  }
+
   function answer(incoming: IncomingMessage, response: ServerResponse): void {
     try {
-      const name = packumentName(incoming.method, incoming.url ?? "/");
-      const version = name === undefined ? undefined : latest.get(name);
-      if (name !== undefined && version !== undefined) packument(incoming, response, name, version);
+      const reading = incoming.method === "GET" || incoming.method === "HEAD";
+      const own = reading ? tarballs.get(requestPath(incoming.url ?? "/")) : undefined;
+      const rewrite = rewriteOf(incoming);
+      if (own !== undefined) sendTarball(incoming, response, own);
+      else if (rewrite !== undefined) rewritten(incoming, response, rewrite);
       else passThrough(incoming, response);
     } catch (error) {
       fail(response, error);

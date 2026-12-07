@@ -11,10 +11,11 @@ import { delimiter, dirname, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
-import { startCandidateRegistry, type CandidateRegistry } from "./candidate-registry.js";
+import { startCandidateRegistry, type CandidateRegistry } from "./registry/candidate-registry.js";
 import { takePortBlock } from "./port-blocks.js";
 import { listenerPids, listeningPorts } from "./port-listeners.js";
 import { watchProgram, type WatchedRun } from "./process.js";
+import { journeyBuild } from "./run-config.js";
 
 /** How long a daemon that listens may take to write its `daemon.json`, when a sandbox closes. */
 const DAEMON_FILE_WITHIN_MS = 20_000;
@@ -249,7 +250,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     writeFakeGh(bin, ghLog, options.gh ?? "signed-out");
     if (options.cloneOf === undefined) buildRepository(repo, options.repo ?? "react-ts");
     else builderGit(root, "clone", "-q", options.cloneOf, repo);
-    registry = await startCandidateRegistry();
+    registry = await startCandidateRegistry({ build: journeyBuild() });
   } catch (error) {
     await block.release();
     rmSync(root, { recursive: true, force: true });

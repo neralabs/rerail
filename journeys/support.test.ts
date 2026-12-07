@@ -6,7 +6,7 @@ import { delimiter, join, relative } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
+import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/registry/candidate-registry.js";
 import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
