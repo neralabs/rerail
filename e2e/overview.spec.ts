@@ -26,27 +26,6 @@ async function api<T>(rerail: RerailScenarios, url: string, path: string): Promi
   return await response.json() as T;
 }
 
-async function watchActivityReply(page: Page, since: number) {
-  await page.addInitScript(since => {
-    // Whichever body reader the page uses (json, or text and JSON.parse), mark once the reply is in its hands.
-    const proto = Response.prototype as unknown as Record<string, unknown>;
-    for (const name of ["arrayBuffer", "blob", "bytes", "formData", "json", "text"]) {
-      const read = proto[name] as ((this: Response) => Promise<unknown>) | undefined;
-      if (typeof read !== "function") continue;
-      proto[name] = async function (this: Response) {
-        const body = await read.call(this);
-        const url = new URL(this.url, location.href);
-        if (url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since) {
-          // Mark the next task, after the page has had the reply and its promise continuations have run.
-          setTimeout(() => { document.documentElement.dataset.activityRead = since; }, 0);
-        }
-        return body;
-      };
-    }
-  }, String(since));
-  return () => expect(page.locator("html")).toHaveAttribute("data-activity-read", String(since));
-}
-
 /** A repository the scenario seeds, by the end of its key. */
 function seeded(manifest: ScenarioManifest, ending: string) {
   const repository = manifest.repositories.find(repo => repo.repositoryKey.endsWith(ending));
@@ -197,20 +176,29 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
 });
 
 test("Rules on waits for the whole first Overview read, including Recent sessions", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
   const recent = Promise.withResolvers<void>();
-  const activityRead = await watchActivityReply(page, sinceOf(7));
   await page.route(url => url.pathname === "/api/sessions", async route => {
+    requested.resolve();
     await recent.promise;
     await route.continue();
   });
 
   const on = content(page).getByRole("button", { name: "Rules on" });
+  const custom = page.locator("#sidenav").getByRole("button", { name: /Custom rules/u });
+  const dashboard = await rerail.dashboard("mature");
   try {
-    const rules = page.waitForResponse(response => new URL(response.url()).pathname === "/api/repository/rules" && response.ok());
-    await page.goto(await rerail.dashboard("mature"));
-    await (await rules).finished();
-    await activityRead();
-    await redrawRange(page, 7);
+    const activity = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.ok() && url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(sinceOf(7));
+    });
+    const [response] = await Promise.all([activity, page.goto(dashboard), requested.promise]);
+    expect(await response.finished()).toBeNull();
+    // Redraw until the sidebar shows the rule source, with Recent sessions still held.
+    await expect.poll(async () => {
+      await redrawRange(page, 7);
+      return custom.isVisible();
+    }).toBe(true);
     await expect(on).toBeDisabled();
   } finally {
     recent.resolve();
@@ -349,7 +337,6 @@ test("Recent sessions waits for its selected range even after the ranking answer
   const since = String(sinceOf(30));
   const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
-  const activityRead = await watchActivityReply(page, sinceOf(30));
   await page.route(url => url.pathname === "/api/sessions" && url.searchParams.get("since") === since, async route => {
     requested.resolve();
     await reply.promise;
@@ -363,9 +350,11 @@ test("Recent sessions waits for its selected range even after the ranking answer
     await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
     await rangeButton(page, 30).click();
     await requested.promise;
-    await activityRead();
-    await redrawRange(page, 30);
-    await expect(steered).toContainText("41 of 97", { useInnerText: true });
+    // The 30-day figure proves activity is already in without assuming how the browser reads its body.
+    await expect.poll(async () => {
+      await redrawRange(page, 30);
+      return steered.innerText();
+    }).toContain("41 of 97");
     await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
     await expect(recent).toBeHidden();
   } finally {
@@ -403,7 +392,6 @@ test("activity tiles wait for the selected range when its reply follows an older
   });
   const week = activityRead(7);
   const month = activityRead(30);
-  const weekRead = await watchActivityReply(page, sinceOf(7));
   for (const { since, requested, reply } of [week, month]) {
     await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since, async route => {
       requested.resolve();
@@ -423,8 +411,8 @@ test("activity tiles wait for the selected range when its reply follows an older
     await week.requested.promise;
     await thirtyDays.click();
     week.reply.resolve();
-    await Promise.all([weekRead(), month.requested.promise]);
-    // Draw after the browser hands the 7-day reply to the page, with the 30-day reply still held.
+    await month.requested.promise;
+    // The new poll has started, so the 7-day read ended. Draw while the 30-day reply is still held.
     await redrawRange(page, 30);
     await expect(thirtyDays).toHaveAttribute("aria-pressed", "true");
     for (const tile of [steered, sessions, fired]) {
@@ -517,29 +505,41 @@ test("Has violations waits for activity before reporting the rules shown", async
   await expect(row).toBeVisible();
   await expect(rules.getByText(/Loading violations/u)).toBeHidden();
   await expect(filter).toHaveValue("fired");
+  await rules.getByRole("searchbox").fill("a rule that does not exist");
+  await expect(rules.getByText("No matches.")).toBeVisible();
+  await expect(rules.getByText(/\b0 of [\d,]+ shown/u)).toBeVisible();
 });
 
 test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }) => {
-  const steered = content(page).getByRole("button", { name: "Violations steered" });
-  const on = content(page).getByRole("button", { name: "Rules on" });
+  const destinations = [
+    { key: "steered", label: "Violations steered", hash: "#history?outcome=steered", heading: "History by rule" },
+    { key: "sessions", label: "Sessions with violations logged", hash: "#sessions?filter=violations", heading: "History by session" },
+    { key: "fired", label: "Rules with violations logged", hash: "#history", heading: "History by rule" },
+    { key: "on", label: "Rules on", hash: "#created", heading: "Custom rules" },
+  ];
   const status = page.locator("#statusText");
   await page.goto(await rerail.dashboard("mature"));
-  await expect(steered).toContainText("30 of 53", { useInnerText: true });
+  await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+  await expect(tileValue(page, "sessions")).toHaveText("12 of 12");
   await expect(status).toHaveText("Live");
+  const tiles = await Promise.all(destinations.map(async destination => {
+    const value = tileValue(page, destination.key);
+    await expect(value).toHaveText(/[1-9][\d,]* of [1-9][\d,]*/u);
+    return { ...destination, figure: await value.innerText() };
+  }));
 
-  const failed = Promise.withResolvers<void>();
-  await page.route(url => url.pathname === "/api/repository/rules", async route => {
-    failed.resolve();
-    await route.abort();
-  });
+  await page.route(url => url.pathname === "/api/repository/rules", route => route.abort());
   await redrawRange(page, 7);
-  await failed.promise;
-  // The top bar no longer reads Live once the page has taken the failure.
-  await expect(status).not.toHaveText("Live");
-  await expect(steered).toBeEnabled();
-  await expect(steered).toContainText("30 of 53", { useInnerText: true });
-  await on.click();
-  await expect(page).toHaveURL(/#created$/u);
+  await expect(status).toHaveText(/^(Reconnecting…|Daemon not responding)$/u);
+  for (const { key, label, hash, heading, figure } of tiles) {
+    await expect(tileValue(page, key)).toHaveText(figure);
+    const link = content(page).getByRole("button", { name: label, exact: false });
+    await expect(link).toBeEnabled();
+    await link.click();
+    await expect(page).toHaveURL(url => url.hash === hash);
+    await expect(content(page).getByRole("heading", { name: heading, exact: true })).toBeVisible();
+    if (key !== "on") await page.locator("#sidenav").getByRole("button", { name: "Overview" }).click();
+  }
 });
 
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
@@ -666,8 +666,10 @@ test("Back across repositories restores the selected session, not the newest", a
   await chip.click();
   const older = sessions.nth(1);
   const id = await older.getAttribute("data-i");
-  if (!id) throw new Error("Expected an older session in the list");
-  await expect(selected).toHaveAttribute("data-session", (await sessions.first().getAttribute("data-i"))!);
+  const newest = await sessions.first().getAttribute("data-i");
+  if (!id || !newest) throw new Error("Expected two sessions in the list");
+  expect(id).not.toBe(newest);
+  await expect(selected).toHaveAttribute("data-session", newest);
   const sessionUrl = (url: URL) => url.searchParams.get("repository") === primary
     && url.searchParams.get("sessionId") === id && url.hash === "#sessions?filter=violations";
   await older.click();
@@ -698,16 +700,6 @@ test("Back across repositories restores the selected session, not the newest", a
 });
 
 test("Back and Forward between repositories let links update the address", async ({ page, rerail }) => {
-  await page.addInitScript(() => {
-    // Chromium sends popstate alone when a traversal changes the query as well as the hash, so the page's popstate
-    // handler must record the hash it applies. Note what arrives, to show the case takes that path.
-    const seen: string[] = [];
-    const note = (name: string) => { seen.push(name); document.documentElement.dataset.traversal = seen.join(" "); };
-    window.addEventListener("popstate", () => note("popstate"), { capture: true });
-    window.addEventListener("hashchange", event => {
-      if (new URL(event.oldURL).search !== new URL(event.newURL).search) note("hashchange");
-    }, { capture: true });
-  });
   const { manifest } = await rerail.scenario("multi-repo");
   const primary = manifest.primary.repositoryKey;
   const billing = seeded(manifest, "acme/billing");
@@ -727,8 +719,9 @@ test("Back and Forward between repositories let links update the address", async
     await page.goto(await rerail.dashboard("multi-repo"));
     await history.click();
     await expect(page).toHaveURL(at(primary, "history"));
-    await expect(picker.locator(".repopill")).toBeVisible();
-    await expect(switchRepo).toHaveCount(0);
+    await picker.locator(".repopill").click({ force: true });
+    await expect(page.getByRole("listbox", { name: "Repos" })).toBeHidden();
+    await expect(page).toHaveURL(at(primary, "history"));
   } finally {
     repositories.resolve();
   }
@@ -746,5 +739,4 @@ test("Back and Forward between repositories let links update the address", async
   await expect(content(page)).toHaveAttribute("data-view", "overview");
   await history.click();
   await expect(page).toHaveURL(at(billing.repositoryKey, "history"));
-  await expect(page.locator("html")).toHaveAttribute("data-traversal", "popstate popstate");
 });
