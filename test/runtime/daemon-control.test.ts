@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { appendFileSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type PathLike, type Stats } from "node:fs";
 import * as fileSystem from "node:fs/promises";
 import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -84,8 +84,9 @@ import { MODULE_QUALIFIED_ONLY, withCommandPrefix } from "../support/platform/po
 import { otherUserPid } from "../support/other-user-pid.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
-// Spies that call through, so a test can stand a program in for Windows PowerShell.
+// Spies that call through, so a test can stand a program in for Windows PowerShell, or a stat that moves a file.
 vi.mock("node:child_process", { spy: true });
+vi.mock("node:fs/promises", { spy: true });
 /** How long a start waits (`START_TIMEOUT_MS`), read at each wait: the product's, unless a test sets its own. */
 const waits = vi.hoisted(() => ({ startMs: undefined as number | undefined }));
 vi.mock("../../src/runtime/daemon/daemon-waits.js", async importOriginal => {
@@ -451,26 +452,37 @@ describe("Rerail daemon control", () => {
     return { child, notices, signals };
   }
 
-  /** A machine whose spawn launches `child`, which records itself as the home's daemon in its start when `recorded`. */
-  function tlsMachine(child: StartedChild & { pid: number }, recorded: boolean): DaemonMachine {
+  /**
+   * A machine whose spawn launches `child`, which records itself as the home's daemon in its start when `recorded`, and
+   * how many looks the start has taken for its daemon: each look reads the machine's platform right after the clock.
+   */
+  function tlsMachine(child: StartedChild & { pid: number }, recorded: boolean): { machine: DaemonMachine; looks: () => number } {
     let holdsHome = false;
+    let looks = 0;
     const spawn = (): StartedChild => {
       if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: child.pid, starting: true }));
       holdsHome = recorded;
       return child;
     };
-    return fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => holdsHome, spawn });
+    const machine = fakeMachine("linux", { kill: () => true, homeDaemonLockHeld: () => holdsHome, spawn });
+    Object.defineProperty(machine, "platform", { get: () => { looks++; return "linux"; } });
+    return { machine, looks: () => looks };
   }
 
   const tlsStart = (certFile: string) => ({ dev: true, tls: { certFile, keyFile: join(home, "key.pem") } });
   const tlsControl = () => ({ home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair });
 
   /**
-   * Waits on real timers, about 3 s at most, until `fact` holds. Never vi.waitFor while Date is faked: it moves the faked
-   * clock forward at each look, so the start would read a later clock than the case set.
+   * Waits on real timers, about 3 s at most, until `fact` holds, and fails the case when it never does. Never vi.waitFor
+   * or `until` while Date is faked: vi.waitFor moves the faked clock forward at each look, so the start would read a
+   * later clock than the case set, and `until` reads the faked clock for its own limit, which never comes.
    */
-  async function until(fact: () => boolean): Promise<void> {
-    for (let looks = 0; looks < 300 && !fact(); looks++) await delay(10);
+  async function untilOnRealTimers(fact: () => boolean, what: string): Promise<void> {
+    for (let looks = 0; looks < 300; looks++) {
+      if (fact()) return;
+      await delay(10);
+    }
+    throw new Error(`${what}: still not true after about 3 s`);
   }
 
   /** How `started` ended, or "still waiting" after about 3 s, so a case ends while its clock is still faked. */
@@ -478,29 +490,35 @@ describe("Rerail daemon control", () => {
     return await Promise.race([started.then(() => "started", (error: unknown) => error), delay(3_000, "still waiting")]);
   }
 
-  // Date alone is faked and moved only by the case: the start polls as it does, and its deadline passes only when the
-  // case moves the clock there, so a deadline a millisecond early or any time late fails the case.
+  /** An error whose message names each of `facts`, however its sentences word them and whatever they advise. */
+  function expectNamed(failure: unknown, facts: readonly string[]): void {
+    expect(failure).toBeInstanceOf(Error);
+    for (const fact of facts) expect((failure as Error).message).toContain(fact);
+  }
+
+  // Date alone is faked and moved only by the case, as for the file's other start deadlines: the start sleeps on Node's
+  // own timers, which fake timers do not reach. A look the start takes after the case moved its clock proves the start
+  // read that clock before the case checks the signals, so a deadline a millisecond early or any time late fails it.
   it.each([true, false])("ends the daemon this start launched at its deadline, never before, while it still waits to open a TLS FIFO (holder recorded: %s)", async recorded => {
     const certFile = join(home, "cert.fifo");
     const { child, notices, signals } = tlsChild();
-    const machine = tlsMachine(child, recorded);
+    const { machine, looks } = tlsMachine(child, recorded);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     try {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await until(() => child.listenerCount("message") === 1);
+      await untilOnRealTimers(() => child.listenerCount("message") === 1, "the start listens to its daemon");
       child.emit("message", { waiting: [certFile] });
       expect(notices).toEqual(["rerail-tls-recorded"]);
       vi.setSystemTime(launched + START_TIMEOUT_MS - 1);
-      await delay(500);
+      const before = looks();
+      await untilOnRealTimers(() => looks() > before, "the start looks again a millisecond before its deadline");
       expect(signals).toEqual([]);
       vi.setSystemTime(launched + START_TIMEOUT_MS);
-      await until(() => signals.length > 0);
+      await untilOnRealTimers(() => signals.length > 0, "the start signals its daemon at its deadline");
       expect(signals).toEqual(["SIGKILL"]);
-      expect(await endedWithin(started)).toMatchObject({
-        message: `Rerail daemon (pid 4242) was still waiting for a writer to open ${certFile} after 15s, so this start ended it. Start the writer, then run rerail daemon start again.`,
-      });
+      expectNamed(await endedWithin(started), ["pid 4242", certFile, "waiting for a writer", "ended it"]);
     } finally {
       vi.useRealTimers();
     }
@@ -509,13 +527,13 @@ describe("Rerail daemon control", () => {
   it("tells a daemon that reaches its TLS FIFOs after the start's deadline that it has passed, and leaves it to end itself", async () => {
     const certFile = join(home, "cert.fifo");
     const { child, notices, signals } = tlsChild();
-    const machine = tlsMachine(child, false);
+    const { machine } = tlsMachine(child, false);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     try {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await until(() => child.listenerCount("message") === 1);
+      await untilOnRealTimers(() => child.listenerCount("message") === 1, "the start listens to its daemon");
       vi.setSystemTime(launched + START_TIMEOUT_MS);
       expect(await endedWithin(started)).toBeInstanceOf(DaemonStillStartingError);
     } finally {
@@ -529,13 +547,13 @@ describe("Rerail daemon control", () => {
   it("leaves running a daemon whose TLS FIFOs opened before the start's deadline", async () => {
     const certFile = join(home, "cert.fifo");
     const { child, signals } = tlsChild();
-    const machine = tlsMachine(child, false);
+    const { machine } = tlsMachine(child, false);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
     try {
       const launched = Date.now();
       const started = startDaemon(tlsControl(), tlsStart(certFile), machine);
       void started.catch(() => undefined);
-      await until(() => child.listenerCount("message") === 1);
+      await untilOnRealTimers(() => child.listenerCount("message") === 1, "the start listens to its daemon");
       child.emit("message", { waiting: [certFile] });
       child.emit("message", "rerail-tls-opened");
       vi.setSystemTime(launched + START_TIMEOUT_MS);
@@ -544,34 +562,6 @@ describe("Rerail daemon control", () => {
       vi.useRealTimers();
     }
     expect(signals).toEqual([]);
-  });
-
-  it.each(["certificate", "private key"])("refuses a TLS %s when the opened input no longer matches the file checked", async input => {
-    const certFile = join(home, "cert.pem");
-    const keyFile = join(home, "key.pem");
-    await writeFile(certFile, "cert");
-    await writeFile(keyFile, "key", { mode: 0o600 });
-    const changed = input === "certificate" ? certFile : keyFile;
-    const handle = await open(changed, "r");
-    // The pathname looks like a regular file. Only the handle reports the changed file type.
-    const openedInfo = await handle.stat();
-    vi.spyOn(openedInfo, "isFIFO").mockReturnValue(true);
-    const openedStat = vi.spyOn(handle, "stat").mockResolvedValue(openedInfo);
-    const readOpened = vi.spyOn(handle, "readFile");
-    const actualOpen = fileSystem.open;
-    const openInput = vi.spyOn(fileSystem, "open").mockImplementation((path, ...args) =>
-      path === changed ? Promise.resolve(handle) : actualOpen(path, ...args));
-    try {
-      await expect(readTlsPem(certFile, keyFile, Object.assign(new EventEmitter(), { connected: true })))
-        .rejects.toThrow(expect.objectContaining({ message: expect.stringContaining(changed) }));
-      expect(openInput).toHaveBeenCalledWith(changed, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-      expect(readOpened).not.toHaveBeenCalled();
-    } finally {
-      openInput.mockRestore();
-      openedStat.mockRestore();
-      readOpened.mockRestore();
-      await handle.close();
-    }
   });
 
   describe.skipIf(process.platform === "win32")("a TLS FIFO the daemon reads in its start", () => {
@@ -619,11 +609,35 @@ describe("Rerail daemon control", () => {
         },
       });
       const { settled, readerSeen } = await settledBeside(readTlsPem(fifo, keyFile, launcher), fifo);
-      expect(settled).toMatchObject({
-        status: "rejected",
-        reason: { message: `The start that launched this daemon stopped waiting before it opened ${fifo}. Start the writer, then run rerail daemon start again.` },
-      });
+      expect(settled).toMatchObject({ status: "rejected" });
+      expectNamed((settled as PromiseRejectedResult).reason, [fifo, "stopped waiting"]);
       expect(readerSeen).toBe(false);
+    });
+
+    // The path is a file when the daemon checks it and a FIFO when it opens it: the check's stat moves one there. A read
+    // that met the FIFO as a file would wait for a writer its start was never told of.
+    it.each(["certificate", "private key"])("refuses a TLS %s that became a FIFO after the daemon checked it, naming it", async input => {
+      const certFile = join(home, "cert.pem");
+      const keyFile = join(home, "key.pem");
+      const fifo = join(home, "moved.fifo");
+      await writeFile(certFile, "cert");
+      await writeFile(keyFile, "key", { mode: 0o600 });
+      childProcess.execFileSync("mkfifo", ["-m", "0600", fifo]);
+      const changed = input === "certificate" ? certFile : keyFile;
+      const checkThenMove = async (path: PathLike): Promise<Stats> => {
+        const info = statSync(path);
+        if (path === changed) renameSync(fifo, changed);
+        return info;
+      };
+      // stat's overloads for bigint results are never asked for here.
+      const checked = vi.spyOn(fileSystem, "stat").mockImplementation(checkThenMove as typeof fileSystem.stat);
+      try {
+        const { settled } = await settledBeside(readTlsPem(certFile, keyFile, Object.assign(new EventEmitter(), { connected: true })), changed);
+        expect(settled).toMatchObject({ status: "rejected" });
+        expectNamed((settled as PromiseRejectedResult).reason, [changed, "named pipe"]);
+      } finally {
+        checked.mockRestore();
+      }
     });
   });
 

@@ -1,1 +1,1 @@
-On Linux, if a TLS certificate or private key pipe is still waiting for a writer when `rerail daemon start` times out, the command names the pipe and ends the daemon it started, so the next start can run. A pipe whose writer opens before the deadline still works.
+On Linux, if a TLS certificate or key pipe is still waiting for a writer when `rerail daemon start` times out, the command names the pipe and ends the daemon it started, so the next start can run. A TLS path that becomes a pipe after the daemon checked it is refused by name.

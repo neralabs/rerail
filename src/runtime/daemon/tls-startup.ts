@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 
 export const TLS_START_CHANNEL = "RERAIL_TLS_START_CHANNEL";
@@ -69,12 +70,14 @@ export interface TlsStartLauncher {
 /**
  * Reads both inputs in parallel, a FIFO opened only once its launcher has recorded that it waits, and tells the launcher
  * once every FIFO open has returned. A launcher whose deadline has passed, or that has gone, is no longer waiting: the
- * read then fails, naming the FIFOs, and opens none of them.
+ * read then fails, naming the FIFOs, and opens none of them. Any other input is opened without waiting
+ * ({@link readUnannounced}).
  */
 export async function readTlsPem(certFile: string, keyFile: string, launcher = tlsStartLauncher()): Promise<[string, string]> {
   const paths: PemPaths = [certFile, keyFile];
-  const fifos = launcher === undefined ? [] : await fifoPaths(paths);
-  if (launcher === undefined || fifos.length === 0) return await readPair(paths, path => readFile(path, "utf8"));
+  if (launcher === undefined) return await readPair(paths, path => readFile(path, "utf8"));
+  const fifos = await fifoPaths(paths);
+  if (fifos.length === 0) return await readPair(paths, readUnannounced);
   await launcherRecords(launcher, fifos.map(index => paths[index]));
   return await readOpening(paths, new Set(fifos), launcher);
 }
@@ -129,7 +132,23 @@ async function readOpening(paths: PemPaths, fifos: ReadonlySet<PemIndex>, launch
     opening.delete(index);
     if (opening.size === 0 && launcher.connected) launcher.send?.(OPENED, () => undefined);
   };
-  return await readPair(paths, (path, index) => fifos.has(index) ? readFifo(path, () => opened(index)) : readFile(path, "utf8"));
+  return await readPair(paths, (path, index) => fifos.has(index) ? readFifo(path, () => opened(index)) : readUnannounced(path));
+}
+
+/**
+ * Reads an input the launcher was not told of. Its path may have become a FIFO since `fifoPaths` looked, and only the
+ * opened file says what the read meets: the open never waits for a writer, and a FIFO found there is refused, since
+ * no start would end a daemon waiting in it.
+ */
+async function readUnannounced(path: string): Promise<string> {
+  // O_NONBLOCK returns a FIFO's open at once and leaves a regular file's read as it is.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if ((await handle.stat()).isFIFO()) throw new Error(`${path} became a named pipe while this daemon read it. Run rerail daemon start again.`);
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
 }
 
 async function readFifo(path: string, connected: () => void): Promise<string> {
