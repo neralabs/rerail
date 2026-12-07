@@ -219,8 +219,12 @@ bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, _), inside(u, s, "match_statement"),
 bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, e), inside(u, t, "try_statement"), within(t, f), field(t, "body", b),
     within(u, b), child(t, h, _), catches(h, q), bvr_catch(e, q).
 .decl bvr_catch(e: symbol, q: symbol)
-bvr_catch("AttributeError", "builtins.AttributeError"). bvr_catch("TypeError", "builtins.TypeError").
-bvr_catch(e, "builtins.Exception") :- bvr_catch(e, _). bvr_catch(e, "builtins.BaseException") :- bvr_catch(e, _).
+bvr_catch("AttributeError", "builtins.AttributeError").
+bvr_catch("TypeError", "builtins.TypeError").
+bvr_catch("AttributeError", "builtins.Exception").
+bvr_catch("TypeError", "builtins.Exception").
+bvr_catch("AttributeError", "builtins.BaseException").
+bvr_catch("TypeError", "builtins.BaseException").
 bvr_guarded(f, x, u) :- bvr_use(f, x, u, _, _), bvr_ref(f, x, r), cmp(c, op, r, _), (op = "!=" ; op = "not in"),
     kind(s, "if_statement"), field(s, "condition", cd), (c = cd ; within(c, cd)), field(s, "consequence", b),
     child(b, k, _), bvr_exit(k), s < u, !within(u, s).

@@ -4430,10 +4430,11 @@ fn a_sessions_probe_of_many_documents_makes_groups_the_next_run_takes_but_the_ch
     assert_eq!(renewed.makes(), 1, "the changed document's group alone is made");
 }
 
-/// A tape value admitted into the batch (decision 0431 §8) runs no `ast` matcher: the files the batch was started
-/// with are matched once, and are not matched again (a value alone is no file, `Grower::admit`). Each round of guests
-/// ran the wave over every file of the chunk again, 17 s of 131 s of CPU on `all` once the reference graph's rules
-/// read string annotations (decision 0483), before the rounds went with the embed slice (0431 step 7).
+/// A tape value admitted into the batch (decision 0431 §8) runs `ast` matchers only on the admitted value itself (for
+/// example, Python matchers over Python string annotation fragments): the files the batch was started with are matched
+/// once, and are never matched again (`Grower::admit`). Each round of guests previously ran the wave over every file
+/// of the chunk again, 17 s of 131 s of CPU on `all` once the reference graph's rules read string annotations
+/// (decision 0483), before the rounds went with the embed slice (0431 step 7).
 #[test]
 fn a_value_admitted_into_the_batch_matches_no_file_again() {
     struct Seen(std::sync::Mutex<Vec<String>>);
@@ -4478,10 +4479,12 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
     let (sources, mut grower) = Grower::start(&store, vec![file(1), file(2)], &[], &matchers, &tests, binding, &projection, &HashMap::new()).unwrap();
     read(&sources);
     let admitted = grower.admit(&store, vec![file(3)], &[], &tests, binding, &projection).unwrap();
-    assert!(!admitted.iter().any(|(n, _)| n == "rr_ast_1_1"), "a value's sources hold no matchers' rows of their own");
+    let (_, matched) = admitted.iter().find(|(n, _)| n == "rr_ast_1_1").expect("the admitted value's matchers' rows");
+    let admitted_rows: Vec<i64> = (0..matched.len()).map(|r| matched.value(r, 0)).collect();
+    assert_eq!(admitted_rows, [3i64 << 32 | 1], "only the admitted value's own matchers' rows");
     let mut seen = wave.0.lock().unwrap().clone();
     seen.sort();
-    assert_eq!(seen, ["m1.py", "m2.py"], "the started files matched once, and none again when a value is admitted");
+    assert_eq!(seen, ["m1.py", "m2.py", "m3.py"], "the started files matched once, and none again when a value is admitted");
 }
 
 /// One answer's values are admitted together (decision 0431 §8): one batch of them, whose sources hold every value's

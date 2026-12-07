@@ -61,13 +61,17 @@ pub struct Fact {
     pub scoped: bool,
     pub grammar: Option<String>,
     pub definite: bool,
+    /// Whether this scoped fact entered host rules directly from a guest entry (`parsed`, etc.) or specialized copy
+    /// rather than purely through a `.context` export (`rr_pass_*`).
+    pub direct: bool,
 }
 
 impl Fact {
     pub fn join(&mut self, other: &Fact) -> bool {
-        let mut changed = (other.scoped && !self.scoped) || (other.definite && !self.definite);
+        let mut changed = (other.scoped && !self.scoped) || (other.definite && !self.definite) || (other.direct && !self.direct);
         self.scoped |= other.scoped;
         self.definite |= other.definite;
+        self.direct |= other.direct;
         // Two grammars join to their kinds' grammar where they share it (`vue-expression` and `vue-statements`, a Vue
         // template's pieces, are TypeScript's, decision 0597), else to none known (`""`).
         match (&self.grammar, &other.grammar) {

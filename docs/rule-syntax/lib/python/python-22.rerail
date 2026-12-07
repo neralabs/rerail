@@ -81,5 +81,15 @@ tdef_plain_str_in(e, v) :- ann_in(e, _), kind(e, "concatenated_string"), !tdef_b
     v = join x by i sep "" : { child(e, s, i), tdef_str_piece_in(s, x) }.
 
 .context annotation of python roots ann_tree exports tdef_call_in, tdef_call_only_in, tdef_single_arg_in, tdef_unparen_in, tdef_plain_str_in
-.from python tdef_start, binding for annotation
-.from annotation tdef_call_in as tdef_call, tdef_call_only_in as tdef_call_only, tdef_single_arg_in as tdef_single_arg, tdef_unparen_in as tdef_unparen, tdef_plain_str_in as tdef_plain_str
+.from python tdef_start for annotation
+.from annotation tdef_call_in as tdef_q_call, tdef_call_only_in as tdef_q_call_only, tdef_single_arg_in as tdef_q_single_arg, tdef_unparen_in as tdef_q_unparen, tdef_plain_str_in as tdef_q_plain_str
+.decl tdef_call(c: node, q: symbol, f: node)
+tdef_call(c, q, f) :- tdef_q_call(c, q, f).
+.decl tdef_call_only(c: node, a: node)
+tdef_call_only(c, a) :- tdef_q_call_only(c, a).
+.decl tdef_single_arg(c: node, q: symbol, x: symbol, f: node, a: node)
+tdef_single_arg(c, q, x, f, a) :- tdef_q_single_arg(c, q, x, f, a).
+.decl tdef_unparen(e: node, m: node)
+tdef_unparen(e, m) :- tdef_q_unparen(e, m).
+.decl tdef_plain_str(e: node, v: symbol)
+tdef_plain_str(e, v) :- tdef_q_plain_str(e, v).

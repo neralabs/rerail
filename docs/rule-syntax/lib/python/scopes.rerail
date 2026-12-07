@@ -313,7 +313,7 @@ look(n, x, s) :- walk(n, x, s), !bound_in(s, x), gbefore(n, x, s).
 // Bound nowhere: a builtin, or (a star import, `globals()`) unknown.
 // miss(n, x): the walk reached the module and the module does not bind x either.
 .decl miss(n: node, x: symbol)
-miss(n, x) :- walk(n, x, m), kind(m, "module"), !bound_in(m, x).
+miss(n, x) :- walk(n, x, m), modnode(_, m), !bound_in(m, x).
 // builtin_ref(n, x): a miss on a known builtin name, in a module with no star import (which might shadow it).
 // e.g. `len(xs)` with no local `len` gives builtin_ref(<len>, "len").
 .decl builtin_ref(n: node, x: symbol)
@@ -331,7 +331,7 @@ ann_start(h, s) :- ann_host(h, t), nearest(t, s, lscope).
 .decl scope_up(s: node, p: node)
 scope_up(s, p) :- kind(s, k), lscope(k), nearest(s, p, lfscope).
 .context annotation of python roots ann_tree exports look, miss
-.from python ann_start, scope_up, bound_in, defn, asg, otgt, ibind, gbind for annotation
+.from python ann_start, scope_up, modnode, bound_in, defn, asg, otgt, ibind, gbind, binding for annotation
 .from annotation ann_in, look as ann_look, miss as ann_miss
 
 // ---- unconditional rebinding --------------------------------------------------------------------------------------

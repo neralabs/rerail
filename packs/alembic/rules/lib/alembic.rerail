@@ -129,11 +129,11 @@
 .decl al_top_assign(d: doc, x: symbol, v: node)
 al_top_assign(d, x, v) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, x),
     field(a, "right", v), nearest(a, m, scope), kind(m, "module"), docof(a, d).
-.decl al_migration_doc(d: doc) staged
+.decl al_migration_doc(d: doc)
 al_migration_doc(d) :- al_top_assign(d, "revision", _), al_top_assign(d, "down_revision", _).
 .decl al_migration_path(d: doc, p: symbol)
 al_migration_path(d, p) :- al_migration_doc(d), doc(d, p, _).
-.decl al_env_doc(d: doc) staged
+.decl al_env_doc(d: doc)
 // An env.py names alembic.context through a name (`from alembic import context`) or an attribute (`import
 // alembic.context` then `alembic.context.configure(...)`, open-webui's).
 al_env_doc(d) :- file_name(d, "env.py"), (kind(e, "identifier") ; kind(e, "attribute")), sym_of(e, q),
@@ -174,26 +174,26 @@ al_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s)
     s = "conftest.py").
 
 // ---- revisions ---------------------------------------------------------------------------------------------------
-.decl al_revision(d: doc, r: symbol) staged
+.decl al_revision(d: doc, r: symbol)
 al_revision(d, r) :- al_migration_doc(d), al_top_assign(d, "revision", v), str(v, r).
 // A merge revision revises each revision of its tuple (or list).
 .decl al_down_revision(d: doc, r: symbol)
 al_down_revision(d, r) :- al_migration_doc(d), al_top_assign(d, "down_revision", v), str(v, r).
 al_down_revision(d, r) :- al_migration_doc(d), al_top_assign(d, "down_revision", v), (kind(v, "tuple") ;
     kind(v, "list")), child(v, e, _), str(e, r).
-.decl al_branch_labeled(d: doc) staged
+.decl al_branch_labeled(d: doc)
 al_branch_labeled(d) :- al_migration_doc(d), al_top_assign(d, "branch_labels", v), !kind(v, "none").
 // al_rev_dir(d, p): revision d's directory; al_dir_has(p, r): directory p holds a revision with id r.
-.decl al_rev_dir(d: doc, p: symbol) staged
+.decl al_rev_dir(d: doc, p: symbol)
 al_rev_dir(d, p) :- al_revision(d, _), !al_test_doc(d), doc(d, f, _), p = @replace_all(cat("/", f), "/[^/]*$", "").
 // The revision graph spans the files of a tree on purpose: each revision names its parent by the parent's revision id
 // string, in its own file. al_dir_has and al_parent are cross_file, keyed by directory paths, revision ids and
 // documents: no node, no position. A revision's own facts (al_revision, al_down_revision, al_rev_dir) are its file's.
-.decl al_dir_has(p: symbol, r: symbol) cross_file staged
-al_dir_has(p, r) :- al_revision(d, r), al_rev_dir(d, p).
+.decl al_dir_has(d: doc, p: symbol, r: symbol) cross_file staged
+al_dir_has(d, p, r) :- al_revision(d, r), al_rev_dir(d, p).
 .decl al_parent(n: doc, m: doc) cross_file staged
 al_parent(n, m) :- al_rev_dir(n, p), al_down_revision(n, r), al_revision(m, r), al_rev_dir(m, p), m != n.
-al_parent(n, m) :- al_rev_dir(n, p), al_down_revision(n, r), !al_dir_has(p, r), al_revision(m, r), al_rev_dir(m, _),
+al_parent(n, m) :- al_rev_dir(n, p), al_down_revision(n, r), !al_dir_has(_, p, r), al_revision(m, r), al_rev_dir(m, _),
     m != n.
 .decl al_ancestor(n: doc, m: doc) cross_file staged
 al_ancestor(n, m) :- al_parent(n, m).

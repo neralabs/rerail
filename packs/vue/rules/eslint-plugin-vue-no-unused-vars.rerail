@@ -26,12 +26,15 @@ used(id) :- tbind(_, id), !shadowed_same_el(id).
 ignored(id) :- tvar(_, x, id, _), option("ignorePattern", p), match(cat(".*(?:", p, ").*"), x).
 // used_after(e, id, k): a variable of the same kind, declared after id on e, is used. shadowed_same_el(id): an earlier
 // variable of the same name on the same element takes all reads (vue-eslint-parser keeps element variables in
-// attribute order). Both compare source bytes in the context `expression`: the identifiers are its nodes (0597).
+// attribute order). Both compare file line and column in the context `expression` (0597): variables from v-for and
+// v-slot sit in separate guest pieces, so piece-local byte offsets cannot be compared across them.
 .decl used_after(e: node, id: node, k: symbol)
-used_after(e, id, k) :- tvar(e, _, id, k), tvar(e, _, j, k), node(_, id, _, s, _), node(_, j, _, t, _), s < t,
+used_after(e, id, k) :- tvar(e, _, id, k), tvar(e, _, j, k), node_line_number(id, li), node_line_number(j, lj),
+    (li < lj ; li = lj, node_start_column(id, ci), node_start_column(j, cj), ci < cj),
     tbind(_, j), !shadowed_same_el(j).
 .decl shadowed_same_el(id: node)
-shadowed_same_el(id) :- tvar(e, x, id, _), tvar(e, x, j, _), node(_, id, _, s, _), node(_, j, _, t, _), t < s.
+shadowed_same_el(id) :- tvar(e, x, id, _), tvar(e, x, j, _), node_line_number(id, li), node_line_number(j, lj),
+    (lj < li ; lj = li, node_start_column(id, ci), node_start_column(j, cj), cj < ci).
 .context expression of vue roots vexpr_root exports used_after, shadowed_same_el
 .from expression used_after, shadowed_same_el
 .decl tag_use(e: node, x: symbol)

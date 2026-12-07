@@ -19,4 +19,4 @@ PYI032(a) :- pyi_method(_, f, x), (x = "__eq__" ; x = "__ne__"), count : { sig_p
     type_bare(a, t), within(t, f), is_any(t).
 .decl is_any(t: node)
 is_any(t) :- typing_sym(t, "Any").
-is_any(t) :- parsed(t, "annotation", r), unparen(r, m), typing_sym(m, "Any").
+is_any(t) :- parsed(t, "annotation", r), type_bare(r, m), typing_sym(m, "Any").

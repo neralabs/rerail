@@ -128,3 +128,30 @@
         assert_eq!(negated, [("seen", true)], "the ask reads the earlier negation gated, never bare");
         assert!(ask.body().filter_map(|l| l.atom()).any(|a| gated.rel_name(a.rel()) == "done_seen_b"), "behind its gate");
     }
+
+    /// Two nested negations inside a loading component where the outer negation guards the request and the inner
+    /// negation's relation reads the answer: `deps` must not walk across the request/answer boundary (`g.produced`),
+    /// so the inner gate strictly precedes the outer gate in `level` while both still keep `req` in `quiet`.
+    #[test]
+    fn nested_gates_across_a_request_boundary_stay_strictly_ordered() {
+        let prog = super::super::rr::parse_version(
+            ".decl want(x: symbol)\n.decl req(x: symbol)\n.decl got(x: symbol, y: symbol)\n\
+             .decl inner(x: symbol)\n.decl mid(x: symbol)\n.decl outer(x: symbol)\n\
+             want(\"a\").\nwant(y) :- got(_, y).\n\
+             inner(x) :- got(_, x).\n\
+             mid(x) :- want(x), !inner(x).\n\
+             outer(x) :- want(x), !mid(x).\n\
+             req(x) :- outer(x).\n",
+        )
+        .unwrap();
+        let answers: BTreeMap<String, Vec<String>> = [("req".to_owned(), vec!["got".to_owned()])].into();
+        let gated = gate(&Placed::whole(prog), &answers).unwrap();
+        let gates: BTreeMap<String, Gate> = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::gates(&*gated).into_iter().collect();
+        let g_inner = gates.get("done_inner_b").expect("inner gate");
+        let g_mid = gates.get("done_mid_b").expect("mid gate");
+        assert!(g_inner.quiet.contains(&"req".to_owned()), "inner still waits on req: {:?}", g_inner.quiet);
+        assert!(g_mid.quiet.contains(&"req".to_owned()), "mid still waits on req: {:?}", g_mid.quiet);
+        assert!(g_mid.deps.contains(&"done_inner_b".to_owned()), "mid depends on inner: {:?}", g_mid.deps);
+        assert!(!g_inner.deps.contains(&"done_mid_b".to_owned()), "inner must not depend on mid across req/got: {:?}", g_inner.deps);
+        assert!(g_inner.level < g_mid.level, "inner (level {}) must precede mid (level {})", g_inner.level, g_mid.level);
+    }

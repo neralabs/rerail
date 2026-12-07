@@ -736,34 +736,38 @@ impl LoweredMatcher {
         use rayon::prelude::*;
         let walk = Micro::of(program);
         let entry = Entry::of(program);
+        let eval = |(at, (view, sets)): (usize, (&TapeDoc, &Arc<Vec<Vector<u64>>>))| {
+            let texts = walk.as_ref().and_then(|walk| walk.texts(program, view));
+            let anchor = anchors.map(|(anchors, tapes)| {
+                let anchor = anchors.bits(tapes[at], program, starts, walk.as_ref(), texts.as_deref(), view, sets);
+                count_anchored(domain(starts, view, sets).filter(|&node| entry.admits(view, node)), &anchor);
+                anchor
+            });
+            let starts = || anchored(domain(starts, view, sets).filter(|&node| entry.admits(view, node)), anchor.as_deref().map(|v| v.as_slice()));
+            if let Some(walk) = &walk
+                && let Some(texts) = &texts
+                && let Some(bits) = walked_with(label, walk, texts, view, sets, starts())
+            {
+                return Ok(Some(bits));
+            }
+            crate::code_rule_dsl::prof::count("labels.interpreted", 1);
+            let starts: Vector<u32> = starts().collect();
+            // The micro walk was the first plan, and is not one here (or outgrew its bound): none is weighed again.
+            let Ran::Done(outputs) = run_budgeted(program, view, &starts, budget, &|| self.w_cost(view), &|_: &[u32]| None, "ast label pass")? else {
+                return Ok(None);
+            };
+            let found = vec![outputs.iter().map(Found::of).collect()];
+            Ok(Some(from_outputs(label, std::slice::from_ref(view), found).pop().expect("one file")))
+        };
+        if views.len() <= 1 {
+            return views.iter().zip(sets.iter()).enumerate().map(eval).collect();
+        }
         crate::code_rule_dsl::logic::profile::on_cores(|| {
             views
                 .par_iter().carried()
                 .zip(sets.par_iter().carried())
                 .enumerate()
-                .map(crate::code_rule_dsl::logic::profile::carried("root programs (pool)", |(at, (view, sets)): (usize, (&TapeDoc, &Arc<Vec<Vector<u64>>>))| {
-                    let texts = walk.as_ref().and_then(|walk| walk.texts(program, view));
-                    let anchor = anchors.map(|(anchors, tapes)| {
-                        let anchor = anchors.bits(tapes[at], program, starts, walk.as_ref(), texts.as_deref(), view, sets);
-                        count_anchored(domain(starts, view, sets).filter(|&node| entry.admits(view, node)), &anchor);
-                        anchor
-                    });
-                    let starts = || anchored(domain(starts, view, sets).filter(|&node| entry.admits(view, node)), anchor.as_deref().map(|v| v.as_slice()));
-                    if let Some(walk) = &walk
-                        && let Some(texts) = &texts
-                        && let Some(bits) = walked_with(label, walk, texts, view, sets, starts())
-                    {
-                        return Ok(Some(bits));
-                    }
-                    crate::code_rule_dsl::prof::count("labels.interpreted", 1);
-                    let starts: Vector<u32> = starts().collect();
-                    // The micro walk was the first plan, and is not one here (or outgrew its bound): none is weighed again.
-                    let Ran::Done(outputs) = run_budgeted(program, view, &starts, budget, &|| self.w_cost(view), &|_: &[u32]| None, "ast label pass")? else {
-                        return Ok(None);
-                    };
-                    let found = vec![outputs.iter().map(Found::of).collect()];
-                    Ok(Some(from_outputs(label, std::slice::from_ref(view), found).pop().expect("one file")))
-                }))
+                .map(crate::code_rule_dsl::logic::profile::carried("root programs (pool)", eval))
                 .collect()
         })
     }
@@ -805,28 +809,32 @@ impl LoweredMatcher {
                 // A file's verdicts are its own: the files run in parallel, each with bindings kept
                 // from one node to the next.
                 use rayon::prelude::*;
+                let eval = |(view, sets): (&TapeDoc, &Arc<Vec<Vector<u64>>>)| {
+                    let mut bits = empty(view);
+                    let mut bindings = AstBindings::default();
+                    for node in domain(starts, view, sets) {
+                        if !pattern.matches_ast_pattern(view, node, &mut bindings)? {
+                            continue;
+                        }
+                        // As W's `Constrained`: an unbound or multi-node capture is not checked.
+                        let holds = constraints.iter().all(|&(slot, label)| match bindings.bound(slot) {
+                            Bound::Single(node) => has(sets, label, node),
+                            _ => true,
+                        });
+                        if holds {
+                            set(&mut bits, node);
+                        }
+                    }
+                    Ok(bits)
+                };
+                if views.len() <= 1 {
+                    return views.iter().zip(sets.iter()).map(eval).collect();
+                }
                 crate::code_rule_dsl::logic::profile::on_cores(|| {
                     views
                         .par_iter().carried()
                         .zip(sets.par_iter().carried())
-                        .map(crate::code_rule_dsl::logic::profile::carried("label pass (pool)", |(view, sets): (&TapeDoc, &Arc<Vec<Vector<u64>>>)| {
-                            let mut bits = empty(view);
-                            let mut bindings = AstBindings::default();
-                            for node in domain(starts, view, sets) {
-                                if !pattern.matches_ast_pattern(view, node, &mut bindings)? {
-                                    continue;
-                                }
-                                // As W's `Constrained`: an unbound or multi-node capture is not checked.
-                                let holds = constraints.iter().all(|&(slot, label)| match bindings.bound(slot) {
-                                    Bound::Single(node) => has(sets, label, node),
-                                    _ => true,
-                                });
-                                if holds {
-                                    set(&mut bits, node);
-                                }
-                            }
-                            Ok(bits)
-                        }))
+                        .map(crate::code_rule_dsl::logic::profile::carried("label pass (pool)", eval))
                         .collect()
                 })
             }

@@ -362,8 +362,8 @@ fwoc_unchecked(c) :- fwoc_fetch(c), fwoc_consumed(c), !fwoc_escapes(c), !fwoc_lc
 
 // fwoc_fk(c, fk): fetch c, which the finding may report, is keyed fk: its path, its digest, and how many fetches of
 // its file with that digest come before it (a node's id and position would change with every edit above it).
-.decl fwoc_fdig(c: node, d: number, g: symbol)
-fwoc_fdig(c, d, g) :- fwoc_unchecked(c), docof(c, d), g = @tree_digest(c).
+.decl fwoc_fdig(c: node, d: doc, g: symbol)
+fwoc_fdig(c, d, g) :- fwoc_unchecked(c), docof(c, d), g = @tree_digest_hex(c).
 .decl fwoc_fk(c: node, fk: symbol)
 fwoc_fk(c, cat(p, "#", g, "#", to_string(i))) :- fwoc_fdig(c, d, g), doc(d, p, _),
     i = count : { fwoc_fdig(c2, d, g), c2 < c }.

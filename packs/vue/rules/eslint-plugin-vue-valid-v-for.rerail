@@ -73,16 +73,13 @@ invalid_alias(p, t) :- slot(_, p, n), (n = 1 ; n = 2), !kind(p, "identifier"), !
 slot(a, p, k) :- vfor_alias(a, 0, p), commas(p, k).
 slot(a, p, n + k) :- slot(a, q, n), vfor_pattern(a, l), child(l, q, i), child(l, p, i + 1), commas(p, k).
 .decl commas(p: node, k: number)
-// The commas in the source before p (a single separator the tape leaves out), and the stored ones between p and the
-// item before it (or the list's start): a gap holding a hole is not the implied word, so the tape keeps its commas.
-commas(p, k) :- vfor_alias(_, _, p), item_from(p, l, lo), node(_, p, _, ps, _), structural_before(p, g),
-    x = strlen(g) - strlen(@replace_all(g, ",", "")), y = count : { list_comma(l, s), s >= lo, s < ps }, k = x + y.
+// Commas in the alias pattern between the previous child (or the pattern's start) and p: read directly from the
+// array_pattern's source text, so holes spanning line breaks are counted without relying on stored comma tokens.
+commas(p, k) :- vfor_alias(_, _, p), item_from(p, l, lo), node(_, l, _, ls, _), node(_, p, _, ps, _), text(l, lt),
+    g = substr(lt, lo - ls, ps - lo), k = strlen(g) - strlen(@replace_all(g, ",", "")).
 .decl item_from(p: node, l: node, lo: number)
 item_from(p, l, lo) :- vfor_pattern(_, l), child(l, p, 0), node(_, l, _, lo, _).
 item_from(p, l, lo) :- vfor_pattern(_, l), child(l, q, i), child(l, p, i + 1), node(_, q, _, _, lo).
-.stored list_comma "a gap holding a hole is not the implied word, so the tape keeps its commas"
-.decl list_comma(l: node, s: number)
-list_comma(l, s) :- vfor_pattern(_, l), token(l, _, ",", s, _).
 
 // ESLint 9.39.5, eslint-plugin-vue 10.11.1: each expected line is ESLint's. The same-name `:key`
 // reads its name; a :key's own arrow parameter is no v-for variable; slots 1 and 2 must be names (a multi-line alias

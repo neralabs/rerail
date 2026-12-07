@@ -17,4 +17,8 @@
 .violation PTH111(at: node, s: node) code "PTH111"
     "Use `Path({s}).expanduser()` from pathlib instead of `os.path.expanduser({s})`; it returns a `Path` and raises `RuntimeError` if the home can't be resolved; leave bytes paths alone."
     suppress ruff "PTH111"
-PTH111(f, a) :- pth_checked_single_arg(_, "os.path.expanduser", "path", f, a).
+.violation PTH111_str(at: node, s: node, guest_host: node) code "PTH111"
+    "Use `Path({s}).expanduser()` from pathlib instead of `os.path.expanduser({s})`; it returns a `Path` and raises `RuntimeError` if the home can't be resolved; leave bytes paths alone."
+    suppress ruff "PTH111"
+PTH111(f, a) :- pth_checked_single_arg_file(_, "os.path.expanduser", "path", f, a).
+PTH111_str(f, a, h) :- pth_checked_single_arg_str(_, "os.path.expanduser", "path", f, a, h).

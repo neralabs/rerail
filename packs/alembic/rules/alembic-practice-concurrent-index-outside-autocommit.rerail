@@ -67,8 +67,8 @@ ci_configure_at(e, t) :- al_env_configure(k), al_term(k, e, t).
 .decl ci_off_ext(e: doc) staged
 ci_off_ext(e) :- ci_configure_at(e, t), al_kw_ext(e, t, "transactional_ddl", "false").
 .decl ci_autocommit_doc(d: doc)
-ci_autocommit_doc(d) :- call_arg(k, -1, "isolation_level", v), docof(k, d), unparen(v, u), str(u, s), l = @lower(s),
-    l = "autocommit".
+ci_autocommit_doc(d) :- call_arg(k, -1, "isolation_level", v), docof(k, d), unparen(v, u), kind(u, "string"),
+    text(u, s), l = @lower(s), (l = "\"autocommit\"" ; l = "'autocommit'").
 // ci_no_transaction(d): revision d runs without a transaction: its env.py turns transactional DDL off, or it sits
 // under no env.py of the run and one env.py of the run turns it off.
 .decl ci_no_transaction(d: doc) cross_file staged

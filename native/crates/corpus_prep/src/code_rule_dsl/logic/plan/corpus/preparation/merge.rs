@@ -251,6 +251,19 @@ impl ProgramPass for MergeIdentical {
         if super::forms::rename_all(&mut settings, |r| rename.get(r).cloned()) {
             b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Settings(&settings));
         }
+        // A demanded relation merged into another keeps its demand on the class it was merged into.
+        let old_demand = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::demand(&*input);
+        if old_demand.iter().any(|r| rename.contains_key(r.as_str())) {
+            let mut demand = Vec::with_capacity(old_demand.len());
+            let mut seen = BTreeSet::new();
+            for r in old_demand {
+                let target = rename.get(r.as_str()).cloned().unwrap_or(r);
+                if seen.insert(target.clone()) {
+                    demand.push(target);
+                }
+            }
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Demand(&demand));
+        }
         // The request record (decision 0331) after the merge: a renamed reader is read by its
         // class's name, and a request's copy merged into it leaves the record with its rules.
         {

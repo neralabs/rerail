@@ -1170,6 +1170,7 @@ impl<L: Layout> Writer<L> {
         if node == self.chain_at || node < self.base {
             return self.key_apart(node);
         }
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
@@ -1194,6 +1195,7 @@ impl<L: Layout> Writer<L> {
         if node < self.base {
             return self.passed_node(node).map_or(0, |e| e.start);
         }
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         // SAFETY: `c < cap`, and `starts` holds `cap` cells (`cells`).
@@ -1214,6 +1216,7 @@ impl<L: Layout> Writer<L> {
     #[inline(always)]
     fn size_here(&self, node: usize) -> u32 {
         let w = self.layout.widths().size;
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         // SAFETY: `c < cap`, and `size` holds `cap` cells of `w` bytes (`cells`).
@@ -1240,6 +1243,7 @@ impl<L: Layout> Writer<L> {
     #[inline(always)]
     fn end_here(&self, node: usize) -> u32 {
         let w = self.layout.widths();
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         let at = c * usize::from(w.tail);
         let tail = if w.tail == 2 { u32::from(u16::from_le_bytes([self.tail[at], self.tail[at + 1]])) } else { u32::from_le_bytes(self.tail[at..at + 4].try_into().expect("4 bytes")) };
@@ -1402,6 +1406,7 @@ impl<L: Layout> Writer<L> {
 
     #[inline(always)]
     fn field_here(&mut self, node: usize, mask: u32, field: u32) {
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
@@ -1420,6 +1425,7 @@ impl<L: Layout> Writer<L> {
             let k = self.key(node);
             return self.set_key(node, f(k));
         }
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         self.uncode_from(node);
@@ -1577,6 +1583,7 @@ impl<L: Layout> Writer<L> {
             return self.set_key_apart(node, key);
         }
         self.uncode_from(node);
+        assert!(node < self.n, "node {node} past len {}", self.n);
         let c = self.cell(node);
         assert!(c < self.cap, "node {node} past the window");
         // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).

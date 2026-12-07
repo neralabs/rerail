@@ -105,7 +105,7 @@ rc_bad_type_kind("constructor_type"). rc_bad_type_kind("template_literal_type").
 .decl rc_returns_non_node(f: node)
 rc_returns_non_node(f) :- kind(f, "arrow_function"), field(f, "body", b), !kind(b, "statement_block"),
     deparen(b, x), rc_non_node(x).
-rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r, f), visit_index(r, j) }, rc_own_return(r, f),
+rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r2, f), visit_index(r2, j) }, rc_own_return(r, f),
     visit_index(r, i), (!child(r, _, _) ; child(r, x0, 0), deparen(x0, x), rc_non_node(x)).
 .decl rc_own_return(r: node, f: node)
 rc_own_return(r, f) :- kind(r, "return_statement"), rc_own(r, f), rc_fn(f).

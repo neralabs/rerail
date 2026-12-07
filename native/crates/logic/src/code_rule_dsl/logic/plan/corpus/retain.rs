@@ -3834,6 +3834,9 @@ impl KeptRows for LentRel {
     fn relation(&self) -> &rerail_blocks::relation::Relation {
         self.block.relation()
     }
+    fn rows(&self) -> u32 {
+        self.block.rows
+    }
     fn dead(&self) -> &[u64] {
         self.rel.dead_bits()
     }

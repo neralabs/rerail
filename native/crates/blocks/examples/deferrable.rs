@@ -12,6 +12,8 @@
 //! cargo run -p rerail-blocks --profile profiling --example deferrable -- DIR
 //! ```
 
+#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
+
 #[cfg(target_os = "macos")]
 fn main() {
     use rerail_blocks::block::{Block, kind};

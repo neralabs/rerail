@@ -19,6 +19,9 @@
 .violation UP019(at: node) code "UP019"
     "Replace this `Text` alias with the builtin `str` (the same type) and drop the import if nothing else uses it; if `str` is rebound in this scope, use `builtins.str`."
     suppress ruff "UP019"
+.violation UP019_str(at: node, guest_host: node) code "UP019"
+    "Replace this `Text` alias with the builtin `str` (the same type) and drop the import if nothing else uses it; if `str` is rebound in this scope, use `builtins.str`."
+    suppress ruff "UP019"
 UP019(e) :- typing_ref(e, "Text"), (ast_name(e, _) ; kind(e, "attribute")).
-UP019(e) :- td_node(e, _), (kind(e, "identifier") ; kind(e, "attribute")), td_sym(e, q), split_dot(q, m, "Text"),
-    typing_mod(m).
+UP019_str(e, h) :- td_node(e, h), (kind(e, "identifier") ; kind(e, "attribute")), td_sym_at(e, h, q),
+    split_dot(q, m, "Text"), typing_mod(m).

@@ -662,6 +662,32 @@ impl ProgramPass for DocKey {
         if reshaped {
             b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Shapes(&shapes));
         }
+        // Each demanded relation (`.pragma "magic-transform"`, `Field::Demand`) is demanded on its keyed form too:
+        // left on the unkeyed name alone, `ProgramDemand` ran the keyed form in full (before `rr_embed_req` for a
+        // guest-specialized copy like `rr_in_annotation_0_unparen_rr_dk`).
+        let old_demand = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::demand(&**v);
+        if !old_demand.is_empty() {
+            let mut demand = Vec::with_capacity(old_demand.len());
+            let mut seen = BTreeSet::new();
+            let mut redemanded = false;
+            for r in &old_demand {
+                if keyed.contains(r.as_str()) && !own.contains_key(r.as_str()) {
+                    let k = keyed_name(r);
+                    if seen.insert(k.clone()) {
+                        demand.push(k);
+                    }
+                    redemanded = true;
+                    if named_outside(v, &f, r) && seen.insert(r.clone()) {
+                        demand.push(r.clone());
+                    }
+                } else if seen.insert(r.clone()) {
+                    demand.push(r.clone());
+                }
+            }
+            if redemanded {
+                b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Demand(&demand));
+            }
+        }
         // Each keyed relation's qualifiers, added at once: an addition reads and writes every qualifier row, so one a
         // relation was quadratic in the program (1,128 of the pass's 1,503 busy samples on the data layer).
         let mut qualifiers: Vec<(String, String)> = Vec::new();

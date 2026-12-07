@@ -688,7 +688,7 @@ fn node_tests(v: &Version, of: &[(&'static str, &'static str)]) -> HashMap<Strin
 /// names and by the typed ones a rule writes (decision 0724 §4: `document_source`, `document_line`,
 /// `document_line_by_number`, `node_to_first_token`, …), which the lowering reads as the engine's after this pass
 /// (`lower::core`).
-const LINE_SPANS: [(&str, usize); 13] = [
+const LINE_SPANS: [(&str, usize); 19] = [
     ("source", 1),
     ("src_line", 2),
     ("document_source", 1),
@@ -702,6 +702,12 @@ const LINE_SPANS: [(&str, usize); 13] = [
     ("node_to_last_token", 1),
     ("node_to_token_before", 1),
     ("node_to_token_after", 1),
+    ("token_previous", 1),
+    ("token_next", 1),
+    ("place_to_first_token", 1),
+    ("place_to_last_token", 1),
+    ("place_to_token_before", 1),
+    ("place_to_token_after", 1),
 ];
 
 /// The typed readers of a place's text that are the engine's `text` to the lowering (decision 0724 §4, `lower::core::

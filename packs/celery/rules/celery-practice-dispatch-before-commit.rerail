@@ -76,10 +76,8 @@ DispatchBeforeCommit(at, w, "after a write inside `with ….begin()`, which comm
 // 3. the caller commits (dbc_cc_q, by the send's term).
 DispatchBeforeCommit(at, w, "after a session write its caller commits") :- dbc_send_at(at, _, w, sq, sk),
     dbc_holds(sq, sk), pt_tm(at, att), dbc_cc_q(att), dbc_reported(at).
-// 4. a flush-time event listener, registered by its decorator (dbc_listener) or by `event.listen(...)` in any file
+// 4. a flush-time event listener, registered by its decorator or by `event.listen(...)` in any file
 // (dbc_listener_q, by its symbol). One report per send, however many events the listener is registered for.
-DispatchBeforeCommit(at, w, "in a flush-time SQLAlchemy event listener") :- dbc_listener(f), dbc_send_at(at, f, w, sq, sk),
-    dbc_holds(sq, sk), dbc_reported(at).
 DispatchBeforeCommit(at, w, "in a flush-time SQLAlchemy event listener") :- dbc_send_at(at, f, w, sq, sk),
     dbc_holds(sq, sk), qualname(f, fq), dbc_listener_q(fq), dbc_reported(at).
 .decl dbc_reported(at: node)
@@ -389,13 +387,12 @@ dbc_flush_event("before_commit").
 .decl dbc_event_fn(q: symbol, how: symbol)
 dbc_event_fn("sqlalchemy.event.listens_for", "decorator"). dbc_event_fn("sqlalchemy.event.api.listens_for", "decorator").
 dbc_event_fn("sqlalchemy.event.listen", "call"). dbc_event_fn("sqlalchemy.event.api.listen", "call").
-// dbc_listener(f): def f listens for a flush-time event, by its decorator. dbc_listener_q(f): def f, by symbol, is
-// registered for one by `event.listen(X, "after_insert", f)`, in its own file or another.
-.decl dbc_listener(f: node)
-dbc_listener(f) :- kind(f, "function_definition"), decorator(f, d0), unparen(d0, d), kind(d, "call"),
-    field(d, "function", fn), sym_of(fn, q), dbc_event_fn(q, "decorator"), posarg(d, 1, a), str(a, e),
-    dbc_flush_event(e).
+// dbc_listener_q(f): def f, by symbol, listens for a flush-time event, by its decorator or by
+// `event.listen(X, "after_insert", f)` in its own file or another.
 .decl dbc_listener_at(d: doc, f: symbol) staged
+dbc_listener_at(d, fq) :- kind(f, "function_definition"), docof(f, d), decorator(f, d0), unparen(d0, d1), kind(d1, "call"),
+    field(d1, "function", fn), sym_of(fn, q), dbc_event_fn(q, "decorator"), posarg(d1, 1, a), str(a, e),
+    dbc_flush_event(e), qualname(f, fq).
 dbc_listener_at(d, fq) :- kind(c, "call"), docof(c, d), field(c, "function", fn), sym_of(fn, q), dbc_event_fn(q, "call"),
     posarg(c, 1, a), str(a, e), dbc_flush_event(e), posarg(c, 2, r), sym_of(r, fq).
 .decl dbc_listener_q(f: symbol) cross_file staged

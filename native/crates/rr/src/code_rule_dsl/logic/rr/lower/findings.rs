@@ -44,6 +44,9 @@ pub const UNPLACED: &str = "rr_unplaced";
 /// (`guest_place`), in that string's document. One relation a program's findings placed through a string read, not a
 /// join each writes again (346 diagnostics on corpus0 each made every guest's placement).
 pub const PLACED_LINE: &str = "rr_placed_line";
+/// A tape value's node's place at a specific host string `s`, `(n, s, line, col, path)`: used when a finding
+/// carries a `guest_host: node` column so findings on a shared tape value are placed only at qualifying host strings.
+pub const PLACED_LINE_AT: &str = "rr_placed_line_at";
 /// Decision 0431 R9: the nodes no file places, each file's own (decision 0677: a test of each finding's row, made where
 /// its node is, so no relation of the cross-file part holds a finding's node but the finding's): those of a document
 /// no file's (`UNPLACED_NODE`), or, where findings are placed through a string, a tape value's no string of a file
@@ -336,9 +339,16 @@ impl<'p> Findings<'_, 'p> {
             let at_document = (!f.places && !commit_locations) || seen.heads.contains(&f.name) || self.b.states_facts(&f.name) || inputs.contains(&f.name);
             // A finding at a tape value's node stands at each string that holds it, in that string's file (decision
             // 0431 §3: "a finding at s by n, placed through s"): C408's `dict()` inside `a: "dict({})"`.
+            // When the finding declares a `guest_host: node` column, placement is restricted to that host string so a
+            // shared tape value is not broadcast to non-qualifying strings (e.g. UP007's `!complex_str(s0)`).
+            let guest_host_col = f.columns.iter().position(|(name, ty)| name == "guest_host" && ty == "node");
             let through = at_document && f.node && seen.reads_guests;
             if through {
-                self.placed_line()?;
+                if guest_host_col.is_some() {
+                    self.placed_line_at()?;
+                } else {
+                    self.placed_line()?;
+                }
             }
             self.diagnostics(&policy, &f, at_document, commit_locations, through)?;
             let code_col = match f.code {
@@ -351,7 +361,9 @@ impl<'p> Findings<'_, 'p> {
                 FindingCode::Constant(c) => self.s(c),
             };
             let head = vec![self.s(&policy), self.s(&f.name), code, p.clone(), l.clone(), c.clone()];
-            let cols: Vec<Tm> = (0..f.arity).map(|i| if i == 0 || Some(i) == code_col { self.v(&format!("rr_v{i}")) } else { Tm::Wild }).collect();
+            let cols: Vec<Tm> = (0..f.arity)
+                .map(|i| if i == 0 || Some(i) == code_col || Some(i) == guest_host_col { self.v(&format!("rr_v{i}")) } else { Tm::Wild })
+                .collect();
             if at_document {
                 let mut o = self.open("violation", &head);
                 self.put(&mut o, &f.name, &cols, false);
@@ -368,7 +380,11 @@ impl<'p> Findings<'_, 'p> {
                 if through {
                     let mut o = self.open("violation", &head);
                     self.put(&mut o, &f.name, &cols, false);
-                    self.put(&mut o, PLACED_LINE, &[v0.clone(), l.clone(), c.clone(), p.clone()], false);
+                    if let Some(hi) = guest_host_col {
+                        self.put(&mut o, PLACED_LINE_AT, &[v0.clone(), cols[hi].clone(), l.clone(), c.clone(), p.clone()], false);
+                    } else {
+                        self.put(&mut o, PLACED_LINE, &[v0.clone(), l.clone(), c.clone(), p.clone()], false);
+                    }
                     self.scope(&mut o, scoped);
                     self.close(o)?;
                 }
@@ -710,13 +726,19 @@ impl<'p> Findings<'_, 'p> {
                 me.put(o, "col", &[cols[0].clone(), c], false);
             })?;
         }
-        // At a tape value's node: at each file's string that holds it, at the node's line there (`guest_place`).
+        // At a tape value's node: at each file's string that holds it, at the node's line there (`guest_place`),
+        // or only at the qualifying host string when the finding declares `guest_host: node`.
         if through {
+            let guest_host_col = finding.columns.iter().position(|(name, ty)| name == "guest_host" && ty == "node");
             let col = self.v("rr_c");
             self.diagnostic_rule(policy, finding, &cols, (at, col), Location::Document, &|me, o| {
                 let (p, l, c) = (me.v("rr_p"), me.v("rr_l"), me.v("rr_c"));
                 me.put(o, &finding.name, &cols, false);
-                me.put(o, PLACED_LINE, &[cols[0].clone(), l, c, p], false);
+                if let Some(hi) = guest_host_col {
+                    me.put(o, PLACED_LINE_AT, &[cols[0].clone(), cols[hi].clone(), l, c, p], false);
+                } else {
+                    me.put(o, PLACED_LINE, &[cols[0].clone(), l, c, p], false);
+                }
             })?;
         }
         if finding.places {
@@ -823,6 +845,21 @@ impl<'p> Findings<'_, 'p> {
         self.b.fields().declare(PLACED_LINE, &[("n", "node"), ("line", "int"), ("col", "int"), ("path", "sym")]);
         let (n, s, d, l, c, p) = (self.v("rr_n"), self.v("rr_s"), self.v("rr_d"), self.v("rr_l"), self.v("rr_c"), self.v("rr_p"));
         let mut o = self.open(PLACED_LINE, &[n.clone(), l.clone(), c.clone(), p.clone()]);
+        self.put(&mut o, "guest_place", &[n, s.clone(), l, c], false);
+        self.put(&mut o, "node", &[d.clone(), s, Tm::Wild, Tm::Wild, Tm::Wild], false);
+        self.put(&mut o, "doc", &[d, p, Tm::Wild], false);
+        self.close(o)
+    }
+
+    /// `PLACED_LINE_AT`'s rule, once a program: like `PLACED_LINE`, keeping the host string `s` in the head so findings
+    /// with a `guest_host: node` column are placed only at qualifying host strings.
+    fn placed_line_at(&mut self) -> Result<(), Error> {
+        if self.b.declares(PLACED_LINE_AT) {
+            return Ok(());
+        }
+        self.b.fields().declare(PLACED_LINE_AT, &[("n", "node"), ("s", "node"), ("line", "int"), ("col", "int"), ("path", "sym")]);
+        let (n, s, d, l, c, p) = (self.v("rr_n"), self.v("rr_s"), self.v("rr_d"), self.v("rr_l"), self.v("rr_c"), self.v("rr_p"));
+        let mut o = self.open(PLACED_LINE_AT, &[n.clone(), s.clone(), l.clone(), c.clone(), p.clone()]);
         self.put(&mut o, "guest_place", &[n, s.clone(), l, c], false);
         self.put(&mut o, "node", &[d.clone(), s, Tm::Wild, Tm::Wild, Tm::Wild], false);
         self.put(&mut o, "doc", &[d, p, Tm::Wild], false);

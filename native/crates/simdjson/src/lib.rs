@@ -504,7 +504,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn counted(kernel: Kernel, f: &[u8], kinds: &Kinds, jsonc: bool) -> Result<usize, Refusal> {
         let mut n = 0;
-        events_with(kernel, f, kinds, jsonc, |_, w| n += w.chunks_exact(3).filter(|e| e[0] & 0xff != EV_CLOSE).count())?;
+        events_with(kernel, f, kinds, jsonc, |_, w| n += w.as_chunks::<3>().0.iter().filter(|e| e[0] & 0xff != EV_CLOSE).count())?;
         Ok(n)
     }
 

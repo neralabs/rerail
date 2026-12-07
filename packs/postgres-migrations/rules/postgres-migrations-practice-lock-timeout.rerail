@@ -191,11 +191,12 @@ lt_runner_path(p, g) :- lt_runner_rel(p, r), !contains("..", r), g = @join("", r
 // whose first argument is a name (the file's folder: `__dirname`, `import.meta.dirname`, a `HERE` constant) and whose
 // others are string literals, joined by `/`; or a string literal that starts with `./` or `../`
 // (`new URL("../drizzle", import.meta.url)`).
+.decl lt_runner_line(p: symbol, t: symbol)
+lt_runner_line(p, t) :- lt_runner_sets(p), file_line(p, _, t).
 .decl lt_runner_rel(p: symbol, r: symbol)
-lt_runner_rel(p, @replace_all(@replace_all(a, "[\"'`]\\s*,\\s*[\"'`]", "/"), "[\"'`]", "")) :- lt_runner_sets(p),
-    file_line(p, _, t),
+lt_runner_rel(p, @replace_all(@replace_all(a, "[\"'`]\\s*,\\s*[\"'`]", "/"), "[\"'`]", "")) :- lt_runner_line(p, t),
     match_all("\\b(?:join|resolve)\\(\\s*[A-Za-z_$][A-Za-z0-9_$.]*\\s*,\\s*(?<a>[\"'`][^\"'`]*[\"'`](?:\\s*,\\s*[\"'`][^\"'`]*[\"'`])*)\\s*\\)", t).
-lt_runner_rel(p, r) :- lt_runner_sets(p), file_line(p, _, t), match_all("[\"'`](?<r>\\.\\.?/[^\"'`\\s]*)[\"'`]", t).
+lt_runner_rel(p, r) :- lt_runner_line(p, t), match_all("[\"'`](?<r>\\.\\.?/[^\"'`\\s]*)[\"'`]", t).
 // lt_runner_sets(p): source file p sends a non-zero lock_timeout in a string or template literal (the values
 // lt_sets accepts, or an interpolated `${…}`): `client.query("SET lock_timeout = '5s'")`,
 // sql`SET LOCAL lock_timeout = '5s'`, `set_config('lock_timeout', '5s', false)`, or a `SET lock_timeout …` line of a
@@ -208,7 +209,7 @@ lt_runner_sets(p) :- lt_source(p), file_line(p, _, t),
 // lt_runner_names(p, b): source file p, which sets a timeout, has a string literal whose last path segment is b
 // (`"migrations"`, `"./drizzle"`, `"../../migrations/"`).
 .decl lt_runner_names(p: symbol, b: symbol)
-lt_runner_names(p, b) :- lt_runner_sets(p), file_line(p, _, t),
+lt_runner_names(p, b) :- lt_runner_line(p, t),
     match_all("[\"'`](?:[^\"'`\\s]*/)?(?<b>[A-Za-z0-9_.-]+)/?[\"'`]", t).
 // lt_source(p): a JS/TS source file of lib's walk (four levels deep, past dependencies, tests and build output), not a
 // test, spec, story or declaration file.

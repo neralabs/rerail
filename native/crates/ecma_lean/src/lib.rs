@@ -223,4 +223,16 @@ mod tests {
         assert!(tape_from_into(b"<a></a>", Dialect::TypeScript, "jsx_element", &mut sink(Dialect::TypeScript)).unwrap().is_err());
         assert!(tape_from_into(b"<a></a>", Dialect::JavaScript, "statement", &mut sink(Dialect::JavaScript)).is_none());
     }
+
+    /// An empty `class_body` (`class Foo {}`) has no children, so closing it must never read past `Writer::len()`
+    /// into a recycled thread-local column where a prior document left `;` or `,` (which used to emit a spurious `}`).
+    #[test]
+    fn an_empty_class_body_never_reads_past_the_recycled_writer() {
+        let target = b"namespace Foo {\n  export class Foo {}\n  export class Bar {}\n}\n";
+        let fresh = tape_text(&tape(target, Dialect::TypeScript).unwrap());
+        // Leave `K::TSemi` at node index 11 in the thread's recycled `Writer` columns (`class Foo {}`'s body is at 10).
+        let _ = tape(b"(a?.b).c;", Dialect::TypeScript).unwrap();
+        let after = tape_text(&tape(target, Dialect::TypeScript).unwrap());
+        assert_eq!(after, fresh);
+    }
 }

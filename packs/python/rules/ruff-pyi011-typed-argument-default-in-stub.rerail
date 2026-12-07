@@ -12,5 +12,11 @@
 
 .violation PYI011(at: node) code "PYI011" "Replace this default with `...`; type checkers ignore defaults in stubs, and only simple literals and short containers are worth keeping."
     suppress ruff "PYI011"
-PYI011(d) :- kind(f, "function_definition"), in_stub(f), sig_param(f, _, _, _, _, a, d), !unset(a), kind(d, _),
-    !simple_value(d, "top").
+PYI011(d) :- kind(f, "function_definition"), in_stub(f), sig_param(f, _, _, i, _, a, d), !unset(a), kind(d, _),
+    (!simple_value(d, "top") ; shadowed_const(f, i, d)).
+// In a stub, Ruff binds earlier parameters of `def f(math, a: float = math.pi)` before resolving `math.pi`.
+.decl shadowed_const(f: node, i: number, d: node)
+shadowed_const(f, i, d) :- sig_param(f, _, _, i, _, _, d), unparen(d, m),
+    (kind(m, "attribute"), e = m ; kind(m, "unary_operator"), op(m, "-"), field(m, "argument", a0), unparen(a0, e),
+     kind(e, "attribute")),
+    field(e, "object", o), kind(o, "identifier"), text(o, x), param(f, x, j), j < i.

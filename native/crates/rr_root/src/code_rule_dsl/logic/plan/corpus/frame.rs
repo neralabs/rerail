@@ -94,7 +94,10 @@ pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame<'_>) {
     ENTRIES.put_with(store, Entries::part(key), holder, Some(plan()), &frame.facts(), &[(IMAGE, &words)]);
 }
 
-static PENDING_PUTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+/// Background `put_async` handles, per shared caller object (decision 0442), so concurrent tests and callers never
+/// contend on or steal each other's pending frame writes.
+#[derive(Default)]
+struct PendingPuts(std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>);
 
 /// Queues `frame::put` on a background thread so a nested phase can hand its exports to the main run immediately
 /// without blocking the main thread while encoding `frame_read` + `frame_image`. Always drained via [`wait_pending`]
@@ -102,11 +105,23 @@ static PENDING_PUTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::s
 pub fn put_async(store: std::sync::Arc<ContentStore>, key: [u8; 32], frame: Frame<'static>) {
     let payload = std::sync::Arc::new((store, frame));
     let moved = std::sync::Arc::clone(&payload);
+    let (carry, state_here) = (
+        crate::code_rule_dsl::logic::profile::carry(),
+        crate::code_rule_dsl::logic::run_state::Carry::here(),
+    );
     match std::thread::Builder::new().name("rerail-frame-put".into()).spawn(move || {
+        crate::code_rule_dsl::logic::profile::engine_thread();
+        let _in = carry.enter("frame::put_async");
+        let _state = state_here.enter();
         put(&moved.0, &key, &moved.1);
+        drop(moved);
     }) {
         Ok(handle) => {
-            PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
+            crate::code_rule_dsl::logic::profile::shared::<PendingPuts>()
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(handle);
         }
         Err(_) => put(&payload.0, &key, &payload.1),
     }
@@ -114,8 +129,9 @@ pub fn put_async(store: std::sync::Arc<ContentStore>, key: [u8; 32], frame: Fram
 
 /// Joins all background `put_async` threads so every frame write is queued before the outermost run drains the store.
 pub fn wait_pending() {
+    let pending = crate::code_rule_dsl::logic::profile::shared::<PendingPuts>();
     let handles: Vec<_> = {
-        let mut guard = PENDING_PUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = pending.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *guard)
     };
     for h in handles {

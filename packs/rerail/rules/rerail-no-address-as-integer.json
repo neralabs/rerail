@@ -3,7 +3,7 @@
   "id": "rerail-no-address-as-integer",
   "revision": 2,
   "mode": "log",
-  "description": "No pointer or device address is ever stored in a block or a buffer (decision 0749, 0260 §1, 0266 §3): a reference is an offset in its own block (Ptr, Span) or another block's descriptor and an offset (`Ref`, `descriptor::refer`, decision 0740). A pointer or an address turned into an integer is how one gets stored, and a hand-written `unsafe impl Pod` is how a record holding one gets into a buffer, so the engine's code makes neither: a type is Pod only through `pod_struct!` or `structure!`, which check every field.",
+  "description": "Never store a pointer or device address in a block or buffer, turn one into an integer, or write an unchecked unsafe impl Pod; use block offsets, Refs, and checked Pod macros.",
   "scope": {
     "include": [
       "native/crates/**/*.rs",

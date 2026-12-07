@@ -1403,7 +1403,7 @@ pub fn sort_head(block: &Block, rel: &Relation, order: &[u32]) -> Result<bool, S
     // No rounds' words or maps: a stratum's head.
     bound.extend([(&none.buffer, 0), (&none.buffer, 0)]);
     let pass = Pass::new()?;
-    pass.chain_on(&pipe, &bound, &[], &words.buffer, &sw::grids(0));
+    pass.chain_at(&pipe, &bound, &[], &words.buffer, &sw::grids(0));
     pass.commit_wait()?;
     // SAFETY: the pass is done; the buffer holds the sort's `sw::WORDS` words.
     let w = unsafe { std::slice::from_raw_parts(words.buffer.contents().cast::<u32>(), sw::WORDS) };
@@ -2435,6 +2435,11 @@ fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
     if p.nkeys == 0 {
         let to = if p.to != 0 { p.to } else { rel.rows.len() };
         return to.saturating_sub(p.from) as usize;
+    }
+    // An index being built in this launch (`class_index`, `ncols == 0` until marked built) has no bucket counts yet:
+    // cover the relation's rows, and each lane past the bucket's length exits in `cp_scan`.
+    if rel.index_at(p.index as usize).ncols == 0 {
+        return rel.rows.len() as usize;
     }
     let h = p.key[..p.nkeys as usize].iter().fold(rerail_blocks::SEED, |h, &k| rerail_blocks::mix(h, p.consts[(k & !(3 << 30)) as usize]));
     rel.group(p.index as usize, h).len()

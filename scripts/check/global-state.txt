@@ -393,7 +393,6 @@ native/crates/rr_parser/src/lib.rs::PARSER	stays	the compiled parser of the engi
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::OFF	stays	a hook registered once
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::PATH	stays	the default store's path, from the process's working directory (itself the process's), or a test process's tape cache
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::RUNNER	stays	code registered at load (a slot a crate above fills: rerail-registry)
-native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/frame.rs::PENDING_PUTS	review	
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/switches.rs::CHANGED	stays	guards the process's environment variables, which the OS keeps per process (a test's switches)
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/switches.rs::STATE	stays	guards the process's environment variables, which the OS keeps per process (a test's switches)
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/world.rs::MODULE_RESOLVER	review	

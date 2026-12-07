@@ -63,6 +63,26 @@ td_chain(e, cat(r, @slice(de, strlen(x), strlen(de))), how) :- td_node(e, _), he
     site_root(site, r, how), dotted_expr(e, de).
 .decl td_builtin(e: node, x: symbol)
 td_builtin(e, x) :- td_sym(e, q), split_dot(q, "builtins", x).
+// Per-host-string qualified name lookup for shared tape values (e.g. `"Text"` in one file importing typing.Text
+// and another file defining `Text = str | bytes`).
+.decl td_walk_at(h: node, hs: node, x: symbol, s: node)
+td_walk_at(h, hs, x, s) :- td_node(h, hs), head_ref(_, h, x), nearest(hs, s, lscope).
+td_walk_at(h, hs, x, p) :- td_walk_at(h, hs, x, s), !bound_in(s, x), nearest(s, p, lfscope).
+.decl td_site_at(h: node, hs: node, site: node)
+td_site_at(h, hs, site) :- td_walk_at(h, hs, x, s), bound_in(s, x),
+    k = max i : { binding(s, x, st, _), visit_index(st, i) }, binding(s, x, site, _), visit_index(site, k).
+.decl td_chain_at(e: node, hs: node, q: symbol, how: symbol)
+td_chain_at(e, hs, cat(r, @slice(de, strlen(x), strlen(de))), how) :- td_node(e, hs), head_ref(e, h, x),
+    td_site_at(h, hs, site), site_root(site, r, how), dotted_expr(e, de).
+.decl td_export_at(e: node, hs: node, q0: symbol, q: symbol)
+td_export_at(e, hs, q0, q) :- td_chain_at(e, hs, q0, "import"), docof(hs, d), doc(d, p, _),
+    py_names__asked_at(p, q0), py_names__resolved(q0, q).
+.decl td_sym_at(e: node, hs: node, q: symbol)
+td_sym_at(e, hs, q) :- td_export_at(e, hs, _, q).
+td_sym_at(e, hs, q0) :- td_chain_at(e, hs, q0, "import"), !td_export_at(e, hs, q0, _).
+td_sym_at(e, hs, q) :- td_chain_at(e, hs, q, "def").
+td_sym_at(e, hs, @dot("builtins", x)) :- td_node(e, hs), kind(e, "identifier"), head_ref(e, e, x),
+    td_walk_at(e, hs, x, m), kind(m, "module"), !bound_in(m, x), builtin(x).
 
 // ---- calls --------------------------------------------------------------------------------------------------------
 .decl td_call(c: node, f: node)

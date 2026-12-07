@@ -265,18 +265,18 @@ srf_arg(c, an) :- kind(c, "call"), call_target(c, _), call_arg(c, _, _, a), kind
 .decl srf_goes_on(c: node, an: symbol)
 srf_goes_on(c, an) :- srf_caller_loop(c, an, l), !srf_name_bound_in(c, an, l).
 srf_goes_on(c, an) :- srf_caller_later(c, an).
-// srf_pass_kw_q(f, n): a call of def f passes, by keyword for its parameter n, a name its caller goes on using.
-// srf_pass_pos_q(f, i, b): the same as its positional argument i, in call form b (lib's sa_call_form).
-.decl srf_pass_kw_q(f: symbol, n: symbol)
-srf_pass_kw_q(fq, n) :- srf_arg(c, an), call_target(c, fq), call_arg(c, -1, n, a), kind(a, "identifier"), text(a, an),
-    srf_goes_on(c, an).
-.decl srf_pass_pos_q(f: symbol, i: number, b: symbol)
-srf_pass_pos_q(fq, i, b) :- srf_arg(c, an), call_target(c, fq), call_arg(c, i, "", a), kind(a, "identifier"),
-    text(a, an), sa_call_form(c, b), srf_goes_on(c, an).
+// srf_pass_kw_q(d, f, n): a call of def f passes, by keyword for its parameter n, a name its caller goes on using.
+// srf_pass_pos_q(d, f, i, b): the same as its positional argument i, in call form b (lib's sa_call_form).
+.decl srf_pass_kw_q(d: doc, f: symbol, n: symbol) staged
+srf_pass_kw_q(d, fq, n) :- srf_arg(c, an), call_target(c, fq), call_arg(c, -1, n, a), kind(a, "identifier"), text(a, an),
+    srf_goes_on(c, an), docof(c, d).
+.decl srf_pass_pos_q(d: doc, f: symbol, i: number, b: symbol) staged
+srf_pass_pos_q(d, fq, i, b) :- srf_arg(c, an), call_target(c, fq), call_arg(c, i, "", a), kind(a, "identifier"),
+    text(a, an), sa_call_form(c, b), srf_goes_on(c, an), docof(c, d).
 // srf_reused_q(f, n): some caller of def f goes on using the name it passed for f's parameter n.
-.decl srf_reused_q(f: symbol, n: symbol)
-srf_reused_q(fq, n) :- srf_pass_kw_q(fq, n).
-srf_reused_q(fq, n) :- srf_pass_pos_q(fq, i, b), sa_param_for(fq, i, b, n).
+.decl srf_reused_q(f: symbol, n: symbol) cross_file staged
+srf_reused_q(fq, n) :- srf_pass_kw_q(_, fq, n).
+srf_reused_q(fq, n) :- srf_pass_pos_q(_, fq, i, b), sa_param_for(fq, i, b, n).
 .decl srf_caller_loop(c: node, an: symbol, l: node)
 srf_caller_loop(c, an, l) :- srf_arg(c, an), srf_loop(l, lb), within_stop(c, lb, sa_region_stop).
 .decl srf_name_bound_in(c: node, an: symbol, l: node)

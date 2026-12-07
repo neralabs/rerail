@@ -1409,6 +1409,7 @@ fn register(a: &Api, lo: u64, hi: u64, read_only: bool) -> CUresult {
 /// them: the driver registers only pages mapped readable and writable, so a mapping's permissions or its file usually
 /// say why.
 fn refused(e: String, lo: u64, hi: u64) -> String {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut out = format!("{e}: {} bytes at {lo:#x}", hi - lo);
     #[cfg(target_os = "linux")]
     if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {

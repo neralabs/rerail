@@ -54,7 +54,9 @@ ann_tref_q(e, cat(q, @slice(de, strlen(x), strlen(de)))) :- ann_tref(e, x, de), 
 .decl ann_tsub_ref(s: node, h: node)
 ann_tsub_ref(s, h) :- ann_tctx(s), tsub(s, h, 0, _).
 .context annotation of python roots ann_tree exports ann_tctx, ann_tref, ann_tref_q, ann_tsub_ref
-.from annotation ann_tctx as str_ann_ctx, ann_tref as str_ann_ref, ann_tref_q as str_ann_q, ann_tsub_ref as str_ann_sub
+.from annotation ann_tctx as str_ann_ctx, ann_tref as str_ann_q_ref, ann_tref_q as str_ann_q, ann_tsub_ref as str_ann_sub
+.decl str_ann_ref(e: node, x: symbol, de: symbol)
+str_ann_ref(e, x, de) :- str_ann_q_ref(e, x, de).
 
 .decl str_type(e: node, s0: node)
 str_type(e, s0) :- str_ann_ctx(e), ann_in(e, s0).

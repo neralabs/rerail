@@ -1,5 +1,5 @@
 .policy "rerail-no-address-in-kernels" revision 2
-.description "A record a kernel reads from memory never holds a pointer, and a kernel never makes a pointer of an integer or an integer of a pointer (decision 0749, 0260 §1, 0266 §3): it reaches its own block by an offset from the block's start and another block by a reference (its descriptor and an offset, decision 0740) resolved against the blocks its launch binds (`ukl_ref`, <ukl/blocks.h>), into a pointer held in a register."
+.description "Keep pointers out of sized kernel memory records and never cast between pointers and integers; address blocks through offsets and bound block references."
 .mode log
 .scope include "**/*.uglykl", "native/crates/ukl/lib/**/*.h", "native/crates/ukl/mldb/**/*.h", "native/crates/ukl/mldb/**/*.cl", "accel/**/*.h", "gpu/**/*.metal", "gpu/**/*.h"
 .scope text "**/*.uglykl", "native/crates/ukl/lib/**/*.h", "native/crates/ukl/mldb/**/*.h", "native/crates/ukl/mldb/**/*.cl", "accel/**/*.h", "gpu/**/*.metal", "gpu/**/*.h"

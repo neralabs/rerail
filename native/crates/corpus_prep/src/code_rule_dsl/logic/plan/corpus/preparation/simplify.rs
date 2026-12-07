@@ -742,14 +742,37 @@ impl ProgramPass for DecidedFactTests {
                 drops[i].clear();
             }
         }
-        // An output whose every rule went is the run's still, with no row: an empty fact list, as an empty folded
-        // constant is, so every path makes its table (a constants' run's copy of a constant of the settings).
+        // An output or still-read derived relation whose every rule went is empty, not an unstated input of the run:
+        // an empty fact list, as an empty folded constant is, keeps every path making its table and keeps FileLocal
+        // from treating a qualified emptied relation as an unstated cross-file input (decision 0729, RR323).
         let outputs: HashSet<String> = v.output_names().into_iter().collect();
+        let still_read: HashSet<String> = rules
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| alive[*i])
+            .flat_map(|(i, r)| {
+                let dropped = &drops[i];
+                r.body()
+                    .filter(move |l| !dropped.contains(&l.node()))
+                    .filter_map(|l| match l.view() {
+                        Lit::Atom(a) => Some(v.rel_name(a.rel()).to_owned()),
+                        Lit::Agg { atom, .. } => Some(v.rel_name(atom.rel()).to_owned()),
+                        _ => None,
+                    })
+            })
+            .collect();
         let live_now = live(&alive);
         let emptied: BTreeSet<String> = rules
             .iter()
             .map(|r| v.rel_name(r.head().rel()))
-            .filter(|h| outputs.contains(*h) && !live_now.contains(*h) && f.facts(h).is_none())
+            .filter(|h| {
+                (outputs.contains(*h) || still_read.contains(*h))
+                    && !live_now.contains(*h)
+                    && f.facts(h).is_none()
+                    && !f.is_input(h)
+                    && f.native(h).is_none()
+                    && !f.given(h)
+            })
             .map(str::to_owned)
             .collect();
         let input = w.input().clone();

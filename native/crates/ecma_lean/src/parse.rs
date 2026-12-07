@@ -2105,8 +2105,9 @@ impl<'a> P<'a> {
             }
         }
         // The `}` is stored after a `;` or TypeScript's `,` (the body's last child).
-        let last = self.last_child(b.at);
-        if last > b.at && matches!(kind_of(unkey(self.w.key(last)).0), K::TSemi | K::TComma) {
+        if let Some(last) = self.last_child(b.at)
+            && matches!(kind_of(unkey(self.w.key(last)).0), K::TSemi | K::TComma)
+        {
             self.leaf(K::TRBrace, f::NONE, C_NONE)?;
         } else {
             self.bump()?;
@@ -2171,7 +2172,7 @@ impl<'a> P<'a> {
         }
         self.w.set_key(n.at, key(K::FieldDefinition, f::MEMBER, C_NONE, false));
         // The name's field: `property`.
-        let name_at = self.last_child(n.at);
+        let name_at = self.last_child(n.at).expect("field has a property name");
         self.retag_field(name_at, f::PROPERTY);
         self.after = 0;
         if self.peek() == T::Eq {
@@ -2200,13 +2201,13 @@ impl<'a> P<'a> {
         n <= 2 && (n == 1 || kind_of(unkey(self.w.key(start + 1)).0) == K::TStatic)
     }
 
-    /// The last child of the open node `at`.
-    fn last_child(&self, at: usize) -> usize {
+    /// The last child of the open node `at`, or `None` when it has none.
+    fn last_child(&self, at: usize) -> Option<usize> {
         let end = self.w.len();
         let mut c = at + 1;
-        let mut last = c;
+        let mut last = None;
         while c < end {
-            last = c;
+            last = Some(c);
             c += self.w.size(c).max(1) as usize;
         }
         last

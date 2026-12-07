@@ -289,14 +289,18 @@ rbd_has_pkg(p) :- doc(_, p, _), package_for(p, _).
 rbd_next_pkg(dir) :- package_field(dir, "dependencies/next", _).
 rbd_next_pkg(dir) :- package_field(dir, "devDependencies/next", _).
 .decl rbd_action(f: node)
-rbd_action(f) :- function_node(f), directive(f, _, "use server").
+rbd_action(f) :- function_node(f), rbd_use_server(f).
 rbd_action(f) :- rbd_server_file(d), kind(e, "export_statement"), docof(e, d),
     (field(e, "declaration", f0) ; field(e, "value", f0)), deparen(f0, f), function_node(f).
 rbd_action(f) :- rbd_server_file(d), kind(e, "export_statement"), docof(e, d), field(e, "declaration", l),
     kind(l, "lexical_declaration"), child(l, vd, _), kind(vd, "variable_declarator"), field(vd, "value", v),
     deparen(v, f), function_node(f).
-.decl rbd_server_file(d: number)
-rbd_server_file(d) :- kind(p, "program"), directive(p, _, "use server"), docof(p, d).
+.decl rbd_server_file(d: doc)
+rbd_server_file(d) :- kind(p, "program"), rbd_use_server(p), docof(p, d).
+.decl rbd_use_server(s: node)
+rbd_use_server(s) :- scope_stmt(s, st, i), string_stmt(st, l, 1),
+    (text(l, "\"use server\"") ; text(l, "'use server'")),
+    count : { scope_stmt(s, o, j), j < i, !string_stmt(o, _, 1) } = 0.
 
 // ---- expressions --------------------------------------------------------------------------------------------------
 // rbd_bare(e, x): x is e without parentheses, `as T`, `<T>`, `satisfies T`, `!` and `await`. Asked only for the

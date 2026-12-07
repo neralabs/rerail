@@ -117,6 +117,7 @@ export {
   CODE_RULE_DIALECTS,
   CODE_RULE_LANGUAGE_FAMILIES,
   codeRuleLanguageEmbedVias,
+  codeRuleLanguageProgramEmbedVias,
   codeRuleLanguageFamily,
   LANGUAGE_REGISTRY,
 } from "./code-rule/code-rule-languages.js";

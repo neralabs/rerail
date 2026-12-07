@@ -157,6 +157,28 @@ lookup_builtin_call(c, x) :- kind(c, "call"), field(c, "function", g), unparen(g
     builtin_at(m, x), lookup_name(x).
 .decl lookup_str_call(c: node, x: symbol)
 lookup_str_call(c, x) :- lookup_callee(c, f, x), typedef_node(c), lookup_builtin(f, x).
+// Per-host-string builtin lookup for string type definitions whose tape values may be shared across scopes
+// (e.g. `a: "dict({})"` at module level beside `def f(dict): x: "dict({})"`).
+.decl lookup_str_top(n: node, p: node)
+lookup_str_top(n, p) :- lookup_host(n, p), !typedef_node(p).
+lookup_str_top(n, p) :- lookup_host(n, h), typedef_node(h), lookup_str_top(h, p).
+lookup_at(p) :- lookup_str_top(_, p).
+.decl lookup_str_chain(n: node, x: symbol, p: node, s: node)
+lookup_str_chain(n, x, p, s) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), !nearest(n, _, lscope),
+    lookup_run(p, s).
+lookup_str_chain(n, x, p, s) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), nearest(n, _, lscope),
+    lookup_run(n, s).
+lookup_str_chain(n, x, p, q) :- lookup_str_chain(n, x, p, s), nearest(s, q, lfscope).
+lookup_str_chain(n, x, p, q) :- lookup_str_chain(n, x, p, s), kind(s, k), comp_scope(k), !nearest(s, _, lscope),
+    lookup_run(p, r), lookup_open(r, q).
+.decl lookup_str_seen(n: node, x: symbol, p: node)
+lookup_str_seen(n, x, p) :- lookup_str_chain(n, x, p, s), lookup_bind(s, x, _, how), how != "comp", how != "except".
+lookup_str_seen(n, x, p) :- lookup_str_chain(n, x, p, s), lookup_bind(s, x, site, "comp"), lookup_sees(n, s, site, "comp").
+lookup_str_seen(n, x, p) :- lookup_ask(n, x), typedef_node(n), lookup_str_top(n, p), tp_name(o, x), within(p, o),
+    !lookup_in_default(p, o).
+.decl lookup_str_call_at(c: node, x: symbol, p: node)
+lookup_str_call_at(c, x, p) :- lookup_callee(c, f, x), typedef_node(c), lookup_str_top(f, p), builtin(x),
+    !lookup_str_seen(f, x, p).
 
 // ---- arguments ---------------------------------------------------------------------------------------------------
 .decl lookup_ccall(c: node)  // the calls these relations know: of a lookup_name, or of `builtins.x`

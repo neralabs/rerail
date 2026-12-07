@@ -69,40 +69,47 @@ ValidateReturnsNone(r) :- vrv_method(f, cq, "validate"), drf_serializer_q(cq), f
 .decl vrv_method(f: node, cq: symbol, m: symbol)
 vrv_method(f, cq, m) :- drf_own_method(c, m, f), (m = "validate" ; prefix("validate_", m)), param(f, "self", 0),
     param(f, _, 1), !param(f, _, 2), docof(f, d), !dj_test_doc(d), class_def(c, cq).
-.decl vrv_qmethod(cq: symbol, m: symbol)
-vrv_qmethod(cq, m) :- vrv_method(_, cq, m).
+.decl vrv_qmethod_at(d: doc, cq: symbol, m: symbol)
+vrv_qmethod_at(d, cq, m) :- vrv_method(f, cq, m), docof(f, d).
+.decl vrv_qmethod(cq: symbol, m: symbol) cross_file
+vrv_qmethod(cq, m) :- vrv_qmethod_at(_, cq, m).
 // vrv_hook(cq, m, x): m = `validate_<x>(self, value)` is a method of serializer cq, x is a field DRF runs it for and
 // whose validated value is used, and neither cq nor a run base calls it itself.
-.decl vrv_hook(cq: symbol, m: symbol, x: symbol)
+.decl vrv_hook(cq: symbol, m: symbol, x: symbol) cross_file staged
 vrv_hook(cq, m, x) :- vrv_qmethod(cq, m), drf_serializer_q(cq), match("validate_(?<x>.+)", m), vrv_field_below(cq, x),
     !vrv_self_called(cq, m), !vrv_discarded(cq, x).
 // vrv_discarded(cq, x): drf-writable-nested's serializers pop a `many=True` nested serializer field from
 // validated_data and save it from the request's initial data (update_or_create_reverse_relations reads
 // get_initial()), so that field's validate_<x>() return value is never used (Tandoor's RecipeSerializer.validate_steps).
-.decl vrv_discarded(cq: symbol, x: symbol)
+.decl vrv_discarded(cq: symbol, x: symbol) cross_file
 vrv_discarded(cq, x) :- vrv_writable_nested_q(cq), drf_declared_q(cq, x, o), h = @dot(o, x), drf_kw_q(h, "many", hk),
     drf_hkind(hk, "true"), vrv_serializer_call(h).
-.decl vrv_serializer_call(h: symbol)
-vrv_serializer_call(h) :- drf_hv(h, v), unparen(v, k), kind(k, "call"), call_name(k, t), suffix("Serializer", t).
-.decl vrv_writable_nested_q(q: symbol)
+.decl vrv_serializer_call_at(d: doc, h: symbol)
+vrv_serializer_call_at(d, h) :- drf_hv(h, v), unparen(v, k), kind(k, "call"), call_name(k, t), suffix("Serializer", t),
+    docof(v, d).
+.decl vrv_serializer_call(h: symbol) cross_file
+vrv_serializer_call(h) :- vrv_serializer_call_at(_, h).
+.decl vrv_writable_nested_q(q: symbol) cross_file
 vrv_writable_nested_q(q) :- drf_qbase(q, b), prefix("drf_writable_nested.", b).
 vrv_writable_nested_q(q) :- drf_qbase(q, m), drf_cls_q(m, mq), vrv_writable_nested_q(mq).
 // vrv_field(cq, x): x is a field of serializer cq: declared, named in Meta.fields, or (`"__all__"`) a Meta.model field.
-.decl vrv_field(cq: symbol, x: symbol)
+.decl vrv_field(cq: symbol, x: symbol) cross_file
 vrv_field(cq, x) :- drf_declared_q(cq, x, _).
 vrv_field(cq, x) :- drf_opt_str(cq, "fields", x, _).
 vrv_field(cq, x) :- drf_fields_all_q(cq), drf_meta_model_q(cq, mc), drf_model_field_q(mc, x, _).
 // vrv_field_below(cq, x): x is a field of cq or of a run serializer deriving from cq, for a hook name cq defines.
-.decl vrv_hook_name(cq: symbol, x: symbol)
+.decl vrv_hook_name(cq: symbol, x: symbol) cross_file
 vrv_hook_name(cq, x) :- vrv_qmethod(cq, m), match("validate_(?<x>.+)", m).
-.decl vrv_field_below(cq: symbol, x: symbol)
+.decl vrv_field_below(cq: symbol, x: symbol) cross_file
 vrv_field_below(cq, x) :- vrv_hook_name(cq, x), vrv_field(cq, x).
 vrv_field_below(cq, x) :- vrv_hook_name(cq, x), drf_anc(s, cq), drf_node_q(s), vrv_field(s, x).
 // vrv_self_called(cq, m): serializer cq, or a run base of it, calls `self.m(...)` (vrv_self_call, in its file).
-.decl vrv_self_call(cq: symbol, m: symbol)
-vrv_self_call(cq, m) :- kind(k, "call"), field(k, "function", fn), attr_of(fn, o, m), prefix("validate_", m),
-    text(o, "self"), nearest(k, c, "class_definition"), class_def(c, cq).
-.decl vrv_self_called(cq: symbol, m: symbol)
+.decl vrv_self_call_at(d: doc, cq: symbol, m: symbol)
+vrv_self_call_at(d, cq, m) :- kind(k, "call"), field(k, "function", fn), attr_of(fn, o, m), prefix("validate_", m),
+    text(o, "self"), nearest(k, c, "class_definition"), class_def(c, cq), docof(k, d).
+.decl vrv_self_call(cq: symbol, m: symbol) cross_file
+vrv_self_call(cq, m) :- vrv_self_call_at(_, cq, m).
+.decl vrv_self_called(cq: symbol, m: symbol) cross_file
 vrv_self_called(cq, m) :- vrv_qmethod(cq, m), vrv_self_call(cq, m).
 vrv_self_called(cq, m) :- vrv_qmethod(cq, m), drf_anc(cq, a), vrv_self_call(a, m).
 
@@ -143,23 +150,27 @@ vrv_call_key(s, k) :- vrv_stmt(s), kind(s, "expression_statement"), child(s, c, 
 vrv_call_key(s, k) :- vrv_stmt(s), kind(s, "expression_statement"), child(s, c, 0), kind(c, "call"),
     field(c, "function", fn), sym_of(fn, q), k = cat("fn|", q).
 // vrv_raises(k): some call k names always raises (k1&k2: either).
-.decl vrv_key(k: symbol)
-vrv_key(k) :- vrv_open_k(_, k), k != "".
-.decl vrv_rest(k: symbol, r: symbol)
+.decl vrv_key_at(d: doc, k: symbol)
+vrv_key_at(d, k) :- vrv_open_k(b, k), k != "", docof(b, d).
+.decl vrv_key(k: symbol) cross_file
+vrv_key(k) :- vrv_key_at(_, k).
+.decl vrv_rest(k: symbol, r: symbol) cross_file
 vrv_rest(k, k) :- vrv_key(k).
 vrv_rest(k, r) :- vrv_rest(k, x), match("(?<a>[^&]+)&(?<r>.+)", x).
-.decl vrv_atom(k: symbol, a: symbol)
+.decl vrv_atom(k: symbol, a: symbol) cross_file
 vrv_atom(k, a) :- vrv_rest(k, x), match("(?<a>[^&]+)&(?<r>.+)", x).
 vrv_atom(k, x) :- vrv_rest(k, x), !contains("&", x).
-.decl vrv_raises(k: symbol)
+.decl vrv_raises(k: symbol) cross_file staged
 vrv_raises(k) :- vrv_atom(k, a), match("self\\|(?<cq>[^|]+)\\|fail", a), drf_serializer_q(cq),
     !drf_method_q(cq, "fail", _).
 vrv_raises(k) :- vrv_atom(k, a), match("self\\|(?<cq>[^|]+)\\|(?<m>[^|]+)", a), drf_method_q(cq, m, gq),
     vrv_raises_always(gq).
 vrv_raises(k) :- vrv_atom(k, a), match("fn\\|(?<q>.+)", a), vrv_raises_always(q).
 // vrv_raises_always(q): def q's body always raises.
-.decl vrv_raises_always(q: symbol)
-vrv_raises_always(q) :- kind(g, "function_definition"), field(g, "body", b), always_raises(b), qualname(g, q).
+.decl vrv_raises_always_at(d: doc, q: symbol)
+vrv_raises_always_at(d, q) :- kind(g, "function_definition"), field(g, "body", b), always_raises(b), qualname(g, q), docof(g, d).
+.decl vrv_raises_always(q: symbol) cross_file
+vrv_raises_always(q) :- vrv_raises_always_at(_, q).
 vrv_s_open_k(s, k) :- vrv_stmt(s), kind(s, "if_statement"), field(s, "consequence", b), vrv_open_k(b, k).
 vrv_s_open_k(s, "") :- vrv_stmt(s), kind(s, "if_statement"), !vrv_has_else(s).
 vrv_s_open_k(s, k) :- vrv_stmt(s), kind(s, "if_statement"), field(s, "alternative", a), kind(a, "elif_clause"),

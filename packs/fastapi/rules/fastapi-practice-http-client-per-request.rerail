@@ -54,10 +54,10 @@
 .violation ClientPerRequest(at: node, what: symbol, fx: symbol)
     "`{what}(...)` builds an HTTP client and its connection pool on every request to `{fx}`. Reuse one app-wide client; keep this if the call needs its own transport, proxy or per-user credentials."
 ClientPerRequest(c, what, fx) :- hc_ctor(c, h, what), pt_def(h, hq), hc_start(hq), def_name(h, fx).
-.violation ClientReached(at: node, what: symbol, hx: symbol, fx: symbol, p: symbol, l: number)
+.violation ClientReached(at: node, what: symbol, hx: symbol, fx: symbol, p: symbol, l: symbol)
     "`{what}(...)` in `{hx}` builds an HTTP client on each request (`{fx}` at {p}:{l} reaches it). Reuse one app-wide client; keep this if it needs its own transport, proxy or per-user credentials."
 ClientReached(c, what, hx, fx, p, l) :- hc_ctor(c, h, what), pt_def(h, hq), !hc_start(hq), def_name(h, hx),
-    hc_first(hq, fq), hc_def_at(fq, fx, p, l).
+    hc_first(hq, fq), hc_def_x(fq, fx, p, l).
 
 // ---- clients -----------------------------------------------------------------------------------------------------
 // hc_lib(q): an HTTP client class that owns a connection pool; hc_client(e): e names one, or a subclass of the run.
@@ -120,27 +120,29 @@ hc_kept(c, h) :- owner(c, h), kind(s, "assignment"), field(s, "left", l), kind(l
 // ---- the request path --------------------------------------------------------------------------------------------
 // hc_start(f): a def FastAPI calls per request, outside test code, and not cached (a cached dependency runs once).
 // hc_def_ok(f): a def outside test code and not cached, stated in its file.
-.decl hc_def_ok(f: symbol)
-hc_def_ok(fq) :- kind(f, "function_definition"), docof(f, d), !fa_test_doc(d), !hc_cached(f), pt_def(f, fq).
-.decl hc_start(f: symbol)
-hc_start(fq) :- fa_per_request(fq), hc_def_ok(fq).
+.decl hc_def_ok(d: doc, f: symbol) staged
+hc_def_ok(d, fq) :- kind(f, "function_definition"), docof(f, d), !fa_test_doc(d), !hc_cached(f), pt_def(f, fq).
+.decl hc_start(f: symbol) cross_file staged
+hc_start(fq) :- fa_per_request(fq), hc_def_ok(_, fq).
 // hc_reach(f, h): per-request f runs def h: f itself, or through calls (sync or awaited), not through a cached def or a
 // call whose result is kept (hc_kept: a lazily built singleton).
-.decl hc_reach(f: symbol, h: symbol)
+.decl hc_reach(f: symbol, h: symbol) cross_file staged
 hc_reach(f, f) :- hc_start(f).
-hc_reach(f, h) :- hc_reach(f, g), hc_edge(g, h), !hc_cached_q(h).
-// hc_edge(g, h): a call in def g's frame, whose result is not kept, may run def h. Stated in g's file.
-.decl hc_edge(g: symbol, h: symbol)
-hc_edge(gq, h) :- owner(c, g), call_target(c, h), !hc_kept(c, g), pt_def(g, gq).
+hc_reach(f, h) :- hc_reach(f, g), hc_edge(_, g, h), !hc_cached_x(h).
+// hc_edge(d, g, h): a call in def g's frame, whose result is not kept, may run def h. Stated in g's file.
+.decl hc_edge(d: doc, g: symbol, h: symbol) staged
+hc_edge(d, gq, h) :- owner(c, g), call_target(c, h), !hc_kept(c, g), pt_def(g, gq), docof(g, d).
 // hc_first(h, f): the least per-request f (by symbol) that reaches h.
-.decl hc_first(h: symbol, f: symbol)
+.decl hc_first(h: symbol, f: symbol) cross_file staged
 hc_first(h, f) :- hc_reach(f, h), !hc_later(h, f).
-.decl hc_later(h: symbol, f: symbol)
+.decl hc_later(h: symbol, f: symbol) cross_file staged
 hc_later(h, f) :- hc_reach(f, h), hc_reach(g, h), g < f.
-// hc_def_at(f, fx, p, l): def f is named fx, at line l of path p. Stated in its file.
-.decl hc_def_at(f: symbol, fx: symbol, p: symbol, l: number)
-hc_def_at(fq, fx, p, l) :- kind(f, "function_definition"), pt_def(f, fq), def_name(f, fx), docof(f, d), doc(d, p, _),
-    node_line_number(f, l).
+// hc_def_at(d, f, fx, p, l): def f is named fx, at line l of path p. Stated in its file.
+.decl hc_def_at(d: doc, f: symbol, fx: symbol, p: symbol, l: symbol) staged
+hc_def_at(d, fq, fx, p, l) :- kind(f, "function_definition"), pt_def(f, fq), def_name(f, fx), docof(f, d), doc(d, p, _),
+    node_line_number(f, ln), l = to_string(ln).
+.decl hc_def_x(f: symbol, fx: symbol, p: symbol, l: symbol) cross_file staged
+hc_def_x(f, fx, p, l) :- hc_def_at(_, f, fx, p, l).
 // hc_cached(g): g's result is cached across calls (`@functools.lru_cache`, `@functools.cache`, `@alru_cache`), or by
 // hand: a `return o.x` under an `if` in g, where g also sets `o.x` (`if fresh: return self._cache` ... `self._cache =
 // data`, a TTL cache); hc_cached_q(g): by its symbol.
@@ -151,8 +153,10 @@ hc_cached(g) :- decorator(g, e0), unparen(e0, e), kind(e, "call"), field(e, "fun
 hc_cached(g) :- kind(rs, "return_statement"), def_frame(rs, g), child(rs, v0, 0), unparen(v0, v), attr_of(v, o, x),
     text(o, ot), kind(i, "if_statement"), within(rs, i), def_frame(i, g), kind(s, "assignment"), def_frame(s, g),
     field(s, "left", l), attr_of(l, o2, x), text(o2, ot).
-.decl hc_cached_q(g: symbol)
-hc_cached_q(gq) :- hc_cached(g), pt_def(g, gq).
+.decl hc_cached_q(d: doc, g: symbol) staged
+hc_cached_q(d, gq) :- hc_cached(g), pt_def(g, gq), docof(g, d).
+.decl hc_cached_x(g: symbol) cross_file staged
+hc_cached_x(g) :- hc_cached_q(_, g).
 .decl hc_cache_q(q: symbol)
 hc_cache_q("functools.lru_cache"). hc_cache_q("functools.cache"). hc_cache_q("async_lru.alru_cache").
 

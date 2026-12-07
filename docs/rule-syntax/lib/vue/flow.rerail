@@ -97,4 +97,6 @@ vfalls_off(f) :- kind(f, k), function_kind(k), field(f, "body", b), kind(b, "sta
 .decl vown_return(f: node, r: node)
 vown_return(f, r) :- kind(f, k), function_kind(k), has(f, r, "return_statement"), nearest(r, f, vfn_own).
 .decl vlast_return(f: node, r: node)
-vlast_return(f, r) :- vown_return(f, r), visit_index(r, i), i = max j : { vown_return(f, q), visit_index(q, j) }.
+vlast_return(f, r) :- vown_return(f, r), !vlater_return(f, r).
+.decl vlater_return(f: node, r: node)
+vlater_return(f, r) :- vown_return(f, r), vown_return(f, q), node(_, r, _, sr, _), node(_, q, _, sq, _), sq > sr.

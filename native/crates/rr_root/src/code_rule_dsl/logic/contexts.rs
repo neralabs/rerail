@@ -582,29 +582,32 @@ fn reads_own_export(v: &Version, d: &Declared, c: &str, r: RuleRef<'_>) -> bool 
 }
 
 /// Context `c`'s nodes (`NODES`): its roots, and what is within them where the program reads trees (`within`).
-fn write_nodes(v: &Version, d: &Declared, c: &Context, b: &mut Builder<'_>) -> Result<(), Error> {
+/// Returns the names of the node relations it declared (`NODES`, and `HELD` when `c` has holes).
+fn write_nodes(v: &Version, d: &Declared, c: &Context, b: &mut Builder<'_>) -> Result<Vec<String>, Error> {
     let nodes = instance(&c.name, NODES);
     let roots = d.name_in(&c.host, &c.roots);
     let arity = v.columns_of(&roots).or_else(|| v.columns_of(&c.roots)).map_or(1, |cols| cols.len());
     let root = |at: &'static str| -> Vec<T<'static>> { std::iter::once(T::Var(at)).chain((1..arity).map(|_| T::Wild)).collect() };
     b.fields().declare(&nodes, &[("n", "node")]);
+    let mut declared = vec![nodes.clone()];
     b.rule().head(nodes.as_str(), &[T::Var("n")]).atom(roots.as_str(), &root("n")).finish().map_err(Error::Syntax)?;
     if v.columns_of("within").is_none() {
-        return Ok(());
+        return Ok(declared);
     }
     let Some(holes) = c.holes.as_ref().map(|h| d.name_in(&c.host, h)) else {
         b.rule().head(nodes.as_str(), &[T::Var("n")]).atom(roots.as_str(), &root("r")).atom("within", &[T::Var("n"), T::Var("r")]).finish().map_err(Error::Syntax)?;
-        return Ok(());
+        return Ok(declared);
     };
     // A region's holes are the host's code: a hole and what is within it are no node of the context.
     let held = instance(&c.name, HELD);
     let harity = v.columns_of(&holes).or_else(|| c.holes.as_ref().and_then(|h| v.columns_of(h))).map_or(1, |cols| cols.len());
     let hole = |at: &'static str| -> Vec<T<'static>> { std::iter::once(T::Var(at)).chain((1..harity).map(|_| T::Wild)).collect() };
     b.fields().declare(&held, &[("n", "node")]);
+    declared.push(held.clone());
     b.rule().head(held.as_str(), &[T::Var("n")]).atom(holes.as_str(), &hole("n")).finish().map_err(Error::Syntax)?;
     b.rule().head(held.as_str(), &[T::Var("n")]).atom(holes.as_str(), &hole("h")).atom("within", &[T::Var("n"), T::Var("h")]).finish().map_err(Error::Syntax)?;
     b.rule().head(nodes.as_str(), &[T::Var("n")]).atom(roots.as_str(), &root("r")).atom("within", &[T::Var("n"), T::Var("r")]).not(held.as_str(), &[T::Var("n")]).finish().map_err(Error::Syntax)?;
-    Ok(())
+    Ok(declared)
 }
 
 /// The passes of `v` made or completed into `b`, a derivation of `v` (`plan`), or an edit of it (`edit`, a rule the
@@ -638,8 +641,13 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
             finish(b.rewrite(v, r, &mut renaming).finish())?;
         }
     }
+    let mut column_types = ProgramFields::column_types(v);
+    let mut column_types_changed = false;
     for c in d.contexts.values().filter(|c| !c.made) {
-        write_nodes(v, d, c, b)?;
+        for name in write_nodes(v, d, c, b)? {
+            column_types.entry(name).or_default().insert(0, "node".to_owned());
+            column_types_changed = true;
+        }
     }
     for (c, own) in &plan.new {
         let nodes = instance(c, NODES);
@@ -654,8 +662,13 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
                 finish(rb.finish())?;
             }
             if let Some(cols) = v.columns_of(rel) {
+                let inst = instance(c, rel);
                 let pairs: Vec<(&str, &str)> = cols.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
-                b.fields().declare(&instance(c, rel), &pairs);
+                b.fields().declare(&inst, &pairs);
+                if let Some(ct) = column_types.get(rel).cloned() {
+                    column_types.insert(inst, ct);
+                    column_types_changed = true;
+                }
             }
         }
     }
@@ -663,6 +676,12 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
         if v.declares(rel) {
             b.fields().undeclare(rel);
         }
+        if column_types.remove(rel).is_some() {
+            column_types_changed = true;
+        }
+    }
+    if column_types_changed {
+        b.fields().set_field(super::program_facts::Field::ColumnTypes(&column_types));
     }
     let mut settings: Vec<(String, String)> = ProgramFields::settings(v).into_iter().filter(|(k, _)| k != "context" && k != "from").collect();
     // A Rust form's reads (`.form r FORM reads x… args …`) name what the language's rules read: a `.from` name reads
@@ -724,7 +743,11 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
             plan.host.contains(rel) || !plan.new.values().any(|own| own.contains(rel))
         })
     });
-    settings.extend(instances);
+    for entry in instances {
+        if !settings.contains(&entry) {
+            settings.push(entry);
+        }
+    }
     for c in d.contexts.values().filter(|c| !c.made) {
         let exports: Vec<&str> = c.exports.iter().map(String::as_str).collect();
         // A set, as its exports are: the `.from` statements of two modules neither includes have no order, and the
@@ -791,7 +814,14 @@ impl super::program_image::manager::ProgramPass for PassesOnce {
         };
         let mut rows: BTreeMap<Key, (usize, BTreeSet<String>, BTreeSet<String>, usize)> = BTreeMap::new();
         let mut gone: BTreeSet<usize> = BTreeSet::new();
+        let mut seen_forms: BTreeSet<&str> = BTreeSet::new();
         for (i, (key, text)) in settings.iter().enumerate() {
+            if key == "form" {
+                if !seen_forms.insert(text.as_str()) {
+                    gone.insert(i);
+                }
+                continue;
+            }
             let Some((k, exports, reads)) = (key == "pass").then(|| row(text)).flatten() else { continue };
             match rows.get_mut(&k) {
                 None => {
@@ -876,10 +906,18 @@ impl super::program_image::manager::ProgramPass for HostCopiesOut {
         for r in v.rules().filter(|r| gone.contains(v.rel_name(r.head().rel()))) {
             b.remove(r.id());
         }
+        let mut column_types = ProgramFields::column_types(&**v);
+        let mut column_types_changed = false;
         for rel in &gone {
             if ProgramFields::declares(&**v, rel) {
                 b.fields().undeclare(rel);
             }
+            if column_types.remove(*rel).is_some() {
+                column_types_changed = true;
+            }
+        }
+        if column_types_changed {
+            b.fields().set_field(super::program_facts::Field::ColumnTypes(&column_types));
         }
         Ok(())
     }

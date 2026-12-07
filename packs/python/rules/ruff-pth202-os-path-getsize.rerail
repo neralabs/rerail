@@ -22,8 +22,8 @@
 PTH202(f, cat("Use `Path(", s, ").stat().st_size` instead of `os.path.getsize(", s, ")` (without the `Path(...)` wrapper if `", s,
         "` is already a path); leave it where the argument is a bytes path or a file descriptor.")) :-
     single_arg(_, "os.path.getsize", "filename", f, a), text(a, s), !tdef_single_arg(_, "os.path.getsize", "filename", f, _).
-PTH202(s, "Use `Path(...).stat().st_size` instead of `os.path.getsize(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
-    tdef_single_arg(_, "os.path.getsize", "filename", f, _), ann_in(f, s).
+PTH202(f, "Use `Path(...).stat().st_size` instead of `os.path.getsize(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
+    tdef_single_arg(_, "os.path.getsize", "filename", f, _).
 
 .test nested_string_annotation
     .fixture "a.py" `import os

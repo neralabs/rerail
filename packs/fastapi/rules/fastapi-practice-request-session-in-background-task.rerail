@@ -115,34 +115,34 @@ rb_state_attr(e, a) :- attr_of(e, o, a), attr_of(o, _, "state").
 rb_fn_scope(c) :- fa_depends(c), call_arg(c, -1, "scope", v0), unparen(v0, v), str(v, "function").
 // rb_fn_param(f, x): parameter x of def f is filled by a `scope="function"` Depends call: in its signature (rb_pfn_here,
 // stated in its file), or in an alias of another module its annotation names (rb_alias_fn, stated in the alias's).
-.decl rb_pfn_here(fq: symbol, x: symbol)
-rb_pfn_here(fq, x) :- fa_param_dep(f, _, x, c), rb_fn_scope(c), pt_def(f, fq).
-.decl rb_alias_fn(aq: symbol)
-rb_alias_fn(aq) :- fa_alias_dep(aq, c), rb_fn_scope(c).
-.decl rb_fn_param(fq: symbol, x: symbol)
-rb_fn_param(fq, x) :- rb_pfn_here(fq, x).
-rb_fn_param(fq, x) :- fa_palias_at(fq, x, aq), rb_alias_fn(aq).
+.decl rb_pfn_here(d: doc, fq: symbol, x: symbol) staged
+rb_pfn_here(d, fq, x) :- fa_param_dep(f, _, x, c), rb_fn_scope(c), pt_def(f, fq), docof(f, d).
+.decl rb_alias_fn(d: doc, aq: symbol) staged
+rb_alias_fn(d, aq) :- fa_alias_dep(aq, c), rb_fn_scope(c), docof(c, d).
+.decl rb_fn_param(fq: symbol, x: symbol) cross_file staged
+rb_fn_param(fq, x) :- rb_pfn_here(_, fq, x).
+rb_fn_param(fq, x) :- fa_palias_at(fq, x, aq), rb_alias_fn(_, aq).
 // rb_gives_state(g): dependency g returns or yields `<x>.state.<a>` with a middleware session on it, directly or
-// through a local (`session = request.state.db; return session`); rb_gives_attr(g, a) states it in g's file.
-.decl rb_gives_attr(g: symbol, a: symbol)
-rb_gives_attr(gq, a) :- fa_gives(g, e), rb_state_attr(e, a), pt_def(g, gq).
-rb_gives_attr(gq, a) :- fa_gives(g, e), kind(e, "identifier"), text(e, x), def_frame(e, g), fa_bind(g, x, v),
-    rb_state_attr(v, a), pt_def(g, gq).
-.decl rb_gives_state(g: symbol)
-rb_gives_state(g) :- rb_gives_attr(g, a), rb_state(a).
+// through a local (`session = request.state.db; return session`); rb_gives_attr(d, g, a) states it in g's file.
+.decl rb_gives_attr(d: doc, g: symbol, a: symbol) staged
+rb_gives_attr(d, gq, a) :- fa_gives(g, e), rb_state_attr(e, a), pt_def(g, gq), docof(g, d).
+rb_gives_attr(d, gq, a) :- fa_gives(g, e), kind(e, "identifier"), text(e, x), def_frame(e, g), fa_bind(g, x, v),
+    rb_state_attr(v, a), pt_def(g, gq), docof(g, d).
+.decl rb_gives_state(g: symbol) cross_file staged
+rb_gives_state(g) :- rb_gives_attr(_, g, a), rb_state(a).
 // rb_state(a): an HTTP middleware of the run (lib/fastapi's fa_middleware) assigns a session to `<x>.state.a`
-// (`request.state.db = SessionLocal()`), and so closes it once `call_next` returns. rb_state_src(a, m, ck, cq): def m
+// (`request.state.db = SessionLocal()`), and so closes it once `call_next` returns. rb_state_src(d, a, m, ck, cq): def m
 // assigns `.state.a` a session it makes, or one it opened with `with`, under condition (ck, cq); stated in m's file.
 .decl rb_state_asg(a: symbol, r: node, m: node)
 rb_state_asg(a, r, m) :- kind(n, "assignment"), field(n, "left", l), rb_state_attr(l, a), field(n, "right", r0),
     fa_unwrap(r0, r), def_frame(n, m).
-.decl rb_state_src(a: symbol, m: symbol, ck: symbol, cq: symbol)
-rb_state_src(a, mq, ck, cq) :- rb_state_asg(a, r, m), fa_maker(r, ck, cq), pt_def(m, mq).
-rb_state_src(a, mq, ck, cq) :- rb_state_asg(a, r, m), rb_ec(r, _, "with", "with", ck, cq), pt_def(m, mq).
-.decl rb_state(a: symbol)
-rb_state(a) :- rb_state_src(a, mq, ck, cq), fa_middleware(mq), fa_sess_cond(ck, cq, _).
+.decl rb_state_src(d: doc, a: symbol, m: symbol, ck: symbol, cq: symbol) staged
+rb_state_src(d, a, mq, ck, cq) :- rb_state_asg(a, r, m), fa_maker(r, ck, cq), pt_def(m, mq), docof(m, d).
+rb_state_src(d, a, mq, ck, cq) :- rb_state_asg(a, r, m), rb_ec(r, _, "with", "with", ck, cq), pt_def(m, mq), docof(m, d).
+.decl rb_state(a: symbol) cross_file staged
+rb_state(a) :- rb_state_src(_, a, mq, ck, cq), fa_middleware(mq), fa_sess_cond(ck, cq, _).
 // rb_ok(c1, c2, c3): condition (c1, c2, c3) of rb_ec holds.
-.decl rb_ok(c1: symbol, c2: symbol, c3: symbol)
+.decl rb_ok(c1: symbol, c2: symbol, c3: symbol) cross_file staged
 rb_ok("pfn", fq, x) :- rb_fn_param(fq, x), fa_session_param(fq, x, _).
 rb_ok("pmw", fq, x) :- fa_session_param(fq, x, _), fa_pspec(fq, x, how, q), fa_spec_runs(how, q, g), rb_gives_state(g).
 rb_ok("state", a, "") :- rb_state(a).
@@ -176,12 +176,12 @@ rb_ctor_arg(v, a) :- kind(v, "call"), call_arg(v, _, _, a0), unparen(a0, a).
 rb_fn_place(fn, p, t) :- rb_start(_, fn, _), docof(fn, d), doc(d, p, _), pt_tm(fn, t).
 .decl rb_sread(fn: node, y: node)
 rb_sread(fn, y) :- rb_reads(fn, y), rb_ec(y, _, _, _, _, _).
-.decl rb_read_at(p: symbol, t: symbol, i: number, e: symbol, k: symbol, c1: symbol, c2: symbol, c3: symbol)
-rb_read_at(p, t, i, e, k, c1, c2, c3) :- rb_sread(fn, y), rb_ec(y, e, k, c1, c2, c3), visit_index(y, v),
-    i = count : { rb_sread(fn, y2), visit_index(y2, v2), v2 < v }, rb_fn_place(fn, p, t).
-.decl rb_read_ok(p: symbol, t: symbol, i: number, e: symbol, k: symbol)
-rb_read_ok(p, t, i, e, k) :- rb_read_at(p, t, i, e, k, c1, c2, c3), rb_ok(c1, c2, c3).
-.decl rb_first(p: symbol, t: symbol, i: number)
+.decl rb_read_at(d: doc, p: symbol, t: symbol, i: number, e: symbol, k: symbol, c1: symbol, c2: symbol, c3: symbol) staged
+rb_read_at(d, p, t, i, e, k, c1, c2, c3) :- rb_sread(fn, y), rb_ec(y, e, k, c1, c2, c3), visit_index(y, v),
+    i = count : { rb_sread(fn, y2), visit_index(y2, v2), v2 < v }, rb_fn_place(fn, p, t), docof(fn, d).
+.decl rb_read_ok(p: symbol, t: symbol, i: number, e: symbol, k: symbol) cross_file staged
+rb_read_ok(p, t, i, e, k) :- rb_read_at(_, p, t, i, e, k, c1, c2, c3), rb_ok(c1, c2, c3).
+.decl rb_first(p: symbol, t: symbol, i: number) cross_file staged
 rb_first(p, t, i) :- rb_read_ok(p, t, _, _, _), i = min j : { rb_read_ok(p, t, j, _, _) }.
 
 // The cases, `upstream/fastapi-practice/authored/fastapi-practice-request-session-in-background-task/`, read as one

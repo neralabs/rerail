@@ -310,23 +310,39 @@ fn guarded(v: &Version, rel: &str, keyed: &[usize]) -> Option<Vec<(usize, String
     Some(demand)
 }
 
-/// Whether relation `from` reads `to`, through rules and natives' reads.
+/// Whether relation `from` reads `to`, through rules, natives' reads, gates, and request/answer boundaries
+/// (`about.answers`, `guests::answering`), matching the planner's stratification graph.
 fn depends_on(v: &Version, from: &str, to: &str) -> bool {
-    let mut reads: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in v.rules() {
-        let head = v.rel_name(r.head().rel());
+        let head = v.rel_name(r.head().rel()).to_owned();
         for l in r.body() {
             let rel = match l.view() {
                 Lit::Atom(a) => a.rel(),
                 Lit::Agg { atom, .. } => atom.rel(),
                 _ => continue,
             };
-            reads.entry(head).or_default().push(v.rel_name(rel));
+            reads.entry(head.clone()).or_default().push(v.rel_name(rel).to_owned());
         }
     }
     let about = About::of(v);
     for n in &about.natives {
-        reads.entry(v.rel_name(n.rel)).or_default().extend(n.reads.iter().map(|&r| v.rel_name(r)));
+        reads.entry(v.rel_name(n.rel).to_owned()).or_default().extend(n.reads.iter().map(|&r| v.rel_name(r).to_owned()));
+    }
+    for (done, gate) in crate::code_rule_dsl::logic::program_image::fields::ProgramFields::gates(v) {
+        let e = reads.entry(done).or_default();
+        if let Some(src) = gate.src {
+            e.push(src);
+        }
+        e.push(gate.rel);
+    }
+    for (q, p) in &about.answers {
+        reads.entry(v.rel_name(*p).to_owned()).or_default().push(v.rel_name(*q).to_owned());
+    }
+    for (req, (produced, _)) in crate::code_rule_dsl::logic::plan::corpus::guests::answering(v) {
+        for p in produced {
+            reads.entry(p).or_default().push(req.clone());
+        }
     }
     let mut seen: HashSet<&str> = HashSet::new();
     let mut todo = vec![from];
@@ -335,7 +351,7 @@ fn depends_on(v: &Version, from: &str, to: &str) -> bool {
             return true;
         }
         if seen.insert(r) {
-            todo.extend(reads.get(r).into_iter().flatten().copied());
+            todo.extend(reads.get(r).into_iter().flatten().map(String::as_str));
         }
     }
     false

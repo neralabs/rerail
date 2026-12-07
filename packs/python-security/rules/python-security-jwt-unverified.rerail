@@ -455,7 +455,7 @@ ju_alg_value(c, a) :- ju_alg_arg(c, a).
 ju_alg_value(c, v) :- ju_alg_arg(c, a), kind(a, "identifier"), text(a, x), look(a, x, h), asg(h, x, v0, _), unparen(v0, v).
 // ju_alg_str(c, v): the algorithms of decode c name v (a string item of a list, tuple or set).
 .decl ju_alg_str(c: node, v: symbol)
-ju_alg_str(c, v) :- ju_alg_value(c, a), (kind(a, "list") ; kind(a, "tuple") ; kind(a, "set")), child(a, s, _), str(s, v).
+ju_alg_str(c, v) :- ju_alg_value(c, a), (kind(a, "list") ; kind(a, "tuple") ; kind(a, "set")), child(a, s, _), str_const(s, v).
 
 // The cases, `upstream/python-security/authored/python-security-jwt-unverified/` (pack test data in S3, not in git),
 // read as one repository: each line ending in `# caught` is reported, and no other line.

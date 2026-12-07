@@ -202,21 +202,21 @@ npm01_target(n, "") :- npm01_req(n, _, _, _), !spec_package(n, _), !spec_kind(n,
 // npm01_trel(d, dir, f, rel): a target f of document d is inside the package of folder dir, at rel; npm01_tout(d, dir,
 // f): it is outside. What npm publishes is asked per document, of its own path and its targets' (decision 0677: a
 // table of every file's paths would join them in the cross-file part); the package's lists are the repository's.
-.decl npm01_tpair(d: number, dir: symbol, f: symbol)
+.decl npm01_tpair(d: doc, dir: symbol, f: symbol)
 npm01_tpair(d, dir, f) :- npm01_target(n, f), docof(n, d), pkg_file(d, dir, _).
-.decl npm01_trel(d: number, dir: symbol, f: symbol, rel: symbol)
+.decl npm01_trel(d: doc, dir: symbol, f: symbol, rel: symbol)
 npm01_trel(d, "", f, f) :- npm01_tpair(d, "", f), f != "", f != "<outside>".
 npm01_trel(d, dir, f, substr(f, strlen(dir) + 1, strlen(f) - strlen(dir) - 1)) :- npm01_tpair(d, dir, f), dir != "",
     prefix(cat(dir, "/"), f).
-.decl npm01_tout(d: number, dir: symbol, f: symbol)
+.decl npm01_tout(d: doc, dir: symbol, f: symbol)
 npm01_tout(d, dir, f) :- npm01_tpair(d, dir, f), f != dir, !npm01_trel(d, dir, f, _).
 
 // npm01_ask(d, dir, rel): a path whose publication document d asks: its own, or a target's; npm01_part its folders and
 // itself (isdir 0), as node-ignore tests each folder above a path first.
-.decl npm01_ask(d: number, dir: symbol, rel: symbol)
+.decl npm01_ask(d: doc, dir: symbol, rel: symbol)
 npm01_ask(d, dir, rel) :- pkg_file(d, dir, rel).
 npm01_ask(d, dir, rel) :- npm01_trel(d, dir, _, rel).
-.decl npm01_part(d: number, dir: symbol, rel: symbol, a: symbol, isdir: number)
+.decl npm01_part(d: doc, dir: symbol, rel: symbol, a: symbol, isdir: number)
 npm01_part(d, dir, rel, rel, 0) :- npm01_ask(d, dir, rel).
 npm01_part(d, dir, rel, a, 1) :- npm01_part(d, dir, rel, p, _), match("(?<a>.+)/[^/]+", p).
 
@@ -250,9 +250,9 @@ npm01_seq_at(b, lo) :- npm01_seq(b, _, lo, hi, _), lo <= hi.
 npm01_seq_at(b, i + 1) :- npm01_seq_at(b, i), npm01_seq(b, _, _, hi, _), i < hi.
 .decl npm01_has_files(dir: symbol)
 npm01_has_files(dir) :- npm01_files(dir, _, _, _).
-.decl npm01_files_in(d: number, dir: symbol, rel: symbol)  // a `files` entry takes rel or a folder above it
+.decl npm01_files_in(d: doc, dir: symbol, rel: symbol)  // a `files` entry takes rel or a folder above it
 npm01_files_in(d, dir, rel) :- npm01_files(dir, 0, b, x), npm01_part(d, dir, rel, a, _), iglob(b, a), (x = "" ; !iglob(x, a)).
-.decl npm01_files_ex(d: number, dir: symbol, rel: symbol)  // a `!` entry takes it (one without `/` at any depth)
+.decl npm01_files_ex(d: doc, dir: symbol, rel: symbol)  // a `!` entry takes it (one without `/` at any depth)
 npm01_files_ex(d, dir, rel) :- npm01_files(dir, 1, b, x), npm01_part(d, dir, rel, a, _),
     (iglob(b, a) ; !contains("/", b), iglob(cat("**/", b), a)), (x = "" ; !iglob(x, a), !iglob(cat("**/", x), a)).
 
@@ -271,32 +271,32 @@ npm01_pat(dir, i, n, b, an, dn) :- npm01_ign(dir, k), npm01_ignore_line(dir, k, 
     (suffix("/", t2), dn = 1, t3 = @replace_all(t2, "/+$", "") ; !suffix("/", t2), dn = 0, t3 = t2),
     (prefix("/", t3), an = 1, b = substr(t3, 1, strlen(t3) - 1) ; !prefix("/", t3), contains("/", t3), an = 1, b = t3 ;
      !contains("/", t3), an = 0, b = t3), b != "".
-.decl npm01_ign_hit(d: number, dir: symbol, rel: symbol, a: symbol, i: number, neg: number)
+.decl npm01_ign_hit(d: doc, dir: symbol, rel: symbol, a: symbol, i: number, neg: number)
 npm01_ign_hit(d, dir, rel, a, i, n) :- npm01_part(d, dir, rel, a, isd), npm01_pat(dir, i, n, b, an, dn), (dn = 0 ; isd = 1),
     (iglob(b, a) ; an = 0, iglob(cat("**/", b), a)).
-.decl npm01_ign_out(d: number, dir: symbol, rel: symbol)  // the last pattern matching rel or a folder above it is no `!`
+.decl npm01_ign_out(d: doc, dir: symbol, rel: symbol)  // the last pattern matching rel or a folder above it is no `!`
 npm01_ign_out(d, dir, rel) :- npm01_ign_hit(d, dir, rel, a, i, 0), i = max j : { npm01_ign_hit(d, dir, rel, a, j, _) }.
 
 // npm01_never(d, dir, rel): published whatever the lists say.
-.decl npm01_never(d: number, dir: symbol, rel: symbol)
+.decl npm01_never(d: doc, dir: symbol, rel: symbol)
 npm01_never(d, dir, "package.json") :- npm01_ask(d, dir, "package.json").
 npm01_never(d, dir, rel) :- npm01_ask(d, dir, rel),
     match("(?i)(readme\\.[^.]*|(licen[cs]e|changes|changelog|history)(\\.[^.]*)?)", rel).
 npm01_never(d, dir, rel) :- npm01_ask(d, dir, rel), package_field(dir, "main", raw), !suffix("/", raw),
     rel = @replace_all(@replace_all(raw, "^/+", ""), "^(\\./)+", "").
 
-.decl npm01_leaves_out(d: number, dir: symbol, rel: symbol)
+.decl npm01_leaves_out(d: doc, dir: symbol, rel: symbol)
 npm01_leaves_out(d, dir, rel) :- npm01_ask(d, dir, rel), npm01_has_files(dir), !npm01_files_in(d, dir, rel),
     !npm01_never(d, dir, rel).
 npm01_leaves_out(d, dir, rel) :- npm01_files_ex(d, dir, rel), !npm01_never(d, dir, rel).
 npm01_leaves_out(d, dir, rel) :- npm01_ign_out(d, dir, rel), !npm01_never(d, dir, rel).
 
-.decl npm01_published(d: number)
+.decl npm01_published(d: doc)
 npm01_published(d) :- pkg_file(d, dir, rel), !npm01_leaves_out(d, dir, rel).
 
 // ---- checkPublish -------------------------------------------------------------------------------------------------
 // npm01_checked(d, dir): a published file of package dir that ignorePrivate does not skip.
-.decl npm01_checked(d: number, dir: symbol)
+.decl npm01_checked(d: doc, dir: symbol)
 npm01_checked(d, dir) :- pkg_file(d, dir, _), npm01_published(d), !pkg_private_skip(dir), !npm01_private_skip(dir).
 .decl npm01_private_skip(dir: symbol)
 npm01_private_skip(dir) :- npm01_private(dir), !option("ignorePrivate", "false").

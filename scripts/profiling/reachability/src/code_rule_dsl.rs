@@ -2,23 +2,31 @@
 // The engine's source keeps its own layout.
 #[rustfmt::skip]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../../native/crates/facts_base/src/code_rule_dsl/profile/sql.rs"]
+#[path = "../../../../native/crates/prof/src/code_rule_dsl/sql_frame.rs"]
+pub(crate) mod sql_frame;
+
+#[rustfmt::skip]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../../native/crates/sql_profile/src/code_rule_dsl/sql_profile.rs"]
 mod sql;
 
 /// The engine's run profile, as when it is off: the tracer writes only its own capture.
-mod logic {
-    pub(in crate::code_rule_dsl) mod profile {
-        pub(in crate::code_rule_dsl) fn on() -> bool {
+pub(crate) mod logic {
+    pub(crate) mod profile {
+        pub(crate) fn on() -> bool {
             false
         }
-        pub(in crate::code_rule_dsl) fn directory() -> Option<std::path::PathBuf> {
+        pub(crate) fn directory() -> Option<std::path::PathBuf> {
             None
         }
-        pub(in crate::code_rule_dsl) fn note(_key: String, _text: impl FnOnce() -> String) {}
-        pub(in crate::code_rule_dsl) fn normal(sql: &str) -> String {
+        pub(crate) fn setting<T>(read: impl FnOnce() -> T) -> T {
+            read()
+        }
+        pub(crate) fn note(_key: String, _text: impl FnOnce() -> String) {}
+        pub(crate) fn normal(sql: &str) -> String {
             sql.split_whitespace().collect::<Vec<_>>().join(" ")
         }
-        pub(in crate::code_rule_dsl) fn sql(
+        pub(crate) fn sql(
             _text: String,
             _ns: u64,
             _vm: u64,
@@ -38,10 +46,10 @@ mod sql_admission {
         pub enum Observed {}
 
         impl Observed {
-            pub(crate) fn start(&self, _statement: *mut sqlite3_stmt) {
+            pub(crate) unsafe fn start(&self, _statement: *mut sqlite3_stmt) {
                 match *self {}
             }
-            pub(crate) fn end(&self, _statement: *mut sqlite3_stmt) {
+            pub(crate) unsafe fn end(&self, _statement: *mut sqlite3_stmt) {
                 match *self {}
             }
         }

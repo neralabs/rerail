@@ -54,6 +54,19 @@ pub(super) trait Hosts {
     /// A located host node as the batch's rows name it: its cell where the cells are based (`Docs::cell_of_located`,
     /// the growth's: a nested value's host is another value's node), else itself.
     fn cell_of(&self, at: i64) -> i64;
+    /// If document `key` is itself a guest (an embedded program or a tape value), each `(host_doc_key, host_at, place)`
+    /// where it stands; empty for a file document or a standalone value.
+    fn placements(&self, key: u32) -> Vec<(u32, i64, Placement)>;
+}
+
+fn doc_placements(docs: &super::made::Docs, key: u32) -> Vec<(u32, i64, Placement)> {
+    let Some(i) = docs.position(key) else { return Vec::new() };
+    let Some(g) = docs.input(i).guest.as_deref() else { return Vec::new() };
+    match &g.made {
+        Made::Tape { places } => places.iter().map(|tp| (tp.host, tp.at, tp.place.clone())).collect(),
+        Made::Host => vec![(g.host, g.at, g.place.clone())],
+        Made::File | Made::Parse { .. } | Made::Splice { .. } => Vec::new(),
+    }
 }
 
 impl Hosts for super::made::Docs {
@@ -63,6 +76,9 @@ impl Hosts for super::made::Docs {
     fn cell_of(&self, at: i64) -> i64 {
         self.cell_of_located(at)
     }
+    fn placements(&self, key: u32) -> Vec<(u32, i64, Placement)> {
+        doc_placements(self, key)
+    }
 }
 
 /// A batch's documents, then (a tape value admitted alone, decision 0431 §8) the chunk's it is admitted to and any
@@ -70,7 +86,7 @@ impl Hosts for super::made::Docs {
 pub(super) struct HostsOf<'a> {
     pub(super) docs: &'a super::made::Docs,
     pub(super) outer: Option<&'a super::made::Docs>,
-    pub(super) values: Option<&'a std::collections::BTreeMap<u32, (std::sync::Arc<super::Batch>, usize, bool)>>,
+    pub(super) values: Option<&'a std::collections::BTreeMap<u32, (std::sync::Arc<super::Batch>, Vec<TapePlace>, bool)>>,
 }
 
 impl Hosts for HostsOf<'_> {
@@ -85,6 +101,16 @@ impl Hosts for HostsOf<'_> {
             c if c != at => c,
             _ => self.outer.map_or(at, |o| o.cell_of(at)),
         }
+    }
+    fn placements(&self, key: u32) -> Vec<(u32, i64, Placement)> {
+        if let Some((_, places, _)) = self.values.and_then(|vs| vs.get(&key)) {
+            return places.iter().map(|tp| (tp.host, tp.at, tp.place.clone())).collect();
+        }
+        let own = doc_placements(self.docs, key);
+        if !own.is_empty() {
+            return own;
+        }
+        self.outer.map_or_else(Vec::new, |o| doc_placements(o, key))
     }
 }
 
@@ -179,7 +205,7 @@ impl GuestRows {
                 if guest_place {
                     self.guest_places(p, docs, at.host, node, &at.place);
                 }
-                if host_nodes && !matches!(at.place, Placement::At(_)) {
+                if host_nodes {
                     self.host_nodes(p, docs, at.host, at.at, &at.place);
                 }
             }
@@ -187,13 +213,103 @@ impl GuestRows {
     }
 
     /// `guest_place`'s rows of tape value `p`'s nodes at string `at` of document `host`, placed by `place` (decision
-    /// 0431): each node's line and column in the host's text. A string inside a tape value is placed in that value's
-    /// text, which is no file's.
+    /// 0431): each node's line and column in the host's text. When `host` is itself a guest (e.g. a quoted annotation
+    /// nested inside another quoted annotation), its placement is composed transitively through every enclosing guest
+    /// up to each enclosing file document so findings inside nested guests resolve to the file's node, line and column.
     fn guest_places(&mut self, p: &Projected, docs: &dyn Hosts, host: u32, at: i64, place: &Placement) {
-        let Some(lines) = docs.host(host).and_then(|h| h.extra.as_deref()) else { return };
-        for ((_, span), (_, _, n)) in p.spans().zip(p.node_ids()) {
-            let (line, _, col) = lines.place(place.host(span));
-            self.guest_place.push([n, at, i64::from(line), i64::from(col)]);
+        if let Some(lines) = docs.host(host).and_then(|h| h.extra.as_deref()) {
+            for ((_, span), (_, _, n)) in p.spans().zip(p.node_ids()) {
+                let (line, _, col) = lines.place(place.host(span));
+                self.guest_place.push([n, at, i64::from(line), i64::from(col)]);
+            }
+        }
+        for (nh, na, npl) in docs.placements(host) {
+            self.compose_guest_places(p, docs, nh, docs.cell_of(na), vec![place.clone(), npl], vec![host, nh]);
+        }
+    }
+
+    /// Emit `guest_place` rows for every node of `p` by mapping its span through `chain` (innermost to outermost)
+    /// into `cur_host` when it is a file document (no outer placements), else recursively through its outer placements.
+    fn compose_guest_places(&mut self, p: &Projected, docs: &dyn Hosts, cur_host: u32, cur_at: i64, chain: Vec<Placement>, seen: Vec<u32>) {
+        let mut stack: Vec<(u32, i64, Vec<Placement>, Vec<u32>)> = vec![(cur_host, cur_at, chain, seen)];
+        while let Some((host, at, chain, seen)) = stack.pop() {
+            let next = docs.placements(host);
+            if next.is_empty() {
+                if let Some(lines) = docs.host(host).and_then(|h| h.extra.as_deref()) {
+                    for ((_, span), (_, _, n)) in p.spans().zip(p.node_ids()) {
+                        let mapped = chain.iter().fold(span, |s, pl| pl.host(s));
+                        let (line, _, col) = lines.place(mapped);
+                        self.guest_place.push([n, at, i64::from(line), i64::from(col)]);
+                    }
+                }
+            } else {
+                for (nh, na, npl) in next {
+                    if seen.contains(&nh) {
+                        continue;
+                    }
+                    let mut next_chain = chain.clone();
+                    next_chain.push(npl);
+                    let mut next_seen = seen.clone();
+                    next_seen.push(nh);
+                    stack.push((nh, docs.cell_of(na), next_chain, next_seen));
+                }
+            }
+        }
+    }
+
+    /// When an already-admitted outer tape value `outer_key` gains `new_places`, propagate composed `guest_place` rows
+    /// for every already-admitted inner tape value hosted directly or transitively inside `outer_key`.
+    pub(super) fn nested_places_added(
+        &mut self,
+        outer_key: u32,
+        new_places: &[TapePlace],
+        values: &std::collections::BTreeMap<u32, (std::sync::Arc<super::Batch>, Vec<TapePlace>, bool)>,
+        docs: &dyn Hosts,
+    ) {
+        if new_places.is_empty() {
+            return;
+        }
+        let mut children: std::collections::BTreeMap<u32, Vec<(u32, &TapePlace)>> = std::collections::BTreeMap::new();
+        for (&child_key, (_, child_places, withheld)) in values {
+            if *withheld {
+                continue;
+            }
+            for tp in child_places {
+                children.entry(tp.host).or_default().push((child_key, tp));
+            }
+        }
+        if !children.contains_key(&outer_key) {
+            return;
+        }
+        let mut down: Vec<(u32, Vec<Placement>, Vec<u32>)> = vec![(outer_key, Vec::new(), vec![outer_key])];
+        while let Some((cur, chain_to_outer, seen)) = down.pop() {
+            let Some(kids) = children.get(&cur) else { continue };
+            for &(kid, tp) in kids {
+                if seen.contains(&kid) {
+                    continue;
+                }
+                let mut kid_chain = Vec::with_capacity(chain_to_outer.len() + 1);
+                kid_chain.push(tp.place.clone());
+                kid_chain.extend(chain_to_outer.iter().cloned());
+                let mut next_seen = seen.clone();
+                next_seen.push(kid);
+                if let Some((batch, _, _)) = values.get(&kid)
+                    && let Some(pos) = batch.docs.position(kid)
+                {
+                    let p = &batch.docs[pos];
+                    for np in new_places {
+                        if next_seen.contains(&np.host) {
+                            continue;
+                        }
+                        let mut full = kid_chain.clone();
+                        full.push(np.place.clone());
+                        let mut up_seen = next_seen.clone();
+                        up_seen.push(np.host);
+                        self.compose_guest_places(p, docs, np.host, docs.cell_of(np.at), full, up_seen);
+                    }
+                }
+                down.push((kid, kid_chain, next_seen));
+            }
         }
     }
 

@@ -268,6 +268,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
     let mut sources = SOURCES.iter().map(|&(source, lang)| (source.to_owned(), lang)).collect::<Vec<_>>();
     sources.push((long, GrammarDialect::Python));
     for format in Format::ALL {
+        drop_all();
         let docs = sources
             .iter()
             .map(|(source, lang)| {

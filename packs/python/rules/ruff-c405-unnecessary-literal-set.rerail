@@ -16,4 +16,8 @@
 .violation C405(at: node) code "C405"
     "Replace `set([...])` or `set((...))` with the set literal `{{...}}`; an empty sequence becomes `set()`."
     suppress ruff "C405"
-C405(c) :- c14_bname(c, "set"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple").
+.violation C405_str(at: node, guest_host: node) code "C405"
+    "Replace `set([...])` or `set((...))` with the set literal `{{...}}`; an empty sequence becomes `set()`."
+    suppress ruff "C405"
+C405(c) :- c14_bname_file(c, "set"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple").
+C405_str(c, h) :- c14_bname_str(c, "set", h), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple").

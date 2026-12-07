@@ -201,7 +201,7 @@ pd_sqlmodel(c) :- pd_is(c, "sqlmodel").
 // pd_kind_at(d, q, k): class q is of kind k, asked in document d: a class of a module d's file reads (its own among
 // them), by the phase's ancestry of q (lib/django's dj_model_at shape), or a class of d itself (pd_is).
 .decl pd_kind_at(d: doc, q: symbol, k: symbol)
-pd_kind_at(d, q, k) :- doc(d, p, _), py_names__reads_at(p, m), py_names__ancestor(q, m, b),
+pd_kind_at(d, q, k) :- doc(d, p, _), py_names__asked_at(p, k0), py_names__denotes(k0, q), py_names__ancestor(q, _, b),
     pd_kind_base(b, k).
 pd_kind_at(d, q, k) :- class_def(c, q), docof(c, d), pd_is(c, k).
 // pd_class_ref(e, q): expression e names model class q of the run.
@@ -340,7 +340,7 @@ pd_validator_deco(f, api, e) :- kind(f, "function_definition"), decorator(f, e0)
 // pd_mode(e, api, m): the mode decorator e gives its validator.
 .decl pd_mode(e: node, api: symbol, m: symbol)
 pd_mode(e, api, m) :- pd_validator_deco(_, api, e), (api = "field_validator" ; api = "model_validator"),
-    call_arg(e, -1, "mode", v), str(v, m).
+    call_arg(e, -1, "mode", v), str_const(v, m).
 pd_mode(e, "field_validator", "after") :- pd_validator_deco(_, "field_validator", e), !call_arg(e, -1, "mode", _).
 pd_mode(e, api, "before") :- pd_validator_deco(_, api, e), (api = "validator" ; api = "root_validator"),
     call_arg(e, -1, "pre", v), kind(v, "true").
@@ -539,10 +539,10 @@ pd_manifest_pin(f, i, 1) :- pd_manifest(_, f), file_line(f, i, l),
     match("(?i)^\\s*pydantic\\s*=\\s*[\\{\"'].*[\"'][\\^~=]*\\s*1\\..*", l).
 pd_manifest_pin(f, i, 1) :- pd_manifest(_, f), file_line(f, i, l), match("^name = \"pydantic\"\\s*$", l),
     j = i + 1, file_line(f, j, l2), match("^version = \"1\\..*", l2).
-.decl pd_dir_pin(x: symbol, major: number)
+.decl pd_dir_pin(x: symbol, major: number) cross_file staged
 pd_dir_pin(x, k) :- pd_manifest(x, f), pd_manifest_pin(f, _, k).
-.decl pd_any_pin()
-pd_any_pin() :- pd_dir_pin(_, _).
+.decl pd_any_pin(k: number) cross_file staged
+pd_any_pin(1) :- pd_dir_pin(_, _).
 // pd_v2_name(x): names only Pydantic 2 exports from the `pydantic` package.
 .decl pd_v2_name(x: symbol)
 pd_v2_name("field_validator"). pd_v2_name("model_validator"). pd_v2_name("ConfigDict"). pd_v2_name("RootModel").
@@ -553,13 +553,15 @@ pd_v2_code_at(d) :- import_alias(i, _, m, _, _), (m = "pydantic_settings" ; pref
 pd_v2_code_at(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "pydantic_settings" ;
     prefix("pydantic_settings.", m)), docof(i, d).
 pd_v2_code_at(d) :- kind(n, "identifier"), sym_of(n, q), split_dot(q, "pydantic", x), pd_v2_name(x), docof(n, d).
-.decl pd_v2_code() cross_file staged
-pd_v2_code() :- pd_v2_code_at(_).
+.decl pd_v2_code(k: number) cross_file staged
+pd_v2_code(1) :- pd_v2_code_at(_).
 .decl pd_v2_doc(d: doc)
-pd_v2_doc(d) :- pd_doc_dir(d, x), pd_dir_pin(x, 2), !pd_v1_doc(d).
-pd_v2_doc(d) :- doc(d, _, _), !pd_any_pin(), pd_v2_code().
+pd_v2_doc(d) :- doc(d, _, _), pd_dir_pin("", 2), !pd_v1_doc(d).
+pd_v2_doc(d) :- doc(d, p, _), pd_dir_pin(x, 2), x != "", prefix(cat(x, "/"), p), !pd_v1_doc(d).
+pd_v2_doc(d) :- doc(d, _, _), !pd_any_pin(1), pd_v2_code(1).
 .decl pd_v1_doc(d: doc)
-pd_v1_doc(d) :- pd_doc_dir(d, x), pd_dir_pin(x, 1).
+pd_v1_doc(d) :- doc(d, _, _), pd_dir_pin("", 1).
+pd_v1_doc(d) :- doc(d, p, _), pd_dir_pin(x, 1), x != "", prefix(cat(x, "/"), p).
 
 
 // ---- from_attributes ---------------------------------------------------------------------------------------------

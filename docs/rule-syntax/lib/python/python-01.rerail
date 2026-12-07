@@ -97,7 +97,7 @@ rt_imm_prefix(t, 0) :- rt_app(t, _, 0, a), rt_immutable(a).
 rt_imm_prefix(t, i) :- rt_imm_prefix(t, i - 1), rt_app(t, _, i, a), rt_immutable(a).
 
 .decl typedef_node(n: node)
-typedef_node(n) :- type_ctx(s), typedef_str(s), ann_parse(s, r), (n = r ; within(n, r)).
+typedef_node(n) :- type_ctx(s), typedef_str(s), parsed(s, "annotation", r), (n = r ; within(n, r)).
 // typedef_str(s): s is a str literal, or an implicit concatenation of them, whose text does not start with a space
 // or a tab. A part of a concatenation is parsed only as the whole.
 .decl typedef_str(s: node)

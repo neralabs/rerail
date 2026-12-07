@@ -817,7 +817,7 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
         KeptWhat::Rows(r) => {
             let rel = r.relation();
             let far = r.far();
-            let total = rel.len_all() as usize;
+            let total = r.rows() as usize;
             // Its base: in its block, or, a far link's (`Relation::far`), in the block its chain reaches (`far`).
             // SAFETY: a far base's descriptor lies at its offset in that block, which its holder keeps while it lends it.
             let far_base = rel.far().zip(far).map(|((_, off), b)| unsafe { &*b.ptr::<Relation>(off).cast_const() });
@@ -1037,7 +1037,7 @@ fn room_of(what: &KeptWhat) -> usize {
     match what {
         KeptWhat::Rows(r) => {
             let rel = r.relation();
-            (rel.len_all() as usize) * (rel.arity as usize * 8 + 8) + (rel.arity as usize + 2) * 256
+            (r.rows() as usize) * (rel.arity as usize * 8 + 8) + (rel.arity as usize + 2) * 256
         }
         KeptWhat::Picked(p) => p.n() * p.arity() * 8 + (p.arity() + 2) * 256,
         KeptWhat::Documents { rows, .. } => rows.len() * super::PLACED_WORDS * 8 + (super::PLACED_WORDS + 2) * 256,
@@ -1049,7 +1049,7 @@ fn room_of(what: &KeptWhat) -> usize {
 /// the new file against the chain's newest ones; never sizes anything.
 fn expected_bytes(what: &KeptWhat) -> usize {
     match what {
-        KeptWhat::Rows(r) => r.relation().len_all() as usize * r.relation().arity as usize * 3,
+        KeptWhat::Rows(r) => r.rows() as usize * r.relation().arity as usize * 3,
         KeptWhat::Picked(p) => p.n() * p.arity() * 3,
         KeptWhat::Documents { rows, .. } => rows.len() * super::PLACED_WORDS * 3,
         KeptWhat::Reads | KeptWhat::Gone => 0,

@@ -972,3 +972,36 @@ fn a_kept_gather_weighs_the_rows_it_packs_and_stages_atoms_unforked() {
     assert!(!stages(&sym, true), "an atom column left to a forked process's commit");
     assert!(stages(&put("p", 0, 5, flat(&[1, 2])), true));
 }
+
+/// A lent relation whose underlying block grew past its prefix (a later writer sharing the relation appended rows after
+/// the prefix was capped) writes only `rows()` rows, matching its `laid()` length.
+#[test]
+fn a_lent_prefix_writes_only_its_rows() {
+    struct Prefix {
+        inner: Box<dyn KeptRows>,
+        rows: u32,
+    }
+    impl KeptRows for Prefix {
+        fn relation(&self) -> &Relation {
+            self.inner.relation()
+        }
+        fn rows(&self) -> u32 {
+            self.rows
+        }
+        fn dead(&self) -> &[u64] {
+            self.inner.dead()
+        }
+        fn levels(&self) -> &[u32] {
+            self.inner.levels()
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            self.inner.laid().slice(0, self.rows)
+        }
+    }
+    let (path, c) = store("lent-prefix");
+    let full = lent(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
+    let prefix = Box::new(Prefix { inner: full, rows: 2 });
+    write(&path, &c, vec![put("p", 0, 1, KeptWhat::Rows(prefix))]);
+    let got = read(&path, &c);
+    assert_eq!(got, vec![("p".into(), 0, 1, vec![vec![1, 10], vec![2, 20]])]);
+}

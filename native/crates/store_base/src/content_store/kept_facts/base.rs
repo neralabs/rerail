@@ -11,6 +11,11 @@ use rerail_blocks::relation::Relation;
 /// this lives. Nothing writes them meanwhile.
 pub trait KeptRows: Send + Sync {
     fn relation(&self) -> &Relation;
+    /// The rows lent (`0..rows()`): `relation().len_all()` unless this holder lends a capped prefix (`InBlock::rows`),
+    /// past which a later writer sharing the relation may append.
+    fn rows(&self) -> u32 {
+        self.relation().len_all()
+    }
     fn dead(&self) -> &[u64];
     fn levels(&self) -> &[u32];
     /// How its rows lie, every row (dead ones too) in a run its writer recorded (AD-015: `Source::laid`).

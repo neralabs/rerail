@@ -13,7 +13,7 @@ import {
   CODE_RULE_AST_LANGUAGES,
   CODE_RULE_DIALECTS,
   codeRuleLanguageFamily,
-  codeRuleLanguageEmbedVias,
+  codeRuleLanguageProgramEmbedVias,
   compareDeterministicStrings,
   isUnreadFailure,
   UNREAD_FAILURE_HEAD,
@@ -261,7 +261,7 @@ export function syntaxProbes(families: readonly string[]): NativeCompiledCodeRul
         scope: { include: ["**/*"], exclude: [] },
         clauses: [
           { id: "probe", forbid: { ast: { language, rule: { kind: "ERROR" } } }, violation },
-          ...codeRuleLanguageEmbedVias(language).map(via => ({
+          ...codeRuleLanguageProgramEmbedVias(language).map(via => ({
             id: `probe-${via}`,
             forbid: { ast: { language, embedded: via, rule: { kind: "ERROR" } } },
             violation,

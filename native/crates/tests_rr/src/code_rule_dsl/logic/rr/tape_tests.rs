@@ -962,7 +962,7 @@ fn a_policy_reads_in_a_pack_only_the_guests_it_asks_for_alone() {
         lines
     };
     let own = lines(&alone, "ruff-c408-unnecessary-collection-call");
-    assert_eq!(own, [8], "C408 alone finds the file's call, none in a string annotation: {alone:#}");
+    assert_eq!(own, [3, 4, 5, 7, 8], "C408 alone finds the file's call and its type-definition strings, not Literal: {alone:#}");
     assert_eq!(lines(&batch, "ruff-c408-unnecessary-collection-call"), own, "{batch:#}");
     assert_eq!(lines(&batch, "t:c408-twin"), own, "{batch:#}");
     // C408 and its twin ask the same and run as one pack; the policy that includes `ruff-classes.rerail` runs alone.
@@ -1664,4 +1664,428 @@ fn a_policy_that_reads_the_file_system_finds_in_a_pack_in_either_order_what_it_f
     let together = |report: &serde_json::Value| -> Vec<u64> { report["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect() };
     assert_eq!(together(&first), [2, 2], "one pack: {first:#}");
     assert_eq!(together(&second), [2, 2], "one pack: {second:#}");
+}
+
+/// Nested string annotations (`"List['Path(\".\")']"`): transitive `guest_place` composition places findings inside
+/// nested tape values at the enclosing file's node, line, and column without hitting R9 `rr_unplaced`.
+#[test]
+fn nested_string_annotation_places_findings_in_enclosing_file() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("nested-guest-place");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.py"),
+        "import os\nfrom pathlib import Path\nfrom typing import List\ndef f(\n    a: \"List['Path(\\\".\\\")']\",\n    b: \"List['os.path.getsize(\\\"x\\\")']\",\n    c: \"List['List[int]']\",\n) -> None:\n    pass\n",
+    )
+    .unwrap();
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let paths = [
+        rules.join("ruff-pth201-path-constructor-current-directory.rerail"),
+        rules.join("ruff-pth202-os-path-getsize.rerail"),
+        rules.join("ruff-up006-non-pep585-annotation.rerail"),
+    ];
+    let report = crate::code_rule_dsl::tools::run_policies(&paths, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut found: Vec<(String, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0)))
+        .collect();
+    found.sort();
+    assert!(found.contains(&("PTH201".to_owned(), 5)), "PTH201 inside nested string annotation: {found:?}");
+    assert!(found.contains(&("PTH202".to_owned(), 6)), "PTH202 inside nested string annotation: {found:?}");
+    assert!(found.iter().filter(|(c, l)| c == "UP006" && *l == 7).count() >= 2, "UP006 on both outer and nested List: {found:?}");
+}
+
+/// Host rules reading `parsed(_, "annotation", _)` or `parsed_in` (both definite and mixed host+annotation relations)
+/// preserve `main` semantics alongside `.context annotation` without breaking 0597 isolation.
+#[test]
+fn host_parsed_string_annotation_rules_find_calls_and_types() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("host-parsed-ann");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.py"),
+        "from typing import Literal, Optional, Union\n\
+         a: \"int(1)\" = 1\n\
+         b: \"print(1)\" = 1\n\
+         def f(flag: \"bool\"):\n\
+         \x20   pass\n\
+         c: \"dict()\" = 1\n\
+         d: Literal[\"dict()\"] = 1\n\
+         def h(x: \"int\" = None):\n\
+         \x20   pass\n\
+         def j(x: \"Optional[int]\" = None):\n\
+         \x20   pass\n\
+         def k(x: \"Union[int, str]\" = None):\n\
+         \x20   pass\n\
+         def m(x: \"Union[int, None]\" = None):\n\
+         \x20   pass\n",
+    )
+    .unwrap();
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let paths = [
+        rules.join("ruff-up018-native-literals.rerail"),
+        rules.join("ruff-t201-print.rerail"),
+        rules.join("ruff-fbt001-boolean-type-hint-positional-argument.rerail"),
+        rules.join("ruff-c408-unnecessary-collection-call.rerail"),
+        rules.join("ruff-ruf013-implicit-optional.rerail"),
+    ];
+    let report = crate::code_rule_dsl::tools::run_policies(&paths, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut found: Vec<(String, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0)))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("C408".to_owned(), 6),
+            ("FBT001".to_owned(), 4),
+            ("RUF013".to_owned(), 8),
+            ("RUF013".to_owned(), 12),
+            ("T201".to_owned(), 3),
+            ("UP018".to_owned(), 2),
+        ],
+    );
+}
+
+/// UP007 with `guest_host: node`: two strings that share the exact same tape value (one plain, one concatenated) only
+/// report on the qualifying plain string, never broadcasting onto the skipped `concatenated_string`.
+#[test]
+fn ruff_up007_shared_tape_value_skips_concatenated_string() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("up007-shared-tape");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.py"),
+        "from typing import Union\nx: \"int | Union[float, complex]\" = 1\ny: \"int | Union[flo\" \"at, complex]\" = 1\n",
+    )
+    .unwrap();
+    let rule = crate::source_tree::native().join("../packs/python/rules/ruff-up007-non-pep604-annotation-union.rerail");
+    let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&rule), &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let lines: Vec<u64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(lines, [2], "concatenated string on line 3 must be skipped despite shared tape value: {report:#}");
+}
+
+/// Gate ordering across request boundaries: `LOG004`/`LOG007`/`LOG014` must evaluate `rebound`'s inner aggregate gate
+/// before `done_rebound_b` so a rebound logger name (`LOG007.py:21-24`) is not falsely flagged.
+#[test]
+fn ruff_log007_rebound_logger_is_not_reported() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("log007-rebound");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.py"),
+        "from logging import exception\nexception(\"a\", exc_info=False)\nexception = lambda *args, **kwargs: None\nexception(\"b\", exc_info=False)\nexception(\"c\", exc_info=True)\n",
+    )
+    .unwrap();
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let paths = [
+        rules.join("ruff-log004-log-exception-outside-except-handler.rerail"),
+        rules.join("ruff-log007-exception-without-exc-info.rerail"),
+        rules.join("ruff-log014-exc-info-outside-except-handler.rerail"),
+    ];
+    let report = crate::code_rule_dsl::tools::run_policies(&paths, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut found: Vec<(String, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0)))
+        .collect();
+    found.sort();
+    assert!(found.iter().all(|(_, line)| *line == 2), "rebound `exception` on lines 4-5 must not fire: {found:?}");
+    assert!(found.contains(&("LOG007".to_owned(), 2)), "LOG007 expected on line 2: {found:?}");
+}
+
+/// Specialized guest copies (`rr_in_annotation_0_plain_str`) must never match host-file `concatenated_string`s
+/// with an empty guest aggregate (`""`), which previously caused `F601` false positives on distinct multi-line
+/// concatenated dict keys (e.g. `django/db/backends/mysql/features.py:92,96,100`).
+#[test]
+fn ruff_f601_concatenated_dict_keys_are_distinct() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("f601-concat-keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.py"),
+        "skips = {\n\
+         \x20   \"key one \" \"part b\": {\"a\"},\n\
+         \x20   \"key two \" \"part b\": {\"b\"},\n\
+         \x20   \"key three \" \"part b\": {\"c\"},\n\
+         }\n",
+    )
+    .unwrap();
+    let rule = crate::source_tree::native().join("../packs/python/rules/ruff-f601-multi-value-repeated-key-literal.rerail");
+    let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&rule), &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let diags = report["diagnostics"].as_array().unwrap();
+    assert!(diags.is_empty(), "distinct concatenated string dict keys must not trigger F601: {report:#}");
+}
+
+/// Split rules with negations (`C400`/`C401`/`C403` `!c14_passthrough`), shared tape values with shadowing, and
+/// `Placement::At` `host_node` (`PTH106` `"os.rmdir(1)" ""`) must match Ruff's exact `(line, col)` expectations.
+#[test]
+fn ruff_c400_and_pth106_string_annotations_exact_matches() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("c400-pth106-ann");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("c400.py"),
+        "from typing import Dict\n\
+         xs = range(3)\n\
+         a: \"list(x for x in xs)\"\n\
+         b: \"Dict['list(2 * x for x in xs)', int]\"\n\
+         c = \"list(x for x in xs)\"\n\
+         \n\
+         \n\
+         def f(list: int) -> \"list(x for x in xs)\":\n\
+         \x20   d: \"list(x for x in xs)\"\n\
+         \x20   return list\n\
+         \n\
+         \n\
+         class C:\n\
+         \x20   list = tuple\n\
+         \x20   e: \"list(x for x in xs)\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pth106.py"),
+        "import os\n\
+         p = \"x\"\n\
+         z: \"os.rmdir(p)\" = 1\n\
+         def f(b: \"os.rmdir(path=p)\" = 1) -> \"list['os.rmdir(p)']\":\n\
+         \x20   k: \"os.rmdir(p)\"\n\
+         \x20   import os\n\
+         w: \"os.rmdir(p, p)\"\n\
+         m: \"os.rmdir\" \"(p)\"\n\
+         n: \"os.rmdir(1)\" \"\"\n\
+         o: \"os.rmdir(\\x70)\"\n",
+    )
+    .unwrap();
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let paths = [
+        rules.join("ruff-c400-unnecessary-generator-list.rerail"),
+        rules.join("ruff-pth106-os-rmdir.rerail"),
+    ];
+    let report = crate::code_rule_dsl::tools::run_policies(&paths, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut found: Vec<(String, u64, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0), d["col"].as_u64().unwrap_or(0) + 1))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("C400".to_owned(), 3, 5),
+            ("C400".to_owned(), 4, 11),
+            ("C400".to_owned(), 8, 22),
+            ("PTH106".to_owned(), 3, 5),
+            ("PTH106".to_owned(), 4, 11),
+            ("PTH106".to_owned(), 4, 44),
+            ("PTH106".to_owned(), 5, 9),
+            ("PTH106".to_owned(), 9, 4),
+        ],
+        "unexpected diagnostics: {report:#}",
+    );
+}
+
+/// Escaped/concatenated string annotations (`Placement::At` `host_node` + non-definite `string_annotation` in `hide.rs`)
+/// for `PYI030`, `PYI050`, `PYI054`, and `PYI055`.
+#[test]
+fn ruff_pyi_complex_string_annotations_exact_matches() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("pyi-complex-ann");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("pyi030.py"),
+        "from typing import Literal\n\
+         a: \"Literal['a'] | Literal[\\\"b\\\"]\"\n\
+         b: \"Literal[1] \" \"| Literal[2]\"\n\
+         c: \"Literal[1] | Literal[2] | int\" \"\"\n\
+         d: \"list[int] | Literal[1]\" \"\"\n\
+         e: \"Literal[1] | Literal[2]\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pyi050.pyi"),
+        "from typing import NoReturn\n\
+         def f(x: \"NoReturn\" \"\", y: \"(NoReturn)\", z: \"NoReturn  \", w: \"\\tNoReturn\"): ...\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pyi054.pyi"),
+        "from typing import Literal\n\
+         a: \"Literal[1]\" \"\"\n\
+         b: r\"Literal[\\x31]\"\n\
+         c: \"Literal[\\q1]\"\n\
+         d: u\"Literal[\\x31]\"\n\
+         e: \"1\" \"2\"\n\
+         f: \"list['Literal[1]' '']\"\n\
+         g: (\"Literal[1]\"\n\
+         \x20   \"\")\n\
+         h: \"Literal[12345678901]\" \"\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pyi055.pyi"),
+        "from typing import Union\n\
+         a: \"Union[type[int], type[str]]\" \"\"\n\
+         b: \"type[int] | type[str]\" \"\"\n\
+         c: \"Union[type[int], \\x74ype[str]]\"\n\
+         d: \"type[int] | type[str] | None\" \"\"\n\
+         e: \"Union[type[int] | type[str], int]\" \"\"\n\
+         f: \"type[int] | Union[type[str], type[bytes]]\" \"\"\n\
+         g: \"list['type[int]' '|type[str]']\"\n",
+    )
+    .unwrap();
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let paths = [
+        rules.join("ruff-pyi030-unnecessary-literal-union.rerail"),
+        rules.join("ruff-pyi050-no-return-argument-annotation-in-stub.rerail"),
+        rules.join("ruff-pyi054-numeric-literal-too-long.rerail"),
+        rules.join("ruff-pyi055-unnecessary-type-union.rerail"),
+    ];
+    let report = crate::code_rule_dsl::tools::run_policies(&paths, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut found: Vec<(String, u64, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0), d["col"].as_u64().unwrap_or(0) + 1))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            ("PYI030".to_owned(), 2, 4),
+            ("PYI030".to_owned(), 3, 4),
+            ("PYI030".to_owned(), 5, 4),
+            ("PYI030".to_owned(), 6, 5),
+            ("PYI050".to_owned(), 2, 10),
+            ("PYI050".to_owned(), 2, 28),
+            ("PYI050".to_owned(), 2, 45),
+            ("PYI054".to_owned(), 2, 4),
+            ("PYI054".to_owned(), 5, 4),
+            ("PYI054".to_owned(), 7, 10),
+            ("PYI054".to_owned(), 8, 5),
+            ("PYI054".to_owned(), 10, 4),
+            ("PYI055".to_owned(), 3, 4),
+            ("PYI055".to_owned(), 5, 4),
+            ("PYI055".to_owned(), 6, 4),
+            ("PYI055".to_owned(), 8, 10),
+        ],
+        "unexpected diagnostics: {report:#}",
+    );
+}
+
+#[test]
+fn vue_script_context_axis_helpers_pass_their_tests() {
+    let rules = crate::source_tree::native().join("../packs/vue/rules");
+    let files = [
+        rules.join("eslint-plugin-vue-no-watch-after-await.rerail"),
+        rules.join("eslint-plugin-vue-no-side-effects-in-computed-properties.rerail"),
+        rules.join("eslint-plugin-vue-return-in-computed-property.rerail"),
+    ];
+    let work = crate::code_rule_dsl::prefilter::fixtures::temp().with_extension("vue-ctx-tests");
+    let mut ran = 0usize;
+    let mut failed = Vec::new();
+    for (k, file) in files.iter().enumerate() {
+        for (j, test) in super::testing::tests(file).unwrap().into_iter().enumerate() {
+            ran += 1;
+            let dir = work.join(format!("{k}-{j}"));
+            match super::testing::run(file, &test, &dir) {
+                Ok(outcome) if outcome.passed() => {}
+                Ok(outcome) => failed.push(format!("{}::{}: {:?} (findings {:?})", file.display(), test.name, outcome.failures, outcome.findings)),
+                Err(e) => failed.push(format!("{}::{}: {e}", file.display(), test.name)),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(ran >= 4, "expected at least 4 Vue .test blocks, ran {ran}");
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn ruff_pyi019_and_slf001_forms_stay_out_of_request_cycles() {
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let files = [
+        rules.join("ruff-pyi019-custom-type-var-for-self.rerail"),
+        rules.join("ruff-slf001-private-member-access.rerail"),
+    ];
+    let work = crate::code_rule_dsl::prefilter::fixtures::temp().with_extension("py-form-tests");
+    let mut ran = 0usize;
+    let mut failed = Vec::new();
+    for (k, file) in files.iter().enumerate() {
+        for (j, test) in super::testing::tests(file).unwrap().into_iter().enumerate() {
+            ran += 1;
+            let dir = work.join(format!("{k}-{j}"));
+            match super::testing::run(file, &test, &dir) {
+                Ok(outcome) if outcome.passed() => {}
+                Ok(outcome) => failed.push(format!("{}::{}: {:?} (findings {:?})", file.display(), test.name, outcome.failures, outcome.findings)),
+                Err(e) => failed.push(format!("{}::{}: {e}", file.display(), test.name)),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(ran >= 4, "expected at least 4 Python .test blocks, ran {ran}");
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn ruff_fbt003_pth109_pth202_string_annotation_probes_exact_matches() {
+    let rules = crate::source_tree::native().join("../packs/python/rules");
+    let work = crate::code_rule_dsl::prefilter::fixtures::temp().with_extension("py-ann-probes");
+    let run_one = |rule: &str, name: &str, body: &str| -> Vec<(String, i64, i64)> {
+        let dir = work.join(name);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join(format!("{name}.py")), body).unwrap();
+        let report = crate::code_rule_dsl::tools::run_rr(&rules.join(rule), &src, &dir.join("out"), &serde_json::Value::Null).unwrap();
+        let mut got: Vec<(String, i64, i64)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_i64().unwrap_or(-1), d["col"].as_i64().unwrap_or(-1) + 1))
+            .collect();
+        got.sort();
+        got
+    };
+    let pth109 = run_one(
+        "ruff-pth109-os-getcwd.rerail",
+        "pth109",
+        "import os\np = \"x\"\nz: \"os.getcwd()\" = 1\ndef f(b: \"os.getcwdb()\" = 1) -> \"list['os.getcwd()']\":\n    k: \"os.getcwd()\"\n    import os\nw: \"os.getcwd(p, os)\"\nm: \"os.getcwd\" \"(p)\"\nn: \"os.getcwd()\" \"\"\no: \"os.getcwd(\\x29)\"\n",
+    );
+    let fbt003 = run_one(
+        "ruff-fbt003-boolean-positional-value-in-call.rerail",
+        "fbt003",
+        "from typing import List, Literal\ndef g(*a): return a\nd: \"List['g(True)']\"\ne: \"Literal['g(True)']\"\n",
+    );
+    let pth202 = run_one(
+        "ruff-pth202-os-path-getsize.rerail",
+        "pth202",
+        "import os\nfrom typing import Annotated, List, Literal\n\na: \"List['os.path.getsize(1)']\"\nb: \"Literal['os.path.getsize(1)']\"\nc: Annotated[int, \"os.path.getsize('f')\"]\nd: \"((os.path.getsize))('f')\"\ne: \"List['List[\\\"os.path.getsize(filename=1)\\\"]']\"\n",
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(
+        pth109,
+        vec![
+            ("PTH109".into(), 3, 5),
+            ("PTH109".into(), 4, 11),
+            ("PTH109".into(), 4, 40),
+            ("PTH109".into(), 5, 9),
+            ("PTH109".into(), 7, 5),
+            ("PTH109".into(), 9, 4),
+        ]
+    );
+    assert_eq!(fbt003, vec![("FBT003".into(), 3, 13)]);
+    assert_eq!(
+        pth202,
+        vec![
+            ("PTH202".into(), 4, 11),
+            ("PTH202".into(), 7, 7),
+            ("PTH202".into(), 8, 4),
+        ]
+    );
 }

@@ -19,7 +19,8 @@ pub const CAPABILITIES: &str = include_str!("../../../../src/code_rule_dsl/capab
 
 /// A rule's document compiled against `capabilities_json`, for the host and the engine's glue (`compile_rule`).
 pub fn compile(source: &str, format: &str, capabilities_json: &str) -> Result<CompiledCodeRuleDsl> {
-    let shared = crate::code_rule_dsl::logic::profile::shared_object().unwrap_or_default();
+    let shared = crate::code_rule_dsl::logic::profile::shared_object()
+        .unwrap_or_else(crate::code_rule_dsl::logic::profile::default_shared);
     let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&shared));
     compile_rule(source, format, capabilities_json).map(|rule| CompiledCodeRuleDsl {
         inner: Arc::new(rule),

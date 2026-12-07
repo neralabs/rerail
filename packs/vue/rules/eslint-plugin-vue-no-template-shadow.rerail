@@ -20,13 +20,17 @@
 //   <Comp v-slot="row" v-for="row in rows">                            the v-for's row is reported
 .violation shadow(at: node, x: symbol) code "vue/no-template-shadow" "Variable '{x}' is already declared in the upper scope."
     suppress eslint "vue/no-template-shadow"
-// The template variables are the context `expression`'s (vue/expression): a finding stands at the attribute that
-// declares the variable.
-shadow(a, x) :- vtemplate_var(e, x, a, _, l, c), !option_item("allow", _, x), taken(e, x, l, c).
+// The template variables are the context `expression`'s (vue/code's tvar): a finding stands at the variable identifier
+// itself so its column matches eslint-plugin-vue.
+shadow(id, x) :- tvar(e, x, id, _), tvar_pos(id, l, c), !option_item("allow", _, x), taken(e, x, l, c).
 .decl taken(e: node, x: symbol, l: number, c: number)
-taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), within(e, p), vtemplate_var(p, x, _, _, _, _).
-taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), vtemplate_var(e, x, _, _, l2, c2), (l2 < l ; l2 = l, c2 < c).
-taken(e, x, l, c) :- vtemplate_var(e, x, _, _, l, c), docof(e, d), script_name(d, x).
+taken(e, x, l, c) :- tvar(e, x, id, _), tvar_pos(id, l, c), within(e, p), tvar(p, x, _, _).
+taken(e, x, l, c) :- tvar(e, x, id, _), tvar_pos(id, l, c), tvar(e, x, id2, _), tvar_pos(id2, l2, c2), (l2 < l ; l2 = l, c2 < c).
+taken(e, x, l, c) :- tvar(e, x, id, _), tvar_pos(id, l, c), docof(e, d), script_name(d, x).
+.decl tvar_pos(id: node, l: number, c: number)
+tvar_pos(id, l, c) :- tvar(_, _, id, _), node_line_number(id, l), node_start_column(id, c).
+.context expression of vue roots vexpr_root exports tvar_pos
+.from expression tvar_pos
 // script_name(d, x): what document d's scripts declare for the template, the context `script`'s exports.
 .decl script_name(d: number, x: symbol)
 script_name(d, x) :- vscript_option_name(d, g, x), group(g).
@@ -37,9 +41,9 @@ script_name(d, x) :- vscript_const_prop(d, x).
 .decl group(g: symbol)
 group("props"). group("computed"). group("data"). group("asyncData"). group("methods"). group("setup").
 
-// Enums and namespaces (more_site) and `const def = { … }; defineProps(def)` in the context `script` (0597).
+// Enums and namespaces (vmore_decl) and `const def = { … }; defineProps(def)` in the context `script` (0597).
 .decl extra_decl(d: doc, x: symbol)
-extra_decl(d, x) :- vscript_root(p, d), more_site(p, x, _, _).
+extra_decl(d, x) :- vscript_root(p, d), vmore_decl(p, x).
 .decl const_prop(d: doc, x: symbol)
 const_prop(d, x) :- vprops_call(c), docof(c, d), call_arg(c, a, 0), vunwrap(a, i), kind(i, "identifier"),
     ref_site(i, dec), site_only(dec), kind(dec, "variable_declarator"), field(dec, "value", w), vunwrap(w, v),

@@ -105,7 +105,7 @@ emitter(d) :- kind(d, "variable_declarator"), field(d, "value", w), vunwrap(w, c
 emitter(p) :- vsetup(_, f), fn_param(f, q, 1), kind(q, "object_pattern"), child(q, p, _),
     kind(p, "shorthand_property_identifier_pattern"), text(p, "emit").
 emitter(v) :- vsetup(_, f), fn_param(f, q, 1), kind(q, "object_pattern"), child(q, p, _), kind(p, "pair_pattern"),
-    field(p, "key", k), key_static(k, "emit"), field(p, "value", v), kind(v, "identifier").
+    field(p, "key", k), vkey_static(k, "emit"), field(p, "value", v), kind(v, "identifier").
 .decl setup_context(s: node)
 setup_context(p) :- vsetup(_, f), fn_param(f, p, 1), kind(p, "identifier").
 // fn_param(f, p, i): the i-th parameter's pattern, its default skipped (utils.skipDefaultParamValue): TypeScript's

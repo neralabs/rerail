@@ -3157,7 +3157,7 @@ pub struct Growth {
     share: Vec<made::Projections>,
     /// Each tape value admitted (decision 0431 §8): its batch, the places it has rows of, and whether it is withheld
     /// (no root). One given more places adds their rows alone (`GuestRows::places_added`).
-    values: std::collections::BTreeMap<u32, (Arc<Batch>, usize, bool)>,
+    values: std::collections::BTreeMap<u32, (Arc<Batch>, Vec<TapePlace>, bool)>,
     /// The program's `ast` matchers, which run over each group's files' tapes (a round adds guests, whose have none).
     wave: Option<(Matchers, crate::code_rule_dsl::facts::nearest::Binding)>,
 }
@@ -5035,28 +5035,27 @@ impl Batch {
             return Ok((batch, None));
         }
         // A tape value alone: made at once, its rows staged to follow the chunk's; one held given more places, theirs.
-        let mut places: Vec<(&Projected, &Document, std::ops::Range<usize>, bool)> = Vec::new();
+        let mut grew: Vec<(Arc<Batch>, usize, &Document, std::ops::Range<usize>, bool)> = Vec::new();
         for d in held.iter().map(Input::document) {
-            let (Some(guest), Some((value, had, withheld))) = (d.guest.as_deref(), grown.values.get(&d.key)) else { continue };
+            let (Some(guest), Some((value, known, withheld))) = (d.guest.as_deref(), grown.values.get_mut(&d.key)) else { continue };
             // The value's projection in the batch it was admitted with: an answer's values are admitted together.
             if let Made::Tape { places: all } = &guest.made
-                && all.len() > *had
+                && all.len() > known.len()
                 && let Some(at) = value.docs.position(d.key)
             {
-                places.push((&value.docs[at], d, *had..all.len(), *withheld));
+                let range = known.len()..all.len();
+                *known = all.clone();
+                grew.push((Arc::clone(value), at, d, range, *withheld));
             }
         }
+        let places: Vec<(&Projected, &Document, std::ops::Range<usize>, bool)> =
+            grew.iter().map(|(value, at, d, range, withheld)| (&value.docs[*at], *d, range.clone(), *withheld)).collect();
         let made = batch.make_rows(&(0..batch.docs.len()).collect::<Vec<_>>(), false, &places, Some(&grown.values))?;
-        let grew: Vec<(u32, usize)> = places.iter().map(|(_, d, at, _)| (d.key, at.end)).collect();
         drop(places);
-        for (key, had) in grew {
-            if let Some(v) = grown.values.get_mut(&key) {
-                v.1 = had;
-            }
-        }
+        drop(grew);
         for i in 0..batch.docs.len() {
             if let Some(Made::Tape { places }) = batch.docs.guest(i).map(|g| g.made) {
-                grown.values.insert(batch.docs.key(i), (Arc::clone(&batch), places.len(), batch.docs.made(i).withheld));
+                grown.values.insert(batch.docs.key(i), (Arc::clone(&batch), places.to_vec(), batch.docs.made(i).withheld));
             }
         }
         Ok((batch, Some(made)))
@@ -5074,7 +5073,7 @@ impl Batch {
         group: &[usize],
         first: bool,
         held: &[(&Projected, &Document, std::ops::Range<usize>, bool)],
-        prior_values: Option<&std::collections::BTreeMap<u32, (Arc<Batch>, usize, bool)>>,
+        prior_values: Option<&std::collections::BTreeMap<u32, (Arc<Batch>, Vec<TapePlace>, bool)>>,
     ) -> StoreResult<made::Made> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
         let projection = &*self.projection;
@@ -5352,6 +5351,11 @@ impl Batch {
             let Some(guest) = d.guest.as_deref() else { continue };
             if let Made::Tape { places } = &guest.made {
                 g.places_added(p, d, &guest.grammar, &places[new.clone()], withheld, &hosts, [wants[0], wants[2], wants[3]], &mut string);
+                if wants[3]
+                    && let Some(vs) = prior_values
+                {
+                    g.nested_places_added(d.key, &places[new.clone()], vs, &hosts);
+                }
             }
         }
         let docs: Vec<&Projected> = group.iter().map(|&i| &self.docs[i]).collect();

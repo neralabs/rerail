@@ -126,11 +126,13 @@ impl W {
 /// node run through it (`h(k), !kind(k, "property_identifier")`). A variable no negation reads is left as it is, and so
 /// is a document.
 fn guests_only(rule: &W, maybe: impl Iterator<Item = Slot>, prog: &dyn ProgramFields) -> W {
-    let negated = |v: Slot| rule.body.iter().any(|(_, l)| matches!(l, L::Atom(a) if a.neg && a.args.iter().any(|t| matches!(t, S::Var(x) if *x == v))));
+    let has_neg = rule.body.iter().any(|(_, l)| matches!(l, L::Atom(a) if a.neg));
     let mut clone = rule.clone();
-    for v in maybe.filter(|&v| negated(v) && node_variable(rule, v, prog)) {
-        if !clone.guest_floors.contains(&v) {
-            clone.guest_floors.push(v);
+    if has_neg {
+        for v in maybe.filter(|&v| node_variable(rule, v, prog)) {
+            if !clone.guest_floors.contains(&v) {
+                clone.guest_floors.push(v);
+            }
         }
     }
     clone
@@ -152,16 +154,34 @@ fn context_grammars(passes: &[crate::code_rule_dsl::logic::passes_made::Made], c
     passes.iter().filter_map(|p| carried.get(p.roots.as_str())?.first().filter(|f| f.scoped)?.grammar.clone()).filter(|g| !g.is_empty()).collect()
 }
 
+/// The context pass a relation belongs to (`rr_pass_<ctx>_...`, under any outer prefix such as `p0_` or `rr_in_<g>_`).
+fn context_of<'a>(rel: &str, passes: &'a [crate::code_rule_dsl::logic::passes_made::Made]) -> Option<&'a str> {
+    let (_, after) = rel.split_once(crate::code_rule_dsl::logic::passes_made::PREFIX)?;
+    passes
+        .iter()
+        .map(|p| p.name.as_str())
+        .filter(|name| after.strip_prefix(name).is_some_and(|rest| rest.starts_with('_')))
+        .max_by_key(|name| name.len())
+}
+
 /// What a rule reads of a guest (decision 0597 step 4): a guest a context reads is read by the context's rules alone.
-/// A host rule carries its nodes as values (the context's roots, an export's rows), but reads none: its facts drop
-/// them, so it is not cloned or copied for them, and its views of them are bounded, as of any node not shown.
+/// A host rule whose variable may hold either host or context nodes (`!f.definite`) purely from a `.context` export
+/// (`!f.direct`, e.g. `scopes.rerail`'s `ref_site`/`annotation` mixing host nodes with `.from annotation`) drops the
+/// context's grammar so it is not cloned or copied for it, and its views stay bounded. A host rule whose variable is
+/// definitely a guest (`f.definite`) or explicitly reached from a host guest entry (`f.direct`: legacy host rules
+/// calling `parsed(s, "annotation", r)` or `parsed_in`) keeps its scoped fact so host annotation rules preserve
+/// `main` semantics.
 /// A node attribute's request (`rr_value_req`, a reader's ask `rr_value_req_by_<reader>_<col>`) reads what its
 /// readers read: made for a context's rule, it asks of the context's nodes, whose kinds are their grammar's. Its facts
 /// dropped, `kind(s, "string")` was named in the host's grammar, and no string of a Vue piece was asked a value.
 fn as_read(rule: &W, mut facts: Facts, grammars: &BTreeSet<String>) -> Facts {
     let request = |h: &str| crate::code_rule_dsl::logic::rr::lower::ON_REQUEST.iter().flat_map(|round| round.iter()).any(|a| h == a.req || h.strip_prefix(a.req).is_some_and(|rest| rest.starts_with("_by_")));
-    if !grammars.is_empty() && !crate::code_rule_dsl::logic::passes_made::of_a_context(&rule.head) && !request(&rule.head) {
-        facts.retain(|_, f| !(f.scoped && f.grammar.as_ref().is_some_and(|g| grammars.contains(g))));
+    if !grammars.is_empty()
+        && !crate::code_rule_dsl::logic::passes_made::of_a_context(&rule.head)
+        && !request(&rule.head)
+        && !crate::code_rule_dsl::logic::rr::lower::findings::is_diagnostic(&rule.head)
+    {
+        facts.retain(|_, f| !(f.scoped && !f.definite && !f.direct && f.grammar.as_ref().is_some_and(|g| grammars.contains(g))));
     }
     facts
 }
@@ -267,7 +287,10 @@ impl ProgramPass for Hide {
                     .filter(|(_, f)| f.scoped && !f.definite && f.grammar.as_ref().is_some_and(|g| !g.is_empty()))
                     .map(|(v, f)| (*v, Fact { definite: true, ..f.clone() }))
                     .collect();
-                if !maybe.is_empty() && split.insert(i) {
+                let finding_wrapper = rule.head == "violation"
+                    || crate::code_rule_dsl::logic::rr::lower::findings::is_diagnostic(&rule.head)
+                    || rule.head == crate::code_rule_dsl::logic::rr::UNPLACED;
+                if !maybe.is_empty() && !finding_wrapper && split.insert(i) {
                     let clone = guests_only(rule, maybe.keys().copied(), &prog);
                     let mut seed = seeds[i].clone();
                     seed.extend(maybe);
@@ -414,15 +437,36 @@ impl ProgramPass for Hide {
                         continue;
                     }
                     let Some(a) = l.atom() else { continue };
+                    // Never specialize a `.context` pass relation (`rr_pass_*`) from outside its own context (host or
+                    // another context): an export runs in its own pass, and cloning it into the host breaks context
+                    // isolation. Inside the same context, a helper whose body reads only an axis (`nearest`/`has`)
+                    // carries no `rr_nodes` guard of its own and relies on specialization to inherit the context's
+                    // guest grammar (`rr_in_<g>_..._rr_pass_<ctx>_...`, which stays `of_a_context`).
+                    if crate::code_rule_dsl::logic::passes_made::of_a_context(&a.rel)
+                        && !context_of(&rule.head, &passes).is_some_and(|c| Some(c) == context_of(&a.rel, &passes))
+                    {
+                        continue;
+                    }
+                    // Never specialize a user relation from a finding-placement wrapper (`violation`, `rr_diagnostic_*`,
+                    // `rr_unplaced`): those rules only place already-derived findings via `rr_placed_line` and must not
+                    // conjure up an annotation copy of a host-only finding relation (decision 0165).
+                    if rule.head == "violation"
+                        || crate::code_rule_dsl::logic::rr::lower::findings::is_diagnostic(&rule.head)
+                        || rule.head == crate::code_rule_dsl::logic::rr::UNPLACED
+                    {
+                        continue;
+                    }
                     let Some(cols) = carried.get(a.rel.as_str()) else { continue };
                     // A column scoped already is copied too where it knows no grammar, or another: a util whose node
                     // reaches a guest relation (`host_node(p, h)` over a view's node, decision 0222) is scoped there, and
                     // read with a view's node of a known grammar it must name that grammar's kinds.
                     let spec = a.args.iter().enumerate().find_map(|(c, t)| {
-                        let g = grammar_of(t.var()?)?;
-                        (!cols.get(c).is_some_and(|f| f.scoped && f.grammar.as_deref() == Some(g.as_str()))).then_some((c, g))
+                        let v = t.var()?;
+                        let g = grammar_of(v)?;
+                        let direct = facts.get(&v).is_some_and(|f| f.direct);
+                        (!cols.get(c).is_some_and(|f| f.scoped && f.definite && f.grammar.as_deref() == Some(g.as_str()))).then_some((c, g, direct))
                     });
-                    let Some((c, g)) = spec else { continue };
+                    let Some((c, g, direct)) = spec else { continue };
                     // A copy read with another column scoped is a copy of the same relation with both seeded, not a copy
                     // of the copy: one per relation and set of seeded columns, so the copies end.
                     let (orig, mut cols) = specialized.get(a.rel.as_str()).cloned().unwrap_or_else(|| (a.rel.clone(), BTreeMap::new()));
@@ -435,7 +479,7 @@ impl ProgramPass for Hide {
                             let mut seed = Facts::new();
                             for (c, g) in &cols {
                                 if let Some(S::Var(x)) = copy.head_args.get(*c) {
-                                    seed.insert(*x, Fact { scoped: true, grammar: Some(g.clone()), definite: true });
+                                    seed.insert(*x, Fact { scoped: true, grammar: Some(g.clone()), definite: true, direct });
                                 }
                             }
                             copies.push((copy, seed, false));
@@ -547,6 +591,22 @@ impl ProgramPass for Hide {
                 continue;
             }
             finals[i] = bounded(v, rule, &facts_of[i], &base_locations, &host, bound);
+            // Dual of `guests_only` (O110): for a split original rule that still has a negation and a still-`maybe`
+            // node variable after convergence (a variable that became `definite` during the rounds was already
+            // specialized in place, like `c14_name_at`'s `$c`), bound that variable below `bound` so hidden guest
+            // nodes do not pass through an empty host negation (`!type_stop`, `!kind`, …) while the clone handles them.
+            if split.contains(&i) && rule.body.iter().any(|(_, l)| matches!(l, L::Atom(a) if a.neg)) {
+                let src = v.rule(rule.src).expect("a rule of the input");
+                let node_bound = rerail_blocks::located::Located::new(bound, 0).0;
+                for (&s, f) in &facts_of[i] {
+                    if f.scoped && !f.definite && f.grammar.as_ref().is_some_and(|g| !g.is_empty()) && node_variable(rule, s, &prog) {
+                        let x = v.text(src.var(s)).to_owned();
+                        if !finals[i].bounds.iter().any(|(y, _)| y == &x) {
+                            finals[i].bounds.push((x, node_bound));
+                        }
+                    }
+                }
+            }
         }
         drop(bounding);
         // An aggregate's atom is its own scope: one over a base atom reads it through a bounded helper,
@@ -629,6 +689,156 @@ impl ProgramPass for Hide {
         b.fields().state_fields_of(&prog.b);
         if all_kindsets != v.kindsets() {
             b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Kindsets(&all_kindsets));
+        }
+        // For tape-value grammars admitted via `parsed` / `sub_tape` (never via `rr_program`), any specialized copy
+        // that does not already depend on a guest entry or context pass (e.g. `rr_in_annotation_0_unparen`,
+        // `rr_in_annotation_0_rt_at`, `rr_in_annotation_0_rt_lone`) would otherwise run in a stratum before
+        // `rr_embed_req` admits any tape values and see zero guest nodes; guarding its seeded node variable with
+        // `guest_of(x, _)` both restricts it to admitted guest nodes and orders it after `rr_embed_req`.
+        // Non-tape specialized copies (`rr_program` code guests, admitted up front) inherit `.pragma "magic-transform"`
+        // (`Field::Demand`) from their original relation. Tape-grammar copies must NOT inherit `Field::Demand`: their
+        // magic seeds strip derived anchors (like `typedef_node`) down to base atoms (`kind`/`field`), which stratify
+        // before `rr_embed_req` and see zero guest nodes, starving the copy; `guest_of(x, _)` already bounds them to
+        // the tiny set of admitted tape nodes.
+        if !specialized.is_empty() {
+            let mut parsed_grammars: BTreeSet<String> = BTreeSet::new();
+            let mut program_grammars: BTreeSet<String> = BTreeSet::new();
+            for (i, r) in rules.iter().enumerate() {
+                if gone.contains(&i) {
+                    continue;
+                }
+                for (_, l) in &r.body {
+                    if let Some(a) = l.positive() {
+                        match (a.rel.as_str(), a.args.as_slice()) {
+                            ("parsed" | "sub_tape", [_, S::Str(g), _]) => {
+                                parsed_grammars.insert(g.clone());
+                            }
+                            ("rr_program", [_, _, S::Str(g)]) => {
+                                program_grammars.insert(g.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let tape_grammars: BTreeSet<String> = parsed_grammars.difference(&program_grammars).cloned().collect();
+            let mut demand: Vec<String> = v.demand();
+            let orig_demand: BTreeSet<String> = demand.iter().cloned().collect();
+            let mut seen_demand: BTreeSet<String> = orig_demand.clone();
+            let initial_len = demand.len();
+            for (copy, (orig, seeded_cols)) in &specialized {
+                let is_tape_only = !seeded_cols.is_empty() && seeded_cols.values().all(|g| tape_grammars.contains(g));
+                if !is_tape_only && orig_demand.contains(orig) && seen_demand.insert(copy.clone()) {
+                    demand.push(copy.clone());
+                }
+            }
+            if demand.len() != initial_len {
+                b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Demand(&demand));
+            }
+            if !tape_grammars.is_empty() {
+                let mut reaches_guest: BTreeSet<String> = BTreeSet::new();
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for (i, rule) in rules.iter().enumerate() {
+                        if gone.contains(&i) || reaches_guest.contains(&rule.head) {
+                            continue;
+                        }
+                        let touches = rule.body.iter().any(|(_, l)| {
+                            l.atom().is_some_and(|a| {
+                                ENTRIES.iter().any(|(e, ..)| *e == a.rel)
+                                    || crate::code_rule_dsl::logic::passes_made::of_a_context(&a.rel)
+                                    || reaches_guest.contains(&a.rel)
+                            })
+                        });
+                        if touches {
+                            reaches_guest.insert(rule.head.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                // Never add `guest_of` to a copy transitively read by a Rust `.form` relation that sits inside
+                // `rr_embed_req`'s backward cone (`demand_cone`): adding `guest_of` to `R` below such a `.form`
+                // would pull the `.form` into `rr_embed_req`'s answering SCC (which requires native steps).
+                let mut demand_cone: BTreeSet<String> = BTreeSet::from([super::super::guests::DEMAND.to_owned()]);
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for (i, rule) in rules.iter().enumerate() {
+                        if gone.contains(&i) || !demand_cone.contains(&rule.head) {
+                            continue;
+                        }
+                        for (_, l) in &rule.body {
+                            if let Some(a) = l.atom() && demand_cone.insert(a.rel.clone()) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                let form_rels = super::forms::relations(v);
+                let mut below_non_native: BTreeSet<String> = form_rels.into_iter().filter(|r| demand_cone.contains(r)).collect();
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for (i, rule) in rules.iter().enumerate() {
+                        if gone.contains(&i) || !below_non_native.contains(&rule.head) {
+                            continue;
+                        }
+                        for (_, l) in &rule.body {
+                            if let Some(a) = l.atom() && below_non_native.insert(a.rel.clone()) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                let mut need_guest_of = false;
+                for (i, rule) in rules.iter().enumerate() {
+                    if gone.contains(&i) || reaches_guest.contains(&rule.head) || below_non_native.contains(&rule.head) {
+                        continue;
+                    }
+                    let Some((_, seeded_cols)) = specialized.get(&rule.head) else { continue };
+                    if seeded_cols.is_empty() || !seeded_cols.values().all(|g| tape_grammars.contains(g)) {
+                        continue;
+                    }
+                    let decl = prog.columns_of(&rule.head);
+                    let guard = seeded_cols.keys().find_map(|&c| {
+                        let is_node = decl.as_ref().and_then(|d| d.get(c)).is_some_and(|(_, ty)| ty == "node");
+                        is_node.then(|| rule.head_args.get(c).and_then(S::var)).flatten()
+                    });
+                    if let Some(x) = guard {
+                        let src = v.rule(rule.src).expect("a rule of the input");
+                        finals[i].guest_of = Some(v.text(src.var(x)).to_owned());
+                        need_guest_of = true;
+                    }
+                }
+                if need_guest_of {
+                    if prog.columns_of("guest_of").is_none() {
+                        b.fields().declare("guest_of", &[("n", "node"), ("s", "node")]);
+                    }
+                    b.fields().add_input("guest_of");
+                }
+            }
+            // Every specialized copy (`rr_in_<grammar>_<col>_<orig>`) only ever holds guest rows (`>= GUEST_KEYS`).
+            // Copies that did not receive a `guest_of(x, _)` guard (because they already reach a guest entry through
+            // an aggregate/body atom, or sit below a Rust form, or are for a non-tape guest grammar) still need a
+            // `@doc(x) >= GUEST_KEYS` floor on their seeded node variables so host file nodes cannot satisfy them
+            // with empty guest aggregates (e.g. `rr_in_annotation_0_plain_str` on host `concatenated_string`s).
+            for (i, rule) in rules.iter_mut().enumerate() {
+                if gone.contains(&i) || finals[i].guest_of.is_some() {
+                    continue;
+                }
+                let Some((_, seeded_cols)) = specialized.get(&rule.head) else { continue };
+                let decl = prog.columns_of(&rule.head);
+                for &c in seeded_cols.keys() {
+                    let is_node = decl.as_ref().and_then(|d| d.get(c)).is_some_and(|(_, ty)| ty == "node" || ty == "place");
+                    if is_node
+                        && let Some(x) = rule.head_args.get(c).and_then(S::var)
+                        && !rule.guest_floors.contains(&x)
+                    {
+                        rule.guest_floors.push(x);
+                    }
+                }
+            }
         }
         let asked = asked_after(v, &rules);
         for (i, (rule, fin)) in rules.iter().zip(&finals).enumerate() {
@@ -844,10 +1054,10 @@ impl Plan {
                 }
                 ("asking", [x]) => drop(p.asking.insert(text(x)?)),
                 ("host", [x, c]) => drop(p.host.entry(text(x)?).or_default().insert(usize::try_from(int(c)?).ok()?)),
-                ("carried", [x, n, c, scoped, definite, g @ ..]) => {
+                ("carried", [x, n, c, scoped, definite, direct, g @ ..]) => {
                     let cols = p.carried.entry(text(x)?).or_insert_with(|| vec![Fact::default(); int(n).and_then(|n| usize::try_from(n).ok()).unwrap_or(0)]);
                     let f = cols.get_mut(usize::try_from(int(c)?).ok()?)?;
-                    *f = Fact { scoped: int(scoped)? != 0, definite: int(definite)? != 0, grammar: match g { [g] => Some(text(g)?), _ => None } };
+                    *f = Fact { scoped: int(scoped)? != 0, definite: int(definite)? != 0, direct: int(direct)? != 0, grammar: match g { [g] => Some(text(g)?), _ => None } };
                 }
                 _ => return None,
             }
@@ -872,7 +1082,7 @@ fn plan_rows(reached: &BTreeSet<String>, made: &BTreeSet<String>, specialized: &
     held.sort_by_key(|(r, _)| *r);
     for (rel, cols) in held {
         for (c, f) in cols.iter().enumerate().filter(|(_, f)| **f != Fact::default()) {
-            let mut row = vec![s("carried"), s(rel), n(cols.len() as i64), n(c as i64), n(i64::from(f.scoped)), n(i64::from(f.definite))];
+            let mut row = vec![s("carried"), s(rel), n(cols.len() as i64), n(c as i64), n(i64::from(f.scoped)), n(i64::from(f.definite)), n(i64::from(f.direct))];
             if let Some(g) = &f.grammar {
                 row.push(s(g));
             }
@@ -924,6 +1134,7 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     let mut rw = Writing::new(b, v, rule, fin);
     let bounds: Vec<(AtomId, i64)> = fin.bounds.iter().map(|(x, n)| (b.atom(x), *n)).collect();
     let guest_floors: Vec<AtomId> = rule.guest_floors.iter().map(|&s| b.atom(v.text(src.var(s)))).collect();
+    let guest_of: Option<AtomId> = fin.guest_of.as_deref().map(|x| b.atom(x));
     let mut out = b.rule().source(rule.src);
     out = out.head_with(v, src, src.head(), &mut rw);
     for l in src.body() {
@@ -935,6 +1146,9 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     }
     for x in guest_floors {
         out = out.cmp(T::Call("doc", vec![T::VarAtom(x)]), CmpOp::Ge, T::Int(i64::from(crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS)));
+    }
+    if let Some(x) = guest_of {
+        out = out.atom("guest_of", &[T::VarAtom(x), T::Wild]);
     }
     out.finish()?;
     Ok(())
@@ -1101,6 +1315,9 @@ struct Final {
     strs: HashMap<(u32, usize), String>,
     args: HashMap<(u32, usize), String>,
     bounds: Vec<(String, i64)>,
+    /// A seeded node variable of a tape-value specialized copy that does not already reach a guest entry: guarded by
+    /// `guest_of(x, _)` so the copy runs after `rr_embed_req` and only over admitted guest nodes.
+    guest_of: Option<String>,
     /// By aggregate atom node: the helper, and its arguments (a variable's name, or a wildcard).
     aggs: HashMap<u32, (String, Vec<Option<String>>)>,
 }
@@ -1353,8 +1570,10 @@ fn host_columns(rules: &[W], facts: &[Facts], gone: &BTreeSet<usize>, unbounded:
 
 fn shows_an_annotation(rule: &W, facts: &Facts, shown: &HashMap<String, BTreeSet<usize>>) -> bool {
     let Some(cols) = shown.get(rule.head.as_str()) else { return false };
-    // Scoped is unbounded (`bounded`): a node that may be an annotation's is shown as one that is.
-    let annotation = |x: Slot| facts.get(&x).is_some_and(|f| f.scoped && f.grammar.as_deref() == Some("annotation"));
+    // Scoped is unbounded (`bounded`): a node that may be an annotation's is shown as one that is, unless the host
+    // rule explicitly reached it from `parsed` (`f.direct`: legacy host annotation rules whose findings are placed
+    // through `rr_placed_line`).
+    let annotation = |x: Slot| facts.get(&x).is_some_and(|f| f.scoped && !f.direct && f.grammar.as_deref() == Some("annotation"));
     rule.head_args.iter().enumerate().any(|(c, t)| cols.contains(&c) && t.var().is_some_and(annotation))
 }
 
@@ -1642,6 +1861,7 @@ fn fixpoint(
 fn analyse(rule: &W, base: &HashMap<String, Vector<usize>>, carried: &HashMap<String, Vec<Fact>>, seed: &Facts) -> Facts {
     let mut facts: Facts = seed.clone();
     let positive = || rule.body.iter().filter_map(|(_, l)| l.positive());
+    let in_context = crate::code_rule_dsl::logic::passes_made::of_a_context(&rule.head);
     // Seeds: the guest relations' guest columns, with the grammar a constant names.
     for a in positive() {
         let Some(&(_, cols, grammar, tape)) = ENTRIES.iter().find(|(e, ..)| *e == a.rel) else { continue };
@@ -1649,7 +1869,9 @@ fn analyse(rule: &W, base: &HashMap<String, Vector<usize>>, carried: &HashMap<St
             Some(S::Str(s)) => Some(s.clone()),
             _ => None,
         });
-        let fact = Fact { scoped: true, grammar, definite: true };
+        // `string_annotation(s)` holds both host-file strings and nested annotation strings, so its column is
+        // scoped (unbounded) but not definitely a guest node.
+        let fact = Fact { scoped: true, direct: !in_context && grammar.is_some(), grammar, definite: a.rel != "string_annotation" };
         for &c in cols.iter().chain(tape.iter()) {
             if let Some(x) = a.args.get(c).and_then(S::var) {
                 facts.entry(x).or_default().join(&fact);
@@ -1664,6 +1886,7 @@ fn analyse(rule: &W, base: &HashMap<String, Vector<usize>>, carried: &HashMap<St
     for definite in [true, false] {
         for a in positive() {
             let Some(cols) = carried.get(a.rel.as_str()) else { continue };
+            let from_export = !in_context && crate::code_rule_dsl::logic::passes_made::of_a_context(&a.rel);
             for (c, f) in cols.iter().enumerate() {
                 // A column rules fill from guests of several grammars (`""`: a rule per dialect of a view, decision
                 // 0222) says nothing of this rule's: a guest relation here names it.
@@ -1673,7 +1896,8 @@ fn analyse(rule: &W, base: &HashMap<String, Vector<usize>>, carried: &HashMap<St
                 {
                     let named = facts.get(&x).is_some_and(|e| e.definite && e.grammar.as_ref().is_some_and(|g| !g.is_empty()));
                     let grammar = f.grammar.clone().filter(|g| !g.is_empty() && (definite || !named));
-                    facts.entry(x).or_default().join(&Fact { definite: f.definite && f.scoped, grammar, ..f.clone() });
+                    let direct = if from_export { false } else { f.direct };
+                    facts.entry(x).or_default().join(&Fact { definite: f.definite && f.scoped, grammar, direct, ..f.clone() });
                 }
             }
         }

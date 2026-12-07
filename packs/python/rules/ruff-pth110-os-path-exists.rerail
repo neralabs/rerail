@@ -17,4 +17,8 @@
 .violation PTH110(at: node, s: node) code "PTH110"
     "Use `Path({s}).exists()` from pathlib instead of `os.path.exists({s})`; leave it for bytes paths, file descriptors, or a value that can be an empty string (`Path('')` is `.`)."
     suppress ruff "PTH110"
-PTH110(f, a) :- pth_checked_single_arg(_, "os.path.exists", "path", f, a).
+.violation PTH110_str(at: node, s: node, guest_host: node) code "PTH110"
+    "Use `Path({s}).exists()` from pathlib instead of `os.path.exists({s})`; leave it for bytes paths, file descriptors, or a value that can be an empty string (`Path('')` is `.`)."
+    suppress ruff "PTH110"
+PTH110(f, a) :- pth_checked_single_arg_file(_, "os.path.exists", "path", f, a).
+PTH110_str(f, a, h) :- pth_checked_single_arg_str(_, "os.path.exists", "path", f, a, h).

@@ -3,7 +3,9 @@
 //! (rerail-sql-profile's `sql_profile`) starts and reads them at statement boundaries. They live here, below the
 //! facts' virtual tables that count, so those need no profiler and an edit to it rebuilds only the crates that run one.
 use std::cell::Cell;
+#[path = "sql_frame/clock.rs"]
 pub mod clock;
+#[path = "sql_frame/timing.rs"]
 pub mod timing;
 pub use clock::thread_cpu_ns;
 use timing::Started;

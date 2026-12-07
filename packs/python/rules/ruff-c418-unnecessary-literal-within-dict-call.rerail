@@ -15,7 +15,13 @@
 .violation C418(at: node) code "C418"
     "Drop the outer `dict()` call and keep the inner dict literal or comprehension; it already builds a new dictionary."
     suppress ruff "C418"
+.violation C418_str(at: node, guest_host: node) code "C418"
+    "Drop the outer `dict()` call and keep the inner dict literal or comprehension; it already builds a new dictionary."
+    suppress ruff "C418"
 C418(c) :- dict_call(c, a), (list_like(a, "dict") ; c4_comp(a, "dict")).
+C418_str(c, h) :- dict_str_call(c, a, h), (list_like(a, "dict") ; c4_comp(a, "dict")).
 lookup_name("dict").
 .decl dict_call(c: node, a: node)
-dict_call(c, a) :- (lookup_call(c, "dict") ; lookup_str_call(c, "dict")), lookup_only(c, a).
+dict_call(c, a) :- lookup_call(c, "dict"), lookup_only(c, a).
+.decl dict_str_call(c: node, a: node, h: node)
+dict_str_call(c, a, h) :- lookup_str_call_at(c, "dict", h), lookup_only(c, a).

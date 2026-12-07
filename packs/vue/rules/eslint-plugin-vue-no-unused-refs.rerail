@@ -51,7 +51,7 @@ script_used(d, x) :- kind(c, "call_expression"), vin_script(c), field(c, "functi
     value(s, x), docof(c, d).
 script_used(d, x) :- vname(o, "setup", x, _), docof(o, d).
 script_used(d, x) :- vsetup_doc(d), vscript(p, _), docof(p, d), decl_site(p, x, _, _, _).
-script_used(d, x) :- vsetup_doc(d), vscript(p, _), docof(p, d), more_site(p, x, _, _).
+script_used(d, x) :- vsetup_doc(d), vscript(p, _), docof(p, d), vmore_decl(p, x).
 // destructured(n, l): `const { a } = $refs` or `({ a } = $refs)`: l is the object pattern.
 .decl destructured(n: node, l: node)
 destructured(n, l) :- refs(n), estree_parent(n, p), kind(p, "variable_declarator"), field(p, "value", w), deparen(w, n),
@@ -60,7 +60,7 @@ destructured(n, l) :- refs(n), estree_parent(n, p), kind(p, "assignment_expressi
     deparen(w, n), field(p, "left", l), kind(l, "object_pattern").
 .decl vprop_key_pattern(p: node, x: symbol)  // a property of an object pattern with a static key
 vprop_key_pattern(p, x) :- kind(p, "shorthand_property_identifier_pattern"), text(p, x).
-vprop_key_pattern(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), key_static(k, x).
+vprop_key_pattern(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), vkey_static(k, x).
 vprop_key_pattern(p, x) :- kind(p, "object_assignment_pattern"), field(p, "left", k), text(k, x).
 // unknown(d): $refs escapes, and the plugin stops checking the file.
 .decl unknown(d: doc)

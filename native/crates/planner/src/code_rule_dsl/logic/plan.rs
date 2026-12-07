@@ -1309,9 +1309,16 @@ impl<'a> Run<'a, '_> {
             let batch = source.python_batch().ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs a syntax batch")))?;
             // A form within a pass's nodes reads the batches they lie in: the chunk's, and each tape value's admitted
             // into it (decision 0431 §8: a string annotation's tree is a value's document). A host's form reads the
-            // chunk's.
-            let values = within
-                .and_then(|_| source.as_any()?.downcast_ref::<crate::code_rule_dsl::facts::vtab::syntax::values::Layered>().map(|l| l.value_batches()))
+            // chunk's, plus admitted tape values when keyed on node cells outside the host chunk (e.g. a host rule
+            // reading a `parsed` tape value directly).
+            let has_value_keys = within.is_none()
+                && calls.iter().any(|(col, k)| {
+                    form.columns().get(*col).is_some_and(|t| *t == "node")
+                        && k.as_ref().is_some_and(|ks| ks.iter().any(|&n| batch.cell_at(n, &mut 0).is_none()))
+                });
+            let values = (within.is_some() || has_value_keys)
+                .then(|| source.as_any()?.downcast_ref::<crate::code_rule_dsl::facts::vtab::syntax::values::Layered>().map(|l| l.value_batches()))
+                .flatten()
                 .unwrap_or_default();
             let _span = super::profile::span(|| format!("form {name}: {rel}"));
             let db = &self.db;

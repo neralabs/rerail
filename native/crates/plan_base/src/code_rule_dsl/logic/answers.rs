@@ -328,10 +328,27 @@ impl ProgramPass for GateFields<'_, '_> {
         let g = self.rules;
         let w_: &Version = cx.v();
         let names: BTreeSet<String> = g.made.iter().map(|(d, ..)| d.clone()).collect();
+        let is_demand = |rel: &str| {
+            rel.starts_with("magic_")
+                || rel.starts_with("ask_")
+                || rel.starts_with("demand_")
+                || rel.starts_with("rr_demand_agg_")
+                || rel.contains("_rr_demand_agg_")
+        };
+        let mut direct_reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for r in w_.rules() {
+            let head = w_.rel_name(r.head().rel());
             for a in r.reads().filter(|a| !(a.gated() || names.contains(w_.rel_name(a.rel())))) {
-                reads.entry(w_.rel_name(r.head().rel()).to_owned()).or_default().insert(w_.rel_name(a.rel()).to_owned());
+                let rel = w_.rel_name(a.rel());
+                reads.entry(head.to_owned()).or_default().insert(rel.to_owned());
+                // Gate ordering (`direct_reads` -> `deps` -> `level`) omits edges from a relation into its own
+                // demand guard (`magic_*`, `rr_demand_agg_*`, `ask_*`): demand comes from the consumer's wave and
+                // must not pull a lower gate (e.g. an aggregate inside `tsub`) up into its consumer's gate SCC
+                // (e.g. `done_type_stop`), which would open the consumer's gate before the aggregate settles.
+                if is_demand(head) || !is_demand(rel) {
+                    direct_reads.entry(head.to_owned()).or_default().insert(rel.to_owned());
+                }
             }
         }
         for (q, req) in &g.produced {
@@ -346,9 +363,19 @@ impl ProgramPass for GateFields<'_, '_> {
                     todo.extend(reads.get(&x).into_iter().flatten().cloned());
                 }
             }
+            // Gate ordering (`deps` -> `level`): follow direct rule dependencies alone, not request/answer
+            // boundaries (`g.produced`). An answer edge feeds the next loading round; walking it here lets an
+            // inner gate's relation reach an outer gate that guards a request producer, collapsing both into one
+            // `level_edges` SCC so the outer gate can open before the inner gate's relation settles.
+            let (mut direct_reach, mut direct_todo) = (BTreeSet::new(), vec![rel.clone()]);
+            while let Some(x) = direct_todo.pop() {
+                if (g.comp.get(x.as_str()) == Some(&c) || x.starts_with("ask_")) && direct_reach.insert(x.clone()) {
+                    direct_todo.extend(direct_reads.get(&x).into_iter().flatten().cloned());
+                }
+            }
             let deps: Vec<String> = w_
                 .rules()
-                .filter(|r| reach.contains(w_.rel_name(r.head().rel())))
+                .filter(|r| direct_reach.contains(w_.rel_name(r.head().rel())))
                 .flat_map(|r| r.reads().map(|a| w_.rel_name(a.rel()).to_owned()).collect::<Vec<_>>())
                 .filter(|x| names.contains(x.as_str()) && x != done)
                 .collect::<BTreeSet<_>>()

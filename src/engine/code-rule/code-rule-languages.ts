@@ -94,6 +94,13 @@ export const codeRuleLanguageEmbedVias = (language: CodeRuleLanguageId): readonl
   const entry: RegistryEntry = ENTRIES[language];
   return "embeds" in entry ? [...new Set(entry.embeds.map(embed => embed.via))] : [];
 };
+/** Eager, whole-program `via`s accepted by JSON `ast.embedded` clauses (`GrammarDialect::program_embeds`). */
+export const codeRuleLanguageProgramEmbedVias = (language: CodeRuleLanguageId): readonly string[] => {
+  const entry: RegistryEntry = ENTRIES[language];
+  return "embeds" in entry
+    ? [...new Set(entry.embeds.filter(embed => !("demand" in embed && embed.demand) && !("places" in embed)).map(embed => embed.via))]
+    : [];
+};
 /** Every language whose files embed another, with its `via`s (`codeRuleLanguageEmbedVias`). */
 export const CODE_RULE_EMBEDDING_LANGUAGES: readonly (readonly [CodeRuleLanguageId, readonly string[]])[] = CODE_RULE_LANGUAGE_IDS.map(
   language => [language, codeRuleLanguageEmbedVias(language)] as const,

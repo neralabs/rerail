@@ -15,4 +15,8 @@
 .violation C403(at: node) code "C403"
     "Rewrite `set([expr for ...])` as a set comprehension `{{expr for ...}}`; the intermediate list is not needed."
     suppress ruff "C403"
-C403(c) :- c14_bname(c, "set"), c14_only(c, l), c4_comp(l, "list").
+.violation C403_str(at: node, guest_host: node) code "C403"
+    "Rewrite `set([expr for ...])` as a set comprehension `{{expr for ...}}`; the intermediate list is not needed."
+    suppress ruff "C403"
+C403(c) :- c14_bname_file(c, "set"), c14_only(c, l), c4_comp(l, "list").
+C403_str(c, h) :- c14_bname_str(c, "set", h), c14_only(c, l), c4_comp(l, "list").

@@ -3170,6 +3170,7 @@ fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
 #[derive(Default)]
 struct ClassIndexes {
     rooms: Vec<(crate::code_rule_dsl::facts::rows::InBlock, rerail_blocks::relation::IndexRoom)>,
+    hits: u32,
     done: bool,
 }
 
@@ -3185,12 +3186,14 @@ impl ClassIndexes {
         let taken = {
             let mut held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = r.find_index_from(key, 0, b.rows) {
+                self.hits += 1;
                 return Ok(i);
             }
             match held.iter_mut().find(|f| f.at == b.at && f.room.key[..f.room.ncols] == *key && f.room.from == 0 && f.room.rows_n == b.rows) {
                 // Another batch's build, its work committed: taken (never given back while lent), waited for below.
                 Some(f) => {
                     f.lent += 1;
+                    self.hits += 1;
                     Some((f.room, f.done.clone(), f.whole.clone()))
                 }
                 None => {
@@ -3225,6 +3228,9 @@ impl ClassIndexes {
     fn of_classes<'c>(&mut self, cs: impl Iterator<Item = &'c mut super::DeviceClass>) -> Result<Vec<Vec<rerail_join_classes::device::IndexBuild>>, String> {
         let mut all = Vec::new();
         for c in cs {
+            // Keyed relation parts not in `wants` already found their index built in `device_class` (`index_or_wanted`).
+            let probed = c.parts[..c.chain.len()].iter().filter(|p| p.nkeys > 0 && !p.is_view() && p.map == u32::MAX && p.hof == u32::MAX).count();
+            self.hits += probed.saturating_sub(c.wants.len()) as u32;
             let mut builds = Vec::new();
             for (part, at, key) in std::mem::take(&mut c.wants) {
                 let b = c.blocks[at].clone();
@@ -3517,6 +3523,7 @@ impl ClassStratum {
     fn finish(mut self, rules: &[(&Plan, &JoinRule, usize)], ran: rerail_join_classes::device::StratumRan, mut rep: Report, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
         // The launch's work is done: the indexes it built are its relations' now.
         rep.class_indexes = self.indexes.built();
+        rep.sort_hits += self.indexes.hits;
         let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
@@ -5672,6 +5679,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     }
     drop((sr, dr, hruns));
     let class_indexes = indexes.built();
+    let sort_hits = indexes.hits;
     if ran.over {
         return Err("a sum past 64 bits in a join class".into());
     }
@@ -5683,7 +5691,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let (plan, j) = if *k < seeds.len() { (seeds[*k].0, seeds[*k].1) } else { (deltas[*k - seeds.len()].0, deltas[*k - seeds.len()].1) };
         class_counted(plan.key, j, c, counts, passed);
     }
-    let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, ..Report::default() };
+    let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, sort_hits, ..Report::default() };
     {
         // Its heads' dedup statistics, its rules in the rounds' order (seeds, then deltas).
         let ordered: Vec<&(usize, bool, super::DeviceClass, usize)> = cs.iter().filter(|c| c.1).chain(cs.iter().filter(|c| !c.1)).collect();

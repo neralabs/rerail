@@ -3112,20 +3112,23 @@ Number(i) :- kind(i, "integer").
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Decision 0431 R9: a finding at a node of a string inside another tape value (`'int'` in `"List['int']"`) has no
-/// place: that string stands in the outer value's text, which is no file's. It is refused, naming its clause, not
-/// dropped.
+/// Decision 0431 R9: a finding at a tape value's node with no enclosing file (`'int'` parsed from a string inside a
+/// standalone `@parse` value) has no place: it stands in no file's text. It is refused, naming its clause, not dropped.
+/// (Nested string annotations inside a file, like `"List['int']"`, compose `guest_place` transitively up to their
+/// enclosing file string so Ruff rules can report at the file string.)
 #[test]
 fn a_finding_at_a_tape_values_node_is_refused() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("tape-finding");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.py"), "x: \"List['int']\" = []\n").unwrap();
+    std::fs::write(dir.join("a.py"), "x = \"a: 'int'\"\n").unwrap();
     let program = r#"
 .policy "t:tape-finding" revision 1
 .language python
-.violation Inner(at: node) "a name inside a string inside an annotation"
-Inner(i) :- string_annotation(s), parsed(s, "annotation", _), guest_of(i, s), kind(i, "identifier"), text(i, "int").
+.violation Inner(at: node) "a name inside an unplaced tape value"
+.decl s_in(s: node)
+s_in(s) :- kind(s0, "string"), str(s0, x), t = @parse("python", x), tape_of(d, t), node(d, s, "string", _, _).
+Inner(i) :- s_in(s), parsed(s, "annotation", _), guest_of(i, s), kind(i, "identifier"), text(i, "int").
 "#;
     let rule = dir.with_extension("tape-finding.rerail");
     std::fs::write(&rule, program).unwrap();

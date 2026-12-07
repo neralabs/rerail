@@ -64,18 +64,18 @@
 // The run's threshold and broker are repository facts (cv_threshold, cv_rabbit: cross_file, no node); each delay is
 // stated in its own file (cv_delay_at), with what its task needs of other files (lib/celery's needs, cel_is), and
 // compared with the threshold here.
-PastVisibility(at, n, t) :- cv_delay_at(at, n, nq, nk), cel_is(nq, nk), cv_threshold(t), n > t, !cv_rabbit().
-PastConsumerTimeout(at, n, t) :- cv_delay_at(at, n, nq, nk), cel_is(nq, nk), cv_threshold(t), n > t, cv_rabbit().
+PastVisibility(at, n, t) :- cv_delay_at(at, n, nq, nk), cel_is(nq, nk), cv_threshold(t), n > t, !cv_rabbit(1).
+PastConsumerTimeout(at, n, t) :- cv_delay_at(at, n, nq, nk), cel_is(nq, nk), cv_threshold(t), n > t, cv_rabbit(1).
 // A task's default_retry_delay, when the task retries with it through a function it runs (cv_retries_q, by symbol).
 PastVisibility(at, n, t) :- cv_default_delay(f, at, n, nq, nk), cel_is(nq, nk), pt_def(f, fq), cv_retries_q(fq),
-    cv_threshold(t), n > t, !cv_rabbit().
+    cv_threshold(t), n > t, !cv_rabbit(1).
 PastConsumerTimeout(at, n, t) :- cv_default_delay(f, at, n, nq, nk), cel_is(nq, nk), pt_def(f, fq), cv_retries_q(fq),
-    cv_threshold(t), n > t, cv_rabbit().
+    cv_threshold(t), n > t, cv_rabbit(1).
 // A task's retry_backoff_max, when its retries reach it: the longest backoff before a retry is past the threshold.
 PastVisibility(at, n, t) :- cv_backoff_cap(f, at, n, nq, nk), cel_is(nq, nk), cv_backoff_top(f, d), cv_threshold(t),
-    n > t, d > t, !cv_rabbit().
+    n > t, d > t, !cv_rabbit(1).
 PastConsumerTimeout(at, n, t) :- cv_backoff_cap(f, at, n, nq, nk), cel_is(nq, nk), cv_backoff_top(f, d),
-    cv_threshold(t), n > t, d > t, cv_rabbit().
+    cv_threshold(t), n > t, d > t, cv_rabbit(1).
 // cv_delay_at(at, n, nq, nk): the delay at is n seconds: countdown= or eta= on a send or a task's retry; or a task's
 // default_retry_delay when the task retries with it in its own file (autoretry_for without retry_backoff).
 .decl cv_delay_at(at: node, n: number, nq: symbol, nk: symbol)
@@ -271,8 +271,8 @@ cv_vt_value(v) :- cel_setting("visibility_timeout", v, s), cv_live(s).
 .decl cv_vt_open_at(d: doc) staged
 cv_vt_open_at(d) :- cv_vt_value(v), !cv_secs(v, _), docof(v, d).
 cv_vt_open_at(d) :- cel_setting("broker_transport_options", v, s), cv_live(s), !cv_dict(v), docof(s, d).
-.decl cv_vt_open() cross_file staged
-cv_vt_open() :- cv_vt_open_at(_).
+.decl cv_vt_open(k: number) cross_file staged
+cv_vt_open(1) :- cv_vt_open_at(_).
 // cv_dict(v): a dict literal without `**` spread, or a name (cv_name) every live binding of which is one.
 .decl cv_dict(v: node)
 cv_dict(v) :- unparen(v, u), kind(u, "dictionary"), !cv_dict_spread(u).
@@ -288,19 +288,19 @@ cv_vt_known(d, n) :- cv_vt_value(v), cv_secs(v, n), docof(v, d).
 // default: 30 minutes on SQS, one hour on Redis or a broker the rule cannot name. No row when the value it would take
 // is unreadable. A fact of the whole run, read from every file's settings: cross_file, a number alone.
 .decl cv_threshold(t: number) cross_file staged
-cv_threshold(1800) :- cv_rabbit(), !cv_ct_open(), !cv_ct_known(_, _).
-cv_threshold(t) :- cv_rabbit(), !cv_ct_open(), cv_ct_known(_, _), m = max n : { cv_ct_known(_, n) }, t = m / 1000.
-cv_threshold(t) :- !cv_rabbit(), !cv_vt_open(), cv_vt_known(_, _), t = max n : { cv_vt_known(_, n) }.
-cv_threshold(1800) :- cv_sqs(), !cv_vt_open(), !cv_vt_known(_, _).
-cv_threshold(3600) :- !cv_rabbit(), !cv_sqs(), !cv_vt_open(), !cv_vt_known(_, _).
+cv_threshold(1800) :- cv_rabbit(1), !cv_ct_open(1), !cv_ct_known(_, _).
+cv_threshold(t) :- cv_rabbit(1), !cv_ct_open(1), cv_ct_known(_, _), m = max n : { cv_ct_known(_, n) }, t = m / 1000.
+cv_threshold(t) :- !cv_rabbit(1), !cv_vt_open(1), cv_vt_known(_, _), t = max n : { cv_vt_known(_, n) }.
+cv_threshold(1800) :- cv_sqs(1), !cv_vt_open(1), !cv_vt_known(_, _).
+cv_threshold(3600) :- !cv_rabbit(1), !cv_sqs(1), !cv_vt_open(1), !cv_vt_known(_, _).
 // cv_ct_value(v): the run gives a queue a consumer timeout of v milliseconds (`{"x-consumer-timeout": v}` in its
 // queue arguments), outside tests.
 .decl cv_ct_value(v: node)
 cv_ct_value(v) :- kind(p, "pair"), field(p, "key", k), str(k, "x-consumer-timeout"), field(p, "value", v), cv_live(p).
 .decl cv_ct_open_at(d: doc) staged
 cv_ct_open_at(d) :- cv_ct_value(v), !cv_secs(v, _), docof(v, d).
-.decl cv_ct_open() cross_file staged
-cv_ct_open() :- cv_ct_open_at(_).
+.decl cv_ct_open(k: number) cross_file staged
+cv_ct_open(1) :- cv_ct_open_at(_).
 .decl cv_ct_known(d: doc, n: number) staged
 cv_ct_known(d, n) :- cv_ct_value(v), cv_secs(v, n), docof(v, d).
 // cv_broker_value(v): the run's broker URL: a broker_url setting, or `Celery(..., broker=v)`.
@@ -327,14 +327,14 @@ cv_env_fn(f) :- (kind(f, "identifier"), text(f, x) ; attr_of(f, _, x)),
 cv_rabbit_scheme("amqp"). cv_rabbit_scheme("amqps"). cv_rabbit_scheme("pyamqp"). cv_rabbit_scheme("librabbitmq").
 // cv_rabbit(): every broker scheme the run names is RabbitMQ's, and it names one. cv_sqs(): every one is SQS's. Facts
 // of the whole run, read from every file's broker settings: cross_file, with no column.
-.decl cv_rabbit() cross_file staged
-cv_rabbit() :- cv_broker_scheme(_, s), cv_rabbit_scheme(s), !cv_other_broker().
-.decl cv_other_broker() cross_file staged
-cv_other_broker() :- cv_broker_scheme(_, s), !cv_rabbit_scheme(s).
-.decl cv_sqs() cross_file staged
-cv_sqs() :- cv_broker_scheme(_, "sqs"), !cv_not_sqs().
-.decl cv_not_sqs() cross_file staged
-cv_not_sqs() :- cv_broker_scheme(_, s), s != "sqs".
+.decl cv_rabbit(k: number) cross_file staged
+cv_rabbit(1) :- cv_broker_scheme(_, s), cv_rabbit_scheme(s), !cv_other_broker(1).
+.decl cv_other_broker(k: number) cross_file staged
+cv_other_broker(1) :- cv_broker_scheme(_, s), !cv_rabbit_scheme(s).
+.decl cv_sqs(k: number) cross_file staged
+cv_sqs(1) :- cv_broker_scheme(_, "sqs"), !cv_not_sqs(1).
+.decl cv_not_sqs(k: number) cross_file staged
+cv_not_sqs(1) :- cv_broker_scheme(_, s), s != "sqs".
 
 // ---- files --------------------------------------------------------------------------------------------------------
 // cv_live(n): n is outside test code and test settings files (`test*.py`, `*_test*.py`).

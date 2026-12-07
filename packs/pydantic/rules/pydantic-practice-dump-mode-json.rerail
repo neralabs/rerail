@@ -241,8 +241,8 @@ dmj_rewrite_q(d, bq, x) :- kind(b, "class_definition"), kind(f, "function_defini
 dmj_rewrite_q(d, bq, x) :- pd_validator(f, b, api, m), (api = "field_validator" ; api = "validator"), m != "before",
     pd_validator_deco(f, api, e), kind(e, "call"), posarg(e, _, s), str(s, x), class_def(b, bq), docof(b, d).
 // dmj_v1_q(d, c): model c of this file is in a project pinned to Pydantic 1, whose URL types are str.
-.decl dmj_v1_q(d: doc, c: symbol)
-dmj_v1_q(d, cq) :- pd_model(c), class_def(c, cq), docof(c, d), pd_v1_doc(d).
+.decl dmj_v1_q(d: doc, c: symbol) staged
+dmj_v1_q(d, cq) :- pd_model_own(d, cq), pd_v1_doc(d).
 
 // ---- models: which fields the dict keeps as Python objects, over symbols -----------------------------------------
 // Each relation below joins classes of several modules by qualified name, on purpose, and holds no node.

@@ -80,7 +80,7 @@ rs_shape(dc, s) :- rs_path(dc, p),
 .decl rs_method(dc: node, m: symbol)
 rs_method(dc, m) :- fa_route(_, dc, _, m), m != "api_route".
 rs_method(dc, @lower(s)) :- fa_route(_, dc, _, "api_route"), fa_route_kw(dc, "methods", l), fa_list_item(l, i),
-    str(i, s).
+    str_const(i, s).
 rs_method(dc, "get") :- fa_route(_, dc, _, "api_route"), !fa_route_kw(dc, "methods", _).
 // rs_dc_router(dc, r): route call dc registers on router key r. A call whose receiver resolves to more than one router
 // (a name bound twice) is left out.

@@ -16,11 +16,21 @@
 
 .violation C400(at: node, id: symbol, msg: symbol) code "C400" "{msg}"
     suppress ruff "C400"
+.violation C400_str(at: node, id: symbol, msg: symbol, guest_host: node) code "C400" "{msg}"
+    suppress ruff "C400"
 C400(c, "generator-list-identity",
     "Replace with `list(<iterable>)`; the generator passes each item through unchanged. Keep it if the target unpacks or assigns to an attribute or subscript, where the rewrite changes behavior.") :-
     gen_list(c, g), c14_passthrough(g).
 C400(c, "generator-list",
     "Rewrite `list(<generator>)` as a list comprehension: `[expr for ...]` instead of `list(expr for ...)`.") :-
     gen_list(c, g), !c14_passthrough(g).
+C400_str(c, "generator-list-identity",
+    "Replace with `list(<iterable>)`; the generator passes each item through unchanged. Keep it if the target unpacks or assigns to an attribute or subscript, where the rewrite changes behavior.", h) :-
+    gen_list_str(c, g, h), c14_passthrough(g).
+C400_str(c, "generator-list",
+    "Rewrite `list(<generator>)` as a list comprehension: `[expr for ...]` instead of `list(expr for ...)`.", h) :-
+    gen_list_str(c, g, h), !c14_passthrough(g).
 .decl gen_list(c: node, g: node)
-gen_list(c, g) :- c14_bname(c, "list"), c14_only(c, g), c4_comp(g, "generator").
+gen_list(c, g) :- c14_bname_file(c, "list"), c14_only(c, g), c4_comp(g, "generator").
+.decl gen_list_str(c: node, g: node, h: node)
+gen_list_str(c, g, h) :- c14_bname_str(c, "list", h), c14_only(c, g), c4_comp(g, "generator").

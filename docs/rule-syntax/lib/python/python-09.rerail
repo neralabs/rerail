@@ -48,6 +48,7 @@ lit_elem(l, e) :- typing_subscript(l, "Literal"), tsub_lone_tuple(l, t), child(t
     unparen(c, e).
 .decl lit_top_ruff(l: node)
 lit_top_ruff(l) :- typing_subscript(l, "Literal"), !lit_nested_ruff(l), !value_guest(l).
+lit_top_ruff(l) :- parsed_in(l, _), typing_subscript(l, "Literal"), !lit_nested_ruff(l), !value_guest(l).
 .decl lit_nested_ruff(l: node)
 lit_nested_ruff(l) :- lit_elem(p, l), typing_subscript(l, "Literal").
 // value_guest(l): l is in the tree of a string that is not in a type context.

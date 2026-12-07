@@ -79,11 +79,11 @@
 
 .violation IgnoredConflictRowsUsed(at: node, what: symbol) "{what} holds objects from bulk_create(ignore_conflicts=True): no keys set, conflicts skipped. Re-fetch the rows by their unique fields and use those; if no object can conflict, drop ignore_conflicts."
 IgnoredConflictRowsUsed(r, what) :- bic_read0(r, _, what, c), !bic_keyed(c), bic_use(r), docof(r, d), !dj_test_doc(d).
-IgnoredConflictRowsUsed(r, what) :- bic_read1(r, _, what, gq), bic_ret(gq, "unkeyed"), bic_use(r), docof(r, d),
+IgnoredConflictRowsUsed(r, what) :- bic_read1(r, _, what, gq), bic_ret(_, gq, "unkeyed"), bic_use(r), docof(r, d),
     !dj_test_doc(d).
 .violation IgnoredConflictRowsCounted(at: node, what: symbol) "len() of {what} counts the objects given to bulk_create(ignore_conflicts=True), not rows inserted. Count rows with a query where it must mean inserted; leave it where it means objects processed."
 IgnoredConflictRowsCounted(c, what) :- bic_len(c, r), bic_read0(r, _, what, _), bic_result(r).
-IgnoredConflictRowsCounted(c, what) :- bic_len(c, r), bic_read1(r, _, what, gq), bic_ret(gq, _).
+IgnoredConflictRowsCounted(c, what) :- bic_len(c, r), bic_read1(r, _, what, gq), bic_ret(_, gq, _).
 // bic_len(c, r): c is `len(r)`, read as a number (not only tested for being 0), outside test code.
 .decl bic_len(c: node, r: node)
 bic_len(c, r) :- kind(c, "call"), field(c, "function", fn), sym_of(fn, "builtins.len"), posarg(c, 0, a), unparen(a, r),
@@ -145,9 +145,9 @@ bic_mq(e, m, mq) :- bic_model(_, e), dj_model_named(e, mq), dj_model_ref(e, mq, 
 // class, Django's or a third party's (`AutoSlugField(unique=True)`), read by its arguments, not its class name.
 // bic_has_kw(e, x, k, v): such a declaration of x passes keyword argument k, of text v.
 .decl bic_has_call(e: node, x: symbol, f: symbol)
-bic_has_call(e, x, f) :- bic_mq(e, m, mq), (py_names__member_call(m, mq, x, f) ; py_names__anc_call(m, mq, x, f)).
+bic_has_call(e, x, f) :- bic_mq(e, m, mq), (py_names__member_call(mq, m, x, f) ; py_names__anc_call(mq, m, x, f)).
 .decl bic_has_kw(e: node, x: symbol, k: symbol, v: symbol)
-bic_has_kw(e, x, k, v) :- bic_mq(e, m, mq), (py_names__member_kw(m, mq, x, k, v) ; py_names__anc_kw(m, mq, x, k, v)).
+bic_has_kw(e, x, k, v) :- bic_mq(e, m, mq), (py_names__member_kw(mq, m, x, k, v) ; py_names__anc_kw(mq, m, x, k, v)).
 // bic_pk(e, x, f): the model's key is field x, a call of f (`primary_key=True`).
 .decl bic_pk(e: node, x: symbol, f: symbol)
 bic_pk(e, x, f) :- bic_has_call(e, x, f), bic_has_kw(e, x, "primary_key", "True").
@@ -192,7 +192,7 @@ bic_unique(e) :- bic_mq(e, _, _), (dj_model_group(e, _, _) ; dj_model_cond_group
 // bic_opaque(e): an ancestor of the model outside the run (the phase py_names' library_ancestor, where each line of
 // bases leaves the run) is not Django's Model: it may declare a unique field or a key the rule cannot see.
 .decl bic_opaque(e: node)
-bic_opaque(e) :- bic_mq(e, m, mq), py_names__library_ancestor(m, mq, b), b != "django.db.models.Model",
+bic_opaque(e) :- bic_mq(e, m, mq), py_names__library_ancestor(mq, m, b), b != "django.db.models.Model",
     b != "django.db.models.base.Model".
 // bic_free_call(c): c inserts rows of a model no row can conflict on: its key is generated and nothing else is unique.
 .decl bic_free_call(c: node)
@@ -218,9 +218,9 @@ bic_returns(g, c) :- kind(s, "return_statement"), def_frame(s, g), child(s, e, 0
 // bic_ret(gq, k): def gq (its symbol, python/points-to's pt_def) returns objects of a bulk_create call whose objects
 // carry the stored keys (k "keyed", bic_keyed) or do not (k "unkeyed"). Node-free, read by the outputs at a caller's
 // own nodes.
-.decl bic_ret(gq: symbol, k: symbol)
-bic_ret(gq, "keyed") :- bic_returns(g, c), bic_keyed(c), pt_def(g, gq).
-bic_ret(gq, "unkeyed") :- bic_returns(g, c), !bic_keyed(c), pt_def(g, gq).
+.decl bic_ret(d: doc, gq: symbol, k: symbol) staged
+bic_ret(d, gq, "keyed") :- bic_returns(g, c), bic_keyed(c), pt_def(g, gq), docof(g, d).
+bic_ret(d, gq, "unkeyed") :- bic_returns(g, c), !bic_keyed(c), pt_def(g, gq), docof(g, d).
 
 // ---- names that hold the objects ---------------------------------------------------------------------------------
 // bic_holder0(f, x, w, what, c): in def f, name x holds the objects of call c from expression w on: `x = w` for a
@@ -317,8 +317,8 @@ bic_use(r) :- bic_read(r), kind(c, "call"), field(c, "function", fn), sym_of(fn,
 // bic_fk_attr(d, x): a class of a module document d reads (the phase py_names' reads_at: its own, the modules its
 // imports name, their packages) declares x as a ForeignKey, OneToOneField or ParentalKey, of any import path: the
 // phase's member_call, by the callee's last name.
-.decl bic_fk_attr(d: number, x: symbol)
-bic_fk_attr(d, x) :- doc(d, p, _), py_names__reads_at(p, m), py_names__member_call(m, _, x, f), dj_fk_class(t),
+.decl bic_fk_attr(d: doc, x: symbol)
+bic_fk_attr(d, x) :- doc(d, p, _), py_names__reads_at(p, m), py_names__member_call(_, m, x, f), dj_fk_class(t),
     (f = t ; suffix(cat(".", t), f)).
 // bic_signal_send(c): c sends a Django signal: `<signal>.send(sender=...)` or send_robust, Signal's own signature
 // (`post_save.send(sender=Invite, instance=inv, created=True)` announces a row as created).

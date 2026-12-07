@@ -24,9 +24,15 @@
 .violation UP007(at: node) code "UP007"
     "Write `Union[X, Y]` as `X | Y`, and drop the `Union` import if nothing else uses it. Leave it where a library reads annotations at runtime on Python below 3.10."
     suppress ruff "UP007"
+.violation UP007_str(at: node, guest_host: node) code "UP007"
+    "Write `Union[X, Y]` as `X | Y`, and drop the `Union` import if nothing else uses it. Leave it where a library reads annotations at runtime on Python below 3.10."
+    suppress ruff "UP007"
 UP007(s) :- up_typing_sub(s, "Union"), rewritable(s, 10), !unpacked(s), !constructor(s), !quoted_at_runtime(s).
-UP007(s) :- str_typing_sub(s, "Union"), str_rewritable(s, 10), !str_unpacked(s), !str_constructor(s),
-    str_type(s, s0), !complex_str(s0).
+UP007_str(s, s0) :- str_typing_sub(s, "Union"), str_type(s, s0), str_rewritable_at(s0, 10), !str_unpacked(s), !str_constructor(s),
+    !complex_str(s0).
+.decl str_rewritable_at(s0: node, m: number)
+str_rewritable_at(s0, m) :- str_type(_, s0), want(m), docof(s0, d),
+    (stub_file(d) ; targets(m) ; targets(7), future_annotations(d), typing_only(s0)).
 // complex_str(s): Ruff skips a string type whose source is not its value: adjacent strings, or an escape (`\x74`,
 // a backslash-newline). UP006 does not: `"Li" "st[int]"` is UP006, `"Union[a, " "b]"` is not UP007.
 .decl complex_str(s: node)

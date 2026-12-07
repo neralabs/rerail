@@ -20,6 +20,59 @@ pub struct RankForm {
 struct VersionOf<'v> {
     v: &'v Version,
     about: &'v About,
+    /// Relations that sit in a cycle with a guest request (`guests::answering`): `Native::Rank` cannot run inside a
+    /// recursive answering SCC, so their counts stay ordinary aggregates (which `answers::gate` gates).
+    in_request_cycle: HashSet<String>,
+}
+
+/// Relations that both are transitively read by a guest request and transitively read one of its produced answers:
+/// turning their counts into `Native::Rank` would place a native relation inside an answering SCC.
+fn request_cycle_rels(v: &Version) -> HashSet<String> {
+    let answering = super::super::guests::answering(v);
+    if answering.is_empty() {
+        return HashSet::new();
+    }
+    let mut reads_of: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    let mut readers_of: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for r in v.rules() {
+        let h = v.rel_name(r.head().rel());
+        for a in r.body().filter_map(|l| l.atom()) {
+            let b = v.rel_name(a.rel());
+            reads_of.entry(h).or_default().push(b);
+            readers_of.entry(b).or_default().push(h);
+        }
+    }
+    for (req, (produced, _)) in &answering {
+        for p in produced {
+            reads_of.entry(p.as_str()).or_default().push(req.as_str());
+            readers_of.entry(req.as_str()).or_default().push(p.as_str());
+        }
+    }
+    let mut out = HashSet::new();
+    for (req, (produced, _)) in &answering {
+        let mut back: HashSet<&str> = HashSet::from([req.as_str()]);
+        let mut todo: Vec<&str> = vec![req.as_str()];
+        while let Some(x) = todo.pop() {
+            for &y in reads_of.get(x).into_iter().flatten() {
+                if back.insert(y) {
+                    todo.push(y);
+                }
+            }
+        }
+        let mut fwd: HashSet<&str> = produced.iter().map(String::as_str).collect();
+        let mut todo: Vec<&str> = fwd.iter().copied().collect();
+        while let Some(x) = todo.pop() {
+            for &y in readers_of.get(x).into_iter().flatten() {
+                if fwd.insert(y) {
+                    todo.push(y);
+                }
+            }
+        }
+        for r in back.intersection(&fwd) {
+            out.insert((*r).to_owned());
+        }
+    }
+    out
 }
 
 impl rank_form::Of for VersionOf<'_> {
@@ -32,6 +85,7 @@ impl rank_form::Of for VersionOf<'_> {
             || about.lattice.iter().any(|l| v.rel_name(l.rel) == rel)
             || is_input(v, rel)
             || qualified(v, about, rel, NO_RANK)
+            || self.in_request_cycle.contains(rel)
     }
 }
 
@@ -44,7 +98,8 @@ impl ProgramPass for RankForm {
         let input = w.input().clone();
         let v: &Version = &input;
         let about = About::of(v);
-        let of = VersionOf { v, about: &about };
+        let in_request_cycle = request_cycle_rels(v);
+        let of = VersionOf { v, about: &about, in_request_cycle };
         let plan = rank_form::plan(v, &of);
         let found = plan.found();
         self.found += found;

@@ -742,8 +742,10 @@ sa_as_name(ap, x) :- kind(ap, "as_pattern"), field(ap, "alias", t), within(i, t)
 // Session = Depends(get_db)`): k "param <g> <x>", e reading parameter x of def g (by its symbol).
 .decl sa_session_like(e: node, k: symbol)
 sa_session_like(e, k) :- sa_session(e, k).
-sa_session_like(e, "") :- kind(e, "identifier"), text(e, x), sa_session_name(x), docof(e, d), sa_doc(d).
-sa_session_like(e, "") :- attr_of(e, _, x), sa_session_name(x), docof(e, d), sa_doc(d).
+sa_session_like(e, "") :- kind(e, "identifier"), text(e, x),
+    match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x), docof(e, d), sa_doc(d).
+sa_session_like(e, "") :- attr_of(e, _, x),
+    match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x), docof(e, d), sa_doc(d).
 sa_session_like(e, cat("param ", gq, " ", x)) :- sa_param_recv(e, g, x), pt_def(g, gq).
 // sa_param_recv(e, g, x): e, the receiver of a method call in a file importing SQLAlchemy, reads parameter x of def g.
 .decl sa_param_recv(e: node, g: node, x: symbol)
@@ -769,8 +771,6 @@ sa_session_key(cat("flask ", q)) :- sa_flask_db_q(_, q).
 sa_session_key(cat("scoped ", q)) :- sa_scoped_var_q(_, q).
 sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_kw_q(_, gq, x, k), sa_session_key(k).
 sa_session_key(cat("param ", gq, " ", x)) :- sa_pass_pos_q(_, gq, i, b, k), sa_param_for(gq, i, b, x), sa_session_key(k).
-.decl sa_session_name(x: symbol)
-sa_session_name(x) :- match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x).
 .decl sa_session_call(c: node, s: node, m: symbol, k: symbol)
 sa_session_call(c, s, m, k) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, m), unparen(o, s),
     sa_session_like(s, k).

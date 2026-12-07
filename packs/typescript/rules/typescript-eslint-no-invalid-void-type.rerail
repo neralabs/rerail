@@ -88,7 +88,7 @@ this_ok(v) :- option("allowAsThisParameter", "true"), type_parent(v, a), kind(a,
 .decl valid_place(v: node)
 valid_place(v) :- type_parent(v, a), kind(a, "type_annotation"), child(p, a, _), !bad_holder(p).
 valid_place(v) :- void(v), type_parent(v, f), (kind(f, "function_type") ; kind(f, "constructor_type") ;
-    kind(f, "type_predicate")), field(f, k, w), (k = "return_type" ; k = "type"), type_child(w, v).
+    kind(f, "type_predicate")), (field(f, "return_type", w) ; field(f, "type", w)), type_child(w, v).
 valid_place(v) :- void(v), gen_true(), type_parent(v, a), kind(a, "type_arguments"),
     !assertion_type(a).
 .decl assertion_type(a: node)

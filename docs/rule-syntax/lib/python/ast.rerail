@@ -276,7 +276,7 @@ cmp_pair(c, i, o, l, r) :- kind(c, "comparison_operator"), child(c, l, i), j = i
 // plain_str(e, v): e is a str literal without interpolation (not bytes, not an f- or t-string), or adjacent
 // ones, and v its decoded value: `"a" 'b'` gives "ab". What Ruff calls a StringLiteral.
 .decl plain_str_val(e: node, v: symbol)
-plain_str_val(e, v) :- value(e, v).
+plain_str_val(e, v) :- kind(e, "string"), value(e, v).
 plain_str_val(e, v) :- kind(e, "string"), !value(e, _), str(e, v).
 .decl plain_str(e: node, v: symbol) extensible   // python/python-12 adds string annotations' strings
 plain_str(e, v) :- string_form(e, "str"), !fstring(e), plain_str_val(e, v).

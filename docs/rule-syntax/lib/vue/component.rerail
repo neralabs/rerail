@@ -110,14 +110,32 @@ vfrom_vue(r) :- ref_site(r, s), import_binding(s, _, m, _), vue_package(m).
 vue_package("vue"). vue_package("@vue/composition-api"). vue_package("@nuxtjs/composition-api"). vue_package("#imports").
 
 // ---- options and the names they declare ---------------------------------------------------------------------------
+// vkey_static(k, x): key_static with string and number keys separated, so a bare string/number key in context `script`
+// demands `value` directly (key_static's `(string ; number)` disjunction does not carry demand into static_string).
+.decl vkey_static(k: node, x: symbol)
+vkey_static(k, x) :- (kind(k, "property_identifier") ; kind(k, "identifier")), text(k, x).
+vkey_static(k, x) :- kind(k, "string"), value(k, x).
+vkey_static(k, x) :- kind(k, "number"), value(k, x).
+vkey_static(k, x) :- kind(k, "computed_property_name"), child(k, e, _), !not_stmt(e), deparen(e, s),
+    static_string(s, x).
+// vmore_decl(s, x): declarations tsx/names's more_site adds (enums, namespaces, generators, abstract classes,
+// function signatures), with a unary kind set so guest-context qualification matches them (binary more_def is not).
+.decl vmore_decl(s: node, x: symbol)
+vmore_decl(s, x) :- more_site(s, x, _, _).
+vmore_decl(s, x) :- kind(d, k), vmore_decl_kind(k), field(d, "name", n),
+    (kind(n, "identifier") ; kind(n, "type_identifier")), text(n, x), nearest(d, s, block_scope).
+.decl vmore_decl_kind(k: symbol)
+vmore_decl_kind("generator_function_declaration"). vmore_decl_kind("abstract_class_declaration").
+vmore_decl_kind("enum_declaration"). vmore_decl_kind("function_signature").
+
 .decl vopt(o: node, x: symbol, h: node, v: node)
-vopt(o, x, h, v) :- vcomp(o), child(o, h, _), kind(h, "pair"), field(h, "key", k), key_static(k, x),
+vopt(o, x, h, v) :- vcomp(o), child(o, h, _), kind(h, "pair"), field(h, "key", k), vkey_static(k, x),
     field(h, "value", w), vunwrap(w, v).
-vopt(o, x, h, h) :- vcomp(o), child(o, h, _), kind(h, "method_definition"), field(h, "name", k), key_static(k, x).
+vopt(o, x, h, h) :- vcomp(o), child(o, h, _), kind(h, "method_definition"), field(h, "name", k), vkey_static(k, x).
 // vprop_key(o, p, x, k): property p of object o has the static key x at node k (pairs, methods, shorthands).
 .decl vprop_key(o: node, p: node, x: symbol, k: node)
 vprop_key(o, p, x, k) :- kind(o, "object"), child(o, p, _), (kind(p, "pair") ; kind(p, "method_definition")),
-    (field(p, "key", k) ; field(p, "name", k)), key_static(k, x).
+    (field(p, "key", k) ; field(p, "name", k)), vkey_static(k, x).
 vprop_key(o, p, x, p) :- kind(o, "object"), child(o, p, _), kind(p, "shorthand_property_identifier"), text(p, x).
 // vname: utils.iterateProperties. The option's value is read by its own node type, through parentheses only
 // (`props: ['a'] as any` declares nothing): an array gives its string items, an object its static keys (`['a']` is
@@ -217,7 +235,7 @@ vprop_name(c, x, k) :- vprops_call(c), call_arg(c, a, 0), vunwrap(a, v), kind(v,
 // an intersection gives its members, a type name the body of the interface or the type of the alias it resolves to,
 // followed further. `interface P extends B {}` gives P's own members only.
 vprop_name(c, x, k) :- vprops_flat(c, t), child(t, m, _), (kind(m, "property_signature") ;
-    kind(m, "method_signature")), field(m, "name", k), key_static(k, x).
+    kind(m, "method_signature")), field(m, "name", k), vkey_static(k, x).
 .decl vprops_flat(c: node, t: node)
 vprops_flat(c, t) :- vprops_call(c), field(c, "type_arguments", ta), child(ta, t, 0).
 vprops_flat(c, u) :- vprops_flat(c, t), (kind(t, "union_type") ; kind(t, "intersection_type") ;

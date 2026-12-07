@@ -1052,6 +1052,11 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
     let bindings_first = kinds[0] == Kind::Bindings
         || (kinds[0] == Kind::Scan && (!a.once || matches!(&j.steps[spans[0].0], Step::Atom { neg, keys, .. } if *neg || !keys.is_empty())))
         || (kinds[0] == Kind::ViewScan && plan.first_consts);
+    // A constant-keyed first atom rewritten to `Bindings(1) -> Probe` probes every match of the key at once: it
+    // neither cuts mid-key under a budget (`a.once && budget != u64::MAX`) nor restricts to the rows a cut left (`only`).
+    if bindings_first && a.limit.is_some_and(|l| l.only.is_some() || (a.once && l.budget != u64::MAX)) {
+        return no(0, "Scan", "a constant-keyed first step under a budget or cut: no form");
+    }
     let bind_slots: Vec<usize> = a.ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
     let (mut parts, mut ks, mut ss) = (Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1), Vec::with_capacity(kinds.len() + 1));
     let mut scan: Option<(u32, u32, &Src)> = None;

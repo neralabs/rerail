@@ -151,45 +151,44 @@ fn lowered_python_clauses_match_where_ws_matcher_does() {
             };
             lowered += 1;
             let mut first = None;
-            let mut clause_time = std::time::Duration::ZERO;
-            for (index, tape) in tapes.iter().enumerate() {
-                let started = std::time::Instant::now();
-                let root = Root::doc(tape.clone());
-                let mut work = usize::MAX;
-                let expected = (0..tape.transducer_len() as u32)
-                    .filter(|&ordinal| {
-                        grammar
-                            .match_root(node_at(&root, ordinal), &mut work)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    })
-                    .collect::<BTreeSet<_>>();
-                oracle_time += started.elapsed();
-                let started = std::time::Instant::now();
-                let actual = program.roots(tape);
-                lowered_time += started.elapsed();
-                clause_time += started.elapsed();
-                matched_nodes += expected.len();
-                match actual {
-                    Ok(actual) if actual == expected => {}
-                    Ok(actual) => {
-                        let missing = expected.difference(&actual).next().copied();
-                        let extra = actual.difference(&expected).next().copied();
-                        let at = missing.or(extra).expect("differ");
-                        first = Some(format!(
-                            "fixture {index}: {} missing, {} extra; first at node {at} ({}) {:?}",
-                            expected.difference(&actual).count(),
-                            actual.difference(&expected).count(),
-                            if missing.is_some() { "missing" } else { "extra" },
-                            tape.transducer_text_str(at).chars().take(60).collect::<String>(),
-                        ));
-                        break;
+            let started = std::time::Instant::now();
+            let batch = program.roots_batch(super::compile_matcher::Backend::Cpu, &tapes);
+            let clause_time = started.elapsed();
+            lowered_time += clause_time;
+            match batch {
+                Ok(actuals) => {
+                    for (index, (tape, actual)) in tapes.iter().zip(actuals).enumerate() {
+                        let started = std::time::Instant::now();
+                        let root = Root::doc(tape.clone());
+                        let mut work = usize::MAX;
+                        let expected = (0..tape.transducer_len() as u32)
+                            .filter(|&ordinal| {
+                                grammar
+                                    .match_root(node_at(&root, ordinal), &mut work)
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                            })
+                            .collect::<BTreeSet<_>>();
+                        oracle_time += started.elapsed();
+                        matched_nodes += expected.len();
+                        if actual != expected {
+                            let missing = expected.difference(&actual).next().copied();
+                            let extra = actual.difference(&expected).next().copied();
+                            let at = missing.or(extra).expect("differ");
+                            first = Some(format!(
+                                "fixture {index}: {} missing, {} extra; first at node {at} ({}) {:?}",
+                                expected.difference(&actual).count(),
+                                actual.difference(&expected).count(),
+                                if missing.is_some() { "missing" } else { "extra" },
+                                tape.transducer_text_str(at).chars().take(60).collect::<String>(),
+                            ));
+                            break;
+                        }
                     }
-                    Err(error) => {
-                        first = Some(format!("fixture {index}: {error:?}"));
-                        break;
-                    }
+                }
+                Err(error) => {
+                    first = Some(format!("batch: {error:?}"));
                 }
             }
             slowest.push((clause_time, format!("{policy}/{clause} ({} passes)", program.passes())));
@@ -1807,7 +1806,7 @@ fn spilled_walks_find_the_cpus_roots() {
     // refused by the residency (t57 step 3), and the wave would run on the CPU.
     let _bound = crate::code_rule_dsl::logic::plan::placement::set_binding(crate::code_rule_dsl::logic::plan::placement::Binding::Metal);
     let mut tapes = fixtures();
-    tapes.truncate(24);
+    tapes.truncate(48);
     let (compiled, mut lowered, mut names) = (clauses(), Vec::new(), Vec::new());
     for (policy, compiled) in &compiled {
         for (clause, grammar) in python_matchers(compiled) {

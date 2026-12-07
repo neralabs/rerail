@@ -98,7 +98,14 @@ pub(super) fn answered(v: &Version, inputs: &BTreeSet<&str>, req: &str) -> (Vec<
                 }
                 let name = v.rel_name(id);
                 if read(name) {
-                    if syntax::taped(name) && !produced.iter().any(|p| p == name) {
+                    if produced.iter().any(|p| p == name) {
+                        // A produced relation `req` itself reads (e.g. `host_node`, `guest_of`, `guest_place` reached
+                        // through a cycle into `rr_embed_req`) shares `req`'s SCC as a component-owned `Produced`
+                        // relation, so `parse_answer` must feed its new rows directly into the component.
+                        if !given.iter().any(|g| g == name) {
+                            given.push(name.to_owned());
+                        }
+                    } else if syntax::taped(name) {
                         produced.push(name.to_owned());
                         given.push(name.to_owned());
                     }

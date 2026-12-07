@@ -2208,6 +2208,10 @@ impl Rel {
                 Placed::Wave { .. } => unreachable!("a fold's rows in a relation of their own"),
             }
             lat.map = map;
+            if m > 0 {
+                // Folded in place in the device's order: record its runs as they lie (AD-015).
+                self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, 0, m as u32);
+            }
             for x in 0..m {
                 if self.leveled && self.level.len() == self.n {
                     let round = rounds.as_ref().map_or(self.wave, |r| r[x]);
@@ -2242,8 +2246,12 @@ impl Rel {
                 }
             }
             for (p, _) in &placed {
+                let from = self.n as u32;
                 let ids: Vec<u32> = (0..p.len()).collect();
                 any |= self.fold_rows(p, &ids);
+                if self.n as u32 > from {
+                    self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, from, self.n as u32);
+                }
             }
             drop((f, placed));
             drop(self.room.take());
@@ -2341,39 +2349,44 @@ impl Rel {
         if let Some(tags) = tags {
             self.members_tagged(from, &tags);
         }
-        // The lots' rows come after the room's, in the lots' order.
-        let mut at = from + src.len();
+        // The lots' rows come after the room's, in the lots' order: append them into `self.data` first so every row
+        // is present before recording orders (`landed` covers `wave` lots then `!wave` lots in row-id order).
         for (l, (p, r)) in lots {
             let m = p.len();
             match p {
-                Placed::Part(p) => self.data.append_part(p),
+                Placed::Part(p) => {
+                    // A CPU class's lot (`place_lots`) past existing rows (such as a closure handed back by the
+                    // device): append into the relation's tail where it has room so its rows stay in one block
+                    // (`in_block`).
+                    if l >= devices && self.data.rows() > 0
+                        && let Some(lent) = self.data.tail_room(m as usize).or_else(|| self.data.tail_moved(m as usize))
+                    {
+                        for i in 0..m {
+                            for c in 0..k {
+                                // SAFETY: `lent` reserved `m` rows at `lent.at`; only this writes them.
+                                unsafe { lent.tail().put(lent.at + i, c, p.get(i, c)) };
+                            }
+                        }
+                        // SAFETY: every value of rows `lent.at..lent.at + m` was written just above.
+                        unsafe { self.data.claim_tail(&lent, m) };
+                    } else {
+                        self.data.append_part(p);
+                    }
+                }
                 // SAFETY: the writer finished, and wrote every value of the rows `n` counts.
                 Placed::Tail { lent, n } => unsafe { self.data.claim_tail(&lent, n) },
                 Placed::Wave { .. } => unreachable!("taken with the room"),
             }
             rounds.extend((0..m as usize).map(|i| r.as_ref().map_or(u32::MAX, |r| r[i])));
-            // Written in the first order (t58 increment A): known sorted, its orders take it in place; a run of it at
-            // a time where it is runs (a fixpoint's rounds' rows, each round's in the order).
-            if let Some((_, runs)) = in_order.iter().find(|(x, _)| *x == l) {
-                if runs.is_empty() {
-                    self.sorted.note(&self.data, k, &self.idx[0].cols, at as u32, (at + m as usize) as u32);
-                }
-                let mut r0 = at as u32;
-                for &n in runs {
-                    self.sorted.note(&self.data, k, &self.idx[0].cols, r0, r0 + n);
-                    r0 += n;
-                }
-                debug_assert!(runs.is_empty() || r0 as usize == at + m as usize, "a lot's runs its rows");
-            }
-            at += m as usize;
         }
-        // The CPU's rows lie in the orders their settle found (`Fresh::known`): their runs take them so.
+        // Record orders strictly in row-id order (`Sorted::note` trims any trailing entry at or past `lo`):
+        // 1. CPU rows (`from .. from + cpu`), 2. all lots in landed order (`wave` lots, then `!wave` lots).
         if cpu > 0 {
             for (a, b, c) in &known {
                 self.sorted.note(&self.data, k, c, from as u32 + a, from as u32 + b);
             }
         }
-        // The device's lots written in the first order (t58 increment A): known sorted, their orders take them in place;
+        // The lots written in the first order (t58 increment A): known sorted, their orders take them in place;
         // a run of one at a time where it is runs (a fixpoint's rounds' rows, each round's in the order).
         let mut at = (from + cpu) as u32;
         for (lot, m) in landed {
@@ -2387,7 +2400,7 @@ impl Rel {
                     r0 += n;
                 }
                 debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
-            } else {
+            } else if m > 0 {
                 // A lot its writer put in no order (a head the device could not sort: a key past its sort's bits, or
                 // the store asked to sort it): recorded as it lies, its runs where a row falls below the one before.
                 self.sorted.note_as_they_lie(&self.data, k, &self.idx[0].cols, at, at + m);

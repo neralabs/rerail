@@ -486,11 +486,8 @@ pub fn on_cores<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     if on_a_pool() {
         return f();
     }
-    let run = job_run();
-    machine::<Cores>().pool().install(move || {
-        let _in = enter(run);
-        f()
-    })
+    let f = Carry::here().wrap(f);
+    machine::<Cores>().pool().install(f)
 }
 
 /// Starts `f` as a job on the caller's machine's cores (on a pool's thread, that pool's), in the caller's run

@@ -1,6 +1,5 @@
 use super::fs::{HeldFiles, View};
 use super::{ModuleType, Style, target};
-use rerail_store::Canonical as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ impl TempDir {
         std::fs::create_dir_all(&path).unwrap();
         // std's canonical form on purpose: on Windows it is the `\\?\` verbatim path, and the Windows tests below
         // resolve against both it and its drive form.
-        Self(path.canonical().unwrap())
+        Self(std::fs::canonicalize(&path).unwrap())
     }
 
     fn write(&self, path: &str, text: &str) {

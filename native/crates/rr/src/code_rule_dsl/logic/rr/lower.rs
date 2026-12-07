@@ -2034,7 +2034,12 @@ pub fn append_fields(a: &mut (impl crate::code_rule_dsl::logic::program_image::f
     let more = b.settings();
     if !more.is_empty() {
         let mut all = a.settings();
-        all.extend(more);
+        for entry in more {
+            if entry.0 == "form" && all.contains(&entry) {
+                continue;
+            }
+            all.push(entry);
+        }
         a.set_field(Field::Settings(&all));
     }
     let more = b.natives();
@@ -5988,17 +5993,65 @@ impl Lowerer {
         vs
     }
 
+    /// Whether term `a` can be evaluated given outer `bound`: every variable read outside an aggregate's own locally
+    /// bound variables is in `bound`.
+    fn term_ready(&self, a: &At, bound: &BTreeSet<String>) -> bool {
+        match self.tv(a) {
+            T::Var(v) => bound.contains(&v),
+            T::Tick(_) => self.term_var_set(a).is_subset(bound),
+            T::Call { args, .. } => args.iter().all(|a| self.term_ready(a, bound)),
+            T::Bin { l, r, .. } => self.term_ready(&l, bound) && self.term_ready(&r, bound),
+            T::Neg(x) | T::Named(_, x) => self.term_ready(&x, bound),
+            T::Agg { over, by, body, .. } => {
+                // Inside an aggregate body, variables bound by its own positive atoms (plus equalities/groups over
+                // `bound` and those atoms) are local to the aggregate, not required from outer `bound`.
+                let mut inner = bound.clone();
+                let mut cmps = Vec::new();
+                for l in &body {
+                    if self.binding_atom(l) {
+                        if let L::Atom { args, .. } = self.lit(l) {
+                            for arg in &args {
+                                if let T::Var(v) = self.tv(arg) {
+                                    inner.insert(v);
+                                }
+                            }
+                        }
+                    } else if matches!(self.lit(l), L::Cmp { .. } | L::Group { .. }) {
+                        cmps.push(l.clone());
+                    }
+                }
+                loop {
+                    if let Some(k) = cmps.iter().position(|c| self.cmp_ready(c, &inner)) {
+                        let c = cmps.remove(k);
+                        inner.extend(self.vars_of(&c));
+                    } else if let Some(k) = cmps.iter().position(|g| self.group_binds(g, &inner).is_some()) {
+                        let g = cmps.remove(k);
+                        inner.extend(self.group_binds(&g, &inner).expect("ready"));
+                    } else {
+                        break;
+                    }
+                }
+                let mut needed = Vec::new();
+                over.iter().for_each(|o| self.term_vars(o, &mut needed));
+                by.iter().for_each(|b| self.term_vars(b, &mut needed));
+                body.iter().for_each(|l| self.lit_vars(l, &mut needed));
+                needed.iter().all(|v| inner.contains(v))
+            }
+            T::Wild | T::Num(_) | T::Float(_) | T::Str(_) | T::Json(_) => true,
+        }
+    }
+
     /// Whether comparison `c` can be evaluated given `bound`: an equality may bind one side from the other, any other
     /// comparison reads only bound variables.
     fn cmp_ready(&self, c: &LitAt, bound: &BTreeSet<String>) -> bool {
         let L::Cmp { l, op, r } = self.lit(c) else { return false };
         let unbound = |t: &At| matches!(self.tv(t), T::Var(x) if op == "=" && !bound.contains(&x));
         if unbound(&l) {
-            self.term_var_set(&r).is_subset(bound)
+            self.term_ready(&r, bound)
         } else if unbound(&r) {
-            self.term_var_set(&l).is_subset(bound)
+            self.term_ready(&l, bound)
         } else {
-            self.term_var_set(&l).union(&self.term_var_set(&r)).all(|v| bound.contains(v))
+            self.term_ready(&l, bound) && self.term_ready(&r, bound)
         }
     }
 
@@ -6946,7 +6999,17 @@ pub fn base_relation_derived(prog: &mut (impl crate::code_rule_dsl::logic::progr
         "node" => &[("d", "int"), ("n", "node"), ("kind", "sym"), ("start", "int"), ("end", "int")],
         other => unreachable!("no base relation {other}"),
     };
-    prog.declare_absent(rel, cols);
+    if !prog.declares(rel) {
+        prog.declare_absent(rel, cols);
+        let mut column_types = prog.column_types();
+        let entry = column_types.entry(rel.to_owned()).or_default();
+        for (i, (_, t)) in cols.iter().enumerate() {
+            if kept_as_declared(t) {
+                entry.entry(i).or_insert_with(|| (*t).to_owned());
+            }
+        }
+        prog.set_field(crate::code_rule_dsl::logic::program_facts::Field::ColumnTypes(&column_types));
+    }
     if !derived {
         prog.add_input(rel);
     }

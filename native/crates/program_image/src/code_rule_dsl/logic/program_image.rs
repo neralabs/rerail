@@ -468,7 +468,7 @@ impl Image {
     /// or makes it a relation); `None` when the answer is its parent's.
     pub fn rel_of(&self, a: AtomId) -> Option<Option<RelId>> {
         if a.0 >= self.atom_base() {
-            return Some(self.u32s(R::AtomRel)[(a.0 - self.atom_base()) as usize].checked_sub(1).map(RelId));
+            return Some(self.u32s(R::AtomRel).get((a.0 - self.atom_base()) as usize).and_then(|&r| r.checked_sub(1).map(RelId)));
         }
         let p = self.u64s(R::Promoted);
         p.binary_search_by_key(&a.0, |&x| (x >> 32) as u32).ok().map(|k| Some(RelId(p[k] as u32)))

@@ -242,3 +242,44 @@
         assert!(all.iter().any(|r| r.starts_with("rr_pass_quoted_ann_ident(")), "the context's own: {all:#?}");
         assert!(rules_of(&v, "ident").len() == 1, "the host's ident is its rule as written, no clone: {all:#?}");
     }
+
+    /// Dual of `guests_only` (O110): when a rule with a negation is split for a `maybe` guest variable (`type_ctx(c) :-
+    /// type_ctx(p), child(p, c, _), !type_stop(p, c)`), the clone handles guest nodes (`@doc >= GUEST_KEYS`) with the
+    /// specialized negation, and the original host rule bounds its `maybe` node variables below `bound` (`@doc < bound`)
+    /// so guest nodes do not pass through the empty host negation. Specialized copies cloned from the original rule
+    /// (`rr_in_annotation_0_ctx`) must NOT inherit that host ceiling.
+    #[test]
+    fn split_rule_with_negation_bounds_host_rule_without_bounding_guest_copy() {
+        use crate::code_rule_dsl::logic::plan::corpus::hiding::BOUND;
+        let v = hidden(
+            concat!(
+                ".language python\n",
+                ".decl parsed(s: node, g: symbol, r: node)\n.decl child(p: node, c: node, i: int)\n.decl kind(n: node, k: symbol)\n",
+                ".input parsed, child, kind\n",
+                ".decl stop(p: node, c: node)\nstop(p, c) :- kind(p, \"subscript\"), child(p, c, 1).\n",
+                ".decl ctx(n: node)\n",
+                "ctx(n) :- kind(n, \"type\").\n",
+                "ctx(r) :- ctx(s), kind(s, \"string\"), parsed(s, \"annotation\", r).\n",
+                "ctx(c) :- ctx(p), child(p, c, _), !stop(p, c).\n",
+                ".decl out(n: node)\n.output out\nout(n) :- ctx(n).\n",
+            ),
+            BOUND,
+        );
+        let ctx_rules = rules_of(&v, "ctx");
+        let host_walk = ctx_rules
+            .iter()
+            .find(|r| r.contains("!stop("))
+            .unwrap_or_else(|| panic!("expected host walk rule in {ctx_rules:#?}"));
+        let guest_walk = ctx_rules
+            .iter()
+            .find(|r| r.contains("!rr_in_annotation_"))
+            .unwrap_or_else(|| panic!("expected guest walk clone in {ctx_rules:#?}"));
+        assert!(host_walk.contains(&format!("< {BOUND}")), "host walk rule must bound maybe node below BOUND: {host_walk}");
+        assert!(guest_walk.contains(&format!(">= {}", crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS)), "guest walk clone must floor at GUEST_KEYS: {guest_walk}");
+        let copy_rules = rules_of(&v, "rr_in_annotation_0_ctx");
+        let copy_walk = copy_rules
+            .iter()
+            .find(|r| r.contains("child("))
+            .unwrap_or_else(|| panic!("expected specialized walk rule in {copy_rules:#?}"));
+        assert!(!copy_walk.contains(&format!("< {BOUND}")), "specialized copy must NOT inherit host ceiling: {copy_walk}");
+    }

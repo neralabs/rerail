@@ -31,6 +31,16 @@
 npy_ref(e, q) :- ast_name(e, _), expr_ctx(e, "load"), ruff_qual(e, q), (q = "numpy" ; prefix("numpy.", q)).
 npy_ref(e, q) :- kind(e, "attribute"), expr_ctx(e, "load"), ruff_qual(e, q), (q = "numpy" ; prefix("numpy.", q)).
 npy_ref(e, q) :- case_value_name(e, q), prefix("numpy.", q).
+npy_ref(e, q) :- ann_npy_ref_out(e, q).
+// NumPy names and attributes inside string annotations (`def f(x: "Optional[np.float]")`): read in the
+// annotation context (decision 0597).
+.decl ann_npy_qn(e: node, q: symbol)
+ann_npy_qn(e, q) :- ann_in(e, _), kind(e, "identifier"), look(e, x, s), ibind(s, x, q).
+ann_npy_qn(e, @dot(q, a)) :- ann_in(e, _), attr_of(e, o, a), ann_npy_qn(o, q).
+.decl ann_npy_ref(e: node, q: symbol)
+ann_npy_ref(e, q) :- ann_npy_qn(e, q), (q = "numpy" ; prefix("numpy.", q)).
+.context annotation of python roots ann_tree exports ann_npy_ref
+.from annotation ann_npy_ref as ann_npy_ref_out
 .decl npy_callee(c: node, e: node, q: symbol)
 npy_callee(c, e, q) :- kind(c, "call"), field(c, "function", f), unparen(f, e), npy_ref(e, q).
 

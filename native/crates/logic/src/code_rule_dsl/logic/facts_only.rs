@@ -250,8 +250,6 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix/class_site.rs", "SEEN"),
     // The current phase name while profiling (`plan.rs`), a diagnostic, not a result kept.
     ("code_rule_dsl/logic/plan.rs", "PHASE"),
-    // Background frame-write join handles (`frame.rs`), joined before process exit, not a result kept.
-    ("code_rule_dsl/logic/plan/corpus/frame.rs", "PENDING_PUTS"),
     // Reusable scratch buffer for memo probe lookups (`memo.rs`): storage, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/memo.rs", "PROBE_SCRATCH"),
     // Session-bound phase export & grouping caches (decisions 0728, 0442), scoped to a single session/check.

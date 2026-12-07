@@ -34,7 +34,7 @@
 .violation PickleSerializer(at: node, k: symbol) "`{k}` enables pickle, so anyone who can write to the broker runs code in the worker. Use json; if pickle must stay, sign messages with `app.setup_security()`."
 // Each finding is stated in its own file (ps_found), with what its task or app needs of other files (lib/celery's
 // needs); message signing is a fact of the whole run (ps_signed: cross_file).
-PickleSerializer(at, k) :- ps_found(at, k, nq, nk), cel_is(nq, nk), !ps_signed().
+PickleSerializer(at, k) :- ps_found(at, k, nq, nk), cel_is(nq, nk), !ps_signed(1).
 .decl ps_found(at: node, k: symbol, nq: symbol, nk: symbol)
 // Settings that name one serializer.
 ps_found(at, k, "", "") :- cel_setting(k, v, s), ps_one_key(k), ps_pickle(v, at), ps_live(s).
@@ -78,13 +78,13 @@ ps_task_class(c) :- kind(c, "class_definition"), class_anc(c, b), ps_task_class_
 // ps_live(n): n is in code the rule reads: no test file, no test settings file.
 .decl ps_live(n: node)
 ps_live(n) :- docof(n, d), !cel_test_doc(d), !ps_test_settings(d).
-.decl ps_test_settings(d: number)
+.decl ps_test_settings(d: doc)
 ps_test_settings(d) :- file_name(d, s), (glob("test*.py", s) ; glob("*_test*.py", s)).
-// ps_signed(): the run calls `<app>.setup_security(...)` outside tests: Celery then sends and accepts only signed
-// ("auth") messages. A fact of the whole run, from each document's own calls (ps_signs): cross_file, with no column.
-.decl ps_signed() cross_file
-ps_signed() :- ps_signs(_).
-.decl ps_signs(d: number)
+// ps_signed(1): the run calls `<app>.setup_security(...)` outside tests: Celery then sends and accepts only signed
+// ("auth") messages. A fact of the whole run, from each document's own calls (ps_signs): cross_file staged.
+.decl ps_signed(k: number) cross_file staged
+ps_signed(1) :- ps_signs(_).
+.decl ps_signs(d: doc) staged
 ps_signs(d) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, "setup_security"), docof(c, d), !cel_test_doc(d).
 
 // The cases, `upstream/celery-practice/authored/celery-practice-pickle-serializer/`: `proj/` is one repository, in

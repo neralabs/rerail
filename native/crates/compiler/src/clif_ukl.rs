@@ -490,10 +490,14 @@ fn instruction(f: &ir::Function, inst: ir::Inst, fields: &Fields, name: &dyn Fn(
                 n => return Err(format!("a call of {n:?}")),
             };
             let more = if args.is_empty() { "" } else { ", " };
-            // A read: its UKL over the arena, whose byte 0 is the address 0 its pointer counts from (`hb` before the
-            // arena's first byte), as this source's loads take an address's offset from `hb`.
+            // A read: its UKL over the arena, taking the arena's first byte and its pointer's 32-bit byte offset in
+            // the arena (the UKL reads' `a0` is `uint32_t`, so subtracting `hb` from `heap` instead would drop `hb`'s
+            // high bits on truncation).
             let call = match reads.get(&callee) {
-                Some(read) => format!("{read}((UKL_GLOBAL const uint8_t*)(heap - hb){more}{})", args.join(", ")),
+                Some(read) => {
+                    let rest = if args.len() > 1 { format!(", {}", args[1..].join(", ")) } else { String::new() };
+                    format!("{read}((UKL_GLOBAL const uint8_t*)heap, (uint32_t)(({}) - hb){rest})", args[0])
+                }
                 None => format!("f{callee}(pin, heap, hb, cs{more}{})", args.join(", ")),
             };
             if returned_call(f, inst) {

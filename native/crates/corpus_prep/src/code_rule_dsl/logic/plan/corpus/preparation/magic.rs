@@ -847,7 +847,12 @@ impl ProgramDemand {
             .filter(|(_, rs)| {
                 rs.iter().all(|r| {
                     let body: Vec<LitRef<'_>> = r.body().collect();
-                    body.len() == 1 && matches!(body[0].view(), Lit::Atom(a) if !a.neg() && !derived.contains(v.rel_name(a.rel())))
+                    body.len() == 1
+                        && match body[0].view() {
+                            Lit::Atom(a) => !a.neg() && !derived.contains(v.rel_name(a.rel())),
+                            Lit::Nearest { .. } => true,
+                            _ => false,
+                        }
                 })
             })
             .map(|(r, _)| *r)

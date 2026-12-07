@@ -17,4 +17,8 @@
 .violation PTH107(at: node, s: node) code "PTH107"
     "Use `Path({s}).unlink()` from pathlib instead of `os.remove({s})`; leave it where the argument is a bytes path."
     suppress ruff "PTH107"
-PTH107(f, a) :- pth_checked_single_arg(_, "os.remove", "path", f, a).
+.violation PTH107_str(at: node, s: node, guest_host: node) code "PTH107"
+    "Use `Path({s}).unlink()` from pathlib instead of `os.remove({s})`; leave it where the argument is a bytes path."
+    suppress ruff "PTH107"
+PTH107(f, a) :- pth_checked_single_arg_file(_, "os.remove", "path", f, a).
+PTH107_str(f, a, h) :- pth_checked_single_arg_str(_, "os.remove", "path", f, a, h).
