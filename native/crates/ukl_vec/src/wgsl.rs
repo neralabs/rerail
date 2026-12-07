@@ -72,6 +72,46 @@ pub fn kernels(p: &rerail_ukl::Preprocess, main: &str, options: Options) -> R<Ve
     unit.kernels.iter().map(|&k| Writer::new(&unit, options).kernel(k)).collect()
 }
 
+/// A development hook, the WGSL census (`RERAIL_WGSL_CENSUS`, `rerail-gpu`'s `kernels::program_with`): program
+/// `name`'s text with `defines`, as the engine assembles it, printed as WGSL at a subgroup of `width` lanes, each
+/// kernel validated by naga in the tests' builds. One line: `name`, its defines, then `ok` with its kernels and WGSL
+/// lines, or `print` / `naga` and the first line of what stopped it.
+pub fn census(name: &str, text: &str, defines: &[(&str, &str)], width: u32) -> String {
+    let main = format!("/<kernels>/{name}");
+    let mut p = preprocess(width).file(&main, text);
+    for (n, v) in defines {
+        p = p.define(n, Some(v));
+    }
+    let d: String = defines.iter().map(|(n, v)| format!(" -D{n}={v}")).collect();
+    let first = |e: &str| e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    match kernels(&p, &main, Options::default()) {
+        Err(e) => format!("{name}\t{d}\tprint\t{}", first(&e.0)),
+        Ok(ks) => {
+            let lines: usize = ks.iter().map(|k| k.wgsl.lines().count()).sum();
+            for k in &ks {
+                if let Err(e) = validate(&k.wgsl) {
+                    return format!("{name}\t{d}\tnaga\t{}: {}", k.name, first(&e));
+                }
+            }
+            format!("{name}\t{d}\tok\t{} kernels, {lines} lines", ks.len())
+        }
+    }
+}
+
+/// `text` parsed and validated by naga (wgpu's compiler), its every capability allowed: the tests' builds only.
+fn validate(text: &str) -> Result<(), String> {
+    #[cfg(feature = "test-hooks")]
+    {
+        let module = naga::front::wgsl::parse_str(text).map_err(|e| e.emit_to_string(text))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .map_err(|e| e.emit_to_string(text))?;
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = text;
+    Ok(())
+}
+
 // --- Types -----------------------------------------------------------------------------------------------------------
 
 /// A value's type, as WGSL has it. `Abstract` is a C integer constant written without a suffix: WGSL's abstract

@@ -4191,7 +4191,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         (0..n).map(|p| self.b.ins().load(t, mf(), at, self.r.bytes() * p as i32)).collect()
     }
 
-    /// Lanes of 1 or 2 bytes (`m`) at `addr`'s steps, `st` bytes apart (`st` 1 to 16), every lane's read, at 2 lanes
+    /// Lanes of 1 or 2 bytes (`m`) at `addr`'s steps, `st` bytes apart (a register's lanes within 16 bytes), every lane's read, at 2 lanes
     /// or more: the bytes of the loads of its block a few bytes from it (another byte of each lane's record,
     /// `byte_group`) are one span, read in windows (`ByteGroup`) so nothing past the lanes' is read. Each 4 lanes'
     /// bytes are a `swizzle` (AArch64's `tbl`) of their window into their 32-bit lanes, the others 0; or, where
@@ -4208,7 +4208,9 @@ impl<'a, 'b> Cg<'a, 'b> {
             None => {
                 let st = self.steps.get(&addr)?.clone();
                 let s = st.step;
-                if s < eb || s > 16 {
+                // A register's lanes' bytes (4, or the chunk's fewer) within one 16-byte window, which their swizzle
+                // reads: lanes further apart are a gather's (a byte past the window would read as 0).
+                if s < eb || (i64::from(w.min(4)) - 1) * s + eb > 16 {
                     return None;
                 }
                 let mut group = vec![(x, 0i64)];

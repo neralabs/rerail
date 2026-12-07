@@ -210,6 +210,73 @@ fn ran_with(prelude: &str, body: &str) -> Vec<u32> {
     interpreted
 }
 
+/// JSON tier 1's CARRY phase (`json_aot`'s tier1.uglykl, `UKL_LANE_BITS` 16, `UKL_T1_SHAPE` 2) on 192 bytes of
+/// strings, escapes and braces, written by the group first: each lane's span's carries map (`ukl_lex_carry`, a block a
+/// lane), then the group's maps composed up to each lane (`ukl_lex_scan_maps`) and the whole group's (the last lane's,
+/// shuffled), each compiled form against the interpreter.
+fn json_carry_ran(out_expr: &str) -> Vec<u32> {
+    let body = format!(
+        "    const uint8_t abc[12] = {{ 0x22u, 0x61u, 0x5cu, 0x22u, 0x62u, 0x5cu, 0x5cu, 0x22u, 0x7bu, 0x20u, 0x3au, 0x7du }};\n\
+             uint32_t word = 0u;\n\
+             for (uint32_t i = 0u; i < 4u; i++) {{ uint32_t j = 4u * lid + i; word |= (uint32_t)abc[(j * 7u + j / 3u) % 12u] << (8u * i); }}\n\
+             out[lid] = word;\n\
+             ukl_tg_barrier();\n\
+             uint32_t from = lid < 3u ? lid : 3u;\n\
+             uint32_t map = ukl_lex_carry(out, 0u, 192u, from, from + 1u);\n\
+             uint32_t scan = ukl_lex_scan_maps(map, (uint32_t)lane __UKL_ARGS);\n\
+             uint32_t all = ukl_sg_shuffle(scan, UKL_SIMD_WIDTH - 1u __UKL_ARGS);\n\
+             ukl_tg_barrier();\n\
+             out[lid] = {out_expr};"
+    );
+    let text = format!(
+        "{}\nUKL_DEFINE_KERNEL(rule, t_rule,\n RWBUFFER, uint32_t, out, \"[64]\",\n LID0, uint32_t, lid, ,\n LANE, uint16_t, lane, )\n{{\n{body}\n}}\n",
+        include_str!("../../json_aot/src/tier1.uglykl")
+    );
+    let pp = super::preprocess().file("/<kernels>/rule.uglykl", text.as_str()).define("UKL_LANE_BITS", Some("16")).define("UKL_T1_SHAPE", Some("2"));
+    let src = super::source_of(&pp, "/<kernels>/rule.uglykl").unwrap_or_else(|e| panic!("{}", e.0));
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let interpreted = run_on(&p, &k, super::run::Exec::Interpret);
+    assert_eq!(run_on(&p, &k, super::run::Exec::Ssa), interpreted, "{out_expr}: the SSA compiled against interpreted");
+    ssa_runs_equal(&p, &k, &interpreted);
+    interpreted
+}
+
+const P16_PRELUDE: &str = "typedef struct P64 { uint64_t a; uint64_t b; } P64;\n\
+UKL_INLINE void p16_fill(uint32_t lid, uint32_t n, UKL_PRIVATE P64* e) {\n\
+    uint16_t c[4]; uint16_t d[4];\n\
+    for (uint32_t l = 0u; l < 4u; l++) { c[l] = (uint16_t)((lid >> l) & 1u); d[l] = (uint16_t)((lid >> (l + 1u)) & 1u); }\n\
+    for (uint32_t q = 0u; q < n; q++) { uint32_t l = (q + lid) & 3u; c[l] = (uint16_t)(c[l] ^ (uint16_t)(q & 1u)); d[l] = (uint16_t)(d[l] + c[l]); }\n\
+    for (uint32_t l = 0u; l < 4u; l++) { e[l].a = (uint64_t)(c[l]); e[l].b = (uint64_t)(d[l]); }\n\
+}";
+
+/// A private array of 16-bit values (each lane's 8 bytes apart in the frame) read and widened to 64 bits: every
+/// lane's, where its four lanes' bytes are 26 bytes apart, past `load_bytes`' 16-byte window (a gather's).
+#[test]
+fn a_strided_16_bit_array_widened_to_64_bits_is_each_lanes() {
+    ran_with("", "    uint16_t c[4];\n    for (uint32_t l = 0u; l < 4u; l++) c[l] = (uint16_t)((lid >> l) & 1u);\n    uint64_t y[4];\n    for (uint32_t l = 0u; l < 4u; l++) y[l] = (uint64_t)c[l];\n    uint32_t m = 0u;\n    for (uint32_t l = 0u; l < 4u; l++) m |= (uint32_t)(y[l] & 1u) << l;\n    out[lid] = m;");
+}
+
+/// JSON tier 1's carries' shape (`json_t1_Carries`): 16-bit masks in private arrays, a loop over them, then each
+/// widened into a 64-bit field of a structure array and read back, each lane's.
+#[test]
+fn sixteen_bit_carries_kept_as_64_bits_in_a_structure_array_are_each_lanes() {
+    ran_with(P16_PRELUDE, "    P64 e[4];\n    p16_fill(lid, lid % 5u, e);\n    uint32_t m = 0u;\n    for (uint32_t l = 0u; l < 4u; l++) m |= (((uint32_t)(e[l].a & 1u)) | ((uint32_t)(e[l].b & 1u) << 1u)) << (4u * l);\n    out[lid] = m;");
+}
+
+#[test]
+fn json_carry_maps_compile_as_interpreted() {
+    let out = json_carry_ran("map");
+    assert_ne!(out[..3], [0u32; 3], "the spans with text have maps");
+}
+
+#[test]
+fn json_carry_scans_compile_as_interpreted() {
+    json_carry_ran("scan");
+    json_carry_ran("all");
+}
+
 /// The Rust at 8 lanes (`rs::kernel`) of a kernel of `body` (`out`, and `lid` the thread's global index).
 fn rust_with(prelude: &str, body: &str) -> String {
     let text = format!("#include <ukl/backend.h>\n{prelude}\nUKL_DEFINE_KERNEL(t, t_rule, RWBUFFER, uint32_t, out, \"[64]\", GID0, uint32_t, lid, )\n{{\n{body}\n}}\n");

@@ -26,8 +26,13 @@ pub fn cpu_group() -> u32 {
     rerail_ukl_rust::cpu_group()
 }
 
-/// How the vector path runs a kernel's code tape: `RERAIL_CPU_EXEC` (`vec`, `jit` or `ssa`), else its SSA compiled.
-fn exec() -> rerail_ukl_vec::run::Exec {
+/// How the vector path runs kernel `kernel`'s code tape: `RERAIL_CPU_EXEC` (`vec`, `jit` or `ssa`), else its SSA
+/// compiled. A debugging aid: the kernels `RERAIL_CPU_EXEC_VEC` names (by commas) are interpreted, the rest as above,
+/// to find the kernel a compiled form gets wrong.
+fn exec(kernel: &str) -> rerail_ukl_vec::run::Exec {
+    if std::env::var("RERAIL_CPU_EXEC_VEC").is_ok_and(|v| v.split(',').any(|k| k == kernel)) {
+        return rerail_ukl_vec::run::Exec::Interpret;
+    }
     match std::env::var("RERAIL_CPU_EXEC").as_deref() {
         Ok("vec") => rerail_ukl_vec::run::Exec::Interpret,
         Ok("jit") => rerail_ukl_vec::run::Exec::Jit,
@@ -222,7 +227,7 @@ impl CpuInterpreter for Interpreted {
         let vk = &prepared.vk;
         // The groups that run together: the coroutines' count (`compute_kernel_cpu::resident_groups`).
         let resident = crate::compute_kernel_cpu::resident_groups(block.iter().map(|&b| b as usize).product());
-        let exec = exec();
+        let exec = exec(kernel);
         if exec == rerail_ukl_vec::run::Exec::Jit {
             // Its compiled code: the store's (the bytes are the code, `jit::load`), else compiled and kept there.
             let key = rerail_device::store::key(&[self.key.as_bytes(), kernel.as_bytes(), b"jit", rerail_ukl_vec::jit::host().as_bytes()]);
