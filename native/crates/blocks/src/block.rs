@@ -826,6 +826,9 @@ impl Block {
     }
 
     pub fn ptr<T>(&self, off: usize) -> *mut T {
+        if !crate::TRUST_MAPPED {
+            assert!(off <= self.reserved, "Block::ptr offset {off} past reserved {}", self.reserved);
+        }
         unsafe { self.base.add(off) as *mut T }
     }
 
@@ -903,7 +906,29 @@ impl Block {
     }
 
     pub fn root<T>(&self) -> &T {
-        unsafe { &*(self.base.add(self.header().root as usize) as *const T) }
+        let off = usize::try_from(self.header().root).expect("block root offset overflows usize");
+        if !crate::TRUST_MAPPED {
+            let need = size_of::<T>();
+            let end = off.checked_add(need).expect("block root end overflows usize");
+            assert!(
+                off >= size_of::<Header>()
+                    && end <= self.reserved
+                    && (self.base as usize).wrapping_add(off).is_multiple_of(align_of::<T>()),
+                "block root at {off} ({need} bytes, align {}) out of bounds (reserved={}) or misaligned",
+                align_of::<T>(),
+                self.reserved
+            );
+        }
+        // SAFETY: `off..off + size_of::<T>()` lies within `self.reserved` and is aligned for `T` (or `TRUST_MAPPED`).
+        unsafe { &*(self.base.add(off) as *const T) }
+    }
+
+    /// The block's whole reserved byte extent, for bounds-checking relative pointers (`Rel::get_in`,
+    /// `RelSpan::as_slice_in`) against the block's mapping between its guard pages.
+    #[inline]
+    pub fn extent_bytes(&self) -> &[u8] {
+        // SAFETY: `self.base..self.base + self.reserved` is the block's committed/mapped extent.
+        unsafe { std::slice::from_raw_parts(self.base, self.reserved) }
     }
 
     #[inline]
@@ -1450,5 +1475,76 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // Other tests of this binary open files meanwhile: a bound well under the blocks' count, not an exact one.
         assert!(grown < N / 4, "{} frozen file blocks held {grown} more descriptors open", 2 * N);
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn block_root_and_ptr_reject_corrupt_offsets_without_segfault() {
+        let b = Block::anon(kind::JOURNAL, PAGE);
+        let reserved = b.reserved;
+        let hdr_mut = b.base.cast::<Header>();
+
+        for bad_root in [
+            0u64,
+            (size_of::<Header>() - 8) as u64,
+            (size_of::<Header>() + 1) as u64, // misaligned for u64
+            (reserved - 4) as u64,            // overflows reserved for 8-byte T
+            reserved as u64,                  // points into trailing PROT_NONE guard page
+            u64::MAX,
+        ] {
+            // SAFETY: exclusive ownership of anonymous test block `b`; simulating post-load corruption.
+            unsafe { (*hdr_mut).root = bad_root };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = b.root::<u64>();
+            }));
+            assert!(r.is_err(), "corrupt header.root={bad_root:#x} must panic cleanly");
+        }
+
+        // `Block::ptr` past reserved must panic cleanly instead of returning a guard-page pointer.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = b.ptr::<u64>(reserved + 8);
+        }));
+        assert!(r.is_err(), "Block::ptr past reserved must panic cleanly");
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn journal_entries_clamps_corrupt_count_and_rejects_oob_span() {
+        let b = Block::anon(kind::JOURNAL, PAGE);
+        crate::journal::init(&b, 2);
+        let root_ptr = b.root::<crate::journal::JournalRoot>() as *const _ as *mut crate::journal::JournalRoot;
+        // Corrupt count `n` past `entries.len()`: `journal::entries` must clamp to 2.
+        unsafe { (*root_ptr).n.store(999_999, Relaxed) };
+        assert_eq!(crate::journal::entries(&b).len(), 2);
+
+        // Corrupt `entries` span length past block extent: must panic cleanly via `as_slice_in`.
+        unsafe {
+            let len_ptr = (&raw mut (*root_ptr).entries).cast::<u32>().add(1);
+            *len_ptr = 999_999;
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = crate::journal::entries(&b);
+        }));
+        assert!(r.is_err(), "journal::entries with OOB RelSpan must panic cleanly");
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn chunk_far_rejects_overflow_and_oob() {
+        let b = Block::anon(kind::SCRATCH, PAGE);
+        b.alloc(64, 64);
+        let frozen = b.freeze();
+        let bad_doc = crate::chunk::Doc {
+            key: 1,
+            nodes: u32::MAX,
+            kind: crate::chunk::Far { block: 0, at: u32::MAX - 2 },
+            parent: crate::chunk::Far { block: 0, at: 0 },
+            name: crate::chunk::Far { block: 0, at: 0 },
+        };
+        let bound = [frozen];
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bad_doc.kind(&bound);
+        }));
+        assert!(r.is_err(), "Doc::kind with overflowing Far offset/nodes must panic cleanly");
     }
 }

@@ -45,6 +45,11 @@ impl MemoEntry {
     pub fn rel(&self, i: usize) -> View<'_> {
         View::full(self.rels.as_slice()[i].get().expect("entry relation"))
     }
+
+    /// Relation `i` of this memo entry, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    pub fn rel_in<'a>(&'a self, base: &'a [u8], i: usize) -> View<'a> {
+        View::full(self.rels.as_slice_in(base)[i].get_in(base).expect("entry relation"))
+    }
 }
 
 /// The blocks a chunk's references name, by row: the table its readers bind, as a launch binds its slots.
@@ -53,7 +58,10 @@ pub type Bound<'a> = &'a [Frozen];
 /// `n` `T`s at `f`, where they lie in the block `bound` names.
 fn far<'t, T>(bound: Bound<'t>, f: &Far, n: usize) -> &'t [T] {
     let b = &bound[f.block as usize];
-    let bytes = b.bytes(f.at as usize, f.at as usize + n * size_of::<T>());
+    let start = f.at as usize;
+    let span = n.checked_mul(size_of::<T>()).expect("Far length overflow");
+    let end = start.checked_add(span).expect("Far offset overflow");
+    let bytes = b.bytes(start, end);
     assert!(bytes.as_ptr().cast::<T>().is_aligned(), "a reference at {} of block row {}, unaligned", f.at, f.block);
     // SAFETY: in the block's written bytes, aligned, and the block frozen: nothing writes them while it is bound.
     unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<T>(), n) }
@@ -110,13 +118,15 @@ pub fn open(schema: Arc<Schema>, reserve: usize, docs: &[DocIn], nhits: usize) -
 }
 
 pub fn docs(b: &Block) -> &[Doc] {
-    root_of(b).docs.as_slice()
+    root_of(b).docs.as_slice_in(b.extent_bytes())
 }
 
 /// The memo entries the chunk's documents hit, where they lie in the journals `bound` names.
 pub fn hits<'b, 't>(b: &'b Block, bound: Bound<'t>) -> impl Iterator<Item = &'t MemoEntry> + use<'b, 't> {
     let r = root_of(b);
-    r.hits.as_slice()[..r.nhits.load(std::sync::atomic::Ordering::Acquire) as usize].iter().map(move |h| &far::<MemoEntry>(bound, h, 1)[0])
+    let hits = r.hits.as_slice_in(b.extent_bytes());
+    let nhits = (r.nhits.load(std::sync::atomic::Ordering::Acquire) as usize).min(hits.len());
+    hits[..nhits].iter().map(move |h| &far::<MemoEntry>(bound, h, 1)[0])
 }
 
 /// Records a hit among the chunk's: the entry at `entry` of the journal at row `journal` of its table, read there.

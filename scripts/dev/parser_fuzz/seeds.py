@@ -122,6 +122,9 @@ def load_seeds(extra=None):
             ("mapped/prog-image", b"RRPROG01" + b"\x01\x00\x00\x00" + b"\x00" * 48),
             ("mapped/ane-const", b"RRBITS01" + b"\x00\x00\x00\x00\x00\x00\x00\x20\x01\x00\x00\x00\x00\x00\x00\x00"),
             ("mapped/node-index", b"\xe8\x03\x00\x00\xe8\x03\x00\x00" + b"\xff" * 56),
+            ("mapped/runs-magic", b"\x00" * 264 + b"RUN0" + b"\x00" * 300),
+            ("mapped/layer-magic", b"\x00" * 256 + b"LAY0\x01\x00\x00\x00" + b"\x00" * 300),
+            ("mapped/runs-toctou-cycle", b"\x03\x80\x01\x02\x00\x01\x03\x00\x02\x02\x08\x01"),
         ],
     }
     for mtarget, entries in mapped_seeds.items():

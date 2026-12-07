@@ -795,6 +795,118 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
                     let at = (aligned[1] as usize) & 0xff;
                     let _ = rerail_blocks::gens::words::<u64>(abytes, at, n);
                 }));
+                // 4. Raw `Bloom::may_hold_hashed_in`
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let b: &rerail_blocks::bloom::Bloom =
+                        unsafe { &*(abytes.as_ptr() as *const rerail_blocks::bloom::Bloom) };
+                    let _ = b.may_hold_hashed_in(abytes, aligned[0]);
+                    let _ = b.may_hold_hashed_in(abytes, u64::MAX);
+                }));
+                // 5. Raw `Runs::of` + `trace::State` (key_next cycle & index_probe bounds)
+                if let Some(runs) = rerail_blocks::layer::Runs::of(abytes) {
+                    let arity = runs.head.shape.arity().min(rerail_blocks::layer::MAX_COLS);
+                    for i in 0..runs.len().min(8) {
+                        for c in 0..arity.min(4) {
+                            let _ = runs.get(i, c);
+                        }
+                        let _ = runs.diff(i);
+                        let _ = runs.slot(i);
+                        let _ = runs.key_next(0, i as u32);
+                    }
+                    let _ = runs.key(0);
+                    let _ = runs.net_at(0);
+                    let _ = runs.key_first(0, 42);
+                    let _ = runs.bounds(0);
+                    let _ = runs.net_of(aligned[0], |c| runs.get(0, c));
+                    struct One<'a>(&'a [u8]);
+                    impl rerail_blocks::gens::Reach for One<'_> {
+                        fn block(&self, id: rerail_blocks::gens::Id) -> Option<&[u8]> {
+                            (id == 1).then_some(self.0)
+                        }
+                    }
+                    if arity > 0 {
+                        let one = One(abytes);
+                        if let Ok(state) = rerail_blocks::layer::State::chain(&one, Some(1), arity) {
+                            let _ = state.probe_price(&[0]);
+                            for _ in state.matching(&[rerail_blocks::ids::ColumnIndex::new(0)], &[42]).take(64) {}
+                        }
+                    }
+                }
+                // 6. Raw `Layer::new` + reads (inside catch_unwind for inner Relation RelSpans)
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Ok(layer) = rerail_blocks::layer::Layer::new(abytes) {
+                        let _ = layer.serves(&[0]);
+                        let _ = layer.may_hold(&[0], &[42]);
+                        let _ = layer.bloom(0);
+                        let _ = layer.order_range(&[0], &[42]);
+                        let _ = layer.part_rows(0);
+                    }
+                }));
+            }
+            // 7. TOCTOU mutation of a valid keyed `Runs` block (exercises header TOCTOU, full hash table, cyclic key_next)
+            {
+                use rerail_blocks::layer::{
+                    IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, Runs, ShapeW, State, init_runs,
+                    runs_claim_in, runs_set_in,
+                };
+                #[repr(C, align(64))]
+                struct RunsBuf([u8; 4096]);
+                let mut buf = RunsBuf([0u8; 4096]);
+                let mut types = [0u8; MAX_COLS];
+                types[0] = 1;
+                let mut order = [0u8; MAX_COLS];
+                order[0] = 0;
+                order[1] = 1;
+                let mut indexes = [IndexW { kind: 0, ncols: 0, cols: [0; MAX_KEY] }; MAX_IX];
+                indexes[0] = IndexW { kind: 1, ncols: 1, cols: [0; MAX_KEY] };
+                let shape = ShapeW {
+                    arity: 2,
+                    partition: NONE,
+                    levels: 0,
+                    encoding: 0,
+                    placement: 0,
+                    retention: 0,
+                    nidx: 1,
+                    pad: 0,
+                    types,
+                    order,
+                    indexes,
+                };
+                init_runs(&mut buf.0, &shape, 8);
+                if let Some(first) = runs_claim_in(&mut buf.0, 3) {
+                    runs_set_in(&mut buf.0, first, &[42, 1], 1);
+                    runs_set_in(&mut buf.0, first + 1, &[42, 2], 1);
+                    runs_set_in(&mut buf.0, first + 2, &[99, 3], 1);
+                }
+                {
+                    let ptr = buf.0.as_mut_ptr();
+                    let runs = Runs::of(&buf.0).expect("valid runs fixture");
+                    // SAFETY: exclusive ownership of `buf` inside this scope; simulates concurrent mmap mutation.
+                    unsafe {
+                        apply_mutations(std::slice::from_raw_parts_mut(ptr, 4096), bytes);
+                    }
+                    let _ = runs.get(0, 0);
+                    let _ = runs.get(1, 1);
+                    let _ = runs.diff(0);
+                    let _ = runs.key(0);
+                    let _ = runs.slot(0);
+                    let _ = runs.net_at(0);
+                    let _ = runs.key_first(0, 42);
+                    let _ = runs.key_next(0, 0);
+                    let _ = runs.bounds(0);
+                    let _ = runs.net_of(0x1234, |c| if c == 0 { 42 } else { 1 });
+                }
+                struct One<'a>(&'a [u8]);
+                impl rerail_blocks::gens::Reach for One<'_> {
+                    fn block(&self, id: rerail_blocks::gens::Id) -> Option<&[u8]> {
+                        (id == 1).then_some(self.0)
+                    }
+                }
+                let one = One(&buf.0);
+                if let Ok(state) = State::chain(&one, Some(1), 2) {
+                    let _ = state.probe_price(&[0]);
+                    for _ in state.matching(&[rerail_blocks::ids::ColumnIndex::new(0)], &[42]).take(64) {}
+                }
             }
             if started.elapsed().as_millis() > 250 {
                 return Err(format!("mapped-blocks: superlinear read time ({:?})", started.elapsed()));

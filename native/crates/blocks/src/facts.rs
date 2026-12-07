@@ -78,7 +78,8 @@ pub fn root_of(b: &Block) -> &FactsRoot {
 }
 
 fn rel_in(b: &Block, r: usize) -> Option<&Relation> {
-    root_of(b).rels.as_slice()[r].get()
+    let ext = b.extent_bytes();
+    root_of(b).rels.as_slice_in(ext)[r].get_in(ext)
 }
 
 impl Range {
@@ -125,7 +126,7 @@ impl Facts {
     }
 
     fn strata(&self) -> &[crate::facts::Range] {
-        self.root().strata.as_slice()
+        self.root().strata.as_slice_in(self.block.extent_bytes())
     }
 
     pub fn begin(&self, s: usize) {
