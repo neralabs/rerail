@@ -271,13 +271,10 @@ pub struct ExecutionStatement {
 
 fn production_backend() -> ExecutionBackend {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    {
-        ExecutionBackend::MetalJit
+    if rerail_accel::gpu::shared::layer().is_some() {
+        return ExecutionBackend::MetalJit;
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        ExecutionBackend::CpuJit
-    }
+    ExecutionBackend::CpuJit
 }
 
 /// Runs `run` with `demand` registered on `registry` (its batch token; none without a batch):

@@ -3626,21 +3626,25 @@ fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
         let case_a_cache = crate::ukl_cone::UklConeCache::new();
         let rep_gpu = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_gpu, &*jit, 1.0, &case_a_cache)
             .expect("Case A gpu");
-        assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU, "Case A must run on GPU: {rep_gpu:?}");
-        assert!(rep_gpu.gpu_rows > 0, "Case A GPU must emit rows");
         assert_eq!(r_gpu.exit_rows("out"), want, "Case A 100% GPU UKL parity");
-        assert_eq!(case_a_cache.stats().order_builds, 3, "first run builds 3 LocalOrderBlocks");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU, "Case A must run on GPU: {rep_gpu:?}");
+            assert!(rep_gpu.gpu_rows > 0, "Case A GPU must emit rows");
+            assert_eq!(case_a_cache.stats().order_builds, 3, "first run builds 3 LocalOrderBlocks");
+        }
 
         let mut r_hyb = mk_run();
         let rep_hyb = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_hyb, &*jit, 0.5, &case_a_cache)
             .expect("Case A hybrid");
-        assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID, "Case A must run Hybrid: {rep_hyb:?}");
-        assert!(rep_hyb.gpu_rows > 0 && rep_hyb.cpu_rows > 0, "Case A Hybrid must split across GPU and CPU: {rep_hyb:?}");
         assert_eq!(r_hyb.exit_rows("out"), want, "Case A Hybrid CPU+GPU UKL parity");
-        let st_after = case_a_cache.stats();
-        assert_eq!(st_after.order_builds, 3, "second run must NOT rebuild cached LocalOrderBlocks");
-        assert_eq!(st_after.order_hits, 3, "second run must hit all 3 cached LocalOrderBlocks");
-        assert_eq!(st_after.program_hits, 1, "second run must hit cached UklConeProgram");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID, "Case A must run Hybrid: {rep_hyb:?}");
+            assert!(rep_hyb.gpu_rows > 0 && rep_hyb.cpu_rows > 0, "Case A Hybrid must split across GPU and CPU: {rep_hyb:?}");
+            let st_after = case_a_cache.stats();
+            assert_eq!(st_after.order_builds, 3, "second run must NOT rebuild cached LocalOrderBlocks");
+            assert_eq!(st_after.order_hits, 3, "second run must hit all 3 cached LocalOrderBlocks");
+            assert_eq!(st_after.program_hits, 1, "second run must hit cached UklConeProgram");
+        }
     }
 
     // --- Case B: `TapeAxis` (named_only scalar + expanding) & branching `AstMatch` on format-16 tape ---
@@ -3804,14 +3808,18 @@ fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
 
         let mut r_agpu = mk_tape_run();
         let rep_agpu = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_agpu, &*jit, 1.0).expect("TapeAxis gpu");
-        assert_eq!(rep_agpu.decision.target, PLACEMENT_GPU);
         assert_eq!(r_agpu.exit_rows("axis_out"), want_axis, "TapeAxis GPU UKL parity");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_agpu.decision.target, PLACEMENT_GPU);
+        }
 
         let mut r_ahyb = mk_tape_run();
         let rep_ahyb = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_ahyb, &*jit, 0.5).expect("TapeAxis hybrid");
-        assert_eq!(rep_ahyb.decision.target, PLACEMENT_HYBRID);
-        assert!(rep_ahyb.gpu_rows > 0 && rep_ahyb.cpu_rows > 0);
         assert_eq!(r_ahyb.exit_rows("axis_out"), want_axis, "TapeAxis Hybrid UKL parity");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_ahyb.decision.target, PLACEMENT_HYBRID);
+            assert!(rep_ahyb.gpu_rows > 0 && rep_ahyb.cpu_rows > 0);
+        }
 
         // B2: Branching `AstMatch` (`EachChild { named: true }` + `Fork` + `Capture` + `Emit`)
         let ast_prog = vec![
@@ -3896,14 +3904,18 @@ fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
 
         let mut r_mgpu = mk_tape_run();
         let rep_mgpu = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mgpu, &*jit, 1.0).expect("AstMatch gpu");
-        assert_eq!(rep_mgpu.decision.target, PLACEMENT_GPU);
         assert_eq!(r_mgpu.exit_rows("ast_out"), want_ast, "Branching AstMatch 100% GPU UKL parity");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_mgpu.decision.target, PLACEMENT_GPU);
+        }
 
         let mut r_mhyb = mk_tape_run();
         let rep_mhyb = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mhyb, &*jit, 0.5).expect("AstMatch hybrid");
-        assert_eq!(rep_mhyb.decision.target, PLACEMENT_HYBRID);
-        assert!(rep_mhyb.gpu_rows > 0 && rep_mhyb.cpu_rows > 0);
         assert_eq!(r_mhyb.exit_rows("ast_out"), want_ast, "Branching AstMatch Hybrid UKL parity");
+        if crate::gpu::gpu_available() {
+            assert_eq!(rep_mhyb.decision.target, PLACEMENT_HYBRID);
+            assert!(rep_mhyb.gpu_rows > 0 && rep_mhyb.cpu_rows > 0);
+        }
     }
 }
 
@@ -4219,8 +4231,10 @@ fn ukl_cone_wave_multi_root_and_recursive_scc_gpu_parity() {
         let mut r_gpu = mk_run();
         let rep = crate::gpu::run_cone_ukl_hybrid_cached(&wave_cone, &mut r_gpu, &*jit, 1.0, &cache)
             .expect("wave gpu");
-        assert!(rep.gpu_rows > 0, "multi-root wave must run on GPU");
         assert_eq!(r_gpu.exit_rows("union_out"), r_cpu.exit_rows("union_out"), "multi-root wave parity");
+        if crate::gpu::gpu_available() {
+            assert!(rep.gpu_rows > 0, "multi-root wave must run on GPU");
+        }
     }
 
     // --- 2) Recursive SCC transitive closure with cycle + InSet filter via `run_cone_recursive_ukl` ---
@@ -4334,8 +4348,10 @@ fn ukl_cone_wave_multi_root_and_recursive_scc_gpu_parity() {
         let mut r_gpu = mk_run();
         let rep = crate::gpu::run_cone_ukl_hybrid_cached(&rec_cone, &mut r_gpu, &*jit, 1.0, &cache)
             .expect("rec gpu");
-        assert!(rep.gpu_launches >= 2, "recursive SCC must run seed + delta rounds on GPU: {rep:?}");
         assert_eq!(r_gpu.exit_rows("reach"), want, "recursive SCC GPU UKL parity mismatch");
+        if crate::gpu::gpu_available() {
+            assert!(rep.gpu_launches >= 2, "recursive SCC must run seed + delta rounds on GPU: {rep:?}");
+        }
     }
 
     // --- 3) Live `PlacementTracker` EWMA calibration + auto equilibrium split ---

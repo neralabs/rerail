@@ -62,7 +62,9 @@ fn bit_product_counts_and_pairs() {
         ks.push(Kernel::BitProduct { a, b, min: Some(rerail_blocks::vector![1; m].into()) });
     }
     let s = check(&ks);
-    assert_eq!(s.command_buffers, 1);
+    if gpu().is_some() {
+        assert_eq!(s.command_buffers, 1);
+    }
 }
 
 #[test]
@@ -77,7 +79,9 @@ fn count_table_counts_and_pairs() {
         }
     }
     let s = check(&ks);
-    assert_eq!(s.command_buffers, 1);
+    if gpu().is_some() {
+        assert_eq!(s.command_buffers, 1);
+    }
 }
 
 #[test]
@@ -130,7 +134,9 @@ fn pairs_past_the_first_buffer_are_rerun_exactly() {
         Kernel::CountTable { loff: rerail_blocks::vector![0, 3000].into(), left: rerail_blocks::vector![7; 3000].into(), roff: rerail_blocks::vector![0, 3000].into(), right: rerail_blocks::vector![7; 3000].into(), emit: true },
     ];
     let s = check(&ks);
-    assert_eq!(s.command_buffers, 2);
+    if gpu().is_some() {
+        assert_eq!(s.command_buffers, 2);
+    }
 }
 
 #[test]
@@ -149,13 +155,15 @@ fn a_mixed_batch_is_one_command_buffer_through_the_executor() {
         Kernel::Closure { n: 400, off: goff, dst: gdst },
     ];
     let s = check(&ks);
-    assert_eq!(s.command_buffers, 1);
-    let ex = Executor::with(vec![backend().unwrap()]);
-    let (done, report) = ex.run(Batch(ks.iter().cloned().map(Launch::new).collect())).unwrap();
-    assert_eq!(report.launches[Lane::Gpu.index()], ks.len());
-    for (d, k) in done.iter().zip(&ks) {
-        assert_eq!(d.lane, Lane::Gpu);
-        assert_eq!(d.out, rerail_accel::cpu::run(k));
+    if gpu().is_some() {
+        assert_eq!(s.command_buffers, 1);
+        let ex = Executor::with(vec![backend().unwrap()]);
+        let (done, report) = ex.run(Batch(ks.iter().cloned().map(Launch::new).collect())).unwrap();
+        assert_eq!(report.launches[Lane::Gpu.index()], ks.len());
+        for (d, k) in done.iter().zip(&ks) {
+            assert_eq!(d.lane, Lane::Gpu);
+            assert_eq!(d.out, rerail_accel::cpu::run(k));
+        }
     }
 }
 

@@ -3242,6 +3242,9 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
     fn metal_uses_one_command_buffer_and_one_packed_dispatch() {
+        if rerail_accel::gpu::shared::layer().is_none() {
+            return;
+        }
         use crate::code_rule_dsl::transducer::packed::{
             metal_execution_metrics, reset_metal_execution_metrics,
         };

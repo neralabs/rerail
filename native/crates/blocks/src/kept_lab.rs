@@ -61,11 +61,18 @@ fn rate() -> f64 {
 
 /// The process's CPU time so far, ns (every thread's: the packer's parallel work included).
 fn cpu() -> u64 {
-    // SAFETY: getrusage fills the struct it is given.
-    let mut u: libc::rusage = unsafe { core::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-    let t = |v: libc::timeval| v.tv_sec as u64 * 1_000_000_000 + v.tv_usec as u64 * 1000;
-    t(u.ru_utime) + t(u.ru_stime)
+    #[cfg(unix)]
+    {
+        // SAFETY: getrusage fills the struct it is given.
+        let mut u: libc::rusage = unsafe { core::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let t = |v: libc::timeval| v.tv_sec as u64 * 1_000_000_000 + v.tv_usec as u64 * 1000;
+        t(u.ru_utime) + t(u.ru_stime)
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 /// The process's instructions and cycles so far (every thread's; `proc_pid_rusage`'s `rusage_info_v4`), zeros

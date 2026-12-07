@@ -609,7 +609,9 @@ fn wildcard_and_missing_flags_preserve_native_node_meaning() {
             "JIT: {query}"
         );
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        if super::super::execution_shape::register_paths(&program.words).is_some() {
+        if rerail_accel::gpu::shared::layer().is_some()
+            && super::super::execution_shape::register_paths(&program.words).is_some()
+        {
             assert_eq!(
                 super::super::execute_with_backend(
                     ExecutionBackend::MetalJit,

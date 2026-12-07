@@ -12,6 +12,9 @@ fn production_entry_preserves_the_outer_budget_and_fails_past_it() {
     use ast_grep_core::tree_sitter::LanguageExt;
     use std::sync::Arc;
 
+    if rerail_accel::gpu::shared::layer().is_none() {
+        return;
+    }
     let _evaluation = LaunchScope::enter();
     // The outer evaluation's whole budget taken: the production entry's first launch is past it.
     for _ in 0..KERNEL_LAUNCH_LIMIT {

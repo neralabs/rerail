@@ -173,7 +173,7 @@ fn run_on(files: usize, n: usize, device: bool) -> Cost {
     let bound = device.then(|| crate::code_rule_dsl::logic::plan::placement::set_binding(crate::code_rule_dsl::logic::plan::placement::Binding::Always));
     crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", if device { Binding::Metal } else { Binding::Cpu }, 1 << 20).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     drop(bound);
-    if device {
+    if device && rerail_accel::gpu::shared::layer().is_some() {
         // Where each stratum ran (decision 0095): the run's strata the device's.
         let held = profile::merged();
         let (runs, on) = held.placements.values().fold((0, 0), |(r, o), p| (r + p.runs, o + p.on_gpu));

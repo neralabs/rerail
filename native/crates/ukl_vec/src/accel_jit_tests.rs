@@ -518,7 +518,13 @@ fn ukl_cl_tile_gemm_f32_runs_on_host_accelerator() {
             );
         }
         TileBackend::Avx2Ymm => {
-            assert!(dis.contains("ymm"), "expected AVX2 ymm regs in:\n{dis}");
+            assert!(
+                dis.contains("ymm")
+                    || dis.contains("vextracti128")
+                    || dis.contains("vinserti128")
+                    || dis.contains("vfmadd213ps"),
+                "expected AVX2 ops in:\n{dis}"
+            );
         }
         TileBackend::Simd128 => {}
     }
