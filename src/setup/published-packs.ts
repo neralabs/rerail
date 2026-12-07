@@ -10,7 +10,7 @@
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { PublishedRulePack, PublishedRulePackReader, PublishedRulePacks } from "../engine/catalog/rule-packs.js";
-import { PACKAGE_ROOT } from "../engine/package-root.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import type { PackDiscovery } from "./rule-pack-store.js";
 
 /** How long a list read from npm is shown before a person's read asks npm again. */
@@ -111,7 +111,7 @@ export function publishedPackReader(options: PublishedPackReaderOptions): Publis
 
 /** The compiled worker stays under dist/setup even when this module runs inside the daemon bundle. */
 function publishedPacksWorker(data: PublishedPacksWorkerData): Worker {
-  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, "dist/setup/published-packs-worker.js"), { workerData: data });
+  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, ENTRY_POINTS.publishedPacksWorker), { workerData: data });
   return new Worker(new URL("./published-packs-worker.ts", import.meta.url), { workerData: data, execArgv: ["--import", "tsx"] });
 }
 

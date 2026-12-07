@@ -42,7 +42,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
-import { PACKAGE_ROOT } from "../package-root.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
 import { openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "./database.js";
 import { RULE_PROVENANCE_STEP } from "./migrations.js";
 
@@ -432,7 +432,7 @@ function sayLeftAsItIs(path: string, auditIds: readonly string[]): void {
 
 /** The compiled worker stays under dist/engine/storage even when this module runs inside the daemon bundle. */
 function moveWorker(data: MoveWorkerData): Worker {
-  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, "dist/engine/storage/rule-provenance-move-worker.js"), { workerData: data });
+  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, ENTRY_POINTS.ruleProvenanceMoveWorker), { workerData: data });
   return new Worker(new URL("./rule-provenance-move-worker.ts", import.meta.url), { workerData: data, execArgv: ["--import", "tsx"] });
 }
 

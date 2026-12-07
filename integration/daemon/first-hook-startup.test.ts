@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,10 @@ const cli = resolve(ENTRY_POINTS.cli);
 const daemon = resolve(ENTRY_POINTS.daemon);
 const hookLauncher = resolve(ENTRY_POINTS.hookLauncher);
 const claudeHook = resolve(ENTRY_POINTS.claudeHook);
+
+test.each([ENTRY_POINTS.ruleProvenanceMoveWorker, ENTRY_POINTS.publishedPacksWorker])("the built daemon ships its worker at %s", async entry => {
+  expect((await stat(resolve(entry))).isFile()).toBe(true);
+});
 
 /** Records daemon file loads and parks any separate SQLite probe until the test releases it. */
 async function traceStartup(root: string) {

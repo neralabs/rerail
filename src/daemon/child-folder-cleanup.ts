@@ -2,14 +2,14 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
-import { PACKAGE_ROOT } from "../engine/package-root.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 
 function cleanupWorker(): Worker {
   if (import.meta.url.endsWith(".ts")) {
     return new Worker(new URL("./child-folder-cleanup-worker.ts", import.meta.url), { execArgv: ["--import", "tsx"] });
   }
   // The daemon bundle can live in dist/cli. The worker is compiled into dist/daemon.
-  return new Worker(join(PACKAGE_ROOT, "dist/daemon/child-folder-cleanup-worker.js"), { execArgv: [] });
+  return new Worker(join(PACKAGE_ROOT, ENTRY_POINTS.childFolderCleanupWorker), { execArgv: [] });
 }
 
 /** Remove abandoned child folders without waiting for the scan on the daemon's thread. */

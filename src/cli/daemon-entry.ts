@@ -48,8 +48,8 @@ if (!node.ok) {
 startGitWithoutCopying(loadNativeBinding);
 startGitInThread();
 
-// The Git startup test subscribes before the entry runs. It exercises the daemon's configured Git without importing
-// a second copy of the bundled code or starting another daemon.
+// test/engine/git-start.test.ts subscribes before the entry runs. It exercises the daemon's configured Git without
+// importing a second copy of the bundled code or starting another daemon.
 const configuredGit = channel("rerail:daemon:git");
 if (configuredGit.hasSubscribers) configuredGit.publish({ gitExecutable, gitHead, runGit, gitAsksEnded });
 
