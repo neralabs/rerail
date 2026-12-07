@@ -144,6 +144,7 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     const { core } = await journeyCandidate();
     if (predatesRelease(core, FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS)) context.skip(`the candidate (${core}) predates a checkout that waits for a person to accept it (first in ${FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS})`);
     const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+    expect(repositories, "the repositories the daemon lists before the second clone").toHaveLength(1);
     const repositoryKey = repositories[0]!.repositoryKey;
 
     // A second clone of the team's repository beside the first, with the same remote. No one runs `rerail start` in it.
@@ -167,6 +168,8 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     } finally {
       await before.stop();
     }
+    // An audit a candidate wrongly ran there records its findings when it ends, so the read waits for it.
+    await auditSettled(api(), "teammate-second-before");
     expect((await violations({ since: String(since) })).filter((each) => each.path?.endsWith("unaccepted.ts") === true), "findings of the write in the checkout no person accepted").toEqual([]);
 
     // The person accepts it, as `rerail start` there does: the checkout is the repository's, and its rules run there.

@@ -738,6 +738,23 @@ describe("the port block state", () => {
     expect(readdirSync(folder)).toEqual([]);
   });
 
+  // Two workers can both judge a `.break` a dead breaker's; by the time the second removes it, a live worker may hold a
+  // fresh one. So only the worker holding `.break.clear` clears it, and it judges the `.break` again first.
+  it("clears a dead breaker's break only as the one worker clearing it, leaving a live breaker's as it was", () => {
+    const folder = mkdtempSync(join(temporary, "lock-"));
+    const lock = join(folder, "lock");
+    writeFileSync(lock, "2147483646");
+    writeFileSync(`${lock}.break`, "2147483645");
+    writeFileSync(`${lock}.break.clear`, String(process.pid));
+    removeStale(lock);
+    expect(readdirSync(folder).sort(), "while another worker is clearing the break").toEqual(["lock", "lock.break", "lock.break.clear"]);
+    rmSync(`${lock}.break.clear`);
+    writeFileSync(`${lock}.break`, String(process.pid));
+    removeStale(lock);
+    expect(readdirSync(folder).sort(), "a live breaker's break, with nobody clearing").toEqual(["lock", "lock.break"]);
+    expect(readFileSync(`${lock}.break`, "utf8")).toBe(String(process.pid));
+  });
+
   it("refuses a state folder that is a symlink", async () => {
     const folder = stateFolder();
     rmSync(folder, { recursive: true, force: true });

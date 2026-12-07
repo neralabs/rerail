@@ -445,7 +445,8 @@ describe("journeys-nightly.yml", () => {
     expect(permissions).toEqual({ contents: "read" });
     for (const [id, job] of Object.entries(jobs)) if (id !== "track") expect(JSON.stringify(job.permissions ?? {}), id).not.toContain("write");
     const { track } = jobs;
-    expect(track.permissions).toEqual({ contents: "read", issues: "write" });
+    // `actions: read` lists the workflow's runs: an older night's re-run leaves the issue to the newer night.
+    expect(track.permissions).toEqual({ contents: "read", actions: "read", issues: "write" });
     expect(track.needs).toEqual(["version", "package", "journeys"]);
     expect(track.if).toBe("${{ !cancelled() && github.repository_owner == 'neralabs' && github.ref == 'refs/heads/main' }}");
     const step = track.steps.at(-1);

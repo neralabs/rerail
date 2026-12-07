@@ -8,6 +8,10 @@
 // The issue is the open one this workflow's token opened (github-actions[bot]) whose body holds MARKER. It gets no
 // assignee and no label: triage decides who takes it.
 //
+// Only the newest night writes. "Re-run failed jobs" on an older night tests that night's commit again, so once a
+// later run of the workflow has finished on the branch, an older run leaves the issue as it is: its pass would close
+// an issue the later failure keeps open, and its failure would report a commit main has moved past.
+//
 //   track --build <version> --commit <sha> --run-url <url> --package <result> --journeys <result>
 //         --results <folder> --jobs <job,...>
 //     <result> is the result of the run's build (package.yml) and of its journeys (journeys.yml): anything but
@@ -15,8 +19,8 @@
 //     cancelled. <folder> holds each job's `journeys-results-<job>` folder, read as the run summary reads them
 //     (summarizeRun in journeys-record.mjs).
 //
-// The GitHub API is called with GH_TOKEN (or GITHUB_TOKEN), which needs `issues: write`, for GITHUB_REPOSITORY, at
-// GITHUB_API_URL when set.
+// The GitHub API is called with GH_TOKEN (or GITHUB_TOKEN), which needs `issues: write` and `actions: read`, for
+// GITHUB_REPOSITORY, at GITHUB_API_URL when set. GITHUB_RUN_ID names this run.
 //
 //   node scripts/release/candidates/nightly-issue.mjs track --build "$BUILD" --commit "$GITHUB_SHA" --run-url "$RUN_URL" \
 //     --package "$PACKAGE" --journeys "$JOURNEYS" --results "$RUNNER_TEMP/results" --jobs scripted-linux,agent-linux
@@ -44,9 +48,11 @@ const ERROR_LENGTH = 300;
  * or a mention in a test's name or an error: `@scope/package` outside one would notify a team of that name.
  */
 function code(text) {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/gu)].map(([run]) => run.length));
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${"`".repeat(longest + 1)}${pad}${text}${pad}${"`".repeat(longest + 1)}`;
+  // One line: a blank line, which two line endings of any kind make, ends the paragraph and the span with it.
+  const line = text.replace(/[\r\n]/gu, " ");
+  const longest = Math.max(0, ...[...line.matchAll(/`+/gu)].map(([run]) => run.length));
+  const pad = line.startsWith("`") || line.endsWith("`") ? " " : "";
+  return `${"`".repeat(longest + 1)}${pad}${line}${pad}${"`".repeat(longest + 1)}`;
 }
 
 const shortened = (text) => (text.length > ERROR_LENGTH ? `${text.slice(0, ERROR_LENGTH)}…` : text);
@@ -82,9 +88,9 @@ function journeysFailed(night) {
   return ["", `${counts(night.run)} [Run](${night.runUrl})`, "", ...failureList(night.run)];
 }
 
-// The three texts below are everything the workflow writes on the issue. `night` is `{ build, commit, runUrl, outcome,
-// run }`: the build's version and commit, the run's address, what the night came to (nightOutcome) and the journeys'
-// results (summarizeRun). GitHub links the commit's full id, and shows its first seven characters.
+// The three texts below are everything the workflow writes on the issue. `night` is `{ build, commit, runUrl, runId,
+// outcome, run }`: the build's version and commit, the run's address and id, what the night came to (nightOutcome) and
+// the journeys' results (summarizeRun). GitHub links the commit's full id, and shows its first seven characters.
 
 /** The body of the issue the first failed night opens. */
 export function issueBody(night) {
@@ -131,8 +137,22 @@ async function openIssue(request) {
   return issues.find((issue) => issue.pull_request === undefined && issue.user?.login === BOT && String(issue.body ?? "").includes(MARKER));
 }
 
+/**
+ * A run of this run's workflow on its branch that is newer than it and has finished, or undefined. A re-run keeps its
+ * run's number, so a newer number is a later night's (or a later run someone started by hand). A newer run that was
+ * cancelled wrote nothing on the issue, and one still running will write when it ends.
+ */
+async function newerFinishedRun(request, runId) {
+  const run = await request("GET", `actions/runs/${runId}`);
+  const { workflow_runs: finished } = await request("GET", `actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&per_page=100`);
+  const newer = finished.find((other) => other.run_number > run.run_number && other.conclusion !== "cancelled" && other.conclusion !== "skipped");
+  return newer === undefined ? undefined : { newer: newer.run_number, own: run.run_number };
+}
+
 /** Opens, comments on or closes the tracking issue for `night`, and answers what it did. */
 export async function track(night, request) {
+  const later = await newerFinishedRun(request, night.runId);
+  if (later !== undefined) return `run ${later.newer} of this workflow has finished since this one (run ${later.own}) started, so its night is the newer one: the tracking issue is left as it is`;
   const issue = await openIssue(request);
   if (night.outcome === "passed") {
     if (issue === undefined) return "the journeys passed, and no tracking issue is open";
@@ -176,7 +196,9 @@ export async function main(argv, io = {}) {
     if (command !== "track") throw new UsageError(command === undefined ? "a command is required" : `unknown command ${command}`);
     const found = trackOptions(rest);
     const jobs = found.jobs.split(",").map((job) => job.trim()).filter((job) => job !== "");
-    const night = { build: found.build, commit: found.commit, runUrl: found["run-url"], outcome: nightOutcome(found.package, found.journeys), run: summarizeRun(resolve(resolved.cwd, found.results), jobs) };
+    const runId = resolved.env.GITHUB_RUN_ID;
+    if (!runId) throw new Error("GITHUB_RUN_ID must name this workflow run");
+    const night = { build: found.build, commit: found.commit, runUrl: found["run-url"], runId, outcome: nightOutcome(found.package, found.journeys), run: summarizeRun(resolve(resolved.cwd, found.results), jobs) };
     resolved.print(await track(night, github(resolved)));
     return 0;
   } catch (error) {

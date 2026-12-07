@@ -111,7 +111,8 @@ journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as 
 and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
 pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
 (`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it,
-and the first night that passes closes it. To test `main` again once a fix is merged:
+and the first night that passes closes it. A re-run of an older night, once a newer one has finished, leaves the issue
+as it is. To test `main` again once a fix is merged:
 
 ```bash
 gh workflow run journeys-nightly.yml --ref main

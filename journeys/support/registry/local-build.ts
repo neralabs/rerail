@@ -61,16 +61,31 @@ const NPMJS = "https://registry.npmjs.org";
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
 
 /**
- * The text of `file` packed in `tarball`, or undefined when it has none. tar runs in the tarball's folder and gets its
- * bare name: GNU tar, first on PATH in Git Bash on Windows, reads the `C:` of an absolute path as a remote host
- * (scripts/release/shrinkwrap-pack.mjs reads a tarball the same way).
+ * What tar prints for `tarball`: its list of files (`-tzf`), or the text of `member` (`-xzOf`). tar runs in the
+ * tarball's folder and gets its bare name: GNU tar, first on PATH in Git Bash on Windows, reads the `C:` of an absolute
+ * path as a remote host (scripts/release/shrinkwrap-pack.mjs reads a tarball the same way). A tarball tar cannot read
+ * throws.
  */
-function packedText(tarball: string, file: string): string | undefined {
+function tar(mode: "-tzf" | "-xzOf", tarball: string, member?: string): string {
   try {
-    return execFileSync("tar", ["-xzOf", basename(tarball), `package/${file}`], { cwd: dirname(tarball), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
-  } catch {
-    return undefined;
+    return execFileSync("tar", [mode, basename(tarball), ...(member === undefined ? [] : [member])], { cwd: dirname(tarball), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    const said = String((error as { stderr?: unknown }).stderr ?? "").trim() || (error instanceof Error ? error.message : String(error));
+    throw new Error(`${tarball} could not be read as a tarball: ${said}`);
   }
+}
+
+/** The files `tarball` packs, by their paths in it. */
+function packedFiles(tarball: string): Set<string> {
+  return new Set(tar("-tzf", tarball).split(/\r?\n/u).filter((path) => path !== ""));
+}
+
+/**
+ * The text of `file` in the package `tarball` packs, or undefined when it packs none, which `packed` (its files) says:
+ * a failure of tar's is never read as a missing file.
+ */
+function packedText(tarball: string, packed: Set<string>, file: string): string | undefined {
+  return packed.has(`package/${file}`) ? tar("-xzOf", tarball, `package/${file}`) : undefined;
 }
 
 /** The tarball's file name as npm names a published one: the package's name without its scope, and the version. */
@@ -84,17 +99,18 @@ export function tarballPath(built: Pick<BuildPackage, "name" | "version">): stri
 }
 
 /** The marks a registry sets on a version from what its tarball holds, which npm reads before fetching the tarball. */
-function publishMarks(tarball: string, scripts: Record<string, unknown>): Record<string, true> {
+function publishMarks(packed: Set<string>, scripts: Record<string, unknown>): Record<string, true> {
   return {
     // npm reads a dependency's shrinkwrap only when its registry marks the version so, and core's pins its engine packages.
-    ...(packedText(tarball, "npm-shrinkwrap.json") === undefined ? {} : { _hasShrinkwrap: true as const }),
+    ...(packed.has("package/npm-shrinkwrap.json") ? { _hasShrinkwrap: true as const } : {}),
     ...(INSTALL_SCRIPTS.some((script) => scripts[script] !== undefined) ? { hasInstallScript: true as const } : {}),
   };
 }
 
 /** One tarball of the build as a registry holds a published version, signed with `privateKey`. */
 function indexTarball(tarball: string, privateKey: KeyObject): BuildPackage {
-  const text = packedText(tarball, "package.json");
+  const files = packedFiles(tarball);
+  const text = packedText(tarball, files, "package.json");
   if (text === undefined) throw new Error(`${tarball} holds no package/package.json: it is not a tarball npm pack wrote`);
   const packed = JSON.parse(text) as { name: string; version: string; scripts?: Record<string, unknown> };
   const bytes = readFileSync(tarball);
@@ -103,7 +119,7 @@ function indexTarball(tarball: string, privateKey: KeyObject): BuildPackage {
   const manifest = {
     ...packed,
     _id: `${name}@${version}`,
-    ...publishMarks(tarball, packed.scripts ?? {}),
+    ...publishMarks(files, packed.scripts ?? {}),
     dist: {
       integrity,
       shasum: createHash("sha1").update(bytes).digest("hex"),

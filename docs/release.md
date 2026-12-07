@@ -356,8 +356,9 @@ promotion is refused unless the release journeys passed on what it would promote
   its promotion. The run packs `main` as a release is packed, at a version npm does not hold
   (`<core's next version>-main.g<commit>`), and publishes nothing: each journey's own registry serves the build beside
   npm's packages. It records no pass, so it never stands in for the gate above. A failure opens one issue, "Nightly
-  release journeys fail on main", which each later failing night comments on and the first passing night closes. Read
-  that issue, or the last nightly run's summary, before starting a release.
+  release journeys fail on main", which each later failing night comments on and the first passing night closes. Only
+  the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
+  or the last nightly run's summary, before starting a release.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the
