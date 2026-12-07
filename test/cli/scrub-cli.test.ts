@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { type FileHandle, mkdtemp, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,9 @@ import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js"
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+
+/** The writers of a session's records and their stores, which the runtime's index does not export. */
+const sessionRecords = await vi.importActual<typeof import("../../src/runtime/session-records.js")>("../../src/runtime/session-records.js");
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
 const erase = vi.hoisted(() => ({ failure: undefined as Error | undefined }));
@@ -1490,6 +1493,41 @@ describe("rerail scrub over each store of a session's records", () => {
         expect(readFileSync(file, "utf8")).toBe(text);
         expect(printed().slice(before)).toMatch(/\b0 held steer files across 1 checkout\b/u);
       }
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // tsc refuses a store made as a fresh literal or a spread, but one built by a cast or by Object.assign from a listed
+  // store passes it, and the command reads only the files of the stores SESSION_RECORD_STORES holds. Each store here
+  // writes its value as given, so a file written through it would keep the token after the command.
+  const asGiven = (value: unknown): unknown => value;
+  const notes = { folder: "held" as const, file: ".json.notes", noun: "notes file" };
+  const heldNotes = join("cursor-pending", `${sessionDigest}.json.notes`);
+  const unlisted: Array<[string, string, (file: string, token: string) => Promise<void>]> = [
+    ["a whole store built by Object.assign from a listed one", heldNotes, async (file, token) =>
+      await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, { note: `key ${token}` })],
+    ["a whole store built by a cast", heldNotes, async (file, token) =>
+      await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, { note: `key ${token}` })],
+    ["a line store built by Object.assign from the ledger", join(sessionDigest, "notes.jsonl"), async (file, token) =>
+      await sessionRecords.appendRecordLine(
+        Object.assign({}, sessionRecords.SESSION_LEDGER, { file: "notes.jsonl", noun: "notes file", form: asGiven }), file, { note: `key ${token}` },
+        { prefix: "", truncateTo: null },
+      )],
+    ["a fixed store built by a cast", heldNotes, async (file, token) =>
+      await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: `key ${token}` } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
+  ];
+
+  it.each(unlisted)("refuses to write through %s that SESSION_RECORD_STORES does not hold, so no secret lies where the command never reads", async (_how, relative, write) => {
+    const { sessions, token, live } = await scrubFixture();
+    try {
+      const file = join(sessions, relative);
+      const refused = await write(file, token).then(() => undefined, (error: unknown) => error);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(existsSync(file) ? readFileSync(file, "utf8") : "", "what the store's file holds after the command").not.toContain(token);
+      expect(String(refused)).toMatch(/\bnotes file \(.+\) is no store of SESSION_RECORD_STORES\b/u);
     } finally {
       live.$client.close();
     }
