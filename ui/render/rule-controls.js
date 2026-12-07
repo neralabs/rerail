@@ -40,13 +40,14 @@ function build() {
     h("div.crow", null, filters, h("span.grow"), sortCtl, slot),
     appliedLine);
   // One menu open at a time; a click outside, or Esc, closes it. Esc closes the open menu only, and gives the keyboard
-  // back to its name: it is heard before the page's own Esc (capture), which would close the sheet too.
+  // back to its name when the keyboard was in it: it is heard before the page's own Esc (capture), which would close
+  // the sheet too.
   document.addEventListener("click", e => { for (const m of menus) if (m.d.open && !m.d.contains(e.target)) m.d.open = false; });
   document.addEventListener("keydown", e => {
     const open = e.key === "Escape" ? menus.find(m => m.d.open && m.d.isConnected) : undefined;
     if (open === undefined) return;
     open.d.open = false;
-    open.d.querySelector("summary").focus();
+    if (open.d.contains(document.activeElement)) open.d.querySelector("summary").focus();
     e.stopPropagation();
   }, { capture: true });
   built = { root, search, wordX, box, menus, filters, sort, sortCtl, slot, appliedLine };

@@ -273,8 +273,10 @@ export function renderDashboardLanguagesModule(entries: readonly LanguageEntry[]
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Both are rendered before either is written: a language with no name writes neither.
   const entries = readLanguageRegistry();
-  writeFileSync(LANGUAGE_REGISTRY_MODULE_PATH, renderLanguageRegistryModule(entries));
-  writeFileSync(DASHBOARD_LANGUAGES_MODULE_PATH, renderDashboardLanguagesModule(entries));
+  const host = renderLanguageRegistryModule(entries), dashboard = renderDashboardLanguagesModule(entries);
+  writeFileSync(LANGUAGE_REGISTRY_MODULE_PATH, host);
+  writeFileSync(DASHBOARD_LANGUAGES_MODULE_PATH, dashboard);
   process.stdout.write(`Wrote ${LANGUAGE_REGISTRY_MODULE_PATH}\nWrote ${DASHBOARD_LANGUAGES_MODULE_PATH}\n`);
 }

@@ -26,6 +26,15 @@ test("a filter menu keeps the keyboard on the box ticked, and Esc closes the men
   await expect(page.locator("#content details.fmenu[open]")).toHaveCount(0);
   await expect(menu(page, "State").locator("summary")).toBeFocused();
   await expect(sheet(page)).toBeVisible();
+
+  // A menu left open while the keyboard went on to the sheet: Esc closes it and leaves the keyboard where it is.
+  await menu(page, "State").locator("summary").click();
+  const sheetSwitch = sheet(page).locator('[role="switch"]').first();
+  await sheetSwitch.focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#content details.fmenu[open]")).toHaveCount(0);
+  await expect(sheetSwitch).toBeFocused();
+  await expect(sheet(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet(page)).toBeHidden();
 });
