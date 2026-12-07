@@ -5,6 +5,7 @@ import { EventEmitter, once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { appendFileSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as fileSystem from "node:fs/promises";
 import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -543,6 +544,34 @@ describe("Rerail daemon control", () => {
       vi.useRealTimers();
     }
     expect(signals).toEqual([]);
+  });
+
+  it.each(["certificate", "private key"])("refuses a TLS %s when the opened input no longer matches the file checked", async input => {
+    const certFile = join(home, "cert.pem");
+    const keyFile = join(home, "key.pem");
+    await writeFile(certFile, "cert");
+    await writeFile(keyFile, "key", { mode: 0o600 });
+    const changed = input === "certificate" ? certFile : keyFile;
+    const handle = await open(changed, "r");
+    // The pathname looks like a regular file. Only the handle reports the changed file type.
+    const openedInfo = await handle.stat();
+    vi.spyOn(openedInfo, "isFIFO").mockReturnValue(true);
+    const openedStat = vi.spyOn(handle, "stat").mockResolvedValue(openedInfo);
+    const readOpened = vi.spyOn(handle, "readFile");
+    const actualOpen = fileSystem.open;
+    const openInput = vi.spyOn(fileSystem, "open").mockImplementation((path, ...args) =>
+      path === changed ? Promise.resolve(handle) : actualOpen(path, ...args));
+    try {
+      await expect(readTlsPem(certFile, keyFile, Object.assign(new EventEmitter(), { connected: true })))
+        .rejects.toThrow(expect.objectContaining({ message: expect.stringContaining(changed) }));
+      expect(openInput).toHaveBeenCalledWith(changed, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+      expect(readOpened).not.toHaveBeenCalled();
+    } finally {
+      openInput.mockRestore();
+      openedStat.mockRestore();
+      readOpened.mockRestore();
+      await handle.close();
+    }
   });
 
   describe.skipIf(process.platform === "win32")("a TLS FIFO the daemon reads in its start", () => {
