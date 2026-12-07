@@ -29,6 +29,6 @@ pub unsafe fn cache_open_open_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ie9696c2749219cbb(cx);
+		i2f511dee91f76644(cx);
 	}
 }

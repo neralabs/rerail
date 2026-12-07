@@ -33,6 +33,7 @@ mod stack;
 mod sub;
 mod unpack;
 mod wide;
+mod wide512;
 mod xor;
 
 use crate::dsl::{Feature, Inst, Mutability, OperandKind};
@@ -74,6 +75,7 @@ pub fn list() -> Vec<Inst> {
     all.extend(sub::list());
     all.extend(unpack::list());
     all.extend(wide::list());
+    all.extend(wide512::list());
     all.extend(xor::list());
 
     check_avx_alternates(&mut all);

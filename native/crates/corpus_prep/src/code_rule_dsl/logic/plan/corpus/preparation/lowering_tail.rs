@@ -262,15 +262,13 @@ impl ProgramPass for Unit {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
-        let b = w.derive()?;
+        let b = w.on()?;
         b.fields().declare(UNIT, &[("x", "int")]);
         b.fields().set_facts(UNIT, &[[crate::code_rule_dsl::logic::front::Value::Int(0)].into()]);
-        for rule in input.rules() {
-            if !lone.contains(&rule.id()) {
-                b.keep(&input, rule);
-                continue;
-            }
-            let mut rb = b.rule().source(rule.id()).head_from(&input, rule, rule.head()).atom(UNIT, &[T::Int(0)]);
+        for &id in &lone {
+            let Some(rule) = input.rule(id) else { continue };
+            b.remove(id);
+            let mut rb = b.rule().source(id).head_from(&input, rule, rule.head()).atom(UNIT, &[T::Int(0)]);
             for l in rule.body() {
                 rb = rb.lit(&input, rule, l);
             }
@@ -1646,6 +1644,43 @@ impl ProgramPass for SpanPatterns {
         }
         if patterns != was_patterns {
             w.on()?.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+        }
+        Ok(())
+    }
+}
+
+/// Fast path for `SpanPatterns` during module tailing when the module neither reads `rx_span` nor extends any
+/// relation of its scope's union: reuses the union's precomputed `rx_spans` and scans only `ast_match` readers
+/// instead of rebuilding `SpanProgram` over the entire library.
+pub struct SpanPatternsKnown {
+    pub rx_spans: BTreeSet<(crate::code_rule_dsl::logic::front::SpanIn, String)>,
+    pub ast_patterns: BTreeSet<String>,
+}
+
+impl ProgramPass for SpanPatternsKnown {
+    const NAME: &'static str = "span patterns";
+    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        let v = cx.v();
+        let (was_spans, was_patterns) = (v.rx_spans()?, v.ast_patterns()?);
+        let mut spans = was_spans.clone();
+        spans.extend(self.rx_spans.iter().cloned());
+        let mut patterns = was_patterns.clone();
+        patterns.extend(self.ast_patterns.iter().cloned());
+        if let Some(ast_rel) = v.rel("ast_match") {
+            for (_, a) in v.readers(ast_rel) {
+                if let Some(TermRef::Str(x)) = a.args().next() {
+                    patterns.insert(v.text(x).to_owned());
+                }
+            }
+        }
+        if spans != was_spans || patterns != was_patterns {
+            let head = w.on()?;
+            if spans != was_spans {
+                head.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::RxSpans(&spans));
+            }
+            if patterns != was_patterns {
+                head.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+            }
         }
         Ok(())
     }

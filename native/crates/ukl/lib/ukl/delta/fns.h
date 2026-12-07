@@ -2,6 +2,9 @@
 // evaluator of the whole table, its twin `rerail_delta_twins::functions` step for step, for every device. A function's
 // number and its signature are the twin's (`FN_*`, `FN_SIGS`: `<ukl/delta/layout.h>`).
 //
+// The pieces copied at many sites, or large, are calls (`UKL_LARGE`: `ft_char`, ...): forced inlining made the
+// wave module's functions large enough that ptxas took 115 s on it (`wave.uglykl`).
+//
 // A text argument is an atom's bytes, read where the atoms hold them (always UTF-8: the atoms hold `str`s). A text
 // result is made by `Fo`: counted (a `map` step's `count`: its length), written into the room the count gave (its
 // `write`), or compared as it is made with a bound result's text (a test): the same code all three times.
@@ -34,7 +37,7 @@ UKL_INLINE uint32_t ft_byte(Ft x, uint32_t k) { return (uint32_t)x.b[x.at + k]; 
 UKL_INLINE Ft ft_cut(Ft x, uint32_t a, uint32_t b) { return ft_of(x.b, x.at + a, b - a); }
 
 // The character at byte `*k` of `x` (its UTF-8 read), `*k` moved past it.
-UKL_INLINE uint32_t ft_char(Ft x, UKL_PRIVATE uint32_t* k) {
+UKL_LARGE uint32_t ft_char(Ft x, UKL_PRIVATE uint32_t* k) {
     uint32_t b0 = ft_byte(x, *k);
     if (b0 < 0x80u) { *k += 1u; return b0; }
     if (b0 < 0xE0u) { uint32_t c = (b0 & 0x1Fu) << 6 | (ft_byte(x, *k + 1u) & 0x3Fu); *k += 2u; return c; }

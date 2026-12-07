@@ -1576,6 +1576,53 @@ impl Source for Layered {
         }
         true
     }
+    fn lookup_values_at(&self, column: usize, value: i64, columns: &[usize], cursor: &mut super::super::ProbeCursor, each: &mut dyn FnMut(&[i64])) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let outer = each;
+        let each: &mut dyn FnMut(&[i64]) = &mut |v| { let _caller = _kind.paused(); outer(v) };
+        if self.values.admitted.load(Ordering::Acquire) == 0 {
+            return self.base.lookup_values_at(column, value, columns, cursor, each);
+        }
+        let all = self.values.parts.load();
+        let Some(p) = all.get(self.name.as_str()).filter(|p| p.total > 0) else {
+            return self.base.lookup_values_at(column, value, columns, cursor, each);
+        };
+        if columns.len() > 8 || !self.base.lookup_values_at(column, value, columns, cursor, each) {
+            return false;
+        }
+        if self.made.is_some() {
+            let width = self.width.max(1);
+            self.scanned(|s| {
+                let mut row = [0i64; 8];
+                for i in s.holding(0, column, value) {
+                    let r = s.row(i, width);
+                    for (o, &c) in row.iter_mut().zip(columns) {
+                        *o = r[c];
+                    }
+                    each(&row[..columns.len()]);
+                }
+            });
+            return true;
+        }
+        if p.list.is_empty() {
+            return true;
+        }
+        let docs = keyed(self.base.as_ref(), column);
+        let mut row = [0i64; 8];
+        let row = &mut row[..columns.len()];
+        p.of(value, docs, &|n| self.values.key_of(n), &mut |part| {
+            let mut pc = super::super::ProbeCursor::default();
+            if part.src.lookup_values_at(column, value, columns, &mut pc, each) {
+                return;
+            }
+            let rows = part.src.lookup(column, &[value]).unwrap_or_else(|| (0..part.src.len()).filter(|&r| part.src.value(r, column) == value).collect());
+            for r in rows {
+                part.src.row_at(r, columns, row);
+                each(row);
+            }
+        });
+        true
+    }
     /// The base's test; where the relation has parts that may hold the value, `None` (the matches are read).
     fn test_at(&self, column: usize, value: i64, columns: &[usize], want: &[i64], cursor: &mut super::super::ProbeCursor) -> Option<bool> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);

@@ -29,6 +29,6 @@ pub unsafe fn wave_head_clear_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i81a36cf3d713ccbd(cx);
+		i711a34887b034752(cx);
 	}
 }

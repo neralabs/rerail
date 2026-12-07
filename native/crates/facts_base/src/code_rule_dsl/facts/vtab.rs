@@ -551,6 +551,12 @@ pub trait Source: Send + Sync {
     fn lookup_read_at(&self, column: usize, value: i64, columns: &[usize], _cursor: &mut ProbeCursor, each: &mut dyn FnMut(usize, &[i64])) -> bool {
         self.lookup_read(column, value, columns, each)
     }
+    /// Like `lookup_read_at`, but delivers only column values without requiring materialized synthetic row IDs.
+    /// Sources with `made_on_lookup()` (such as `Within`) can stream values directly off the tape without locking
+    /// or allocating row tables.
+    fn lookup_values_at(&self, column: usize, value: i64, columns: &[usize], cursor: &mut ProbeCursor, each: &mut dyn FnMut(&[i64])) -> bool {
+        self.lookup_read_at(column, value, columns, cursor, &mut |_r, vals| each(vals))
+    }
     /// Whether some row with `value` in `column` has `want` in `columns` (a membership step's test, `exists`), read
     /// as `lookup_read_at` would find it, without a row or its values handed on: `None` where the source has no such
     /// test (the caller reads the matches instead).

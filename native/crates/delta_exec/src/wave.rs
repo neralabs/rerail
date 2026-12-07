@@ -42,11 +42,18 @@ pub static MAP: Signature = Signature::of(&crate::op::interfaces::WAVE_MAP, Para
 /// `head`: `count` (its candidates; a recheck's mark), `size` (the set's table, grown to them), `claim` (each row into
 /// the set, a counted row's signs summed), `settle` (a counted row's count before; the gain rule), `scan` (each
 /// output's places claimed in its runs, the counts' and the lost rows' among the candidates, grown to them), `write`.
-static HEAD_PHASES: [Phase; 6] = [
+static HEAD_PHASES: [Phase; 9] = [
     ph("count", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
     ph("size", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
     ph("claim", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
+    // A windowed group's state before (R14, S4c), from the stage's cache.
+    ph("groups", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
     ph("settle", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
+    // One item: the window laid out again when the step's groups and values need it, the cache grown to it.
+    ph("room", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
+    // A lane a group: its window's heap, in place in the room `room` laid out; its entries claimed in the cache's
+    // tables by atomic claims, their counts atomic adds.
+    ph("window", Found::Indirect, Across::Combine, Output::InPlace, &[]),
     ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
@@ -148,6 +155,8 @@ pub fn head_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) ->
         twin::H_SET => Vec::new(),
         twin::H_MAP => twin::map_facts(bytes),
         twin::H_CANDS => cands_rows(bytes, false),
+        // The stage's cache: its windows (R14, S4c), by their facts (its tables' layout its claims' order's).
+        twin::H_CACHE => rerail_delta_twins::window::facts(bytes),
         _ => runs_rows(bytes),
     }
 }
@@ -215,6 +224,9 @@ pub struct Scratch {
     /// The value room and its texts (R13: the values a run's functions made).
     pub vals: BlockId,
     pub texts: BlockId,
+    /// A cache for a run that keeps no window (R14, S4c): a cold run's, a single-file wave's, a delta's with no `min`
+    /// or `max` body (its head's cache slot, which none of them writes).
+    pub window: BlockId,
 }
 
 impl Scratch {
@@ -226,7 +238,8 @@ impl Scratch {
         let pick = dir.make_capped(kind::CONTROL, twin::PK_AT - BODY_AT + 64, 0, CANDS_RESERVE);
         let vals = dir.make_capped(kind::CONTROL, twin::VL_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
         let texts = dir.make_capped(kind::CONTROL, twin::VT_AT - BODY_AT + (4 << 10), 0, FRAME_RESERVE);
-        Self { frames: [a, b], ends, set, cands, map, pick, vals, texts }
+        let window = crate::cache::OpCache::new(dir).0;
+        Self { frames: [a, b], ends, set, cands, map, pick, vals, texts, window }
     }
 
     /// The directory's kept scratch blocks, taken for a run; made on the first.
@@ -262,6 +275,7 @@ impl Scratch {
             ("vals", self.vals),
             ("texts", self.texts),
             ("atoms", chains.atoms),
+            ("cache", self.window),
         ]
                 .into_iter()
                 .map(|(n, b)| (n.to_string(), b))
@@ -361,7 +375,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, crate::wave::Select::ALL)?;
     let s = Scratch::kept(dir);
-    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single, chains.answer.maps != 0).and_then(|p| {
+    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single, chains.answer.maps != 0, chains.answer.derives != 0).and_then(|p| {
         let named = s.named(chains, docs, lang, rels, &runs[..ports]);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
@@ -376,26 +390,42 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
 /// (each output's change from its before state). Its work is the operators' count of it (P1's counters: the rows its
 /// steps read, its probes, the rows it wrote). A refusal names why (the wave's `WHY`).
 #[allow(clippy::too_many_arguments)]
-pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], select: Select, cold: bool) -> Result<crate::contract::Work, String> {
+/// The relations block of a delta's rebuild (R14, S4c; `MODE_BUILD`): each input at its before state on both sides.
+pub fn before_rels(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], select: Select) -> Result<BlockId, String> {
+    let before: Vec<Bind> = rels.iter().map(|b| if b.out.is_none() { Bind { after: b.before, ..*b } } else { *b }).collect();
+    rels_block(dir, &before, shapes, select)
+}
+
+/// A delta whose chains have `min` or `max` bodies keeps their windows in `cache`, the stage's operator cache (opened:
+/// `CacheW::write`), and rebuilds them first from its inputs' before states when the cache did not hold the run's before
+/// (R14, S4c; `MODE_BUILD`).
+#[allow(clippy::too_many_arguments)]
+pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], select: Select, cold: bool, cache: Option<BlockId>) -> Result<crate::contract::Work, String> {
     let lang = crate::intern::language(ops, dir)?;
     let fix = fix_group(shapes)?;
     let rels_id = rels_block(dir, rels, shapes, select)?;
+    let derives = !cold && cache.is_some();
+    let rels0 = if derives { Some(before_rels(dir, rels, shapes, select)?) } else { None };
     let docs = crate::k0::empty_docs(dir)?;
     let s = Scratch::kept(dir);
     let cands = s.cands;
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }, chains.answer.maps != 0).and_then(|p| {
+    let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }, chains.answer.maps != 0, derives).and_then(|p| {
         let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
-        let named = s.named(chains, docs, lang, rels_id, &all);
+        let mut named = s.named(chains, docs, lang, rels_id, &all);
+        if let (Some(c), Some(r0)) = (cache, rels0) {
+            named.retain(|(n, _)| n != "cache");
+            named.extend([("cache".to_string(), c), ("rels0".to_string(), r0)]);
+        }
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
     // The candidates' header, the host's one read after the run: its refusal, and the run's work.
     let head = dir.words::<8>("a wave's candidates", cands, twin::CD_N_AT);
     s.keep(dir);
-    for b in [rels_id, docs].into_iter().chain(spare) {
+    for b in [rels_id, docs].into_iter().chain(rels0).chain(spare) {
         dir.release(b);
     }
     match (ran, head) {
@@ -425,9 +455,9 @@ pub enum Pass {
     Delta,
 }
 
-/// A wave's program's shape: its longest chain, its groups of outputs, its component's group, its pass and whether its
-/// chains have map steps.
-type Shape = (u32, usize, Option<u32>, Pass, bool);
+/// A wave's program's shape: its longest chain, its groups of outputs, its component's group, its pass, whether its
+/// chains have map steps and whether they have seeded body chains (a delta's rederive pass).
+type Shape = (u32, usize, Option<u32>, Pass, bool, bool);
 
 thread_local! {
     /// Each wave's program made, by its shape.
@@ -436,13 +466,13 @@ thread_local! {
 
 /// A wave's program (UglyCL, decision 0731; the *Δwave on UglyCL* page), made once for each shape (`text`) and
 /// checked against the wave's operations.
-pub fn program(longest: u32, groups: usize, fix: Option<u32>, pass: Pass, maps: bool) -> Result<Rc<crate::program::Program>, String> {
-    let key = (longest, groups, fix, pass, maps);
+pub fn program(longest: u32, groups: usize, fix: Option<u32>, pass: Pass, maps: bool, derives: bool) -> Result<Rc<crate::program::Program>, String> {
+    let key = (longest, groups, fix, pass, maps, derives);
     if let Some(p) = PROGRAMS.with(|m| m.borrow().get(&key).cloned()) {
         return Ok(p);
     }
     let (sigs, decl) = wave_ops();
-    let p = Rc::new(crate::program::Program::new(&text(longest, groups, fix, pass, maps), "wave", sigs, decl).map_err(|e| format!("the wave's program: {e}"))?);
+    let p = Rc::new(crate::program::Program::new(&text(longest, groups, fix, pass, maps, derives), "wave", sigs, decl).map_err(|e| format!("the wave's program: {e}"))?);
     PROGRAMS.with(|m| m.borrow_mut().insert(key, Rc::clone(&p)));
     Ok(p)
 }
@@ -472,35 +502,44 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 /// `fix`, its rounds (Δfix): a loop the device ends (the word `more`, which each `gate` writes), at most
 /// `MAX_ROUNDS` and one more, its last the gate's refusal past the depth limit. A program whose chains have map steps
 /// (`maps`) runs `map` at each position after the other frame operators, then `intern_made` over the texts it made.
-pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool) -> String {
+/// A delta whose chains have seeded body chains (`derives`: `min` or `max` aggregates, R14 S4c) keeps their windows in
+/// its stage's cache: it runs their rebuild first (`MODE_BUILD`, over `rels0`, the inputs' before states: nothing when
+/// the cache held the run's before), and its rederive pass after its rechecks (those chains over its rederive
+/// candidates, each group built again).
+pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool, derives: bool) -> String {
     let cold = run == Pass::Cold;
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
-    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms"].map(String::from).into();
+    let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms", "cache"].map(String::from).into();
+    let build = derives && run == Pass::Delta;
+    if build {
+        params.push("rels0".into());
+    }
     params.extend((0..groups).flat_map(runs));
     let mut t = format!("(define (wave {})\n", params.join(" "));
     if fix.is_some() {
         t.push_str("  (word more uint32_t #:init 1)\n");
     }
-    let wave = |p: u32, open: bool, mode: u32, group: u32| -> Vec<(&'static str, String)> {
-        vec![("p", p.to_string()), ("open", u32::from(open).to_string()), ("mode", mode.to_string()), ("group", group.to_string())]
+    let wave = |p: u32, open: u32, mode: u32, group: u32| -> Vec<(&'static str, String)> {
+        vec![("p", p.to_string()), ("open", open.to_string()), ("mode", mode.to_string()), ("group", group.to_string())]
     };
-    // `positions`, as text.
-    let pass = |t: &mut String, indent: usize, mode: u32, first: Option<Option<u32>>| {
+    // `positions`, as text: its relations block `rels` (a rebuild's, `rels0`), its seed's `open` (1: the run's first
+    // pass; 2: a pass after a rebuild, the run's work kept).
+    let pass = |t: &mut String, indent: usize, mode: u32, first: Option<Option<u32>>, rels: &str, open1: u32| {
         let (open, group) = match first {
-            Some(g) => (true, g.map_or(0, |g| g + 1)),
-            None => (false, 0),
+            Some(g) => (open1, g.map_or(0, |g| g + 1)),
+            None => (0, 0),
         };
-        call(t, indent, &SEED, &["chains", "docs", "f0", "cands", "ends", "pick", "vals", "texts"], &wave(0, open, mode, group));
+        call(t, indent, &SEED, &["chains", "docs", "f0", "cands", "ends", "pick", "vals", "texts", "cache"], &wave(0, open, mode, group));
         let g = fix.unwrap_or(0) as usize;
         let rg = runs(g);
         let frame = |t: &mut String, sig: &Signature, fin: &str, fout: &str, p: u32, open: bool| {
-            let mut slots: Vec<&str> = vec!["chains", fin, "docs", "lang", fout, "rels", "cands", "ends"];
+            let mut slots: Vec<&str> = vec!["chains", fin, "docs", "lang", fout, rels, "cands", "ends"];
             slots.extend(rg.iter().map(String::as_str));
             slots.extend(["map", "memo", "vals"]);
             if core::ptr::eq(sig, &MAP) {
                 slots.extend(["texts", "atoms"]);
             }
-            call(t, indent, sig, &slots, &wave(p, open, mode, g as u32));
+            call(t, indent, sig, &slots, &wave(p, u32::from(open), mode, g as u32));
         };
         let (mut fin, mut fout) = ("f0", "f1");
         for p in 0..longest {
@@ -519,8 +558,8 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool
             let rh = runs(h);
             let mut slots: Vec<&str> = vec!["chains", "ends", "docs", "lang", "set"];
             slots.extend(rh.iter().map(String::as_str));
-            slots.extend(["rels", "cands", "map", "vals"]);
-            call(t, indent, &HEAD, &slots, &wave(longest, false, mode, h as u32));
+            slots.extend([rels, "cands", "map", "vals", "cache"]);
+            call(t, indent, &HEAD, &slots, &wave(longest, 0, mode, h as u32));
         }
     };
     let gate = |t: &mut String, indent: usize, g: u32, mode: u32| {
@@ -535,22 +574,29 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool
         let mut slots: Vec<&str> = vec!["rels", "cands"];
         slots.extend(rg.iter().map(String::as_str));
         slots.push("map");
-        call(t, indent, &RETRACT, &slots, &wave(0, false, mode, g));
+        call(t, indent, &RETRACT, &slots, &wave(0, 0, mode, g));
     };
     if run == Pass::Single {
-        pass(&mut t, 2, twin::MODE_SINGLE, Some(None));
+        pass(&mut t, 2, twin::MODE_SINGLE, Some(None), "rels", 1);
         t.push_str(")\n");
         return t;
     }
-    pass(&mut t, 2, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Some(fix));
+    // A delta that keeps windows: their rebuild first, over the before states (nothing when its cache held them).
+    if build {
+        pass(&mut t, 2, twin::MODE_BUILD, Some(None), "rels0", 1);
+    }
+    pass(&mut t, 2, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Some(fix), "rels", if build { 2 } else { 1 });
     if !cold {
         // A delta's candidates rechecked (a run of rounds picks those outside its component first), then retracted.
         if let Some(g) = fix {
             gate(&mut t, 2, g, twin::MODE_RECHECK);
         }
-        pass(&mut t, 2, twin::MODE_RECHECK, None);
+        pass(&mut t, 2, twin::MODE_RECHECK, None, "rels", 0);
         for g in 0..groups {
             retract(&mut t, 2, g as u32, twin::MODE_RECHECK);
+        }
+        if build {
+            pass(&mut t, 2, twin::MODE_REDERIVE, None, "rels", 0);
         }
     }
     if let Some(g) = fix {
@@ -558,10 +604,10 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool
         // the phase), its check and its settling, its terms' start, its terms.
         t.push_str(&format!("  (loop #:most {} #:until (= more 0)\n", twin::MAX_ROUNDS + 1));
         gate(&mut t, 4, g, twin::MODE_LEVEL);
-        pass(&mut t, 4, twin::MODE_LEVEL, None);
+        pass(&mut t, 4, twin::MODE_LEVEL, None, "rels", 0);
         retract(&mut t, 4, g, twin::MODE_LEVEL);
         gate(&mut t, 4, g, twin::MODE_TERMS);
-        pass(&mut t, 4, twin::MODE_TERMS, None);
+        pass(&mut t, 4, twin::MODE_TERMS, None, "rels", 0);
         t.push_str("  )\n");
     }
     t.push_str(")\n");
@@ -596,6 +642,23 @@ impl crate::l1::Reader for Wave {
             return Ok(());
         }
         single_file(cx.ops, cx.dir, &self.chains, docs.first, self.lang, runs)
+    }
+}
+
+/// A cross-file wave's cache body (R14, S4c): its `min` and `max` bodies' windows (`rerail_delta_twins::window`), read
+/// by its head alone; none for a wave with no such body.
+pub struct Windows;
+
+impl crate::contract::CacheBody for Windows {
+    type Read<'a> = &'a [u8];
+    fn read(bytes: &[u8]) -> &[u8] {
+        bytes
+    }
+    /// Its header's facts, then its windows' (their tables' layout their claims' order's).
+    fn facts(bytes: &[u8]) -> Vec<Vec<i64>> {
+        let mut out = vec![crate::cache::header_facts(bytes)];
+        out.extend(rerail_delta_twins::window::facts(bytes));
+        out
     }
 }
 
@@ -661,7 +724,7 @@ impl<P: crate::contract::PortSet> Cross<P> {
 
 impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
     type Ports = P;
-    type Cache = ();
+    type Cache = Windows;
     const READS_STATES: bool = false;
 
     /// Its traces' patterns: its chain block's table, each port's relation by its symbol (the document set's port its
@@ -676,7 +739,7 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
         cx: &mut crate::contract::Cx<'_>,
         ins: &crate::contract::In<'_, P>,
         _: Option<&rerail_blocks::bistate::Bistate<rerail_blocks::relation::View<'_>>>,
-        _: &mut crate::contract::CacheW<()>,
+        cache: &mut crate::contract::CacheW<Windows>,
         out: &mut crate::contract::Out<P>,
         _: &mut crate::contract::Asks<P>,
     ) -> Result<crate::contract::Work, String> {
@@ -690,7 +753,9 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
         let (outs, shapes) = self.outputs(|k| out.kept(crate::contract::PortOut::new(k)))?;
         binds.extend(outs);
         let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
-        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.select, false)
+        // `min` and `max` bodies' windows: the stage's cache (R14, S4c), opened.
+        let cache = if self.chains.answer.derives != 0 { Some(cache.write(cx)?) } else { None };
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.select, false, cache)
     }
 
     fn run(&self, cx: &mut crate::contract::Cx<'_>, ins: &crate::contract::At<'_, P>, out: &mut crate::contract::Out<P>) -> Result<(), String> {
@@ -698,7 +763,7 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
         let (outs, shapes) = self.outputs(|_| None)?;
         binds.extend(outs);
         let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
-        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.select, true).map(|_| ())
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.select, true, None).map(|_| ())
     }
 }
 

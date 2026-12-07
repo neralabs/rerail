@@ -298,14 +298,15 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
     for e in empties {
         dir.release(e);
     }
-    // The counters, eight words read alone: rules and chains, longest and refused, why and module, rule and patterns,
-    // the patterns' table, the directory and end, widest and single, the list and unported. A refused launch is over
-    // with them written (`finish`): its refusal is named from them.
+    // The counters, sixteen words read at once: rules and chains, longest and refused, why and module, rule and
+    // patterns, the patterns' table, the directory and end, widest and single, the list and unported, then the maps
+    // (the twelfth's high word) and the seeded body chains (the sixteenth's low word). A refused launch is over with
+    // them written (`finish`): its refusal is named from them.
     let read = (|| {
         const { assert!(twin::CH_RULES_AT.is_multiple_of(8) && twin::CH_PATTERNS_AT == twin::CH_RULES_AT + 28 && twin::CH_UNPORTED_AT == twin::CH_RULES_AT + 60) };
         const { assert!(twin::CH_PCAP_AT == twin::CH_RULES_AT + 32 && twin::CH_PTABLE_AT == twin::CH_PCAP_AT + 4) };
-        const { assert!(twin::CH_MAPS_AT == twin::CH_RULES_AT + 92) };
-        let [rc, lr, wm, rp, pt, _, ws, lu, _, _, _, rm] = dir.words::<12>("chains", ch, twin::CH_RULES_AT)?;
+        const { assert!(twin::CH_MAPS_AT == twin::CH_RULES_AT + 92 && twin::CH_DERIVES_AT == twin::CH_RULES_AT + 120) };
+        let [rc, lr, wm, rp, pt, _, ws, lu, _, _, _, rm, _, _, _, rd] = dir.words::<16>("chains", ch, twin::CH_RULES_AT)?;
         let lo = |x: u64| x as u32;
         let hi = |x: u64| (x >> 32) as u32;
         let why = lo(wm);
@@ -318,6 +319,7 @@ pub fn chains(ops: &Runner, dir: &mut Directory, heads: &[Option<BlockId>; RELAT
             single: hi(ws),
             unported: hi(lu),
             maps: hi(rm),
+            derives: lo(rd),
         };
         match (answer.first, ran) {
             (Some((m, r, why)), _) => Err(format!("chains refused: module {m} rule {r}: {why} ({} rules refused)", answer.refused)),

@@ -1250,10 +1250,15 @@ pub fn lower_planned_module(key: &str, files: &str, scope: &str, reached: &str) 
         eprintln!("rerail: phase 0 lowers module {key}: {}", files.lines().collect::<Vec<_>>().join(", "));
     }
     let _s = crate::code_rule_dsl::logic::profile::span(|| "a module lowered for phase 0's plan".to_owned());
-    let scope: Vec<lower::Module> = scope.split(',').filter(|s| !s.is_empty()).map(|s| planned_key(s).and_then(made_module).map(|(m, _)| m).ok_or_else(|| Error::Syntax(format!("module {key}: its scope's module {s} is not lowered")))).collect::<Result<_, _>>()?;
+    let scope_keys: Vec<String> = scope.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let seeds = cached_planned_seeds(&scope_keys, || {
+        scope_keys
+            .iter()
+            .map(|s| planned_key(s).and_then(made_module).map(|(m, _)| m).ok_or_else(|| Error::Syntax(format!("module {key}: its scope's module {s} is not lowered"))))
+            .collect()
+    })?;
     let own = module_statements(files, reached)?;
-    let refs: Vec<&lower::Module> = scope.iter().collect();
-    let m = lower::lower_module_in_written(own, &refs).map_err(|e| match e {
+    let m = lower::lower_module_seeded_written(own, &seeds).map_err(|e| match e {
         Error::Syntax(m) => Error::Syntax(format!("{}: {m}", files.lines().next().unwrap_or_default())),
         e => e,
     })?;
@@ -1304,11 +1309,28 @@ pub fn tail_planned_module(tail: &str, key: &str, files: &str, scope: &str, reac
     lower_planned_module(key, files, scope, reached)?;
     let made = |key: &str| planned_key(key).and_then(made_module).map(|(m, _)| m);
     let m = made(key).ok_or_else(|| Error::Syntax(format!("module {key}: lowered, and not held")))?;
-    let tails: Vec<lower::Module> = scope_tails.split(',').filter(|s| !s.is_empty()).map(|s| planned_tail_key(s).and_then(made_module).map(|(m, _)| m).ok_or_else(|| Error::Syntax(format!("module {key}: its scope's tail {s} is not made")))).collect::<Result<_, _>>()?;
-    // Its scope's modules as lowered, in link order: by rank, then name, as a library's link orders them (a link reads
-    // `docof`'s type from the last module that declares it).
-    let lowered: Vec<lower::Module> = linked.split(',').filter(|s| !s.is_empty()).map(|s| made(s).ok_or_else(|| Error::Syntax(format!("module {key}: its scope's module {s} is not lowered")))).collect::<Result<_, _>>()?;
-    let m = tail_module(&lowered, &tails, m).map_err(|e| match e {
+    let linked_keys: Vec<String> = linked.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let tail_keys: Vec<String> = scope_tails.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let scope_base = cached_tail_scope(&linked_keys, || {
+        // Its scope's modules as lowered, in link order: by rank, then name, as a library's link orders them (a link reads
+        // `docof`'s type from the last module that declares it).
+        linked_keys
+            .iter()
+            .map(|s| made(s).ok_or_else(|| Error::Syntax(format!("module {key}: its scope's module {s} is not lowered"))))
+            .collect()
+    })?;
+    let tail_union = cached_tail_union(&tail_keys, || {
+        tail_keys
+            .iter()
+            .map(|s| {
+                planned_tail_key(s)
+                    .and_then(made_module)
+                    .map(|(m, _)| m)
+                    .ok_or_else(|| Error::Syntax(format!("module {key}: its scope's tail {s} is not made")))
+            })
+            .collect()
+    })?;
+    let m = tail_module_with_bases(&scope_base, &tail_union, m).map_err(|e| match e {
         Error::Syntax(m) => Error::Syntax(format!("{}: its tail: {m}", files.lines().next().unwrap_or_default())),
         e => e,
     })?;
@@ -1492,10 +1514,14 @@ pub(in crate::code_rule_dsl) fn keep_graph_facts(store: Option<&crate::content_s
     if graphs.is_empty() {
         return;
     }
-    for (key, facts) in &graphs {
-        let holder = crate::content_store::HashKey::sha256(graph_holder(key).as_bytes()).sha256_bytes().expect("a sha256 key");
-        GRAPHS.put(store, graph_part(key), holder, None, facts);
-    }
+    let entries: Vec<(i64, [u8; 32], Option<[u8; 32]>, &crate::code_rule_dsl::logic::program_facts::Facts)> = graphs
+        .iter()
+        .map(|(key, facts)| {
+            let holder = crate::content_store::HashKey::sha256(graph_holder(key).as_bytes()).sha256_bytes().expect("a sha256 key");
+            (graph_part(key), holder, None, facts)
+        })
+        .collect();
+    GRAPHS.put_many(store, &entries);
     // The keys the body, the holders' texts the pieces, in the same order.
     fn apply(cx: &crate::content_store::record::Apply<'_>, body: crate::content_store::record::codec::Body) -> crate::content_store::StoreResult<()> {
         let keys: Vec<crate::content_store::HashKey> = crate::content_store::record::codec::from_body(WHAT, body)?;
@@ -1853,6 +1879,18 @@ pub struct Tailed {
 /// library's modules having checked the others; and the steps after the downward ones run over what changed alone
 /// (E16): the link's modules' tails ran them, so their last run left the link as it was (`Pipeline::left_as_is`).
 pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, declared: bool, lowered: lower::Lowered, library: Option<&Library>, steps: &[TailStep], own: Option<&std::collections::BTreeSet<String>>) -> Result<Tailed, Error> {
+    tail_steps_in_checked(start, declared, lowered, library, steps, own, None)
+}
+
+fn tail_steps_in_checked(
+    start: std::sync::Arc<super::program_image::Version>,
+    declared: bool,
+    lowered: lower::Lowered,
+    library: Option<&Library>,
+    steps: &[TailStep],
+    own: Option<&std::collections::BTreeSet<String>>,
+    checked_union: Option<(&TailUnionBase, &super::program_image::Version)>,
+) -> Result<Tailed, Error> {
     use super::program_image::manager::Pipeline;
     use super::plan::corpus::preparation::{DropRepeated, lowering_tail, on_request::SourcesOnRequest};
     let lower::Lowered { sets, rewritten, docof_of_locs, findings, three, modal, .. } = lowered;
@@ -1906,7 +1944,23 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                     p.program(&mut lowering_tail::CoreDecls { docof_of_locs });
                 }
                 TailStep::SpanPatterns => {
-                    p.program(&mut lowering_tail::SpanPatterns { library: library.map(|l| (l.spans(), l.version.digest())) });
+                    let known = match checked_union {
+                        Some((u, _)) if u.non_empty => {
+                            let v = p.current().map_err(Error::Syntax)?;
+                            let own_reads_rx = v.rel("rx_span").is_some_and(|rx| v.readers(rx).any(|(r, _)| !u.holds_rule(r.hash(), v.rel_name(r.head().rel()))));
+                            let extends_union = v.rules().any(|r| {
+                                let h = v.rel_name(r.head().rel());
+                                !u.holds_rule(r.hash(), h) && u.decls.contains_key(h)
+                            });
+                            (!own_reads_rx && !extends_union).then_some(u)
+                        }
+                        _ => None,
+                    };
+                    if let Some(u) = known {
+                        p.program(&mut lowering_tail::SpanPatternsKnown { rx_spans: u.rx_spans.clone(), ast_patterns: u.ast_patterns.clone() });
+                    } else {
+                        p.program(&mut lowering_tail::SpanPatterns { library: library.map(|l| (l.spans(), l.version.digest())) });
+                    }
                 }
                 TailStep::GrammarNames => {
                     p.program(&mut lowering_tail::GrammarNames);
@@ -1953,7 +2007,22 @@ pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, decla
                     let v = p.current().map_err(Error::Syntax)?;
                     match &touched {
                         Some(touched) => super::front::finish_checks_within(v, touched)?,
-                        None => super::front::finish_checks_given(v, library.map(|l| &*l.version))?,
+                        None => match checked_union {
+                            Some((u, own_v)) if u.union_checked => {
+                                let mut changed = std::collections::BTreeSet::new();
+                                for r in v.rules() {
+                                    let head = v.rel_name(r.head().rel());
+                                    if !u.holds_rule(r.hash(), head) {
+                                        changed.insert(head.to_owned());
+                                    }
+                                }
+                                for d in own_v.decls() {
+                                    changed.insert(own_v.text(d.name()).to_owned());
+                                }
+                                super::front::finish_checks_within(v, &changed)?;
+                            }
+                            _ => super::front::finish_checks_given(v, library.map(|l| &*l.version))?,
+                        },
                     }
                 }
                 TailStep::AggregateDemand => {
@@ -2088,30 +2157,152 @@ pub fn program_steps() -> Vec<TailStep> {
 /// (`BuiltinsOut` derives `within`, which a context reads as a view), so steps run again over it meet a program the
 /// whole never shows them. E12: the parts' union is the whole library's tail. Its parts (`Module::parts`) are `m`'s:
 /// a program lowers its own module against its scope's lowered modules, not their tails.
+/// Precomputed index of a scope's tailed modules' union (`tail_module_with_bases`), cached per unique scope tail set
+/// so tailing hundreds of rules sharing one include scope links and indexes the library tails once instead of per rule.
+struct TailUnionBase {
+    held: rustc_hash::FxHashMap<u64, Vec<String>>,
+    decls: rustc_hash::FxHashMap<String, Vec<(String, String)>>,
+    facts: rustc_hash::FxHashSet<String>,
+    inputs: rustc_hash::FxHashSet<String>,
+    outputs: rustc_hash::FxHashSet<String>,
+    held_about: crate::code_rule_dsl::logic::program_facts::Facts,
+    held_about_sets: rustc_hash::FxHashMap<String, std::collections::HashSet<crate::code_rule_dsl::logic::front::List<crate::code_rule_dsl::logic::front::Value>>>,
+    settings_counts: std::collections::HashMap<(String, String), usize>,
+    rx_spans: BTreeSet<(super::front::SpanIn, String)>,
+    ast_patterns: BTreeSet<String>,
+    non_empty: bool,
+    union_checked: bool,
+}
+
+impl TailUnionBase {
+    fn from_version(union: std::sync::Arc<super::program_image::Version>, non_empty: bool) -> Self {
+        use super::program_image::fields::ProgramFields;
+        let mut held: rustc_hash::FxHashMap<u64, Vec<String>> = rustc_hash::FxHashMap::default();
+        for r in union.rules() {
+            let head = union.rel_name(r.head().rel());
+            let entry = held.entry(r.hash()).or_default();
+            if !entry.iter().any(|h| h == head) {
+                entry.push(head.to_owned());
+            }
+        }
+        let mut decls: rustc_hash::FxHashMap<String, Vec<(String, String)>> = rustc_hash::FxHashMap::default();
+        for d in union.decls() {
+            let rel = union.text(d.name()).to_owned();
+            let cols = d.cols().map(|(c, t)| (union.text(c).to_owned(), union.text(t).to_owned())).collect();
+            decls.insert(rel, cols);
+        }
+        let facts: rustc_hash::FxHashSet<String> = ProgramFields::fact_names(&*union).into_iter().collect();
+        let inputs: rustc_hash::FxHashSet<String> = ProgramFields::input_names(&*union).into_iter().collect();
+        let outputs: rustc_hash::FxHashSet<String> = ProgramFields::output_names(&*union).into_iter().collect();
+        let program = |r: &str| !r.starts_with("module_");
+        let held_about = union.about_kept(&program);
+        let mut held_about_sets = rustc_hash::FxHashMap::default();
+        for (name, there) in &held_about {
+            if there.len() > 8 {
+                held_about_sets.insert(name.clone(), there.iter().cloned().collect());
+            }
+        }
+        let mut settings_counts: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+        for s in ProgramFields::settings(&*union) {
+            *settings_counts.entry(s).or_insert(0) += 1;
+        }
+        let rx_spans = union.rx_spans().unwrap_or_default();
+        let ast_patterns = union.ast_patterns().unwrap_or_default();
+        // Check the union of `tails` once: any SCC wholly inside `union` is then known valid for every module tailed
+        // over it, so `TailStep::Checks` only needs `finish_checks_within` on relations changed relative to `held`.
+        let union_checked = non_empty && super::front::finish_checks_given(&union, None).is_ok();
+        Self { held, decls, facts, inputs, outputs, held_about, held_about_sets, settings_counts, rx_spans, ast_patterns, non_empty, union_checked }
+    }
+
+    fn from_tails(tails: &[lower::Module]) -> Result<Self, Error> {
+        if tails.is_empty() {
+            let empty = super::program_image::Builder::base().base_version().map_err(Error::Syntax)?;
+            Ok(Self::from_version(empty, false))
+        } else {
+            let union = lower::link_library(tails.to_vec())?.with(None)?.version;
+            Ok(Self::from_version(union, true))
+        }
+    }
+
+    fn holds_rule(&self, hash: u64, head: &str) -> bool {
+        self.held.get(&hash).is_some_and(|hs| hs.iter().any(|h| h == head))
+    }
+}
+
+type KeyedSlot<V> = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<V>>>>;
+
+fn get_or_build_keyed<V>(
+    map: &std::sync::Mutex<std::collections::HashMap<(Option<PathBuf>, Vec<String>), KeyedSlot<V>>>,
+    key: (Option<PathBuf>, Vec<String>),
+    build: impl FnOnce() -> Result<V, Error>,
+) -> Result<std::sync::Arc<V>, Error> {
+    let slot = {
+        let mut g = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::sync::Arc::clone(g.entry(key).or_default())
+    };
+    let mut guard = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(hit) = guard.as_ref() {
+        return Ok(std::sync::Arc::clone(hit));
+    }
+    let built = std::sync::Arc::new(build()?);
+    *guard = Some(std::sync::Arc::clone(&built));
+    Ok(built)
+}
+
+#[derive(Default)]
+struct PlannedSeeds(std::sync::Mutex<std::collections::HashMap<(Option<PathBuf>, Vec<String>), KeyedSlot<lower::Seeds>>>);
+
+fn cached_planned_seeds(keys: &[String], load: impl FnOnce() -> Result<Vec<lower::Module>, Error>) -> Result<std::sync::Arc<lower::Seeds>, Error> {
+    let held = crate::code_rule_dsl::logic::profile::shared::<PlannedSeeds>();
+    get_or_build_keyed(&held.0, (image_store_path(), keys.to_vec()), || {
+        let mods = load()?;
+        let refs: Vec<&lower::Module> = mods.iter().collect();
+        Ok(lower::seeds(&refs))
+    })
+}
+
+#[derive(Default)]
+struct TailScopeBases(std::sync::Mutex<std::collections::HashMap<(Option<PathBuf>, Vec<String>), KeyedSlot<lower::LinkedLibrary>>>);
+
+#[derive(Default)]
+struct TailUnionBases(std::sync::Mutex<std::collections::HashMap<(Option<PathBuf>, Vec<String>), KeyedSlot<TailUnionBase>>>);
+
+fn cached_tail_scope(keys: &[String], load: impl FnOnce() -> Result<Vec<lower::Module>, Error>) -> Result<std::sync::Arc<lower::LinkedLibrary>, Error> {
+    let held = crate::code_rule_dsl::logic::profile::shared::<TailScopeBases>();
+    get_or_build_keyed(&held.0, (image_store_path(), keys.to_vec()), || lower::link_library(load()?))
+}
+
+fn cached_tail_union(keys: &[String], load: impl FnOnce() -> Result<Vec<lower::Module>, Error>) -> Result<std::sync::Arc<TailUnionBase>, Error> {
+    let held = crate::code_rule_dsl::logic::profile::shared::<TailUnionBases>();
+    get_or_build_keyed(&held.0, (image_store_path(), keys.to_vec()), || TailUnionBase::from_tails(&load()?))
+}
+
 pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::Module) -> Result<lower::Module, Error> {
+    let scope_base = lower::link_library(scope.to_vec())?;
+    let tail_union = TailUnionBase::from_tails(tails)?;
+    tail_module_with_bases(&scope_base, &tail_union, m)
+}
+
+fn tail_module_with_bases(scope_base: &lower::LinkedLibrary, tail_union: &TailUnionBase, m: lower::Module) -> Result<lower::Module, Error> {
     use super::program_image::fields::ProgramFields;
     let _s = crate::code_rule_dsl::logic::profile::span(|| "a module's tail (decision 0639 §6a)".to_owned());
     let parts = m.parts();
     let own = std::sync::Arc::clone(m.version());
-    let mut modules = scope.to_vec();
-    modules.push(m);
-    let linked = lower::link_library(modules)?.with(None)?;
+    let linked = scope_base.with(Some(m))?;
     let lowered = std::sync::Arc::clone(&linked.version);
-    let v = tail_steps(linked.version, false, linked.lowered, None, &module_steps())?;
+    let v = tail_steps_in_checked(linked.version, false, linked.lowered, None, &module_steps(), None, Some((tail_union, &own)))?.version;
     // core.rerail's declaration of a relation the link reads and no module of it declares, an input (`CoreDecls`): the
     // program's to make, where no module of it declares the relation (a reader may, `typing/calls.rerail`'s `docof`
     // and `env`), so the tail keeps it for its own steps and states none (`program_steps` runs `CoreDecls` first). One
     // `node` projects (`kind`, `docof`) the module derives, and states.
     let inputs_now_vec = ProgramFields::input_names(&*v);
-    let inputs_now: std::collections::HashSet<&str> = inputs_now_vec.iter().map(String::as_str).collect();
+    let inputs_now: rustc_hash::FxHashSet<&str> = inputs_now_vec.iter().map(String::as_str).collect();
     let fallback = |rel: &str| lower::core::is_core(rel) && !ProgramFields::declares(&*lowered, rel) && inputs_now.contains(rel);
-    let union = if tails.is_empty() { super::program_image::Builder::base().base_version().map_err(Error::Syntax)? } else { lower::link_library(tails.to_vec())?.with(None)?.version };
     let helpers: BTreeSet<&str> = parts.helpers.iter().map(String::as_str).collect();
-    let held: std::collections::HashSet<(u64, &str)> = union.rules().map(|r| (r.hash(), union.rel_name(r.head().rel()))).collect();
     let mut b = super::program_image::Builder::base();
     for r in v.rules() {
         let head = v.rel_name(r.head().rel());
-        if helpers.contains(head) || !held.contains(&(r.hash(), head)) {
+        if helpers.contains(head) || !tail_union.holds_rule(r.hash(), head) {
             b.copy(&v, r);
         }
     }
@@ -2120,9 +2311,9 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
         if fallback(rel) {
             continue;
         }
-        let same_as_union = union.decl_of(rel).is_some_and(|ud| {
-            ud.cols()
-                .map(|(c, t)| (union.text(c), union.text(t)))
+        let same_as_union = tail_union.decls.get(rel).is_some_and(|ud| {
+            ud.iter()
+                .map(|(c, t)| (c.as_str(), t.as_str()))
                 .eq(d.cols().map(|(c, t)| (v.text(c), v.text(t))))
         });
         if own.decl_of(rel).is_some() || !same_as_union {
@@ -2131,35 +2322,27 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
         }
     }
     for rel in ProgramFields::fact_names(&*v) {
-        if ProgramFields::states_facts(&*own, &rel) || !ProgramFields::states_facts(&*union, &rel) {
+        if ProgramFields::states_facts(&*own, &rel) || !tail_union.facts.contains(rel.as_str()) {
             b.fields().set_facts(&rel, &ProgramFields::fact_rows(&*v, &rel));
         }
     }
-    let inputs_u = ProgramFields::input_names(&*union);
-    let outputs_u = ProgramFields::output_names(&*union);
-    let inputs: std::collections::HashSet<&str> = inputs_u.iter().map(String::as_str).collect();
-    let outputs: std::collections::HashSet<&str> = outputs_u.iter().map(String::as_str).collect();
     for rel in &inputs_now_vec {
-        if !inputs.contains(rel.as_str()) && !fallback(rel) {
+        if !tail_union.inputs.contains(rel.as_str()) && !fallback(rel) {
             b.fields().add_input(rel);
         }
     }
     for rel in ProgramFields::output_names(&*v) {
-        if !outputs.contains(rel.as_str()) {
+        if !tail_union.outputs.contains(rel.as_str()) {
             b.fields().add_output(&rel);
         }
     }
     let program = |r: &str| !r.starts_with("module_");
-    let held_about = union.about_kept(&program);
     let mut about = v.about_kept(&program);
     for (name, rows) in about.iter_mut() {
-        if let Some(there) = held_about.get(name) {
-            if there.len() > 8 {
-                let set: std::collections::HashSet<_> = there.iter().collect();
-                rows.retain(|row| !set.contains(row));
-            } else {
-                rows.retain(|row| !there.contains(row));
-            }
+        if let Some(set) = tail_union.held_about_sets.get(name) {
+            rows.retain(|row| !set.contains(row));
+        } else if let Some(there) = tail_union.held_about.get(name) {
+            rows.retain(|row| !there.contains(row));
         }
     }
     // Settings are a list, each row with its place in it (`setting(k, key, text)`), and the place depends on the
@@ -2169,10 +2352,7 @@ pub fn tail_module(scope: &[lower::Module], tails: &[lower::Module], m: lower::M
     about.remove("setting");
     about.retain(|_, rows| !rows.is_empty());
     b.fields().set_about(&about);
-    let mut there: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
-    for s in ProgramFields::settings(&*union) {
-        *there.entry(s).or_insert(0) += 1;
-    }
+    let mut there = tail_union.settings_counts.clone();
     let beyond: Vec<(String, String)> = ProgramFields::settings(&*v)
         .into_iter()
         .filter(|s| match there.get_mut(s) {
@@ -2447,37 +2627,56 @@ fn plan_of(g: &super::plan::corpus::phase0::Graph) -> Result<Vec<PlannedModule>,
 /// linked after them (decision 0639): the program `lower_statements_version` makes of them all, its library's walk
 /// made once.
 fn linked_from_plan(plan: &[PlannedModule], own: Statements) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
-    let modules: Vec<lower::Module> = {
+    let scope_keys: Vec<String> = plan.iter().map(|m| m.key.clone()).collect();
+    let mut loaded_modules: Option<Vec<lower::Module>> = None;
+    let load_modules = |slot: &mut Option<Vec<lower::Module>>| -> Result<Vec<lower::Module>, Error> {
+        if let Some(m) = slot.as_ref() {
+            return Ok(m.clone());
+        }
         let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's modules, from their images".into());
-        plan.iter().map(PlannedModule::module).collect::<Result<_, _>>()?
+        let mods: Vec<lower::Module> = plan.iter().map(PlannedModule::module).collect::<Result<_, _>>()?;
+        *slot = Some(mods.clone());
+        Ok(mods)
     };
+    let seeds = cached_planned_seeds(&scope_keys, || load_modules(&mut loaded_modules))?;
     let own: Statements = own.into_iter().filter(|s| !is_include(s)).collect();
     let own = {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's own module lowered".into());
-        let scope: Vec<&lower::Module> = modules.iter().collect();
-        lower::lower_module_in_written(own, &scope)?
+        lower::lower_module_seeded_written(own, &seeds)?
     };
-    // The library's modules tailed (decision 0639 §6a), as phase 0 kept them, and the text's own module tailed over
-    // them: its scope is the whole library.
-    let tailed: Vec<lower::Module> = {
-        let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's modules' tails, from their images".into());
-        plan.iter().map(PlannedModule::tailed).collect::<Result<_, _>>()?
-    };
-    let own = tail_module(&modules, &tailed, own)?;
-    drop(modules);
     // The library's union of its tails, made once for its modules in this process (decision 0639 §4).
-    let key = (image_store_path(), plan.iter().map(|m| m.tail.clone()).collect::<Vec<_>>());
+    let tail_keys: Vec<String> = plan.iter().map(|m| m.tail.clone()).collect();
+    let key = (image_store_path(), tail_keys.clone());
     let held = crate::code_rule_dsl::logic::profile::shared::<LinkedLibraries>();
     let library = held.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
     let library = match library {
         Some(l) => l,
         None => {
+            let tailed: Vec<lower::Module> = {
+                let _s = crate::code_rule_dsl::logic::profile::span(|| "a text's modules' tails, from their images".into());
+                plan.iter().map(PlannedModule::tailed).collect::<Result<_, _>>()?
+            };
             let _s = crate::code_rule_dsl::logic::profile::span(|| "a library's union of its modules' tails (lower::link_library)".into());
             let l = std::sync::Arc::new(lower::link_library(tailed)?);
-            held.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, std::sync::Arc::clone(&l));
-            l
+            let mut g = held.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::sync::Arc::clone(g.entry(key).or_insert(l))
         }
     };
+    let scope_base = cached_tail_scope(&scope_keys, || load_modules(&mut loaded_modules))?;
+    drop(loaded_modules);
+    let tail_union = {
+        let uheld = crate::code_rule_dsl::logic::profile::shared::<TailUnionBases>();
+        get_or_build_keyed(&uheld.0, (image_store_path(), tail_keys), || {
+            if plan.is_empty() {
+                let empty = super::program_image::Builder::base().base_version().map_err(Error::Syntax)?;
+                Ok(TailUnionBase::from_version(empty, false))
+            } else {
+                let union = library.with(None)?.version;
+                Ok(TailUnionBase::from_version(union, true))
+            }
+        })?
+    };
+    let own = tail_module_with_bases(&scope_base, &tail_union, own)?;
     // The own module's relations: its rules' heads and its declarations, whose components the program checks.
     let own_rels: std::collections::BTreeSet<String> = {
         let v = own.version();

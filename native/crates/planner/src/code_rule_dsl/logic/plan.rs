@@ -4626,11 +4626,7 @@ impl<'a> Run<'a, '_> {
                     .then(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CLASS_EXEC").ok())
                     .flatten();
                 let morsels = super::native::component::morsels_on();
-                let class_eligible = if s.probes.is_empty() {
-                    !morsels || s.shape.work < 100_000.0
-                } else {
-                    !morsels && scc.len() <= 2 && s.probes.len() <= 6 && s.shape.work <= 50_000.0
-                };
+                let class_eligible = !morsels || s.shape.work < 1_000_000.0;
                 let nonrec_default = !class_run::cone_capture_on()
                     && ce_mode.is_none()
                     && class_eligible

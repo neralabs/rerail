@@ -29,6 +29,6 @@ pub unsafe fn wave_head_count_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i714b93ff493ef7a4(cx);
+		ia32e1f44d6034bee(cx);
 	}
 }

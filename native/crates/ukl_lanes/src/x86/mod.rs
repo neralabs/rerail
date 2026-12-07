@@ -43,6 +43,12 @@ pub fn avx512() -> bool {
         && std::is_x86_feature_detected!("avx512vl")
 }
 
+/// Whether the processor has carry-less multiply (`pclmulqdq`).
+#[inline]
+pub fn pclmulqdq() -> bool {
+    std::is_x86_feature_detected!("pclmulqdq")
+}
+
 /// The operations of a register's lanes one at a time, or that move lanes (`crate::each`).
 use crate::each::lanes;
 

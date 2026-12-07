@@ -117,7 +117,6 @@ native/crates/d_relational/src/code_rule_dsl/waves/relational/pipeline.rs::PURE	
 native/crates/d_relational/src/code_rule_dsl/waves/relational/pipeline/readers.rs::IDENTIFIER	stays	a regex of a literal
 native/crates/d_relational/src/code_rule_dsl/waves/relational/shared/capture.rs::NEXT	stays	an id counter: append-only
 native/crates/d_relational/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the crate's own test binary registers what boot does)
-native/crates/delta_core/src/col.rs::FLAGS	machine	CPU AVX2/AVX-512 ISA feature probe
 native/crates/delta_core/src/col.rs::HOOK	review	
 native/crates/delta_exec/src/answer.rs::ANSWER_LOAD	review	
 native/crates/delta_exec/src/answer.rs::PARSE	review	
@@ -604,7 +603,7 @@ native/crates/ukl_rust/src/forest_sve2/testFeatureBatchKernel.rs::DATA	stays	gen
 native/crates/ukl_rust/src/forest_sve2/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement
 native/crates/ukl_rust/src/stage_prof.rs::ON	stays	whether items tally (RERAIL_STAGE_TALLY): the process's environment, read once
-native/crates/ukl_vec/src/cl.rs::ON	review	
+native/crates/ukl_vec/src/cl.rs::MAX_BITS	machine	CPU AVX2/AVX-512 SIMD width probe
 native/crates/ukl_vec/src/lib.rs::BASE	review	
 native/crates/ukl_vec/src/lib_rs.rs::LIBS	review	
 native/crates/ukl_vec/src/vector.rs::V	stays	computed once from the environment (a debugging trace's variable)

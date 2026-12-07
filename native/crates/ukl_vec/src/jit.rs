@@ -1,6 +1,6 @@
 //! A kernel's code tape compiled by Cranelift (decision 0567 §6, step 3): each instruction of a section (the
-//! kernel's, a body's) becomes its handler's work inline, in 128-bit vectors (4 lanes of 32 bits, 2 of 64), with
-//! nothing left to decode or dispatch.
+//! kernel's, a body's) becomes its handler's work inline, in host-width vectors (`JitVec`: 128-bit NEON/SSE,
+//! 256-bit AVX2, or 512-bit AVX-512), with nothing left to decode or dispatch.
 //!
 //! - **The state is the interpreter's** (`run::Sg`'s files, in memory), so a SIMD group's state is one whichever
 //!   runs it. Within a block, a value stored to a file is taken from the register it was computed in, not loaded
@@ -16,7 +16,9 @@
 //!   backend keeps its compiled form there, and a process loads it rather than compiling it (`compile`, `load`).
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F32, F32X4, F64, F64X2, I8, I16, I32, I32X4, I64, I64X2};
+use cranelift_codegen::ir::types::{
+    F32, F32X4, F32X8, F32X16, F64, F64X2, F64X4, F64X8, I8, I16, I32, I32X4, I32X8, I32X16, I64, I64X2, I64X4, I64X8,
+};
 use cranelift_codegen::ir::{AbiParam, Block, ConstantData, InstBuilder, JumpTableData, MemFlags, Signature, Type, UserFuncName, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
@@ -88,20 +90,65 @@ pub struct Places {
 }
 
 /// The kept form's first bytes, and its version: a change to the layout below changes it.
-const KEPT: &[u8; 8] = b"UKLJIT01";
+const KEPT: &[u8; 8] = b"UKLJIT02";
+
+/// Host vector register shape for `jit`: 128-bit (NEON/SSE), 256-bit (AVX2), or 512-bit (AVX-512).
+#[derive(Clone, Copy)]
+struct JitVec {
+    bits: u32,
+}
+
+impl JitVec {
+    fn host() -> Self {
+        Self { bits: crate::cl::wide_bits(W as u32) }
+    }
+    fn bytes(self) -> i32 {
+        (self.bits / 8) as i32
+    }
+    fn lanes32(self) -> usize {
+        (self.bits / 32) as usize
+    }
+    fn lanes64(self) -> usize {
+        (self.bits / 64) as usize
+    }
+    fn chunks32(self) -> usize {
+        W / self.lanes32()
+    }
+    fn chunks64(self) -> usize {
+        W / self.lanes64()
+    }
+    fn i32v(self) -> Type {
+        match self.bits { 512 => I32X16, 256 => I32X8, _ => I32X4 }
+    }
+    fn i64v(self) -> Type {
+        match self.bits { 512 => I64X8, 256 => I64X4, _ => I64X2 }
+    }
+    fn f32v(self) -> Type {
+        match self.bits { 512 => F32X16, 256 => F32X8, _ => F32X4 }
+    }
+    fn f64v(self) -> Type {
+        match self.bits { 512 => F64X8, 256 => F64X4, _ => F64X2 }
+    }
+}
 
 /// The host's target and the features its code is compiled for: what a kept form's key names.
 pub fn host() -> String {
     match isa() {
-        Ok(isa) => format!("{} {}", isa.triple(), isa.isa_flags().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
+        Ok(isa) => format!("{} v{} {}", isa.triple(), JitVec::host().bits, isa.isa_flags().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         Err(e) => e.0,
     }
 }
 
 fn isa() -> Result<cranelift_codegen::isa::OwnedTargetIsa, Error> {
     use cranelift_codegen::settings::Configurable;
+    let bits = JitVec::host().bits;
     let mut flags = cranelift_codegen::settings::builder();
-    for (k, v) in [("opt_level", "speed"), ("enable_verifier", "false")] {
+    for (k, v) in [
+        ("opt_level", "speed"),
+        ("enable_verifier", "false"),
+        ("wide_vectors", if bits == 256 { "true" } else { "false" }),
+        ("wide_vectors_512", if bits == 512 { "true" } else { "false" }),
+    ] {
         flags.set(k, v).map_err(|e| Error(format!("the JIT's flags: {e}")))?;
     }
     cranelift_native::builder()
@@ -312,8 +359,9 @@ struct Gen<'a, 'b> {
     /// takes the value. The stores still go to memory, so a stop and an interpreter's step see the files as they are;
     /// a new block, or a step, starts it again.
     known: std::collections::HashMap<(u8, i32), Value>,
-    /// The lanes of a mask value in a chunk (`lanes4`, `lanes2`), by the value, the chunk and the lanes' width.
+    /// The lanes of a mask value in a chunk (`lanes_m32`, `lanes_m64`), by the value, the chunk and the lanes' width.
     lanes_of: std::collections::HashMap<(Value, usize, bool), Value>,
+    vec: JitVec,
 }
 
 /// The files, as `Gen::known` keys them.
@@ -368,7 +416,7 @@ impl<'a, 'b> Gen<'a, 'b> {
         let fail = b.create_block();
         let step_sig = b.import_signature(step_sig.clone());
         let entry_sig = b.import_signature(sig.clone());
-        let mut g = Gen { b, code, lo, hi, blocks, fail, step_sig, places, calls, entry_sig, cx: ps[0], sg: ps[1], s: ps[2], v32: ps[3], v64: ps[4], mk: ps[5], fp: ps[6], known: Default::default(), lanes_of: Default::default() };
+        let mut g = Gen { b, code, lo, hi, blocks, fail, step_sig, places, calls, entry_sig, cx: ps[0], sg: ps[1], s: ps[2], v32: ps[3], v64: ps[4], mk: ps[5], fp: ps[6], known: Default::default(), lanes_of: Default::default(), vec: JitVec::host() };
         // The entry: to the resume point asked for.
         let calls: Vec<_> = points.iter().map(|&p| g.call_of(p)).collect();
         let bad = g.b.func.dfg.block_call(fail, &[]);
@@ -435,7 +483,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             if have == t {
                 return x;
             }
-            if have.bits() == 128 && t.bits() == 128 {
+            if have.is_vector() && t.is_vector() && have.bits() == t.bits() {
                 let flags = MemFlags::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
                 return self.b.ins().bitcast(t, flags, x);
             }
@@ -474,22 +522,22 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.st(FM, (r * 4) as i32, x);
     }
 
-    /// Chunk `k` of a 32-bit register (lanes `4k..4k+4`), as `t` (I32X4 or F32X4).
+    /// Chunk `k` of a 32-bit register (host-width vector lanes), as `t` (`vec.i32v()` or `vec.f32v()`).
     fn ld32(&mut self, r: u32, k: usize, t: Type) -> Value {
-        self.ld(FV32, t, r as i32 * R32 + 16 * k as i32)
+        self.ld(FV32, t, r as i32 * R32 + self.vec.bytes() * k as i32)
     }
 
     fn st32(&mut self, r: u32, k: usize, x: Value) {
-        self.st(FV32, r as i32 * R32 + 16 * k as i32, x);
+        self.st(FV32, r as i32 * R32 + self.vec.bytes() * k as i32, x);
     }
 
-    /// Chunk `k` of a 64-bit register (lanes `2k, 2k+1`).
+    /// Chunk `k` of a 64-bit register (host-width vector lanes).
     fn ld64(&mut self, r: u32, k: usize, t: Type) -> Value {
-        self.ld(FV64, t, r as i32 * R64 + 16 * k as i32)
+        self.ld(FV64, t, r as i32 * R64 + self.vec.bytes() * k as i32)
     }
 
     fn st64(&mut self, r: u32, k: usize, x: Value) {
-        self.st(FV64, r as i32 * R64 + 16 * k as i32, x);
+        self.st(FV64, r as i32 * R64 + self.vec.bytes() * k as i32, x);
     }
 
     fn vconst(&mut self, t: Type, bytes: Vec<u8>) -> Value {
@@ -497,37 +545,39 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.b.ins().vconst(t, h)
     }
 
-    fn c32x4(&mut self, x: [u32; 4]) -> Value {
-        self.vconst(I32X4, x.iter().flat_map(|v| v.to_le_bytes()).collect())
+    fn c32v(&mut self, f: impl Fn(usize) -> u32) -> Value {
+        let bytes = (0..self.vec.lanes32()).flat_map(|i| f(i).to_le_bytes()).collect();
+        self.vconst(self.vec.i32v(), bytes)
     }
 
-    fn c64x2(&mut self, x: [u64; 2]) -> Value {
-        self.vconst(I64X2, x.iter().flat_map(|v| v.to_le_bytes()).collect())
+    fn c64v(&mut self, f: impl Fn(usize) -> u64) -> Value {
+        let bytes = (0..self.vec.lanes64()).flat_map(|i| f(i).to_le_bytes()).collect();
+        self.vconst(self.vec.i64v(), bytes)
     }
 
-    /// The lanes of `cur` in chunk `k` of 4 lanes, each all ones or zeros: `cur` splatted once, then its bits.
-    fn lanes4(&mut self, cur: Value, k: usize) -> Value {
+    /// The lanes of `cur` in chunk `k` of 32-bit lanes, each all ones or zeros: `cur` splatted once, then its bits.
+    fn lanes_m32(&mut self, cur: Value, k: usize) -> Value {
         if let Some(&x) = self.lanes_of.get(&(cur, k, false)) {
             return x;
         }
         let v = match self.lanes_of.get(&(cur, usize::MAX, false)) {
             Some(&v) => v,
             None => {
-                let v = self.b.ins().splat(I32X4, cur);
+                let v = self.b.ins().splat(self.vec.i32v(), cur);
                 self.lanes_of.insert((cur, usize::MAX, false), v);
                 v
             }
         };
-        let l = 4 * k as u32;
-        let sel = self.c32x4([1 << l, 1 << (l + 1), 1 << (l + 2), 1 << (l + 3)]);
+        let l = (self.vec.lanes32() * k) as u32;
+        let sel = self.c32v(|j| 1u32 << (l + j as u32));
         let x = self.b.ins().band(v, sel);
         let x = self.b.ins().icmp(IntCC::Equal, x, sel);
         self.lanes_of.insert((cur, k, false), x);
         x
     }
 
-    /// The lanes of `cur` in chunk `k` of 2 lanes.
-    fn lanes2(&mut self, cur: Value, k: usize) -> Value {
+    /// The lanes of `cur` in chunk `k` of 64-bit lanes.
+    fn lanes_m64(&mut self, cur: Value, k: usize) -> Value {
         if let Some(&x) = self.lanes_of.get(&(cur, k, true)) {
             return x;
         }
@@ -535,13 +585,13 @@ impl<'a, 'b> Gen<'a, 'b> {
             Some(&v) => v,
             None => {
                 let wide = self.b.ins().uextend(I64, cur);
-                let v = self.b.ins().splat(I64X2, wide);
+                let v = self.b.ins().splat(self.vec.i64v(), wide);
                 self.lanes_of.insert((cur, usize::MAX, true), v);
                 v
             }
         };
-        let l = 2 * k as u64;
-        let sel = self.c64x2([1 << l, 1 << (l + 1)]);
+        let l = (self.vec.lanes64() * k) as u64;
+        let sel = self.c64v(|j| 1u64 << (l + j as u64));
         let x = self.b.ins().band(v, sel);
         let x = self.b.ins().icmp(IntCC::Equal, x, sel);
         self.lanes_of.insert((cur, k, true), x);
@@ -573,21 +623,24 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// Vector register `c`'s running lanes stored to the variable at `at` (32 values of 4 bytes, or of 8 if `wide`).
     fn blend_store(&mut self, at: Value, c: u32, wide: bool) {
         let cur = self.cur();
+        let vb = self.vec.bytes();
         if wide {
-            for k in 0..W / 2 {
-                let sel = self.lanes2(cur, k);
-                let x = self.ld64(c, k, I64X2);
-                let o = self.b.ins().load(I64X2, mf(), at, 16 * k as i32);
+            let t = self.vec.i64v();
+            for k in 0..self.vec.chunks64() {
+                let sel = self.lanes_m64(cur, k);
+                let x = self.ld64(c, k, t);
+                let o = self.b.ins().load(t, mf(), at, vb * k as i32);
                 let r = self.b.ins().bitselect(sel, x, o);
-                self.b.ins().store(mf(), r, at, 16 * k as i32);
+                self.b.ins().store(mf(), r, at, vb * k as i32);
             }
         } else {
-            for k in 0..W / 4 {
-                let sel = self.lanes4(cur, k);
-                let x = self.ld32(c, k, I32X4);
-                let o = self.b.ins().load(I32X4, mf(), at, 16 * k as i32);
+            let t = self.vec.i32v();
+            for k in 0..self.vec.chunks32() {
+                let sel = self.lanes_m32(cur, k);
+                let x = self.ld32(c, k, t);
+                let o = self.b.ins().load(t, mf(), at, vb * k as i32);
                 let r = self.b.ins().bitselect(sel, x, o);
-                self.b.ins().store(mf(), r, at, 16 * k as i32);
+                self.b.ins().store(mf(), r, at, vb * k as i32);
             }
         }
     }
@@ -596,7 +649,15 @@ impl<'a, 'b> Gen<'a, 'b> {
     fn copy_bytes(&mut self, to: Value, from: Value, n: u32) {
         let mut parts = Vec::new();
         let mut at = 0u32;
-        for (size, t) in [(16u32, I32X4), (8, I64), (4, I32), (2, cranelift_codegen::ir::types::I16), (1, cranelift_codegen::ir::types::I8)] {
+        let mut steps: Vec<(u32, Type)> = Vec::new();
+        if self.vec.bits >= 512 {
+            steps.push((64, I32X16));
+        }
+        if self.vec.bits >= 256 {
+            steps.push((32, I32X8));
+        }
+        steps.extend([(16u32, I32X4), (8, I64), (4, I32), (2, I16), (1, I8)]);
+        for (size, t) in steps {
             while n - at >= size {
                 parts.push((at as i32, self.b.ins().load(t, mf(), from, at as i32)));
                 at += size;
@@ -610,12 +671,14 @@ impl<'a, 'b> Gen<'a, 'b> {
     /// The lanes of 32-bit register `r` that are not 0, as a mask.
     fn tomask(&mut self, r: u32) -> Value {
         let mut m = self.b.ins().iconst(I32, 0);
-        let zero = self.c32x4([0; 4]);
-        for k in 0..W / 4 {
-            let x = self.ld32(r, k, I32X4);
+        let zero = self.c32v(|_| 0);
+        let t32 = self.vec.i32v();
+        let l32 = self.vec.lanes32();
+        for k in 0..self.vec.chunks32() {
+            let x = self.ld32(r, k, t32);
             let t = self.b.ins().icmp(IntCC::NotEqual, x, zero);
             let bits = self.b.ins().vhigh_bits(I32, t);
-            let bits = if k == 0 { bits } else { self.b.ins().ishl_imm(bits, 4 * k as i64) };
+            let bits = if k == 0 { bits } else { self.b.ins().ishl_imm(bits, (l32 * k) as i64) };
             m = self.b.ins().bor(m, bits);
         }
         m
@@ -625,10 +688,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         self.ld_m(CUR)
     }
 
-    /// 32-bit lanes: `o = f(x, y)` a chunk at a time.
+    /// 32-bit lanes: `o = f(x, y)` a host-width vector chunk at a time.
     fn vbin32(&mut self, i: usize, t: Type, f: impl Fn(&mut FunctionBuilder, Value, Value) -> Value) {
         let (a, x, y) = (self.w(i, 1), self.w(i, 2), self.w(i, 3));
-        for k in 0..W / 4 {
+        for k in 0..self.vec.chunks32() {
             let (p, q) = (self.ld32(x, k, t), self.ld32(y, k, t));
             let o = f(&mut self.b, p, q);
             self.st32(a, k, o);
@@ -637,7 +700,7 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn vbin64(&mut self, i: usize, t: Type, f: impl Fn(&mut FunctionBuilder, Value, Value) -> Value) {
         let (a, x, y) = (self.w(i, 1), self.w(i, 2), self.w(i, 3));
-        for k in 0..W / 2 {
+        for k in 0..self.vec.chunks64() {
             let (p, q) = (self.ld64(x, k, t), self.ld64(y, k, t));
             let o = f(&mut self.b, p, q);
             self.st64(a, k, o);
@@ -646,8 +709,9 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn vun32(&mut self, i: usize, f: impl Fn(&mut FunctionBuilder, Value) -> Value) {
         let (a, x) = (self.w(i, 1), self.w(i, 2));
-        for k in 0..W / 4 {
-            let p = self.ld32(x, k, I32X4);
+        let t = self.vec.i32v();
+        for k in 0..self.vec.chunks32() {
+            let p = self.ld32(x, k, t);
             let o = f(&mut self.b, p);
             self.st32(a, k, o);
         }
@@ -655,8 +719,9 @@ impl<'a, 'b> Gen<'a, 'b> {
 
     fn vun64(&mut self, i: usize, f: impl Fn(&mut FunctionBuilder, Value) -> Value) {
         let (a, x) = (self.w(i, 1), self.w(i, 2));
-        for k in 0..W / 2 {
-            let p = self.ld64(x, k, I64X2);
+        let t = self.vec.i64v();
+        for k in 0..self.vec.chunks64() {
+            let p = self.ld64(x, k, t);
             let o = f(&mut self.b, p);
             self.st64(a, k, o);
         }
@@ -1074,24 +1139,26 @@ impl<'a, 'b> Gen<'a, 'b> {
             I::Bcast32 => {
                 let x = self.ld_s(b);
                 let x = self.b.ins().ireduce(I32, x);
-                let v = self.b.ins().splat(I32X4, x);
-                for k in 0..W / 4 {
+                let v = self.b.ins().splat(self.vec.i32v(), x);
+                for k in 0..self.vec.chunks32() {
                     self.st32(a, k, v);
                 }
             }
             I::Bcast64 => {
                 let x = self.ld_s(b);
-                let v = self.b.ins().splat(I64X2, x);
-                for k in 0..W / 2 {
+                let v = self.b.ins().splat(self.vec.i64v(), x);
+                for k in 0..self.vec.chunks64() {
                     self.st64(a, k, v);
                 }
             }
             I::LdL if (M(f1).bytes() == 8 && c == 8) || (M(f1).bytes() == 4 && c == 4) => {
-                // A whole scalar variable's 32 values: one copy.
+                // A whole scalar variable's 32 values: one host-width vector copy.
                 let at = self.b.ins().iadd_imm(self.fp, i64::from(b));
                 let wide = c == 8;
-                for k in 0..W * c as usize / 16 {
-                    let x = self.b.ins().load(I32X4, mf(), at, 16 * k as i32);
+                let (chunks, t) = if wide { (self.vec.chunks64(), self.vec.i64v()) } else { (self.vec.chunks32(), self.vec.i32v()) };
+                let vb = self.vec.bytes();
+                for k in 0..chunks {
+                    let x = self.b.ins().load(t, mf(), at, vb * k as i32);
                     if wide {
                         self.st64(a, k, x);
                     } else {
@@ -1102,13 +1169,14 @@ impl<'a, 'b> Gen<'a, 'b> {
             I::StL if (M(f1).bytes() == 8 && b == 8) || (M(f1).bytes() == 4 && b == 4) => {
                 let at = self.b.ins().iadd_imm(self.fp, i64::from(a));
                 let wide = b == 8;
-                let chunks = if wide { W / 2 } else { W / 4 };
+                let (chunks, t) = if wide { (self.vec.chunks64(), self.vec.i64v()) } else { (self.vec.chunks32(), self.vec.i32v()) };
+                let vb = self.vec.bytes();
                 self.if_full(
                     None,
                     |g| {
                         for k in 0..chunks {
-                            let x = if wide { g.ld64(c, k, I64X2) } else { g.ld32(c, k, I32X4) };
-                            g.b.ins().store(mf(), x, at, 16 * k as i32);
+                            let x = if wide { g.ld64(c, k, t) } else { g.ld32(c, k, t) };
+                            g.b.ins().store(mf(), x, at, vb * k as i32);
                         }
                     },
                     |g| g.blend_store(at, c, wide),
@@ -1116,12 +1184,12 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             I::VMovM32 | I::VMovM64 => {
                 let wide = op == I::VMovM64;
-                let (f, bytes, chunks) = if wide { (FV64, R64, W / 2) } else { (FV32, R32, W / 4) };
+                let (f, bytes, chunks, t) = if wide { (FV64, R64, self.vec.chunks64(), self.vec.i64v()) } else { (FV32, R32, self.vec.chunks32(), self.vec.i32v()) };
                 self.if_full(
                     Some((f, a, bytes)),
                     |g| {
                         for k in 0..chunks {
-                            let x = if wide { g.ld64(b, k, I64X2) } else { g.ld32(b, k, I32X4) };
+                            let x = if wide { g.ld64(b, k, t) } else { g.ld32(b, k, t) };
                             if wide {
                                 g.st64(a, k, x);
                             } else {
@@ -1132,8 +1200,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                     |g| {
                         let cur = g.cur();
                         for k in 0..chunks {
-                            let sel = if wide { g.lanes2(cur, k) } else { g.lanes4(cur, k) };
-                            let t = if wide { I64X2 } else { I32X4 };
+                            let sel = if wide { g.lanes_m64(cur, k) } else { g.lanes_m32(cur, k) };
                             let (x, o) = if wide { (g.ld64(b, k, t), g.ld64(a, k, t)) } else { (g.ld32(b, k, t), g.ld32(a, k, t)) };
                             let r = g.b.ins().bitselect(sel, x, o);
                             if wide {
@@ -1170,26 +1237,28 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             I::LAddr => {
                 let at = self.b.ins().iadd_imm(self.fp, i64::from(b));
-                let base = self.b.ins().splat(I64X2, at);
+                let base = self.b.ins().splat(self.vec.i64v(), at);
                 let c = u64::from(c);
-                for k in 0..W / 2 {
-                    let l = 2 * k as u64;
-                    let off = self.c64x2([l * c, (l + 1) * c]);
+                let l64 = self.vec.lanes64();
+                for k in 0..self.vec.chunks64() {
+                    let l = (l64 * k) as u64;
+                    let off = self.c64v(|j| (l + j as u64) * c);
                     let o = self.b.ins().iadd(base, off);
                     self.st64(a, k, o);
                 }
             }
             I::VLane => {
-                for k in 0..W / 4 {
-                    let l = 4 * k as u32;
-                    let o = self.c32x4([l, l + 1, l + 2, l + 3]);
+                let l32 = self.vec.lanes32();
+                for k in 0..self.vec.chunks32() {
+                    let l = (l32 * k) as u32;
+                    let o = self.c32v(|j| l + j as u32);
                     self.st32(a, k, o);
                 }
             }
 
             I::Zx8 | I::Zx16 => {
                 let m = if op == I::Zx8 { 0xff } else { 0xffff };
-                let mask = self.c32x4([m; 4]);
+                let mask = self.c32v(|_| m);
                 self.vun32(i, |b, x| b.ins().band(x, mask));
             }
             I::Sx8 | I::Sx16 => {
@@ -1200,7 +1269,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 });
             }
             I::Truth32 | I::LNot32 => {
-                let zero = self.c32x4([0; 4]);
+                let zero = self.c32v(|_| 0);
                 let cc = if op == I::Truth32 { IntCC::NotEqual } else { IntCC::Equal };
                 self.vun32(i, |b, x| {
                     let t = b.ins().icmp(cc, x, zero);
@@ -1208,15 +1277,16 @@ impl<'a, 'b> Gen<'a, 'b> {
                 });
             }
             I::LNot64 => {
-                let zero = self.c64x2([0; 2]);
+                let zero = self.c64v(|_| 0);
                 self.vun64(i, |b, x| {
                     let t = b.ins().icmp(IntCC::Equal, x, zero);
                     b.ins().ushr_imm(t, 63)
                 });
             }
             I::Zext | I::Sext => {
-                for k in 0..W / 4 {
-                    let x = self.ld32(b, k, I32X4);
+                let t32 = self.vec.i32v();
+                for k in 0..self.vec.chunks32() {
+                    let x = self.ld32(b, k, t32);
                     let (lo, hi) = if op == I::Zext { (self.b.ins().uwiden_low(x), self.b.ins().uwiden_high(x)) } else { (self.b.ins().swiden_low(x), self.b.ins().swiden_high(x)) };
                     self.st64(a, 2 * k, lo);
                     self.st64(a, 2 * k + 1, hi);
@@ -1236,43 +1306,43 @@ impl<'a, 'b> Gen<'a, 'b> {
             I::Neg32 => self.vun32(i, |b, x| b.ins().ineg(x)),
             I::Not32 => self.vun32(i, |b, x| b.ins().bnot(x)),
             I::NegF32 => {
-                let sign = self.c32x4([0x8000_0000; 4]);
+                let sign = self.c32v(|_| 0x8000_0000);
                 self.vun32(i, |b, x| b.ins().bxor(x, sign));
             }
             I::Neg64 => self.vun64(i, |b, x| b.ins().ineg(x)),
             I::Not64 => self.vun64(i, |b, x| b.ins().bnot(x)),
             I::NegF64 => {
-                let sign = self.c64x2([1 << 63; 2]);
+                let sign = self.c64v(|_| 1 << 63);
                 self.vun64(i, |b, x| b.ins().bxor(x, sign));
             }
             I::Popcount32 => self.lanes(i, I32, I32, |b, x, _| b.ins().popcnt(x)),
 
-            I::Add32 => self.vbin32(i, I32X4, |b, x, y| b.ins().iadd(x, y)),
-            I::Sub32 => self.vbin32(i, I32X4, |b, x, y| b.ins().isub(x, y)),
-            I::Mul32 => self.vbin32(i, I32X4, |b, x, y| b.ins().imul(x, y)),
-            I::And32 => self.vbin32(i, I32X4, |b, x, y| b.ins().band(x, y)),
-            I::Or32 => self.vbin32(i, I32X4, |b, x, y| b.ins().bor(x, y)),
-            I::Xor32 => self.vbin32(i, I32X4, |b, x, y| b.ins().bxor(x, y)),
+            I::Add32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().iadd(x, y)),
+            I::Sub32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().isub(x, y)),
+            I::Mul32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().imul(x, y)),
+            I::And32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().band(x, y)),
+            I::Or32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().bor(x, y)),
+            I::Xor32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().bxor(x, y)),
             I::Shl32 => self.lanes(i, I32, I32, |b, x, y| b.ins().ishl(x, y)),
             I::ShrU32 => self.lanes(i, I32, I32, |b, x, y| b.ins().ushr(x, y)),
             I::ShrI32 => self.lanes(i, I32, I32, |b, x, y| b.ins().sshr(x, y)),
             I::Eq32 | I::Ne32 | I::LtU32 | I::LtI32 | I::LeU32 | I::LeI32 => {
                 let cc = int_cc(op);
-                self.vbin32(i, I32X4, |b, x, y| {
+                self.vbin32(i, self.vec.i32v(), |b, x, y| {
                     let t = b.ins().icmp(cc, x, y);
                     shr(b, t)
                 });
             }
-            I::MinU32 => self.vbin32(i, I32X4, |b, x, y| b.ins().umin(x, y)),
-            I::MinI32 => self.vbin32(i, I32X4, |b, x, y| b.ins().smin(x, y)),
-            I::MaxU32 => self.vbin32(i, I32X4, |b, x, y| b.ins().umax(x, y)),
-            I::MaxI32 => self.vbin32(i, I32X4, |b, x, y| b.ins().smax(x, y)),
+            I::MinU32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().umin(x, y)),
+            I::MinI32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().smin(x, y)),
+            I::MaxU32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().umax(x, y)),
+            I::MaxI32 => self.vbin32(i, self.vec.i32v(), |b, x, y| b.ins().smax(x, y)),
 
-            I::Add64 => self.vbin64(i, I64X2, |b, x, y| b.ins().iadd(x, y)),
-            I::Sub64 => self.vbin64(i, I64X2, |b, x, y| b.ins().isub(x, y)),
-            I::And64 => self.vbin64(i, I64X2, |b, x, y| b.ins().band(x, y)),
-            I::Or64 => self.vbin64(i, I64X2, |b, x, y| b.ins().bor(x, y)),
-            I::Xor64 => self.vbin64(i, I64X2, |b, x, y| b.ins().bxor(x, y)),
+            I::Add64 => self.vbin64(i, self.vec.i64v(), |b, x, y| b.ins().iadd(x, y)),
+            I::Sub64 => self.vbin64(i, self.vec.i64v(), |b, x, y| b.ins().isub(x, y)),
+            I::And64 => self.vbin64(i, self.vec.i64v(), |b, x, y| b.ins().band(x, y)),
+            I::Or64 => self.vbin64(i, self.vec.i64v(), |b, x, y| b.ins().bor(x, y)),
+            I::Xor64 => self.vbin64(i, self.vec.i64v(), |b, x, y| b.ins().bxor(x, y)),
             I::Mul64 => self.lanes(i, I64, I64, |b, x, y| b.ins().imul(x, y)),
             I::Shl64 => self.lanes(i, I64, I64, |b, x, y| b.ins().ishl(x, y)),
             I::ShrU64 => self.lanes(i, I64, I64, |b, x, y| b.ins().ushr(x, y)),
@@ -1297,21 +1367,21 @@ impl<'a, 'b> Gen<'a, 'b> {
                 });
             }
 
-            I::AddF32 => self.vbin32(i, F32X4, |b, x, y| b.ins().fadd(x, y)),
-            I::SubF32 => self.vbin32(i, F32X4, |b, x, y| b.ins().fsub(x, y)),
-            I::MulF32 => self.vbin32(i, F32X4, |b, x, y| b.ins().fmul(x, y)),
-            I::DivF32 => self.vbin32(i, F32X4, |b, x, y| b.ins().fdiv(x, y)),
+            I::AddF32 => self.vbin32(i, self.vec.f32v(), |b, x, y| b.ins().fadd(x, y)),
+            I::SubF32 => self.vbin32(i, self.vec.f32v(), |b, x, y| b.ins().fsub(x, y)),
+            I::MulF32 => self.vbin32(i, self.vec.f32v(), |b, x, y| b.ins().fmul(x, y)),
+            I::DivF32 => self.vbin32(i, self.vec.f32v(), |b, x, y| b.ins().fdiv(x, y)),
             I::EqF32 | I::NeF32 | I::LtF32 | I::LeF32 => {
                 let cc = float_cc(op);
-                self.vbin32(i, F32X4, |b, x, y| {
+                self.vbin32(i, self.vec.f32v(), |b, x, y| {
                     let t = b.ins().fcmp(cc, x, y);
                     shr(b, t)
                 });
             }
-            I::AddF64 => self.vbin64(i, F64X2, |b, x, y| b.ins().fadd(x, y)),
-            I::SubF64 => self.vbin64(i, F64X2, |b, x, y| b.ins().fsub(x, y)),
-            I::MulF64 => self.vbin64(i, F64X2, |b, x, y| b.ins().fmul(x, y)),
-            I::DivF64 => self.vbin64(i, F64X2, |b, x, y| b.ins().fdiv(x, y)),
+            I::AddF64 => self.vbin64(i, self.vec.f64v(), |b, x, y| b.ins().fadd(x, y)),
+            I::SubF64 => self.vbin64(i, self.vec.f64v(), |b, x, y| b.ins().fsub(x, y)),
+            I::MulF64 => self.vbin64(i, self.vec.f64v(), |b, x, y| b.ins().fmul(x, y)),
+            I::DivF64 => self.vbin64(i, self.vec.f64v(), |b, x, y| b.ins().fdiv(x, y)),
             I::EqF64 | I::NeF64 | I::LtF64 | I::LeF64 => {
                 let cc = float_cc(op);
                 self.lanes(i, F64, I32, |b, x, y| {

@@ -29,6 +29,6 @@ pub unsafe fn consolidate_place_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(3072) as *mut u64).write_unaligned((argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6871dc9b7abb8edc(cx);
+		i67b49face12f1fc0(cx);
 	}
 }

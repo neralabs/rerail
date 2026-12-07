@@ -91,6 +91,12 @@ pub fn infer_native_flags(isa_builder: &mut dyn Configurable) -> Result<(), &'st
         if std::is_x86_feature_detected!("avx512f") {
             isa_builder.enable("has_avx512f").unwrap();
         }
+        if std::is_x86_feature_detected!("avx512bw") {
+            isa_builder.enable("has_avx512bw").unwrap();
+        }
+        if std::is_x86_feature_detected!("avx512vpopcntdq") {
+            isa_builder.enable("has_avx512vpopcntdq").unwrap();
+        }
         if std::is_x86_feature_detected!("avx512vl") {
             isa_builder.enable("has_avx512vl").unwrap();
         }
@@ -128,6 +134,37 @@ pub fn infer_native_flags(isa_builder: &mut dyn Configurable) -> Result<(), &'st
             isa_builder.enable("sign_return_address").unwrap();
             // macOS enforces the use of the B key for return addresses.
             isa_builder.enable("sign_return_address_with_bkey").unwrap();
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn sysctlbyname(
+                    name: *const core::ffi::c_char,
+                    oldp: *mut core::ffi::c_void,
+                    oldlenp: *mut usize,
+                    newp: *const core::ffi::c_void,
+                    newlen: usize,
+                ) -> core::ffi::c_int;
+            }
+            let mut val: u32 = 0;
+            let mut len = core::mem::size_of::<u32>();
+            let name = b"hw.optional.arm.FEAT_SME2\0";
+            let rc = unsafe {
+                sysctlbyname(
+                    name.as_ptr().cast(),
+                    (&mut val as *mut u32).cast(),
+                    &mut len,
+                    core::ptr::null(),
+                    0,
+                )
+            };
+            if rc == 0 && val != 0 {
+                isa_builder.enable("has_sme2").unwrap();
+            } else {
+                // Apple M1-M3 provide the AMX matrix coprocessor (M4+ replaced AMX with SME2).
+                isa_builder.enable("has_amx").unwrap();
+            }
         }
     }
 

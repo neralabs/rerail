@@ -60,7 +60,7 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
         }
     };
     let cross = !single_wave(w[5]);
-    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body", "single context", "single body"][w[5] as usize]);
+    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body", "single context", "single body", "rederive"][w[5] as usize]);
     if w[4] != NONE32 {
         out += &format!(" term {}", w[4]);
     }
@@ -196,7 +196,7 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 42, longest: 15, patterns: 1, refused: 0, first: None, single: 38, unported: 0, maps: 0 });
+    assert_eq!(answer(b), Answer { chains: 42, longest: 15, patterns: 1, refused: 0, first: None, single: 38, unported: 0, maps: 0, derives: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
@@ -283,7 +283,8 @@ fn calls_lower_to_map_steps() {
 /// that binds the shared variable `x`: the rule probes `G` by `x` once `p` binds it (a test's place: a row a group;
 /// `count` and `sum` read an empty group as 0), and the body's chains derive a row a binding (`group` sums them: not
 /// counted), or `M`'s values (`min`: counted). A rank: its body only tests `j`, so its context, the rule's `k(g, j)`,
-/// binds `g` and `j` into `C`, counted, which the body reads first (its `ΔC` term). No body has a recheck chain.
+/// binds `g` and `j` into `C`, counted, which the body reads first (its `ΔC` term). No body has a recheck chain; the
+/// `min`'s has its seeded chain (S4c): its group's key given from `G`'s before state, then the body over the after side.
 #[test]
 fn aggregates_lower_in_parts() {
     let mut fx = Fx::new();
@@ -308,6 +309,7 @@ fn aggregates_lower_in_parts() {
         "G3.0 body: source C3.0(g@0.0, j@0.1) after +0; join k(g, i@1.1) after +1; filter <(i, j) -> G3.0(g, j, 1) count",
         "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
         "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
+        "M2.0 rederive: given G2.0(x@0.0, _) before +0; join q(x, y@1.1) after +1 -> M2.0(x, y) min counted",
         "c cross term 0: source p(x@0.0) change +0; join G0.0(x, n@1.1) signed empty +1 -> c(x, n)",
         "c cross term 1: source G0.0(x@0.0, n@0.1) change empty +0; semi p(x) kept -> c(x, n)",
         "c cross: source p(x@0.0) after +0; join G0.0(x, n@1.1) after empty +1 -> c(x, n)",
@@ -329,7 +331,7 @@ fn aggregates_lower_in_parts() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let a = answer(b);
-    assert_eq!((a.refused, a.chains), (0, 27));
+    assert_eq!((a.refused, a.chains, a.derives), (0, 28, 1));
     // The aggregates' list: the contexts' chains, then the bodies'.
     let aggs: Vec<u32> = list(b, CH_AGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
     assert_eq!(aggs, [WAVE_CONTEXT, WAVE_CONTEXT].into_iter().chain([WAVE_BODY; 9]).collect::<Vec<_>>());
@@ -337,6 +339,10 @@ fn aggregates_lower_in_parts() {
     // body only tests (`j`), its context's step (key 0), its chains (2, 3).
     let rec: Vec<u32> = records_of(b, 3).next().unwrap().take(10).collect();
     assert_eq!(rec, vec![1, AGG_COUNT, 0, 2, 0b11, 0b10, 1, 0, 2, 3]);
+    // The `min`'s seeded chain (S4c) is the derives list's, its window's first room cap₀.
+    let derives: Vec<u32> = list(b, CH_DERIVES_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
+    assert_eq!(derives, [WAVE_REDERIVE]);
+    assert_eq!(rerail_delta_twins::chains::agg_word(b, 2, 0, rerail_delta_twins::chains::AR_CAP0), rerail_delta_twins::chains::AGG_CAP0);
 }
 
 /// An aggregate refused (R14): an operator R14 does not maintain, a variable its body tests that nothing outside binds,

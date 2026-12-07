@@ -2329,7 +2329,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     } else {
         (0, 0, 0)
     };
-    let trace_gpu = |kind: &str, rep: &GpuExecutionReport| {
+    let log_gpu_trace = |kind: &str, rep: &GpuExecutionReport| {
         if rep.gpu_launches > 0
             && std::env::var_os("RERAIL_CONE_GPU_TRACE").is_some_and(|v| !v.is_empty() && v != "0")
         {
@@ -2367,7 +2367,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if !force_general_ukl
                 && let Some(rep) = run_cone_recursive_gpu(plan, at)?
             {
-                trace_gpu("rec-built", &rep);
+                log_gpu_trace("rec-built", &rep);
                 return Ok(rep);
             }
             let all_compiled = seeds
@@ -2394,7 +2394,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
                 if has_dev
                     && let Some(rep) = run_cone_recursive_ukl_gated(plan, at, active_cache, wave_min, rec_cold)?
                 {
-                    trace_gpu("rec-ukl", &rep);
+                    log_gpu_trace("rec-ukl", &rep);
                     return Ok(rep);
                 }
             }
@@ -2424,7 +2424,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             t0,
         )?
     {
-        trace_gpu("multi-wave", &rep);
+        log_gpu_trace("multi-wave", &rep);
         return Ok(rep);
     }
     // Multi-root single-stage acyclic cones unsupported by `BUILT`: batch all roots into ONE GPU wave (`UklConeWave`)!
@@ -2456,7 +2456,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             if has_dev
                 && let Some(rep) = run_cone_wave_ukl_gated(plan, roots, at, active_cache, wave_min, wave_cold)?
             {
-                trace_gpu("wave-ukl", &rep);
+                log_gpu_trace("wave-ukl", &rep);
                 return Ok(rep);
             }
         }
@@ -2732,6 +2732,6 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         gpu_seconds: gout.seconds,
         wall_ns,
     };
-    trace_gpu(if used_general_ukl { "single-ukl" } else { "single-built" }, &rep);
+    log_gpu_trace(if used_general_ukl { "single-ukl" } else { "single-built" }, &rep);
     Ok(rep)
 }

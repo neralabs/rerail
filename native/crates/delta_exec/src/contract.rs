@@ -30,7 +30,6 @@
 
 use crate::cache::{CacheKey, OpCache};
 #[cfg(any(test, feature = "test-hooks"))]
-use crate::cache::cache_facts;
 use std::marker::PhantomData;
 use crate::dir::{BlockId, Directory};
 use crate::files::BlobRows;
@@ -155,6 +154,11 @@ pub fn outs<P: PortSet>() -> impl Iterator<Item = PortOut<P>> {
 pub trait CacheBody {
     type Read<'a>;
     fn read(bytes: &[u8]) -> Self::Read<'_>;
+    /// The cache's facts by meaning (L4 compares them): its header's and its body's. A body of the cache's entries
+    /// (orders, sizes, or none) has `cache_facts`'.
+    fn facts(bytes: &[u8]) -> Vec<Vec<i64>> {
+        crate::cache::entries_facts(bytes)
+    }
 }
 
 impl CacheBody for () {
@@ -1686,7 +1690,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         let rows_before = outs_of(&cx, &threaded).map_err(|e| fail("L1", k, e))?;
         let cache_before = {
             let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-            crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
+            crate::op::Facts::of(<O::Cache as CacheBody>::facts(l.block(0)))
         };
         let w = move_want(&mut cx, &mut threaded, k).map_err(|e| fail("L1", k, e))?;
         let work = threaded.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L1", k, e))?;
@@ -1754,7 +1758,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
             }
             let cache_after = {
                 let l = cx.dir.read("the harness", &[threaded.cache.0]).map_err(setup)?;
-                crate::op::Facts::of(cache_facts(&l.table(), 0, l.block(0), None))
+                crate::op::Facts::of(<O::Cache as CacheBody>::facts(l.block(0)))
             };
             if cache_after != cache_before {
                 return Err(fail("L4", k, "every input the identity, and its cache changed".into()));

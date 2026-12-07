@@ -82,7 +82,7 @@ static PIPELINE: [Phase; 19] = {
 /// run starts, each permutation's keys' and starts' groups' statistics, a lane each; the encodings chosen and their
 /// words claimed, one lane; each word, a lane each); each column's range (a chunk of rows a group, then a column a lane, with each index place's mark); each column's sketch
 /// (a group, claimed so too); the freeze and the header last.
-pub(crate) static TRACE_UKL: [Phase; 22] = {
+pub(crate) static TRACE_UKL: [Phase; 23] = {
     use Found::*;
     use Output::*;
     use Unit::*;
@@ -101,6 +101,7 @@ pub(crate) static TRACE_UKL: [Phase; 22] = {
         ph("ranks", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("xpasses", Indirect, Lane, Inside::Nothing, Across::Rounds, ByIndex, PASSES),
         ph("places", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("ixplaces", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("enc", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("encsum", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("encruns", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),

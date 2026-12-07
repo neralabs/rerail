@@ -9941,15 +9941,23 @@ pub fn bitmask(f: &mut FunctionBuilder<'_>, parts: &[Value], weights: Value) -> 
         f.ins().extractlane(lanes, 0)
     } else {
         let mut word: Option<Value> = None;
-        for (part, &m) in parts.iter().enumerate() {
-            let bits = f.ins().vhigh_bits(types::I16, m);
-            let wide = f.ins().uextend(types::I64, bits);
-            let placed = if part == 0 { wide } else { f.ins().ishl_imm(wide, part as i64 * 16) };
+        let mut bit_off: i64 = 0;
+        for &m in parts {
+            let lanes = i64::from(f.func.dfg.value_type(m).lane_count());
+            let mask_ty = match lanes {
+                64 => types::I64,
+                32 => types::I32,
+                _ => types::I16,
+            };
+            let bits = f.ins().vhigh_bits(mask_ty, m);
+            let wide = if mask_ty == types::I64 { bits } else { f.ins().uextend(types::I64, bits) };
+            let placed = if bit_off == 0 { wide } else { f.ins().ishl_imm(wide, bit_off) };
+            bit_off += lanes;
             word = Some(match word {
                 None => placed,
                 Some(w) => f.ins().bor(w, placed),
             });
         }
-        word.expect("four parts")
+        word.expect("at least one vector part")
     }
 }

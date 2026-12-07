@@ -29,6 +29,6 @@ pub unsafe fn semi_change_clear_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic37ab3f12a8ee771(cx);
+		i5815e691450dce4a(cx);
 	}
 }

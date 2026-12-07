@@ -13,6 +13,7 @@ test-hooks = ["rerail-blocks/test-hooks", "rerail-tape-format/test-hooks", "rera
 rerail-context = { path = "../context" }
 # `std::simd`'s interface on stable: the block interpreter's compares and nibble lookups.
 rerail-simd = { path = "../simd" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # Its error, which the device's runtime returns too.
 rerail-error = { path = "../error" }
 # The block structures a run's outputs live in (decision 0353): the GPU and CPU read the same data.
