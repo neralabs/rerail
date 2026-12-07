@@ -953,6 +953,19 @@ session history still run; code rules and audits do not.
   in the machine-wide store directory, which only the managed installation's daemon opens. Point it elsewhere, or unset
   it, then restart the daemon.
 
+### A rule shows as being read, or `daemon.log` says `rule pack still being read`
+
+The daemon reads `.rerail` rule files in a child process, so it never waits on one while it answers your sessions. A
+file it has no reading of yet (after an update to another engine build, or a worktree's new `.rerail/rules` file) is
+left out for the second or two that read takes: `GET /api/library-rules` lists the rule with code `being-read`,
+`GET /api/repository/rules` lists it as `being-read`, and the start's `daemon.log` line says
+`rule pack still being read: <pack>; it loads once that read is done`. Nothing is wrong with the rule, and no check
+fails for it; it runs from the next event after the read. `rerail rules add` keeps its reading for the daemon, so a
+rule you add runs at once.
+
+Rerail 0.2.4 instead failed the checks of that second with `policy rule … is skipped: Rerail is still reading this rule
+file`, and its `daemon.log` said such a pack was `left out`. Update Rerail (`rerail update`).
+
 ### `Another main Rerail instance is running`
 
 A second daemon, from another `RERAIL_HOME` or left behind, holds Rerail's machine-wide lock. Stop it

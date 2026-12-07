@@ -142,8 +142,8 @@ declare module "*/ui/derive.js" {
   /** Whether a stored rule came in a rule pack (`origin` "pack"), rather than from the library ("user"). */
   export function isFromPack(stored: { origin: string }): boolean;
   export function publisherLabel(pack: { publisher: string }): string;
-  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why. */
-  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
+  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why; none still being read. */
+  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
   /** The sentence a rule's row leads with: its title, else its first message (or reference), else its id. */
   export function ruleTitle(stored: { kind: string; rule: object }): string;
 }

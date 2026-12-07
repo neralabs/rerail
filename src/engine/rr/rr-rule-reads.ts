@@ -42,6 +42,22 @@ interface Reading {
 /** Why a file the daemon is reading in the background has no reading yet: a catalog leaves its rule out until it has. */
 export const READING_IN_BACKGROUND = "Rerail is still reading this rule file; its rules apply once that read is done";
 
+/**
+ * The row of a file the daemon is reading in the background (`describeRuleFiles`): no refusal of the file, so a rule it
+ * holds is left out as being read (`isBeingRead`), never as a broken rule, until the read lands.
+ */
+interface BeingRead {
+  readonly path: string;
+  readonly ok: false;
+  readonly error: typeof READING_IN_BACKGROUND;
+  readonly beingRead: true;
+}
+
+/** Whether `row` says its file is being read in the background rather than refused. */
+export function isBeingRead(row: RrDescription): boolean {
+  return !row.ok && "beingRead" in row && row.beingRead === true;
+}
+
 /** How many times `withRuleFilesRead` reads again after waiting: a file edited during each read is left as being read. */
 const READ_ROUNDS = 3;
 
@@ -221,7 +237,7 @@ export function ruleFilesGeneration(): number {
 /**
  * What each of `paths` states of itself (`describeRr`), one row per path in the order given: a kept reading where its
  * files are unchanged; else, in a command, the engine's answer, waited for; in the daemon, a row saying it is being read
- * (`READING_IN_BACKGROUND`), its read queued unless it is already being read.
+ * (`isBeingRead`), its read queued unless it is already being read.
  */
 export function describeRuleFiles(paths: readonly string[]): RrDescription[] {
   const digest = digests();
@@ -241,7 +257,8 @@ export function describeRuleFiles(paths: readonly string[]): RrDescription[] {
     if (unread.length > 0) readInBackground(unread);
     for (const path of missing) {
       asked?.add(reading.get(path)!);
-      found.set(path, { path, ok: false, error: READING_IN_BACKGROUND });
+      const row: BeingRead = { path, ok: false, error: READING_IN_BACKGROUND, beingRead: true };
+      found.set(path, row);
     }
   }
   return paths.map(path => found.get(path)!);

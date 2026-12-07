@@ -1850,7 +1850,7 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 /**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
- * answers meanwhile.
+ * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
  */
 async function reportRulePacks(): Promise<void> {
   const catalog = await withRuleFilesRead(() => loadRuleCatalog());
@@ -1858,7 +1858,8 @@ async function reportRulePacks(): Promise<void> {
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
   for (const skipped of catalog.skipped) {
-    process.stdout.write(`rule pack left out: ${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}: ${skipped.reason}\n`);
+    const pack = `${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}`;
+    process.stdout.write(skipped.beingRead === true ? `rule pack still being read: ${pack}; it loads once that read is done\n` : `rule pack left out: ${pack}: ${skipped.reason}\n`);
   }
 }
 

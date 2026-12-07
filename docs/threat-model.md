@@ -471,7 +471,9 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
 - A `.rerail` rule kept on this computer is written out for the engine under `created-rules/` beside the database, 0700 with
   files 0600. Each folder and file an earlier build left there open to others is tightened at the database's next
   writable open, and a file found there with group or other access when it is written again
-  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`).
+  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`). The engine's
+  reading of each, which the daemon takes in place of its own as it takes a pack's kept reading, is kept beside its
+  folder (`<folder>.readings.json`, 0600) and holds only while the rule's files keep the bytes it was read from.
 - An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
   secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
   the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
