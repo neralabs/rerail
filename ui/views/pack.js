@@ -58,10 +58,15 @@ function renderNotice(root) {
           h("p.acts", null, h("button.btn.sm.solid", { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack"))])));
 }
 
+function shownCount(all, shown) {
+  if (shown === null) return "";
+  return filtering() && shown.length < all.length ? `${fmt(shown.length)} of ${fmt(all.length)} shown` : enforcementCounts(all);
+}
+
 function renderHead(all, shown, pack) {
   const name = pack?.name ?? CUSTOM_RULES, onN = runningOf(all);
   setText(page.title, name);
-  setText(page.count, filtering() && shown.length < all.length ? `${fmt(shown.length)} of ${fmt(all.length)} shown` : enforcementCounts(all));
+  setText(page.count, shownCount(all, shown));
   setClass(page.count, "mix", onN < all.length);
   const total = totalFires(), n = all.reduce((sum, r) => sum + fires(r.rule.id), 0);
   setAttr(page.share, "hidden", total === 0);

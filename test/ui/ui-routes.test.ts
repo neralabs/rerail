@@ -106,6 +106,7 @@ describe("a fresh page", () => {
     expect(bootRoute("?repository=A&sessionId=s1&host=claude-code", "#sessions")).toEqual({ view: "sessions", session: "s1" });
     expect(bootRoute("?sessionId=s1", "#activity")).toEqual({ view: "sessions", session: "s1" });
     expect(bootRoute("?sessionId=s1", "#rule/r1")).toEqual({ view: "sessions", session: "s1", rule: "r1" });
+    expect(bootRoute("?sessionId=s1", "#sessions?filter=declined")).toEqual({ view: "sessions", session: "s1", sessionFilter: "declined" });
   });
 
   it("opens the hash's view without a session link", () => {

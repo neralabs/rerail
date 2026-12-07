@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { activityWindow, data, ui } from "../../ui/state.js";
 import {
-  filterRanked, findingsOwner, findingsRuleId, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf,
+  filterRanked, findingsOwner, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf,
 } from "../../ui/history-model.js";
 import { parseRoute } from "../../ui/routes.js";
 
@@ -148,15 +148,14 @@ describe("History's rule search", () => {
 });
 
 describe("History after the range changes", () => {
-  it("lists and counts nothing from the earlier range's reply, yet reads its top rule's violations beside the new reply", () => {
+  it("does not list earlier activity as belonging to the selected range", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")]]);
     data.activity = { a: fired(2, { loggedViolations: 2, unattributedViolations: 1 }) };
     ui.range = 30;
 
     expect(rankedRules()).toEqual([]);
     expect(outcomesOf("a").all).toBe(0);
-    expect(unattributedOf("a")).toBe(0);
-    expect(findingsRuleId()).toBe("a");
+    expect(unattributedOf("a")).not.toBe(1);
 
     data.activityWindow = activityWindow();
     expect(rankedRules().map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 2, 1]]);

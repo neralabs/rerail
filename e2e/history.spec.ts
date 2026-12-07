@@ -46,18 +46,17 @@ test.describe("History by rule over a mature repository", () => {
     const listed = Object.values(rules)
       .filter(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
     const lead = content(page).locator(".ghead.hh > p");
-    // The shown rule's violations for the new range: read beside its activity, or once the ranking is in.
-    const violations = page.waitForRequest(request => {
-      const url = new URL(request.url());
-      return url.pathname === "/api/violations" && url.searchParams.get("since") === since;
-    });
-    violations.catch(() => {}); // A case that fails earlier closes the page; its failure is the one reported.
-
     try {
       await page.goto(await rerail.dashboard("mature", { hash: "history" }));
       await expect(lead).toContainText("in the last 7 days");
-      await rangeButton(page, 30).click();
-      await requested.promise;
+      const shown = await ruleRows(page).and(page.locator('[aria-current="true"]')).getAttribute("data-i");
+      if (!shown) throw new Error("Expected History to show a rule before changing the range");
+      // Request the rule already on screen without waiting for the new ranking.
+      const violations = page.waitForRequest(request => {
+        const url = new URL(request.url());
+        return url.pathname === "/api/violations" && url.searchParams.get("since") === since && url.searchParams.get("ruleId") === shown;
+      }, { timeout: 8000 });
+      await Promise.all([rangeButton(page, 30).click(), requested.promise, violations]);
       await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
       await expect(ruleRows(page).first()).toBeHidden();
       await expect(lead).not.toContainText(/\p{Decimal_Number}/u);
@@ -68,7 +67,6 @@ test.describe("History by rule over a mature repository", () => {
     await expect(lead).toContainText(`${listed} rules`);
     await expect(lead).toContainText("in the last 30 days");
     await expect(ruleRows(page)).toHaveCount(listed);
-    await violations;
   });
 
   test("the unattributed filter does not show zero while the new range is unread", async ({ page, rerail }) => {

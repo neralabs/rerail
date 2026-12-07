@@ -109,19 +109,21 @@ let table = null;
 function build() {
   const list = h("div.list");
   const noMatch = h("div.list", { hidden: true }, h("div.empty", null, h("h3", null, "No matches."), h("p", null, "Try a different search or filter.")));
+  const loading = h("div.list", { hidden: true }, h("div.empty", { role: "status" }, "Loading violations…"));
   const head = ruleTableHead();
-  table = { root: h("div.rtable", null, head, list, noMatch), head, list, noMatch, copies: new Map() };
+  table = { root: h("div.rtable", null, head, list, noMatch, loading), head, list, noMatch, loading, copies: new Map() };
 }
 
-/** Render `rules` (already filtered and sorted) into `root` as the rule table; none shown reads "No matches". */
+/** Draw the filtered rules. Null means the filter needs a reply; an empty list means no rules match. */
 export function renderRuleTable(root, rules) {
   if (table === null) build();
   if (table.root.parentNode !== root) root.replaceChildren(table.root);
-  const none = rules.length === 0;
-  setAttr(table.head, "hidden", none);
-  setAttr(table.list, "hidden", none);
-  setAttr(table.noMatch, "hidden", !none);
+  const rows = rules ?? [], showRows = rows.length > 0;
+  setAttr(table.head, "hidden", !showRows);
+  setAttr(table.list, "hidden", !showRows);
+  setAttr(table.noMatch, "hidden", showRows || rules === null);
+  setAttr(table.loading, "hidden", rules !== null);
   // Read once for every row: which rules an edited copy runs in place of, for their Edited tag.
   table.copies = editedCopiesIn(rulesArray());
-  syncChildren(table.list, rules, r => r.rule.id, createRow, updateRow);
+  syncChildren(table.list, rows, r => r.rule.id, createRow, updateRow);
 }

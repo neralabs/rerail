@@ -260,7 +260,7 @@ describe("a pack page's rules", () => {
 
   it("filters by on, off, violations and the search", () => {
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all)?.map(r => r.rule.id); };
 
     expect(shown("on")).toEqual(["ts:a", "ts:c"]);
     expect(shown("off")).toEqual(["ts:b"]);
@@ -275,7 +275,7 @@ describe("a pack page's rules", () => {
     typescript!.rules[2]!.dimensions = { risk: "security", layer: "server", severity: "high", hazard: "auth.mutation-without-auth" };
     data.packs = [...data.packs];
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all)?.map(r => r.rule.id); };
 
     expect(pageRiskFilters(all)).toEqual([["risk:security", "Security (1)"], ["risk:data-safety", "Data safety (1)"]]);
     expect(pageRiskFilters(pageRules("pack:next")!)).toEqual([]);

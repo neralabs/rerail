@@ -127,7 +127,10 @@ export function hashOf(route) {
 export function bootRoute(search, hash) {
   const route = parseRoute(hash);
   const session = new URLSearchParams(search).get("sessionId");
-  if (session) return route.rule === undefined ? { view: "sessions", session } : { view: "sessions", session, rule: route.rule };
+  if (session) {
+    const { rule, sessionFilter } = route;
+    return { view: "sessions", session, ...(rule === undefined ? {} : { rule }), ...(sessionFilter === undefined ? {} : { sessionFilter }) };
+  }
   return route.view === null ? { ...route, view: "overview" } : route;
 }
 

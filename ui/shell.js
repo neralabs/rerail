@@ -212,6 +212,7 @@ const leavesView = route => route.view !== ui.view || (route.view === "pack" && 
 
 /** Switch to `route`'s view: close the sheet, forget what the catalog removed when leaving it, and start at the top. */
 function moveTo(route) {
+  pendingSession = null;
   closePanel();
   if (ui.view === "packs") ui.removedPacks.clear();
   ui.view = route.view;
@@ -234,8 +235,13 @@ export function go(route) {
   if (moved || route.conflict !== undefined) refreshNow();
 }
 
-/** `sessionId` from the boot URL, entered once the first poll is in; `null` once consumed. */
+/** A session link from the address, entered once its repository's first poll is in. */
 let pendingSession = null;
+
+function enterWhenReady(route) {
+  pendingSession = route.session === undefined ? null : route;
+  if (pendingSession === null) hooks.enter(route);
+}
 /** A `#rule/<id>` link, checked once the first rules list is in. */
 let pendingRule = null;
 
@@ -306,17 +312,17 @@ function onHashChange() {
   applyRoute(parseRoute(appliedHash));
 }
 
-/** Back and forward between repositories: the URL's scope, when it differs from the page's, with its view and rule link. */
+/** Back and forward between repositories restore the URL's scope, view and links. */
 function onPopState() {
   const scope = readScope(location.search);
   if (scope?.repository === ui.scope?.repository && scope?.checkout === ui.scope?.checkout) return;
   appliedHash = location.hash;
   resetRepositoryView();
-  const route = parseRoute(appliedHash);
-  ui.view = route.view ?? "overview";
+  const route = bootRoute(location.search, location.hash);
+  ui.view = route.view;
   ui.pack = route.pack ?? null;
   changeScope(scope);
-  hooks.enter({ ...route, view: ui.view });
+  enterWhenReady(route);
   applyRule(route);
   invalidate();
 }
@@ -344,9 +350,9 @@ function adoptOnlyRepository() {
 function applyPendingLinks() {
   if (pendingRule !== null) { const id = pendingRule; pendingRule = null; checkRule(id); }
   if (pendingSession === null) { hooks.afterPoll(); return; }
-  const session = pendingSession;
+  const route = pendingSession;
   pendingSession = null;
-  if (ui.view === "sessions") hooks.enter({ view: "sessions", session });
+  if (ui.view === "sessions") hooks.enter(route);
 }
 
 /** After each poll: the only repository is adopted; deep links apply once the first lists are in; then the view's `afterPoll`. */
@@ -365,7 +371,7 @@ export function startRouting() {
   ui.pack = route.pack ?? null;
   if (route.rule !== undefined && ui.scope !== null) { ui.panel = { kind: "rule", id: route.rule }; pendingRule = route.rule; }
   // A session link is entered once the first sessions list is in, so a missing session can fall back.
-  if (route.session !== undefined) pendingSession = route.session; else hooks.enter(route);
+  enterWhenReady(route);
   window.addEventListener("popstate", onPopState);
   window.addEventListener("hashchange", onHashChange);
   invalidate();

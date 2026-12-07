@@ -2,7 +2,7 @@
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `findingsRuleId` to fetch that rule's violations in range.
  */
-import { data, ui, rangeActivity, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { activityAnswered, data, ui, rangeActivity, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
 
 /**
@@ -25,9 +25,9 @@ function outcomesIn(a) {
 
 /**
  * Rule `id`'s violations in the range from changes no agent claimed: in none of its outcomes, shown beside them.
- * Zero for a rule not measured, or an answer from before attribution.
+ * Null until the range answers; zero for a rule not measured or an answer from before attribution.
  */
-export const unattributedOf = id => unattributedIn(rangeActivity()[id]);
+export const unattributedOf = id => (activityAnswered() ? unattributedIn(rangeActivity()[id]) : null);
 
 function unattributedIn(a) {
   return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;

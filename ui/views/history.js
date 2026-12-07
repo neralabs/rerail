@@ -261,10 +261,11 @@ function renderSummary(line, id) {
  */
 function renderUnattributed(link, n) {
   const only = ui.histAttribution === "unattributed";
-  setAttr(link, "hidden", n === 0 && !only);
+  setAttr(link, "hidden", !only && !n);
   setAttr(link, "aria-pressed", String(only));
   setAttr(link, "title", only ? "Show every violation of this rule" : "Show only the violations of changes no agent claimed. No one was steered for them.");
-  setText(link, only ? `Only ${fmt(n)} unattributed · Show all` : `${fmt(n)} unattributed`);
+  const count = n === null ? "" : `${fmt(n)} unattributed`;
+  setText(link, only ? (count === "" ? "Show all" : `Only ${count} · Show all`) : count);
 }
 
 function renderViolations(a, id, told) {

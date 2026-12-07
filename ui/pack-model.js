@@ -5,7 +5,7 @@
  * touches the DOM.
  */
 import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
+import { activityAnswered, activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
 
 /** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
 export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
@@ -58,8 +58,11 @@ export function sortPageRules(rules, sort) {
   }
 }
 
-/** The rows a page shows: its rules the search and Filter let through, in the Sort's order. */
-export const shownRules = rules => sortPageRules(rules.filter(matches), ui.sort);
+/** The rows the search and Filter let through, or null while Has violations is waiting for the selected range. */
+export function shownRules(rules) {
+  if (ui.filter === "fired" && !activityAnswered()) return null;
+  return sortPageRules(rules.filter(matches), ui.sort);
+}
 
 /** How many of `rules` run (switched on, with options that apply): the page's "x of y on", as the sidebar counts. */
 export const runningOf = rules => rules.filter(isRunning).length;

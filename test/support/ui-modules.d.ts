@@ -307,7 +307,7 @@ declare module "*/ui/pack-model.js" {
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];
-  export function shownRules<R extends Stored>(rules: readonly R[]): R[];
+  export function shownRules<R extends Stored>(rules: readonly R[]): R[] | null;
   export function runningOf(rules: readonly Stored[]): number;
   export function packSwitch(rules: readonly Stored[]): { on: number; total: number; state: "true" | "false" | "mixed" };
   export function switchTurnsOn(state: "true" | "false" | "mixed"): boolean;
@@ -357,7 +357,7 @@ declare module "*/ui/history-model.js" {
   export function historyOrigin(id: string): string;
   export function rankedRules(outcome?: Outcome, activity?: Record<string, unknown>): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
-  export function unattributedOf(id: string): number;
+  export function unattributedOf(id: string): number | null;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function findingsRuleId(): string | null;
