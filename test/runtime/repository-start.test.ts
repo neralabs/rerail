@@ -447,15 +447,20 @@ describe("repository start state", () => {
     stopRerail(first, recorder("terminal"), { databasePath });
     expect(workspaceNeverStarted(repositoryIdentityLocation(second), databasePath)).toBe(true);
 
-    // Codex runs `$rerail-stop` there: the agent marker makes it an automatic recording, by the remote alone.
+    // Codex runs `$rerail-stop` there: the agent marker makes it an automatic recording, by the remote alone. A stop of
+    // the whole repository is refused while the checkout is still never-started, and stops nothing there.
     vi.stubEnv("CODEX_THREAD_ID", "t1");
+    expect(() => stopRerail(second, recorder("agent"), { databasePath, repository: true, session: { host: "codex", sessionId: "t1" } }))
+      .toThrow(/until a person accepts it/);
+    expect(workspaceNeverStarted(repositoryIdentityLocation(second), databasePath)).toBe(true);
+
+    // A stop of the checkout alone is taken.
     const codex = recorder("agent");
     stopRerail(second, codex, { databasePath, session: { host: "codex", sessionId: "t1" } });
     expect(codex.lines).toEqual(["○ Rerail stays off in app and won't mention it again. Start it with $rerail-start."]);
     expect(workspaceNeverStarted(repositoryIdentityLocation(second), databasePath)).toBe(false);
-    // The agent's stop accepted nothing into the repository, and a stop of the whole repository is still refused there.
+    // The agent's stop accepted nothing into the repository.
     expect(recordedCheckouts(databasePath)).toEqual(expect.arrayContaining([{ started: 0, accepted: 1 }, { started: 0, accepted: 0 }]));
-    expect(() => stopRerail(second, recorder("agent"), { databasePath, repository: true })).toThrow(/until a person accepts it/);
   });
 
   it("tells nothing, and throws nothing, where the database opens but its start tables cannot be read", async () => {
@@ -468,7 +473,8 @@ describe("repository start state", () => {
     raw.exec("ALTER TABLE checkouts RENAME COLUMN checkout_path TO moved_path");
     raw.close();
     expect(workspaceNeverStarted(repositoryIdentityLocation(fresh), databasePath)).toBe(false);
-    expect(startedRepositories(databasePath)).toEqual([]);
+    // Undefined, apart from none: set-up then claims neither that Rerail is on nowhere nor where it is.
+    expect(startedRepositories(databasePath)).toBeUndefined();
   });
 
   it("records nothing where it says there is nothing to stop: a folder outside Git, or the home folder", async () => {

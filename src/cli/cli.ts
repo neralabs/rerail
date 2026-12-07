@@ -521,7 +521,7 @@ function neverRecordedLines(home: string, install: ManagedInstall, agents: reado
   const recorded = hostsWithSessions(databasePath, connected.map(agent => agent.id));
   if (recorded === undefined) return [];
   const missing = connected.filter(agent => !recorded.has(agent.id));
-  if (missing.length === 0 || startedRepositories(databasePath).length === 0) return [];
+  if (missing.length === 0 || (startedRepositories(databasePath)?.length ?? 0) === 0) return [];
   return [
     `Rerail has recorded no session yet from ${andList(missing.map(agent => agent.name))}, though Rerail is on in a repo. `
       + `To have ${missing.length === 1 ? "it" : "each"} run Rerail:`,

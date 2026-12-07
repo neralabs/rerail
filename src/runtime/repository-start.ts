@@ -101,11 +101,13 @@ export function workspaceNeverStarted(location: RepositoryIdentityLocation, data
 
 /**
  * Names of the set-up repositories Rerail is on in ({@link startedRepositoryNames}), read like
- * {@link workspaceStartState}: without side effects, and none before the database or its tables exist.
+ * {@link workspaceStartState}: without side effects, and none before the database or its tables exist. Undefined where
+ * the database is there but cannot be read, so a caller says nothing of where Rerail is on rather than that it is on
+ * nowhere.
  */
-export function startedRepositories(databasePath = defaultRerailDatabasePath()): string[] {
+export function startedRepositories(databasePath = defaultRerailDatabasePath()): string[] | undefined {
   if (!existsSync(databasePath)) return [];
-  return quietRead(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []) ?? [];
+  return quietRead(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []);
 }
 
 /** Whether Rerail has recorded a checkout, and the ids of the packs added to its repository, in any folder. */
