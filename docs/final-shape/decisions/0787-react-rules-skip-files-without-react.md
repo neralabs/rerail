@@ -64,7 +64,7 @@ engine's `flatten --doc-keyed`: the argument above and the checks below stand in
   samples (4,142) and typescript-eslint's samples (142); and with the 32 default rules on its `src/`, `web/`
   and whole tree (below). The react and tanstack-query packs' validation (fixtures, `.test` blocks, examples) and the
   react pack's conformance gate pass.
-- `test/engine/catalog/react-pack-scale.test.ts`: `react-hooks-set-state-in-effect` over a function of 4,000 `if`s
+- `test/engine/rr/react-pack-scale.test.ts`: `react-hooks-set-state-in-effect` over a function of 4,000 `if`s
   and a planted effect ends within a 40 s deadline and reports the planted case (before: past it, 72 s).
 - Measured on a 2 vCPU VM, one thread, cold (`runRerailPolicies`, the react pack's 32 default rules):
 
@@ -125,7 +125,7 @@ Checked:
   With the `tag_doc` gate, `react-jsx-no-undef` alone gives the same findings on each of these and on its whole tree
   (59 on eslint-plugin-react's samples, 4 on the hooks', 0 elsewhere; 93 s before and 34 s after on the first). The
   react and tanstack-query packs' validation and the react pack's conformance gate pass.
-- `test/engine/catalog/react-pack-scale.test.ts`: `react-no-direct-mutation-state` over a call nested 6,000 deep and
+- `test/engine/rr/react-pack-scale.test.ts`: `react-no-direct-mutation-state` over a call nested 6,000 deep and
   a planted class and function component ends within a 40 s deadline with both findings (before: killed at the
   deadline).
 - The profiles of `src/` (one thread, the 32 default rules, before the `tag_doc` gate): the engine's evaluation (its
