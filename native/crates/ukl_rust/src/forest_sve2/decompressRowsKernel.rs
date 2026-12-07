@@ -29,9 +29,9 @@ pub unsafe fn decompressRowsKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			ie60983d3d8cdc6de(cx);
+			i3178c19c96bc7422(cx);
 		} else {
-			i96bf5aca2cb780a7(cx, clt_r(iota(lid0), splat(n)));
+			iecdf42b89a548071(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

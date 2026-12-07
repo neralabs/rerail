@@ -13,6 +13,7 @@ mod shared_6;
 mod shared_7;
 mod shared_8;
 mod shared_9;
+mod shared_10;
 mod decompressRowsKernel;
 mod predictForest1LaneKernel;
 mod predictValuesForest1LaneKernel;
@@ -40,7 +41,7 @@ mod scanFlatTreesKernel;
 mod emitFlatTreesBatchKernel;
 
 /// The digest (`crate::digest` of `ukl_cpu_text(16)`, no defines) these kernels were written from.
-pub const DIGEST: u64 = 0x078ec532ca6007f6;
+pub const DIGEST: u64 = 0x7aeafbd20e25df26;
 
 /// The forest kernels of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {

@@ -29,9 +29,9 @@ pub unsafe fn packBucketsKernel_w8(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 8 <= n {
-			ie02f8678262ee9fd(cx);
+			ic7e697473e0ea085(cx);
 		} else {
-			ibbedc510a76eb712(cx, clt_r(iota(lid0), splat(n)));
+			i1ecaeb59744f467a(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

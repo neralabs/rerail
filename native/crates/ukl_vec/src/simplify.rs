@@ -852,3 +852,228 @@ pub fn version(f: &mut Func) -> bool {
     }
     false
 }
+
+/// Whether `i` is a strictly pure, non-trapping operation safe to hoist out of a loop into its preheader.
+fn hoist_ok(i: Inst) -> bool {
+    match i.op {
+        O::Const
+        | O::Global
+        | O::Shared
+        | O::FrameAddr
+        | O::Lid
+        | O::Gid
+        | O::Lane
+        | O::GroupInfo
+        | O::Un
+        | O::Cast
+        | O::Select
+        | O::MaskOf
+        | O::MAnd
+        | O::MOr
+        | O::MAndNot
+        | O::Any
+        | O::Bits
+        | O::LanesAllEqual => true,
+        O::Bin => !matches!(Op::of(u32::from(i.sub)), Op::Div | Op::Rem),
+        _ => false,
+    }
+}
+
+/// Loop-invariant code motion (LICM) for natural loops with a unique non-loop preheader:
+/// hoists strictly pure, non-trapping loop-invariant operations (e.g. `FrameAddr`, `Global`,
+/// invariant index/offset arithmetic, casts, and masks) before the preheader's terminator.
+pub fn hoist(f: &mut Func) -> bool {
+    let nb = f.blocks.len();
+    if nb < 2 {
+        return false;
+    }
+    let idom = crate::ssa::idoms(f);
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for bk in 0..nb {
+        for to in f.succs(bk) {
+            let to = to as usize;
+            if !preds[to].contains(&bk) {
+                preds[to].push(bk);
+            }
+        }
+    }
+    let dom = |mut a: usize, b: usize| -> bool {
+        loop {
+            if a == b {
+                return true;
+            }
+            if a == 0 || idom[a] == a {
+                return false;
+            }
+            a = idom[a];
+        }
+    };
+    // Collect natural loops keyed by header: `(header, body_set)`.
+    let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
+    for h in 1..nb {
+        let tails: Vec<usize> = preds[h].iter().copied().filter(|&p| dom(p, h)).collect();
+        if tails.is_empty() {
+            continue;
+        }
+        let mut body = vec![false; nb];
+        body[h] = true;
+        let mut stack = tails;
+        while let Some(u) = stack.pop() {
+            if !body[u] {
+                body[u] = true;
+                for &p in &preds[u] {
+                    if !body[p] {
+                        stack.push(p);
+                    }
+                }
+            }
+        }
+        loops.push((h, body));
+    }
+    if loops.is_empty() {
+        return false;
+    }
+    // Sort innermost loops first (smallest body size) so values hoist cleanly out of nested loops.
+    loops.sort_by_key(|(_, b)| b.iter().filter(|&&x| x).count());
+
+    // Map each SSA value to its defining block.
+    let mut def_blk = vec![usize::MAX; f.insts.len()];
+    for (bk, b) in f.blocks.iter().enumerate() {
+        for &p in &b.params {
+            def_blk[p as usize] = bk;
+        }
+        for &x in &b.insts {
+            def_blk[x as usize] = bk;
+        }
+    }
+
+    let mut changed = false;
+    for (h, body) in loops {
+        let preheaders: Vec<usize> = preds[h].iter().copied().filter(|&p| !body[p]).collect();
+        if preheaders.len() != 1 {
+            continue;
+        }
+        let pre = preheaders[0];
+        if f.blocks[pre].insts.is_empty() {
+            continue;
+        }
+        // Iterate to fixpoint inside this loop so chains of invariant ops hoist in definition order.
+        loop {
+            let mut moved_any = false;
+            for bk in 0..nb {
+                if !body[bk] {
+                    continue;
+                }
+                let n = f.blocks[bk].insts.len();
+                if n <= 1 {
+                    continue;
+                }
+                let mut keep = Vec::with_capacity(n);
+                for idx in 0..n - 1 {
+                    let x = f.blocks[bk].insts[idx];
+                    let inst = f.insts[x as usize];
+                    if hoist_ok(inst)
+                        && crate::ssa::reads(f, x).into_iter().all(|u| {
+                            let db = def_blk[u as usize];
+                            db != usize::MAX && !body[db]
+                        })
+                    {
+                        let pos = f.blocks[pre].insts.len() - 1;
+                        f.blocks[pre].insts.insert(pos, x);
+                        def_blk[x as usize] = pre;
+                        moved_any = true;
+                        changed = true;
+                    } else {
+                        keep.push(x);
+                    }
+                }
+                keep.push(f.blocks[bk].insts[n - 1]);
+                f.blocks[bk].insts = keep;
+            }
+            if !moved_any {
+                break;
+            }
+        }
+    }
+    changed
+}
+
+/// Identifies a constant-offset local frame slot: `(frame_base, byte_offset, uniform_addr)`.
+fn frame_slot(f: &Func, addr: V) -> Option<(u32, i64, bool)> {
+    let i = f.insts[addr as usize];
+    match i.op {
+        O::FrameAddr => Some((i.a, 0, i.shape == Shape::Uniform)),
+        O::Bin if Op::of(u32::from(i.sub)) == Op::Add => {
+            let (a, b) = (f.insts[i.a as usize], f.insts[i.b as usize]);
+            if a.op == O::FrameAddr && b.op == O::Const {
+                let off = (u64::from(b.a) | (u64::from(b.b) << 32)) as i64;
+                Some((a.a, off, a.shape == Shape::Uniform))
+            } else if b.op == O::FrameAddr && a.op == O::Const {
+                let off = (u64::from(a.a) | (u64::from(a.b) << 32)) as i64;
+                Some((b.a, off, b.shape == Shape::Uniform))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Intra-block store-to-load forwarding for exact-match constant-offset `FrameAddr` slots:
+/// eliminates redundant reloads of freshly stored frame values when no intervening store/call/copy
+/// can alias the slot.
+pub fn forward_frame(f: &mut Func) -> bool {
+    let mut s = S::new(f);
+    let mut changed = false;
+    for bk in 0..s.f.blocks.len() {
+        // Maps `addr_v` -> `(slot_key, elem_type, stored_val, store_mask)`.
+        let mut live: HashMap<V, ((u32, i64, bool), M, V, V)> = HashMap::new();
+        let insts = s.f.blocks[bk].insts.clone();
+        for x in insts {
+            let i = s.f.insts[x as usize];
+            match i.op {
+                O::Store => {
+                    let addr = s.resolve(i.a);
+                    let val = s.resolve(i.b);
+                    let mask = s.resolve(i.c);
+                    let m = i.m;
+                    let sz = i64::from(m.bytes());
+                    if let Some(key @ (b2, o2, u2)) = frame_slot(s.f, addr) {
+                        live.retain(|_, &mut ((b1, o1, u1), m1, _, _)| {
+                            if b1 != b2 || u1 != u2 {
+                                return false;
+                            }
+                            let sz1 = i64::from(m1.bytes());
+                            o1 + sz1 <= o2 || o2 + sz <= o1
+                        });
+                        if !m.is_agg() && s.f.insts[val as usize].m == m {
+                            live.insert(addr, (key, m, val, mask));
+                        }
+                    } else {
+                        live.clear();
+                    }
+                }
+                O::Load => {
+                    let addr = s.resolve(i.a);
+                    let lmask = s.resolve(i.b);
+                    if let Some(&(_, sm, val, smask)) = live.get(&addr) {
+                        let covers = smask == lmask || s.f.insts[smask as usize].op == O::AllLanes;
+                        let same_shape = s.f.insts[val as usize].shape == i.shape;
+                        if sm == i.m && covers && same_shape {
+                            s.repl[x as usize] = val;
+                            changed = true;
+                        }
+                    }
+                }
+                O::Call | O::Copy | O::Zero | O::Atomic | O::Bar | O::SgBar => {
+                    live.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+    if changed {
+        *f = s.compact();
+    }
+    changed
+}

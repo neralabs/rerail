@@ -125,7 +125,7 @@ unsafe fn zrob(t: u64, k: &R<1>, n: usize) {
 }
 /// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn scratch(need: usize) -> *mut u8 {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
@@ -139,7 +139,7 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 
 /// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
 /// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
@@ -152,7 +152,7 @@ unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 	}
 }
 /// Woven places zeroed (`cpyw`).
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn zrow(t: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let d = (t as usize + 32 * c) as *mut u32;
@@ -190,7 +190,7 @@ unsafe fn zrowg(t: [u64; 16], k: &R<1>, n: usize) {
 /// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
 /// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
 	for &(j, off, n, each, ptr) in at {
 		let a = argv.wrapping_add(j).read_unaligned();
@@ -218,7 +218,7 @@ pub(super) struct Cx<'a> {
 
 /// `tape_number`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b1_tape_number(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v11: R<1>;
 	let mut v24: u64;
@@ -609,7 +609,7 @@ unsafe fn b1_tape_number(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<
 
 /// `tape_next`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b2_tape_next(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v6: R<1>;
 	let mut v16: u64;
@@ -976,7 +976,7 @@ unsafe fn b2_tape_next(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1>
 
 /// `tape_size`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b3_tape_size(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v0: R<1>;
 	let mut v4: u32;
@@ -1027,7 +1027,7 @@ unsafe fn b3_tape_size(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1>
 
 /// `tape_end_of`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b4_tape_end_of(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v2: R<1>;
 	let mut v10: u64;
@@ -1095,7 +1095,7 @@ unsafe fn b4_tape_end_of(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<
 
 /// `tape_first_child`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b5_tape_first_child(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v2: R<1>;
 	let mut v9: u64;
@@ -1145,7 +1145,7 @@ unsafe fn b5_tape_first_child(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) 
 
 /// `tape_flags`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b6_tape_flags(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v0: R<1>;
 	let mut v4: R<2>;
@@ -1158,7 +1158,7 @@ unsafe fn b6_tape_flags(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1
 
 /// `tape_next_in`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b7_tape_next_in(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>, a2: R<1>) -> R<1> {
 	let mut v2: R<1>;
 	let mut v12: u64;
@@ -1232,7 +1232,7 @@ unsafe fn b7_tape_next_in(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>, a2: 
 
 /// `tape_siblings_end`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b8_tape_siblings_end(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v0: R<1>;
 	let mut v5: R<1>;
@@ -1263,7 +1263,7 @@ unsafe fn b8_tape_siblings_end(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>)
 
 /// `tape_code`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b9_tape_code(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<2> {
 	let mut v0: R<1>;
 	let mut v5: u64;
@@ -1280,7 +1280,7 @@ unsafe fn b9_tape_code(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<2>
 
 /// `tape_parent`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b10_tape_parent(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R<1> {
 	let mut v4: R<1>;
 	let mut v11: u64;
@@ -1499,7 +1499,7 @@ unsafe fn b10_tape_parent(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: R<1>) -> R
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b11_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<1>) -> R<2> {
 	let mut v10: R<1>;
 	let mut v26: u64;
@@ -1931,7 +1931,7 @@ unsafe fn b11_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: 
 
 /// `label_leaves_mixed`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b12_label_leaves_mixed(cx: &Cx, fp: *mut u8, k: R<1>, a4: u64, a5: u32, a6: u32) {
 	let a0: u64 = (*cx.argv.add(0) as *const u64).read_unaligned();
 	let a1: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
@@ -2355,7 +2355,7 @@ unsafe fn b12_label_leaves_mixed(cx: &Cx, fp: *mut u8, k: R<1>, a4: u64, a5: u32
 
 /// `label_leaves_tail`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b13_label_leaves_tail(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a5: u32, a6: u32, a7: u32, a8: u32) {
 	let a2: u64 = (*cx.argv.add(1) as *const u64).read_unaligned();
 	let a3: u64 = (*cx.argv.add(2) as *const u64).read_unaligned();
@@ -3068,7 +3068,7 @@ unsafe fn b13_label_leaves_tail(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64,
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b14_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32, a4: u32) -> u64 {
 	let mut v10: R<1>;
 	let mut v26: u64;
@@ -3484,7 +3484,7 @@ unsafe fn b14_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: 
 
 /// `tape_number`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b15_tape_number(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u32) -> u32 {
 	let mut v11: R<1>;
 	let mut v24: u64;
@@ -3863,7 +3863,7 @@ unsafe fn b15_tape_number(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u32) -> u3
 
 /// `clif_tape_size`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b16_clif_tape_size(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32) -> u32 {
 	let mut v2: R<1>;
 	let mut v9: u64;
@@ -3891,7 +3891,7 @@ unsafe fn b16_clif_tape_size(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2
 
 /// `label_f16_escape`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b17_label_f16_escape(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
 	let mut v7: R<1>;
 	let mut v21: u64;
@@ -4130,7 +4130,7 @@ unsafe fn b17_label_f16_escape(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u32, 
 }
 
 /// `label_leaves`'s chunk of some lanes.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_leaves_p(cx: Cx, k: R<1>) {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v11: R<1>;
@@ -7285,7 +7285,7 @@ unsafe fn b0_label_leaves_p(cx: Cx, k: R<1>) {
 }
 
 /// `label_leaves`'s chunk of every lane.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_leaves_f(cx: Cx) {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v11: R<1>;
@@ -10439,7 +10439,7 @@ unsafe fn b0_label_leaves_f(cx: Cx) {
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn label_leaves_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");

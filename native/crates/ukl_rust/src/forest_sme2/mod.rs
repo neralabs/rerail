@@ -210,7 +210,7 @@ unsafe fn emitFlatTreesBatchKernel_range_w16(argv: *const *const u8, g: [u32; 3]
 }
 
 /// The digest (`crate::digest` of `ukl_cpu_text(16)`, no defines) these kernels were written from.
-pub const DIGEST: u64 = 0x078ec532ca6007f6;
+pub const DIGEST: u64 = 0x7aeafbd20e25df26;
 
 /// The forest kernels of digest `d`, each its name and Streaming SVE2 entry; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {

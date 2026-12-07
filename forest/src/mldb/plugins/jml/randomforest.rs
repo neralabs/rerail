@@ -477,11 +477,6 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
         let upn_threads: i64 = if is_cpu { simd_w } else { 256 };
         let clear_block: i64 = if is_cpu { 1024 } else { 256 };
         let clear_threads: i64 = if is_cpu { simd_w } else { 256 };
-        let upn_blocks: i64 = if is_cpu {
-            ((nr as i64 + 255) / 256).clamp(4, 256)
-        } else {
-            ((nr as i64 + 1023) / 1024).clamp(4, 96)
-        };
         // Pick batch size so working buffers fit comfortably within cache/VRAM budget:
         // on GPU <= 240 MB and <= 100 trees/batch; on CPU <= 96 MB and 20..50 trees/batch to amortize launches across cores.
         let batch_budget: usize = if is_cpu { 96 << 20 } else { 240 << 20 };
@@ -501,6 +496,21 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
             .map_or(default_batch, |b| b.min(total_trees));
         let num_batches = total_trees.div_ceil(raw_batch);
         let batch_size = total_trees.div_ceil(num_batches);
+        // On CPU, trees in `batch_size` already parallelize across cores; launching 196 row blocks per tree caused
+        // severe atomic cache-line contention on `numNonZeroDirectionIndices[slot]` and `activeRowBlocks[slot]`.
+        // Use 1 block/tree whenever `batch_size` already saturates cores (unlocking the zero-atomic `numBlocks == 1`
+        // fast path), and only split rows across blocks when `batch_size` is smaller than the core count.
+        let upn_blocks: i64 = if is_cpu {
+            let cores = std::thread::available_parallelism().map_or(8, |n| n.get()) as i64;
+            let bs = (batch_size as i64).max(1);
+            if bs >= cores {
+                1
+            } else {
+                ((cores * 2 + bs - 1) / bs).clamp(1, ((nr as i64 + 1023) / 1024).max(1)).min(16)
+            }
+        } else {
+            ((nr as i64 + 1023) / 1024).clamp(4, 96)
+        };
         let use_dynamic_grid: i64 = std::env::var("RERAIL_RF_DYNAMIC_GRID")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())

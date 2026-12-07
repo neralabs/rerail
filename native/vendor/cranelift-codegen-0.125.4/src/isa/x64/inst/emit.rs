@@ -1815,6 +1815,104 @@ pub(crate) fn emit(
             asm::inst::leaq_rm::new(*dst, Amode::rip_relative(*label)).emit(sink, info, state);
         }
 
+        Inst::Avx512IcmpZ { ty, cc, unsigned, lhs, rhs, dst } => {
+            let lhs_enc = lhs.to_reg().to_real_reg().unwrap().hw_enc();
+            let rhs_enc = rhs.to_reg().to_real_reg().unwrap().hw_enc();
+            let dst_enc = dst.to_reg().to_reg().to_real_reg().unwrap().hw_enc();
+            let lane = ty.lane_bits();
+            // Step 1: `vpcmp{b,w,d,q}` / `vpcmpu{b,w,d,q} k1, zmm(lhs), zmm(rhs), cc`
+            // EVEX.512.66.0F3A.{W0|W1} {3F|3E|1F|1E} /r ib
+            let p0 = 0xf3u8 ^ (((rhs_enc >> 3) & 1) << 5);
+            let w_bit = if matches!(lane, 16 | 64) { 0x80u8 } else { 0x00u8 };
+            let p1 = w_bit | (((!lhs_enc) & 0x0f) << 3) | 0x05;
+            let p2 = 0x48u8; // z=0, L'L=10 (512), b=0, V'=1, aaa=0
+            let op = match (lane, *unsigned) {
+                (8 | 16, false) => 0x3fu8,
+                (8 | 16, true) => 0x3eu8,
+                (32 | 64, false) => 0x1fu8,
+                (32 | 64, true) => 0x1eu8,
+                _ => unreachable!("unexpected AVX-512 icmp lane width {lane}"),
+            };
+            let modrm = 0xc0u8 | (1 << 3) | (rhs_enc & 7);
+            sink.put_data(&[0x62, p0, p1, p2, op, modrm, *cc]);
+            // Step 2: expand `k1` into 512-bit all-0s/all-1s lane mask in `zmm(dst)`.
+            emit_avx512_k1_to_zmm(sink, lane, dst_enc, lhs_enc, info.isa_flags.has_avx512dq());
+        }
+
+        Inst::Avx512FcmpZ { is_f64, imm, lhs, rhs, dst } => {
+            let lhs_enc = lhs.to_reg().to_real_reg().unwrap().hw_enc();
+            let rhs_enc = rhs.to_reg().to_real_reg().unwrap().hw_enc();
+            let dst_enc = dst.to_reg().to_reg().to_real_reg().unwrap().hw_enc();
+            // Step 1: `vcmpps` (EVEX.512.0F.W0 C2 /r ib) or `vcmppd` (EVEX.512.66.0F.W1 C2 /r ib)
+            let p0 = 0xf1u8 ^ (((rhs_enc >> 3) & 1) << 5);
+            let p1 = if *is_f64 {
+                0x80u8 | (((!lhs_enc) & 0x0f) << 3) | 0x05
+            } else {
+                (((!lhs_enc) & 0x0f) << 3) | 0x04
+            };
+            let p2 = 0x48u8;
+            let modrm = 0xc0u8 | (1 << 3) | (rhs_enc & 7);
+            sink.put_data(&[0x62, p0, p1, p2, 0xc2, modrm, *imm]);
+            // Step 2: expand `k1` into 512-bit lane mask in `zmm(dst)`.
+            emit_avx512_k1_to_zmm(sink, if *is_f64 { 64 } else { 32 }, dst_enc, lhs_enc, info.isa_flags.has_avx512dq());
+        }
+
+        Inst::Avx512VtestZ { ty, src } => {
+            let src_enc = src.to_reg().to_real_reg().unwrap().hw_enc();
+            let lane = ty.lane_bits();
+            // Step 1: `vptestm{b,w,d,q} k1, zmm(src), zmm(src)` (EVEX.512.66.0F38.{W0|W1} {26|27} /r)
+            let p0 = 0xf2u8 ^ (((src_enc >> 3) & 1) << 5);
+            let w_bit = if matches!(lane, 16 | 64) { 0x80u8 } else { 0x00u8 };
+            let p1 = w_bit | (((!src_enc) & 0x0f) << 3) | 0x05;
+            let p2 = 0x48u8;
+            let op = if lane <= 16 { 0x26u8 } else { 0x27u8 };
+            let modrm = 0xc0u8 | (1 << 3) | (src_enc & 7);
+            sink.put_data(&[0x62, p0, p1, p2, op, modrm]);
+            // Step 2: `kortest{q,d,w,b} k1, k1` -> ZF=1 iff none, CF=1 iff all lanes active.
+            match lane {
+                8 => sink.put_data(&[0xc4, 0xe1, 0xf8, 0x98, 0xc9]),  // kortestq k1, k1
+                16 => sink.put_data(&[0xc4, 0xe1, 0xf9, 0x98, 0xc9]), // kortestd k1, k1
+                32 => sink.put_data(&[0xc5, 0xf8, 0x98, 0xc9]),       // kortestw k1, k1
+                64 => sink.put_data(&[0xc5, 0xf9, 0x98, 0xc9]),       // kortestb k1, k1
+                _ => unreachable!("unexpected AVX-512 vtest lane width {lane}"),
+            }
+        }
+
+        Inst::Avx512VhighBitsZ { ty, src, dst } => {
+            let src_enc = src.to_reg().to_real_reg().unwrap().hw_enc();
+            let dst_enc = dst.to_reg().to_reg().to_real_reg().unwrap().hw_enc();
+            let lane = ty.lane_bits();
+            // Step 1: `vpmov{b,w,d,q}2m k1, zmm(src)` (EVEX.512.F3.0F38.{W0|W1} {29|39} /r)
+            let p0 = 0xf2u8 ^ (((src_enc >> 3) & 1) << 5);
+            let p1 = if matches!(lane, 16 | 64) { 0xfeu8 } else { 0x7eu8 };
+            let p2 = 0x48u8;
+            let op = if lane <= 16 { 0x29u8 } else { 0x39u8 };
+            let modrm = 0xc0u8 | (1 << 3) | (src_enc & 7);
+            sink.put_data(&[0x62, p0, p1, p2, op, modrm]);
+            // Step 2: `kmov{q,d,w} r(dst), k1`
+            let r_inv = ((!dst_enc >> 3) & 1) << 7;
+            let kmodrm = 0xc0u8 | ((dst_enc & 7) << 3) | 1;
+            match lane {
+                8 => sink.put_data(&[0xc4, r_inv | 0x61, 0xfb, 0x93, kmodrm]),  // kmovq r64, k1
+                16 => sink.put_data(&[0xc5, r_inv | 0x7b, 0x93, kmodrm]),       // kmovd r32, k1
+                32 | 64 => sink.put_data(&[0xc5, r_inv | 0x78, 0x93, kmodrm]),  // kmovw r32, k1
+                _ => unreachable!("unexpected AVX-512 vhigh_bits lane width {lane}"),
+            }
+        }
+
+        Inst::PrefetchT0 { addr } => {
+            let enc = addr.to_reg().to_real_reg().unwrap().hw_enc();
+            if enc >= 8 {
+                sink.put1(0x41); // REX.B
+            }
+            sink.put_data(&[0x0f, 0x18]);
+            match enc & 7 {
+                4 => sink.put_data(&[0x0c, 0x24]), // [rsp] / [r12] requires SIB
+                5 => sink.put_data(&[0x4d, 0x00]), // [rbp] / [r13] requires disp8=0
+                lo => sink.put1(0x08 | lo),        // /1 [reg]
+            }
+        }
+
         Inst::External { inst } => {
             let frame = state.frame_layout();
             emit_maybe_shrink(
@@ -1898,6 +1996,28 @@ fn emit_return_call_common_sequence<T>(
         let incoming_args_diff = i32::try_from(incoming_args_diff)
             .expect("`incoming_args_diff` is too large to fit in a 32-bit signed immediate");
         Inst::addq_mi(rsp, incoming_args_diff).emit(sink, info, state);
+    }
+}
+
+/// Helper for AVX-512 512-bit compares: expand mask register `k1` into all-0s/all-1s lanes in `zmm(dst_enc)`.
+/// Uses `vpmovm2{b,w,d,q}` when supported (`AVX-512BW` for 8/16-bit, `AVX-512DQ` for 32/64-bit), falling back
+/// to `vpternlog{d,q} zmm(dst){k1}{z}, zmm(src), zmm(src), 0xFF` on AVX-512F-only CPUs.
+fn emit_avx512_k1_to_zmm(sink: &mut MachBuffer<Inst>, lane_bits: u32, dst_enc: u8, src_enc: u8, has_dq: bool) {
+    if lane_bits <= 16 || has_dq {
+        // `vpmovm2{b,w,d,q} zmm(dst), k1`: EVEX.512.F3.0F38.{W0|W1} {28|38} /r
+        let p0 = 0xf2u8 ^ (((dst_enc >> 3) & 1) << 7);
+        let p1 = if matches!(lane_bits, 16 | 64) { 0xfeu8 } else { 0x7eu8 };
+        let op = if lane_bits <= 16 { 0x28u8 } else { 0x38u8 };
+        let modrm = 0xc0u8 | ((dst_enc & 7) << 3) | 1;
+        sink.put_data(&[0x62, p0, p1, 0x48, op, modrm]);
+    } else {
+        // `vpternlog{d,q} zmm(dst){k1}{z}, zmm(src), zmm(src), 0xFF`: EVEX.512.66.0F3A.{W0|W1} 25 /r ib
+        let p0 = 0xf3u8 ^ (((dst_enc >> 3) & 1) << 7) ^ (((src_enc >> 3) & 1) << 5);
+        let w_bit = if lane_bits == 64 { 0x80u8 } else { 0x00u8 };
+        let p1 = w_bit | (((!src_enc) & 0x0f) << 3) | 0x05;
+        let p2 = 0xc9u8; // z=1, L'L=10 (512), b=0, V'=1, aaa=1 (k1)
+        let modrm = 0xc0u8 | ((dst_enc & 7) << 3) | (src_enc & 7);
+        sink.put_data(&[0x62, p0, p1, p2, 0x25, modrm, 0xff]);
     }
 }
 

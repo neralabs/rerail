@@ -545,7 +545,14 @@ fn enc_dmb_ish() -> u32 {
     0xD5033BBF
 }
 
-fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -> u32 {
+fn enc_lse_rmw(
+    ty: Type,
+    op: AtomicRMWOp,
+    rs: Reg,
+    rt: Writable<Reg>,
+    rn: Reg,
+    acq_rel: bool,
+) -> u32 {
     assert!(machreg_to_gpr(rt.to_reg()) != 31);
     let sz = match ty {
         I64 => 0b11,
@@ -569,8 +576,10 @@ fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -
         AtomicRMWOp::Umin => 0b111,
         AtomicRMWOp::Swp => 0b000,
     };
-    0b00_111_000_111_00000_0_000_00_00000_00000
+    let ar = if acq_rel { 0b11 << 22 } else { 0 };
+    0b00_111_000_001_00000_0_000_00_00000_00000
         | (sz << 30)
+        | ar
         | (machreg_to_gpr(rs) << 16)
         | bit15 << 15
         | (op << 12)
@@ -635,11 +644,13 @@ fn enc_stlxr(ty: Type, rs: Writable<Reg>, rt: Reg, rn: Reg) -> u32 {
         | machreg_to_gpr(rt)
 }
 
-fn enc_cas(size: u32, rs: Writable<Reg>, rt: Reg, rn: Reg) -> u32 {
+fn enc_cas(size: u32, rs: Writable<Reg>, rt: Reg, rn: Reg, acq_rel: bool) -> u32 {
     debug_assert_eq!(size & 0b11, size);
+    let ar = if acq_rel { (1 << 22) | (1 << 15) } else { 0 };
 
-    0b00_0010001_1_1_00000_1_11111_00000_00000
+    0b00_0010001_0_1_00000_0_11111_00000_00000
         | size << 30
+        | ar
         | machreg_to_gpr(rs.to_reg()) << 16
         | machreg_to_gpr(rn) << 5
         | machreg_to_gpr(rt)
@@ -672,6 +683,10 @@ pub struct EmitState {
     ctrl_plane: ControlPlane,
 
     frame_layout: FrameLayout,
+
+    /// Set once `SmeSmstart` enters streaming SVE mode so `FpuMove128` emits streaming-legal
+    /// 512-bit `mov zd.d, zn.d` instead of NEON `orr v.16b` (which SIGILLs under `smstart sm`).
+    in_sme_streaming: bool,
 }
 
 impl MachInstEmitState<Inst> for EmitState {
@@ -680,6 +695,7 @@ impl MachInstEmitState<Inst> for EmitState {
             user_stack_map: None,
             ctrl_plane,
             frame_layout: abi.frame_layout().clone(),
+            in_sme_streaming: false,
         }
     }
 
@@ -1454,7 +1470,7 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_acq_rel(ty, op, rs, rt, rn));
+                sink.put4(enc_lse_rmw(ty, op, rs, rt, rn, !flags.can_move()));
             }
             &Inst::AtomicRMWLoop { ty, op, flags, .. } => {
                 /* Emit this:
@@ -1654,7 +1670,7 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_cas(size, rd, rt, rn));
+                sink.put4(enc_cas(size, rd, rt, rn, !flags.can_move()));
             }
             &Inst::AtomicCASLoop { ty, flags, .. } => {
                 /* Emit this:
@@ -1766,7 +1782,14 @@ impl MachInstEmit for Inst {
                 sink.put4(enc_fpurr(0b000_11110_01_1_000000_10000, rd, rn));
             }
             &Inst::FpuMove128 { rd, rn } => {
-                sink.put4(enc_vecmov(/* 16b = */ true, rd, rn));
+                if state.in_sme_streaming {
+                    let v_rn = machreg_to_vec(rn);
+                    let v_rd = machreg_to_vec(rd.to_reg());
+                    // `mov zd.d, zn.d` (`orr zd.d, zn.d, zn.d`): streaming-SVE2 512-bit register copy.
+                    sink.put4(0x0460_3000 | (v_rn << 16) | (v_rn << 5) | v_rd);
+                } else {
+                    sink.put4(enc_vecmov(/* 16b = */ true, rd, rn));
+                }
             }
             &Inst::FpuMoveFromVec { rd, rn, idx, size } => {
                 let (imm5, shift, mask) = match size.lane_size() {
@@ -2289,6 +2312,21 @@ impl MachInstEmit for Inst {
                 );
             }
             &Inst::MovFromVec { rd, rn, idx, size } => {
+                if state.in_sme_streaming && idx == 0 {
+                    match size {
+                        ScalarSize::Size32 => {
+                            // `fmov wd, sn`: streaming-SVE-legal scalar FP-to-GPR bit move.
+                            sink.put4(0x1e26_0000 | (machreg_to_vec(rn) << 5) | machreg_to_gpr(rd.to_reg()));
+                            return;
+                        }
+                        ScalarSize::Size64 => {
+                            // `fmov xd, dn`: streaming-SVE-legal scalar FP-to-GPR bit move.
+                            sink.put4(0x9e66_0000 | (machreg_to_vec(rn) << 5) | machreg_to_gpr(rd.to_reg()));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let (q, imm5, shift, mask) = match size {
                     ScalarSize::Size8 => (0b0, 0b00001, 1, 0b1111),
                     ScalarSize::Size16 => (0b0, 0b00010, 2, 0b0111),
@@ -2402,6 +2440,11 @@ impl MachInstEmit for Inst {
                 size,
             } => {
                 let (imm, shift, shift_ones) = imm.value();
+                if state.in_sme_streaming && !invert && imm == 0 && shift == 0 && !shift_ones {
+                    // `fmov dd, xzr`: streaming-SVE-legal zeroing of scalar FP register (used for `f32const 0.0`).
+                    sink.put4(0x9e67_03e0 | machreg_to_vec(rd.to_reg()));
+                    return;
+                }
                 let (op, cmode) = match size.lane_size() {
                     ScalarSize::Size8 => {
                         assert!(!invert);
@@ -3663,6 +3706,9 @@ impl MachInstEmit for Inst {
 
             // ---- ARM64 SME2 streaming SVE & ZA matrix instructions (rerail's patch) ----
             &Inst::SmeSmstart { mode } => {
+                if mode != 2 {
+                    state.in_sme_streaming = true;
+                }
                 let enc = match mode {
                     1 => 0xd503_437f, // smstart sm
                     2 => 0xd503_457f, // smstart za
@@ -3800,6 +3846,104 @@ impl MachInstEmit for Inst {
             &Inst::SmeDupZ32 { zd, rn } => {
                 let enc = 0x05a0_3800 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(zd.to_reg());
                 sink.put4(enc);
+            }
+            &Inst::Prfm { rn } => {
+                // `prfm pldl1keep, [xn]` (Rt = 0 = PLDL1KEEP, imm12 = 0).
+                let enc = 0xf980_0000 | (machreg_to_gpr(rn) << 5);
+                sink.put4(enc);
+            }
+            &Inst::SmeCmpZ32 { zd, zn, zm, cc } => {
+                let d = machreg_to_vec(zd.to_reg());
+                let n = machreg_to_vec(zn);
+                let m = machreg_to_vec(zm);
+                // Step 1: `cmp*/fcm* p1.s, p0/z, zn.s, zm.s` (or swapped operands for `<` / `<=`).
+                let cmp = match cc {
+                    0 => 0x2480_a001 | (m << 16) | (n << 5),  // cmpeq p1.s, p0/z, zn, zm
+                    1 => 0x2480_a011 | (m << 16) | (n << 5),  // cmpne p1.s, p0/z, zn, zm
+                    2 => 0x2480_8011 | (n << 16) | (m << 5),  // cmplt -> cmpgt p1.s, p0/z, zm, zn
+                    3 => 0x2480_8001 | (n << 16) | (m << 5),  // cmple -> cmpge p1.s, p0/z, zm, zn
+                    4 => 0x2480_8011 | (m << 16) | (n << 5),  // cmpgt p1.s, p0/z, zn, zm
+                    5 => 0x2480_8001 | (m << 16) | (n << 5),  // cmpge p1.s, p0/z, zn, zm
+                    6 => 0x2480_0011 | (n << 16) | (m << 5),  // cmplo -> cmphi p1.s, p0/z, zm, zn
+                    7 => 0x2480_0001 | (n << 16) | (m << 5),  // cmpls -> cmphs p1.s, p0/z, zm, zn
+                    8 => 0x2480_0011 | (m << 16) | (n << 5),  // cmphi p1.s, p0/z, zn, zm
+                    9 => 0x2480_0001 | (m << 16) | (n << 5),  // cmphs p1.s, p0/z, zn, zm
+                    10 => 0x6580_6001 | (m << 16) | (n << 5), // fcmeq p1.s, p0/z, zn, zm
+                    11 => 0x6580_6011 | (m << 16) | (n << 5), // fcmne p1.s, p0/z, zn, zm
+                    12 => 0x6580_4011 | (n << 16) | (m << 5), // fcmlt -> fcmgt p1.s, p0/z, zm, zn
+                    13 => 0x6580_4001 | (n << 16) | (m << 5), // fcmle -> fcmge p1.s, p0/z, zm, zn
+                    14 => 0x6580_4011 | (m << 16) | (n << 5), // fcmgt p1.s, p0/z, zn, zm
+                    _ => 0x6580_4001 | (m << 16) | (n << 5),  // fcmge p1.s, p0/z, zn, zm
+                };
+                sink.put4(cmp);
+                // Step 2: `mov zd.s, #0` then `mov zd.s, p1/m, #-1` -> all-0s / all-1s Z-vector mask.
+                sink.put4(0x25b8_c000 | d);
+                sink.put4(0x0591_5fe0 | d);
+            }
+            &Inst::SmeSelZ32 { zd, zc, za, zb } => {
+                let d = machreg_to_vec(zd.to_reg());
+                let c = machreg_to_vec(zc);
+                let a = machreg_to_vec(za);
+                let b = machreg_to_vec(zb);
+                sink.put4(0x2580_8011 | (c << 5));                  // cmpne p1.s, p0/z, zc.s, #0
+                sink.put4(0x05a0_c400 | (b << 16) | (a << 5) | d);  // sel zd.s, p1, za.s, zb.s
+            }
+            &Inst::SmeAnyZ32 { rd, zc } => {
+                let d = machreg_to_gpr(rd.to_reg());
+                let c = machreg_to_vec(zc);
+                sink.put4(0x2580_8011 | (c << 5)); // cmpne p1.s, p0/z, zc.s, #0
+                sink.put4(0x2550_c020);            // ptest p0, p1.b
+                sink.put4(0x9a9f_07e0 | d);        // cset xd, ne
+            }
+            &Inst::SmeLd1wM { rt, rn, zmask } => {
+                let t = machreg_to_vec(rt.to_reg());
+                let n = machreg_to_gpr(rn);
+                let m = machreg_to_vec(zmask);
+                sink.put4(0x2580_8011 | (m << 5));    // cmpne p1.s, p0/z, zmask.s, #0
+                sink.put4(0xa540_a400 | (n << 5) | t); // ld1w {zt.s}, p1/z, [xn]
+            }
+            &Inst::SmeSt1wM { rn, rt, zmask } => {
+                let n = machreg_to_gpr(rn);
+                let t = machreg_to_vec(rt);
+                let m = machreg_to_vec(zmask);
+                sink.put4(0x2580_8011 | (m << 5));    // cmpne p1.s, p0/z, zmask.s, #0
+                sink.put4(0xe540_e400 | (n << 5) | t); // st1w {zt.s}, p1, [xn]
+            }
+            &Inst::SmeUnZ32 { zd, zn, op } => {
+                let d = machreg_to_vec(zd.to_reg());
+                let n = machreg_to_vec(zn);
+                let base = match op {
+                    0 => 0x049e_a000, // not zd.s, p0/m, zn.s
+                    1 => 0x0497_a000, // neg zd.s, p0/m, zn.s
+                    _ => 0x049d_a000, // fneg zd.s, p0/m, zn.s
+                };
+                sink.put4(base | (n << 5) | d);
+            }
+            &Inst::SmeBinMZ32 { zd, za, zm, op } => {
+                let d = machreg_to_vec(zd.to_reg());
+                let a = machreg_to_vec(za);
+                let m = machreg_to_vec(zm);
+                debug_assert_eq!(d, a, "SmeBinMZ32 requires zd == za");
+                let enc = match op {
+                    0 => 0x048a_0000 | (m << 5) | d,           // smin zd.s, p0/m, zd.s, zm.s
+                    1 => 0x0488_0000 | (m << 5) | d,           // smax zd.s, p0/m, zd.s, zm.s
+                    2 => 0x048b_0000 | (m << 5) | d,           // umin zd.s, p0/m, zd.s, zm.s
+                    3 => 0x0489_0000 | (m << 5) | d,           // umax zd.s, p0/m, zd.s, zm.s
+                    4 => 0x6585_8000 | (m << 5) | d,           // fminnm zd.s, p0/m, zd.s, zm.s
+                    5 => 0x6584_8000 | (m << 5) | d,           // fmaxnm zd.s, p0/m, zd.s, zm.s
+                    6 => 0x0493_8000 | (m << 5) | d,           // lsl zd.s, p0/m, zd.s, zm.s
+                    7 => 0x0491_8000 | (m << 5) | d,           // lsr zd.s, p0/m, zd.s, zm.s
+                    8 => 0x0490_8000 | (m << 5) | d,           // asr zd.s, p0/m, zd.s, zm.s
+                    _ => 0x04e0_3000 | (m << 16) | (a << 5) | d, // bic zd.d, za.d, zm.d
+                };
+                sink.put4(enc);
+            }
+            &Inst::SmeFmlaZ32 { zd, zacc, zn, zm } => {
+                let d = machreg_to_vec(zd.to_reg());
+                let n = machreg_to_vec(zn);
+                let m = machreg_to_vec(zm);
+                debug_assert_eq!(d, machreg_to_vec(zacc), "SmeFmlaZ32 requires zd == zacc");
+                sink.put4(0x65a0_0000 | (m << 16) | (n << 5) | d); // fmla zd.s, p0/m, zn.s, zm.s
             }
         }
 

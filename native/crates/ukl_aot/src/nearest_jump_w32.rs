@@ -296,7 +296,7 @@ unsafe fn b0_nearest_jump_p(cx: Cx, k: R<8>) {
 	if v50 {
 		v54 = add64(splat64(v2 as u64), mul64(cat_w(v45, R([vdupq_n_u32(0); 8])), splat64(4u64 as u64)));
 		v55 = { let mut b = bits(&v49); let mut o = [0; 32]; if b != 0 { let _ix = words8(v45); let _ab: u64 = 0u64.wrapping_add((v2 as u64));   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; o[j] = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(4)) as *mut u32).load(Relaxed) as _; } } regs8(o) };
-		v57 = mul_r(bsl_r(v49, { let w0 = words8(v45); let w1 = words8(splat(v14 as u32)); regs8({ let mut _o = [0u32; 32]; let mut j = 0usize; while j < 32 { _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 8])), splat(v14 as u32));
+		v57 = mul_r(({ let w0 = words8(v45); let w1 = words8(splat(v14 as u32)); let mut _o = [0u32; 32]; let mut _m = bits(&v49); while _m != 0 { let j = _m.trailing_zeros() as usize; _m &= _m - 1; _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); } regs8(_o) }), splat(v14 as u32));
 		(v60, v61, v62) = (v49, v55, splat(0u32 as u32));
 		'l12: loop {
 			'b17: {
@@ -419,7 +419,7 @@ unsafe fn b0_nearest_jump_f(cx: Cx) {
 	if v49 {
 		v53 = add64(splat64(v2 as u64), mul64(cat_w(v45, R([vdupq_n_u32(0); 8])), splat64(4u64 as u64)));
 		v54 = { let mut b = bits(&v48); let mut o = [0; 32]; if b != 0 { let _ix = words8(v45); let _ab: u64 = 0u64.wrapping_add((v2 as u64));   while b != 0 { let j = b.trailing_zeros() as usize; b &= b - 1; o[j] = AtomicU32::from_ptr(_ab.wrapping_add((_ix[j] as u64).wrapping_mul(4)) as *mut u32).load(Relaxed) as _; } } regs8(o) };
-		v56 = mul_r(bsl_r(v48, { let w0 = words8(v45); let w1 = words8(splat(v14 as u32)); regs8({ let mut _o = [0u32; 32]; let mut j = 0usize; while j < 32 { _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); j += 1; } _o }) }, R([vdupq_n_u32(0); 8])), splat(v14 as u32));
+		v56 = mul_r(({ let w0 = words8(v45); let w1 = words8(splat(v14 as u32)); let mut _o = [0u32; 32]; let mut _m = bits(&v48); while _m != 0 { let j = _m.trailing_zeros() as usize; _m &= _m - 1; _o[j] = ((((w0[j] as u32)).checked_div(((w1[j] as u32))).unwrap_or(0)) as u32); } regs8(_o) }), splat(v14 as u32));
 		(v59, v60, v61) = (v48, v54, splat(0u32 as u32));
 		'l12: loop {
 			'b17: {

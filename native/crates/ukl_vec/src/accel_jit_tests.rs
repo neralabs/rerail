@@ -555,3 +555,310 @@ fn ukl_cl_tile_gemm_f32_runs_on_host_accelerator() {
         }
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn aarch64_prefetch_emits_and_runs_prfm() {
+    use cranelift_codegen::ir::types::I64;
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_jit::{JITBuilder, JITModule};
+    use cranelift_module::Module;
+
+    let mut flags = cranelift_codegen::settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    let isa = cranelift_native::builder()
+        .unwrap()
+        .finish(cranelift_codegen::settings::Flags::new(flags))
+        .unwrap();
+    let mut module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(I64));
+    let id = module.declare_anonymous_function(&sig).unwrap();
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, id.as_u32());
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let p = b.block_params(e)[0];
+        b.ins().prefetch(p);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    ctx.set_disasm(true);
+    module.define_function(id, &mut ctx).unwrap();
+    let dis = ctx.compiled_code().unwrap().vcode.as_deref().unwrap_or("").to_owned();
+    assert!(dis.contains("prfm pldl1keep"), "expected `prfm pldl1keep` in:\n{dis}");
+    module.clear_context(&mut ctx);
+    module.finalize_definitions().unwrap();
+    let f: extern "C" fn(*const u8) = unsafe { std::mem::transmute(module.get_finalized_function(id)) };
+    let buf = [0u8; 64];
+    f(buf.as_ptr());
+    f(std::ptr::null()); // hardware prefetch must never fault on null
+}
+
+/// End-to-end test of broadened SME2 512-bit streaming-SVE2 JIT eligibility (Batch 4):
+/// 1. Bounds-guarded (`if (gid < n)`) loop-carried FMA + ReLU (`Shape::Lanes` block param,
+///    predicated `ld1w`/`st1w`, `fmla`, `fmaxnm`, `sme_cmp_z32`, `sme_any_z32`, and streaming-legal
+///    `mov zd.d, zn.d` for `FpuMove128`).
+/// 2. Branchless compare + select (`sme_sel_z32`), signed/unsigned `min`/`max`, lane-varying shifts
+///    (including shift counts >= 32 verifying `& 31` C/UKL semantics), unary `~`/`-`/`-f`, and `&&`.
+#[test]
+fn ukl_cl_sme2_broadened_predicated_loops_select_fma_and_bitwise() {
+    use crate::run::{Arg, Exec, Launch};
+    let ptr_arg = |p: *const u8| Arg::Bytes((p as usize as u64).to_le_bytes().to_vec());
+
+    // Kernel A: bounds-guarded (`if (gid < n)`) loop-carried FMA + ReLU.
+    let src_fma = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, sme_bounds_fma,
+                  ROBUFFER, float,    a,   "[512]",
+                  ROBUFFER, float,    w,   "[8]",
+                  RWBUFFER, float,    out, "[64]",
+                  LITERAL,  uint32_t, n,   ,
+                  GID0,     uint32_t, gid, )
+{
+    if (gid < n) {
+        float acc = 0.0f;
+        for (uint32_t k = 0u; k < 8u; k++) {
+            float x = a[(uint64_t)(k * 64u) + (uint64_t)gid];
+            acc = __ukl_fma(x, w[k], acc);
+        }
+        out[gid] = __ukl_max(acc, 0.0f);
+    }
+}
+"#;
+    let s_fma = crate::source("/<test>/sme_bounds_fma.uglykl", src_fma, &[]).unwrap();
+    let t_fma = crate::c_tape(&s_fma).unwrap();
+    let prog_fma = crate::lower::lower(&s_fma, &t_fma).unwrap();
+    let k_fma = crate::vector::vectorize(&prog_fma, prog_fma.kernel("sme_bounds_fma").unwrap()).unwrap();
+    let ssa_fma = crate::rsa::jit_ssa(&prog_fma, &k_fma, crate::exec::kept_inline()).unwrap();
+    let (compiled_fma, _) = crate::cl::compile_listed(&ssa_fma, "sme_bounds_fma", 0, &crate::exec::places()).unwrap();
+    let _dis_fma = compiled_fma.listing.join("\n");
+    #[cfg(target_arch = "aarch64")]
+    if has_sme2() && host_svl_bytes() == 64 && std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_none() {
+        assert_eq!(compiled_fma.width, 16, "SME2 bounds+FMA kernel should pick w=16");
+        for tok in ["smstart sm", "ld1w", "fmla", "fmaxnm", "st1w", "smstop sm"] {
+            assert!(_dis_fma.contains(tok), "missing `{tok}` in SME2 bounds+FMA listing:\n{_dis_fma}");
+        }
+        // Inside the full streaming function (last entry in listing), no NEON arithmetic/select/movi may appear
+        // (`Inst::FpuMove128` prints `mov v.16b` in vcode but emits streaming-legal `mov z.d, z.d`).
+        let full_dis = compiled_fma.listing.last().map(String::as_str).unwrap_or("");
+        for bad in ["movi ", "bit ", "bsl ", "addp "] {
+            assert!(
+                !full_dis.contains(bad),
+                "NEON `{bad}` leaked into SME2 streaming full function:\n{full_dis}"
+            );
+        }
+    }
+    let _ = k_fma.cl_slot(32).set(Ok(compiled_fma));
+
+    let a: Vec<f32> = (0..512).map(|i| ((i % 13) as f32) * 0.25 - 1.25).collect();
+    let w: [f32; 8] = [0.5, -0.25, 1.0, 0.75, -0.5, 0.125, 0.625, -0.375];
+    let n: u32 = 53; // non-multiple of 16 to test partial-predicate tail mask!
+    let sentinel = -999.0f32;
+    let mut out = vec![sentinel; 64];
+    let args = [
+        ptr_arg(a.as_ptr().cast()),
+        ptr_arg(w.as_ptr().cast()),
+        ptr_arg(out.as_mut_ptr().cast()),
+        Arg::Bytes(n.to_le_bytes().to_vec()),
+        Arg::Bytes(vec![0; 8]),
+        Arg::Bytes(vec![0; 4]),
+    ];
+    let launch = Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec: Exec::Ssa };
+    crate::exec::run(&prog_fma, &k_fma, &args, launch).unwrap();
+    for gid in 0..64 {
+        if (gid as u32) < n {
+            let mut acc = 0.0f32;
+            for k in 0..8 {
+                acc = a[k * 64 + gid].mul_add(w[k], acc);
+            }
+            let want = acc.max(0.0f32);
+            assert!(
+                (out[gid] - want).abs() < 1e-5,
+                "sme_bounds_fma mismatch at lane {gid}: got {}, want {want}",
+                out[gid]
+            );
+        } else {
+            assert_eq!(
+                out[gid], sentinel,
+                "sme_bounds_fma overwrote masked-out lane {gid}: got {}",
+                out[gid]
+            );
+        }
+    }
+
+    // Kernel B: branchless select, min/max, shifts (incl. count >= 32), unary ~/-/fneg, &&.
+    let src_mix = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, sme_ops_mix,
+                  ROBUFFER, int32_t,  src,  "[64]",
+                  ROBUFFER, uint32_t, sh,   "[64]",
+                  ROBUFFER, float,    fx,   "[64]",
+                  RWBUFFER, int32_t,  out,  "[64]",
+                  RWBUFFER, float,    fout, "[64]",
+                  LID0,     uint32_t, lid,  )
+{
+    int32_t v = src[lid];
+    uint32_t s = sh[lid];
+    int32_t neg_v = -v;
+    int32_t clamped = __ukl_min(__ukl_max(v, -10), 10);
+    int32_t shifted = ((v << s) ^ (v >> s)) + (~clamped);
+    int32_t chosen = (v > 0 && (s & 1u) != 0u) ? shifted : neg_v;
+    out[lid] = chosen;
+
+    float f = fx[lid];
+    float fn = -f;
+    fout[lid] = (f < 0.0f) ? fn : __ukl_min(f, 2.5f);
+}
+"#;
+    let s_mix = crate::source("/<test>/sme_ops_mix.uglykl", src_mix, &[]).unwrap();
+    let t_mix = crate::c_tape(&s_mix).unwrap();
+    let prog_mix = crate::lower::lower(&s_mix, &t_mix).unwrap();
+    let k_mix = crate::vector::vectorize(&prog_mix, prog_mix.kernel("sme_ops_mix").unwrap()).unwrap();
+    let ssa_mix = crate::rsa::jit_ssa(&prog_mix, &k_mix, crate::exec::kept_inline()).unwrap();
+    let (compiled_mix, _) = crate::cl::compile_listed(&ssa_mix, "sme_ops_mix", 0, &crate::exec::places()).unwrap();
+    let _dis_mix = compiled_mix.listing.join("\n");
+    #[cfg(target_arch = "aarch64")]
+    if has_sme2() && host_svl_bytes() == 64 && std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_none() {
+        assert_eq!(compiled_mix.width, 16, "SME2 ops_mix kernel should pick w=16");
+        for tok in ["smstart sm", "smin", "smax", "fminnm", "lsl", "asr", "not", "neg", "fneg", "sel", "smstop sm"] {
+            assert!(_dis_mix.contains(tok), "missing `{tok}` in SME2 ops_mix listing:\n{_dis_mix}");
+        }
+        let full_dis = compiled_mix.listing.last().map(String::as_str).unwrap_or("");
+        for bad in ["movi ", "bit ", "bsl ", "addp "] {
+            assert!(
+                !full_dis.contains(bad),
+                "NEON `{bad}` leaked into SME2 ops_mix full function:\n{full_dis}"
+            );
+        }
+    }
+    let _ = k_mix.cl_slot(32).set(Ok(compiled_mix));
+
+    let src: Vec<i32> = (0..64).map(|i| (i as i32) * 3 - 45).collect();
+    // Include shift counts >= 32 (33, 35, 64) to verify `& 31` masking matches C/UKL semantics.
+    let sh: Vec<u32> = (0..64).map(|i| [0, 1, 2, 3, 5, 31, 32, 33, 35, 64][i % 10]).collect();
+    let fx: Vec<f32> = (0..64).map(|i| ((i as f32) - 20.0) * 0.25).collect();
+    let mut out_i = vec![0i32; 64];
+    let mut out_f = vec![0.0f32; 64];
+    let args_mix = [
+        ptr_arg(src.as_ptr().cast()),
+        ptr_arg(sh.as_ptr().cast()),
+        ptr_arg(fx.as_ptr().cast()),
+        ptr_arg(out_i.as_mut_ptr().cast()),
+        ptr_arg(out_f.as_mut_ptr().cast()),
+        Arg::Bytes(vec![0; 8]),
+        Arg::Bytes(vec![0; 4]),
+    ];
+    crate::exec::run(&prog_mix, &k_mix, &args_mix, launch).unwrap();
+    for i in 0..64 {
+        let v = src[i];
+        let s = sh[i] & 31;
+        let neg_v = v.wrapping_neg();
+        let clamped = v.max(-10).min(10);
+        let shifted = (v.wrapping_shl(s) ^ v.wrapping_shr(s)).wrapping_add(!clamped);
+        let want_i = if v > 0 && (sh[i] & 1) != 0 { shifted } else { neg_v };
+        assert_eq!(out_i[i], want_i, "sme_ops_mix int mismatch at lane {i}: v={v} sh={}", sh[i]);
+
+        let f = fx[i];
+        let want_f = if f < 0.0 { -f } else { f.min(2.5) };
+        assert!((out_f[i] - want_f).abs() < 1e-6, "sme_ops_mix float mismatch at lane {i}: got {}, want {want_f}", out_f[i]);
+    }
+}
+
+/// Throughput microbenchmark of a K-step FMA+ReLU kernel on SME2 (`w=16`, default on M4/M5)
+/// vs NEON (`RERAIL_UKL_VEC_NO_SME2=1`). Runs fast (~20 ms) so it also verifies correctness under
+/// regular `cargo test`. Set `SME_BENCH_K` (default 32) and `SME_BENCH_ITERS` (default 20) to sweep
+/// compute intensity and measure `smstart`/`smstop` amortization vs steady-state 512-bit throughput.
+#[test]
+fn ukl_cl_sme2_fma_loop_throughput() {
+    use crate::run::{Arg, Exec, Launch};
+    let ptr_arg = |p: *const u8| Arg::Bytes((p as usize as u64).to_le_bytes().to_vec());
+
+    const N: usize = 4096;
+    const TABLE_K: usize = 32;
+    let k_iters: u32 = std::env::var("SME_BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, sme_fma_bench,
+                  ROBUFFER, float,    a,       "[131072]",
+                  ROBUFFER, float,    w,       "[32]",
+                  RWBUFFER, float,    out,     "[4096]",
+                  LITERAL,  uint32_t, n,       ,
+                  LITERAL,  uint32_t, k_iters, ,
+                  GID0,     uint32_t, gid,     )
+{
+    if (gid < n) {
+        float acc = 0.0f;
+        for (uint32_t k = 0u; k < k_iters; k++) {
+            uint32_t r = k & 31u;
+            float x = a[(uint64_t)(r * 4096u) + (uint64_t)gid];
+            acc = __ukl_fma(x, w[r], acc);
+        }
+        out[gid] = __ukl_max(acc, 0.0f);
+    }
+}
+"#;
+    let s = crate::source("/<test>/sme_fma_bench.uglykl", src, &[]).unwrap();
+    let t = crate::c_tape(&s).unwrap();
+    let prog = crate::lower::lower(&s, &t).unwrap();
+    let k = crate::vector::vectorize(&prog, prog.kernel("sme_fma_bench").unwrap()).unwrap();
+    let ssa = crate::rsa::jit_ssa(&prog, &k, crate::exec::kept_inline()).unwrap();
+    let (compiled, _) = crate::cl::compile_listed(&ssa, "sme_fma_bench", 0, &crate::exec::places()).unwrap();
+    let width = compiled.width;
+    let is_sme = compiled.listing.last().is_some_and(|d| d.contains("smstart sm"));
+    let _ = k.cl_slot(32).set(Ok(compiled));
+
+    let a: Vec<f32> = (0..TABLE_K * N).map(|i| ((i % 17) as f32) * 0.125 - 0.5).collect();
+    let w: Vec<f32> = (0..TABLE_K).map(|i| if i % 2 == 0 { 0.25 } else { -0.125 }).collect();
+    let mut out = vec![0.0f32; N];
+    let n_u32 = N as u32;
+    let args = [
+        ptr_arg(a.as_ptr().cast()),
+        ptr_arg(w.as_ptr().cast()),
+        ptr_arg(out.as_mut_ptr().cast()),
+        Arg::Bytes(n_u32.to_le_bytes().to_vec()),
+        Arg::Bytes(k_iters.to_le_bytes().to_vec()),
+        Arg::Bytes(vec![0; 8]),
+        Arg::Bytes(vec![0; 4]),
+    ];
+    let launch = Launch { grid: [(N / 64) as u32, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec: Exec::Ssa };
+    // Warmup + correctness check.
+    crate::exec::run(&prog, &k, &args, launch).unwrap();
+    for gid in [0usize, 1, 15, 16, 1023, N - 1] {
+        let mut acc = 0.0f32;
+        for step in 0..k_iters as usize {
+            let r = step & 31;
+            acc = a[r * N + gid].mul_add(w[r], acc);
+        }
+        let want = acc.max(0.0f32);
+        assert!((out[gid] - want).abs() < 1e-3, "bench mismatch at {gid}: got {}, want {want}", out[gid]);
+    }
+
+    let iters = std::env::var("SME_BENCH_ITERS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(20);
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        crate::exec::run(&prog, &k, &args, launch).unwrap();
+    }
+    let dt = t0.elapsed().as_secs_f64();
+    let total_fmas = (iters * N * k_iters as usize) as f64;
+    eprintln!(
+        "SME_FMA_BENCH mode={} w={} K={} iters={} time_ms={:.2} Gfma/s={:.2}",
+        if is_sme { "sme2" } else { "neon_or_simd" },
+        width,
+        k_iters,
+        iters,
+        dt * 1e3,
+        total_fmas / dt / 1e9
+    );
+}

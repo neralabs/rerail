@@ -5986,28 +5986,47 @@ pub fn group_decisions(ssa: &Ssa, f: &Func) -> Vec<bool> {
     let alike = chunk_alike(f, f.body == 0);
     let succs: Vec<Vec<u32>> = (0..nb).map(|b| f.succs(b)).collect();
     let ipdom = post_dominators(&succs);
-    (0..nb)
-        .map(|b| {
+    // Iterate with `regions` to a fixpoint: a branch whose arms reach different region exits (a
+    // `resume` join block vs `Ret`/`Halt` or another `resume` join) must also be decided once for
+    // the SIMD group so chunks never leave the region to different targets (`FAIL_PLACES`).
+    let mut dec = vec![false; nb];
+    let mut resume = vec![false; nb];
+    loop {
+        let mut changed = false;
+        for b in 0..nb {
+            if dec[b] {
+                continue;
+            }
             let t = f.inst(*f.blocks[b].insts.last().expect("a terminator"));
             if !matches!(t.op, O::Br | O::Switch) || alike[t.a as usize] {
-                return false;
+                continue;
             }
             let stop = ipdom[b];
             let mut seen = vec![false; nb];
             let mut stack: Vec<usize> = succs[b].iter().map(|&s| s as usize).collect();
+            let mut needs = false;
             while let Some(x) = stack.pop() {
                 if Some(x) == stop || seen[x] {
                     continue;
                 }
                 seen[x] = true;
-                if cross[x] {
-                    return true;
+                if cross[x] || resume[x] {
+                    needs = true;
+                    break;
                 }
                 stack.extend(succs[x].iter().map(|&s| s as usize));
             }
-            false
-        })
-        .collect()
+            if needs {
+                dec[b] = true;
+                changed = true;
+            }
+        }
+        let (_, next_resume) = regions(f, &dec);
+        if !changed && next_resume == resume {
+            return dec;
+        }
+        resume = next_resume;
+    }
 }
 
 /// Whether each value of function `f` is the same in every chunk of a SIMD group (decision 0567, step 3) by how it

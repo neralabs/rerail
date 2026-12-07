@@ -62,7 +62,19 @@ fn whole_512(func: &ir::Function, inst: ir::Inst, feats: Avx512Features) -> bool
         | Opcode::SwidenLow
         | Opcode::SwidenHigh
         | Opcode::UwidenLow
-        | Opcode::UwidenHigh => true,
+        | Opcode::UwidenHigh
+        | Opcode::VanyTrue
+        | Opcode::Icmp => true,
+        Opcode::Fcmp => match dfg.insts[inst] {
+            InstructionData::FloatCompare { cond, .. } => !matches!(
+                cond,
+                crate::ir::condcodes::FloatCC::OrderedNotEqual
+                    | crate::ir::condcodes::FloatCC::UnorderedOrEqual
+            ),
+            _ => false,
+        },
+        Opcode::VallTrue => arg_lane <= 32 || feats.dq,
+        Opcode::VhighBits => arg_lane <= 16 || feats.dq,
         Opcode::Bitcast => arg_ty.is_some_and(|t| wide_bits(t, 512)) && wide_bits(ty, 512),
         Opcode::Imul => lane == 16 || lane == 32 || (lane == 64 && feats.dq),
         Opcode::Popcnt => (lane <= 16 && feats.bitalg) || (lane >= 32 && feats.vpopcntdq),
