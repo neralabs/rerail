@@ -630,12 +630,14 @@ pub struct Rel<'a> {
 
 impl<'a> Rel<'a> {
     pub fn types(&self) -> &'a [u8] {
-        &self.image.u8s(R::Types)[self.types..self.types + self.width]
+        let end = self.types.checked_add(self.width).expect("PlanOutput Rel types range overflow");
+        &self.image.u8s(R::Types)[self.types..end]
     }
     /// Column `c`'s values, in the rows' order.
     pub fn col(&self, c: usize) -> &'a [i64] {
-        let at = self.cols + c * self.rows;
-        &self.image.i64s(R::Cols)[at..at + self.rows]
+        let at = c.checked_mul(self.rows).and_then(|o| self.cols.checked_add(o)).expect("PlanOutput Rel col offset overflow");
+        let end = at.checked_add(self.rows).expect("PlanOutput Rel col end overflow");
+        &self.image.i64s(R::Cols)[at..end]
     }
     /// Row `i`'s values.
     pub fn row(&self, i: usize) -> Vector<i64> {
@@ -1053,7 +1055,7 @@ impl Image {
         let docs = self.u64s(R::Docs);
         let (mut lo, mut hi) = (0, docs.len() / 3);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if (docs[mid * 3] as i64) < key { lo = mid + 1 } else { hi = mid }
         }
         if lo < docs.len() / 3 && docs[lo * 3] as i64 == key { (docs[lo * 3 + 1], docs[lo * 3 + 2]) } else { (NONE, NONE) }

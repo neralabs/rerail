@@ -78,6 +78,8 @@ struct SharedFixture {
     f16z_view: TapeView,
     aux_bytes: Vec<u8>,
     lines_bytes: Vec<u8>,
+    atoms_words: Vec<u64>,
+    plan_output_bytes: Vec<u8>,
     _reads: rerail_clif::jit::Reads,
     jit: JitFns,
 }
@@ -282,6 +284,30 @@ fn fixture() -> &'static SharedFixture {
 
         let lines_bytes = newlines::Lines::of(&source, Terminators::Lf).bytes().to_vec();
 
+        let atoms_words = {
+            let mut w = rerail_blocks::atoms::AtomsW::anon(0, 16, 1024);
+            let _ = w.append("alpha", 0x1111_2222_3333_4444);
+            let _ = w.append("beta", 0x5555_6666_7777_8888);
+            let blk = w.block();
+            let used = blk.used();
+            let mut words = vec![0u64; used.div_ceil(8)];
+            // SAFETY: `words` is 8-aligned and has at least `used` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(blk.extent_bytes().as_ptr(), words.as_mut_ptr().cast::<u8>(), used);
+            }
+            words
+        };
+        let plan_output_bytes = {
+            use crate::code_rule_dsl::logic::plan::output::{Builder, Doc, col};
+            let mut b = Builder::new(0, false);
+            let s0 = i64::from(b.text("alpha"));
+            let s1 = i64::from(b.text("beta"));
+            b.place(-2, "src/lib.rs", 10);
+            b.doc(1, &Doc { path: Some("src/lib.rs".into()), first: Some(0) });
+            b.rows_as_is("r:demo", &[col::TEXT, col::INT], &[s0, 42, s1, 99]);
+            b.finish()
+        };
+
         let reads = rerail_clif::jit::Reads::new();
         let jit = unsafe {
             JitFns {
@@ -316,6 +342,8 @@ fn fixture() -> &'static SharedFixture {
             f16z_view,
             aux_bytes,
             lines_bytes,
+            atoms_words,
+            plan_output_bytes,
             _reads: reads,
             jit,
         }
@@ -906,6 +934,60 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
                 if let Ok(state) = State::chain(&one, Some(1), 2) {
                     let _ = state.probe_price(&[0]);
                     for _ in state.matching(&[rerail_blocks::ids::ColumnIndex::new(0)], &[42]).take(64) {}
+                }
+            }
+            // 8. TOCTOU mutation of a valid `AtomsW` block (find_in, name_in, Ranged::of/find/name)
+            {
+                use rerail_blocks::atoms::{Ranged, find_in, name_in};
+                let mut aligned_atoms = fix.atoms_words.clone();
+                let abytes_mut = unsafe {
+                    std::slice::from_raw_parts_mut(aligned_atoms.as_mut_ptr().cast::<u8>(), aligned_atoms.len() * 8)
+                };
+                apply_mutations(abytes_mut, bytes);
+                let abytes: &[u8] = abytes_mut;
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = find_in(abytes, "alpha", 0x1111_2222_3333_4444);
+                    let _ = find_in(abytes, "missing", 0x9999_aaaa_bbbb_cccc);
+                    let _ = name_in(abytes, 0);
+                    let _ = name_in(abytes, 1);
+                }));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Ok(mut ranged) = Ranged::of(|at, len| {
+                        at.checked_add(len)
+                            .and_then(|end| abytes.get(at..end))
+                            .ok_or_else(|| "oob".to_string())
+                    }) {
+                        let _ = ranged.find("alpha", 0x1111_2222_3333_4444);
+                        let _ = ranged.find("missing", 0x9999_aaaa_bbbb_cccc);
+                        let _ = ranged.name(0);
+                        let _ = ranged.name(1);
+                    }
+                }));
+            }
+            // 9. TOCTOU post-load mutation of a valid `PlanOutput` image (exercises Rel::col, Rel::types, string, place, doc, node)
+            {
+                use crate::code_rule_dsl::logic::plan::output::Image;
+                if let Ok(img) = Image::one(&fix.plan_output_bytes) {
+                    // SAFETY: `Image::one` owns its `Backing::Owned` buffer exclusively inside this scope;
+                    // mutating through its pointer simulates post-load TOCTOU modification of a mapped PlanOutput.
+                    let ptr = img.bytes().as_ptr().cast_mut();
+                    let len = img.bytes().len();
+                    unsafe {
+                        apply_mutations(std::slice::from_raw_parts_mut(ptr, len), bytes);
+                    }
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        for (name, rel) in img.relations().take(16) {
+                            let _ = name.len();
+                            let _ = rel.types();
+                            for c in 0..rel.width.min(4) {
+                                let _ = rel.col(c).first();
+                            }
+                        }
+                        let _ = img.checked_string(0);
+                        let _ = img.place(-2);
+                        let _ = img.doc(1);
+                        let _ = img.node(-2);
+                    }));
                 }
             }
             if started.elapsed().as_millis() > 250 {

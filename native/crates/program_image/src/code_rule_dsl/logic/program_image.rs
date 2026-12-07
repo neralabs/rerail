@@ -475,7 +475,7 @@ impl Image {
             let bytes = self.u8s(R::StrBytes);
             start <= end && end <= bytes.len() && &bytes[start..end] == text.as_bytes()
         })
-        .map(|a| AtomId(a + self.atom_base()))
+        .and_then(|a| a.checked_add(self.atom_base()).map(AtomId))
     }
     /// What this image says of atom `a`'s relation: `Some(Some(r))` or `Some(None)` when it knows (it holds the atom,
     /// or makes it a relation); `None` when the answer is its parent's.
@@ -515,14 +515,22 @@ impl Image {
     /// the image's table of its own, so two equal ones have two entries).
     pub fn same_nodes(&self, a: u32, b: u32) -> bool {
         let n = self.node(a).1;
-        n == self.node(b).1
-            && (0..n).all(|k| {
-                let (x, y) = (self.node(a + k), self.node(b + k));
-                if x.0 != y.0 || x.1 != y.1 {
-                    return false;
-                }
-                if x.0 & kind::MASK == kind::INT && x.0 & kind::BIG != 0 { self.big(x.2) == self.big(y.2) } else { x.2 == y.2 }
-            })
+        if n != self.node(b).1 {
+            return false;
+        }
+        let nodes = self.u8s(R::Kind).len();
+        let a_end = (a as usize).checked_add(n as usize);
+        let b_end = (b as usize).checked_add(n as usize);
+        if a_end.is_none_or(|e| e > nodes) || b_end.is_none_or(|e| e > nodes) {
+            return false;
+        }
+        (0..n).all(|k| {
+            let (x, y) = (self.node(a + k), self.node(b + k));
+            if x.0 != y.0 || x.1 != y.1 {
+                return false;
+            }
+            if x.0 & kind::MASK == kind::INT && x.0 & kind::BIG != 0 { self.big(x.2) == self.big(y.2) } else { x.2 == y.2 }
+        })
     }
     /// The rules (local indexes) whose head is relation `rel`.
     pub fn heads(&self, rel: RelId) -> &[u32] {
