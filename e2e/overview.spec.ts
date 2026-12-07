@@ -624,8 +624,17 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   await expect(page).toHaveURL(url => url.searchParams.get("repository") === repositoryKey && url.hash === "#history");
 });
 
-/** From History to another repository's Overview, Back, then Forward: after each, a sidebar link moves the address. */
-async function traverseRepositories(page: Page, rerail: RerailScenarios) {
+test("Back and Forward between repositories let links update the address", async ({ page, rerail }) => {
+  await page.addInitScript(() => {
+    // Chromium sends popstate alone when a traversal changes the query as well as the hash, so the page's popstate
+    // handler must record the hash it applies. Note what arrives, to show the case takes that path.
+    const seen: string[] = [];
+    const note = (name: string) => { seen.push(name); document.documentElement.dataset.traversal = seen.join(" "); };
+    window.addEventListener("popstate", () => note("popstate"), { capture: true });
+    window.addEventListener("hashchange", event => {
+      if (new URL(event.oldURL).search !== new URL(event.newURL).search) note("hashchange");
+    }, { capture: true });
+  });
   const { manifest } = await rerail.scenario("multi-repo");
   const primary = manifest.primary.repositoryKey;
   const billing = seeded(manifest, "acme/billing");
@@ -664,30 +673,5 @@ async function traverseRepositories(page: Page, rerail: RerailScenarios) {
   await expect(content(page)).toHaveAttribute("data-view", "overview");
   await history.click();
   await expect(page).toHaveURL(at(billing.repositoryKey, "history"));
-}
-
-test("Back and Forward between repositories let links update the address", async ({ page, rerail }) => {
-  await page.addInitScript(() => {
-    // Record the order Chromium delivers a traversal that changes the repository: popstate, then hashchange.
-    const seen: string[] = [];
-    const note = (name: string) => { seen.push(name); document.documentElement.dataset.traversal = seen.join(" "); };
-    window.addEventListener("popstate", () => note("popstate"), { capture: true });
-    window.addEventListener("hashchange", event => {
-      if (new URL(event.oldURL).search !== new URL(event.newURL).search) note("hashchange");
-    }, { capture: true });
-  });
-
-  await traverseRepositories(page, rerail);
-  await expect(page.locator("html")).toHaveAttribute("data-traversal", "popstate hashchange popstate hashchange");
-});
-
-test("Back and Forward between repositories let links update the address when no hashchange follows", async ({ page, rerail }) => {
-  await page.addInitScript(() => {
-    // The popstate handler on its own: a browser that delivers no hashchange when the query changes too.
-    window.addEventListener("hashchange", event => {
-      if (new URL(event.oldURL).search !== new URL(event.newURL).search) event.stopImmediatePropagation();
-    }, { capture: true });
-  });
-
-  await traverseRepositories(page, rerail);
+  await expect(page.locator("html")).toHaveAttribute("data-traversal", "popstate popstate");
 });
