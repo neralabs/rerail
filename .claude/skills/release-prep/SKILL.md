@@ -239,14 +239,16 @@ counts as none: build the status afresh.
   `- **<label>** left: <what is left>`. An item is left when a check that covers it has a "not checked" or "not
   reached" finding, or an `ok` whose evidence is empty or names nothing checked; a missing answer is not a check. The
   Scrub line is never done: it says the run covered old product names only, where it looked, and that customer names,
-  internal names and internal URLs are the merger's to check. It never mentions ticket ids: release prep does not
-  look for them.
+  internal names and internal URLs are the merger's to check. It never mentions ticket ids: the scrub does not look
+  for them.
 - **Needs you:** `- <file or location>: <what is wrong, and what you propose>`, for every `needs-you` finding, every
   stale edit dropped, every entry of `refusedPrevious` (its path and reason), every set still stale or refused after its
   second try, every refused path, and every check that failed or did not run. Keep a previous line that still holds;
-  remove one this run fixed, and every previous line that reports an internal ticket id: release prep no longer looks
-  for them. A scrub hit outside the editable files is named by location only: commit hash, PR number
-  and field, or file and line. With none, write `- Nothing from the run's checks.`
+  remove one this run fixed, and every previous scrub line that reports an internal ticket id in pull request text or
+  a commit message: the scrub no longer looks for them. A notes check failure that a bullet the run wrote names an
+  internal ticket id is a failed check, not a scrub line: it stays while it holds. A scrub hit outside the editable
+  files is named by location only: commit hash, PR number and field, or file and line. With none, write
+  `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
   What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or summed
   up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. For each version in the

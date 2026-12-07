@@ -97,7 +97,7 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   on top, release prep pushes nothing and the merge guard fails, until the next rebuild.
 - **Each rebuild starts a run.** Release prep keeps its edits between runs as an edit set: exact text replacements
   against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
-  Release commit without a model call. Otherwise the model checks only the pull requests merged since the last run,
+  Release commit without a model call. Otherwise the model checks the pull requests merged since the last run,
   redoes each stored edit whose text a merge changed, and, in the same run, checks the lead against every entry since
   the stable release (core's `latest`) and updates it when an upgrader needs to know something it leaves out or says
   wrongly. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
@@ -224,8 +224,8 @@ hit is named by location only.
   and the status comment names it.
 - An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
   commit's diff as well as the status comment.
-- The scrub covers old product names only. Customer names, internal names and internal URLs are the merger's to check;
-  release prep does not look for internal ticket ids.
+- The scrub covers old product names only. Customer names, internal names and internal URLs are the merger's to check.
+  The scrub does not look for internal ticket ids; the notes check still refuses one in a bullet the run writes.
 
 </details>
 
@@ -295,7 +295,7 @@ each box first:
   one graduated or removed.
 - **Scrub.** No internal name, customer name, internal URL or old product name in the code, the docs, or the commit
   messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few
-  stale paths in tracked files, and release prep looks only for old product names.
+  stale paths in tracked files, and release prep's scrub looks only for old product names.
 - **npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and
   every pack.
 

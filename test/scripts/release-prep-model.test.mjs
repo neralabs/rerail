@@ -906,12 +906,19 @@ describe("release-prep subagents", () => {
     expect(skill).toContain("Every run that reaches this step writes and updates the lead in the same run");
   });
 
-  it("looks for no internal ticket id, and drops a previous status line that reports one", () => {
+  it("scrubs for no internal ticket id, and drops a previous scrub line that reports one but keeps a notes check failure", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
-    expect(skill).toContain("every previous line that reports an internal ticket id: release prep no longer looks");
+    expect(skill).toContain("every previous scrub line that reports an internal ticket id in pull request text or");
+    expect(skill).toContain("is a failed check, not a scrub line: it stays while it holds.");
     for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-checklist.md"]) {
       expect(readFileSync(join(agents, name), "utf8"), name).not.toContain("`TICKET` pattern");
     }
+  });
+
+  it("starts the lead on every run, with no lead-impact check in another agent to trigger it", () => {
+    const files = { "SKILL.md": join(agents, "..", "skills", "release-prep", "SKILL.md") };
+    for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-lead.md"]) files[name] = join(agents, name);
+    for (const [name, path] of Object.entries(files)) expect(readFileSync(path, "utf8"), name).not.toMatch(/lead-impact|upgrader:/u);
   });
 
   it("has a pull request agent give a verdict on each earlier entry its overlap file lists, which the skill counts", () => {
