@@ -292,7 +292,7 @@ impl OpsRuntime {
 }
 
 /// Checks whether a registered main-engine UKL kernel flavor is usable on this machine without requiring callers to
-/// touch `rerail_gpu` directly.
+/// touch `rerail_gpu` directly (includes Metal, CUDA, OpenCL, and `RERAIL_GPU=cpu`).
 pub fn device_available() -> bool {
     #[cfg(feature = "device")]
     {
@@ -300,6 +300,21 @@ pub fn device_available() -> bool {
             return false;
         }
         rerail_delta_device::Gpu::new().is_some()
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        false
+    }
+}
+
+/// Checks whether a non-CPU GPU compute device (Metal, CUDA, OpenCL) is available through `OpsRuntime`.
+pub fn gpu_device_available() -> bool {
+    #[cfg(feature = "device")]
+    {
+        if std::env::var("RERAIL_OPS_CPU").as_deref() == Ok("1") {
+            return false;
+        }
+        rerail_delta_device::Gpu::new().is_some_and(|g| g.devices() != Devices::CPU)
     }
     #[cfg(not(feature = "device"))]
     {
@@ -548,5 +563,141 @@ mod tests {
             let got = i64::from_le_bytes(pin.bytes()[i * 8..i * 8 + 8].try_into().unwrap());
             assert_eq!(got, ((i as i64) - 5) * 3 + 1);
         }
+    }
+
+    #[test]
+    fn ukl_cone_native_cpu_and_device_check_on_parity() {
+        use rerail_blocks::vector::Vector;
+        use rerail_exec::pipeline::{
+            AggKind, ConePlan, ConeStage, KeyPlan, OfPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, ScanWindow,
+            SinkPlan, TermPlan,
+        };
+        use rerail_exec::plan_at::held::HeldRel;
+        use rerail_exec::spec::Source;
+        use rerail_exec::{HeadInfo, HeadRole};
+        use rerail_join_forms::{Emit, Form};
+        use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Rows};
+
+        let mk_held = |name: &str, rows: &[[i64; 2]]| -> Arc<HeldRel> {
+            let mut r = Rows::living(2, Life::Run);
+            let flat: Vec<i64> = rows.iter().flat_map(|row| row.iter().copied()).collect();
+            r.extend_from_slice(&flat);
+            let n = rows.len();
+            Arc::new(HeldRel {
+                name: Some(name.to_owned()),
+                k: 2,
+                base: true,
+                types: vec![b'i'; 2],
+                rows: r.freeze(n),
+                n,
+                ndead: 0,
+                dead: Vector::new(),
+                lying: vec![(0, n as u32, vec![0, 1])],
+                kept: Vec::new(),
+                sketches: Vec::new(),
+                view: None,
+                keyed: None,
+                from: None,
+                start: None,
+                shared_orders: Arc::default(),
+            })
+        };
+
+        let src_rows: Vec<[i64; 2]> = (0..32i64).map(|i| [i % 8, i * 3 + 1]).collect();
+        let lkp_rows: Vec<[i64; 2]> = (0..16i64).map(|i| [i % 8, i + 10]).collect();
+        let inputs = vec![mk_held("src", &src_rows), mk_held("lkp", &lkp_rows)];
+
+        // Cone: scan src(s0, s1) -> agg sum of lkp(s0, col 1) -> s2 -> func add(s1, s2) -> s3 -> emit (s0, s3).
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 4,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Agg {
+                    src: ProbeSrc::Input(1),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    tests: vec![],
+                    col: Some(1),
+                    kind: AggKind::Sum,
+                    out: 2,
+                    bind: true,
+                    bound: None,
+                },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Slot(2)],
+                    out: 3,
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(3)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let plan = ConePlan {
+            name: "ukl_cone_check_on_test".into(),
+            inputs: vec![Source::Native("src".into()), Source::Native("lkp".into())],
+            heads: vec![HeadInfo {
+                name: "out".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xDEAD_C0DE_0042,
+        };
+
+        let mut orders = vec![Vec::new(); inputs.len()];
+        let prep = crate::ukl_cone::prepare_ukl_cone(&plan, 0, &inputs, None, &mut orders, |_| None)
+            .expect("prepare_ukl_cone")
+            .expect("eligible cone");
+
+        // 1) Run via `UklConeSession::cpu()` (`Impl::NativeCpu`) and `UklConeSession::new()` (device if available).
+        let mut cpu_sess = crate::ukl_cone::UklConeSession::cpu().expect("cpu session");
+        let cpu_out = cpu_sess.run_wave(&[(&prep, ScanWindow::ALL)]).expect("cpu wave").pop().unwrap();
+        let mut auto_sess = crate::ukl_cone::UklConeSession::new().expect("auto session");
+        let auto_out = auto_sess.run_wave(&[(&prep, ScanWindow::ALL)]).expect("auto wave").pop().unwrap();
+        assert_eq!(cpu_out.rows, 32);
+        assert_eq!(auto_out.rows, 32);
+
+        let collect = |out: &crate::ukl_cone::UklConeOut| {
+            let mut rows: Vec<[i64; 2]> = (0..out.rows)
+                .map(|r| [out.part.rel().get(r, 0), out.part.rel().get(r, 1)])
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(collect(&cpu_out), collect(&auto_out), "NativeCpu and UklDyn outputs must match bit-for-bit");
+
+        // 2) When a device is present, verify `Impl::UklDyn` against `Impl::NativeCpu` via `Registry::check_on`!
+        #[cfg(feature = "device")]
+        crate::ukl_cone::verify_ukl_cone_equivalence(&prep, ScanWindow::ALL)
+            .expect("Registry::check_on(UklDyn vs NativeCpu) must pass across tilings and wide launches");
     }
 }

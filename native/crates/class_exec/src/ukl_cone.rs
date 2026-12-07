@@ -23,11 +23,14 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::{BODY_AT, Table};
+use rerail_blocks::relation::Relation;
 use rerail_blocks::rows::RowsW;
-use rerail_delta_exec::dir::BlockId;
+use rerail_delta_exec::dir::{BlockId, Directory};
 use rerail_delta_exec::op::{
-    Across, Bound, Devices, Found, Independence, Mode, Output, Over, ParamsLayout, Phase, Signature, SlotSpec, Version,
+    Across, Bound, Case, Devices, Found, Independence, Mode, NativeCpu, Output, Over, ParamsLayout, Phase, Signature,
+    SlotSpec, Tiling, Version,
 };
+use rerail_delta_twins::{Ctx, Tile};
 use rerail_exec::local::{LocalOrder, LocalOrderBlock, LocalRels};
 use rerail_exec::pipeline::{
     AggKind, AstInst, ConePlan, KeyPlan, OpPlan, ProbeSrc, RangePlan, ScanSrc, ScanWindow, SinkPlan, TapeAxisKind,
@@ -52,7 +55,8 @@ pub struct UklProbeBinding {
     pub hashed: bool,
 }
 
-/// A compiled/lowered `<ukl/delta/op.h>` UKL C source program for one flattened `ConePlan` pipeline.
+/// A compiled/lowered `<ukl/delta/op.h>` UKL C source program for one flattened `ConePlan` pipeline, carrying both
+/// its portable UKL C source (`Impl::UklDyn`) and its flattened operator plan (`Impl::NativeCpu` reference flavor).
 #[derive(Clone, Debug)]
 pub struct UklConeProgram {
     pub name: String,
@@ -64,6 +68,10 @@ pub struct UklConeProgram {
     pub probes: Vec<UklProbeBinding>,
     pub tape_idx: Option<usize>,
     pub digest: u64,
+    pub(crate) flat_ops: Arc<[OpPlan]>,
+    pub(crate) out_terms: Arc<[TermPlan]>,
+    pub(crate) op_probe_slot: Arc<HashMap<usize, usize>>,
+    pub(crate) nslots: usize,
 }
 
 /// Multi-backend `ukl_vec` SSA compilation summary for a lowered `ConePlan` UKL kernel.
@@ -211,11 +219,12 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
         src.push_str(TAPE_UKL_HELPERS);
     }
 
-    // Phase 0 (`clear`): reset atomic output counter and advance slot 12's front to its capacity so host range reads
-    // see the written columns across unified memory and discrete device replicas alike.
+    // Phase 0 (`clear`): reset atomic output counter, record `(head_k, out_cap)` in `out_meta`, and advance slot 12's
+    // front to its capacity so host range reads and `ukl_cone_facts` see every written column across unified memory
+    // and discrete device replicas alike.
     writeln!(
         src,
-        "DELTA_ONE({kernel_name}_clear)\n{{\n    DELTA_ONE_ITEM(k);\n    Blk out_blk = SLOT(12);\n    U32(out_blk, BODY_AT) = 0u;\n    meter[2u * MAX_SLOTS + 12u] = meter[12u];\n}}\n"
+        "DELTA_ONE({kernel_name}_clear)\n{{\n    DELTA_ONE_ITEM(k);\n    ConeUklArgs args = PARAMS(ConeUklArgs);\n    Blk out_blk = SLOT(12);\n    uint32_t out_cap = meter[12u] > (BODY_AT + 16u) ? (uint32_t)((meter[12u] - (BODY_AT + 16u)) / {row_bytes}u) : 0u;\n    U32(out_blk, BODY_AT) = 0u;\n    U32(out_blk, BODY_AT + 4u) = args.head_k;\n    U32(out_blk, BODY_AT + 8u) = out_cap;\n    meter[2u * MAX_SLOTS + 12u] = meter[12u];\n}}\n"
     )
     .unwrap();
 
@@ -318,6 +327,10 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
         probes,
         tape_idx,
         digest,
+        flat_ops: Arc::from(flat.ops),
+        out_terms: Arc::from(out.as_slice()),
+        op_probe_slot: Arc::new(op_probe_slot),
+        nslots: flat.nslots,
     })
 }
 
@@ -1932,7 +1945,6 @@ pub struct UklConeOut {
     pub seconds: f64,
 }
 
-#[cfg(feature = "device")]
 const UKL_CONE_SLOTS: &[SlotSpec] = &[
     SlotSpec { name: "scan_blk", mode: Mode::Read, kind: kind::ANY },
     SlotSpec { name: "p0_blk", mode: Mode::Read, kind: kind::ANY },
@@ -1949,22 +1961,36 @@ const UKL_CONE_SLOTS: &[SlotSpec] = &[
     SlotSpec { name: "out_blk", mode: Mode::Write, kind: kind::SCRATCH },
 ];
 
-#[cfg(feature = "device")]
 const UKL_CONE_SHAPE: &[Phase] = &[
     Phase::lanes("clear", Found::Fixed, Across::Nothing, Output::InPlace, &[]),
     Phase::lanes("run", Found::Fixed, Across::Nothing, Output::InPlace, &[Bound::Capacity(Over::Rerun)]),
 ];
 
-#[cfg(feature = "device")]
 fn ukl_cone_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot != 12 || bytes.len() < BODY_AT + 16 {
         return Vec::new();
     }
-    let count = u32::from_le_bytes(bytes[BODY_AT..BODY_AT + 4].try_into().unwrap());
-    vec![vec![i64::from(count)]]
+    let count = u32::from_le_bytes(bytes[BODY_AT..BODY_AT + 4].try_into().unwrap()) as usize;
+    let head_k = u32::from_le_bytes(bytes[BODY_AT + 4..BODY_AT + 8].try_into().unwrap()) as usize;
+    let out_cap = u32::from_le_bytes(bytes[BODY_AT + 8..BODY_AT + 12].try_into().unwrap()) as usize;
+    if count == 0 || head_k == 0 || out_cap == 0 {
+        return Vec::new();
+    }
+    let n = count.min(out_cap);
+    let mut rows = Vec::with_capacity(n);
+    for r in 0..n {
+        let mut row = Vec::with_capacity(head_k);
+        for c in 0..head_k {
+            let off = BODY_AT + 16 + (c * out_cap + r) * 8;
+            if off + 8 <= bytes.len() {
+                row.push(i64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
+            }
+        }
+        rows.push(row);
+    }
+    rows
 }
 
-#[cfg(feature = "device")]
 rerail_delta_twins::params!(#[derive(Default)] pub struct ConeUklArgs {
     pub scan_lo: u32,
     pub scan_hi: u32,
@@ -1984,8 +2010,7 @@ rerail_delta_twins::params!(#[derive(Default)] pub struct ConeUklArgs {
     pub tape_doc_hi: u32,
 });
 
-/// Universal operation signature for dynamically lowered `UklConeProgram` kernels (`Impl::UklDyn`).
-#[cfg(feature = "device")]
+/// Universal operation signature for dynamically lowered `UklConeProgram` kernels (`Impl::NativeCpu` + `Impl::UklDyn`).
 pub static UKL_CONE: &Signature = &Signature::new(
     "ukl_cone",
     UKL_CONE_SLOTS,
@@ -1995,7 +2020,6 @@ pub static UKL_CONE: &Signature = &Signature::new(
     ukl_cone_facts,
 );
 
-#[cfg(feature = "device")]
 impl ConeUklArgs {
     fn to_bytes(self) -> [u8; 64] {
         let words = [
@@ -2022,49 +2046,937 @@ impl ConeUklArgs {
         }
         out
     }
-}
 
-/// Executes one or more `PreparedUklCone` items through the unified `OpsRuntime` (`Impl::UklDyn` + AD-001 batched
-/// command buffer + AD-003 residency + automatic `Bound::Capacity(Over::Rerun)` output growth).
-#[cfg(feature = "device")]
-fn run_ukl_cone_wave(items: &[(&PreparedUklCone, ScanWindow)]) -> anyhow::Result<Vec<UklConeOut>> {
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut results: Vec<Option<UklConeOut>> = (0..items.len()).map(|_| None).collect();
-    let mut non_empty: Vec<(usize, &PreparedUklCone, u32, u32)> = Vec::with_capacity(items.len());
-    for (idx, &(prep, window)) in items.iter().enumerate() {
-        let (lo, hi) = window.clamp(0, prep.scan_rows);
-        if lo >= hi {
-            let part = FactsPart::for_host(prep.prog.head_k, 0)
-                .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-            results[idx] = Some(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 });
-        } else {
-            non_empty.push((idx, prep, lo, hi));
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let w = |i: usize| u32::from_le_bytes(bytes[i * 4..(i + 1) * 4].try_into().unwrap());
+        ConeUklArgs {
+            scan_lo: w(0),
+            scan_hi: w(1),
+            head_k: w(2),
+            scan_rel_off: w(3),
+            p0_rel_off: w(4),
+            p0_ord_hdr: w(5),
+            p1_rel_off: w(6),
+            p1_ord_hdr: w(7),
+            p2_rel_off: w(8),
+            p2_ord_hdr: w(9),
+            p3_rel_off: w(10),
+            p3_ord_hdr: w(11),
+            tape_node_base: w(12),
+            tape_codes_len: w(13),
+            tape_doc_lo: w(14),
+            tape_doc_hi: w(15),
         }
     }
-    if non_empty.is_empty() {
-        return Ok(results.into_iter().map(|r| r.expect("empty item")).collect());
-    }
 
-    let mut rt = crate::ops::OpsRuntime::for_dynamic()
-        .map_err(|e| anyhow::anyhow!("OpsRuntime::for_dynamic: {e}"))?;
-    if !rt.is_device() {
-        anyhow::bail!("no compute device available");
+    #[inline]
+    fn probe_offsets(&self, slot: usize) -> (u32, u32) {
+        match slot {
+            0 => (self.p0_rel_off, self.p0_ord_hdr),
+            1 => (self.p1_rel_off, self.p1_ord_hdr),
+            2 => (self.p2_rel_off, self.p2_ord_hdr),
+            3 => (self.p3_rel_off, self.p3_ord_hdr),
+            _ => (0, 0),
+        }
     }
-    let op_id = rt.declare(UKL_CONE).map_err(|e| anyhow::anyhow!("declare UKL_CONE: {e}"))?;
+}
 
-    // Deduplicate adopted shared read blocks and tape scratch blocks across the wave.
-    let mut adopted: HashMap<usize, BlockId> = HashMap::new();
-    let mut adopt_block = |rt: &mut crate::ops::OpsRuntime, b: &Arc<rerail_blocks::Block>| -> BlockId {
-        let key = Arc::as_ptr(b) as usize;
-        *adopted.entry(key).or_insert_with(|| rt.adopt_open(Arc::clone(b)))
+// ============================================================================
+// `Impl::NativeCpu` reference/CPU flavor for `UKL_CONE`
+// ============================================================================
+
+/// Hardcoded Rust / `NativeCpu` execution flavor for any [`UklConeProgram`], operating directly over `Directory`
+/// pinned `SLOT(0..12)` blocks with identical semantics and column-major output layout to `Impl::UklDyn`.
+pub struct ConeCpuKernel {
+    prog: Arc<UklConeProgram>,
+}
+
+impl ConeCpuKernel {
+    pub fn new(prog: Arc<UklConeProgram>) -> Self {
+        Self { prog }
+    }
+}
+
+#[inline]
+fn cpu_ld_u16(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
+}
+
+#[inline]
+fn cpu_ld_u32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+}
+
+#[inline]
+fn cpu_ld_u64(b: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
+}
+
+#[inline]
+fn cpu_lo_mix(h: u64, v: i64) -> u64 {
+    let vu = v as u64;
+    let x = (h as u32) ^ (vu as u32);
+    let y = ((h >> 32) as u32) ^ ((vu >> 32) as u32);
+    let a = (x ^ y.rotate_left(16)).wrapping_mul(0x9E37_79B1);
+    let b = (y ^ x.rotate_left(16)).wrapping_mul(0x85EB_CA77);
+    let a = a ^ (a >> 15);
+    let b = b ^ (b >> 13);
+    (u64::from(b ^ (a >> 16)) << 32) | u64::from(a ^ (b >> 16))
+}
+
+#[inline]
+fn cpu_lo_cmp_row(rel: &Relation, row_id: u32, kcols: &[usize], kvals: &[i64]) -> i32 {
+    for (&c, &kv) in kcols.iter().zip(kvals) {
+        let got = rel.rows.get(row_id, c);
+        if got < kv {
+            return -1;
+        }
+        if got > kv {
+            return 1;
+        }
+    }
+    0
+}
+
+fn cpu_lo_probe_range(rel: &Relation, ord: &[u8], hdr: usize, kcols: &[usize], kvals: &[i64]) -> (u32, u32, usize) {
+    let len = cpu_ld_u32(ord, hdr);
+    let ids_off = cpu_ld_u32(ord, hdr + 16) as usize;
+    if len == 0 || kcols.is_empty() {
+        return (0, 0, ids_off);
+    }
+    let fences_len = cpu_ld_u32(ord, hdr + 4);
+    let hashed = cpu_ld_u32(ord, hdr + 12) as usize;
+    let (lo, hi) = if hashed > 0 {
+        let hashes_off = cpu_ld_u32(ord, hdr + 20) as usize;
+        let mut h = 0x243F_6A88_85A3_08D3u64;
+        for &kv in &kvals[..hashed] {
+            h = cpu_lo_mix(h, kv);
+        }
+        let h32 = (h ^ (h >> 32)) as u32;
+        let (mut a, mut b) = (0u32, len);
+        while a < b {
+            let mid = a + ((b - a) >> 1);
+            if cpu_ld_u32(ord, hashes_off + 4 * mid as usize) < h32 {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        let lo = a;
+        b = len;
+        while a < b {
+            let mid = a + ((b - a) >> 1);
+            if cpu_ld_u32(ord, hashes_off + 4 * mid as usize) <= h32 {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        (lo, a)
+    } else if fences_len > 0 {
+        let fences_off = cpu_ld_u32(ord, hdr + 24) as usize;
+        let k0 = kvals[0];
+        let (mut fl, mut fr) = (0u32, fences_len);
+        while fl < fr {
+            let mid = fl + ((fr - fl) >> 1);
+            if (cpu_ld_u64(ord, fences_off + 8 * mid as usize) as i64) < k0 {
+                fl = mid + 1;
+            } else {
+                fr = mid;
+            }
+        }
+        let lo = if fl > 0 { (fl - 1) * 64 } else { 0 };
+        let mut fh = fl;
+        fr = fences_len;
+        while fh < fr {
+            let mid = fh + ((fr - fh) >> 1);
+            if (cpu_ld_u64(ord, fences_off + 8 * mid as usize) as i64) <= k0 {
+                fh = mid + 1;
+            } else {
+                fr = mid;
+            }
+        }
+        let hi = (fh * 64).min(len);
+        (lo, hi)
+    } else {
+        (0, len)
     };
-    let write_scratch = |rt: &mut crate::ops::OpsRuntime, bytes: &[u8]| -> anyhow::Result<BlockId> {
-        let id = rt.dir_mut().make(kind::SCRATCH, bytes.len().max(8));
+    let (mut a, mut b) = (lo, hi);
+    while a < b {
+        let mid = a + ((b - a) >> 1);
+        let rid = cpu_ld_u32(ord, ids_off + 4 * mid as usize);
+        if cpu_lo_cmp_row(rel, rid, kcols, kvals) < 0 {
+            a = mid + 1;
+        } else {
+            b = mid;
+        }
+    }
+    let out_lo = a;
+    b = hi;
+    while a < b {
+        let mid = a + ((b - a) >> 1);
+        let rid = cpu_ld_u32(ord, ids_off + 4 * mid as usize);
+        if cpu_lo_cmp_row(rel, rid, kcols, kvals) <= 0 {
+            a = mid + 1;
+        } else {
+            b = mid;
+        }
+    }
+    (out_lo, a, ids_off)
+}
+
+#[inline]
+fn cpu_eval_key(regs: &[i64], k: KeyPlan) -> i64 {
+    match k {
+        KeyPlan::Slot(s) => regs[s],
+        KeyPlan::Const(v) => v,
+    }
+}
+
+#[inline]
+fn cpu_eval_term(regs: &[i64], t: TermPlan) -> i64 {
+    match t {
+        TermPlan::Slot(s) => regs[s],
+        TermPlan::Const(v) => v,
+        TermPlan::Cat(..) => 0,
+    }
+}
+
+#[inline]
+fn cpu_check_range(regs: &[i64], v: i64, r: RangePlan) -> bool {
+    if let Some((lo_k, inc)) = r.lo {
+        let lo = cpu_eval_key(regs, lo_k);
+        if if inc { v < lo } else { v <= lo } {
+            return false;
+        }
+    }
+    if let Some((hi_k, inc)) = r.hi {
+        let hi = cpu_eval_key(regs, hi_k);
+        if if inc { v > hi } else { v >= hi } {
+            return false;
+        }
+    }
+    true
+}
+
+struct CpuTapeCtx<'a> {
+    tape: rerail_reads::view_reads::Tape<'a>,
+    nodes: u32,
+    node_base: u32,
+    codes: &'a [u8],
+    codes_len: u32,
+}
+
+impl<'a> CpuTapeCtx<'a> {
+    #[inline]
+    fn to_local(&self, global: i64) -> Option<u32> {
+        let g = u32::try_from(global).ok()?;
+        let local = g.checked_sub(self.node_base)?;
+        (local < self.nodes).then_some(local)
+    }
+
+    #[inline]
+    fn code_kind(&self, node: u32) -> u32 {
+        let c = self.tape.number(node);
+        if c < self.codes_len { u32::from(cpu_ld_u16(self.codes, 8 * c as usize)) } else { 0xFFFF }
+    }
+
+    #[inline]
+    fn code_field(&self, node: u32) -> u32 {
+        let c = self.tape.number(node);
+        if c < self.codes_len { u32::from(cpu_ld_u16(self.codes, 8 * c as usize + 2)) } else { 0 }
+    }
+
+    #[inline]
+    fn code_flags(&self, node: u32) -> u32 {
+        let c = self.tape.number(node);
+        if c < self.codes_len { u32::from(self.codes[8 * c as usize + 4]) } else { 0 }
+    }
+
+    #[inline]
+    fn next_sibling(&self, node: u32) -> u32 {
+        let p = self.tape.parent(node);
+        if p == rerail_reads::tape::NONE {
+            rerail_reads::tape::NONE
+        } else {
+            self.tape.next_in(node, self.tape.end_of(p))
+        }
+    }
+
+    #[inline]
+    fn matches_filters(&self, node: u32, kind_filter: Option<u16>, field_filter: Option<u16>, named_only: bool) -> bool {
+        if let Some(kf) = kind_filter && self.code_kind(node) != u32::from(kf) {
+            return false;
+        }
+        if let Some(ff) = field_filter && self.code_field(node) != u32::from(ff) {
+            return false;
+        }
+        if named_only && (self.code_flags(node) & 1) == 0 {
+            return false;
+        }
+        true
+    }
+}
+
+struct CpuExecState<'a> {
+    prog: &'a UklConeProgram,
+    probes: &'a [(&'a Relation, &'a [u8], usize)],
+    tape: Option<CpuTapeCtx<'a>>,
+    out: &'a mut [u8],
+    out_cap: u32,
+    max_need: usize,
+}
+
+impl<'a> CpuExecState<'a> {
+    fn emit_row(&mut self, regs: &[i64]) {
+        let wr = u32::from_le_bytes(self.out[BODY_AT..BODY_AT + 4].try_into().unwrap());
+        self.out[BODY_AT..BODY_AT + 4].copy_from_slice(&(wr + 1).to_le_bytes());
+        if wr < self.out_cap {
+            let out_cap = self.out_cap as usize;
+            for (c, &term) in self.prog.out_terms.iter().enumerate() {
+                let val = cpu_eval_term(regs, term);
+                let off = BODY_AT + 16 + 8 * (c * out_cap + wr as usize);
+                self.out[off..off + 8].copy_from_slice(&val.to_le_bytes());
+            }
+        } else {
+            let need = BODY_AT + 16 + (wr as usize + 1) * self.prog.head_k * 8;
+            if need > self.max_need {
+                self.max_need = need;
+            }
+        }
+    }
+
+    fn eval_chain(&mut self, op_idx: usize, regs: &mut [i64]) {
+        if op_idx >= self.prog.flat_ops.len() {
+            self.emit_row(regs);
+            return;
+        }
+        match &self.prog.flat_ops[op_idx] {
+            OpPlan::Eq { a, b } => {
+                if cpu_eval_key(regs, *a) == cpu_eval_key(regs, *b) {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Ne { a, b } => {
+                if cpu_eval_key(regs, *a) != cpu_eval_key(regs, *b) {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Lt { a, b, or_eq } => {
+                let (av, bv) = (cpu_eval_key(regs, *a), cpu_eval_key(regs, *b));
+                if if *or_eq { av <= bv } else { av < bv } {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Doc { a, b, eq } => {
+                let (ad, bd) = (cpu_eval_key(regs, *a) >> 32, cpu_eval_key(regs, *b) >> 32);
+                if if *eq { ad == bd } else { ad != bd } {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::InSet { a, set, want } => {
+                let v = cpu_eval_key(regs, *a);
+                if set.contains(&v) == *want {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Let { out, src } => {
+                regs[*out] = cpu_eval_key(regs, *src);
+                self.eval_chain(op_idx + 1, regs);
+            }
+            OpPlan::DocOf { out, n, bind } => {
+                let v = cpu_eval_key(regs, *n) >> 32;
+                if *bind {
+                    regs[*out] = v;
+                    self.eval_chain(op_idx + 1, regs);
+                } else if regs[*out] == v {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Func { name, args, out, bind, .. } => {
+                let val = match (name.as_str(), args.as_slice()) {
+                    ("abs", [a]) => cpu_eval_key(regs, *a).wrapping_abs(),
+                    ("neg", [a]) => cpu_eval_key(regs, *a).wrapping_neg(),
+                    ("add" | "+", [a, b]) => cpu_eval_key(regs, *a).wrapping_add(cpu_eval_key(regs, *b)),
+                    ("sub" | "-", [a, b]) => cpu_eval_key(regs, *a).wrapping_sub(cpu_eval_key(regs, *b)),
+                    ("mul" | "*", [a, b]) => cpu_eval_key(regs, *a).wrapping_mul(cpu_eval_key(regs, *b)),
+                    ("div" | "/", [a, b]) => {
+                        let bv = cpu_eval_key(regs, *b);
+                        if bv == 0 {
+                            return;
+                        }
+                        cpu_eval_key(regs, *a).wrapping_div(bv)
+                    }
+                    ("rem" | "mod" | "%", [a, b]) => {
+                        let bv = cpu_eval_key(regs, *b);
+                        if bv == 0 {
+                            return;
+                        }
+                        cpu_eval_key(regs, *a).wrapping_rem(bv)
+                    }
+                    ("min", [a, b]) => cpu_eval_key(regs, *a).min(cpu_eval_key(regs, *b)),
+                    ("max", [a, b]) => cpu_eval_key(regs, *a).max(cpu_eval_key(regs, *b)),
+                    ("bitand" | "&", [a, b]) => cpu_eval_key(regs, *a) & cpu_eval_key(regs, *b),
+                    ("bitor" | "|", [a, b]) => cpu_eval_key(regs, *a) | cpu_eval_key(regs, *b),
+                    ("bitxor" | "^", [a, b]) => cpu_eval_key(regs, *a) ^ cpu_eval_key(regs, *b),
+                    ("shl" | "<<", [a, b]) => {
+                        ((cpu_eval_key(regs, *a) as u64) << ((cpu_eval_key(regs, *b) as u64) & 63)) as i64
+                    }
+                    ("shr" | ">>", [a, b]) => cpu_eval_key(regs, *a) >> ((cpu_eval_key(regs, *b) as u64) & 63),
+                    _ => return,
+                };
+                if *bind {
+                    regs[*out] = val;
+                    self.eval_chain(op_idx + 1, regs);
+                } else if regs[*out] == val {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::Probe { keys, binds, tests, range, neg, semi, .. } => {
+                let pslot = self.prog.op_probe_slot[&op_idx];
+                let (rel, ord, hdr) = self.probes[pslot];
+                let mut kcols = [0usize; 8];
+                let mut kvals = [0i64; 8];
+                let nk = keys.len();
+                for (ki, &(c, kp)) in keys.iter().enumerate() {
+                    kcols[ki] = c;
+                    kvals[ki] = cpu_eval_key(regs, kp);
+                }
+                let (plo, phi, ids_off) = cpu_lo_probe_range(rel, ord, hdr, &kcols[..nk], &kvals[..nk]);
+                if *neg || *semi {
+                    let mut hit = false;
+                    for pi in plo..phi {
+                        let rid = cpu_ld_u32(ord, ids_off + 4 * pi as usize);
+                        if rel.dead_bit(rid) {
+                            continue;
+                        }
+                        if tests.iter().any(|&(ca, cb)| rel.rows.get(rid, ca) != rel.rows.get(rid, cb)) {
+                            continue;
+                        }
+                        if let Some(r) = range
+                            && !cpu_check_range(regs, rel.rows.get(rid, r.col), *r)
+                        {
+                            continue;
+                        }
+                        hit = true;
+                        break;
+                    }
+                    if (*neg && !hit) || (!*neg && hit) {
+                        self.eval_chain(op_idx + 1, regs);
+                    }
+                } else {
+                    for pi in plo..phi {
+                        let rid = cpu_ld_u32(ord, ids_off + 4 * pi as usize);
+                        if rel.dead_bit(rid) {
+                            continue;
+                        }
+                        if tests.iter().any(|&(ca, cb)| rel.rows.get(rid, ca) != rel.rows.get(rid, cb)) {
+                            continue;
+                        }
+                        if let Some(r) = range
+                            && !cpu_check_range(regs, rel.rows.get(rid, r.col), *r)
+                        {
+                            continue;
+                        }
+                        for &(col, slot) in binds {
+                            regs[slot] = rel.rows.get(rid, col);
+                        }
+                        self.eval_chain(op_idx + 1, regs);
+                    }
+                }
+            }
+            OpPlan::Agg { keys, tests, col, kind, out, bind, bound, .. } => {
+                let pslot = self.prog.op_probe_slot[&op_idx];
+                let (rel, ord, hdr) = self.probes[pslot];
+                let mut kcols = [0usize; 8];
+                let mut kvals = [0i64; 8];
+                let nk = keys.len();
+                for (ki, &(kc, kp)) in keys.iter().enumerate() {
+                    kcols[ki] = kc;
+                    kvals[ki] = cpu_eval_key(regs, kp);
+                }
+                let (plo, phi, ids_off) = cpu_lo_probe_range(rel, ord, hdr, &kcols[..nk], &kvals[..nk]);
+                let mut acc = 0i64;
+                let mut any = false;
+                let bnd = bound.map(|(bk, strict)| (cpu_eval_key(regs, bk), strict));
+                for pi in plo..phi {
+                    let rid = cpu_ld_u32(ord, ids_off + 4 * pi as usize);
+                    if rel.dead_bit(rid) {
+                        continue;
+                    }
+                    if tests.iter().any(|&(ca, cb)| rel.rows.get(rid, ca) != rel.rows.get(rid, cb)) {
+                        continue;
+                    }
+                    match kind {
+                        AggKind::Count => {
+                            acc += 1;
+                            any = true;
+                        }
+                        AggKind::Exists => {
+                            acc = 1;
+                            any = true;
+                            break;
+                        }
+                        AggKind::Sum => {
+                            acc = acc.wrapping_add(rel.rows.get(rid, col.unwrap()));
+                            any = true;
+                        }
+                        AggKind::Min => {
+                            let av = rel.rows.get(rid, col.unwrap());
+                            if let Some((bv, strict)) = bnd
+                                && if strict { av <= bv } else { av < bv }
+                            {
+                                continue;
+                            }
+                            if !any || av < acc {
+                                acc = av;
+                                any = true;
+                            }
+                        }
+                        AggKind::Max => {
+                            let av = rel.rows.get(rid, col.unwrap());
+                            if let Some((bv, strict)) = bnd
+                                && if strict { av >= bv } else { av > bv }
+                            {
+                                continue;
+                            }
+                            if !any || av > acc {
+                                acc = av;
+                                any = true;
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                if matches!(kind, AggKind::Min | AggKind::Max) && !any {
+                    return;
+                }
+                if *bind {
+                    regs[*out] = acc;
+                    self.eval_chain(op_idx + 1, regs);
+                } else if regs[*out] == acc {
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            OpPlan::TapeAxis { axis, node, out, bind, kind_filter, field_filter, named_only, .. } => {
+                let Some(ref tc) = self.tape else { return };
+                let Some(tloc) = tc.to_local(cpu_eval_key(regs, *node)) else { return };
+                let none = rerail_reads::tape::NONE;
+                if axis.is_scalar() {
+                    let (res, is_node) = match axis {
+                        TapeAxisKind::Parent => (tc.tape.parent(tloc), true),
+                        TapeAxisKind::FirstChild => {
+                            if *named_only {
+                                let end = tc.tape.end_of(tloc);
+                                let mut c = tc.tape.first_child(tloc);
+                                while c != none && (tc.code_flags(c) & 1) == 0 {
+                                    c = tc.tape.next_in(c, end);
+                                }
+                                (c, true)
+                            } else {
+                                (tc.tape.first_child(tloc), true)
+                            }
+                        }
+                        TapeAxisKind::NextSibling => {
+                            if *named_only {
+                                let p = tc.tape.parent(tloc);
+                                let mut s = if p == none { none } else { tc.tape.next_in(tloc, tc.tape.end_of(p)) };
+                                let end = if p == none { 0 } else { tc.tape.end_of(p) };
+                                while s != none && (tc.code_flags(s) & 1) == 0 {
+                                    s = tc.tape.next_in(s, end);
+                                }
+                                (s, true)
+                            } else {
+                                (tc.next_sibling(tloc), true)
+                            }
+                        }
+                        TapeAxisKind::Kind => (tc.code_kind(tloc), false),
+                        TapeAxisKind::Field => (tc.code_field(tloc), false),
+                        TapeAxisKind::Size => (tc.tape.size(tloc), false),
+                        TapeAxisKind::Start => (tc.tape.start(tloc), false),
+                        TapeAxisKind::End => (tc.tape.end(tloc), false),
+                        _ => return,
+                    };
+                    if is_node && (res == none || !tc.matches_filters(res, *kind_filter, *field_filter, *named_only)) {
+                        return;
+                    }
+                    let val = if is_node {
+                        i64::from(tc.node_base.wrapping_add(res))
+                    } else {
+                        i64::from(res)
+                    };
+                    if *bind {
+                        regs[*out] = val;
+                        self.eval_chain(op_idx + 1, regs);
+                    } else if regs[*out] == val {
+                        self.eval_chain(op_idx + 1, regs);
+                    }
+                } else {
+                    let mut cands: Vec<i64> = Vec::new();
+                    match axis {
+                        TapeAxisKind::Children => {
+                            let end = tc.tape.end_of(tloc);
+                            let mut ch = tloc + 1;
+                            while ch < end {
+                                if tc.matches_filters(ch, *kind_filter, *field_filter, *named_only) {
+                                    cands.push(i64::from(tc.node_base.wrapping_add(ch)));
+                                }
+                                ch = tc.tape.end_of(ch);
+                            }
+                        }
+                        TapeAxisKind::Descendants => {
+                            let end = tc.tape.end_of(tloc);
+                            for ch in (tloc + 1)..end {
+                                if tc.matches_filters(ch, *kind_filter, *field_filter, *named_only) {
+                                    cands.push(i64::from(tc.node_base.wrapping_add(ch)));
+                                }
+                            }
+                        }
+                        TapeAxisKind::Ancestors => {
+                            let mut an = tc.tape.parent(tloc);
+                            while an != none {
+                                if tc.matches_filters(an, *kind_filter, *field_filter, *named_only) {
+                                    cands.push(i64::from(tc.node_base.wrapping_add(an)));
+                                }
+                                an = tc.tape.parent(an);
+                            }
+                        }
+                        _ => return,
+                    }
+                    for val in cands {
+                        if *bind {
+                            regs[*out] = val;
+                            self.eval_chain(op_idx + 1, regs);
+                        } else if regs[*out] == val {
+                            self.eval_chain(op_idx + 1, regs);
+                        }
+                    }
+                }
+            }
+            OpPlan::AstMatch { root, program, captures, max_matches, .. } => {
+                let Some(ref tc) = self.tape else { return };
+                let Some(aroot) = tc.to_local(cpu_eval_key(regs, *root)) else { return };
+                let none = rerail_reads::tape::NONE;
+                let limit = if *max_matches == 0 { u32::MAX } else { *max_matches };
+                #[derive(Clone, Copy)]
+                struct Frame {
+                    pc: usize,
+                    cur: u32,
+                    saved: [u32; 8],
+                    caps: [u32; 16],
+                }
+                let mut stk = [Frame { pc: 0, cur: aroot, saved: [none; 8], caps: [none; 16] }; AST_STACK_CAP];
+                let mut sp = 1usize;
+                let mut emitted = 0u32;
+                let mut matches: Vec<[u32; 16]> = Vec::new();
+                while sp > 0 && emitted < limit {
+                    sp -= 1;
+                    let mut af = stk[sp];
+                    let mut did_emit = false;
+                    while af.pc < program.len() {
+                        match program[af.pc] {
+                            AstInst::Stop => af.pc = program.len(),
+                            AstInst::Kind(k) => {
+                                if tc.code_kind(af.cur) != u32::from(k) { af.pc = program.len(); } else { af.pc += 1; }
+                            }
+                            AstInst::Field(f) => {
+                                if tc.code_field(af.cur) != u32::from(f) { af.pc = program.len(); } else { af.pc += 1; }
+                            }
+                            AstInst::Flags { mask, want } => {
+                                if (tc.code_flags(af.cur) & u32::from(mask)) != u32::from(want) { af.pc = program.len(); } else { af.pc += 1; }
+                            }
+                            AstInst::MinSize(ms) => {
+                                if tc.tape.size(af.cur) < ms { af.pc = program.len(); } else { af.pc += 1; }
+                            }
+                            AstInst::FirstChild { named } => {
+                                let mut fc = tc.tape.first_child(af.cur);
+                                if named {
+                                    while fc != none && (tc.code_flags(fc) & 1) == 0 {
+                                        fc = tc.next_sibling(fc);
+                                    }
+                                }
+                                if fc == none { af.pc = program.len(); } else { af.cur = fc; af.pc += 1; }
+                            }
+                            AstInst::NextSibling { named } => {
+                                let mut nx = tc.next_sibling(af.cur);
+                                if named {
+                                    while nx != none && (tc.code_flags(nx) & 1) == 0 {
+                                        nx = tc.next_sibling(nx);
+                                    }
+                                }
+                                if nx == none { af.pc = program.len(); } else { af.cur = nx; af.pc += 1; }
+                            }
+                            AstInst::Parent => {
+                                let pr = tc.tape.parent(af.cur);
+                                if pr == none { af.pc = program.len(); } else { af.cur = pr; af.pc += 1; }
+                            }
+                            AstInst::EachChild { named } => {
+                                let ce = tc.tape.end_of(af.cur);
+                                let mut ch = af.cur + 1;
+                                while ch < ce {
+                                    if !named || (tc.code_flags(ch) & 1) != 0 {
+                                        if sp < AST_STACK_CAP {
+                                            let mut nf = af;
+                                            nf.cur = ch;
+                                            nf.pc = af.pc + 1;
+                                            stk[sp] = nf;
+                                            sp += 1;
+                                        }
+                                    }
+                                    ch = tc.tape.end_of(ch);
+                                }
+                                af.pc = program.len();
+                            }
+                            AstInst::Descend { named } => {
+                                let ce = tc.tape.end_of(af.cur);
+                                for ch in (af.cur + 1)..ce {
+                                    if !named || (tc.code_flags(ch) & 1) != 0 {
+                                        if sp < AST_STACK_CAP {
+                                            let mut nf = af;
+                                            nf.cur = ch;
+                                            nf.pc = af.pc + 1;
+                                            stk[sp] = nf;
+                                            sp += 1;
+                                        }
+                                    }
+                                }
+                                af.pc = program.len();
+                            }
+                            AstInst::Following { named } => {
+                                let mut ch = tc.next_sibling(af.cur);
+                                while ch != none {
+                                    if !named || (tc.code_flags(ch) & 1) != 0 {
+                                        if sp < AST_STACK_CAP {
+                                            let mut nf = af;
+                                            nf.cur = ch;
+                                            nf.pc = af.pc + 1;
+                                            stk[sp] = nf;
+                                            sp += 1;
+                                        }
+                                    }
+                                    ch = tc.next_sibling(ch);
+                                }
+                                af.pc = program.len();
+                            }
+                            AstInst::SaveCursor(r) => {
+                                if (r as usize) < 8 { af.saved[r as usize] = af.cur; }
+                                af.pc += 1;
+                            }
+                            AstInst::RestoreCursor(r) => {
+                                if (r as usize) >= 8 || af.saved[r as usize] == none {
+                                    af.pc = program.len();
+                                } else {
+                                    af.cur = af.saved[r as usize];
+                                    af.pc += 1;
+                                }
+                            }
+                            AstInst::Capture(c) => {
+                                if (c as usize) < 16 { af.caps[c as usize] = af.cur; }
+                                af.pc += 1;
+                            }
+                            AstInst::Fork { target, .. } => {
+                                if sp < AST_STACK_CAP {
+                                    let mut nf = af;
+                                    nf.pc = target as usize;
+                                    stk[sp] = nf;
+                                    sp += 1;
+                                }
+                                af.pc += 1;
+                            }
+                            AstInst::Goto(target) => af.pc = target as usize,
+                            AstInst::Emit => {
+                                did_emit = true;
+                                af.pc = program.len();
+                            }
+                        }
+                    }
+                    if did_emit {
+                        emitted += 1;
+                        matches.push(af.caps);
+                    }
+                }
+                let node_base = tc.node_base;
+                for caps in matches {
+                    for &(cap, slot) in captures {
+                        regs[slot] = if caps[cap as usize] == none {
+                            -1
+                        } else {
+                            i64::from(node_base.wrapping_add(caps[cap as usize]))
+                        };
+                    }
+                    self.eval_chain(op_idx + 1, regs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl NativeCpu for ConeCpuKernel {
+    fn items(&self, phase: usize, ctx: &Ctx<'_, '_, '_>) -> u32 {
+        match phase {
+            0 => 1,
+            1 => {
+                let args = ConeUklArgs::from_bytes(ctx.params);
+                args.scan_hi.saturating_sub(args.scan_lo)
+            }
+            _ => 0,
+        }
+    }
+
+    fn run(&self, phase: usize, ctx: &mut Ctx<'_, '_, '_>, tile: Tile) {
+        let head_k = self.prog.head_k;
+        let cap = ctx.capacity(12);
+        let out_cap = cap.saturating_sub(BODY_AT + 16) / (8 * head_k);
+        if phase == 0 {
+            if tile.lo == 0 && tile.hi > 0 {
+                ctx.blocks[12].claimed_to(cap);
+                if let Some(out) = ctx.slots[12].bytes_mut() {
+                    out[BODY_AT..BODY_AT + 4].copy_from_slice(&0u32.to_le_bytes());
+                    out[BODY_AT + 4..BODY_AT + 8].copy_from_slice(&(head_k as u32).to_le_bytes());
+                    out[BODY_AT + 8..BODY_AT + 12].copy_from_slice(&(out_cap as u32).to_le_bytes());
+                }
+            }
+            return;
+        }
+        if phase != 1 || tile.lo >= tile.hi {
+            return;
+        }
+        let args = ConeUklArgs::from_bytes(ctx.params);
+        let OpPlan::Scan { binds, consts, tests, range, .. } = &self.prog.flat_ops[0] else {
+            return;
+        };
+        // SAFETY: slot 0 holds the adopted `Facts` block and `scan_rel_off` is its `Relation` offset.
+        let scan_rel: &Relation = unsafe { &*ctx.blocks[0].ptr::<Relation>(args.scan_rel_off as usize) };
+        let (reads, writes) = ctx.slots.split_at_mut(12);
+        let Some(out_bytes) = writes[0].bytes_mut() else {
+            return;
+        };
+        let mut probes: Vec<(&Relation, &[u8], usize)> = Vec::with_capacity(self.prog.probes.len());
+        for p in &self.prog.probes {
+            let (rel_off, ord_hdr) = args.probe_offsets(p.slot);
+            // SAFETY: probe relation slot holds the adopted `Facts` block at `rel_off`.
+            let prel: &Relation = unsafe { &*ctx.blocks[1 + 2 * p.slot].ptr::<Relation>(rel_off as usize) };
+            let ord = reads[2 + 2 * p.slot].bytes();
+            probes.push((prel, ord, ord_hdr as usize));
+        }
+        let tape_view_copy: Option<rerail_reads::view::TapeView> = if self.prog.tape_idx.is_some() {
+            let tv_bytes = &reads[10].bytes()[BODY_AT..BODY_AT + core::mem::size_of::<rerail_reads::view::TapeView>()];
+            // SAFETY: `TapeView` is plain POD integers serialized verbatim into slot 10 at `BODY_AT`.
+            Some(unsafe { core::ptr::read_unaligned(tv_bytes.as_ptr().cast()) })
+        } else {
+            None
+        };
+        let tape = tape_view_copy.as_ref().map(|tv| {
+            let t_bytes = &reads[9].bytes()[BODY_AT..];
+            let t_codes = &reads[11].bytes()[BODY_AT..];
+            CpuTapeCtx {
+                tape: rerail_reads::view_reads::Tape::new(t_bytes, tv, core::ptr::null()),
+                nodes: tv.nodes,
+                node_base: args.tape_node_base,
+                codes: t_codes,
+                codes_len: args.tape_codes_len,
+            }
+        });
+
+        let mut state = CpuExecState {
+            prog: &self.prog,
+            probes: &probes,
+            tape,
+            out: out_bytes,
+            out_cap: out_cap as u32,
+            max_need: 0,
+        };
+        let mut regs = vec![0i64; self.prog.nslots];
+        for gid in tile.lo..tile.hi {
+            let row = args.scan_lo + gid;
+            if row >= args.scan_hi || scan_rel.dead_bit(row) {
+                continue;
+            }
+            if consts.iter().any(|&(col, val)| scan_rel.rows.get(row, col) != val) {
+                continue;
+            }
+            if tests.iter().any(|&(ca, cb)| scan_rel.rows.get(row, ca) != scan_rel.rows.get(row, cb)) {
+                continue;
+            }
+            for &(col, slot) in binds {
+                regs[slot] = scan_rel.rows.get(row, col);
+            }
+            if let Some(r) = range
+                && !cpu_check_range(&regs, scan_rel.rows.get(row, r.col), *r)
+            {
+                continue;
+            }
+            state.eval_chain(1, &mut regs);
+        }
+        let max_need = state.max_need;
+        if max_need > 0 {
+            ctx.reach(12, max_need);
+        }
+    }
+}
+
+// ============================================================================
+// Unified `OpsRuntime` session & wave execution (`Impl::UklDyn` + `Impl::NativeCpu`)
+// ============================================================================
+
+/// Persistent `OpsRuntime` session for one or more [`PreparedUklCone`] waves (e.g., all semi-naive rounds of a
+/// recursive SCC fixpoint): adopts immutable input `Facts` / `LocalOrderBlock` / tape blocks ONCE and dispatches
+/// `Impl::UklDyn` on devices or `Impl::NativeCpu` on CPU transparently through the same `UKL_CONE` signature.
+pub struct UklConeSession {
+    rt: crate::ops::OpsRuntime,
+    op_id: rerail_delta_exec::op::OpId,
+    adopted: HashMap<usize, BlockId>,
+    tape_blocks: HashMap<(usize, usize, usize), (BlockId, BlockId, BlockId)>,
+}
+
+impl UklConeSession {
+    /// Creates a session wired to the active compute device (Metal / CUDA / OpenCL / `RERAIL_GPU=cpu`) or CPU
+    /// (`Impl::NativeCpu`) when no device is available or `RERAIL_OPS_CPU=1`.
+    pub fn new() -> anyhow::Result<Self> {
+        let rt = crate::ops::OpsRuntime::for_dynamic()
+            .map_err(|e| anyhow::anyhow!("OpsRuntime::for_dynamic: {e}"))?;
+        Self::on(rt)
+    }
+
+    /// Creates a CPU-only session running `ConeCpuKernel` (`Impl::NativeCpu`) over `Directory` pinned blocks.
+    pub fn cpu() -> anyhow::Result<Self> {
+        let rt = crate::ops::OpsRuntime::cpu().map_err(|e| anyhow::anyhow!("OpsRuntime::cpu: {e}"))?;
+        Self::on(rt)
+    }
+
+    /// Wraps an existing [`crate::ops::OpsRuntime`].
+    pub fn on(mut rt: crate::ops::OpsRuntime) -> anyhow::Result<Self> {
+        let op_id = rt.declare(UKL_CONE).map_err(|e| anyhow::anyhow!("declare UKL_CONE: {e}"))?;
+        Ok(Self { rt, op_id, adopted: HashMap::new(), tape_blocks: HashMap::new() })
+    }
+
+    /// Whether this session dispatches `Impl::UklDyn` on a compute device (`false` = `Impl::NativeCpu` on CPU).
+    pub fn is_device(&self) -> bool {
+        self.rt.is_device()
+    }
+
+    fn adopt_block(&mut self, b: &Arc<rerail_blocks::Block>) -> BlockId {
+        let key = Arc::as_ptr(b) as usize;
+        *self.adopted.entry(key).or_insert_with(|| self.rt.adopt_open(Arc::clone(b)))
+    }
+
+    /// Bumps the host `Region::version` of an open block mutated outside `pin_block` (e.g. `LocalRel::push_unique`
+    /// between recursive SCC fixpoint rounds) so any discrete-GPU replica (`RERAIL_DEVICE_MEMORY=replicas`) re-uploads
+    /// the new host bytes on the next bind.
+    fn mark_host_written(b: &Arc<rerail_blocks::Block>) -> anyhow::Result<()> {
+        if !b.is_writable() {
+            return Ok(());
+        }
+        let _pin = rerail_blocks::region::pin_block(b, "ukl_cone host sync", true)
+            .map_err(|e| anyhow::anyhow!("mark host written: {e}"))?;
+        Ok(())
+    }
+
+    fn write_scratch(&mut self, bytes: &[u8]) -> anyhow::Result<BlockId> {
+        let id = self.rt.dir_mut().make(kind::SCRATCH, bytes.len().max(8));
         if !bytes.is_empty() {
-            let b = rt.dir().block(id).ok_or_else(|| anyhow::anyhow!("missing scratch block"))?;
+            let b = self.rt.dir().block(id).ok_or_else(|| anyhow::anyhow!("missing scratch block"))?;
             let mut pin = rerail_blocks::region::pin_block(&b, "ukl_cone tape", true)
                 .map_err(|e| anyhow::anyhow!("pin scratch block: {e}"))?;
             pin.bytes_mut()
@@ -2072,28 +2984,262 @@ fn run_ukl_cone_wave(items: &[(&PreparedUklCone, ScanWindow)]) -> anyhow::Result
                 .copy_from_slice(bytes);
         }
         Ok(id)
+    }
+
+    /// Executes a batch of `(PreparedUklCone, ScanWindow)` items in one AD-001 batched command buffer (on device) or
+    /// sequentially via `ConeCpuKernel` (on CPU), releasing per-wave output scratch blocks on completion.
+    pub fn run_wave(&mut self, items: &[(&PreparedUklCone, ScanWindow)]) -> anyhow::Result<Vec<UklConeOut>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut results: Vec<Option<UklConeOut>> = (0..items.len()).map(|_| None).collect();
+        let mut non_empty: Vec<(usize, &PreparedUklCone, u32, u32)> = Vec::with_capacity(items.len());
+        for (idx, &(prep, window)) in items.iter().enumerate() {
+            let (lo, hi) = window.clamp(0, prep.scan_rows);
+            if lo >= hi {
+                let part = FactsPart::for_host(prep.prog.head_k, 0)
+                    .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
+                results[idx] = Some(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 });
+            } else {
+                non_empty.push((idx, prep, lo, hi));
+            }
+        }
+        if non_empty.is_empty() {
+            return Ok(results.into_iter().map(|r| r.expect("empty item")).collect());
+        }
+
+        // Before opening a batch, notify `Region` of any host mutations to mutable `HeadFull`/`HeadDelta` `LocalRel`
+        // blocks (deduplicated so a block shared by two rules in the same wave is bumped once before any queued read).
+        let mut synced_ptrs: Vec<usize> = Vec::new();
+        for &(_, prep, _, _) in &non_empty {
+            if matches!(prep.prog.scan_src, ScanSrc::HeadFull(_) | ScanSrc::HeadDelta(_)) {
+                let ptr = Arc::as_ptr(&prep.scan_block.facts.block) as usize;
+                if !synced_ptrs.contains(&ptr) {
+                    Self::mark_host_written(&prep.scan_block.facts.block)?;
+                    synced_ptrs.push(ptr);
+                }
+            }
+            for (s, (ib, ob)) in prep.probe_blocks.iter().enumerate() {
+                if prep
+                    .prog
+                    .probes
+                    .get(s)
+                    .is_some_and(|pb| matches!(pb.src, ProbeSrc::HeadFull(_) | ProbeSrc::HeadDelta(_)))
+                {
+                    let rptr = Arc::as_ptr(&ib.facts.block) as usize;
+                    if !synced_ptrs.contains(&rptr) {
+                        Self::mark_host_written(&ib.facts.block)?;
+                        synced_ptrs.push(rptr);
+                    }
+                    let optr = Arc::as_ptr(ob.block()) as usize;
+                    if !synced_ptrs.contains(&optr) {
+                        Self::mark_host_written(ob.block())?;
+                        synced_ptrs.push(optr);
+                    }
+                }
+            }
+        }
+
+        struct Pending {
+            idx: usize,
+            head_k: usize,
+            out_id: BlockId,
+            init_cap: usize,
+        }
+        let mut pending: Vec<Pending> = Vec::with_capacity(non_empty.len());
+        let use_batch = self.rt.is_device() && non_empty.len() > 1;
+        let t0 = std::time::Instant::now();
+
+        if use_batch {
+            self.rt.open_batch();
+        }
+
+        for (idx, prep, lo, hi) in non_empty {
+            let head_k = prep.prog.head_k;
+            let scan_id = self.adopt_block(&prep.scan_block.facts.block);
+
+            let mut slots = [scan_id; 13];
+            let mut args = ConeUklArgs {
+                scan_lo: lo,
+                scan_hi: hi,
+                head_k: head_k as u32,
+                scan_rel_off: prep.scan_block.at as u32,
+                ..Default::default()
+            };
+            for (s, (ib, ob)) in prep.probe_blocks.iter().enumerate() {
+                slots[1 + 2 * s] = self.adopt_block(&ib.facts.block);
+                slots[2 + 2 * s] = self.adopt_block(ob.block());
+                let rel_off = ib.at as u32;
+                let ord_hdr = ob.header_off() as u32;
+                match s {
+                    0 => {
+                        args.p0_rel_off = rel_off;
+                        args.p0_ord_hdr = ord_hdr;
+                    }
+                    1 => {
+                        args.p1_rel_off = rel_off;
+                        args.p1_ord_hdr = ord_hdr;
+                    }
+                    2 => {
+                        args.p2_rel_off = rel_off;
+                        args.p2_ord_hdr = ord_hdr;
+                    }
+                    3 => {
+                        args.p3_rel_off = rel_off;
+                        args.p3_ord_hdr = ord_hdr;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(th) = prep.tape {
+                let tkey = (th.bytes_ptr as usize, th.view as usize, th.codes_ptr as usize);
+                let (tb, tv, tc) = if let Some(&ids) = self.tape_blocks.get(&tkey) {
+                    ids
+                } else {
+                    // SAFETY: `th` is valid for the duration of this call (guaranteed by caller / `PreparedUklCone`).
+                    let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
+                    let t_view_bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            th.view.cast::<u8>(),
+                            core::mem::size_of::<rerail_reads::view::TapeView>(),
+                        )
+                    };
+                    let t_codes_bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            th.codes_ptr.cast::<u8>(),
+                            (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
+                        )
+                    };
+                    let ids = (
+                        self.write_scratch(t_bytes)?,
+                        self.write_scratch(t_view_bytes)?,
+                        self.write_scratch(t_codes_bytes)?,
+                    );
+                    self.tape_blocks.insert(tkey, ids);
+                    ids
+                };
+                slots[9] = tb;
+                slots[10] = tv;
+                slots[11] = tc;
+                args.tape_node_base = th.node_base;
+                args.tape_codes_len = th.codes_len;
+                let du = th.doc_id as u64;
+                args.tape_doc_lo = du as u32;
+                args.tape_doc_hi = (du >> 32) as u32;
+            }
+
+            let init_rows = ((hi - lo) as usize * 4).max(1024);
+            let init_cap = BODY_AT + 16 + init_rows * head_k * 8;
+            let reserve = (init_cap * 16).max(64 * 1024 * 1024);
+            let out_id = self.rt.dir_mut().make_capped(kind::SCRATCH, 16, init_cap, reserve);
+            slots[12] = out_id;
+
+            let version = if self.rt.is_device() {
+                Version::ukl_dyn(
+                    self.op_id,
+                    "ukl_cone",
+                    Arc::clone(&prep.prog.source),
+                    Arc::clone(&prep.prog.kernel_name),
+                    Devices::ALL,
+                    UKL_CONE_SHAPE,
+                )
+            } else {
+                Version::native_cpu(
+                    self.op_id,
+                    "ukl_cone_cpu",
+                    Arc::new(ConeCpuKernel::new(Arc::clone(&prep.prog))),
+                    UKL_CONE_SHAPE,
+                )
+            };
+            let params = args.to_bytes();
+            self.rt
+                .run_version(UKL_CONE, &version, &slots, &params)
+                .map_err(|e| anyhow::anyhow!("run {}: {e}", prep.prog.kernel_name))?;
+            pending.push(Pending { idx, head_k, out_id, init_cap });
+        }
+
+        if use_batch {
+            self.rt
+                .close_batch()
+                .map_err(|e| anyhow::anyhow!("ukl_cone wave close_batch: {e}"))?;
+        }
+
+        let total_secs = t0.elapsed().as_secs_f64();
+        let per_item_secs = total_secs / (pending.len() as f64);
+
+        for item in pending {
+            let final_cap = self.rt.dir().capacity(item.out_id);
+            let launches = if final_cap > item.init_cap { 2 } else { 1 };
+            let out_cap = final_cap.saturating_sub(BODY_AT + 16) / (8 * item.head_k);
+            let meta = self
+                .rt
+                .read_range("ukl_cone meta", item.out_id, BODY_AT, 4)
+                .map_err(|e| anyhow::anyhow!("read ukl_cone meta: {e}"))?;
+            let count = u32::from_le_bytes(meta.bytes()[0..4].try_into().unwrap());
+            let n = count as usize;
+            let part = FactsPart::for_host(item.head_k, n)
+                .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
+            if n > 0 {
+                let cols_bytes = if item.head_k == 1 { n * 8 } else { out_cap * item.head_k * 8 };
+                let cols = self
+                    .rt
+                    .read_range("ukl_cone cols", item.out_id, BODY_AT + 16, cols_bytes)
+                    .map_err(|e| anyhow::anyhow!("read ukl_cone cols: {e}"))?;
+                let raw = cols.bytes();
+                for c in 0..item.head_k {
+                    let base = c * out_cap;
+                    for r in 0..n {
+                        let off = (base + r) * 8;
+                        let val = i64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+                        // SAFETY: `for_host(head_k, n)` reserved and claimed `0..n` rows; we are sole owner.
+                        unsafe { part.rel().rows.put(r as u32, c, val) };
+                    }
+                }
+            }
+            self.rt.release(item.out_id);
+            results[item.idx] = Some(UklConeOut {
+                part,
+                rows: count,
+                launches,
+                seconds: per_item_secs,
+            });
+        }
+
+        Ok(results.into_iter().map(|r| r.expect("wave item result")).collect())
+    }
+}
+
+/// Verifies semantic equivalence between a dynamically lowered `UklConeProgram` (`Impl::UklDyn`) and its CPU reference
+/// (`ConeCpuKernel` / `Impl::NativeCpu`) through `Registry::check_on` (shuffled tilings + wide launches) on the active
+/// compute device.
+#[cfg(feature = "device")]
+pub fn verify_ukl_cone_equivalence(prep: &PreparedUklCone, window: ScanWindow) -> Result<(), String> {
+    let rt = crate::ops::OpsRuntime::for_dynamic()?;
+    let Some(dev) = rt.runner().device() else {
+        return Ok(());
     };
-    let mut tape_blocks: HashMap<(usize, usize, usize), (BlockId, BlockId, BlockId)> = HashMap::new();
-
-    struct Pending {
-        idx: usize,
-        head_k: usize,
-        out_id: BlockId,
-        init_cap: usize,
-    }
-    let mut pending: Vec<Pending> = Vec::with_capacity(non_empty.len());
-    let use_batch = non_empty.len() > 1;
-    let t0 = std::time::Instant::now();
-
-    if use_batch {
-        rt.open_batch();
-    }
-
-    for (idx, prep, lo, hi) in non_empty {
+    let (lo, hi) = window.clamp(0, prep.scan_rows);
+    let mut reg = rerail_delta_exec::op::Registry::default();
+    let op_id = reg.declare(UKL_CONE)?;
+    reg.register_reference(Version::native_reference(
+        op_id,
+        "ukl_cone_cpu",
+        Arc::new(ConeCpuKernel::new(Arc::clone(&prep.prog))),
+        UKL_CONE_SHAPE,
+    ))?;
+    let ukl_ver = Version::ukl_dyn(
+        op_id,
+        "ukl_cone",
+        Arc::clone(&prep.prog.source),
+        Arc::clone(&prep.prog.kernel_name),
+        Devices::ALL,
+        UKL_CONE_SHAPE,
+    );
+    let mk_case = |dir: &mut Directory| -> Case {
         let head_k = prep.prog.head_k;
-        let scan_id = adopt_block(&mut rt, &prep.scan_block.facts.block);
-
-        let mut slots = [scan_id; 13];
+        let scan_id = dir.adopt_open(Arc::clone(&prep.scan_block.facts.block));
+        let mut slots = vec![scan_id; 13];
         let mut args = ConeUklArgs {
             scan_lo: lo,
             scan_hi: hi,
@@ -2102,157 +3248,75 @@ fn run_ukl_cone_wave(items: &[(&PreparedUklCone, ScanWindow)]) -> anyhow::Result
             ..Default::default()
         };
         for (s, (ib, ob)) in prep.probe_blocks.iter().enumerate() {
-            slots[1 + 2 * s] = adopt_block(&mut rt, &ib.facts.block);
-            slots[2 + 2 * s] = adopt_block(&mut rt, ob.block());
+            slots[1 + 2 * s] = dir.adopt_open(Arc::clone(&ib.facts.block));
+            slots[2 + 2 * s] = dir.adopt_open(Arc::clone(ob.block()));
             let rel_off = ib.at as u32;
             let ord_hdr = ob.header_off() as u32;
             match s {
-                0 => {
-                    args.p0_rel_off = rel_off;
-                    args.p0_ord_hdr = ord_hdr;
-                }
-                1 => {
-                    args.p1_rel_off = rel_off;
-                    args.p1_ord_hdr = ord_hdr;
-                }
-                2 => {
-                    args.p2_rel_off = rel_off;
-                    args.p2_ord_hdr = ord_hdr;
-                }
-                3 => {
-                    args.p3_rel_off = rel_off;
-                    args.p3_ord_hdr = ord_hdr;
-                }
+                0 => { args.p0_rel_off = rel_off; args.p0_ord_hdr = ord_hdr; }
+                1 => { args.p1_rel_off = rel_off; args.p1_ord_hdr = ord_hdr; }
+                2 => { args.p2_rel_off = rel_off; args.p2_ord_hdr = ord_hdr; }
+                3 => { args.p3_rel_off = rel_off; args.p3_ord_hdr = ord_hdr; }
                 _ => {}
             }
         }
         if let Some(th) = prep.tape {
-            let tkey = (th.bytes_ptr as usize, th.view as usize, th.codes_ptr as usize);
-            let (tb, tv, tc) = if let Some(&ids) = tape_blocks.get(&tkey) {
-                ids
-            } else {
-                // SAFETY: `th` is valid for the duration of this call (guaranteed by caller / `PreparedUklCone`).
-                let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
-                let t_view_bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        th.view.cast::<u8>(),
-                        core::mem::size_of::<rerail_reads::view::TapeView>(),
-                    )
-                };
-                let t_codes_bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        th.codes_ptr.cast::<u8>(),
-                        (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
-                    )
-                };
-                let ids = (
-                    write_scratch(&mut rt, t_bytes)?,
-                    write_scratch(&mut rt, t_view_bytes)?,
-                    write_scratch(&mut rt, t_codes_bytes)?,
-                );
-                tape_blocks.insert(tkey, ids);
-                ids
+            let mut write_sc = |bytes: &[u8]| -> BlockId {
+                let id = dir.make(kind::SCRATCH, bytes.len().max(8));
+                if !bytes.is_empty() {
+                    let b = dir.block(id).unwrap();
+                    let mut pin = rerail_blocks::region::pin_block(&b, "ukl_cone check tape", true).unwrap();
+                    pin.bytes_mut().unwrap()[BODY_AT..BODY_AT + bytes.len()].copy_from_slice(bytes);
+                }
+                id
             };
-            slots[9] = tb;
-            slots[10] = tv;
-            slots[11] = tc;
+            let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
+            let t_view_bytes = unsafe {
+                core::slice::from_raw_parts(
+                    th.view.cast::<u8>(),
+                    core::mem::size_of::<rerail_reads::view::TapeView>(),
+                )
+            };
+            let t_codes_bytes = unsafe {
+                core::slice::from_raw_parts(
+                    th.codes_ptr.cast::<u8>(),
+                    (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
+                )
+            };
+            slots[9] = write_sc(t_bytes);
+            slots[10] = write_sc(t_view_bytes);
+            slots[11] = write_sc(t_codes_bytes);
             args.tape_node_base = th.node_base;
             args.tape_codes_len = th.codes_len;
             let du = th.doc_id as u64;
             args.tape_doc_lo = du as u32;
             args.tape_doc_hi = (du >> 32) as u32;
         }
-
         let init_rows = ((hi - lo) as usize * 4).max(1024);
         let init_cap = BODY_AT + 16 + init_rows * head_k * 8;
         let reserve = (init_cap * 16).max(64 * 1024 * 1024);
-        let out_id = rt.dir_mut().make_capped(kind::SCRATCH, 16, init_cap, reserve);
-        slots[12] = out_id;
-
-        let version = Version::ukl_dyn(
-            op_id,
-            "ukl_cone",
-            Arc::clone(&prep.prog.source),
-            Arc::clone(&prep.prog.kernel_name),
-            Devices::ALL,
-            UKL_CONE_SHAPE,
-        );
-        let params = args.to_bytes();
-        rt.run_version(UKL_CONE, &version, &slots, &params)
-            .map_err(|e| anyhow::anyhow!("run {}: {e}", prep.prog.kernel_name))?;
-        pending.push(Pending { idx, head_k, out_id, init_cap });
-    }
-
-    if use_batch {
-        rt.close_batch().map_err(|e| anyhow::anyhow!("ukl_cone wave close_batch: {e}"))?;
-    }
-
-    let total_secs = t0.elapsed().as_secs_f64();
-    let per_item_secs = total_secs / (pending.len() as f64);
-
-    for item in pending {
-        let final_cap = rt.dir().capacity(item.out_id);
-        let launches = if final_cap > item.init_cap { 2 } else { 1 };
-        let out_cap = final_cap.saturating_sub(BODY_AT + 16) / (8 * item.head_k);
-        let meta = rt
-            .read_range("ukl_cone meta", item.out_id, BODY_AT, 4)
-            .map_err(|e| anyhow::anyhow!("read ukl_cone meta: {e}"))?;
-        let count = u32::from_le_bytes(meta.bytes()[0..4].try_into().unwrap());
-        let n = count as usize;
-        let part = FactsPart::for_host(item.head_k, n)
-            .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-        if n > 0 {
-            let cols_bytes = if item.head_k == 1 { n * 8 } else { out_cap * item.head_k * 8 };
-            let cols = rt
-                .read_range("ukl_cone cols", item.out_id, BODY_AT + 16, cols_bytes)
-                .map_err(|e| anyhow::anyhow!("read ukl_cone cols: {e}"))?;
-            let raw = cols.bytes();
-            for c in 0..item.head_k {
-                let base = c * out_cap;
-                for r in 0..n {
-                    let off = (base + r) * 8;
-                    let val = i64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-                    // SAFETY: `for_host(head_k, n)` reserved and claimed `0..n` rows; we are sole owner.
-                    unsafe { part.rel().rows.put(r as u32, c, val) };
-                }
-            }
-        }
-        results[item.idx] = Some(UklConeOut {
-            part,
-            rows: count,
-            launches,
-            seconds: per_item_secs,
-        });
-    }
-
-    Ok(results.into_iter().map(|r| r.expect("wave item result")).collect())
+        slots[12] = dir.make_capped(kind::SCRATCH, 16, init_cap, reserve);
+        Case { slots, params: args.to_bytes().to_vec() }
+    };
+    reg.check_on(&ukl_ver, dev, &mk_case, &[Tiling::WHOLE, Tiling { tile: 3, seed: 7 }])?;
+    Ok(())
 }
 
-/// Executes a `PreparedUklCone` through the unified `OpsRuntime` (`Impl::UklDyn`, Metal GPU / CUDA / OpenCL /
-/// `RERAIL_GPU=cpu` via `ukl_vec` SSA), reading shared `Facts` blocks and `LocalOrderBlock`s zero-copy via
+/// Executes a `PreparedUklCone` through the unified `OpsRuntime` (`Impl::UklDyn` on active compute device, or
+/// `Impl::NativeCpu` `ConeCpuKernel` on CPU), reading shared `Facts` blocks and `LocalOrderBlock`s zero-copy via
 /// `Directory::adopt_open` and writing output rows into a `FactsPart`.
-#[cfg(feature = "device")]
 pub fn run_prepared_ukl_cone(
     prep: &PreparedUklCone,
     window: ScanWindow,
 ) -> anyhow::Result<UklConeOut> {
-    let mut out = run_ukl_cone_wave(&[(prep, window)])?;
+    let mut session = UklConeSession::new()?;
+    let mut out = session.run_wave(&[(prep, window)])?;
     Ok(out.pop().expect("single item result"))
-}
-
-#[cfg(not(feature = "device"))]
-pub fn run_prepared_ukl_cone(
-    prep: &PreparedUklCone,
-    _window: ScanWindow,
-) -> anyhow::Result<UklConeOut> {
-    let part = FactsPart::for_host(prep.prog.head_k, 0).map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-    Ok(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 })
 }
 
 /// Multi-root command-buffer wave batcher for general [`PreparedUklCone`] pipelines: encodes N independent UKL cone
 /// dispatches (multi-root acyclic cones or recursive SCC rounds) into **ONE** AD-001 batched command buffer via
-/// `OpsRuntime::open_batch` / `close_batch` so GPU submission overhead is amortized across the entire wave and any
-/// output overflow grows and retries automatically.
+/// `OpsRuntime::open_batch` / `close_batch` (or runs `ConeCpuKernel` on CPU), with automatic output growth on overflow.
 pub struct UklConeWave<'a> {
     items: Vec<(&'a PreparedUklCone, ScanWindow)>,
 }
@@ -2280,14 +3344,15 @@ impl<'a> UklConeWave<'a> {
         self.items.is_empty()
     }
 
-    /// Encodes all non-empty items into a single AD-001 batched device command buffer via `OpsRuntime`.
-    #[cfg(feature = "device")]
+    /// Encodes all non-empty items into a single AD-001 batched device command buffer (or CPU session) via `OpsRuntime`.
     pub fn run(self) -> anyhow::Result<Vec<UklConeOut>> {
-        run_ukl_cone_wave(&self.items)
+        let mut session = UklConeSession::new()?;
+        session.run_wave(&self.items)
     }
 
-    #[cfg(not(feature = "device"))]
-    pub fn run(self) -> anyhow::Result<Vec<UklConeOut>> {
-        self.items.into_iter().map(|(p, w)| run_prepared_ukl_cone(p, w)).collect()
+    /// Runs this wave inside an existing [`UklConeSession`] so immutable input blocks & orders stay adopted across
+    /// rounds (zero re-adoption / re-upload in recursive SCC fixpoints).
+    pub fn run_in(self, session: &mut UklConeSession) -> anyhow::Result<Vec<UklConeOut>> {
+        session.run_wave(&self.items)
     }
 }

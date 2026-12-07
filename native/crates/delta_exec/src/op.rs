@@ -675,6 +675,22 @@ impl Version {
         }
     }
 
+    /// A specialized stateful CPU implementation as an operation's reference (for dynamically constructed operations
+    /// whose reference carries compiled/lowered state, such as `ukl_cone`).
+    pub fn native_reference(op: OpId, name: &'static str, cpu: Arc<dyn NativeCpu>, shape: &'static [Phase]) -> Version {
+        Version {
+            op,
+            name,
+            imp: Impl::NativeCpu(cpu),
+            devices: Devices::CPU,
+            needs: Features::default(),
+            shape,
+            limits: Limits::NONE,
+            cost: CostKey(name),
+            status: Status::Reference,
+        }
+    }
+
     /// A dynamically lowered UKL version (`Impl::UklDyn`), running on `devices`.
     pub fn ukl_dyn(op: OpId, name: &'static str, source: Arc<str>, entry: Arc<str>, devices: Devices, shape: &'static [Phase]) -> Version {
         Version {
@@ -862,11 +878,13 @@ impl Registry {
         self.versions.iter().find(|v| v.op == op && v.status == Status::Default && v.imp.is_ukl() && v.devices.has(device.devices()))
     }
 
-    /// An operation's reference: its twin (or, for host work, its host version), registered first and once.
+    /// An operation's reference: its twin (or host / stateful native CPU version), registered first and once.
     pub fn register_reference(&mut self, v: Version) -> Result<(), String> {
         let sig = *self.ops.get(v.op.0 as usize).ok_or("a version of an operation not declared")?;
-        let (Impl::Twin(twin) | Impl::Host(twin)) = v.imp else {
-            return Err(format!("{}: {} is a reference but not the twin", sig.name, v.name));
+        let twin_opt = match &v.imp {
+            Impl::Twin(twin) | Impl::Host(twin) => Some(*twin),
+            Impl::NativeCpu(_) => None,
+            _ => return Err(format!("{}: {} is a reference but not the twin", sig.name, v.name)),
         };
         if v.status != Status::Reference {
             return Err(format!("{}: {} is registered as a reference with status {:?}", sig.name, v.name, v.status));
@@ -874,7 +892,11 @@ impl Registry {
         if !self.versions(v.op).is_empty() {
             return Err(format!("{}: a second reference ({})", sig.name, v.name));
         }
-        Self::fits(sig, &v, twin)?;
+        if let Some(twin) = twin_opt {
+            Self::fits(sig, &v, twin)?;
+        } else {
+            Self::fits_bounds(sig, v.shape)?;
+        }
         self.versions.push(v);
         Ok(())
     }

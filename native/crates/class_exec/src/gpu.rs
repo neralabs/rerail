@@ -137,15 +137,51 @@ fn verify_gpu_against_cpu<R: RunAt + ?Sized>(
     }
 }
 
-/// Returns `true` if a non-CPU GPU device (Metal, CUDA, OpenCL) is available in this process.
+/// Returns `true` if a non-CPU GPU device (Metal, CUDA, OpenCL) is available through `OpsRuntime`.
 pub fn gpu_available() -> bool {
-    #[cfg(feature = "device")]
-    {
-        rerail_accel_gpu::gpu::join::device().is_ok_and(|d| !d.is_cpu())
+    crate::ops::gpu_device_available()
+}
+
+/// Estimates total operator work units for a pipeline's descriptor chain over `total_rows`.
+fn estimate_work_units(descs: &[PlanOpDesc], total_rows: u32) -> u64 {
+    let mut cr = u64::from(total_rows);
+    let mut wu = 0u64;
+    for d in descs {
+        wu = wu.saturating_add(cr.saturating_mul(d.cost_weight.max(1)));
+        cr = cr.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
+        if cr == 0 && total_rows > 0 {
+            cr = 1;
+        }
     }
-    #[cfg(not(feature = "device"))]
-    {
-        false
+    wu
+}
+
+/// Adopts a `FactsPart` produced by a GPU / `OpsRuntime` kernel into `dst` (zero-copy when already deduplicated and
+/// within `dst.row_cap`, otherwise deduplicating row by row while honoring `dst.row_cap`).
+fn adopt_gpu_part_into_local(
+    dst: &mut rerail_exec::local::LocalRel,
+    part: FactsPart,
+    rows: u32,
+    already_deduped: bool,
+) {
+    if rows == 0 {
+        return;
+    }
+    if already_deduped && dst.n == 0 && rows <= dst.row_cap {
+        dst.append_fresh_part(part, rows);
+        return;
+    }
+    let k = dst.k;
+    let mut row = vec![0i64; k];
+    for id in 0..rows {
+        for (c, slot) in row.iter_mut().enumerate() {
+            *slot = part.rel().get(id, c);
+        }
+        if dst.n >= dst.row_cap {
+            dst.capped = true;
+            break;
+        }
+        dst.push_unique(&row);
     }
 }
 
@@ -1819,21 +1855,8 @@ fn run_cone_wave_ukl_gated<R: RunAt + ?Sized>(
         gpu_rows = gpu_rows.saturating_add(gout.rows);
         gpu_launches = gpu_launches.saturating_add(gout.launches);
         gpu_seconds += gout.seconds;
-        if let Some(dst) = merged.get_mut(p.prog.head)
-            && gout.rows > 0
-        {
-            let k = dst.k;
-            let mut row = vec![0i64; k];
-            for id in 0..gout.rows {
-                for (c, slot) in row.iter_mut().enumerate() {
-                    *slot = gout.part.rel().get(id, c);
-                }
-                if dst.n >= dst.row_cap {
-                    dst.capped = true;
-                    break;
-                }
-                dst.push_unique(&row);
-            }
+        if let Some(dst) = merged.get_mut(p.prog.head) {
+            adopt_gpu_part_into_local(dst, gout.part, gout.rows, false);
         }
     }
     for tbl in merged.capped_heads() {
@@ -1945,24 +1968,15 @@ fn run_cone_recursive_ukl_gated<R: RunAt + ?Sized>(
             gpu_rows = gpu_rows.saturating_add(gout.rows);
             gpu_launches = gpu_launches.saturating_add(gout.launches);
             gpu_seconds += gout.seconds;
-            if let Some(dst) = locals.get_mut(p.prog.head)
-                && gout.rows > 0
-            {
-                let k = dst.k;
-                let mut row = vec![0i64; k];
-                for id in 0..gout.rows {
-                    for (c, slot) in row.iter_mut().enumerate() {
-                        *slot = gout.part.rel().get(id, c);
-                    }
-                    if dst.n >= dst.row_cap {
-                        dst.capped = true;
-                        break;
-                    }
-                    dst.push_unique(&row);
-                }
+            if let Some(dst) = locals.get_mut(p.prog.head) {
+                adopt_gpu_part_into_local(dst, gout.part, gout.rows, false);
             }
         }
     };
+
+    // Reuse ONE `OpsRuntime` session across the seed wave and every semi-naive fixpoint round so immutable input
+    // blocks and shared-block `LocalOrderBlock`s are adopted (and uploaded on discrete GPUs) ONCE!
+    let mut session = crate::ukl_cone::UklConeSession::new()?;
 
     // 1) Batched seed wave.
     let mut seed_preps = Vec::with_capacity(seeds.len());
@@ -1984,7 +1998,7 @@ fn run_cone_recursive_ukl_gated<R: RunAt + ?Sized>(
     for p in &seed_preps {
         wave.push(p, p.default_window);
     }
-    let seed_outs = wave.run()?;
+    let seed_outs = wave.run_in(&mut session)?;
     append_wave(&seed_preps, seed_outs, &mut locals);
 
     // 2) Semi-naive delta rounds until fixpoint!
@@ -2020,7 +2034,7 @@ fn run_cone_recursive_ukl_gated<R: RunAt + ?Sized>(
         for p in &step_preps {
             rwave.push(p, p.default_window);
         }
-        let r_outs = rwave.run()?;
+        let r_outs = rwave.run_in(&mut session)?;
         append_wave(&step_preps, r_outs, &mut locals);
     }
 
@@ -2133,18 +2147,7 @@ fn run_multi_root_wave<R: RunAt + ?Sized>(
         };
         let total_rows = input_rows[*scan_inp];
         let descs = plan.plan_descriptors(pi, &input_rows);
-        let work_units: u64 = {
-            let mut cr = u64::from(total_rows);
-            let mut wu = 0u64;
-            for d in &descs {
-                wu = wu.saturating_add(cr.saturating_mul(d.cost_weight.max(1)));
-                cr = cr.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
-                if cr == 0 && total_rows > 0 {
-                    cr = 1;
-                }
-            }
-            wu
-        };
+        let work_units = estimate_work_units(&descs, total_rows);
         let dec = choose_placement_with(&descs, total_rows, true, gpu_fraction_override, &wave_model);
         agg_cpu_cost = agg_cpu_cost.saturating_add(dec.est_cpu_cost);
         agg_gpu_cost = agg_gpu_cost.saturating_add(dec.est_gpu_cost);
@@ -2208,25 +2211,8 @@ fn run_multi_root_wave<R: RunAt + ?Sized>(
         gpu_launches = gpu_launches.saturating_add(gout.launches);
         gpu_seconds += gout.seconds;
         gpu_work_done = gpu_work_done.saturating_add(work_units);
-        if let Some(dst) = merged.get_mut(prep.head)
-            && gout.rows > 0
-        {
-            if dst.n == 0 && gout.rows <= dst.row_cap {
-                dst.append_fresh_part(gout.part, gout.rows);
-            } else {
-                let k = dst.k;
-                let mut row = vec![0i64; k];
-                for id in 0..gout.rows {
-                    for (c, slot) in row.iter_mut().enumerate() {
-                        *slot = gout.part.rel().get(id, c);
-                    }
-                    if dst.n >= dst.row_cap {
-                        dst.capped = true;
-                        break;
-                    }
-                    dst.push_unique(&row);
-                }
-            }
+        if let Some(dst) = merged.get_mut(prep.head) {
+            adopt_gpu_part_into_local(dst, gout.part, gout.rows, true);
         }
     }
 
@@ -2387,7 +2373,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
             }
             if seed_scan >= needed {
                 let has_dev = if force_general_ukl {
-                    rerail_gpu::shared::get().is_some()
+                    crate::ops::device_available()
                 } else {
                     gpu_available()
                 };
@@ -2422,7 +2408,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
         if wave_ok {
             let has_dev = if force_general_ukl {
-                rerail_gpu::shared::get().is_some()
+                crate::ops::device_available()
             } else {
                 gpu_available()
             };
@@ -2507,18 +2493,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     let input_rows: Vec<u32> = inputs.iter().map(|r| r.n as u32).collect();
     let total_rows = input_rows[*scan_inp];
     let descs = plan.plan_descriptors(root_pi, &input_rows);
-    let total_work_units: u64 = {
-        let mut cr = u64::from(total_rows);
-        let mut wu = 0u64;
-        for d in &descs {
-            wu = wu.saturating_add(cr.saturating_mul(d.cost_weight.max(1)));
-            cr = cr.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
-            if cr == 0 && total_rows > 0 {
-                cr = 1;
-            }
-        }
-        wu
-    };
+    let total_work_units = estimate_work_units(&descs, total_rows);
     if honor_work_floor && !force_general_ukl && total_work_units < MIN_GPU_WORK {
         let tc0 = Instant::now();
         runner::run_cone(plan, at, jit)?;
@@ -2531,7 +2506,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         });
     }
     let has_gpu = if force_general_ukl {
-        rerail_gpu::shared::get().is_some()
+        crate::ops::device_available()
     } else {
         gpu_available()
     };
@@ -2676,26 +2651,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     }
 
     if let Some(dst) = merged.get_mut(backend.head()) {
-        if gout.rows > 0 {
-            if backend.is_deduped() && gout.rows <= dst.row_cap {
-                // Zero-copy adoption of already-deduplicated GPU-written `FactsPart` directly into `LocalRel`!
-                dst.append_fresh_part(gout.part, gout.rows);
-            } else {
-                // Deduplicate GPU-emitted rows into `dst` while enforcing `dst.row_cap`.
-                let k = dst.k;
-                let mut row = vec![0i64; k];
-                for id in 0..gout.rows {
-                    for (c, slot) in row.iter_mut().enumerate() {
-                        *slot = gout.part.rel().get(id, c);
-                    }
-                    if dst.n >= dst.row_cap {
-                        dst.capped = true;
-                        break;
-                    }
-                    dst.push_unique(&row);
-                }
-            }
-        }
+        adopt_gpu_part_into_local(dst, gout.part, gout.rows, backend.is_deduped());
         if let Some(ref cpu_locals) = cpu_locals_opt {
             if let Some(src) = cpu_locals.get(backend.head()) {
                 cpu_rows = src.len();
