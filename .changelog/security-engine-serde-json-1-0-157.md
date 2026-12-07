@@ -1,0 +1,1 @@
+`serde_json` moves to 1.0.157 in the engine and the tray icon, which closes RUSTSEC-2026-0650: a crafted JSON file in a checked repository, such as a `package.json`, could overflow the engine's stack and crash it. It also closes RUSTSEC-2026-0649, which Rerail was not exposed to: it never reads a `RawValue` out of a parsed JSON map.
