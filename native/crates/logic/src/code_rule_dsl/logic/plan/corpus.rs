@@ -6416,87 +6416,44 @@ fn run_observed_within(
         if text_document(root, path, label) && !host(path) {
             return Err((content, u));
         }
-        if built_sources.0.read().entries.is_empty() {
+        let own = if host(path) { crate::code_rule_dsl::language::label_of_path(path).unwrap_or(label) } else { label };
+        let has_built = !built_sources.0.read().entries.is_empty();
+        let has_tape_map = tapes.is_some() && !(if host(path) { &host_text } else { &by_text }).is_empty();
+        let can_fast = u.tape.is_some()
+            || ((has_built || has_tape_map) && {
+                let source_digest = u.digest.unwrap_or_else(|| {
+                    use sha2::{Digest as _, Sha256};
+                    Sha256::digest(u.text.as_bytes()).into()
+                });
+                let in_built = has_built && {
+                    use sha2::{Digest as _, Sha256};
+                    let mut key = Sha256::new();
+                    key.update(source_digest);
+                    key.update(own.as_bytes());
+                    let shared: [u8; 32] = key.finalize().into();
+                    built_sources
+                        .0
+                        .read()
+                        .entries
+                        .get(&shared)
+                        .is_some_and(|(h, _)| !keep_tapes || h.1.is_some())
+                };
+                in_built
+                    || (has_tape_map
+                        && if host(path) { &host_text } else { &by_text }
+                            .contains_key(&crate::content_store::HashKey::from_sha256_digest(source_digest)))
+            });
+        if !can_fast {
             return Err((content, u));
         }
-        let own = if host(path) { crate::code_rule_dsl::language::label_of_path(path).unwrap_or(label) } else { label };
-        let digest = match (u.digest, u.content) {
-            (None, Some(memo::Content::Stored(_))) => {
-                use sha2::{Digest as _, Sha256};
-                Some(Sha256::digest(u.text.as_bytes()).into())
-            }
-            (d, _) => d,
-        };
-        let source_digest = digest.unwrap_or_else(|| {
-            use sha2::{Digest as _, Sha256};
-            Sha256::digest(u.text.as_bytes()).into()
-        });
-        let shared: [u8; 32] = {
-            use sha2::{Digest as _, Sha256};
-            let mut key = Sha256::new();
-            key.update(source_digest);
-            key.update(own.as_bytes());
-            key.finalize().into()
-        };
-        let fast_hit = {
-            let hit = built_sources
-                .0
-                .read()
-                .entries
-                .get(&shared)
-                .filter(|(h, _)| !keep_tapes || h.1.is_some())
-                .map(|(h, sz)| (Arc::clone(h), *sz));
-            if !nested
-                && let Some((_, sz)) = hit
-                && sz >= 4096
-            {
-                let mut inner = built_sources.0.write();
-                if let Some((_, old_sz)) = inner.entries.remove(&shared) {
-                    inner.bytes = inner.bytes.saturating_sub(old_sz);
-                }
-            }
-            hit.map(|(h, _)| h)
-        };
-        let Some(held) = fast_hit else {
-            return Err((content, u));
-        };
         if memoised {
             crate::code_rule_dsl::logic::profile::warm_fault("a document missed the memo", || path.clone());
         }
-        let Unbuilt { text: source, content: source_id, tape, partial, .. } = u;
-        built_docs.lock().insert(*d);
-        if let Some(entry) = partial {
-            partials.lock().insert(*d, entry);
-            partial_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
-        if tapes.is_some() {
-            if tape.is_none()
-                && let Some((src, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
-            {
-                late_sources.lock().expect("the late sources").push(*src);
-            }
-            file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        let file = core::Source { language: own.to_owned(), source };
-        let (facts, held_tape, fdigest) = held.as_ref();
-        let tape = held_tape.as_ref().cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
-        let doc = syntax::Document {
-            key: *d as u32,
-            path: path.clone(),
-            core: format!("/c#core:{path}"),
-            digest: *fdigest,
-            facts: Arc::clone(facts),
-            guest: None,
-            module: module.clone(),
-            tape,
-            unpackaged: unpackaged.contains(path),
-        };
-        Ok(Ok(Some((source_id, Err((doc, digest))))))
+        Ok(build_doc(d, path, module.clone(), u).map(|(c, digest, doc)| Some((c, Err((doc, digest))))))
     };
     // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
-    // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
-    const WINDOW: usize = 1024;
+    // warm/incremental corpora saturate all cores while bounding buffered decompressed documents ahead of `c.next`.
+    const WINDOW: usize = 512;
     let resolver = parking_lot::Mutex::new(resolve);
 
     // A document: a memo hit, or built from its source; `None` for a file that is no document.
@@ -6880,7 +6837,7 @@ fn run_observed_within(
                     match r {
                         Ok(Ok(r)) => {
                             let mut ready_built: Vec<(usize, Made)> = Vec::new();
-                            let mut misses: Vec<(usize, Option<Resolved>)> = Vec::new();
+                            let mut unbuilt_items: Vec<(usize, Option<memo::Content>, Unbuilt)> = Vec::new();
                             for (i, row) in (to..end).zip(r) {
                                 match row {
                                     Some((content, Ok(entry))) => {
@@ -6891,11 +6848,35 @@ fn run_observed_within(
                                         ready_built.push((i, Ok(None)));
                                     }
                                     Some((content, Err(u))) => {
-                                        let (d, path, module) = &docs.asked[i];
-                                        match (self.fast_build)(d, path, module, content, u) {
-                                            Ok(made) => ready_built.push((i, made)),
-                                            Err((content, u)) => misses.push((i, Some((content, Err(u))))),
-                                        }
+                                        unbuilt_items.push((i, content, u));
+                                    }
+                                }
+                            }
+                            let mut misses: Vec<(usize, Option<Resolved>)> = Vec::new();
+                            if !unbuilt_items.is_empty() {
+                                let try_one = |(i, content, u): (usize, Option<memo::Content>, Unbuilt)| {
+                                    let (d, path, module) = &docs.asked[i];
+                                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        (self.fast_build)(d, path, module, content, u)
+                                    }))
+                                    .unwrap_or_else(|p| {
+                                        rerail_accel::exec::abort_over_budget(p);
+                                        Ok(Err(Error::Plan("the chunk builder panicked".to_owned())))
+                                    });
+                                    (i, res)
+                                };
+                                let outcomes: Vec<_> = if unbuilt_items.len() >= 16 {
+                                    use rayon::prelude::*;
+                                    crate::code_rule_dsl::logic::profile::on_cores(|| {
+                                        unbuilt_items.into_par_iter().carried().map(try_one).collect()
+                                    })
+                                } else {
+                                    unbuilt_items.into_iter().map(try_one).collect()
+                                };
+                                for (i, res) in outcomes {
+                                    match res {
+                                        Ok(made) => ready_built.push((i, made)),
+                                        Err((content, u)) => misses.push((i, Some((content, Err(u))))),
                                     }
                                 }
                             }
