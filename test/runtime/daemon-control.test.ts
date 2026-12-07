@@ -145,6 +145,7 @@ describe("Rerail daemon control", () => {
    * which a Windows lookup refuses, and no engine pipe. The Windows rules have their own tests below.
    */
   const posix = fakeMachine("linux", { kill: (pid, signal) => process.kill(pid, signal) });
+  const earlyExit = fakeMachine("win32", { spawnDetached: () => ({ pid: DEAD_PID, exitCode: () => 1 }) });
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "rerail-home-"));
@@ -774,12 +775,12 @@ describe("Rerail daemon control", () => {
     expect(await stopDaemon(home, posix)).toBe("not-running");
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, posix))
-      .rejects.toBe(launching);
+    const machine = { ...posix, spawn: () => { throw launching; } };
+    await expect(startDaemon({ home, packageRoot }, { dev: true, port: 0 }, machine)).rejects.toBe(launching);
     expect(Date.now() - asked).toBeLessThan(5_000);
   }, 40_000);
 
-  it("repairs the SQLite binding before spawning, and surfaces an unrepairable binding instead of a daemon crash", async () => {
+  it("checks SQLite only after an early exit and reports an unrepairable binding", async () => {
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
     const repaired: string[] = [];
     const running = await startDaemon(
@@ -787,7 +788,7 @@ describe("Rerail daemon control", () => {
       { dev: true, port: 0 },
     );
     try {
-      expect(repaired).toEqual([packageRoot]);
+      expect(repaired).toEqual([]);
       expect(running.started).toBe(true);
       // The daemon it launched holds none of the start's handles, the lock among them.
       expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
@@ -797,9 +798,11 @@ describe("Rerail daemon control", () => {
 
     const failure = new Error("better-sqlite3 in /nowhere cannot load under Node 25.2.1 (ABI 141) and npm rebuild did not fix it.");
     await expect(startDaemon(
-      { home, packageRoot, ensureSqlite: async () => { throw failure; } },
+      { home, packageRoot, ensureSqlite: async root => { repaired.push(root); throw failure; } },
       { dev: true, port: 0 },
+      earlyExit,
     )).rejects.toBe(failure);
+    expect(repaired).toEqual([packageRoot]);
     expect(existsSync(join(home, DAEMON_STATE_FILE))).toBe(false);
     expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
   });
@@ -811,7 +814,7 @@ describe("Rerail daemon control", () => {
     // The claim names its launcher, here this process, which runs the start.
     await writeFile(claim, String(process.pid));
     const failure = new Error("better-sqlite3 cannot load");
-    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     // The launch is over and no daemon came up: the next process to find it down launches again at once.
     expect(existsSync(claim)).toBe(false);
     try {
@@ -837,11 +840,11 @@ describe("Rerail daemon control", () => {
     await writeFile(claim, launcher);
     // A start that waits out the start lock the launcher holds for its whole start, and gives up.
     await withStartLock(home, async () => {
-      await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toThrow(/Another Rerail start/u);
+      await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toThrow(/Another Rerail start/u);
     });
     expect(await readFile(claim, "utf8")).toBe(launcher);
     // A `rerail daemon start` someone runs, which gets the start lock before the launcher does.
-    await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     expect(await readFile(claim, "utf8")).toBe(launcher);
   }, 40_000);
 

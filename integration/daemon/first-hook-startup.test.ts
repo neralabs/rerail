@@ -19,15 +19,15 @@ const daemon = resolve(ENTRY_POINTS.daemon);
 const hookLauncher = resolve(ENTRY_POINTS.hookLauncher);
 const claudeHook = resolve(ENTRY_POINTS.claudeHook);
 
-/** Records daemon file loads and can park a separate SQLite probe until the test releases it. */
-async function traceStartup(root: string, holdProbe = false) {
+/** Records daemon file loads and parks any separate SQLite probe until the test releases it. */
+async function traceStartup(root: string) {
   const trace = join(root, "daemon-imports.txt");
   const release = join(root, "release-probe");
   const preload = join(root, "trace-imports.mjs");
   await writeFile(preload, `
     import { appendFileSync, existsSync } from "node:fs";
     import { registerHooks } from "node:module";
-    import { extname, isAbsolute, relative, sep } from "node:path";
+    import { extname, relative, sep } from "node:path";
     import { fileURLToPath, pathToFileURL } from "node:url";
     import { isMainThread } from "node:worker_threads";
     const runnable = process.argv[1] && pathToFileURL(process.argv[1]).href;
@@ -37,14 +37,23 @@ async function traceStartup(root: string, holdProbe = false) {
     const log = line => appendFileSync(${JSON.stringify(trace)}, line + "\\n");
     if (isMainThread && runnable === entry) {
       log("daemon entry");
-      registerHooks({ load(url, context, next) {
-        const loaded = next(url, context);
-        if (url.startsWith("file:") && url !== entry) {
-          const file = relative(dist, fileURLToPath(url));
-          if (!isAbsolute(file) && file.split(sep)[0] !== "..") log("daemon module: " + file);
-        }
-        return loaded;
-      } });
+      // The native SQLite package is left external, along with the JS it uses to find its binding.
+      const sqliteFiles = new Set();
+      registerHooks({
+        resolve(specifier, context, next) {
+          const resolved = next(specifier, context);
+          if ((context.parentURL === entry && specifier === "better-sqlite3") || sqliteFiles.has(context.parentURL)) {
+            sqliteFiles.add(resolved.url);
+          }
+          return resolved;
+        },
+        load(url, context, next) {
+          if (url.startsWith("file:") && url !== entry && !sqliteFiles.has(url)) {
+            log("daemon module: " + relative(dist, fileURLToPath(url)));
+          }
+          return next(url, context);
+        },
+      });
     } else if (isMainThread && !launchers.includes(runnable)) {
       const dlopen = process.dlopen;
       process.dlopen = function (module, file, ...args) {
@@ -52,13 +61,11 @@ async function traceStartup(root: string, holdProbe = false) {
         // Prebuilt and locally built bindings have different file names.
         if (extname(file) === ".node" && file.split(sep).includes("better-sqlite3")) {
           log("SQLite probe child");
-          if (${holdProbe}) {
-            const pause = new Int32Array(new SharedArrayBuffer(4));
-            const deadline = Date.now() + 30_000;
-            while (!existsSync(${JSON.stringify(release)})) {
-              if (Date.now() > deadline) throw new Error("the test did not release the SQLite probe");
-              Atomics.wait(pause, 0, 0, 20);
-            }
+          const pause = new Int32Array(new SharedArrayBuffer(4));
+          const deadline = Date.now() + 30_000;
+          while (!existsSync(${JSON.stringify(release)})) {
+            if (Date.now() > deadline) throw new Error("the test did not release the SQLite probe");
+            Atomics.wait(pause, 0, 0, 20);
           }
         }
         return loaded;
@@ -216,17 +223,27 @@ async function expectRecordedSession(home: string): Promise<void> {
 }
 
 test("a cold Claude Code hook records its session and returns the same context as a warm hook", { timeout: 90_000 }, async () => {
-  await coldRepository(async ({ home, repo, env }) => {
-    const cold = contextOf(sessionStart(repo, env));
-    expectSetUpSession(cold);
-    await expectRecordedSession(home);
-    expect(contextOf(sessionStart(repo, env))).toBe(cold);
-  });
+  const outer = await mkdtemp(join(tmpdir(), "rr-env-"));
+  const sentinel = join(outer, "session.env");
+  const original = "export EXISTING_SESSION=untouched\n";
+  try {
+    await writeFile(sentinel, original);
+    await coldRepository(async ({ root, home, repo, env }) => {
+      const cold = contextOf(sessionStart(repo, env));
+      expectSetUpSession(cold);
+      await expectRecordedSession(home);
+      expect(contextOf(sessionStart(repo, env))).toBe(cold);
+      expect(await readFile(sentinel, "utf8")).toBe(original);
+      expect(await readFile(join(root, "session.env"), "utf8")).toContain("cold-start");
+    }, { ...process.env, CLAUDE_ENV_FILE: sentinel });
+  } finally {
+    await removeFolder(outer);
+  }
 });
 
-test("a healthy cold hook needs no separate SQLite probe before answering", { timeout: 60_000 }, async () => {
+test("a healthy cold hook answers with a bundled daemon and no separate SQLite probe", { timeout: 60_000 }, async () => {
   await coldRepository(async ({ root, repo, env }) => {
-    const { nodeOptions, trace, release } = await traceStartup(root, true);
+    const { nodeOptions, trace, release } = await traceStartup(root);
     const args = [hookLauncher, process.execPath, claudeHook];
     const reply = run(process.execPath, args, { cwd: repo, env: { ...env, NODE_OPTIONS: nodeOptions }, timeout: 40_000 });
     reply.child.stdin?.end(sessionInput(repo));
@@ -242,6 +259,7 @@ test("a healthy cold hook needs no separate SQLite probe before answering", { ti
       const first = await Promise.race([reply.then(() => "hook answered"), observed]);
       expect(first).toBe("hook answered");
       expectSetUpSession(contextOf((await reply).stdout));
+      expect((await readFile(trace, "utf8")).trim().split("\n")).toEqual(["daemon entry"]);
     } finally {
       abort.abort();
       await writeFile(release, "");
@@ -300,29 +318,4 @@ test("a cold hook repairs an incompatible SQLite binding after the daemon exits"
       "daemon could not load SQLite", "probe could not load SQLite", "requested SQLite rebuild", "probe loaded SQLite", "daemon loaded SQLite",
     ]);
   });
-});
-
-test("a cold Claude Code hook runs one fresh SQLite probe before loading a bundled daemon", { timeout: 60_000 }, async () => {
-  await coldRepository(async ({ root, repo, env }) => {
-    const { nodeOptions, trace } = await traceStartup(root);
-    expectSetUpSession(contextOf(sessionStart(repo, { ...env, NODE_OPTIONS: nodeOptions })));
-    expect((await readFile(trace, "utf8")).trim().split("\n")).toEqual(["SQLite probe child", "daemon entry"]);
-  });
-});
-
-test("the cold hook test leaves the caller's Claude environment file alone", { timeout: 60_000 }, async () => {
-  const outer = await mkdtemp(join(tmpdir(), "rr-env-"));
-  const sentinel = join(outer, "session.env");
-  const original = "export EXISTING_SESSION=untouched\n";
-  try {
-    await writeFile(sentinel, original);
-    await coldRepository(async ({ root, repo, env }) => {
-      const reply = contextOf(sessionStart(repo, env));
-      expectSetUpSession(reply);
-      expect(await readFile(sentinel, "utf8")).toBe(original);
-      expect(await readFile(join(root, "session.env"), "utf8")).toContain("cold-start");
-    }, { ...process.env, CLAUDE_ENV_FILE: sentinel });
-  } finally {
-    await removeFolder(outer);
-  }
 });

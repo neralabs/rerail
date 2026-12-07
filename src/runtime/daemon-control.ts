@@ -1338,7 +1338,7 @@ async function readTail(path: string, offset: number): Promise<string> {
 export interface DaemonControl {
   home: string;
   packageRoot: string;
-  /** Repairs the SQLite binding below `packageRoot` before a daemon is spawned; tests substitute it. */
+  /** Checks and repairs the SQLite binding below `packageRoot` after an early daemon exit; tests substitute it. */
   ensureSqlite?: (packageRoot: string) => Promise<SqliteRepairResult>;
   /**
    * Told the pid of a daemon still in its start that another process launched, each time the start begins to wait for
@@ -1347,18 +1347,15 @@ export interface DaemonControl {
   onWaiting?: (pid: number) => void;
 }
 
-/**
- * The daemon opens SQLite as soon as it starts; a binding built for another Node ABI (a Node upgrade behind a
- * stable Homebrew symlink is the usual cause) kills it before it can answer. Repairing here, in the launcher,
- * puts the rebuild and any unrepairable failure in front of whoever ran `rerail daemon start` rather than in the log.
- */
-async function repairSqlite(control: DaemonControl, machine: DaemonMachine): Promise<void> {
-  const repair = control.ensureSqlite ?? (async (packageRoot: string) => await ensureSqlite(packageRoot, {
+/** Checks whether a failed start needs a SQLite rebuild and reports the repair to the caller. */
+async function repairSqlite(control: DaemonControl, machine: DaemonMachine): Promise<boolean> {
+  const repair = control.ensureSqlite ?? ((packageRoot: string) => ensureSqlite(packageRoot, {
     executable: machine.nodeExecutable(),
     log: line => process.stderr.write(`${line}\n`),
   }));
   const result = await repair(control.packageRoot);
   if (result.rebuilt) process.stderr.write(`Rebuilt better-sqlite3 in ${result.prefix}\n`);
+  return result.rebuilt;
 }
 
 /** Runs `start` under the start lock in `home`. */
@@ -2084,7 +2081,6 @@ function launchDaemonProcess(control: DaemonControl, launch: Omit<DetachedLaunch
 }
 
 async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions, machine: DaemonMachine): Promise<StartDaemonResult | ComingUp> {
-  await repairSqlite(control, machine);
   await mkdir(control.home, { recursive: true, mode: 0o700 });
   // A Rerail home an earlier release made outside the profile folder kept its parent's ACL on Windows, which there lets
   // every local user read the capability and the database; a launch, rare beside hooks, gives it an owner-only one.
@@ -2092,12 +2088,21 @@ async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions,
   const stateFile = join(control.home, DAEMON_STATE_FILE);
   const logFile = join(control.home, DAEMON_LOG_FILE);
   const env = { ...(options.env ?? machine.env), RERAIL_HOME: control.home };
-  // The log is appended to across runs; a failure shows only what this launch wrote.
-  const logOffset = await stat(logFile).then(info => info.size, () => 0);
   const args = daemonArguments(control, options, stateFile);
-  const launched = launchDaemonProcess(control, { args, env, logFile }, machine);
-  const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
-  return "status" in ready ? ready : { started: true, daemon: ready };
+  const launch = async (): Promise<StartDaemonResult | ComingUp> => {
+    // A failed launch shows only its own output, including on a retry.
+    const logOffset = await stat(logFile).then(info => info.size, () => 0);
+    const launched = launchDaemonProcess(control, { args, env, logFile }, machine);
+    const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
+    return "status" in ready ? ready : { started: true, daemon: ready };
+  };
+  try {
+    return await launch();
+  } catch (error) {
+    // The daemon loads SQLite before it records that it is starting. Only a confirmed exit can reach repair.
+    if (!(error instanceof DaemonExitedBeforeReady) || !await repairSqlite(control, machine)) throw error;
+    return await launch();
+  }
 }
 
 /** The home a launched daemon holds, where it records itself and where it writes its output, from `logOffset` on. */
@@ -2126,10 +2131,12 @@ async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, mac
   throw await unansweredLaunch(launched, records, machine);
 }
 
+class DaemonExitedBeforeReady extends Error {}
+
 /** A launch that exited (`exit` says how) before it answered, with what it wrote to the log from `logOffset` on. */
-async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords): Promise<Error> {
+async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords): Promise<DaemonExitedBeforeReady> {
   const output = await tailFile(logFile, logOffset, 20);
-  return new Error(`Rerail daemon ${exit} before it was ready${output === "" ? "." : `:\n${output}`}`);
+  return new DaemonExitedBeforeReady(`Rerail daemon ${exit} before it was ready${output === "" ? "." : `:\n${output}`}`);
 }
 
 /**
