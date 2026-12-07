@@ -1069,9 +1069,14 @@ function connectionNotes(agents: AgentsConnection, style: Style): string[] {
   ];
 }
 
-/** Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. */
+/**
+ * Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. The Codex app asks
+ * nothing in the chat (its Settings > Hooks page only lists them as needing review), so the app's path comes first.
+ */
 function codexTrustRows(agents: AgentsConnection): string[] {
-  return agents.codexTrust === true ? summaryRow("Codex", ["Open Codex and run /hooks once to trust Rerail’s hooks.", "Codex runs none of them until you do."]) : [];
+  return agents.codexTrust === true
+    ? summaryRow("Codex", ["Trust Rerail’s hooks once, or Codex runs none of them:", "in the Codex app, Settings > Hooks; in the Codex CLI, /hooks."])
+    : [];
 }
 
 /** OMP loads its plugin install of Rerail beside the one set-up connected: how to remove it. */

@@ -129,7 +129,7 @@ agents already connected, to bring the new version's commands and skills.
   `~/.claude/commands/`. Windows hooks run without Git Bash. Set-up then runs the SessionStart hook once, as Claude
   Code will, from an empty temporary folder: a hook that does not exit 0 with a JSON answer within 30 seconds makes the
   connection a failed one, named in the summary ([troubleshooting](troubleshooting.md#couldnt-connect-claude-code-claude-codes-rerail-hook-)).
-- **Codex:** hooks in `~/.codex/hooks.json` (trusted once with `/hooks` in Codex); one skill per command in
+- **Codex:** hooks in `~/.codex/hooks.json` (trusted once in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI); one skill per command in
   `~/.codex/skills/<name>/SKILL.md`, invoked as `$rerail`, `$rerail-manage` and so on.
 - **Cursor:** hooks in `~/.cursor/hooks.json`, commands in `~/.cursor/commands/`, permission denies in
   `~/.cursor/cli-config.json` if the Cursor CLI has written that file.
@@ -157,7 +157,7 @@ terminal it then opens the browser; run by a coding agent (`--relay`, `--json`),
   the dashboard link (`#rules`, its Overview, scoped to repository and checkout), and agents that could not be
   connected.
 - Commands show as `$rerail-show-me` when Codex is the only agent, and in Codex's form beside the others' when it is
-  one of several. Once Codex's hooks are written, a line says to trust them with `/hooks` in Codex.
+  one of several. Once Codex's hooks are written, a line says to trust them in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI: the app asks nothing in the chat.
 - With no agent found, it says so, names the supported ones, and says to rerun `rerail setup` once one is installed.
 - The daemon is the active install's and serves every repository; one from another version or port is replaced
   (`--port` picks the port).

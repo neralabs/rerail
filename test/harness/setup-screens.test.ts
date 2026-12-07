@@ -639,7 +639,7 @@ describe("T6 / C6 summary", () => {
 
   it.each(LANES)("writes the commands as Codex takes them, and says to trust its hooks, where Codex is the only agent (%s)", lane => {
     const text = stripAnsi(renderSummary({ ...SUMMARY, agents: { ...CONNECTED, connected: [CODEX], codexTrust: true } }, lane));
-    expect(text).toContain("  Codex     Open Codex and run /hooks once to trust Rerail’s hooks.\n            Codex runs none of them until you do.\n");
+    expect(text).toContain("  Codex     Trust Rerail’s hooks once, or Codex runs none of them:\n            in the Codex app, Settings > Hooks; in the Codex CLI, /hooks.\n");
     expect(text).toContain("  Try it    Open a new agent session and type $rerail-show-me\n");
     expect(text).toContain("To add another repo, type $rerail-start there.");
     expect(text).toContain("  Type $rerail in any session for help and every command.");

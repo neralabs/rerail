@@ -535,7 +535,7 @@ function neverRecordedLines(home: string, install: ManagedInstall, agents: reado
  */
 const RUN_RERAIL_STEP: Readonly<Record<RerailHost, string>> = {
   "claude-code": "start a new session in a repo where Rerail is on. Claude Code loads hooks as a session starts; /hooks lists them.",
-  codex: "trust Rerail's hooks (run /hooks in the Codex CLI; in the Codex app, open Settings > Hooks), then start a new session in a repo where Rerail is on.",
+  codex: "trust Rerail's hooks (in the Codex app, Settings > Hooks lists them as needing review; in the Codex CLI, run /hooks), then start a new session in a repo where Rerail is on.",
   cursor: "restart Cursor, then open a repo where Rerail is on.",
   omp: "start a new session in a repo where Rerail is on. OMP loads Rerail's extension as a session starts.",
   pi: "start a new session in a repo where Rerail is on. Pi loads Rerail's extension as a session starts.",

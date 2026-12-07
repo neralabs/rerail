@@ -242,7 +242,7 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(await runSetup(io, request(setup, later))).toMatchObject({ status: "started" });
     expect(later.connections).toEqual([{ agents: ["codex"], repoRoot: setup.repo }]);
     expect(io.text()).toContain("Now also connected: Codex.");
-    expect(io.text()).toContain("Open Codex and run /hooks once to trust Rerail’s hooks.");
+    expect(io.text()).toContain("Trust Rerail’s hooks once, or Codex runs none of them:");
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
   });
 
