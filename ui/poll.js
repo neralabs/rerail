@@ -16,7 +16,7 @@
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, activityWindow, sameActivityRange, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { findingsOwner, historyRuleId } from "./history-model.js";
+import { findingsOwner, findingsRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -792,7 +792,7 @@ const NEEDS = {
   activity: window => [loadActivity(window, "activity"), window.since === 0 ? false : loadActivity({ since: 0 }, "activityAll")],
   recentSessions: loadRecentSessions,
   findings: ({ since }) => {
-    const ruleId = historyRuleId();
+    const ruleId = findingsRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
       `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
@@ -855,6 +855,7 @@ function pollAnswered(results) {
   data.accessRequired = false;
   data.missing = false;
   data.loaded = true;
+  data.everLoaded = true;
   backoff = INTERVAL;
   onChange(results.some(Boolean));
 }
@@ -1206,7 +1207,7 @@ export function changeScope(scope) {
   Object.assign(data, {
     repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
     activityWindow: null, activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
-    sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
+    sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, everLoaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,
   });
   mergeAssistRead = { at: 0, loading: null, generation: -1 };

@@ -6,7 +6,10 @@
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, activityWindow, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, sameActivityRange, stateHere, titleOf } from "../state.js";
+import {
+  data, ui, ALL_TIME, activityAllOf, activityAnswered, fires, isSetUp, packById, rangeActivity, rangeLabel, rangeRecentSessions, rangeSessions, repoName,
+  rulesArray, ruleSections, stateHere, titleOf,
+} from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
@@ -24,8 +27,8 @@ const RECENT_SESSIONS = 5;
 
 /* ---------- what the page knows ---------- */
 
-/** The selected range and the since-install session count have both answered. */
-const activityReady = () => data.loaded && sameActivityRange(data.activityWindow, activityWindow()) && data.activityAllSessions !== null;
+/** The selected range and the since-install session count have both answered. A failed poll since then keeps them. */
+const activityReady = () => activityAnswered() && data.activityAllSessions !== null;
 
 /** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
@@ -216,11 +219,12 @@ function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const label = rangeLabel();
   const rules = rulesArray();
   const on = rules.filter(isRunning).length;
-  const { steered, total } = steeredTally(data.activity);
+  const { steered, total } = steeredTally(rangeActivity());
   setTile(tiles[0], "history?outcome=steered", steered, total, total > 0 ? label : ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
 
-  const started = data.activitySessions?.started ?? 0;
-  setTile(tiles[1], "sessions?filter=violations", started > 0 ? data.activitySessions.withViolations : 0, started,
+  const sessions = rangeSessions();
+  const started = sessions?.started ?? 0;
+  setTile(tiles[1], "sessions?filter=violations", started > 0 ? sessions.withViolations : 0, started,
     started > 0 ? label : sessionsEver > 0 ? `no sessions ${label}` : NO_SESSIONS);
 
   const fired = rules.filter(r => fires(r.rule.id) > 0).length;
@@ -320,7 +324,7 @@ function emptyBlock(body) {
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const { started, withViolations } = data.activitySessions ?? { started: 0, withViolations: 0 };
+  const { started, withViolations } = rangeSessions() ?? { started: 0, withViolations: 0 };
   // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
   const title = withViolations > 0 ? `No current rule logged violations ${label}.` : `No violations logged ${label}.`;
   const line = withViolations > 0 ? null
@@ -368,7 +372,7 @@ function renderLists(top, repo) {
   setText(page.topNote, `Rules ranked by violations logged, ${label}.`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 
-  const recent = sameActivityRange(data.recentSessions?.window, activityWindow()) ? data.recentSessions : null;
+  const recent = rangeRecentSessions();
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
@@ -388,7 +392,8 @@ export function render(root) {
   renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
-  if (data.loaded) renderTiles(page.tiles, sources, ruleCount, sessionsEver);
+  // A failed poll keeps the figures and links read for this repository; the status line says the daemon is offline.
+  if (data.everLoaded) renderTiles(page.tiles, sources, ruleCount, sessionsEver);
   else page.tiles.forEach(waitingTile);
   renderBody({ ruleCount, sessionsEver }, sources, repo);
 }
@@ -396,13 +401,13 @@ export function render(root) {
 /** Below the tiles: the most violations logged and the newest sessions, or the empty block that says what to do next. */
 function renderBody({ ruleCount, sessionsEver }, sources, repo) {
   const top = topRules(rulesArray().map(stored => ({ id: stored.rule.id, title: titleOf(stored), fires: fires(stored.rule.id), stored })));
-  const body = activityReady() ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";
+  const body = data.loaded && activityReady() ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";
   page.lists.hidden = body !== "lists";
   page.empty.hidden = body === "lists" || body === "loading";
   if (body === "lists") renderLists(top, repo);
   else if (body !== "loading") {
     const on = rulesArray().filter(isRunning).length;
-    setContent(page.empty, JSON.stringify([body, repo, on, ui.range, rulesOnHash(sources), data.activitySessions]), () => emptyBlock(body));
+    setContent(page.empty, JSON.stringify([body, repo, on, ui.range, rulesOnHash(sources), rangeSessions()]), () => emptyBlock(body));
   }
 }
 

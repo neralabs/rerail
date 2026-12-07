@@ -2,7 +2,7 @@
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
-import { data, ui, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { data, ui, rangeActivity, titleOf, attachedPackOf, packOfRule } from "./state.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
 
 /**
@@ -16,8 +16,10 @@ export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered"
  * rule the range has no activity for, or one not measured.
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
-export function outcomesOf(id) {
-  const a = data.activity[id];
+export const outcomesOf = id => outcomesIn(rangeActivity()[id]);
+
+/** One activity entry's outcomes (`outcomesOf`), zeros for none or one not measured. */
+function outcomesIn(a) {
   return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 } : violationOutcomes(a);
 }
 
@@ -30,8 +32,9 @@ export function inRange(id, outcome = "all") {
  * Rule `id`'s violations in the range from changes no agent claimed: in none of its outcomes, shown beside them.
  * Zero for a rule not measured, or an answer from before attribution.
  */
-export function unattributedOf(id) {
-  const a = data.activity[id];
+export const unattributedOf = id => unattributedIn(rangeActivity()[id]);
+
+function unattributedIn(a) {
   return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;
 }
 
@@ -65,14 +68,15 @@ export function filterRanked(ranked, query) {
  * All also lists a rule whose only violations in range are unattributed, below those with counted ones. Each row also
  * carries how many of its violations the coding agent declined (`declined`) and how many no agent claimed
  * (`unattributed`), shown whatever the chip. Rules no longer here still list (their violations stay in history) under
- * their id.
+ * their id. `activity` is the selected range's (`rangeActivity`), empty until its reply is in.
  */
-export function rankedRules(outcome = ui.histOutcome) {
-  return Object.keys(data.activity)
-    .filter(id => inRange(id, outcome) > 0 || (outcome === "all" && unattributedOf(id) > 0))
+export function rankedRules(outcome = ui.histOutcome, activity = rangeActivity()) {
+  const count = (id, chip) => outcomesIn(activity[id])[chip];
+  return Object.keys(activity)
+    .filter(id => count(id, outcome) > 0 || (outcome === "all" && unattributedIn(activity[id]) > 0))
     .map(id => ({
-      id, title: historyTitle(id), origin: historyOrigin(id), count: inRange(id, outcome), declined: inRange(id, "declined"),
-      unattributed: unattributedOf(id),
+      id, title: historyTitle(id), origin: historyOrigin(id), count: count(id, outcome), declined: count(id, "declined"),
+      unattributed: unattributedIn(activity[id]),
     }))
     .sort((a, b) => b.count - a.count || b.unattributed - a.unattributed || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 }
@@ -85,10 +89,14 @@ export function historyRuleId(ranked = rankedRules()) {
   return ui.actRule ?? ranked[0]?.id ?? null;
 }
 
-/** Sessions since install, from whichever activity answer covers all time; `null` until it is in. */
-function sessionsSinceInstall() {
-  return sinceFor() === 0 ? data.activitySessions : data.activityAllSessions;
-}
+/**
+ * The rule whose violations the poll reads: the chosen one, else the top of the last reply's ranking, even an earlier
+ * range's. The poll reads them beside the selected range's activity, and `afterPoll` reads again if the top rule moved.
+ */
+export const findingsRuleId = () => historyRuleId(rankedRules(ui.histOutcome, data.activity));
+
+/** Sessions since install: every since-install reply is kept in `activityAllSessions`; `null` until one is in. */
+const sessionsSinceInstall = () => data.activityAllSessions;
 
 /**
  * What History shows when no rule has a violation in the range (whatever the chip), or `null` when some does:
@@ -100,7 +108,7 @@ function sessionsSinceInstall() {
 export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
   const everLogged = (sessionsSinceInstall()?.withViolations ?? 0) > 0
-    || Object.values(sinceFor() === 0 ? data.activity : data.activityAll)
+    || Object.values(data.activityAll)
       .some(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0));
   if (everLogged) return { kind: "nothingInRange" };
   if (![...data.rules.values()].some(stored => stored.enabled)) return { kind: "noRules" };

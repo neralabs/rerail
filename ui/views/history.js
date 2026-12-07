@@ -11,7 +11,7 @@
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
-import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
+import { data, ui, ALL_TIME, activityAnswered, rangeActivity, rangeLabel, rangeSessions, allFires, activityAllOf } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
@@ -243,7 +243,7 @@ function renderNothing(nothing, id) {
 /** "12 violations this week · 3 log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
 function renderSummary(line, id) {
   const label = rangeLabel(), counts = outcomesOf(id);
-  const activity = data.activity[id];
+  const activity = rangeActivity()[id];
   const sessions = activity === undefined || activity.measured === false ? 0 : activity.sessions;
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
   setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
@@ -272,7 +272,8 @@ function renderViolations(a, id, told) {
   renderSummary(a.summaryLine, id);
   const none = loaded && slot.rows.length === 0;
   setAttr(a.nothing, "hidden", !none);
-  setAttr(a.summaryLine.firstChild, "hidden", none);
+  // A chosen rule's figures wait for the selected range's reply rather than read zero.
+  setAttr(a.summaryLine.firstChild, "hidden", none || !activityAnswered());
   if (none) renderNothing(a.nothing, id);
   syncChildren(a.violations, violationItems(id), i => i.key, createViolation, (node, item) => updateViolation(node, item, told));
   renderMore(a.more, loaded ? slot : null);
@@ -319,8 +320,8 @@ function renderUnmatched(a, show) {
   setText(a.unmatched.querySelector("p"), why);
 }
 
-/** Until the activity answers are in (the range's, and since install's for the empty states), nothing is known to be empty. */
-const activityKnown = () => data.activitySessions !== null && (ui.range === ALL_TIME || data.activityAllSessions !== null);
+/** Until the activity answers are in (the selected range's, and since install's for the empty states), nothing is known to be empty. */
+const activityKnown = () => rangeSessions() !== null && data.activityAllSessions !== null;
 
 function renderEmptyState(a, empty, showBody) {
   const shown = !showBody && empty !== null && activityKnown();

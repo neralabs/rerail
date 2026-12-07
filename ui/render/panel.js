@@ -8,7 +8,7 @@
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { fmt, whenLabel, clock, violationOwner } from "../format.js";
 import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
+import { data, ui, activityAnswered, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -114,7 +114,9 @@ function renderModes(stored) {
 function statCards(id) {
   if (!isMeasured(id)) return Array.from({ length: 3 }, () => ["–", "not counted yet"]);
   const when = rangeCaption();
-  return [[fmt(fires(id)), when], [fmt(outcomesOf(id).declined), when], [fmt(allFires(id)), "since install"]];
+  // The range's two cards wait for its reply rather than read zero.
+  const [logged, declined] = activityAnswered() ? [fmt(fires(id)), fmt(outcomesOf(id).declined)] : ["–", "–"];
+  return [[logged, when], [declined, when], [fmt(allFires(id)), "since install"]];
 }
 
 function renderStats(stored, id) {

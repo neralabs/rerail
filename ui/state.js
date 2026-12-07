@@ -43,7 +43,10 @@ export const data = {
    * write still waiting for the recommendations has a promise of its folder until they arrive or the poll reads it back.
    */
   attachedPacks: new Map(),
-  /** id → activity for the last answered range, and for all time (`since=0`). */
+  /**
+   * id → activity for the last answered range, and for all time (`since=0`). The range's slots can still hold an
+   * earlier range's reply: views read them through `rangeActivity`, `activityOf` and `rangeSessions`.
+   */
   activity: {},
   activityAll: {},
   /** The request window of `activity` and `activitySessions`, or null before the first answer. */
@@ -59,7 +62,10 @@ export const data = {
   sessions: pagedList(),
   /** The selected session's violations, all time (`owner`: the session id). */
   sessionFindings: pagedList(),
-  /** Overview's Recent sessions: the range's five newest sessions (`rows`, rows of GET /api/sessions) and `total` started in range; null until loaded. */
+  /**
+   * Overview's Recent sessions: the range's five newest sessions (`rows`, rows of GET /api/sessions), `total` started in
+   * range and the `window` they answer; null until loaded. Views read it through `rangeRecentSessions`.
+   */
   recentSessions: null,
   /**
    * sessionId → { head, events, nextAfter, loaded, earlier, loading }: `head` is the session's summary from
@@ -116,7 +122,10 @@ export const data = {
   missing: false,
   /** The daemon answered `401`: this browser has not opened the dashboard link, so it holds no capability. */
   accessRequired: false,
+  /** The last poll for this scope answered. A failed poll clears it. */
   loaded: false,
+  /** A poll for this scope has answered since it was chosen. A failed poll leaves it set; a scope change clears it. */
+  everLoaded: false,
 };
 
 /** The Since install range: every range button's `data-i` is its days, and this one reaches back to the first record. */
@@ -199,6 +208,15 @@ export function sameActivityRange(read, { range, since }) {
   return read?.range === range && (range !== 0 || read.since === since);
 }
 
+/** The activity reply in hand answers the selected range, not a range selected before it. */
+export const activityAnswered = () => sameActivityRange(data.activityWindow, activityWindow());
+/** id → activity in the selected range: empty until that range's reply is in, never an earlier range's. */
+export const rangeActivity = () => (activityAnswered() ? data.activity : {});
+/** `{ started, withViolations }` in the selected range: `null` until that range's reply is in. */
+export const rangeSessions = () => (activityAnswered() ? data.activitySessions : null);
+/** Overview's Recent sessions for the selected range: `null` until that range's reply is in. */
+export const rangeRecentSessions = () => (sameActivityRange(data.recentSessions?.window, activityWindow()) ? data.recentSessions : null);
+
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };
 export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
 /** The range on its own, as a count's caption reads it: "last 7 days" under "6 logged". */
@@ -206,7 +224,7 @@ const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
 export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
 const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
-export const activityOf = id => data.activity[id] ?? NONE;
+export const activityOf = id => rangeActivity()[id] ?? NONE;
 export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;
 /** The number a row shows: distinct violations in range (Q20b). Cosine rules read 0 (Q22a). */
