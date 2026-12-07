@@ -30,11 +30,11 @@
 //                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
 //                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
 //                   own functions. Every file a host's hooks keep for a session between its events (`<host>-pending/`)
-//                   is read by src/harness/held-file.ts, which names a damaged one once, never by its text, and puts it
-//                   right. Each reader that decoded such a file itself picked its own way: one threw and stopped every
-//                   later hook of a Codex session, others read damage as nothing and named nothing. The lines of a file
-//                   read one by one (split) are records of another kind, and are not followed. EXEMPT names the
-//                   functions left to decode a file of their own, each with the reason.
+//                   is read by src/harness/pending/held-file.ts, which names a damaged one once, never by its text,
+//                   and puts it right. Each reader that decoded such a file itself picked its own way: one threw and
+//                   stopped every later hook of a Codex session, others read damage as nothing and named nothing. The
+//                   lines of a file read one by one (split) are records of another kind, and are not followed. EXEMPT
+//                   names the functions left to decode a file of their own, each with the reason.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
@@ -121,7 +121,7 @@ export const RULES = [
   },
   {
     id: "held-files",
-    owner: "src/harness/held-file.ts",
+    owner: "src/harness/pending/held-file.ts",
     modules: [...FS, LEDGER_PATHS],
     names: ["readFile", "readFileSync", "readLedgerFile"],
     decodes: true,
@@ -130,7 +130,7 @@ export const RULES = [
       ["src/harness/hook-failures.ts#rerailVersion", "reads Rerail's own package.json for the version a failure names, a file no hook writes"],
       ["src/harness/hook-adapter.ts#foundLock", "reads the holder a session's lock file names, in <host>-locks/: a file a hook makes empty and fills, so text that does not parse is a holder not yet written, not damage"],
     ]),
-    message: "parses a file's text itself; a file a hook keeps for its session (`<host>-pending/`) is read with readHeldFile or readHeldList from src/harness/held-file.ts, which names a damaged one once, never by its text, and puts it right",
+    message: "parses a file's text itself; a file a hook keeps for its session (`<host>-pending/`) is read with readHeldFile or readHeldList from src/harness/pending/held-file.ts, which names a damaged one once, never by its text, and puts it right",
   },
 ].map(rule => ({ ...rule, names: rule.names?.map(name => name.split(".")) }));
 

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { heldList, readHeldList, type HeldRead } from "../../harness/held-file.js";
+import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
 

@@ -1,7 +1,7 @@
 import { basename, dirname } from "node:path";
-import { removeWithRetry, replaceFile } from "../engine/file-replace.js";
-import { readLedgerFile } from "../engine/storage/ledger-paths.js";
-import { recordHookFailure, thrownReason } from "./hook-failures.js";
+import { removeWithRetry, replaceFile } from "../../engine/file-replace.js";
+import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { recordHookFailure, thrownReason } from "../hook-failures.js";
 
 /**
  * A kind of file a host's hooks keep for a session between its events, in `<host>-pending/` beside the session's held

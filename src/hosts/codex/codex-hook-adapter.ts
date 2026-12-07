@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { heldList, readHeldList } from "../../harness/held-file.js";
+import { heldList, readHeldList } from "../../harness/pending/held-file.js";
 import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
 import {
   deliveryConflicts,

@@ -17,7 +17,7 @@ import { makeLedgerFolder, writeLedgerFile } from "../engine/storage/ledger-path
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
-import { heldList, heldValue, pendingHost, readHeldList } from "./held-file.js";
+import { heldList, heldValue, pendingHost, readHeldList } from "./pending/held-file.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;

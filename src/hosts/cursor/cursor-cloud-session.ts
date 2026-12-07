@@ -5,7 +5,7 @@ import {
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
-import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/held-file.js";
+import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
