@@ -17,7 +17,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { audits, auditViolations, checkouts, events, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -177,30 +177,74 @@ const LAST_STEER_SENT = sql`(
     AND ${events.observedAt} <= note.recorded_at AND ${RULE_NAMED} AND rule.value = note.rule_id)`;
 
 /**
+ * Every violation of a tie, as a FROM clause naming each `tied` (its `seq`, `auditId`, `ruleId`, `startedAt` and
+ * `logged`). A tie's audit belongs to no session, and each session that claimed it (`audit_claimants`) was steered for
+ * it, so its violations are each such session's too, as `violations_list` lists them; `claimedBy` keeps a session's.
+ * Ties are few: they are read through the rollup's rows of no session, which leave the unattributed out, each an
+ * `audit_violations_repository_key` probe, and the few violations stored without a rule through
+ * `audit_violations_rule_started`. A session's claims hold every audit of its own as well, so reading them first would
+ * probe one audit for each check the session ran.
+ */
+const TIED = sql`(
+  SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged
+  FROM ${ruleViolationRollup} shared
+  CROSS JOIN ${auditViolations} tied ON tied.repository_id = shared.repository_id AND tied.rule_id = shared.rule_id
+    AND tied.violation_key = shared.violation_key
+  WHERE shared.session_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
+  UNION ALL
+  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged FROM ${auditViolations} tied
+  WHERE tied.rule_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
+) tied`;
+
+/** `tied` (of {@link TIED}) is a violation of a tie `session` claimed, however many of its agents claimed it. */
+const claimedBy = (session: SQL) => sql`EXISTS (
+  SELECT 1 FROM ${auditClaimants} claim WHERE claim.audit_id = tied.auditId AND claim.session_id = ${session})`;
+
+/** How many violations of the ties `session` claimed (`TIED`, `claimedBy`) `where` holds. */
+const tiedViolationCount = (session: SQL, where: SQL = sql`1 = 1`) => sql`(
+  SELECT count(*) FROM ${TIED} WHERE ${claimedBy(session)} AND ${where})`;
+
+/** `tied` (of {@link TIED}) is a violation of a tie another session than `session` claimed too. */
+const claimedByAnother = (session: SQL) => sql`EXISTS (
+  SELECT 1 FROM ${auditClaimants} other WHERE other.audit_id = tied.auditId AND other.session_id <> ${session})`;
+
+/**
  * The audit whose steer the `steer_feedback` row aliased `note` declined. A note keeps no audit, so the session's
  * receipts place it: it answers the last steer of its rule that reached the agent before it ({@link LAST_STEER_SENT}),
- * read as the latest audit of the note's session to report the rule's violations steered (`logged = 0`) and finish by
- * then, since an audit finishes before its steer goes out. A check still running when that steer reached the agent, or
- * finished after it, takes no note. With no receipt naming the rule, the note's own time bounds the finish. Null when
- * no audit did. The `+` keeps SQLite off `audit_violations_rule_started`, which reads the
- * rule's violations in every session: it walks the session's own back from the note
+ * read as the latest audit of the note's session, or of a tie it claimed (`TIED`), to report the rule's
+ * violations steered (`logged = 0`) and finish by then, since an audit finishes before its steer goes out. A check
+ * still running when that steer reached the agent, or finished after it, takes no note. With no receipt naming the
+ * rule, the note's own time bounds the finish. Null when no audit did. The session's own and its ties are read apart,
+ * each its latest, and the later of the two wins. The `+` keeps SQLite off `audit_violations_rule_started`, which
+ * reads the rule's violations in every session: it walks the session's own back from the note
  * (`audit_violations_session_started`), probes each row's audit by its key, and stops at the first that finished in
  * time. Two audits that start at the same moment are told apart by rowid, the later row first: the index already
  * orders equal times by rowid, so the tie-break needs no sort.
  */
 const DECLINED_AUDIT = sql`(
-  SELECT steered.audit_id FROM ${auditViolations} steered, ${audits} audit
-  WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
-    AND steered.logged = 0 AND steered.started_at <= note.recorded_at
-    AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
-  ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)`;
+  SELECT auditId FROM (
+    SELECT * FROM (
+      SELECT steered.audit_id AS auditId, steered.started_at AS startedAt, steered.rowid AS seq FROM ${auditViolations} steered, ${audits} audit
+      WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
+        AND steered.logged = 0 AND steered.started_at <= note.recorded_at
+        AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
+      ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)
+    UNION ALL
+    SELECT * FROM (
+      SELECT tied.auditId, tied.startedAt, tied.seq
+      FROM ${TIED} CROSS JOIN ${audits} audit ON audit.audit_id = tied.auditId
+      WHERE tied.ruleId = note.rule_id AND tied.logged = 0 AND tied.startedAt <= note.recorded_at AND ${claimedBy(sql`note.session_id`)}
+        AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
+      ORDER BY tied.startedAt DESC, tied.seq DESC LIMIT 1)
+  ) ORDER BY startedAt DESC, seq DESC LIMIT 1)`;
 
 /** Each audit and rule (`auditId`, `ruleId`) of `session` whose steer a note declined (`DECLINED_AUDIT`). */
 const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE note.session_id = ${session}`;
 
 /**
  * How many steered violations of `session` a note declined: those its audit reported for its rule. An audit belongs to
- * one session, so `(audit_id, rule_id)` alone finds them, an `audit_violations_audit_key` probe per note. Notes are
+ * one session, or to none for a tie, so `(audit_id, rule_id)` alone finds them, an `audit_violations_audit_key` probe
+ * per note. Notes are
  * few and only `rerail feedback` writes them, so reading them by session needs no index of its own.
  */
 const declinedViolationCount = (session: SQL) => sql`(
@@ -230,23 +274,34 @@ const violationsOfSteers = (steers: string, since: number) => sql`
 
 /**
  * Each audit and rule (`auditId`, `ruleId`) whose steer reached the coding agent, by the `steering-delivered` rows
- * `receipts` selects: an audit of a receipt's session that reported the rule's violations steered (`logged = 0`) and
+ * `receipts` selects: an audit of a receipt's session, or a tie it claimed (`audit_claimants`; a tie belongs to no
+ * session, and each session that claimed it was steered for it), that reported the rule's violations steered (`logged = 0`) and
  * finished at or before a receipt naming the rule, so at or before the session's latest such receipt. A receipt keeps
  * no audit, and one answer can carry the steers of several checks of a rule (two files edited before it), so it counts
  * for every audit that had finished; an older steer a newer edit of its file dropped counts too, as the mode alone
  * counted it. By finish, not start: a steer goes out once its audit has finished, and the session's next check has
- * often started by then. `valid` is `readPastDamage`'s test.
+ * often started by then. `valid` is `readPastDamage`'s test. A session's ties are read as `TIED` reads them. The
+ * answer holds each audit and rule once.
  */
-const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => sql`
-  SELECT DISTINCT steered.audit_id AS auditId, steered.rule_id AS ruleId
-  FROM (
+const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => {
+  const latest = sql`(
     SELECT ${events.sessionId} AS sessionId, rule.value AS ruleId, max(${events.observedAt}) AS lastAt
     FROM ${events}, ${receiptRules(valid)}
     WHERE ${receipts} AND ${RULE_NAMED}
     GROUP BY ${events.sessionId}, rule.value
-  ) receipt
-  JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
-  JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt`;
+  ) receipt`;
+  return sql`
+    SELECT steered.audit_id AS auditId, steered.rule_id AS ruleId
+    FROM ${latest}
+    JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
+    JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt
+    UNION
+    SELECT tied.auditId, tied.ruleId
+    FROM ${latest}
+    CROSS JOIN ${TIED} ON tied.ruleId = receipt.ruleId
+    CROSS JOIN ${audits} audit ON audit.audit_id = tied.auditId
+    WHERE tied.logged = 0 AND audit.finished_at <= receipt.lastAt AND ${claimedBy(sql`receipt.sessionId`)}`;
+};
 
 /** Each audit and rule of `session` whose steer reached the coding agent (`deliveredAudits`). */
 const deliveredSteersOf = (session: SQL) => deliveredAudits(
@@ -254,12 +309,15 @@ const deliveredSteersOf = (session: SQL) => deliveredAudits(
 
 /**
  * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule the
- * session's receipts delivered (`deliveredAudits`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
- * them, as `declinedViolationCount` finds a note's. A receipt whose text is no JSON names no rule here.
+ * session's receipts delivered (`deliveredAudits`). An audit belongs to one session, or to none for a tie, so
+ * `(audit_id, rule_id)` alone finds them, as `declinedViolationCount` finds a note's: the steers come first, each
+ * pair once, then an `audit_violations_audit_key` probe per steer. As an IN list, a compound one, SQLite would read
+ * every violation row and test each against the list. A receipt whose text is no JSON names no rule here.
  */
 const deliveredViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM ${auditViolations} delivered
-  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (${deliveredSteersOf(session)}))`;
+  SELECT count(*) FROM (${deliveredSteersOf(session)}) steer
+  CROSS JOIN ${auditViolations} delivered ON delivered.audit_id = steer.auditId AND delivered.rule_id = steer.ruleId
+  WHERE delivered.logged = 0)`;
 
 /**
  * How many steered violations of `session` both counts above hold: a note declined their steer and a receipt delivered
@@ -270,7 +328,7 @@ const deliveredViolationCount = (session: SQL) => sql`(
  * tests a row with it (#1394).
  */
 const declinedDeliveredViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}) steer
+  SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT SELECT * FROM (${deliveredSteersOf(session)})) steer
   CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
   WHERE overlap.logged = 0)`;
 
@@ -294,6 +352,11 @@ export interface SessionPageRow extends StoredSessionSummary {
   declinedViolations: number;
   /** Of the declined, the ones among the delivered (`declinedDeliveredViolationCount`). */
   declinedDeliveredViolations: number;
+  /**
+   * Of the violations, those of a tie another session claimed too (`claimedByAnother`): they count in each claiming
+   * session's row, so the rows can add up to more than the repository's violations, which count them once.
+   */
+  sharedViolations: number;
   /** `observed_at` of the session's newest event; null when it has none. */
   lastEventAt: number | null;
 }
@@ -397,12 +460,17 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           (SELECT count(*) FROM ${events} WHERE ${events.sessionId} = page.session_id) AS eventCount,
           (SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = page.session_id
             ORDER BY ${events.sequence} DESC LIMIT 1) AS lastEventAt,
-          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id) AS violationCount,
-          -- Steered is everything not logged: counted as total minus logged, both index-only (the logged count reads the
-          -- partial index audit_violations_key_logged); "logged = 0" would read every violation row of the session.
+          -- The session's own audits' violations and those of the ties it claimed (tiedViolationCount), as
+          -- violations_list lists them.
+          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
+            + ${tiedViolationCount(sql`page.session_id`)} AS violationCount,
+          -- Steered is everything not logged: of its own, counted as total minus logged, both index-only (the logged count
+          -- reads the partial index audit_violations_key_logged); "logged = 0" would read every violation row of the session.
           (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
             - (SELECT count(*) FROM ${auditViolations}
-              WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1) AS steeredViolations,
+              WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1)
+            + ${tiedViolationCount(sql`page.session_id`, sql`tied.logged = 0`)} AS steeredViolations,
+          ${tiedViolationCount(sql`page.session_id`, claimedByAnother(sql`page.session_id`))} AS sharedViolations,
           ${deliveredViolationCount(sql`page.session_id`)} AS deliveredViolations,
           ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations,
           ${declinedDeliveredViolationCount(sql`page.session_id`)} AS declinedDeliveredViolations

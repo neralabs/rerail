@@ -6,11 +6,11 @@
  * steer of it reached the agent), or Declined (a steer the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
  * Steered) rank the list by one outcome's count; each row shows its outcome, and a declined one the agent's reasons.
  * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
- * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A tie's row
- * names each agent it steered.
+ * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A shared check's
+ * row names each agent whose edits were in it. Each row names the checkout or worktree its check ran in.
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
-import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
+import { checkoutOf, fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel, UNATTRIBUTED_TITLE } from "../format.js";
 import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, refreshNow } from "../poll.js";
@@ -153,9 +153,9 @@ function createViolation(item) {
   if (item.day !== undefined) return h("div.day", null, item.day);
   return h("div.ev.hr", null,
     h("span.when.num"),
-    h("div.what", null, h("div.wl", null, h("span.loc.mono"), h("span.hoc")), h("small.diff", { hidden: true }),
+    h("div.what", null, h("div.wl", null, h("span.loc.mono"), h("span.ck"), h("span.hoc")), h("small.diff", { hidden: true }),
       h("div.hsaid", { hidden: true }, h("span.k", null, "Agent said"), h("span.v")),
-      h("div.hclaim", { hidden: true }, h("span", null, "Steered each of"), h("span.v"))),
+      h("div.hclaim", { hidden: true }, h("span", null, "Shared by"), h("span.v"))),
     h("button.open", { "data-act": "session", title: "Open this session" }));
 }
 
@@ -165,7 +165,7 @@ const ROW_OUTCOME = {
   steered: ["Steered", "Logged and sent to the coding agent."],
   unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
-  unattributed: ["Unattributed", "Logged. No agent claimed this change, so no one was told, and it isn’t in the rule’s figures."],
+  unattributed: ["Unattributed", `Logged. ${UNATTRIBUTED_TITLE}`],
 };
 
 /**
@@ -197,11 +197,15 @@ function updateViolation(node, item, told) {
   const where = locationOf(x);
   setText(loc, where || "No path recorded");
   loc.classList.toggle("muted", where === "");
+  const checkout = checkoutOf(x), ck = node.querySelector(".ck");
+  setText(ck, checkout?.label ?? "");
+  setAttr(ck, "title", checkout?.title ?? null);
   const diff = node.querySelector(".diff");
   const differs = Boolean(x.message) && x.message !== told;
   setAttr(diff, "hidden", !differs);
   setText(diff, differs ? x.message : "");
-  const open = node.querySelector(".open");
+  // The row's own button, not a shared check's agent buttons under its location.
+  const open = node.querySelector(":scope > .open");
   const owner = violationOwner(x);
   setAttr(open, "data-i", owner.session);
   setAttr(open, "disabled", owner.session === null);
@@ -210,7 +214,7 @@ function updateViolation(node, item, told) {
   updateClaimants(node.querySelector(".hclaim"), owner.claimants);
 }
 
-/** Under a tie, a button for each agent it steered, each opening that agent's session. */
+/** Under a shared check, a button for each agent whose edits were in it, each opening that agent's session. */
 function updateClaimants(claim, claimants) {
   setAttr(claim, "hidden", claimants.length === 0);
   setContent(claim.lastChild, JSON.stringify(claimants), () => claimants.map(c =>

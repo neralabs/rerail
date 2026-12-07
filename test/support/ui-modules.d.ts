@@ -61,7 +61,7 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
-  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number }
+  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number; sharedViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
@@ -251,12 +251,18 @@ declare module "*/ui/api.js" {
 declare module "*/ui/format.js" {
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a tie or the repository; a tie's agents in `claimants`. */
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a shared check or the repository; a shared check's agents in `claimants`. */
   export interface ViolationOwner { session: string | null; label: string; title: string }
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
-    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string }>;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>;
   }): ViolationOwner & { claimants: ViolationOwner[] };
+  /** What a shared check is, naming whose edits were in it. */
+  export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }> }): string;
+  /** Why an unattributed violation was told to no one. */
+  export const UNATTRIBUTED_TITLE: string;
+  /** The checkout or worktree a violation's check ran in, by its folder's name; null when not recorded. */
+  export function checkoutOf(violation: { checkout?: string | null }): { name: string; label: string; title: string } | null;
 }
 
 declare module "*/ui/settings-writes.js" {

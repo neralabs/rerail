@@ -4,7 +4,7 @@
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
-import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
+import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
@@ -257,7 +257,7 @@ function whenText(s) {
 
 const sessionRow = s => h("button.sesrow", { "data-act": "session", "data-i": s.sessionId, title: "Open this session" },
   h("span.l", null, h("span.t"), h("span.m", null, h("span.host"), h("span.when"), h("span.sid"))),
-  h("span.n.num", null, h("b")));
+  h("span.n.num", null, h("b"), h("small.sh")));
 
 function updateSessionRow(row, s) {
   setText(row.querySelector(".t"), data.titles.get(s.sessionId) ?? "Untitled session");
@@ -271,7 +271,10 @@ function updateSessionRow(row, s) {
   const cell = row.querySelector(".n");
   setClass(cell, "zero", s.violationCount === 0);
   setText(cell.querySelector("b"), fmt(s.violationCount));
-  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged`);
+  const shared = s.sharedViolations ?? 0;
+  setText(cell.querySelector(".sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
+  const ofShared = shared === 0 ? "" : `. ${fmt(shared)} ${plural(shared, "is", "are")} shared. ${SHARED_COUNT_TITLE}`;
+  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged${ofShared}`);
 }
 
 /* ---------- empty blocks ---------- */
@@ -355,7 +358,9 @@ function renderLists(top, repo) {
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
-  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.`);
+  // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
+  const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
+  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
 }

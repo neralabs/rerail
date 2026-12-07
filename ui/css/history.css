@@ -168,3 +168,6 @@ body[data-panel="open"] .hist > aside{display:none}
 .hist .day + .ev{border-top:0}
 .hist .more{display:flex;justify-content:center;padding:10px 0 4px}
 .hist .more[hidden],.hist .empty[hidden]{display:none}
+/* The checkout or worktree the violation's check ran in: two of them can hold the same file at the same line. */
+.hist .ev .ck{font-size:12px;color:var(--muted-foreground);white-space:nowrap}
+.hist .ev .ck:empty{display:none}

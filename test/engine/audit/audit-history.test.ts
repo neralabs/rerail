@@ -101,25 +101,39 @@ const scopeSql = (repositories: readonly string[] | undefined): string => {
     OR (audit.session_id IS NULL AND audit.repository_id IN (${ids})))`;
 };
 
+/** A session of one of `repositories`, or any session without them. */
+const sessionScopeSql = (repositories: readonly string[] | undefined, column: string): string => (repositories === undefined ? "1 = 1"
+  : `${column} IN (SELECT session_id FROM sessions WHERE repository_id IN (${repositories.map(id => `'${id}'`).join(", ")}))`);
+
+/** The sessions of the oracle's rows: each own audit's, and each claimant of a tie that is a session of `repositories`. */
+const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[] | undefined): Set<string> => new Set(rows.flatMap(row => (
+  row.sessionId !== null ? [row.sessionId]
+    : row.claimedBy!.filter(id => repositories === undefined || repositories.includes(SESSIONS.find(([session]) => session === id)![1])))));
+
 /**
  * Each audit's record of a rule broken at a place is a violation, Log only when that audit did not tell the agent of it
- * (#1426): `sightings` holds one for each audit, rule and key, as `audit_violations` does. Unattributed audits count
- * for nothing but `unattributedViolations`, each key once.
+ * (#1426): `sightings` holds one for each audit, rule and key, as `audit_violations` does. A rule's sessions are its
+ * violations' sessions and the claimants of its ties. Unattributed audits count for nothing but
+ * `unattributedViolations`, each audit's record one.
  */
 function oracleActivity(client: Database.Database, since: number, repositories?: readonly string[]): Map<string, RuleActivityTotals> {
   const rows = client.prepare(`
     WITH in_range AS (SELECT audit_id, session_id, started_at, mode, violations_json, rule_revisions_json, attribution FROM audits audit
       WHERE started_at >= ? AND origin = 'ongoing' AND ${scopeSql(repositories)}),
     sightings AS (
-      SELECT json_extract(violation.value, '$.ruleId') AS ruleId, ${KEY("violation.value")} AS violationKey, audit.session_id AS sessionId,
+      SELECT json_extract(violation.value, '$.ruleId') AS ruleId, ${KEY("violation.value")} AS violationKey, audit.audit_id AS auditId, audit.session_id AS sessionId,
         audit.started_at AS startedAt, audit.attribution AS attribution, max(${LOGGED}) AS logged
       FROM in_range audit, json_each(audit.violations_json) violation
       GROUP BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")}),
     counted AS (SELECT * FROM sightings WHERE attribution IS NOT 'unattributed'),
     violations AS (SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM counted GROUP BY ruleId),
-    reach AS (SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(startedAt) AS lastSeenAt FROM counted GROUP BY ruleId),
+    reach AS (SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(startedAt) AS lastSeenAt FROM (
+      SELECT ruleId, sessionId, startedAt FROM counted
+      UNION ALL
+      SELECT counted.ruleId, claimant.session_id, NULL FROM counted JOIN audit_claimants claimant ON claimant.audit_id = counted.auditId
+      WHERE counted.sessionId IS NULL AND ${sessionScopeSql(repositories, "claimant.session_id")}) GROUP BY ruleId),
     unattributed AS (
-      SELECT ruleId, count(DISTINCT violationKey) AS unattributedViolations FROM sightings WHERE attribution = 'unattributed' GROUP BY ruleId),
+      SELECT ruleId, count(*) AS unattributedViolations FROM sightings WHERE attribution = 'unattributed' GROUP BY ruleId),
     audited AS (
       SELECT json_extract(revision.value, '$.ruleId') AS ruleId, count(DISTINCT audit.audit_id) AS audits
       FROM in_range audit, json_each(audit.rule_revisions_json) revision WHERE audit.attribution IS NOT 'unattributed' GROUP BY ruleId),
@@ -313,8 +327,8 @@ function expectMatchesOracle(path: string, client: Database.Database): void {
         expect(rows.map(rowKey).sort()).toEqual(expected.map(rowKey).sort());
         expect(new Set(rows.map(rowKey)).size).toBe(rows.length);
         expect(rows.map(row => row.at)).toEqual(rows.map(row => row.at).sort((a, b) => b - a));
-        // The repository's own violations count for no session.
-        expect(store.sessionsWithViolations(since, repositories)).toBe(new Set(expected.flatMap(row => (row.sessionId === null ? [] : [row.sessionId]))).size);
+        // A tie's violations count for each session that claimed it; the repository's own, for none.
+        expect(store.sessionsWithViolations(since, repositories)).toBe(sessionsOf(expected, repositories).size);
         for (const ruleId of ["rule-a", "rule-d"]) {
           expect(pagedHistory(store, { since, ruleId }, repositories).rows.map(rowKey).sort())
             .toEqual(expected.filter(row => row.ruleId === ruleId).map(rowKey).sort());
@@ -566,8 +580,8 @@ describe("derived audit history", () => {
           .toEqual([[tie, null, "tie"]]);
       }
       expect(store.listViolationHistory({ since: 0, sessionId: "s3" }).total).toBe(0);
-      // Each tied agent was steered: it counts as steered, under no session.
-      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 0, audits: 1, unattributedViolations: 0 });
+      // Each tied agent was steered: it counts once, as steered, under no session, and reaches both claimants' sessions.
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 2, audits: 1, unattributedViolations: 0 });
 
       // A writer that is another session's subagent owns the audit with its session; the session whose reader runs it
       // records it, and marks it interrupted when it was left running.
