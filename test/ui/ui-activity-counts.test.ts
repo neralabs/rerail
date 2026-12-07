@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { data, isAudited } from "../../ui/state.js";
+import { activityWindow, data, fires, isAudited, totalFires, ui } from "../../ui/state.js";
 import { violationOutcome, violationOutcomes } from "../../ui/derive.js";
 
 const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, rerails: 0 };
@@ -15,7 +15,10 @@ const storedRule = (id: string, mode: string, enabled: boolean) => ({
 
 afterEach(() => {
   data.rules = new Map();
+  data.activity = {};
   data.activityAll = {};
+  data.activityWindow = null;
+  ui.range = 7;
 });
 
 describe("past violations keep the outcome they were recorded with", () => {
@@ -51,6 +54,21 @@ describe("History by rule's counts", () => {
       .toEqual({ all: 3, logged: 0, steered: 2, unsent: 0, declined: 1 });
     // An older daemon's answer has no delivered count: every violation on Steer reads steered, as before.
     expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 1 })).toEqual({ all: 3, logged: 1, steered: 2, unsent: 0, declined: 0 });
+  });
+});
+
+describe("a rule's count in the selected range", () => {
+  it("is nothing from an earlier range's reply until the selected range answers", () => {
+    data.rules = new Map([["r", storedRule("r", "steer", true)]]);
+    data.activity = { r: { ...NONE, distinctViolations: 3 } };
+    data.activityWindow = activityWindow();
+    expect([fires("r"), totalFires()]).toEqual([3, 3]);
+
+    ui.range = 30;
+    expect([fires("r"), totalFires()]).toEqual([0, 0]);
+
+    data.activityWindow = activityWindow();
+    expect([fires("r"), totalFires()]).toEqual([3, 3]);
   });
 });
 

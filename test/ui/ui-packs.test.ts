@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
-import { data, ui } from "../../ui/state.js";
+import { activityWindow, data, ui } from "../../ui/state.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
 import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
@@ -45,6 +45,7 @@ afterEach(() => {
   data.attachedPacks = new Map();
   data.packs = [];
   data.activity = {};
+  data.activityWindow = null;
   Object.assign(ui2, { filter: "all", query: "", sort: "violations" });
 });
 
@@ -238,6 +239,7 @@ describe("a pack page's rules", () => {
       entry("mine:x", "", { source: { kind: "library_rule", id: "mine:x" } }),
     ]);
     data.activity = { "ts:a": { measured: true, distinctViolations: 2, lastSeenAt: 10 }, "ts:c": { measured: true, distinctViolations: 5, lastSeenAt: 5 } };
+    data.activityWindow = activityWindow();
   });
 
   it("lists the pack's rules only, Custom rules' own, and nothing for a pack not added", () => {

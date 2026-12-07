@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./dashboard-test.js";
+import { DAY, expect, SEED_NOW, test } from "./dashboard-test.js";
 
 const content = (page: Page) => page.locator("#content");
 const ruleRows = (page: Page) => content(page).locator(".hist aside .hrow");
@@ -27,6 +27,40 @@ test.describe("History by rule over a mature repository", () => {
     const counts = await ruleRows(page).locator(".c b").allTextContents();
     const numbers = counts.map(text => Number(text.replace(/,/g, "")));
     expect(numbers).toEqual([...numbers].sort((a, b) => b - a));
+  });
+
+  test("a range change waits for its reply before listing or counting rules", async ({ page, rerail }) => {
+    const since = String(SEED_NOW - 30 * DAY);
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since, async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    const { origin, manifest } = await rerail.scenario("mature");
+    const api = new URL("/api/rules/activity", origin);
+    api.search = new URLSearchParams({ since, repository: manifest.primary.repositoryKey }).toString();
+    type Activity = { measured?: boolean; distinctViolations: number; unattributedViolations?: number };
+    const { rules } = await (await rerail.get(api.href)).json() as { rules: Record<string, Activity> };
+    const listed = Object.values(rules)
+      .filter(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
+    const lead = content(page).locator(".ghead.hh > p");
+
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "history" }));
+      await expect(lead).toHaveText(/ in the last 7 days, most first\.$/u);
+      await rangeButton(page, 30).click();
+      await requested.promise;
+      await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
+      await expect(ruleRows(page).first()).toBeHidden();
+      await expect(lead).not.toContainText(/\p{Decimal_Number}/u);
+      await expect(content(page).getByRole("heading", { name: "Nothing in this range." })).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(lead).toHaveText(`${listed} rules with violations in the last 30 days, most first.`);
+    await expect(ruleRows(page)).toHaveCount(listed);
   });
 
   test("selecting a rule shows its violations and survives a reload", async ({ page, rerail }) => {

@@ -165,6 +165,10 @@ declare module "*/ui/render/timeline.js" {
 
 declare module "*/ui/state.js" {
   export function sinceFor(range?: number): number;
+  /** The selected range and its `since`, as a poll asks for it. */
+  export function activityWindow(): { range: number; since: number };
+  export function fires(id: string): number;
+  export function totalFires(): number;
   /** A cursor-paged list as the page holds it. */
   export interface PagedList<Row> { key: string | null; owner: string | null; rows: Row[]; total: number; next: string | null; pages: number }
   export function pagedList<Row = never>(key?: string | null, owner?: string | null): PagedList<Row>;
@@ -180,6 +184,8 @@ declare module "*/ui/state.js" {
     activityAll: Record<string, unknown>;
     activitySessions: { started: number; withViolations: number } | null;
     activityAllSessions: { started: number; withViolations: number } | null;
+    /** The range and `since` that `activity` and `activitySessions` answer, or null before the first answer. */
+    activityWindow: { range: number; since: number } | null;
     packs: unknown[];
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
@@ -349,12 +355,13 @@ declare module "*/ui/history-model.js" {
   export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number; unattributed: number }
   export function filterRanked(ranked: RankedRule[], query: string): RankedRule[];
   export function historyOrigin(id: string): string;
-  export function rankedRules(outcome?: Outcome): RankedRule[];
+  export function rankedRules(outcome?: Outcome, activity?: Record<string, unknown>): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
   export function unattributedOf(id: string): number;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
+  export function findingsRuleId(): string | null;
   export function historyTitle(id: string): string;
   export type HistoryEmpty = { kind: "noRules" } | { kind: "noSessions" } | { kind: "noViolations"; sessions: number } | { kind: "nothingInRange" };
   export function historyEmpty(ranked?: RankedRule[]): HistoryEmpty | null;

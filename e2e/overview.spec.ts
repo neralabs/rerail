@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { DAY, expect, MINUTE, SEED_NOW, test, type RerailScenarios } from "./dashboard-test.js";
+import { DAY, expect, MINUTE, SEED_NOW, test, type RerailScenarios, type ScenarioManifest } from "./dashboard-test.js";
 
 const content = (page: Page) => page.locator("#content");
 const tileValue = (page: Page, key: string) => content(page).locator(`[data-tile="${key}"] .v`);
@@ -28,18 +28,30 @@ async function api<T>(rerail: RerailScenarios, url: string, path: string): Promi
 
 async function watchActivityReply(page: Page, since: number) {
   await page.addInitScript(since => {
-    const json = Response.prototype.json;
-    Response.prototype.json = async function (this: Response) {
-      const body: unknown = await json.call(this);
-      const url = new URL(this.url, location.href);
-      if (url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since) {
-        // Mark the next task, after the page has had the parsed reply and its promise continuations have run.
-        setTimeout(() => { document.documentElement.dataset.activityRead = since; }, 0);
-      }
-      return body;
-    };
+    // Whichever body reader the page uses (json, or text and JSON.parse), mark once the reply is in its hands.
+    const proto = Response.prototype as unknown as Record<string, unknown>;
+    for (const name of ["arrayBuffer", "blob", "bytes", "formData", "json", "text"]) {
+      const read = proto[name] as ((this: Response) => Promise<unknown>) | undefined;
+      if (typeof read !== "function") continue;
+      proto[name] = async function (this: Response) {
+        const body = await read.call(this);
+        const url = new URL(this.url, location.href);
+        if (url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since) {
+          // Mark the next task, after the page has had the reply and its promise continuations have run.
+          setTimeout(() => { document.documentElement.dataset.activityRead = since; }, 0);
+        }
+        return body;
+      };
+    }
   }, String(since));
   return () => expect(page.locator("html")).toHaveAttribute("data-activity-read", String(since));
+}
+
+/** A repository the scenario seeds, by the end of its key. */
+function seeded(manifest: ScenarioManifest, ending: string) {
+  const repository = manifest.repositories.find(repo => repo.repositoryKey.endsWith(ending));
+  if (repository === undefined) throw new Error(`Expected the ${ending} repository`);
+  return repository;
 }
 
 async function redrawRange(page: Page, days: number) {
@@ -429,6 +441,76 @@ test("activity tiles wait for the selected range when its reply follows an older
   await expect(sessions).toContainText("27 of 27", { useInnerText: true });
 });
 
+test("Custom rules and a rule's sheet wait for the selected range before counting violations", async ({ page, rerail }) => {
+  const since = String(sinceOf(30));
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since, async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const url = await rerail.dashboard("mature");
+  const { manifest } = await rerail.scenario("mature");
+  const month = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+    `/api/rules/activity?since=${since}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
+
+  const on = content(page).getByRole("button", { name: "Rules on" });
+  const rows = content(page).locator(".ppage .row");
+  const share = content(page).locator(".ppage .shr");
+  const cards = page.locator("#panel .pstats b");
+  let ids: string[] = [];
+  let target: string | undefined;
+  try {
+    await page.goto(url);
+    await expect(on).toBeEnabled();
+    await rangeButton(page, 30).click();
+    await requested.promise;
+    await on.click();
+    await expect(page).toHaveURL(/#created$/u);
+    await expect(rows.first()).toBeVisible();
+    await expect(share).toBeHidden();
+    await expect(rows.locator(".count b").filter({ hasText: /\p{Decimal_Number}/u })).toHaveCount(0);
+    ids = await rows.evaluateAll(list => list.map(row => row.getAttribute("data-i") ?? ""));
+    target = ids.find(id => (month.rules[id]?.distinctViolations ?? 0) > 0);
+    if (target === undefined) throw new Error("Expected a custom rule with violations in the last 30 days");
+    await content(page).locator(`.ppage .row[data-i="${target}"] .t`).click();
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(0)).toHaveText("–");
+    await expect(cards.nth(1)).toHaveText("–");
+  } finally {
+    reply.resolve();
+  }
+
+  await expect(cards.nth(0)).toHaveText(String(month.rules[target ?? ""]?.distinctViolations));
+  const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.distinctViolations ?? 0), 0);
+  await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ violations logged$`, "u"));
+  await expect(share).toHaveAttribute("title", /in the last 30 days$/u);
+});
+
+test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }) => {
+  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const on = content(page).getByRole("button", { name: "Rules on" });
+  const ranking = content(page).getByRole("heading", { name: "Most violations logged" });
+  await page.goto(await rerail.dashboard("mature"));
+  await expect(steered).toContainText("30 of 53", { useInnerText: true });
+  await expect(on).toHaveAttribute("data-i", "created");
+
+  const failed = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repository/rules", async route => {
+    failed.resolve();
+    await route.abort();
+  });
+  await redrawRange(page, 7);
+  await failed.promise;
+  // Overview's lists give way to their loading state once the page has taken the failure.
+  await expect(ranking).toBeHidden();
+  await expect(steered).toBeEnabled();
+  await expect(steered).toContainText("30 of 53", { useInnerText: true });
+  await expect(on).toBeEnabled();
+  await expect(on).toHaveAttribute("data-i", "created");
+});
+
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
   await expect(content(page).getByRole("button", { name: "Violations steered" })).toBeEnabled();
@@ -542,16 +624,11 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   await expect(page).toHaveURL(url => url.searchParams.get("repository") === repositoryKey && url.hash === "#history");
 });
 
-test("Back and Forward between repositories without hashchange still let links update the address", async ({ page, rerail }) => {
-  await page.addInitScript(() => {
-    // Exercise popstate on its own. Chromium normally also delivers hashchange when the two hashes differ.
-    window.addEventListener("hashchange", event => {
-      if (new URL(event.oldURL).search !== new URL(event.newURL).search) event.stopImmediatePropagation();
-    }, { capture: true });
-  });
+/** From History to another repository's Overview, Back, then Forward: after each, a sidebar link moves the address. */
+async function traverseRepositories(page: Page, rerail: RerailScenarios) {
   const { manifest } = await rerail.scenario("multi-repo");
   const primary = manifest.primary.repositoryKey;
-  const billing = manifest.repositories.find(repo => repo.repositoryKey.endsWith("acme/billing"))!;
+  const billing = seeded(manifest, "acme/billing");
   const sidenav = page.locator("#sidenav");
   const history = sidenav.getByRole("button", { name: "By rule", exact: true });
   const overview = sidenav.getByRole("button", { name: "Overview", exact: true });
@@ -587,4 +664,30 @@ test("Back and Forward between repositories without hashchange still let links u
   await expect(content(page)).toHaveAttribute("data-view", "overview");
   await history.click();
   await expect(page).toHaveURL(at(billing.repositoryKey, "history"));
+}
+
+test("Back and Forward between repositories let links update the address", async ({ page, rerail }) => {
+  await page.addInitScript(() => {
+    // Record the order Chromium delivers a traversal that changes the repository: popstate, then hashchange.
+    const seen: string[] = [];
+    const note = (name: string) => { seen.push(name); document.documentElement.dataset.traversal = seen.join(" "); };
+    window.addEventListener("popstate", () => note("popstate"), { capture: true });
+    window.addEventListener("hashchange", event => {
+      if (new URL(event.oldURL).search !== new URL(event.newURL).search) note("hashchange");
+    }, { capture: true });
+  });
+
+  await traverseRepositories(page, rerail);
+  await expect(page.locator("html")).toHaveAttribute("data-traversal", "popstate hashchange popstate hashchange");
+});
+
+test("Back and Forward between repositories let links update the address when no hashchange follows", async ({ page, rerail }) => {
+  await page.addInitScript(() => {
+    // The popstate handler on its own: a browser that delivers no hashchange when the query changes too.
+    window.addEventListener("hashchange", event => {
+      if (new URL(event.oldURL).search !== new URL(event.newURL).search) event.stopImmediatePropagation();
+    }, { capture: true });
+  });
+
+  await traverseRepositories(page, rerail);
 });

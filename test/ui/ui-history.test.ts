@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { data, ui } from "../../ui/state.js";
-import { filterRanked, findingsOwner, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf } from "../../ui/history-model.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { activityWindow, data, ui } from "../../ui/state.js";
+import {
+  filterRanked, findingsOwner, findingsRuleId, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf,
+} from "../../ui/history-model.js";
 import { parseRoute } from "../../ui/routes.js";
 
 const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
@@ -15,10 +17,16 @@ const storedRule = (id: string, title: string, enabled = true) => ({
   rule: { id, mode: "steer", clauses: [{ violation: { message: title } }] },
 });
 
+// Each case's activity answers the selected range, unless the case selects another range after it.
+beforeEach(() => {
+  data.activityWindow = activityWindow();
+});
+
 afterEach(() => {
   data.rules = new Map();
   data.activity = {};
   data.activityAll = {};
+  data.activityWindow = null;
   data.activitySessions = null;
   data.activityAllSessions = null;
   ui.actRule = null;
@@ -139,6 +147,22 @@ describe("History's rule search", () => {
   });
 });
 
+describe("History after the range changes", () => {
+  it("lists and counts nothing from the earlier range's reply, yet reads its top rule's violations beside the new reply", () => {
+    data.rules = new Map([["a", storedRule("a", "Alpha")]]);
+    data.activity = { a: fired(2, { loggedViolations: 2, unattributedViolations: 1 }) };
+    ui.range = 30;
+
+    expect(rankedRules()).toEqual([]);
+    expect(outcomesOf("a").all).toBe(0);
+    expect(unattributedOf("a")).toBe(0);
+    expect(findingsRuleId()).toBe("a");
+
+    data.activityWindow = activityWindow();
+    expect(rankedRules().map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 2, 1]]);
+  });
+});
+
 describe("the rule History shows", () => {
   it("is the top-ranked rule before one is chosen, and none when nothing is listed", () => {
     data.activity = { a: fired(1), b: fired(3) };
@@ -188,13 +212,14 @@ describe("what History says with no rule to list", () => {
     expect(historyEmpty()).toEqual({ kind: "noViolations", sessions: 6 });
   });
 
-  it("reads since-install from the range's own answer when the range is Since install", () => {
-    ui.range = 9999;
+  it("reads since install from its own answer, not the 7-day reply still in hand after Since install is chosen", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")]]);
-    data.activitySessions = { started: 2, withViolations: 0 };
-    data.activityAllSessions = null;
+    data.activitySessions = { started: 1, withViolations: 0 };
+    data.activityAllSessions = { started: 6, withViolations: 0 };
+    data.activityAll = { a: { ...NONE, audits: 6 } };
+    ui.range = 9999;
 
-    expect(historyEmpty()).toEqual({ kind: "noViolations", sessions: 2 });
+    expect(historyEmpty()).toEqual({ kind: "noViolations", sessions: 6 });
   });
 
   it("is nothing in this range when violations exist only before it", () => {
