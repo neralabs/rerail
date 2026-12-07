@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { selfSignedCertificate } from "../../test/support/self-signed-certificate.js";
 
 const run = promisify(execFile);
@@ -113,6 +113,34 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
 `;
 
 describe.skipIf(process.platform === "win32")("TLS material delivered through a FIFO", () => {
+  test("a relaunched daemon with no certificate writer names the pipe and frees the home", async () => {
+    const place = await tlsHome();
+    const daemonEntry = join(process.cwd(), "dist", "cli", "daemon-entry.js");
+    const daemonControl = join(process.cwd(), "dist", "runtime", "daemon-control.js");
+    const log = join(place.home, "daemon.log");
+    try {
+      const script = join(place.home, "relaunch.mjs");
+      await writeFile(script, [
+        `import { relaunchDaemon } from ${JSON.stringify(pathToFileURL(daemonControl).href)};`,
+        "console.log(relaunchDaemon(process.argv.slice(3), process.argv[2]));",
+      ].join("\n"));
+      const { stdout } = await run(process.execPath, [script, log, daemonEntry, "--dev", "--port", "0", "--state-file",
+        join(place.home, "daemon.json"), "--tls-cert", place.pipe, "--tls-key", place.key], { env: place.env, timeout: 10_000 });
+      const pid = Number(stdout.trim());
+      expect(pid).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(existsSync(holderFile(place.home))).toBe(true), { timeout: 5_000 });
+      await vi.waitFor(async () => {
+        const output = await readFile(log, "utf8");
+        for (const fact of [place.pipe, "15s", "writer"]) expect(output).toContain(fact);
+      }, { timeout: 22_000, interval: 100 });
+      // A retry proves the replacement no longer holds the home, even on a host that does not reap orphans promptly.
+      expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
+      expect(JSON.parse(await readFile(join(place.home, "daemon.json"), "utf8"))).not.toMatchObject({ pid });
+    } finally {
+      await cleanup(place);
+    }
+  }, 65_000);
+
   // No writer ever opens the FIFO: a daemon that opened it as the file it checked would wait beyond its start.
   test("names a certificate that became a FIFO after the daemon checked it and lets the next start proceed", async () => {
     const place = await tlsHome();
