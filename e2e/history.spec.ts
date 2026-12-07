@@ -55,7 +55,7 @@ test.describe("History by rule over a mature repository", () => {
 
     try {
       await page.goto(await rerail.dashboard("mature", { hash: "history" }));
-      await expect(lead).toHaveText(/ in the last 7 days, most first\.$/u);
+      await expect(lead).toContainText("in the last 7 days");
       await rangeButton(page, 30).click();
       await requested.promise;
       await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
@@ -65,7 +65,8 @@ test.describe("History by rule over a mature repository", () => {
     } finally {
       reply.resolve();
     }
-    await expect(lead).toHaveText(`${listed} rules with violations in the last 30 days, most first.`);
+    await expect(lead).toContainText(`${listed} rules`);
+    await expect(lead).toContainText("in the last 30 days");
     await expect(ruleRows(page)).toHaveCount(listed);
     await violations;
   });

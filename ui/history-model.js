@@ -1,6 +1,6 @@
 /**
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
- * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
+ * when there is nothing to list. `poll.js` reads `findingsRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, rangeActivity, titleOf, attachedPackOf, packOfRule } from "./state.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";

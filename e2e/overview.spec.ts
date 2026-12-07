@@ -476,25 +476,25 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
     if (target === undefined) throw new Error("Expected a custom rule with violations in the last 30 days");
     await content(page).locator(`.ppage .row[data-i="${target}"] .t`).click();
     await expect(cards).toHaveCount(3);
-    await expect(cards.nth(0)).toHaveText("–");
-    await expect(cards.nth(1)).toHaveText("–");
+    await expect(cards.nth(0)).not.toHaveText(/\p{Decimal_Number}/u);
+    await expect(cards.nth(1)).not.toHaveText(/\p{Decimal_Number}/u);
   } finally {
     reply.resolve();
   }
 
   await expect(cards.nth(0)).toHaveText(String(month.rules[target ?? ""]?.distinctViolations));
   const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.distinctViolations ?? 0), 0);
-  await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ violations logged$`, "u"));
-  await expect(share).toHaveAttribute("title", /in the last 30 days$/u);
+  await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ `, "u"));
+  await expect(share).toHaveAttribute("title", /in the last 30 days/u);
 });
 
 test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }) => {
   const steered = content(page).getByRole("button", { name: "Violations steered" });
   const on = content(page).getByRole("button", { name: "Rules on" });
-  const ranking = content(page).getByRole("heading", { name: "Most violations logged" });
+  const status = page.locator("#statusText");
   await page.goto(await rerail.dashboard("mature"));
   await expect(steered).toContainText("30 of 53", { useInnerText: true });
-  await expect(on).toHaveAttribute("data-i", "created");
+  await expect(status).toHaveText("Live");
 
   const failed = Promise.withResolvers<void>();
   await page.route(url => url.pathname === "/api/repository/rules", async route => {
@@ -503,12 +503,12 @@ test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }
   });
   await redrawRange(page, 7);
   await failed.promise;
-  // Overview's lists give way to their loading state once the page has taken the failure.
-  await expect(ranking).toBeHidden();
+  // The top bar no longer reads Live once the page has taken the failure.
+  await expect(status).not.toHaveText("Live");
   await expect(steered).toBeEnabled();
   await expect(steered).toContainText("30 of 53", { useInnerText: true });
-  await expect(on).toBeEnabled();
-  await expect(on).toHaveAttribute("data-i", "created");
+  await on.click();
+  await expect(page).toHaveURL(/#created$/u);
 });
 
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {

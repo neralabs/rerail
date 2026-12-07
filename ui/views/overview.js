@@ -392,7 +392,7 @@ export function render(root) {
   renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
-  // A failed poll keeps the figures and links read for this repository; the status line says the daemon is offline.
+  // A failed poll keeps the figures and links read for this repository: the status line says it shows that data.
   if (data.everLoaded) renderTiles(page.tiles, sources, ruleCount, sessionsEver);
   else page.tiles.forEach(waitingTile);
   renderBody({ ruleCount, sessionsEver }, sources, repo);
