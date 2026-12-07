@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { NOTHING_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
@@ -12,6 +12,20 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 const RULES = { policies: ["/packs/a.rerail"], options: {} };
 const OTHER_RULES = { policies: ["/packs/a.rerail", "/packs/b.rerail"], options: {} };
+
+/** Where the tests' checkouts are: a session's run in a checkout whose folder is gone starts no child. */
+const folders = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-session-")));
+
+afterAll(async () => {
+  await removeFolder(folders);
+});
+
+/** The checkout folder `name`, made where it is not there yet. */
+function folder(name: string): string {
+  const path = join(folders, name);
+  mkdirSync(path, { recursive: true });
+  return path;
+}
 
 function finding(path: string): RrFinding {
   return { policy: "a", clause: "Found", code: "F001", message: "found", path, line: 1, span: null, tag: null, parameters: {}, fix: null };
@@ -57,7 +71,7 @@ function fakeSession(): FakeSession {
  * A checkout session over `fake`, held once, in the `.rerail` pool `slots` (its own, unless given): how many times it
  * started a resident session, and a report of its child's memory.
  */
-function checkout(fake: FakeSession, slots = new RrRunSlots(), root = "/checkout") {
+function checkout(fake: FakeSession, slots = new RrRunSlots(), root = folder("checkout")) {
   let starts = 0;
   let reported: ((rssBytes: number) => void) | undefined;
   const shared = new CheckoutRrSession(root, (_root, report) => {
@@ -343,7 +357,7 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("is lost when its process cannot start", async () => {
-    const shared = new CheckoutRrSession("/checkout", () => {
+    const shared = new CheckoutRrSession(folder("checkout"), () => {
       throw new Error("spawn failed");
     }, new RrRunSlots());
     shared.hold();
@@ -379,7 +393,7 @@ describe("a checkout's resident .rerail session", () => {
   it("ends the least recently used session not holding the pool's turn once the pool's children pass their memory budget together, never the one holding it", async () => {
     const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
     const fakes = [fakeSession(), fakeSession(), fakeSession()];
-    const checkouts = fakes.map((fake, index) => checkout(fake, slots, `/checkout-${index}`));
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, folder(`checkout-${index}`)));
     const [a, b, c] = checkouts;
     await warmedInTurn(checkouts, fakes);
     // `a` checks an edit: `b` is now the least recently used.
@@ -403,7 +417,7 @@ describe("a checkout's resident .rerail session", () => {
   it("starts a session the memory budget ended again at a rules load where what it held fits", async () => {
     const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
     const fakes = [fakeSession(), fakeSession()];
-    const checkouts = fakes.map((fake, index) => checkout(fake, slots, `/checkout-${index}`));
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, folder(`checkout-${index}`)));
     const [a, b] = checkouts;
     await warmedInTurn(checkouts, fakes);
     a!.report(6);

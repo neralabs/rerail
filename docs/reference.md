@@ -881,6 +881,10 @@ own that each checkout keeps while a session works in it.
   run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
   next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
   memory budget ended starts again at a tool call where what it held fits.
+- **A checkout removed.** A check or run of a checkout whose folder is gone by its turn in the queue below (a coding
+  agent's worktree removed once its work was done, as Claude Code removes a finished subagent's) starts no process
+  and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and a
+  check's turn there ends the checkout's session process. A run the removal cut short ends the same way.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since

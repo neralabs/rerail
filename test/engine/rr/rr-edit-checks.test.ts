@@ -61,10 +61,12 @@ const written = (path: string, generatedText: string, previousText?: string): Co
 
 /**
  * A session's edit checks over a checkout session whose resident process is a fake: its runs end when the test says.
- * The audits, steers and the files handed to the runs after edits are recorded.
+ * The audits, steers, the files handed to the runs after edits, and how many fake children started and closed are
+ * recorded. The checkout is `at`; its pool `slots`, one of its own unless a test shares one.
  */
-function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
+function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", at = root, slots = new RrRunSlots()) {
   const runs: ((outcome: RrRunOutcome) => void)[] = [];
+  const children = { started: 0, closed: 0 };
   let lost: string | undefined;
   const resident: ResidentRrSession = {
     get lost() {
@@ -75,10 +77,15 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
       runs.push(resolve);
       return promise;
     },
-    close: async () => undefined,
+    close: async () => {
+      children.closed += 1;
+    },
   };
   // A pool of its own: a run left unanswered here would hold the process's queue for every later test.
-  const session = new CheckoutRrSession(root, () => resident, new RrRunSlots());
+  const session = new CheckoutRrSession(at, () => {
+    children.started += 1;
+    return resident;
+  }, slots);
   session.hold();
   const started: AuditInput[] = [];
   const finished: AuditResult[] = [];
@@ -97,11 +104,11 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
   const handedOver: Gathered[] = [];
   const edits = new RerailEditChecks({
     sessionId: "session",
-    workspaceRoot: root,
+    workspaceRoot: at,
     rules: () => rules,
     catalogRevision: () => "catalog",
     audits,
-    steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+    steerTarget: { sessionId: "session", delivery, workspaceRoot: at, presentPath: path => path, steerShell: undefined },
     nestedCheckouts: () => [],
     session,
     fallBack: files => void handedOver.push(...files),
@@ -110,7 +117,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
   const lose = (why: string) => {
     lost = why;
   };
-  return { runs, started, finished, steers, handedOver, edits, check, lose };
+  return { runs, children, started, finished, steers, handedOver, edits, check, lose };
 }
 
 /**
@@ -312,6 +319,31 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 5)]));
     await checked;
     expect(fake.finished).toEqual([{ status: "interrupted" }]);
+    expect(fake.steers).toEqual([]);
+  });
+
+  it("ends a check of a checkout removed while it waited for the pool's turn interrupted, starting no child and letting the session's go", async () => {
+    const worktree = join(root, "worktree-b");
+    mkdirSync(worktree);
+    const slots = new RrRunSlots();
+    const fake = checks([rule("assert")], "touched-files", worktree, slots);
+    await warmed(fake);
+    expect(fake.children).toEqual({ started: 1, closed: 0 });
+    // Another checkout's run holds the pool's turn.
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    writeFileSync(join(worktree, "a.py"), "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await removeFolder(worktree);
+    endOtherRun();
+    await checked;
+    expect(fake.runs).toHaveLength(1);
+    expect(fake.children).toEqual({ started: 1, closed: 1 });
+    expect(fake.finished).toEqual([{
+      status: "interrupted", violations: [],
+      failures: [{ clauseId: "source", code: "source-incomplete", stage: "read", message: `The checkout ${worktree} was removed before its .rerail rules could check it: nothing was checked.` }],
+    }]);
+    expect(fake.handedOver).toEqual([]);
     expect(fake.steers).toEqual([]);
   });
 });

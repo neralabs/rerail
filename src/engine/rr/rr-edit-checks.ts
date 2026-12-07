@@ -13,8 +13,9 @@
  *
  * A file whose text on disk is not the text its edit wrote, before or after the run (another writer changed it), is
  * left to the runs after edits, which wait for this session's next write of it; so are a check's files when the
- * session is lost while it runs. A file the session could not read (another program held it) is recorded as a failure,
- * as the native check records it, and checked at the write or walk that reads it.
+ * session is lost while it runs, unless the checkout was removed meanwhile (`rr-removed-checkout.ts`): then they go
+ * nowhere. A file the session could not read (another program held it) is recorded as a failure, as the native check
+ * records it, and checked at the write or walk that reads it.
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -28,6 +29,7 @@ import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
+import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { rrFindingId, rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its edit checks. */
@@ -166,7 +168,8 @@ export class RerailEditChecks {
   async #settle(check: Check, ran: RrSessionCheck): Promise<void> {
     if (this.#closed) return this.#finish(check, { status: "interrupted" });
     const current = check.files.filter(file => this.#newest.get(file.edit.path) === file.revision);
-    if (ran.outcome.status !== "completed") return this.#lost(check, current, ran.outcome);
+    if (ran.outcome.status !== "completed")
+      return checkoutRemoved(this.#host.workspaceRoot) ? this.#removed(check, current) : this.#lost(check, current, ran.outcome);
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
     for (const file of reported) this.#bases.delete(file.edit.path);
@@ -186,6 +189,15 @@ export class RerailEditChecks {
   #lost(check: Check, current: readonly Gathered[], outcome: Exclude<RrSessionCheck["outcome"], { status: "completed" }>): void {
     this.#handOver(current, check.owner);
     this.#finish(check, { status: "failed", violations: [], failures: [...check.changed, ...rrStoppedFailures(outcome, check.rules)] });
+  }
+
+  /**
+   * The check's run gave no findings, and the checkout was removed by then (a finished agent's worktree): its files
+   * go nowhere, as nothing is left there to check, and the check ends `interrupted`, saying the checkout was removed.
+   */
+  #removed(check: Check, current: readonly Gathered[]): void {
+    for (const file of current) this.#bases.delete(file.edit.path);
+    this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
   }
 
   /**

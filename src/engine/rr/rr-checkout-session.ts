@@ -18,6 +18,7 @@ import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
 import { rrBudgets } from "./rr-budgets.js";
 import { type PoolMember, type PoolMemory, PROCESS_SLOTS, type RrRunSlots } from "./rr-run-slots.js";
+import { checkoutRemoved } from "./rr-removed-checkout.js";
 import { RrSession, type RrSessionRun } from "./rr-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 
@@ -300,10 +301,15 @@ export class CheckoutRrSession implements PoolMember {
   /**
    * A run in the session, once the pool's turn comes; the session starts then on the first; a failed run when none
    * can start. A run with no run of its rules `before` it reads the whole checkout cold for them: it takes a scan's
-   * deadline; a run after one an edit's.
+   * deadline; a run after one an edit's. A checkout removed by then (`checkoutRemoved`) starts no child, and the
+   * session's child, if any, is let go: the run fails with nothing read.
    */
   #run(rules: RrRuleSet, before: LastRun | undefined): Promise<RrRunOutcome> {
     return this.#slots.take(async () => {
+      if (checkoutRemoved(this.#root)) {
+        this.#leaveReplaced();
+        return { status: "failed", message: `${this.#root} was removed` };
+      }
       const session = this.#opened();
       if (session === undefined) return { status: "failed", message: this.#lost! };
       const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;

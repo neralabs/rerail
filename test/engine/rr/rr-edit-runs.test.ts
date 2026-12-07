@@ -56,8 +56,11 @@ function finding(policy: string, path: string, line: number, startByte: number, 
 const completed = (findings: RrFinding[]): RrRunOutcome => ({ status: "completed", findings, failures: [], files: 2, wallMs: 1, peakRssBytes: 1 });
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 
-/** A session's `.rerail` runs over fakes: a runner whose runs end when the test says, the audits and steers it records. */
-function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
+/**
+ * A session's `.rerail` runs over fakes in the checkout at `at`: a runner whose runs end when the test says, the
+ * audits and steers it records.
+ */
+function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", at = root) {
   const runs: { run: RrRun; end: (outcome: RrRunOutcome) => void }[] = [];
   const runner = (run: RrRun): Promise<RrRunOutcome> => {
     const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
@@ -80,14 +83,14 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") 
     },
   };
   const slots = new RrRunSlots(runner);
-  const queue = new RrRunQueue(root, { deadlineMs: 30_000, quietMs: 1 }, slots);
+  const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
   const edits = new RerailEditRuns({
     sessionId: "session",
-    workspaceRoot: root,
+    workspaceRoot: at,
     rules: () => rules,
     catalogRevision: () => "catalog",
     audits,
-    steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+    steerTarget: { sessionId: "session", delivery, workspaceRoot: at, presentPath: path => path, steerShell: undefined },
     nestedCheckouts: () => [],
     queue,
   });
@@ -237,6 +240,30 @@ describe("a session's .rerail runs after its edits", () => {
     runs[1]!.end(completed([finding("rr-sample-assert", "shop/views.py", 2, 21, 26), finding("rr-sample-assert", "shop/views.py", 3, 27, 35), finding("rr-sample-assert", "shop/views.py", 4, 36, 44)]));
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]!.violations?.map(violation => violation.span?.startLine)).toEqual([3, 4]);
+  });
+
+  it("starts no child for a checkout removed while its run waited for the turn, and records its audit interrupted as removed", async () => {
+    const worktree = join(root, "worktree-b");
+    mkdirSync(worktree);
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, started, finished, write, slots } = session([assert], "touched-files", worktree);
+    const asked = vi.spyOn(slots, "run");
+    // Another checkout's run holds the process's slot.
+    const holding = slots.run({ start: () => ({ root, policies: ["/rules/held.rerail"] }) });
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    writeFileSync(join(worktree, "a.py"), "x = 1\n");
+    write(1, written("a.py"));
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+    await removeFolder(worktree);
+    runs[0]!.end(completed([]));
+    await holding;
+    expect(await slots.run({ start: () => undefined })).toMatchObject({ status: "completed" });
+    expect(runs).toHaveLength(1);
+    expect(started).toMatchObject([{ paths: ["a.py"], workspaceRoot: worktree }]);
+    expect(finished).toEqual([{
+      status: "interrupted", violations: [],
+      failures: [{ clauseId: "source", code: "source-incomplete", stage: "read", message: `The checkout ${worktree} was removed before its .rerail rules could check it: nothing was checked.` }],
+    }]);
   });
 
   it("reports nothing for a file another writer changed while the run went on, and runs it again at this session's next write", async () => {
