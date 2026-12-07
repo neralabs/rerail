@@ -1072,6 +1072,18 @@ fn a_run_given_its_files_keeps_to_the_policys_scope() {
     assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
 }
 
+/// A file a run is given that is gone when the run reads it, deleted since it was listed or under a folder replaced
+/// by a file, has left the corpus (decision 0785): no policy fails, and the files still there have their findings.
+#[test]
+fn a_given_file_gone_when_it_is_read_has_left_the_corpus() {
+    let root = folder("rr-host-given-gone", &[("a.ts", "let a = 1;\n")]);
+    let rules = folder("rr-host-given-gone-rules", &[("dialects.rerail", DIALECTS)]);
+    let result = run_given(&root, &[rules.join("dialects.rerail")], &["a.ts", "gone.ts", "a.ts/b.ts"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!((&result["failures"], paths), (&json!([]), vec!["a.ts"]), "{result:#}");
+}
+
 /// A run numbers an ECMAScript file's lines as ESLint does: U+2028 ends a line, so a node after one is on the next
 /// line, in the finding's `line` (from 1) and its span (from 0) alike.
 #[test]
