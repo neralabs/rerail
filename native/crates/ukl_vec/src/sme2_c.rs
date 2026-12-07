@@ -2205,20 +2205,6 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 let _ = writeln!(self.body, "    v{x} = 0ull;");
             }
             O::MatrixGemm | O::MatrixSgMma => return err("Matrix builtins not emitted in SME2 C AOT"),
-            // A hint: nothing to emit.
-            O::Prefetch => {}
-            // Whether the mask's lanes of `a` are one value: the first's (as `First`), and no lane's unlike it.
-            O::LanesAllEqual => {
-                if self.inst(i.a).shape == Shape::Uniform {
-                    let _ = writeln!(self.body, "    v{x} = 1;");
-                } else {
-                    let k = self.m_expr(i.b);
-                    let a = self.l32_u_expr(i.a);
-                    let t = self.fresh();
-                    let _ = writeln!(self.body, "    uint32_t _f{t} = svlasta_u32(svbrkb_b_z(pt32, {k}), {a});");
-                    let _ = writeln!(self.body, "    v{x} = !svptest_any({k}, svcmpne_n_u32({k}, {a}, _f{t}));");
-                }
-            }
             O::Call => self.emit_call(x, i)?,
             O::Jump => self.emit_jump(i)?,
             O::Br => {
