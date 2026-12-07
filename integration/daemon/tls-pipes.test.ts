@@ -41,14 +41,27 @@ async function cleanup(fixture: Awaited<ReturnType<typeof tlsHome>>): Promise<vo
     if (existsSync(join(fixture.home, "daemon.json"))) {
       await run(process.execPath, [cli, "daemon", "stop"], { env: fixture.env, timeout: 15_000 });
     } else if (existsSync(holderFile(fixture.home))) {
-      // Only this test's daemon can take its fresh home. On red, stop cannot find it because it never wrote daemon.json.
-      const record: unknown = JSON.parse(readFileSync(holderFile(fixture.home), "utf8"));
-      if (typeof record === "object" && record !== null && "pid" in record && typeof record.pid === "number" && record.pid > 0) {
-        process.kill(record.pid, "SIGKILL");
-      }
+      // Only this test's daemon can take its fresh home. Before readiness, stop cannot find it in daemon.json.
+      const holder: unknown = JSON.parse(readFileSync(holderFile(fixture.home), "utf8"));
+      const pid = holderPid(holder);
+      if (pid !== undefined) killIfRunning(pid);
     }
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
+  }
+}
+
+function holderPid(holder: unknown): number | undefined {
+  if (typeof holder !== "object" || holder === null || !("pid" in holder)) return undefined;
+  return typeof holder.pid === "number" && holder.pid > 0 ? holder.pid : undefined;
+}
+
+function killIfRunning(pid: number): void {
+  if (!running(pid)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
   }
 }
 
@@ -59,22 +72,25 @@ async function failedStart(started: Promise<unknown>): Promise<{ failure: unknow
   return { failure, ms: performance.now() - begun };
 }
 
-/** Whether `pid` names a process, which the start that ended its daemon has already reaped. */
+/** Whether `pid` still names a process. */
 function running(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return error instanceof Error && "code" in error && error.code === "EPERM";
   }
 }
 
-/** The daemon a failed start names as the one it ended, which must be gone. */
-function endedDaemon(failure: unknown): number {
-  const pid = Number(/\(pid (\d+)\) was still waiting for a writer/u.exec(String((failure as { stderr?: unknown }).stderr))?.[1]);
+function expectPipeFailure(failure: unknown, pipe: string): string {
+  expect(failure).toMatchObject({ code: 1 });
+  if (typeof failure !== "object" || failure === null || !("stderr" in failure)) throw new Error("start has no stderr");
+  const stderr = String(failure.stderr);
+  for (const fact of [pipe, "writer", "15s", "exited"]) expect(stderr).toContain(fact);
+  const pid = Number(/\bpid (\d+)\b/u.exec(stderr)?.[1]);
   expect(pid).toBeGreaterThan(0);
   expect(running(pid)).toBe(false);
-  return pid;
+  return stderr;
 }
 
 /** Opens `pipe` for writing once the daemon waits on it, trying for as long as the start runs and no longer. */
@@ -90,25 +106,25 @@ async function writerOnceWaiting(started: Promise<unknown>, pipe: string): Promi
   }
 }
 
-// In the daemon only: the first stat of the path RERAIL_TEST_MOVED finds a file, then the FIFO RERAIL_TEST_FIFO is moved
-// over that path, as a link repointed while the daemon starts would leave it.
-const MOVE_AFTER_CHECK = `
-import { renameSync } from "node:fs";
-import fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-import { basename } from "node:path";
+// Once the daemon publishes its state, start a child with the daemon's environment.
+const CHECK_CHILD_ENV = `
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
 if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
-  const stat = fs.stat;
-  let moved = false;
-  fs.stat = async (path, ...rest) => {
-    const info = await stat(path, ...rest);
-    if (!moved && path === process.env.RERAIL_TEST_MOVED) {
-      moved = true;
-      renameSync(process.env.RERAIL_TEST_FIFO, path);
-    }
-    return info;
-  };
-  syncBuiltinESMExports();
+  const home = process.env.RERAIL_HOME;
+  const launchedWithMarker = process.env.RERAIL_TLS_START_CHANNEL === "1";
+  const script = \`require("node:fs").writeFileSync(process.argv[1], JSON.stringify({
+    parent: process.ppid,
+    launchedWithMarker: process.argv[2] === "true",
+    childHasMarker: "RERAIL_TLS_START_CHANNEL" in process.env,
+  }));\`;
+  const timer = setInterval(() => {
+    if (!existsSync(join(home, "daemon.json"))) return;
+    clearInterval(timer);
+    spawn(process.execPath, ["-e", script, join(home, "child-env.json"), String(launchedWithMarker)], { stdio: "ignore" });
+  }, 50);
+  timer.unref();
 }
 `;
 
@@ -141,54 +157,50 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     }
   }, 65_000);
 
-  // No writer ever opens the FIFO: a daemon that opened it as the file it checked would wait beyond its start.
-  test("names a certificate that became a FIFO after the daemon checked it and lets the next start proceed", async () => {
+  test("does not pass the TLS launch marker to a child of the daemon", async () => {
     const place = await tlsHome();
     try {
-      const moved = join(place.home, "moved-cert.pem");
-      await writeFile(moved, await readFile(place.cert));
-      const preload = join(place.home, "move-after-check.mjs");
-      await writeFile(preload, MOVE_AFTER_CHECK);
+      const preload = join(place.home, "check-child-env.mjs");
+      await writeFile(preload, CHECK_CHILD_ENV);
       const NODE_OPTIONS = `${place.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`.trim();
-      const env = { ...place.env, NODE_OPTIONS, RERAIL_TEST_MOVED: moved, RERAIL_TEST_FIFO: place.pipe };
-      const { failure } = await failedStart(tlsStart({ ...place, env }, moved, place.key));
-      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining(moved) });
-      expect(failure).toMatchObject({ stderr: expect.stringContaining("named pipe") });
-      expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
+      const env = { ...place.env, NODE_OPTIONS };
+      expect((await tlsStart({ ...place, env }, place.cert, place.key)).stdout).toContain("https://");
+      const { pid } = JSON.parse(await readFile(join(place.home, "daemon.json"), "utf8"));
+      await vi.waitFor(async () => {
+        const report: unknown = JSON.parse(await readFile(join(place.home, "child-env.json"), "utf8"));
+        expect(report).toEqual({ parent: pid, launchedWithMarker: true, childHasMarker: false });
+      }, { timeout: 5_000 });
     } finally {
       await cleanup(place);
     }
-  }, 45_000);
+  }, 35_000);
 
   test.each([
     { input: "certificate", mode: "0600" },
     { input: "private key", mode: "0600" },
     // The daemon has no write permission on this pipe, so nothing it opens itself could stand in for the writer.
     { input: "certificate", mode: "0400" },
-  ])("names the $input pipe (mode $mode), ends its daemon at the start's deadline, and lets the next start proceed", async ({ input, mode }) => {
+  ])("names the $input pipe (mode $mode), exits at the daemon's deadline, and lets the next start proceed", async ({ input, mode }) => {
     const place = await tlsHome(mode);
     try {
       const { failure, ms } = await failedStart(tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
-      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining(`was still waiting for a writer to open ${place.pipe} after 15s, so this start ended it`) });
-      // Never before the start's own deadline, which began after the command did. When the start ends its daemon is
-      // checked against a clock the case moves, in test/runtime/daemon-control.test.ts: a whole command's time is not.
+      expectPipeFailure(failure, place.pipe);
+      // The daemon's open deadline begins after this command starts.
       expect(ms).toBeGreaterThanOrEqual(START_TIMEOUT_MS);
-      endedDaemon(failure);
       expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
     } finally {
       await cleanup(place);
     }
   }, 45_000);
 
-  // The certificate's read fails at once while the key's FIFO open still waits: the daemon cannot end itself then.
-  test("ends the daemon whose certificate cannot be read while its key pipe waits for a writer, with both reasons", async () => {
+  test("reports a missing certificate even when the key open is waiting for a writer", async () => {
     const place = await tlsHome();
     const missing = join(place.home, "missing-cert.pem");
     try {
       const { failure } = await failedStart(tlsStart(place, missing, place.pipe));
-      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining(`was still waiting for a writer to open ${place.pipe} after 15s`) });
-      expect(failure).toMatchObject({ stderr: expect.stringContaining(`ENOENT: no such file or directory, open '${missing}'`) });
-      endedDaemon(failure);
+      const stderr = expectPipeFailure(failure, place.pipe);
+      expect(stderr).toContain("ENOENT");
+      expect(stderr).toContain(missing);
       expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
     } finally {
       await cleanup(place);

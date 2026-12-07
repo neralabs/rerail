@@ -26,7 +26,7 @@ import { watchResidentMemory } from "./memory-ceiling.js";
 import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.js";
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
-import { readTlsPem } from "../runtime/daemon/tls-startup.js";
+import { readTlsPem, takeTlsStartupReporter } from "../runtime/daemon/tls-startup.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import type { UntakenPass } from "../engine/storage/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
@@ -1340,6 +1340,7 @@ export class TlsKeyUnparsedError extends Error {
  * (`refuseUnparsed`), in a line that names the file. `access` is for tests.
  */
 export async function loadDaemonTls(tls: DaemonTlsFiles, access: AccessReader = {}): Promise<DaemonTlsMaterial> {
+  const report = takeTlsStartupReporter();
   let others: string | undefined;
   try {
     others = await openToOthers(tls.keyFile, access);
@@ -1352,7 +1353,7 @@ export async function loadDaemonTls(tls: DaemonTlsFiles, access: AccessReader = 
     const hint = privateKeyHint(access.platform ?? process.platform).replace("key.pem", () => `"${tls.keyFile}"`);
     throw await refusedKey(tls, `${tls.keyFile} ${others}; a TLS private key must be readable by its owner only: ${hint}`);
   }
-  const [cert, key] = await readTlsPem(tls.certFile, tls.keyFile);
+  const [cert, key] = await readTlsPem(tls.certFile, tls.keyFile, report);
   // The certificate first: one the start would refuse beside a good key is refused now, not once the key is fixed.
   refuseUnparsed(CERTIFICATE_FILE, tls.certFile, cert);
   refuseUnparsed(PRIVATE_KEY_FILE, tls.keyFile, key);

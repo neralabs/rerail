@@ -28,7 +28,7 @@ import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
-import { TLS_START_CHANNEL, watchTlsStartup, type TlsStartupChild, type TlsStartupWait } from "./daemon/tls-startup.js";
+import { TLS_START_CHANNEL, watchTlsStartup, type TlsStartupChild } from "./daemon/tls-startup.js";
 import { untakenFor } from "../engine/storage/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
@@ -1982,7 +1982,7 @@ export interface LaunchedDaemon {
    * once it is gone with no code: ended by a signal, never started, or gone where no handle kept its code.
    */
   exitCode: () => number | null | undefined;
-  tlsStartup?: TlsStartupWait | undefined;
+  tlsOpening?: (() => boolean) | undefined;
 }
 
 /** How a launched process ended: its exit code, null where it has none, and why, as {@link LaunchedDaemon} says it. */
@@ -2072,7 +2072,7 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
     exited = { code, reason: `exited with code ${code ?? "signal"}` };
   });
   child.unref();
-  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code, tlsStartup: tlsStartup(launch, child) };
+  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code, tlsOpening: launch.watchTls ? watchTlsStartup(child) : undefined };
 }
 
 function detachedOptions(launch: DetachedLaunch, log: number): SpawnOptions {
@@ -2080,10 +2080,6 @@ function detachedOptions(launch: DetachedLaunch, log: number): SpawnOptions {
   // Use the daemon's unused stdin slot instead of claiming a new descriptor in a command that accepts /dev/fd paths.
   const env = { ...launch.env, [TLS_START_CHANNEL]: "1" };
   return { detached: true, stdio: ["ipc", log, log], cwd: launch.cwd, env };
-}
-
-function tlsStartup(launch: DetachedLaunch, child: StartedChild): TlsStartupWait | undefined {
-  return launch.watchTls ? watchTlsStartup(child) : undefined;
 }
 
 /**
@@ -2146,26 +2142,16 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
 }
 
 /**
- * What a start says of a daemon that has not answered within `START_TIMEOUT_MS`: how it exited; that this start ended
- * it, when it is the child this start launched and still waits for a writer to open a TLS FIFO; else that it may still
- * be starting and this start leaves it running.
+ * The daemon's TLS open deadline starts when it begins opening its inputs, later than this start's deadline. A start
+ * whose daemon still has an open in progress waits briefly for its log and exit, but never signals it.
  */
 async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
+  const opening = launched.tlsOpening;
+  if (opening?.() === true) await goneWithin(() => launched.exitReason() === undefined && opening(), KILL_TIMEOUT_MS);
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
-  const pipes = launched.tlsStartup?.endAtDeadline() ?? [];
-  if (pipes.length > 0) return await endedInFifoOpen(launched, pipes, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
   return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
-}
-
-/** The daemon this start ended at its deadline, still waiting for a writer to open `pipes`, with what it wrote to the log. */
-async function endedInFifoOpen(launched: LaunchedDaemon, pipes: readonly string[], records: LaunchRecords): Promise<Error> {
-  await goneWithin(() => launched.exitReason() === undefined, KILL_TIMEOUT_MS);
-  const output = await tailFile(records.logFile, records.logOffset, 20);
-  const pid = launched.pid === undefined ? "" : ` (pid ${launched.pid})`;
-  return new Error(`Rerail daemon${pid} was still waiting for a writer to open ${pipes.join(" and ")} after ${START_TIMEOUT_MS / 1_000}s, `
-    + `so this start ended it. Start the writer, then run rerail daemon start again.${output === "" ? "" : `\n${output}`}`);
 }
 
 /**

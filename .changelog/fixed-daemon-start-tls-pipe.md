@@ -1,1 +1,1 @@
-On Linux, if a TLS certificate or key pipe is still waiting for a writer when `rerail daemon start` times out, the command names the pipe and ends the daemon it started, so the next start can run. A TLS path that becomes a pipe after the daemon checked it is refused by name.
+On macOS and Linux, the daemon names a TLS certificate or key pipe that has no writer after 15 seconds and exits, freeing the Rerail home for another start. This also works when the daemon restarts itself. Pipes that open in time can finish delivering the certificate or key.
