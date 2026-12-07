@@ -10730,6 +10730,7 @@ dependencies = [
 name = "rerail-ukl-rust"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "rerail-blocks",
  "rerail-clif",
  "rerail-delta-core",

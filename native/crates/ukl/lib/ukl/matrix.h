@@ -128,6 +128,14 @@
 #define UKL_MMA_INTEL 0
 #endif
 
+// CPU matrix units on `UKL_VEC` (Apple SME2 on M4/M5, Apple AMX on M1–M3): dispatched at runtime through
+// `rerail_ukl_lanes::matrix::{cpu_sg_mma, cpu_gemm_tile}` when `UKL_CPU_MATRIX_UNIT` is defined by the CPU backend.
+#if defined(UKL_VEC) && defined(UKL_CPU_MATRIX_UNIT) && !defined(UKL_MMA_FORCE_EMULATED) && UKL_MMA_EMULATED_GROUPS == 1
+#define UKL_MMA_CPU_UNIT 1
+#else
+#define UKL_MMA_CPU_UNIT 0
+#endif
+
 #define UKL_MMA_M(T) UKL_MMA_M_##T
 #define UKL_MMA_N(T) UKL_MMA_N_##T
 #define UKL_MMA_K(T) UKL_MMA_K_##T
@@ -146,12 +154,12 @@
 #define UKL_MMA_K_bf16 16u
 #endif
 #define UKL_MMA_GROUPS_f16 UKL_MMA_EMULATED_GROUPS
-#define UKL_MMA_NATIVE_f16 (UKL_MMA_CUDA || UKL_MMA_VOLTA || UKL_MMA_APPLE || UKL_MMA_INTEL || UKL_MMA_M5)
+#define UKL_MMA_NATIVE_f16 (UKL_MMA_CUDA || UKL_MMA_VOLTA || UKL_MMA_APPLE || UKL_MMA_INTEL || UKL_MMA_M5 || UKL_MMA_CPU_UNIT)
 #define UKL_MMA_PACK_f16 1u
 #define UKL_MMA_M_bf16 16u
 #define UKL_MMA_N_bf16 16u
 #define UKL_MMA_GROUPS_bf16 UKL_MMA_EMULATED_GROUPS
-#define UKL_MMA_NATIVE_bf16 (UKL_MMA_CUDA || UKL_MMA_APPLE_BF16 || UKL_MMA_INTEL || UKL_MMA_M5)
+#define UKL_MMA_NATIVE_bf16 (UKL_MMA_CUDA || UKL_MMA_APPLE_BF16 || UKL_MMA_INTEL || UKL_MMA_M5 || UKL_MMA_CPU_UNIT)
 #define UKL_MMA_PACK_bf16 1u
 #define UKL_MMA_M_i8 16u
 #define UKL_MMA_N_i8 16u
@@ -162,7 +170,7 @@
 #define UKL_MMA_K_i8 16u
 #endif
 #define UKL_MMA_GROUPS_i8 UKL_MMA_EMULATED_GROUPS
-#define UKL_MMA_NATIVE_i8 (UKL_MMA_CUDA || UKL_MMA_INTEL || UKL_MMA_M5)
+#define UKL_MMA_NATIVE_i8 (UKL_MMA_CUDA || UKL_MMA_INTEL || UKL_MMA_M5 || UKL_MMA_CPU_UNIT)
 #define UKL_MMA_PACK_i8 1u
 #define UKL_MMA_M_b1 16u
 #define UKL_MMA_N_b1 16u
@@ -173,7 +181,7 @@
 #define UKL_MMA_K_b1 64u
 #endif
 #define UKL_MMA_GROUPS_b1 UKL_MMA_EMULATED_GROUPS
-#define UKL_MMA_NATIVE_b1 UKL_MMA_CUDA
+#define UKL_MMA_NATIVE_b1 (UKL_MMA_CUDA || UKL_MMA_CPU_UNIT)
 #define UKL_MMA_PACK_b1 64u
 
 // The owner's lanes, C's elements a lane, A's and B's words a lane for the shuffled types (16 rows of 8 words for a
@@ -547,10 +555,14 @@ UKL_INLINE void ukl_mma_b1(UKL_PRIVATE ukl_mma_c_i32* c, UKL_PRIVATE const ukl_m
                            UklMmaAt at __UKL_PARAMS)
 {
     (void)at;
+#if UKL_MMA_CPU_UNIT
+    __ukl_cpu_sg_mma(3u, c->x, a->w, b->w);
+#else
     for (uint32_t kw = 0u; kw < UKL_MMA_KW_b1; kw++)
         for (uint32_t i = 0u; i < UKL_MMA_RB; i++)
             for (uint32_t j = 0u; j < UKL_MMA_CB; j++)
                 c->x[i * UKL_MMA_CB + j] += (int32_t)ukl_popcount64(a->w[i * UKL_MMA_KW_b1 + kw] & b->w[j * UKL_MMA_KW_b1 + kw]);
+#endif
 }
 #endif
 
@@ -595,7 +607,7 @@ UKL_INLINE void ukl_mma_b1(UKL_PRIVATE ukl_mma_c_i32* c, UKL_PRIVATE const ukl_m
     }
 
 // Which types' tile calls a backend overrides.
-#if UKL_MMA_CUDA
+#if UKL_MMA_CUDA || UKL_MMA_CPU_UNIT
 #define UKL_MMA_TILE_OWN_f16 1u
 #define UKL_MMA_TILE_OWN_bf16 1u
 #define UKL_MMA_TILE_OWN_i8 1u
@@ -608,8 +620,51 @@ UKL_INLINE void ukl_mma_b1(UKL_PRIVATE ukl_mma_c_i32* c, UKL_PRIVATE const ukl_m
 #define UKL_MMA_TILE_OWN_bf16 0u
 #define UKL_MMA_TILE_OWN_i8 0u
 #endif
+#if UKL_MMA_CPU_UNIT
+#define UKL_MMA_TILE_OWN_b1 1u
+#else
 #define UKL_MMA_TILE_OWN_b1 0u
+#endif
 #define UKL_MMA_TILE_OWN(T) UKL_MMA_TILE_OWN_##T
+
+#if UKL_MMA_CPU_UNIT
+typedef struct UklCpuGemmDesc {
+    uint64_t c;
+    uint64_t a;
+    uint64_t b;
+    uint32_t ldc;
+    uint32_t lc;
+    uint32_t lda;
+    uint32_t la;
+    uint32_t ldb;
+    uint32_t lb;
+    uint32_t k;
+    uint32_t _pad;
+} UklCpuGemmDesc;
+
+#define UKL_MMA_CPU_TILE(T, C, CT, ET, KIND)                                                                            \
+    UKL_MMA_TILE_REF(T, C, CT, ET)                                                                                      \
+    UKL_INLINE void ukl_gemm_tile_##T(UKL_MMA_TILE_PARAMS(CT, ET))                                                      \
+    {                                                                                                                   \
+        if (at.lane == 0u) {                                                                                            \
+            UklCpuGemmDesc _d;                                                                                          \
+            _d.c = (uint64_t)Cp; _d.a = (uint64_t)A; _d.b = (uint64_t)B;                                                \
+            _d.ldc = ldc; _d.lc = lc; _d.lda = lda; _d.la = la; _d.ldb = ldb; _d.lb = lb; _d.k = K; _d._pad = 0u;       \
+            __ukl_cpu_gemm_tile((KIND), &_d);                                                                           \
+        }                                                                                                               \
+    }
+
+#define UKL_MMA_CPU_TYPE(T, C, CT, ET, UT, P, BITS, WORDS, KIND)                                                        \
+    UKL_MMA_AB_LOADS(T, ET, UT, P, BITS, WORDS, UKL_GLOBAL, )                                                           \
+    UKL_MMA_AB_LOADS(T, ET, UT, P, BITS, WORDS, UKL_LOCAL, _local)                                                      \
+    UKL_INLINE void ukl_mma_##T(UKL_PRIVATE ukl_mma_c_##C* c, UKL_PRIVATE const ukl_mma_a_##T* a,                       \
+                                UKL_PRIVATE const ukl_mma_b_##T* b, UklMmaAt at __UKL_PARAMS)                           \
+    {                                                                                                                   \
+        (void)at;                                                                                                       \
+        __ukl_cpu_sg_mma((KIND), c->x, a->w, b->w);                                                                     \
+    }                                                                                                                   \
+    UKL_MMA_CPU_TILE(T, C, CT, ET, KIND)
+#endif
 
 #if UKL_MMA_CUDA || UKL_MMA_VOLTA
 // CUDA's tile call: the owner's whole 64×64 block of C in registers (16 fragments, 128 a lane), so that each K step
@@ -937,6 +992,10 @@ UKL_MMA_CUDA_TYPE(i8, i32, int32_t, int8_t, uint8_t, 4u, 8u, "m16n8k32", "s32.s8
 UKL_MMA_M5_TYPE(f16, f32, float, uint16_t, half, float)
 UKL_MMA_M5_TYPE(bf16, f32, float, uint16_t, bfloat, float)
 UKL_MMA_M5_TYPE(i8, i32, int32_t, int8_t, int8_t, int)
+#elif UKL_MMA_CPU_UNIT
+UKL_MMA_CPU_TYPE(f16, f32, float, uint16_t, uint16_t, 2u, 16u, UKL_MMA_WORDS_16, 0u)
+UKL_MMA_CPU_TYPE(bf16, f32, float, uint16_t, uint16_t, 2u, 16u, UKL_MMA_WORDS_16, 1u)
+UKL_MMA_CPU_TYPE(i8, i32, int32_t, int8_t, uint8_t, 4u, 8u, UKL_MMA_WORDS_8, 2u)
 #else
 #if UKL_MMA_APPLE
 UKL_MMA_APPLE_TYPE(f16, half)
@@ -954,4 +1013,8 @@ UKL_MMA_EMULATED_TYPE(i8, i32, int32_t, int8_t, uint8_t, 4u, 8u, UKL_MMA_WORDS_8
 #endif
 UKL_MMA_B1_LOADS(UKL_GLOBAL, )
 UKL_MMA_B1_LOADS(UKL_LOCAL, _local)
+#if UKL_MMA_CPU_UNIT
+UKL_MMA_CPU_TILE(b1, i32, int32_t, uint64_t, 3u)
+#else
 UKL_MMA_TILE(b1, i32, int32_t, uint64_t)
+#endif

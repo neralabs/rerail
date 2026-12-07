@@ -22,16 +22,16 @@ pub unsafe fn predictValuesForest1LaneKernel_w16(argv: *const *const u8, l: &Lau
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 34304);
+	let frames: *mut u8 = core::ptr::null_mut();
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			idbe0eda11e8d4e36(cx);
+			id4695f726f2d41d7(cx);
 		} else {
-			if87f9be2da38a565(cx, clt_r(iota(lid0), splat(n)));
+			i2f23250085705f59(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

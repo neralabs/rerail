@@ -21,6 +21,10 @@ pub mod sme2 {
         pub fn ukl_sme2_mma_bf16(c: *mut f32, a: *const u16, lda: u32, b: *const u16, ldb: u32, k: u32);
         pub fn ukl_sme2_mma_i8(c: *mut i32, a: *const i8, lda: u32, b: *const i8, ldb: u32, k: u32);
         pub fn ukl_sme2_mma_b1(c: *mut i32, a: *const u64, lda: u32, b: *const u64, ldb: u32, k_words: u32);
+        pub fn ukl_sme2_gemm_tile_f16(c: *mut f32, ldc: u32, lc: u32, a: *const u16, lda: u32, la: u32, b: *const u16, ldb: u32, lb: u32, k: u32);
+        pub fn ukl_sme2_gemm_tile_bf16(c: *mut f32, ldc: u32, lc: u32, a: *const u16, lda: u32, la: u32, b: *const u16, ldb: u32, lb: u32, k: u32);
+        pub fn ukl_sme2_gemm_tile_i8(c: *mut i32, ldc: u32, lc: u32, a: *const i8, lda: u32, la: u32, b: *const i8, ldb: u32, lb: u32, k: u32);
+        pub fn ukl_sme2_gemm_tile_b1(c: *mut i32, ldc: u32, lc: u32, a: *const u64, lda: u32, la: u32, b: *const u64, ldb: u32, lb: u32, k_words: u32);
 
         // P4: 512-bit Streaming SVE2 non-GEMM vector kernels
         pub fn ukl_sme2_popcnt_u32(dst: *mut u32, src: *const u32, n: usize);
@@ -443,6 +447,370 @@ pub fn gemm_tile_b1(c: &mut [i32], ldc: usize, lc: Layout, a: &[u64], lda: usize
             mma_b1(&mut tile, a_sub, lda, &b[col0 * ldb..], ldb, k_words);
             store_c_tile(&tile, c, ldc, lc, row0, col0);
         }
+    }
+}
+
+/// C-ABI descriptor passed by `ukl/matrix.h`'s CPU matrix-unit override (`__ukl_matrix_op`)
+/// for Level-2 64×64 GEMM tiles (`ukl_gemm_tile_{f16,bf16,i8,b1}`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UklGemmDesc {
+    pub c: u64,
+    pub a: u64,
+    pub b: u64,
+    pub ldc: u32,
+    pub lc: u32,
+    pub lda: u32,
+    pub la: u32,
+    pub ldb: u32,
+    pub lb: u32,
+    pub k: u32,
+    pub _pad: u32,
+}
+
+/// Matrix element type tag shared between `ukl/matrix.h`, `rerail-ukl-vec`, and `rerail-ukl-lanes::matrix`.
+pub const MMA_F16: u32 = 0;
+pub const MMA_BF16: u32 = 1;
+pub const MMA_I8: u32 = 2;
+pub const MMA_B1: u32 = 3;
+
+unsafe fn load_c_raw<T: Copy>(dst: &mut [T; 256], c: *const T, ldc: usize, lc: u32, row0: usize, col0: usize) {
+    for i in 0..16 {
+        let r = row0 + i;
+        for j in 0..16 {
+            let col = col0 + j;
+            let off = if lc == 0 { r * ldc + col } else { col * ldc + r };
+            dst[i * 16 + j] = unsafe { c.add(off).read() };
+        }
+    }
+}
+
+unsafe fn store_c_raw<T: Copy>(src: &[T; 256], c: *mut T, ldc: usize, lc: u32, row0: usize, col0: usize) {
+    for i in 0..16 {
+        let r = row0 + i;
+        for j in 0..16 {
+            let col = col0 + j;
+            let off = if lc == 0 { r * ldc + col } else { col * ldc + r };
+            unsafe { c.add(off).write(src[i * 16 + j]) };
+        }
+    }
+}
+
+unsafe fn pack_a_16<T: Copy + Default>(dst: &mut [T], a: *const T, lda: usize, la: u32, row0: usize, k0: usize, kn: usize) {
+    for i in 0..16 {
+        let r = row0 + i;
+        for kk in 0..kn {
+            let k = k0 + kk;
+            let off = if la == 0 { r * lda + k } else { k * lda + r };
+            dst[i * kn + kk] = unsafe { a.add(off).read() };
+        }
+    }
+}
+
+unsafe fn pack_b_16<T: Copy + Default>(dst: &mut [T], b: *const T, ldb: usize, lb: u32, col0: usize, k0: usize, kn: usize) {
+    for kk in 0..kn {
+        let k = k0 + kk;
+        for j in 0..16 {
+            let col = col0 + j;
+            let off = if lb == 0 { k * ldb + col } else { col * ldb + k };
+            dst[kk * 16 + j] = unsafe { b.add(off).read() };
+        }
+    }
+}
+
+/// Executes a Level-2 64×64 GEMM tile (`ukl_gemm_tile_{f16,bf16,i8,b1}`) via hardware matrix units
+/// (Apple SME2 on M4/M5, Apple AMX on M1–M3, scalar fallback elsewhere), supporting all 8 row/col layouts.
+///
+/// # Safety
+/// `desc` must point to a valid [`UklGemmDesc`] whose `c`, `a`, `b` pointers reference valid readable/writable
+/// matrices of at least the dimensions specified by `(ldc, lc, lda, la, ldb, lb, k)`.
+pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
+    let d = unsafe { *desc };
+    #[cfg(ukl_sme2)]
+    if sme2_available() {
+        unsafe {
+            match kind {
+                MMA_F16 => sme2::ukl_sme2_gemm_tile_f16(d.c as usize as *mut f32, d.ldc, d.lc, d.a as usize as *const u16, d.lda, d.la, d.b as usize as *const u16, d.ldb, d.lb, d.k),
+                MMA_BF16 => sme2::ukl_sme2_gemm_tile_bf16(d.c as usize as *mut f32, d.ldc, d.lc, d.a as usize as *const u16, d.lda, d.la, d.b as usize as *const u16, d.ldb, d.lb, d.k),
+                MMA_I8 => sme2::ukl_sme2_gemm_tile_i8(d.c as usize as *mut i32, d.ldc, d.lc, d.a as usize as *const i8, d.lda, d.la, d.b as usize as *const i8, d.ldb, d.lb, d.k),
+                MMA_B1 => sme2::ukl_sme2_gemm_tile_b1(d.c as usize as *mut i32, d.ldc, d.lc, d.a as usize as *const u64, d.lda, d.la, d.b as usize as *const u64, d.ldb, d.lb, d.k / 64),
+                _ => {}
+            }
+        }
+        return;
+    }
+    let (ldc, lda, ldb, k) = (d.ldc as usize, d.lda as usize, d.ldb as usize, d.k as usize);
+    const KC: usize = 64;
+    match kind {
+        MMA_F16 | MMA_BF16 => {
+            let cp = d.c as usize as *mut f32;
+            let ap = d.a as usize as *const u16;
+            let bp = d.b as usize as *const u16;
+            let mut tile = [0.0f32; 256];
+            let mut a_buf = [0u16; 16 * KC];
+            let mut b_buf = [0u16; KC * 16];
+            for bi in 0..4 {
+                let row0 = bi * 16;
+                for bj in 0..4 {
+                    let col0 = bj * 16;
+                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
+                    let mut k0 = 0usize;
+                    while k0 < k {
+                        let kn = (k - k0).min(KC);
+                        unsafe {
+                            pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn);
+                            pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, col0, k0, kn);
+                        }
+                        if kind == MMA_F16 {
+                            mma_f16(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                        } else {
+                            mma_bf16(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                        }
+                        k0 += kn;
+                    }
+                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                }
+            }
+        }
+        MMA_I8 => {
+            let cp = d.c as usize as *mut i32;
+            let ap = d.a as usize as *const i8;
+            let bp = d.b as usize as *const i8;
+            let mut tile = [0i32; 256];
+            let mut a_buf = [0i8; 16 * KC];
+            let mut b_buf = [0i8; KC * 16];
+            for bi in 0..4 {
+                let row0 = bi * 16;
+                for bj in 0..4 {
+                    let col0 = bj * 16;
+                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
+                    let mut k0 = 0usize;
+                    while k0 < k {
+                        let kn = (k - k0).min(KC);
+                        unsafe {
+                            pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn);
+                            pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, col0, k0, kn);
+                        }
+                        mma_i8(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                        k0 += kn;
+                    }
+                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                }
+            }
+        }
+        MMA_B1 => {
+            // `k` is in bits (multiple of 64); memory strides `lda`/`ldb` are in u64 words.
+            let cp = d.c as usize as *mut i32;
+            let ap = d.a as usize as *const u64;
+            let bp = d.b as usize as *const u64;
+            let kw = k / 64;
+            let mut tile = [0i32; 256];
+            let mut a_buf = [0u64; 16 * 16];
+            let mut b_buf = [0u64; 16 * 16];
+            for bi in 0..4 {
+                let row0 = bi * 16;
+                for bj in 0..4 {
+                    let col0 = bj * 16;
+                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
+                    let mut w0 = 0usize;
+                    while w0 < kw {
+                        let wn = (kw - w0).min(16);
+                        // `mma_b1` expects A[16×wn] row-major (row r, word w at r*wn + w) and
+                        // B[16×wn] col-major (col c, word w at c*wn + w).
+                        for i in 0..16 {
+                            let r = row0 + i;
+                            for ww in 0..wn {
+                                let off = if d.la == 0 { r * lda + (w0 + ww) } else { (w0 + ww) * lda + r };
+                                a_buf[i * wn + ww] = unsafe { ap.add(off).read() };
+                            }
+                        }
+                        for j in 0..16 {
+                            let col = col0 + j;
+                            for ww in 0..wn {
+                                let off = if d.lb == 0 { (w0 + ww) * ldb + col } else { col * ldb + (w0 + ww) };
+                                b_buf[j * wn + ww] = unsafe { bp.add(off).read() };
+                            }
+                        }
+                        mma_b1(&mut tile, &a_buf[..16 * wn], wn, &b_buf[..16 * wn], wn, wn);
+                        w0 += wn;
+                    }
+                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Computes `(rb, cb, row(i, lane), col(j, lane))` matching `ukl/matrix.h`'s single-group fragment layout
+/// for any `w = UKL_SIMD_WIDTH` in `{1, 2, 4, 8, 16, 32}`.
+#[inline(always)]
+fn frag_rc(w: usize) -> (usize, usize) {
+    let c_per = 256 / w;
+    if w >= 16 {
+        let rb = if c_per >= 128 {
+            16
+        } else if c_per >= 32 {
+            8
+        } else if c_per >= 8 {
+            4
+        } else if c_per >= 2 {
+            2
+        } else {
+            1
+        };
+        (rb, c_per / rb)
+    } else {
+        (16, 16 / w)
+    }
+}
+
+#[inline(always)]
+fn frag_row(w: usize, rb: usize, cb: usize, i: usize, lane: usize) -> usize {
+    if w >= 16 {
+        lane / (16 / cb) + (16 / rb) * i
+    } else {
+        (lane / (16 / cb)) * rb + i
+    }
+}
+
+#[inline(always)]
+fn frag_col(w: usize, cb: usize, j: usize, lane: usize) -> usize {
+    if w < 16 {
+        w * j + lane
+    } else {
+        (lane % (16 / cb)) + (16 / cb) * j
+    }
+}
+
+/// Executes a Level-1 16×16 subgroup MMA (`ukl_mma_{f16,bf16,i8,b1}`) directly on the hardware matrix
+/// unit (Apple SME2 on M4/M5, Apple AMX on M1–M3, scalar fallback elsewhere), reading and updating the
+/// `w` lanes' fragment pointers (`c_ptrs`, `a_ptrs`, `b_ptrs`) in `ukl/matrix.h`'s exact layout.
+///
+/// # Safety
+/// `c_ptrs`, `a_ptrs`, and `b_ptrs` must each point to `w` valid per-lane fragment addresses for `kind`.
+pub unsafe extern "C" fn cpu_sg_mma(kind: u32, w: u32, c_ptrs: *const u64, a_ptrs: *const u64, b_ptrs: *const u64) {
+    let w = w as usize;
+    let (rb, cb) = frag_rc(w);
+    match kind {
+        MMA_F16 | MMA_BF16 => {
+            let words = 128 / w;
+            let mut c_tile = [0.0f32; 256];
+            let mut a_tile = [0u16; 256];
+            let mut b_tile = [0u16; 256];
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *const f32;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        c_tile[r * 16 + c] = unsafe { cp.add(i * cb + j).read_unaligned() };
+                    }
+                }
+                let ap = unsafe { *a_ptrs.add(lane) } as usize as *const u32;
+                let bp = unsafe { *b_ptrs.add(lane) } as usize as *const u32;
+                for j in 0..words {
+                    let idx = j * w + lane;
+                    let kw = idx >> 4;
+                    let rc = idx & 15;
+                    let aw = unsafe { ap.add(j).read_unaligned() };
+                    let bw = unsafe { bp.add(j).read_unaligned() };
+                    a_tile[rc * 16 + kw * 2] = aw as u16;
+                    a_tile[rc * 16 + kw * 2 + 1] = (aw >> 16) as u16;
+                    b_tile[(kw * 2) * 16 + rc] = bw as u16;
+                    b_tile[(kw * 2 + 1) * 16 + rc] = (bw >> 16) as u16;
+                }
+            }
+            if kind == MMA_F16 {
+                mma_f16(&mut c_tile, &a_tile, 16, &b_tile, 16, 16);
+            } else {
+                mma_bf16(&mut c_tile, &a_tile, 16, &b_tile, 16, 16);
+            }
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *mut f32;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        unsafe { cp.add(i * cb + j).write_unaligned(c_tile[r * 16 + c]) };
+                    }
+                }
+            }
+        }
+        MMA_I8 => {
+            let words = 64 / w;
+            let mut c_tile = [0i32; 256];
+            let mut a_tile = [0i8; 256];
+            let mut b_tile = [0i8; 256];
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *const i32;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        c_tile[r * 16 + c] = unsafe { cp.add(i * cb + j).read_unaligned() };
+                    }
+                }
+                let ap = unsafe { *a_ptrs.add(lane) } as usize as *const u32;
+                let bp = unsafe { *b_ptrs.add(lane) } as usize as *const u32;
+                for j in 0..words {
+                    let idx = j * w + lane;
+                    let kw = idx >> 4;
+                    let rc = idx & 15;
+                    let aw = unsafe { ap.add(j).read_unaligned() };
+                    let bw = unsafe { bp.add(j).read_unaligned() };
+                    for t in 0..4 {
+                        a_tile[rc * 16 + kw * 4 + t] = ((aw >> (t * 8)) & 0xff) as i8;
+                        b_tile[(kw * 4 + t) * 16 + rc] = ((bw >> (t * 8)) & 0xff) as i8;
+                    }
+                }
+            }
+            mma_i8(&mut c_tile, &a_tile, 16, &b_tile, 16, 16);
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *mut i32;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        unsafe { cp.add(i * cb + j).write_unaligned(c_tile[r * 16 + c]) };
+                    }
+                }
+            }
+        }
+        MMA_B1 => {
+            let mut c_tile = [0i32; 256];
+            let mut a_tile = [0u64; 16];
+            let mut b_tile = [0u64; 16];
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *const i32;
+                let ap = unsafe { *a_ptrs.add(lane) } as usize as *const u64;
+                let bp = unsafe { *b_ptrs.add(lane) } as usize as *const u64;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    a_tile[r] = unsafe { ap.add(i).read_unaligned() };
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        c_tile[r * 16 + c] = unsafe { cp.add(i * cb + j).read_unaligned() };
+                    }
+                }
+                for j in 0..cb {
+                    let c = frag_col(w, cb, j, lane);
+                    b_tile[c] = unsafe { bp.add(j).read_unaligned() };
+                }
+            }
+            mma_b1(&mut c_tile, &a_tile, 1, &b_tile, 1, 1);
+            for lane in 0..w {
+                let cp = unsafe { *c_ptrs.add(lane) } as usize as *mut i32;
+                for i in 0..rb {
+                    let r = frag_row(w, rb, cb, i, lane);
+                    for j in 0..cb {
+                        let c = frag_col(w, cb, j, lane);
+                        unsafe { cp.add(i * cb + j).write_unaligned(c_tile[r * 16 + c]) };
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 

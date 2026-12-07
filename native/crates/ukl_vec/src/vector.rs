@@ -779,7 +779,7 @@ impl Analysis {
             let (mut s, mut g, mut e) = match kind(b, i) {
                 Kind::Builtin => {
                     let x = Builtin::of(b.word(i, 0));
-                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || matches!(x, Builtin::Yield | Builtin::ClockNs | Builtin::Prefetch))
+                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || matches!(x, Builtin::Yield | Builtin::ClockNs | Builtin::Prefetch | Builtin::MatrixGemmTile | Builtin::MatrixSgMma))
                 }
                 Kind::Store | Kind::Update | Kind::Copy | Kind::Zero | Kind::Call | Kind::Return | Kind::Break | Kind::Continue => (false, false, true),
                 _ => (false, false, false),
@@ -1332,7 +1332,8 @@ impl Analysis {
                     Builtin::SubGroupLocalId => Level::Lane,
                     Builtin::LocalId | Builtin::GlobalId => Level::Varying,
                     // Read once by the SIMD group: its own, another's another time.
-                    Builtin::ClockNs => Level::SimdGroup,
+                    Builtin::ClockNs | Builtin::MatrixSgMma => Level::SimdGroup,
+                    Builtin::MatrixGemmTile => most,
                     Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::Barrier | Builtin::MemFence | Builtin::SubGroupBarrier | Builtin::Yield | Builtin::Prefetch | Builtin::LanesAllEqual | Builtin::LanesFirst => Level::Uniform,
                     // A SIMD group's ballot or reduction: its own; of what is alike at a lane in every SIMD group, the
                     // whole group's.

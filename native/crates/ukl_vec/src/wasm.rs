@@ -1702,6 +1702,7 @@ impl<'a> FnCg<'a> {
                 }
             }
             O::Call => self.emit_call(x, i)?,
+            O::MatrixGemm | O::MatrixSgMma => return err("wasm: CPU matrix unit builtins are not supported"),
             O::Jump | O::Br | O::Switch | O::Ret | O::Halt => unreachable!(),
         }
         Ok(())
