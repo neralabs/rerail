@@ -2350,9 +2350,11 @@ impl<M: ABIMachineSpec> Callee<M> {
     }
 
     /// The type a register of class `rc` is spilled, reloaded and moved as: the machine's, or with
-    /// `wide_vectors`, a vector register's 256 bits (rerail's patch).
+    /// `wide_vectors_512` / `wide_vectors`, a vector register's 512 or 256 bits (rerail's patch).
     pub fn canonical_type(&self, rc: RegClass) -> Type {
-        if rc == RegClass::Float && self.flags.wide_vectors() {
+        if rc == RegClass::Float && self.flags.wide_vectors_512() {
+            crate::ir::types::I8X64
+        } else if rc == RegClass::Float && self.flags.wide_vectors() {
             crate::ir::types::I8X32
         } else {
             M::I::canonical_type_for_rc(rc)
@@ -2362,8 +2364,14 @@ impl<M: ABIMachineSpec> Callee<M> {
     /// Get the spill-slot size.
     pub fn get_spillslot_size(&self, rc: RegClass) -> u32 {
         let max = if self.dynamic_type_sizes.len() == 0 {
-            // A vector register's 32 bytes with `wide_vectors` (rerail's patch).
-            if self.flags.wide_vectors() { 32 } else { 16 }
+            // A vector register's 64 bytes with `wide_vectors_512`, 32 with `wide_vectors` (rerail's patch).
+            if self.flags.wide_vectors_512() {
+                64
+            } else if self.flags.wide_vectors() {
+                32
+            } else {
+                16
+            }
         } else {
             *self
                 .dynamic_type_sizes

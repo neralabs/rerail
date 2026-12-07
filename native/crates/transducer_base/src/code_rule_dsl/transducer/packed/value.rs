@@ -726,9 +726,22 @@ struct NfaRun<'a> {
     /// The generation each state was last added in: added this step where it is `generation`.
     seen: &'a mut [u32],
     generation: u32,
-    consuming: &'a mut Vector<u32>,
-    pending: &'a mut Vector<u32>,
+    consuming: &'a mut Vec<u32>,
+    pending: &'a mut Vec<u32>,
     work: &'a mut usize,
+}
+
+#[derive(Default)]
+struct NfaScratch {
+    current: Vec<u32>,
+    next: Vec<u32>,
+    pending: Vec<u32>,
+    seen: Vec<u32>,
+    epoch: u32,
+}
+
+std::thread_local! {
+    static NFA_SCRATCH: std::cell::RefCell<NfaScratch> = std::cell::RefCell::new(NfaScratch::default());
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1093,60 +1106,81 @@ impl ByteNfa {
                 return Ok(true);
             }
         }
-        let (mut current, mut next, mut pending) = (rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new());
-        let mut seen = vec![0_u32; self.states.len()];
-        let generation = 1;
-        if self.add_state(
-            self.start,
-            0,
-            &mut NfaRun {
-                bytes,
-                look,
-                seen: &mut seen,
-                generation,
-                consuming: &mut current,
-                pending: &mut pending,
-                work: &mut *work,
-            },
-        )? {
-            return Ok(true);
-        }
-        for (generation, (at, &byte)) in (generation + 1..).zip(bytes.iter().enumerate()) {
-            if current.is_empty() {
-                break;
+        let nstates = self.states.len();
+        NFA_SCRATCH.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.current.clear();
+            s.next.clear();
+            s.pending.clear();
+            if s.seen.len() < nstates {
+                s.seen.resize(nstates, 0);
             }
-            next.clear();
-            for &state in &current {
-                let NfaState::Bytes(ranges) = &self.states[state as usize] else {
-                    continue;
-                };
-                for &(start, end, target) in ranges {
-                    *work += 1;
-                    if *work > super::MAX_STEPS_PER_PATH {
-                        return Err(Error::WorkLimit);
-                    }
-                    if (start..=end).contains(&byte)
-                        && self.add_state(
-                            target,
-                            at + 1,
-                            &mut NfaRun {
-                                bytes,
-                                look,
-                                seen: &mut seen,
-                                generation,
-                                consuming: &mut next,
-                                pending: &mut pending,
-                                work: &mut *work,
-                            },
-                        )?
-                    {
-                        return Ok(true);
+            // Reserve `bytes.len() + 1` consecutive non-zero generations; wrap safely if needed.
+            let need = (bytes.len() as u32).saturating_add(2);
+            let base_gen = match s.epoch.checked_add(need) {
+                Some(_) if s.epoch > 0 => s.epoch,
+                _ => {
+                    s.seen.fill(0);
+                    s.epoch = 1;
+                    1
+                }
+            };
+            s.epoch = base_gen.saturating_add(need);
+            let NfaScratch { current, next, pending, seen, .. } = &mut *s;
+            let seen = &mut seen[..nstates];
+            if self.add_state(
+                self.start,
+                0,
+                &mut NfaRun {
+                    bytes,
+                    look,
+                    seen,
+                    generation: base_gen,
+                    consuming: current,
+                    pending,
+                    work: &mut *work,
+                },
+            )? {
+                return Ok(true);
+            }
+            for (step_idx, (at, &byte)) in bytes.iter().enumerate().enumerate() {
+                if current.is_empty() {
+                    break;
+                }
+                let generation = base_gen + 1 + step_idx as u32;
+                next.clear();
+                for &state in current.iter() {
+                    let NfaState::Bytes(ranges) = &self.states[state as usize] else {
+                        continue;
+                    };
+                    for &(start, end, target) in ranges {
+                        *work += 1;
+                        if *work > super::MAX_STEPS_PER_PATH {
+                            return Err(Error::WorkLimit);
+                        }
+                        if (start..=end).contains(&byte)
+                            && self.add_state(
+                                target,
+                                at + 1,
+                                &mut NfaRun {
+                                    bytes,
+                                    look,
+                                    seen,
+                                    generation,
+                                    consuming: next,
+                                    pending,
+                                    work: &mut *work,
+                                },
+                            )?
+                        {
+                            return Ok(true);
+                        }
                     }
                 }
+                std::mem::swap(current, next);
             }
-            std::mem::swap(&mut current, &mut next);
-        }
-        Ok(false)
+            Ok(false)
+        })
     }
 
     fn add_state(&self, state: u32, at: usize, run: &mut NfaRun<'_>) -> Result<bool, Error> {

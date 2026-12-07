@@ -203,6 +203,8 @@ mod trace_consolidate_xpasses;
 mod trace_consolidate_xpasses_again;
 mod trace_consolidate_places_items;
 mod trace_consolidate_places;
+mod trace_consolidate_ixplaces_items;
+mod trace_consolidate_ixplaces;
 mod trace_consolidate_enc_items;
 mod trace_consolidate_enc;
 mod trace_consolidate_encsum_items;
@@ -249,6 +251,8 @@ mod trace_merge_xpasses;
 mod trace_merge_xpasses_again;
 mod trace_merge_places_items;
 mod trace_merge_places;
+mod trace_merge_ixplaces_items;
+mod trace_merge_ixplaces;
 mod trace_merge_enc_items;
 mod trace_merge_enc;
 mod trace_merge_encsum_items;
@@ -398,12 +402,12 @@ pub const PROGRAMS: [u64; 13] = [
     0x19facc775fd51c40, // cache
     0xa350e73c4a7c900a, // drop
     0x3be212c8489204e7, // semi
-    0x1d37106be1661933, // k0
+    0x49a42cd4e75ab30b, // k0
     0x07502a78fb682554, // intern
-    0x34a1cdf6674b69d5, // trace
+    0xe62e32f7aa074cca, // trace
     0xeda0a530bd830af1, // house
-    0x0338479b7033a6d5, // chains
-    0xfd794e3b28656cf7, // wave
+    0x604a281e10b12345, // chains
+    0x7c979e04c0914b70, // wave
     0xc133f7fac6b9bbcf, // program
     0x96e6408f56bef9ca, // refs
     0xcc8c8318d800e88e, // square
@@ -473,7 +477,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("anti_rows_clear_items", semi_anti_rows_clear_items::anti_rows_clear_items_w16 as Kernel),
             ("anti_rows_clear", semi_anti_rows_clear::anti_rows_clear_w16 as Kernel),
         ],
-        0x1d37106be1661933 => vec![
+        0x49a42cd4e75ab30b => vec![
             ("delta_batch_in", k0_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", k0_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", k0_delta_guard::delta_guard_w16 as Kernel),
@@ -513,7 +517,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_made_scan_items", intern_intern_made_scan_items::intern_made_scan_items_w16 as Kernel),
             ("intern_made_scan", intern_intern_made_scan::intern_made_scan_w16 as Kernel),
         ],
-        0x34a1cdf6674b69d5 => vec![
+        0xe62e32f7aa074cca => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", trace_delta_guard::delta_guard_w16 as Kernel),
@@ -543,6 +547,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("consolidate_xpasses_again", trace_consolidate_xpasses_again::consolidate_xpasses_again_w16 as Kernel),
             ("consolidate_places_items", trace_consolidate_places_items::consolidate_places_items_w16 as Kernel),
             ("consolidate_places", trace_consolidate_places::consolidate_places_w16 as Kernel),
+            ("consolidate_ixplaces_items", trace_consolidate_ixplaces_items::consolidate_ixplaces_items_w16 as Kernel),
+            ("consolidate_ixplaces", trace_consolidate_ixplaces::consolidate_ixplaces_w16 as Kernel),
             ("consolidate_enc_items", trace_consolidate_enc_items::consolidate_enc_items_w16 as Kernel),
             ("consolidate_enc", trace_consolidate_enc::consolidate_enc_w16 as Kernel),
             ("consolidate_encsum_items", trace_consolidate_encsum_items::consolidate_encsum_items_w16 as Kernel),
@@ -589,6 +595,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_xpasses_again", trace_merge_xpasses_again::merge_xpasses_again_w16 as Kernel),
             ("merge_places_items", trace_merge_places_items::merge_places_items_w16 as Kernel),
             ("merge_places", trace_merge_places::merge_places_w16 as Kernel),
+            ("merge_ixplaces_items", trace_merge_ixplaces_items::merge_ixplaces_items_w16 as Kernel),
+            ("merge_ixplaces", trace_merge_ixplaces::merge_ixplaces_w16 as Kernel),
             ("merge_enc_items", trace_merge_enc_items::merge_enc_items_w16 as Kernel),
             ("merge_enc", trace_merge_enc::merge_enc_w16 as Kernel),
             ("merge_encsum_items", trace_merge_encsum_items::merge_encsum_items_w16 as Kernel),
@@ -627,7 +635,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_clear_items", house_house_clear_items::house_clear_items_w16 as Kernel),
             ("house_clear", house_house_clear::house_clear_w16 as Kernel),
         ],
-        0x0338479b7033a6d5 => vec![
+        0x604a281e10b12345 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", chains_delta_guard::delta_guard_w16 as Kernel),
@@ -650,7 +658,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("plan_lines_list_items", chains_plan_lines_list_items::plan_lines_list_items_w16 as Kernel),
             ("plan_lines_list", chains_plan_lines_list::plan_lines_list_w16 as Kernel),
         ],
-        0xfd794e3b28656cf7 => vec![
+        0x7c979e04c0914b70 => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("delta_guard", wave_delta_guard::delta_guard_w16 as Kernel),

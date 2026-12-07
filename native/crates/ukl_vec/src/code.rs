@@ -1301,13 +1301,21 @@ impl Gen<'_> {
                 self.emit(I::Bar, 0, [p[3], 0, 0, 0]);
                 return Ok(None);
             }
-            Builtin::MemFence | Builtin::SubGroupBarrier => {
+            Builtin::MemFence | Builtin::SubGroupBarrier | Builtin::Prefetch => {
                 free_all(self, args);
                 return Ok(None);
             }
             Builtin::Yield => {
                 self.emit(I::Yield, 0, [0; 4]);
                 return Ok(None);
+            }
+            Builtin::LanesAllEqual | Builtin::LanesFirst => {
+                let x = self.fit(args[0], M::U32);
+                let x = self.vector(x);
+                let d = self.alloc(Class::S, m);
+                self.emit(I::Reduce32, fields(b as u32, M::U32.0, 0), [d.r, x.r, 0, 0]);
+                self.free(x);
+                d
             }
             Builtin::SubGroupBallot => {
                 let x = args[0];

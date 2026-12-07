@@ -749,15 +749,15 @@ pub struct Kept {
     pub longs: usize,
     /// Part 2a's frames' room a record (`<ukl/part1_run.h>`): raised past what a file needed.
     pub frames: f64,
-    /// A new buffer's bytes all 0xa5 (`RERAIL_T2_POISON` where set): the tests' check that the device writes before it
-    /// reads.
-    pub poison: bool,
+    /// A new buffer's bytes all one byte (`RERAIL_T2_POISON` where set: its value in hex, else 0xa5): the tests' check
+    /// that the device writes before it reads. `ff` makes an unwritten token word a long token far past the area.
+    pub poison: Option<u8>,
 }
 
 impl Default for Kept {
     fn default() -> Kept {
         // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
+        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var("RERAIL_T2_POISON").ok().map(|v| u8::from_str_radix(&v, 16).unwrap_or(0xa5)) }
     }
 }
 
@@ -778,9 +778,9 @@ impl Kept {
         }
         let size = bytes + bytes / 4;
         let b = alloc::<u8>(size).unwrap();
-        if self.poison {
+        if let Some(byte) = self.poison {
             // SAFETY: the buffer holds `size` bytes.
-            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), 0xa5, size) };
+            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), byte, size) };
         }
         self.made += 1;
         self.bytes += size;

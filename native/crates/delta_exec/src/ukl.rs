@@ -267,18 +267,21 @@ pub fn cpu_programs(group: u32) -> Vec<(String, String)> {
     s.into_iter().map(|(m, t)| (m, program_text(&t, group))).collect()
 }
 
+/// The modules' assembled UKL sources, built once per process.
+fn static_sources() -> &'static std::collections::HashMap<&'static str, &'static str> {
+    static SOURCES: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| MODULES.iter().map(|&(m, text)| (m, &*Box::leak(module_source(m, text).into_boxed_str()))).collect())
+}
+
 /// Module `module`'s assembled UKL source, built once per process.
 fn static_module_source(module: &str) -> &'static str {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static SOURCES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    let map = SOURCES.get_or_init(|| {
-        MODULES
-            .iter()
-            .map(|&(m, text)| (m, &*Box::leak(module_source(m, text).into_boxed_str())))
-            .collect()
-    });
-    map[module]
+    static_sources()[module]
+}
+
+/// The module whose assembled source `source` is (the one every operation of it is given): a device's program is the
+/// module's, compiled once for all its operations.
+pub fn module_of(source: &str) -> Option<&'static str> {
+    static_sources().iter().find(|(_, s)| std::ptr::eq(s.as_ptr(), source.as_ptr())).map(|(m, _)| *m)
 }
 
 /// Operation `sig_name`'s UKL version name, built once per process.
@@ -3120,6 +3123,25 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_ME_FOUND", ch_twin::ME_FOUND),
         ("PO_ME_OBS", ch_twin::ME_OBS),
         ("PO_ME_OBS_MASK", ch_twin::ME_OBS_MASK),
+        ("PO_ME_KEYS", ch_twin::ME_KEYS),
+        ("PO_ARG_CELLS", ch_twin::ARG_CELLS),
+        ("PO_ARGS_NONE", ch_twin::ARGS_NONE as usize),
+        ("PO_ME_AR", ch_twin::ME_AR),
+        ("PO_ME_AT", ch_twin::ME_AT),
+        ("PO_ME_TAG", ch_twin::ME_TAG),
+        ("PO_ME_VAL", ch_twin::ME_VAL),
+        ("CH_ARG_NONE", ch_twin::ARG_NONE as usize),
+        ("CH_KEPT_AR", ch_twin::KEPT_AR),
+        ("CH_KEPT_AT", ch_twin::KEPT_AT),
+        ("CH_KEPT_TAG", ch_twin::KEPT_TAG),
+        ("CH_KEPT_VAL", ch_twin::KEPT_VAL),
+        ("CH_KEPT_HAR", ch_twin::KEPT_HAR),
+        ("CH_KEPT_HTAG", ch_twin::KEPT_HTAG),
+        ("CH_KEPT_HVAL", ch_twin::KEPT_HVAL),
+        ("CH_KEPT_KIND", ch_twin::KEPT_KIND),
+        ("CH_KEPT_REL", ch_twin::KEPT_REL),
+        ("CH_KEPT_DER", ch_twin::KEPT_DER),
+        ("CH_KEPT_BYTES", ch_twin::KEPT_BYTES),
         ("PO_MH_DUE_AT", ch_twin::MH_DUE_AT),
         ("PO_MH_FOLDS_AT", ch_twin::MH_FOLDS_AT),
         ("PO_MH_CHAINS_AT", ch_twin::MH_CHAINS_AT),

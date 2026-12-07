@@ -779,7 +779,7 @@ impl Analysis {
             let (mut s, mut g, mut e) = match kind(b, i) {
                 Kind::Builtin => {
                     let x = Builtin::of(b.word(i, 0));
-                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || x == Builtin::Yield || x == Builtin::ClockNs || x == Builtin::MatrixGemmTile || x == Builtin::MatrixSgMma)
+                    (x.syncs(), x == Builtin::Barrier, x.syncs() || is_atomic(x) || matches!(x, Builtin::Yield | Builtin::ClockNs | Builtin::Prefetch | Builtin::MatrixGemmTile | Builtin::MatrixSgMma))
                 }
                 Kind::Store | Kind::Update | Kind::Copy | Kind::Zero | Kind::Call | Kind::Return | Kind::Break | Kind::Continue => (false, false, true),
                 _ => (false, false, false),
@@ -1131,6 +1131,14 @@ impl Analysis {
                 self.sizes.insert(b.word(a, 3), b.word(a, 1));
                 Some((b.word(a, 3), Some(b.word(a, 2)), Level::Uniform))
             }
+            // A call's structure result: each lane's own, its instance's result variable (as `cells_at` reads it whole),
+            // not memory the lanes share (`sv_range(t).ok` was the call's address's level, uniform).
+            Kind::Call if M(b.word(a, 1)).is_agg() => {
+                self.expr(b, a, ctl);
+                let v = var(self.instance_of(b, a), RESULT);
+                self.note(v);
+                Some((v, Some(0), Level::Uniform))
+            }
             Kind::Bin if matches!(Op::of(b.word(a, 0)), Op::Add | Op::Sub) && M(b.word(a, 1)) == M::PTR => {
                 let k = kids(b, a);
                 let (v, off, l) = self.local(b, k[0], ctl)?;
@@ -1326,7 +1334,7 @@ impl Analysis {
                     // Read once by the SIMD group: its own, another's another time.
                     Builtin::ClockNs | Builtin::MatrixSgMma => Level::SimdGroup,
                     Builtin::MatrixGemmTile => most,
-                    Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::Barrier | Builtin::MemFence | Builtin::SubGroupBarrier | Builtin::Yield => Level::Uniform,
+                    Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::Barrier | Builtin::MemFence | Builtin::SubGroupBarrier | Builtin::Yield | Builtin::Prefetch | Builtin::LanesAllEqual | Builtin::LanesFirst => Level::Uniform,
                     // A SIMD group's ballot or reduction: its own; of what is alike at a lane in every SIMD group, the
                     // whole group's.
                     Builtin::SubGroupBallot | Builtin::SubGroupReduceAdd | Builtin::SubGroupReduceMin | Builtin::SubGroupReduceMax => match a[0] {

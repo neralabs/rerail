@@ -25,8 +25,8 @@ pub unsafe fn wave_head_scan_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, false), (5, 1792, 8, false), (10, 3072, 8, false), (12, 3584, 8, false), (20, 5632, 8, false), (21, 5888, 8, false), (23, 6400, 8, false), (24, 6656, 8, true), (26, 7168, 8, false)]);
+		fill(fp, argv, &[(2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, false, true), (5, 1792, 8, true, true), (12, 3584, 8, false, true), (20, 5632, 8, false, true), (21, 5888, 8, false, true), (23, 6400, 8, false, true), (24, 6656, 8, true, true), (26, 7168, 8, false, true), (28, 7680, 4, false, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id6c889bb3ab616e1(cx);
+		if18cf0a8d8f64317(cx);
 	}
 }

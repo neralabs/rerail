@@ -453,8 +453,7 @@ pub fn runs_in<V: Vals + ?Sized>(v: &V, r: Range<usize>) -> usize {
 }
 
 /// The run starts among `xs` (at most 64 values), bit `j` for `xs[j]`: each value not the one before it (`before`
-/// for the first; none: the first a start). Compared two values a vector where there are vectors (`starts_neon`),
-/// else one at a time; either the same bits.
+/// for the first; none: the first a start). Compared eight values a step via generic SIMD (`starts_simd`).
 #[inline]
 pub fn starts_of(before: Option<i64>, xs: &[i64]) -> u64 {
     assert!(xs.len() <= 64, "64 values at most");
@@ -462,14 +461,7 @@ pub fn starts_of(before: Option<i64>, xs: &[i64]) -> u64 {
         return 0;
     }
     let first = u64::from(before != Some(xs[0]));
-    #[cfg(target_arch = "aarch64")]
-    {
-        first | starts_neon(xs)
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        first | starts_scalar(xs)
-    }
+    first | starts_simd(xs)
 }
 
 /// `starts_of`'s bits past the first, a value at a time.
@@ -482,31 +474,20 @@ pub fn starts_scalar(xs: &[i64]) -> u64 {
     m
 }
 
-/// `starts_of`'s bits past the first, eight values a step: four 64-bit compares of each value with the one before it,
-/// narrowed to a byte each and folded to eight bits (each lane its bit's weight, summed across); the last few values
-/// one at a time (`starts_scalar`'s).
-#[cfg(target_arch = "aarch64")]
+/// `starts_of`'s bits past the first, eight values a step via portable `rerail_simd::i64x8` (compiles to NEON,
+/// AVX2, AVX-512, or WASM SIMD); the last few values one at a time.
 #[inline]
-pub fn starts_neon(xs: &[i64]) -> u64 {
-    use core::arch::aarch64::*;
+pub fn starts_simd(xs: &[i64]) -> u64 {
+    use rerail_simd::prelude::*;
     let n = xs.len();
     let mut m = 0u64;
     // Values 1..=8 in each step `s` are `xs[8s + 1..8s + 9]`, compared with `xs[8s..8s + 8]`.
     let mut s = 0;
-    // SAFETY: each load reads `xs[8s..8s + 9]`, within `xs` while `8s + 9 <= n`; NEON is aarch64's baseline.
-    unsafe {
-        let weights = vld1_u8([1u8, 2, 4, 8, 16, 32, 64, 128].as_ptr());
-        while 8 * s + 9 <= n {
-            let p = xs.as_ptr().add(8 * s);
-            let eq = |o: usize| vceqq_s64(vld1q_s64(p.add(o + 1)), vld1q_s64(p.add(o)));
-            let (e0, e1, e2, e3) = (eq(0), eq(2), eq(4), eq(6));
-            let w01 = vcombine_u32(vmovn_u64(e0), vmovn_u64(e1));
-            let w23 = vcombine_u32(vmovn_u64(e2), vmovn_u64(e3));
-            let bytes = vmovn_u16(vcombine_u16(vmovn_u32(w01), vmovn_u32(w23)));
-            let same = vaddv_u8(vand_u8(bytes, weights));
-            m |= u64::from(!same) << (8 * s + 1);
-            s += 1;
-        }
+    while 8 * s + 9 <= n {
+        let a = i64x8::from_slice(&xs[8 * s..8 * s + 8]);
+        let b = i64x8::from_slice(&xs[8 * s + 1..8 * s + 9]);
+        m |= b.simd_ne(a).to_bitmask() << (8 * s + 1);
+        s += 1;
     }
     for j in 8 * s + 1..n {
         m |= u64::from(xs[j] != xs[j - 1]) << j;

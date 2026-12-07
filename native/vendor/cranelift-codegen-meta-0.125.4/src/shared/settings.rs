@@ -41,6 +41,17 @@ pub(crate) fn define() -> SettingGroup {
     );
 
     settings.add_bool(
+        "wide_vectors_512",
+        "Vector registers hold 512 bits (x64 with AVX-512; rerail's patch).",
+        r#"
+            A function may hold 512-bit vectors (`I32X16`, `I64X8`, `I8X64`, `F32X16`, `F64X8`) in its vector
+            registers: spills, reloads, moves, spill slots and callee saves are 512 bits (64 bytes) wide, and
+            512-bit operations without a whole EVEX lowering split into 256-bit halves first. Needs AVX-512F + BW.
+        "#,
+        false,
+    );
+
+    settings.add_bool(
         "regalloc_verbose_logs",
         "Enable verbose debug logs for regalloc2.",
         r#"

@@ -183,12 +183,15 @@ unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..8 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -550,7 +553,7 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						{ let v = splat(0u32 as u32); { let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *const u32).add(4 * r)); r += 1; } R(_o) }; let w: R<2> = bsl_r(v195, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v207 = fla((fp as u64).wrapping_add(10240), 4);
 						cpyw((fp as u64).wrapping_add(10240), (fp as u64).wrapping_add(12800), &v195, 12);
-						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(10240), &v195, 12);
+						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(12800), &v195, 12);
 						v210 = fla((fp as u64).wrapping_add(10752), 4);
 						v211 = add64(v210, splat64(0u64 as u64));
 						cpyw((fp as u64).wrapping_add(10752).wrapping_add(0u64), (fp as u64).wrapping_add(9472).wrapping_add(0u64), &v195, 12);
@@ -578,7 +581,7 @@ unsafe fn b0_exits_lanes_p(cx: Cx, k: R<2>) {
 						{ let v = v232; { let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *const u32).add(4 * r)); r += 1; } R(_o) }; let w: R<2> = bsl_r(v225, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v240 = fla((fp as u64).wrapping_add(10240), 4);
 						cpyw((fp as u64).wrapping_add(10240), (fp as u64).wrapping_add(12800), &v225, 12);
-						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(10240), &v225, 12);
+						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(12800), &v225, 12);
 						v243 = fla((fp as u64).wrapping_add(10752), 4);
 						v244 = add64(v243, splat64(0u64 as u64));
 						cpyw((fp as u64).wrapping_add(10752).wrapping_add(0u64), (fp as u64).wrapping_add(9472).wrapping_add(0u64), &v225, 12);
@@ -1065,7 +1068,7 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						{ let v = splat(0u32 as u32); { let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *const u32).add(4 * r)); r += 1; } R(_o) }; let w: R<2> = bsl_r(v194, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v206 = fla((fp as u64).wrapping_add(10240), 4);
 						cpyw((fp as u64).wrapping_add(10240), (fp as u64).wrapping_add(12800), &v194, 12);
-						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(10240), &v194, 12);
+						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(12800), &v194, 12);
 						v209 = fla((fp as u64).wrapping_add(10752), 4);
 						v210 = add64(v209, splat64(0u64 as u64));
 						cpyw((fp as u64).wrapping_add(10752).wrapping_add(0u64), (fp as u64).wrapping_add(9472).wrapping_add(0u64), &v194, 12);
@@ -1093,7 +1096,7 @@ unsafe fn b0_exits_lanes_f(cx: Cx) {
 						{ let v = v231; { let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *const u32).add(4 * r)); r += 1; } R(_o) }; let w: R<2> = bsl_r(v224, v, o); for r in 0..2 { vst1q_u32((((fp as u64).wrapping_add(12800).wrapping_add(256u64)).wrapping_add(0) as *mut u32).add(4 * r), w.0[r]); } } }
 						v239 = fla((fp as u64).wrapping_add(10240), 4);
 						cpyw((fp as u64).wrapping_add(10240), (fp as u64).wrapping_add(12800), &v224, 12);
-						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(10240), &v224, 12);
+						cpyw((fp as u64).wrapping_add(9472), (fp as u64).wrapping_add(12800), &v224, 12);
 						v242 = fla((fp as u64).wrapping_add(10752), 4);
 						v243 = add64(v242, splat64(0u64 as u64));
 						cpyw((fp as u64).wrapping_add(10752).wrapping_add(0u64), (fp as u64).wrapping_add(9472).wrapping_add(0u64), &v224, 12);

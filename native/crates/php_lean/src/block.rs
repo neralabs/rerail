@@ -144,6 +144,51 @@ rerail_simd8::dispatch! {
     fn stage1_best(src: &[u8]) -> Vec<Masks> = stage1, on stage1_on;
 }
 
+const LUT128: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut b = 0usize;
+    while b < 128 {
+        let c = LO[b & 15] & HI[b >> 4];
+        let mut m = 0u8;
+        if c & C_WORD != 0 { m |= 1 << WORD; }
+        if c & C_BLANK != 0 { m |= 1 << BLANK; }
+        if c & C_EOL != 0 { m |= 1 << EOL; }
+        if b == b'"' as usize || b == b'\\' as usize || b == b'$' as usize || b == b'{' as usize || b == b'`' as usize { m |= 1 << STOP; }
+        if b == b'*' as usize || b == b'/' as usize { m |= 1 << STAR; }
+        if b == b'\'' as usize || b == b'\\' as usize { m |= 1 << QUOTE; }
+        if c & C_EOL != 0 || b == b'?' as usize { m |= 1 << LINE; }
+        t[b] = m;
+        b += 1;
+    }
+    t
+};
+
+fn stage1_wide(src: &[u8]) -> Vec<Masks> {
+    let n_blocks = src.len() / 64;
+    let total = src.len().div_ceil(64);
+    if n_blocks >= 4 {
+        let mut out = vec![[0u64; MASKS]; total];
+        if rerail_simd8::slice::try_stage1_ascii128_masks(&mut out[..n_blocks], src, &LUT128, None) {
+            let at = n_blocks * 64;
+            if at < src.len() {
+                let mut b = [0u8; 64];
+                let n = src.len() - at;
+                b[..n].copy_from_slice(&src[at..]);
+                let mut m = unsafe { masks::<rerail_simd8::Vector>(&b) };
+                let past = !0u64 << n;
+                m[WORD] &= !past;
+                m[BLANK] &= !past;
+                for v in &mut m[EOL..MASKS] {
+                    *v |= past;
+                }
+                out[n_blocks] = m;
+            }
+            return out;
+        }
+    }
+    stage1_best(src)
+}
+
 /// The text's masks (stage 1), for the lexer's scans (stage 2).
 pub struct Blocks {
     m: rerail_simd8::blocks::Masks<MASKS>,
@@ -152,7 +197,7 @@ pub struct Blocks {
 impl Blocks {
     /// Stage 1 over `src`, on the best backend the CPU runs.
     pub fn of(src: &[u8]) -> Self {
-        Blocks { m: rerail_simd8::blocks::Masks::new(src.len(), stage1_best(src)) }
+        Blocks { m: rerail_simd8::blocks::Masks::new(src.len(), stage1_wide(src)) }
     }
 
     /// The first byte from `at` on whose bit in mask `k` is `set`.

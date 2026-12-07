@@ -27,8 +27,8 @@ pub unsafe fn delta_guard_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		(fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(17).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(25, 7680, 4, false)]);
+		fill(fp, argv, &[(17, 5632, 8, false, true), (25, 7680, 4, false, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ifad0b776ba2559da(cx);
+		i9c02a4e80d7e818a(cx);
 	}
 }

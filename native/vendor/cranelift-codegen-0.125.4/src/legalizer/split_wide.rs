@@ -9,8 +9,68 @@ use crate::ir::{self, InstBuilder, InstBuilderBase, InstructionData, Opcode, Typ
 use std::collections::HashMap;
 use std::vec::Vec;
 
+fn wide_bits(t: Type, bits: u32) -> bool {
+    t.is_vector() && t.bits() == bits
+}
+
 fn wide(t: Type) -> bool {
-    t.is_vector() && t.bits() == 256
+    wide_bits(t, 256)
+}
+
+/// Optional AVX-512 sub-extensions available on the target CPU for whole 512-bit lowering.
+#[derive(Clone, Copy, Default)]
+pub struct Avx512Features {
+    pub dq: bool,
+    pub bitalg: bool,
+    pub vpopcntdq: bool,
+}
+
+/// Whether x64's lowering takes `inst` whole at 512 bits (AVX-512F + AVX-512BW + optional sub-extensions).
+fn whole_512(func: &ir::Function, inst: ir::Inst, feats: Avx512Features) -> bool {
+    let dfg = &func.dfg;
+    let ty = dfg.ctrl_typevar(inst);
+    let arg_ty = dfg.inst_args(inst).first().map(|&a| dfg.value_type(a));
+    let lane = ty.lane_bits();
+    let arg_lane = arg_ty.map_or(0, |t| t.lane_bits());
+    match dfg.insts[inst].opcode() {
+        Opcode::Load
+        | Opcode::Store
+        | Opcode::Vconst
+        | Opcode::Iadd
+        | Opcode::Isub
+        | Opcode::Ineg
+        | Opcode::Band
+        | Opcode::Bor
+        | Opcode::Bxor
+        | Opcode::Bnot
+        | Opcode::BandNot
+        | Opcode::Bitselect
+        | Opcode::Splat
+        | Opcode::Vlow
+        | Opcode::Vhigh
+        | Opcode::Vconcat
+        | Opcode::Fadd
+        | Opcode::Fsub
+        | Opcode::Fmul
+        | Opcode::Fdiv
+        | Opcode::Fma
+        | Opcode::Sqrt
+        | Opcode::Smin
+        | Opcode::Smax
+        | Opcode::Umin
+        | Opcode::Umax
+        | Opcode::SwidenLow
+        | Opcode::SwidenHigh
+        | Opcode::UwidenLow
+        | Opcode::UwidenHigh => true,
+        Opcode::Bitcast => arg_ty.is_some_and(|t| wide_bits(t, 512)) && wide_bits(ty, 512),
+        Opcode::Imul => lane == 16 || lane == 32 || (lane == 64 && feats.dq),
+        Opcode::Popcnt => (lane <= 16 && feats.bitalg) || (lane >= 32 && feats.vpopcntdq),
+        Opcode::Ishl | Opcode::Ushr | Opcode::Sshr => lane >= 16,
+        Opcode::IshlLanes | Opcode::UshrLanes | Opcode::SshrLanes => lane >= 16,
+        Opcode::FcvtFromSint => lane == 32 && ty.is_float() && arg_lane == 32,
+        _ => false,
+    }
 }
 
 /// Whether x64's lowering takes `inst` whole at 256 bits.
@@ -74,29 +134,38 @@ fn whole(func: &ir::Function, inst: ir::Inst) -> bool {
     }
 }
 
-/// Whether `inst` reads or makes a 256-bit vector, and is not control flow (whose values are a register each).
-fn touches_wide(func: &ir::Function, inst: ir::Inst) -> bool {
+/// Whether `inst` reads or makes a `bits`-bit vector, and is not control flow (whose values are a register each).
+fn touches_wide_bits(func: &ir::Function, inst: ir::Inst, bits: u32) -> bool {
     let dfg = &func.dfg;
     let op = dfg.insts[inst].opcode();
     if op.is_branch() || op.is_call() || op.is_return() {
         return false;
     }
-    dfg.inst_args(inst).iter().any(|&a| wide(dfg.value_type(a)))
-        || dfg.inst_results(inst).iter().any(|&r| wide(dfg.value_type(r)))
+    dfg.inst_args(inst).iter().any(|&a| wide_bits(dfg.value_type(a), bits))
+        || dfg.inst_results(inst).iter().any(|&r| wide_bits(dfg.value_type(r), bits))
+}
+
+/// Split each 512-bit operation without a whole AVX-512 lowering into 256-bit halves.
+pub fn split_wide_512(func: &mut ir::Function, feats: Avx512Features) {
+    split_wide_pass(func, 512, |f, i| whole_512(f, i, feats));
 }
 
 /// Split each 256-bit operation without a whole lowering.
 pub fn split_wide(func: &mut ir::Function) {
+    split_wide_pass(func, 256, whole);
+}
+
+fn split_wide_pass(func: &mut ir::Function, bits: u32, is_whole: impl Fn(&ir::Function, ir::Inst) -> bool) {
     let mut halves: HashMap<Value, (Value, Value)> = HashMap::new();
     let mut pos = FuncCursor::new(func);
     while let Some(_block) = pos.next_block() {
         // A value's halves are made in the block that uses them: another block's may not dominate this one's uses.
         halves.clear();
         while let Some(inst) = pos.next_inst() {
-            if !touches_wide(pos.func, inst) || whole(pos.func, inst) {
+            if !touches_wide_bits(pos.func, inst, bits) || is_whole(pos.func, inst) {
                 continue;
             }
-            split(&mut pos, inst, &mut halves);
+            split(&mut pos, inst, bits, &mut halves);
         }
     }
 }
@@ -117,7 +186,7 @@ fn halves_of(pos: &mut FuncCursor, v: Value, memo: &mut HashMap<Value, (Value, V
     h
 }
 
-fn split(pos: &mut FuncCursor, inst: ir::Inst, memo: &mut HashMap<Value, (Value, Value)>) {
+fn split(pos: &mut FuncCursor, inst: ir::Inst, bits: u32, memo: &mut HashMap<Value, (Value, Value)>) {
     let data = pos.func.dfg.insts[inst];
     let ty = pos.func.dfg.ctrl_typevar(inst);
     let args: Vec<Value> = pos.func.dfg.inst_args(inst).to_vec();
@@ -147,6 +216,11 @@ fn split(pos: &mut FuncCursor, inst: ir::Inst, memo: &mut HashMap<Value, (Value,
                 (lo, pos.ins().load_lane(hi, p, imm - n / 2))
             };
             pos.func.dfg.replace(inst).vconcat(lo, hi);
+        }
+        InstructionData::Unary { opcode: Opcode::VanyTrue, arg } => {
+            let (lo, hi) = halves_of(pos, arg, memo);
+            let both = pos.ins().bor(lo, hi);
+            pos.func.dfg.replace(inst).vany_true(both);
         }
         InstructionData::Unary { opcode: Opcode::VallTrue, arg } => {
             let (lo, hi) = halves_of(pos, arg, memo);
@@ -185,17 +259,20 @@ fn split(pos: &mut FuncCursor, inst: ir::Inst, memo: &mut HashMap<Value, (Value,
                         | Opcode::FvpromoteLow
                         | Opcode::Fvdemote
                 ),
-                "split_wide: {op} moves lanes across a 256-bit vector's halves"
+                "split_wide: {op} moves lanes across a {bits}-bit vector's halves"
             );
-            // Lane by lane: the same operation on each half, every 256-bit operand split, the rest (scalars) as
+            // Lane by lane: the same operation on each half, every `bits`-bit operand split, the rest (scalars) as
             // they are.
             let results = pos.func.dfg.inst_results(inst);
-            assert!(results.len() == 1 && wide(pos.func.dfg.value_type(results[0])), "split_wide: {op}'s result is not one 256-bit vector");
+            assert!(
+                results.len() == 1 && wide_bits(pos.func.dfg.value_type(results[0]), bits),
+                "split_wide: {op}'s result is not one {bits}-bit vector"
+            );
             let mut parts = [Vec::new(), Vec::new()];
             for &a in &args {
                 let at = pos.func.dfg.value_type(a);
-                assert!(!at.is_vector() || wide(at), "split_wide: {op} of a {at} to a {ty}");
-                if wide(at) {
+                assert!(!at.is_vector() || wide_bits(at, bits), "split_wide: {op} of a {at} to a {ty}");
+                if wide_bits(at, bits) {
                     let (lo, hi) = halves_of(pos, a, memo);
                     parts[0].push(lo);
                     parts[1].push(hi);
@@ -204,7 +281,7 @@ fn split(pos: &mut FuncCursor, inst: ir::Inst, memo: &mut HashMap<Value, (Value,
                     parts[1].push(a);
                 }
             }
-            let half_ty = if ty.is_vector() { ty.half_vector().expect("a 256-bit vector's half") } else { ty };
+            let half_ty = if ty.is_vector() { ty.half_vector().expect("a wide vector's half") } else { ty };
             let mut made = [None, None];
             for (h, p) in parts.iter().enumerate() {
                 let mut d = data.deep_clone(&mut pos.func.dfg.value_lists);

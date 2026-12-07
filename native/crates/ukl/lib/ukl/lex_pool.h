@@ -86,6 +86,17 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 // and share the pieces of the longer ones alone (claimed in turn, by `UKL_LONG_CLAIM`).
 #define UKL_LONG_ALONE 4u // a long record's start, its next record's (its bound), its pieces claimed, and done
 
+// Whether a run came up short of a long room, given its pool `m` and its tokens' part: its long tokens past their area's
+// room (`<ukl/token.h>`: such a token's word names a slot the area does not hold), or its long records past the long
+// records' (`ukl_long_put` notes none past it, so the long pass writes no token for them, and the token pass leaves a
+// long record's to it). Those tokens' words are then never written this run; the host runs the file again with room
+// for them all (`Lex::done`), and the phases after the token pass read no token till then.
+UKL_INLINE bool ukl_lex_long_short(UKL_GLOBAL const uint32_t* m, UKL_GLOBAL const uint32_t* tokens)
+{
+    UKL_GLOBAL const uint32_t* h = tokens + UKL_LEX_LONGS_AT(m);
+    return m[UKL_LEX_LONGS] > m[UKL_LEX_LONG_ROOM] || h[UKL_LONG_COUNT] > h[UKL_LONG_ROOM];
+}
+
 // Long record `s` (its next record at `e`) into the long records' work of the state at `lg` (words in `blk`). Past
 // the room nothing is written: the host runs the file again with room for them all.
 UKL_INLINE void ukl_long_put(UKL_GLOBAL uint32_t* blk, uint32_t lg, uint32_t s, uint32_t e)

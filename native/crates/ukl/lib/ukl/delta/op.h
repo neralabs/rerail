@@ -308,7 +308,9 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
 
 // Block `id`'s bytes, and slot `k`'s: its row's reference resolved against the launch's bound blocks (decision 0749).
 // The table's blocks are the group's: their search is an expression here, not `ukl_block_in`'s call (`UKL_BLOCK_OF`).
-UKL_INLINE Blk blk(DT t, uint32_t id) {
+// A small read every state's and row's read reaches: `UKL_SHARED` (decision 0576 §22), a call where a backend compiles
+// each inlined copy (NVRTC: the search's expression at each of 812 sites was 2.1 MB of the trace program's 5.5 MB).
+UKL_SHARED Blk blk(DT t, uint32_t id) {
     uint64_t r = desc_row(t.tab, id)->ref;
     return (Blk)(UKL_BLOCK_OF(t.B, (uint32_t)(r >> 32)) + (uint32_t)r);
 }
@@ -337,7 +339,7 @@ UKL_DEFINE_KERNEL(delta_exec, delta_guard, ROBUFFER, uint8_t, tab, "[table]", AR
 
 // The executor's validation mode: the word a launch's kernels count their state reads into (its `kind::WORK` block's
 // body, named by the table's last row, `DESC_WORK_ROW`), or none (0) when the launch is not validated: one load.
-UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
+UKL_SHARED CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
     uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t.tab;
     CLIF_BLOCK_SPACE const DescRow* last = (CLIF_BLOCK_SPACE const DescRow*)(t.tab + 8) + (n - 1u);
     if (n == 0u || last->id != DESC_WORK_ROW) return 0;

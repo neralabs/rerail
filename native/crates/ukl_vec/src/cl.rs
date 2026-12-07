@@ -17,7 +17,9 @@
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::types::{F32, F32X4, F32X8, F64, F64X2, F64X4, I8, I8X16, I8X32, I16, I16X8, I16X16, I32, I32X4, I32X8, I64, I64X2, I64X4};
+use cranelift_codegen::ir::types::{
+    F32, F32X4, F32X8, F32X16, F64, F64X2, F64X4, F64X8, I8, I8X16, I8X32, I8X64, I16, I16X8, I16X16, I16X32, I32, I32X4, I32X8, I32X16, I64, I64X2, I64X4, I64X8,
+};
 use cranelift_codegen::ir::{self, AbiParam, BlockArg, ConstantData, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, Type, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -25,6 +27,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 use crate::Error;
 use crate::k::{Builtin, M, Op};
 use crate::ssa::{Func, Inst, NONE, O, Shape, Ssa, V};
+
+pub use crate::cl_tile as tile;
 
 type R<T> = Result<T, Error>;
 
@@ -164,33 +168,258 @@ struct At {
     iota: bool,
 }
 
-/// Whether a kernel at `w` lanes runs in 256-bit registers: where the target has AVX2 and a register's 8 lanes
-/// fill (decision 0755). `RERAIL_UKL_VEC_128` (a development hook, for measurements) keeps 128-bit ones.
-pub(crate) fn wide_registers(w: u32) -> bool {
+/// The vector register width in bits for a kernel at `w` lanes:
+/// - 512 bits on x86-64 with AVX-512F + AVX-512BW when `w >= 16` (unless `RERAIL_UKL_VEC_128` or `RERAIL_UKL_VEC_256` is set)
+/// - 256 bits on x86-64 with AVX2 when `w >= 8` (decision 0755; unless `RERAIL_UKL_VEC_128` is set)
+/// - 128 bits otherwise (NEON / SSE / narrower `w`).
+pub(crate) fn wide_bits(w: u32) -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        w >= 8 && *ON.get_or_init(|| WIDE && std::arch::is_x86_feature_detected!("avx2") && std::env::var_os("RERAIL_UKL_VEC_128").is_none())
+        static MAX_BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let cap = *MAX_BITS.get_or_init(|| {
+            if !WIDE || std::env::var_os("RERAIL_UKL_VEC_128").is_some() {
+                128
+            } else if std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx512bw")
+                && std::env::var_os("RERAIL_UKL_VEC_256").is_none()
+            {
+                512
+            } else if std::arch::is_x86_feature_detected!("avx2") {
+                256
+            } else {
+                128
+            }
+        });
+        if cap >= 512 && w >= 16 {
+            512
+        } else if cap >= 256 && w >= 8 {
+            256
+        } else {
+            128
+        }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
         let _ = w;
-        false
+        128
     }
 }
 
-/// Whether 256-bit registers are used where they can be (`wide_registers`).
+/// Returns the host's SME2 streaming vector length in bytes (64 on Apple M4/M5), or 0 when SME2 is unavailable.
+#[allow(dead_code)]
+pub(crate) fn sme2_svl_bytes() -> usize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        static SVL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *SVL.get_or_init(|| {
+            if !rerail_ukl_lanes::matrix::sme2_available() {
+                return 0;
+            }
+            let Ok(isa_obj) = isa(false, 128) else { return 0 };
+            let mut m = cranelift_jit::JITModule::new(cranelift_jit::JITBuilder::with_isa(isa_obj, cranelift_module::default_libcall_names()));
+            let mut sig = Signature::new(m.isa().default_call_conv());
+            sig.returns.push(AbiParam::new(I64));
+            let Ok(id) = m.declare_function("ukl_sme_rdsvl", Linkage::Local, &sig) else { return 0 };
+            let mut ctx = m.make_context();
+            ctx.func.signature = sig;
+            ctx.func.name = ir::UserFuncName::user(0, 0);
+            let mut fbc = FunctionBuilderContext::new();
+            {
+                let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                let e = b.create_block();
+                b.switch_to_block(e);
+                let svl = b.ins().sme_rdsvl();
+                b.ins().return_(&[svl]);
+                b.seal_all_blocks();
+                b.finalize();
+            }
+            if m.define_function(id, &mut ctx).is_err() || m.finalize_definitions().is_err() {
+                return 0;
+            }
+            let ptr = m.get_finalized_function(id);
+            // SAFETY: finalized function returns `i64` SVL in bytes.
+            let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i64>(ptr) };
+            f().max(0) as usize
+        })
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        0
+    }
+}
+
+/// Whether `ssa.full` can execute its full 16-lane chunks in ARM64 SME2 512-bit streaming-SVE2 mode
+/// (`smstart sm` -> `sme_ld1w`/`sme_*_z32`/`sme_st1w` -> `smstop sm`), with zero NEON instructions
+/// or vector register spills inside the streaming region.
+fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool {
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (ssa, w, chunked, waits);
+        false
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if w != 16
+            || chunked
+            || waits
+            || ssa.funcs.len() != 1
+            || std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_some()
+            || sme2_svl_bytes() != 64
+        {
+            return false;
+        }
+        let f = &ssa.full;
+        if f.cross || f.ret.1 != Shape::None {
+            return false;
+        }
+        // Propagate static per-lane stride so we know every lane Load/Store is contiguous 32-bit (`step == 4`).
+        let mut step: HashMap<V, i64> = HashMap::new();
+        let konst = |x: V| -> Option<u64> {
+            let i = f.inst(x);
+            (i.op == O::Const).then(|| crate::ops::norm(i.m, u64::from(i.a) | u64::from(i.b) << 32))
+        };
+        let entry_v = (0..f.insts.len() as V)
+            .find(|&x| f.inst(x).op == O::Entry)
+            .or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes))
+            .unwrap_or(NONE);
+
+        let mut saw_lane_mem = false;
+        let mut lane_vals = 0usize;
+        for blk in &f.blocks {
+            for &p in &blk.params {
+                if f.inst(p).shape != Shape::Uniform {
+                    return false;
+                }
+            }
+            for &x in &blk.insts {
+                let i = *f.inst(x);
+                match i.op {
+                    O::Const
+                    | O::Arg
+                    | O::Entry
+                    | O::AllLanes
+                    | O::NoLanes
+                    | O::Param
+                    | O::Global
+                    | O::Shared
+                    | O::GroupInfo
+                    | O::Jump
+                    | O::Br
+                    | O::Switch
+                    | O::Ret
+                    | O::Halt => {}
+                    O::Lid | O::Gid if i.shape == Shape::Lanes => {
+                        if konst(i.a) != Some(0) || i.m.bytes() != 4 {
+                            return false;
+                        }
+                        step.insert(x, 1);
+                        lane_vals += 1;
+                    }
+                    O::Lid | O::Gid if i.shape == Shape::Uniform => {}
+                    O::Cast if i.shape == Shape::Lanes => {
+                        let from = M(i.b);
+                        let Some(&st) = step.get(&i.a) else { return false };
+                        if !(wide(i.m) && !i.m.float() && !from.float() && from.bytes() == 4) {
+                            return false;
+                        }
+                        step.insert(x, st);
+                    }
+                    O::Cast if i.shape == Shape::Uniform => {
+                        if i.m.float() || M(i.b).float() {
+                            return false;
+                        }
+                    }
+                    O::Bin if i.shape == Shape::Lanes => {
+                        let op = Op::of(u32::from(i.sub));
+                        let om = M(i.d);
+                        let sa = step.get(&i.a).copied();
+                        let sb = step.get(&i.b).copied();
+                        let ua = f.inst(i.a).shape == Shape::Uniform;
+                        let ub = f.inst(i.b).shape == Shape::Uniform;
+                        let stepped_out = match op {
+                            Op::Add if sa.is_some() && ub => sa,
+                            Op::Add if sb.is_some() && ua => sb,
+                            Op::Sub if sa.is_some() && ub => sa,
+                            Op::Mul if sa.is_some() => konst(i.b).and_then(|k| sa.unwrap().checked_mul(k as i64)),
+                            Op::Mul if sb.is_some() => konst(i.a).and_then(|k| sb.unwrap().checked_mul(k as i64)),
+                            Op::Shl if sa.is_some() => konst(i.b).and_then(|k| (k < 63).then(|| sa.unwrap().wrapping_shl(k as u32))),
+                            _ => None,
+                        };
+                        if let Some(st) = stepped_out {
+                            step.insert(x, st);
+                        }
+                        if wide(om) && !om.float() && stepped_out.is_some() {
+                            // Pure Rp::At 64-bit pointer/offset step: emits zero vector instructions.
+                            continue;
+                        }
+                        let ok = match om {
+                            M::U32 | M::I32 => matches!(op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor),
+                            M::F32 => matches!(op, Op::Add | Op::Sub | Op::Mul),
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        lane_vals += 1;
+                    }
+                    O::Bin if i.shape == Shape::Uniform => {
+                        if M(i.d).float() {
+                            return false;
+                        }
+                    }
+                    O::LaneOp if i.shape == Shape::Lanes => {
+                        let bi = Builtin::of(u32::from(i.sub));
+                        if bi != Builtin::Popcount || !matches!(i.m, M::U32 | M::I32) {
+                            return false;
+                        }
+                        lane_vals += 1;
+                    }
+                    O::Load if i.shape == Shape::Lanes => {
+                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
+                            return false;
+                        }
+                        if i.b != NONE && i.b != entry_v {
+                            return false;
+                        }
+                        saw_lane_mem = true;
+                        lane_vals += 1;
+                    }
+                    O::Load if i.shape == Shape::Uniform => {
+                        if i.b != NONE && i.b != entry_v {
+                            return false;
+                        }
+                    }
+                    O::Store if f.inst(i.a).shape == Shape::Lanes || f.inst(i.b).shape == Shape::Lanes => {
+                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
+                            return false;
+                        }
+                        if i.c != NONE && i.c != entry_v {
+                            return false;
+                        }
+                        saw_lane_mem = true;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        saw_lane_mem && lane_vals <= 12
+    }
+}
+
+/// Whether 256-/512-bit registers are used where they can be (`wide_bits`).
+#[cfg(target_arch = "x86_64")]
 const WIDE: bool = true;
 
 /// The target, its vector constants made again in each loop that uses them where `remat` (`pressure::
-/// loops_short_of_vectors`), else hoisted out of loops into registers; its vector registers 256 bits where `wide`.
-fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
+/// loops_short_of_vectors`), else hoisted out of loops into registers; its vector registers `bits` (128, 256, or 512) wide.
+fn isa(remat: bool, bits: u32) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
     use cranelift_codegen::settings::Configurable;
     let mut flags = cranelift_codegen::settings::builder();
     // The verifier in a debug build: a value read where it is not made (a region's, `Cg::split`) fails the compile.
     let verify = if cfg!(debug_assertions) { "true" } else { "false" };
     let remat = if remat { "true" } else { "false" };
-    let wide = if wide { "true" } else { "false" };
+    let wide256 = if bits >= 256 { "true" } else { "false" };
+    let wide512 = if bits == 512 { "true" } else { "false" };
     for (k, v) in [
         ("opt_level", "speed"),
         ("enable_verifier", verify),
@@ -200,7 +429,8 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
         // each chunk's resumption was a third of a chunked kernel's time on an M3.
         ("enable_table_access_spectre_mitigation", "false"),
         ("remat_vector_constants", remat),
-        ("wide_vectors", wide),
+        ("wide_vectors", wide256),
+        ("wide_vectors_512", wide512),
     ] {
         flags.set(k, v).map_err(|e| Error(format!("the compiler's flags: {e}")))?;
     }
@@ -211,10 +441,14 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
 }
 
 /// Whether the target shifts each lane of `m`'s by its own count (`ishl_lanes` and the right shifts): NEON's
-/// `ushl`/`sshl` at every lane size; AVX2's at 32- and 64-bit lanes, but no signed right shift of 64-bit lanes.
+/// `ushl`/`sshl` at every lane size; AVX-512F has all 32- and 64-bit variable shifts (including `vpsravq`);
+/// AVX2 has 32- and 64-bit except signed 64-bit right shift.
 fn lane_shifts(m: M, op: Op) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        if std::arch::is_x86_feature_detected!("avx512f") {
+            return true;
+        }
         std::arch::is_x86_feature_detected!("avx2") && !(wide(m) && op == Op::Shr && m.signed())
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -281,9 +515,8 @@ fn width_mask(m: M) -> i64 {
 }
 
 /// Compiles kernel `ssa` (named `name`) at width `w`, or for `w` 0 the width its register pressure chooses
-/// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. A kernel with a
-/// cross-lane operation below 32 lanes runs its SIMD groups as chunks (`Compiled::chunked`); one that calls a function
-/// with one runs at 32 lanes only.
+/// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. For launches that
+/// fill a SIMD group's 32 lanes (`compile_sg` for fewer).
 pub fn compile(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
     compile_with(ssa, name, w, 32, places, false)
 }
@@ -321,7 +554,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
             eprintln!("PRESSURE {name} (sg={sg_lanes}): {} -> w{w} ({})", row.join(", "), ops.join("; "));
         }
         // The chunks of a SIMD group take turns at the kernel's own exchanges, not at its callees'.
-        if ssa.funcs[1..].iter().any(|f| f.cross) { sg_lanes } else { w }
+        if ssa.funcs[1..].iter().any(|f| f.cross) {
+            sg_lanes
+        } else if sg_lanes >= 16 && sme_streaming_eligible(ssa, 16, false, false) {
+            16
+        } else {
+            w
+        }
     } else {
         w.min(sg_lanes)
     };
@@ -329,13 +568,14 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
         return Err(Error(format!("{name}: a width of {w} lanes")));
     }
     let chunked = ssa.funcs[0].cross && w < sg_lanes;
-    let r = Regs { w, bits: if wide_registers(w) { 256 } else { 128 } };
+    let r = Regs { w, bits: wide_bits(w) };
     if chunked && let Some(f) = ssa.funcs[1..].iter().find(|f| f.cross) {
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at {sg_lanes} lanes, not {w}", f.name)));
     }
     let needs_frame_params = ssa.funcs[0].insts.iter().any(|i| i.op == O::FrameAddr);
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
     let yields = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Yield)));
+    let sme_full = sme_streaming_eligible(ssa, w, chunked, waits);
     // Which functions may fail the SIMD group (integer div/rem by 0, `Agree`, or transitively calling one that may):
     // calls to non-faulting callees skip `check_failed` and avoid splitting basic blocks at every helper call.
     let mut can_fail: Vec<bool> = ssa
@@ -362,7 +602,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
     }
     let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
     let ps = crate::pressure::of(ssa);
-    let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits == 256)?;
+    let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()), r.bits)?;
     let cc = module.isa().default_call_conv();
     // Each function's convention: the platform's (its callers save what they keep), or one that keeps its callers'
     // registers (it saves what it writes), whichever saves fewer (`pressure::keeps_callers`).
@@ -413,6 +653,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
                 let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
                 let mut g = Cg::new(b, ssa, f, *k == 0, r, sg_lanes, places, cc, Vec::new(), &can_fail);
                 g.full = *full;
+                g.sme = *full && sme_full;
                 if chunked && *k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -475,6 +716,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
                 let refs = Vec::new();
                 let mut g = Cg::new(b, ssa, f, k == 0, r, sg_lanes, places, cc, refs, &can_fail);
                 g.full = full;
+                g.sme = full && sme_full;
                 if chunked && k == 0 {
                     g.chunked = true;
                     g.group_dec = crate::ssa::group_decisions(ssa, f);
@@ -554,7 +796,7 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
                         false
                     };
                     let frame = matches!(i.op, O::Load | O::Store | O::Copy | O::Zero) && (from_frame(i.a) || (i.op == O::Copy && from_frame(i.b)));
-                    format!("{:?}/{}{}", i.op, i.sub, if frame { "@frame" } else { "" })
+                    format!("{:?}/{}{}:{:?}", i.op, i.sub, if frame { "@frame" } else { "" }, i.shape)
                 } else {
                     "-".into()
                 };
@@ -577,12 +819,12 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
 pub fn host() -> String {
     // FNV-1a over the sources.
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs")] {
+    for src in [include_str!("ssa.rs"), include_str!("simplify.rs"), include_str!("rsa.rs"), include_str!("cl.rs"), include_str!("exec.rs"), include_str!("fiber.rs"), include_str!("pressure.rs"), include_str!("weave.rs"), include_str!("copies.rs")] {
         for &b in src.as_bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }
-    match isa(false, false) {
+    match isa(false, 128) {
         Ok(isa) => format!("{} {} {h:016x}", isa.triple(), isa.isa_flags().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         Err(e) => e.0,
     }
@@ -661,7 +903,7 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
         return None;
     }
     // Machine code: the flag of its compile is past.
-    let mut module = module(false, false).ok()?;
+    let mut module = module(false, 128).ok()?;
     let sig = Signature::new(module.isa().default_call_conv());
     let ids: Vec<FuncId> = (0..n).map(|k| module.declare_function(&format!("f{k}"), Linkage::Local, &sig).ok()).collect::<Option<_>>()?;
     for &id in &ids {
@@ -696,8 +938,8 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
 /// provider's, `mmap`s) put them anywhere, and a call out of reach went elsewhere.
 const ARENA: usize = 64 << 20;
 
-fn module(remat: bool, wide: bool) -> R<cranelift_jit::JITModule> {
-    let mut b = cranelift_jit::JITBuilder::with_isa(isa(remat, wide)?, cranelift_module::default_libcall_names());
+fn module(remat: bool, bits: u32) -> R<cranelift_jit::JITModule> {
+    let mut b = cranelift_jit::JITBuilder::with_isa(isa(remat, bits)?, cranelift_module::default_libcall_names());
     let arena = cranelift_jit::ArenaMemoryProvider::new_with_size(ARENA).map_err(|e| Error(format!("the compiled code's arena: {e}")))?;
     b.memory_provider(Box::new(arena));
     Ok(cranelift_jit::JITModule::new(b))
@@ -747,22 +989,24 @@ impl Regs {
 
     /// A register of 32-, 64-, 8- or 16-bit integer lanes, of 32- or 64-bit floats.
     fn i32s(self) -> Type {
-        if self.bits == 256 { I32X8 } else { I32X4 }
+        match self.bits { 512 => I32X16, 256 => I32X8, _ => I32X4 }
     }
     fn i64s(self) -> Type {
-        if self.bits == 256 { I64X4 } else { I64X2 }
+        match self.bits { 512 => I64X8, 256 => I64X4, _ => I64X2 }
     }
+    #[allow(dead_code)]
     fn i8s(self) -> Type {
-        if self.bits == 256 { I8X32 } else { I8X16 }
+        match self.bits { 512 => I8X64, 256 => I8X32, _ => I8X16 }
     }
+    #[allow(dead_code)]
     fn i16s(self) -> Type {
-        if self.bits == 256 { I16X16 } else { I16X8 }
+        match self.bits { 512 => I16X32, 256 => I16X16, _ => I16X8 }
     }
     fn f32s(self) -> Type {
-        if self.bits == 256 { F32X8 } else { F32X4 }
+        match self.bits { 512 => F32X16, 256 => F32X8, _ => F32X4 }
     }
     fn f64s(self) -> Type {
-        if self.bits == 256 { F64X4 } else { F64X2 }
+        match self.bits { 512 => F64X8, 256 => F64X4, _ => F64X2 }
     }
 
     /// A lanes value of `m`'s parts and their type.
@@ -1006,18 +1250,28 @@ impl Lin {
     }
 }
 
-/// A register of 32-bit lanes `x`: 4 (`I32X4`) or 8 (`I32X8`).
+/// A register of 32-bit lanes `x`: 4 (`I32X4`), 8 (`I32X8`), or 16 (`I32X16`).
 fn vconst32(b: &mut FunctionBuilder, x: &[u32]) -> Value {
     let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
     let c = b.func.dfg.constants.insert(ConstantData::from(bytes));
-    b.ins().vconst(if x.len() == 8 { I32X8 } else { I32X4 }, c)
+    let t = match x.len() {
+        16 => I32X16,
+        8 => I32X8,
+        _ => I32X4,
+    };
+    b.ins().vconst(t, c)
 }
 
-/// A register of 64-bit lanes `x`: 2 (`I64X2`) or 4 (`I64X4`).
+/// A register of 64-bit lanes `x`: 2 (`I64X2`), 4 (`I64X4`), or 8 (`I64X8`).
 fn vconst64(b: &mut FunctionBuilder, x: &[u64]) -> Value {
     let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
     let c = b.func.dfg.constants.insert(ConstantData::from(bytes));
-    b.ins().vconst(if x.len() == 4 { I64X4 } else { I64X2 }, c)
+    let t = match x.len() {
+        8 => I64X8,
+        4 => I64X4,
+        _ => I64X2,
+    };
+    b.ins().vconst(t, c)
 }
 
 /// A function's code generator.
@@ -1094,6 +1348,8 @@ struct Cg<'a, 'b> {
     cur_block: usize,
     /// The kernel's function for a chunk whose lanes all run: its entry's mask all lanes, a constant.
     full: bool,
+    /// ARM64 SME2 512-bit streaming-SVE2 mode (`smstart sm` .. `smstop sm`, 16 × 32-bit lanes per Z register).
+    sme: bool,
     /// The masks known to have every lane of the chunk (`all`): the entry's, where the function is `full`, and the
     /// masks made of them.
     ones: std::collections::HashSet<V>,
@@ -1187,6 +1443,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             strided_off: false,
             cur_block: 0,
             full: false,
+            sme: false,
             ones: std::collections::HashSet::new(),
             all_k: Vec::new(),
             lab: Vec::new(),
@@ -1247,20 +1504,27 @@ impl<'a, 'b> Cg<'a, 'b> {
             // Every lane of the chunk: as `mask_of_bits` of all its lanes' bits.
             self.ones.insert(self.entry_v);
         }
-        self.all_k = self.all_mask();
         let mut dispatch = None;
-        let entry_mask: Vec<Value> = if self.chunked {
-            let (mask, d) = self.chunk_loop();
-            dispatch = Some(d);
-            mask
-        } else if self.full {
-            self.all_mask()
+        let entry_mask: Vec<Value> = if self.sme {
+            self.b.ins().sme_smstart(1); // smstart sm (512-bit streaming SVE2)
+            self.b.ins().sme_ptrue_s();
+            Vec::new()
         } else {
-            ps[3..3 + mp].to_vec()
+            self.all_k = self.all_mask();
+            let mask = if self.chunked {
+                let (mask, d) = self.chunk_loop();
+                dispatch = Some(d);
+                mask
+            } else if self.full {
+                self.all_mask()
+            } else {
+                ps[3..3 + mp].to_vec()
+            };
+            if !self.chunked {
+                self.entry_bits = self.mask_bits(&mask);
+            }
+            mask
         };
-        if !self.chunked {
-            self.entry_bits = self.mask_bits(&entry_mask);
-        }
         let mut at = 3 + mp;
         let mut args = Vec::new();
         if !self.kernel {
@@ -1327,7 +1591,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let pure = matches!(
                     i.op,
                     O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
-                        | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
+                        | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                         | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp
                 );
                 if !pure && i.op != O::Store {
@@ -1496,6 +1760,16 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// Uniform `u` (of `m`) in every lane.
     fn splat(&mut self, u: Value, m: M) -> Vec<Value> {
+        if self.sme {
+            let s = if m == M::F32 {
+                self.b.ins().bitcast(I32, le(), u)
+            } else if self.b.func.dfg.value_type(u) == I64 {
+                self.b.ins().ireduce(I32, u)
+            } else {
+                u
+            };
+            return vec![self.b.ins().sme_dup_z32(s)];
+        }
         let (n, t) = self.r.parts(m);
         let s = self.lane_scalar(u, m);
         let v = if self.w == 1 { s } else { self.b.ins().splat(t, s) };
@@ -1656,8 +1930,8 @@ impl<'a, 'b> Cg<'a, 'b> {
     fn any_nonzero(&mut self, mask: V) -> Value {
         let k = self.mask(mask);
         let a = self.fold_bits(&k, false);
-        if self.r.bits == 256 {
-            // x86's: `vptest`, its flag to a register.
+        if self.r.bits >= 256 {
+            // x86's: `vptest`, its flag to a register (512-bit splits via `bor(vlow, vhigh)` -> `vptest`).
             let t = self.b.ins().vany_true(a);
             return self.b.ins().uextend(I64, t);
         }
@@ -1695,20 +1969,26 @@ impl<'a, 'b> Cg<'a, 'b> {
         if signed { self.b.ins().swiden_low(v) } else { self.b.ins().uwiden_low(v) }
     }
 
-    /// 256-bit parts as their 128-bit halves, in order (`Regs::narrow`): for the operations written for 128 bits.
+    /// 256-/512-bit parts split recursively into 128-bit parts, in order (`Regs::narrow`): for operations written for 128 bits.
     fn narrow_parts(&mut self, p: &[Value]) -> Vec<Value> {
-        if self.r.bits != 256 {
-            return p.to_vec();
+        let mut cur = p.to_vec();
+        let mut bits = self.r.bits;
+        while bits > 128 {
+            cur = cur.iter().flat_map(|&v| [self.b.ins().vlow(v), self.b.ins().vhigh(v)]).collect();
+            bits /= 2;
         }
-        p.iter().flat_map(|&v| [self.b.ins().vlow(v), self.b.ins().vhigh(v)]).collect()
+        cur
     }
 
-    /// 128-bit parts paired into 256-bit ones (the inverse of `narrow_parts`).
+    /// 128-bit parts paired recursively into `self.r.bits`-bit ones (the inverse of `narrow_parts`).
     fn widen_parts(&mut self, p: &[Value]) -> Vec<Value> {
-        if self.r.bits != 256 {
-            return p.to_vec();
+        let mut cur = p.to_vec();
+        let mut bits = 128;
+        while bits < self.r.bits {
+            cur = cur.chunks(2).map(|h| self.b.ins().vconcat(h[0], h[1])).collect();
+            bits *= 2;
         }
-        p.chunks(2).map(|h| self.b.ins().vconcat(h[0], h[1])).collect()
+        cur
     }
 
     /// Lane `j` of parts `p` (of `m`).
@@ -1721,11 +2001,38 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     /// Parts of `m` with lane `j` of each set to `xs[j]` (lane scalars).
+    /// On 256-/512-bit targets, builds independent 128-bit sub-vectors and combines them via `widen_parts`
+    /// to avoid `split_wide`'s per-lane `vlow`/`vhigh`/`vconcat` churn and shorten the dependency chain.
     fn assemble(&mut self, m: M, xs: &[Value]) -> Vec<Value> {
         if self.w == 1 {
             return vec![xs[0]];
         }
-        let (n, t) = self.r.parts(m);
+        let (_, t) = self.r.parts(m);
+        if self.r.bits > 128 && self.w >= self.r.lanes_of(m) {
+            let t128 = match t.lane_type() {
+                I32 => I32X4,
+                I64 => I64X2,
+                F32 => F32X4,
+                F64 => F64X2,
+                _ => t,
+            };
+            let per128 = t128.lane_count();
+            let n128 = (self.w / per128) as usize;
+            let mut parts128 = Vec::with_capacity(n128);
+            for p in 0..n128 {
+                let first = xs[(p as u32 * per128) as usize];
+                let mut v = self.b.ins().splat(t128, first);
+                for l in 1..per128 {
+                    let j = p as u32 * per128 + l;
+                    if (j as usize) < xs.len() {
+                        v = self.b.ins().insertlane(v, xs[j as usize], l as u8);
+                    }
+                }
+                parts128.push(v);
+            }
+            return self.widen_parts(&parts128);
+        }
+        let (n, _) = self.r.parts(m);
         let per = self.r.lanes_of(m);
         let mut out = Vec::with_capacity(n);
         // For 4-lane 32-bit vectors (`I32X4`/`F32X4`), pack pairs of lanes into two `I64`s and
@@ -2520,8 +2827,8 @@ impl<'a, 'b> Cg<'a, 'b> {
         while level.len() > 1 {
             level = level.chunks(2).map(|c| if c.len() == 2 { op(self, c[0], c[1]) } else { c[0] }).collect();
         }
-        if self.r.bits == 256 {
-            // A 256-bit register's halves, combined: then as a 128-bit one's.
+        while self.b.func.dfg.value_type(level[0]).bits() > 128 {
+            // A 512-/256-bit register's halves combined down to 128 bits, then reduced horizontally.
             let (lo, hi) = (self.b.ins().vlow(level[0]), self.b.ins().vhigh(level[0]));
             level[0] = op(self, lo, hi);
         }
@@ -3233,7 +3540,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             let pure = matches!(
                 iy.op,
                 O::Const | O::Arg | O::Entry | O::AllLanes | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select
-                    | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
+                    | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared
                     | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load
             );
             if !pure {
@@ -3932,6 +4239,23 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn bin_lanes(&mut self, op: Op, m: M, a: V, x: V, mask: V) -> (Vec<Value>, Option<Vec<Value>>) {
+        if self.sme {
+            let za = self.lanes(a, m)[0];
+            let zb = self.lanes(x, m)[0];
+            let r = match (m, op) {
+                (M::F32, Op::Add) => self.b.ins().sme_fadd_z32(za, zb),
+                (M::F32, Op::Sub) => self.b.ins().sme_fsub_z32(za, zb),
+                (M::F32, Op::Mul) => self.b.ins().sme_fmul_z32(za, zb),
+                (_, Op::Add) => self.b.ins().sme_add_z32(za, zb),
+                (_, Op::Sub) => self.b.ins().sme_sub_z32(za, zb),
+                (_, Op::Mul) => self.b.ins().sme_mul_z32(za, zb),
+                (_, Op::And) => self.b.ins().sme_and_z(za, zb),
+                (_, Op::Or) => self.b.ins().sme_orr_z(za, zb),
+                (_, Op::Xor) => self.b.ins().sme_eor_z(za, zb),
+                _ => unreachable!("sme_streaming_eligible filtered ({m:?}, {op:?})"),
+            };
+            return (vec![r], None);
+        }
         let pa = self.lanes(a, m);
         if matches!(op, Op::Div | Op::Rem) && !m.float() {
             return (self.div_lanes(op, m, pa, x, mask), None);
@@ -4277,6 +4601,10 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn load_lanes(&mut self, m: M, addr: V, mask: V) -> Vec<Value> {
+        if self.sme {
+            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte load");
+            return vec![self.b.ins().sme_ld1w(at)];
+        }
         let w = self.w;
         if let Some(&(base, stride)) = self.frame_of.get(&addr) {
             if stride == m.bytes() {
@@ -4289,12 +4617,22 @@ impl<'a, 'b> Cg<'a, 'b> {
                 return (0..n)
                     .map(|p| match m.bytes() {
                         4 | 8 => self.b.ins().load(t, mf(), at, self.r.bytes() * p as i32),
+                        2 if self.r.bits == 512 => {
+                            let h = self.b.ins().load(I16X16, mf(), at, 32 * p as i32);
+                            self.widen_low(h, m.signed())
+                        }
                         2 if self.r.bits == 256 => {
                             let h = self.b.ins().load(I16X8, mf(), at, 16 * p as i32);
                             self.widen_low(h, m.signed())
                         }
                         2 => {
                             if m.signed() { self.b.ins().sload16x4(mf(), at, 8 * p as i32) } else { self.b.ins().uload16x4(mf(), at, 8 * p as i32) }
+                        }
+                        _ if self.r.bits == 512 => {
+                            let h = self.b.ins().load(I8X16, mf(), at, 16 * p as i32);
+                            let mid = self.widen_low(h, m.signed());
+                            let v = self.widen_low(mid, m.signed());
+                            if m == M::B { self.norm32(M::B, v) } else { v }
                         }
                         _ if self.r.bits == 256 => {
                             let h = if m.signed() { self.b.ins().sload8x8(mf(), at, 8 * p as i32) } else { self.b.ins().uload8x8(mf(), at, 8 * p as i32) };
@@ -4318,8 +4656,20 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             return self.assemble(m, &xs);
         }
+        // An indexed woven frame address (`FrameAddr + uniform_offset`, `a.iota == true`): every lane lies
+        // consecutively in frame memory, unconditionally readable as direct vector load(s) with no mask branch.
+        if w > 1
+            && matches!(m.bytes(), 4 | 8)
+            && m != M::B
+            && !m.is_agg()
+            && let Some(a) = self.based(addr)
+            && a.iota
+            && a.scale == u64::from(m.bytes())
+        {
+            return self.load_contiguous(m, a.base);
+        }
         let k = self.mask(mask);
-        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
+        let full = self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel);
         if full {
             // One lane's address of steps: the lane's load, its constant the load's offset.
             if let Some((at, off)) = self.one_lane_at(addr) {
@@ -4343,9 +4693,8 @@ impl<'a, 'b> Cg<'a, 'b> {
                 return self.splat(u, m);
             }
         }
-        // Evenly apart where some lanes may not run (a bound's test): where every lane of the chunk runs, each lane's
-        // load a constant past lane 0's address; else as below (a lane that does not run may have no place to read).
-        // As the AOT's Rust: its `all` of the mask, then its loads of a stride.
+        // Evenly apart where some lanes may not run (a bound's test): where every lane of the chunk runs, a
+        // contiguous vector load (when `step == elem_bytes`) or constant-offset gather; else as below.
         let parts_full = w >= self.r.lanes_of(M::U32) && matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg();
         if !full && !self.strided_off && parts_full && let Some((at, step)) = self.strided(addr) {
             let all = k[1..].iter().fold(k[0], |a, &x| self.b.ins().band(a, x));
@@ -4357,7 +4706,11 @@ impl<'a, 'b> Cg<'a, 'b> {
             self.b.switch_to_block(yes);
             self.splats.clear();
             self.masks64.clear();
-            let r = self.gather(m, &mut |g, j| g.b.ins().iadd_imm(at, step * i64::from(j)));
+            let r = if step == i64::from(m.bytes()) {
+                self.load_contiguous(m, at)
+            } else {
+                self.gather(m, &mut |g, j| g.b.ins().iadd_imm(at, step * i64::from(j)))
+            };
             let args: Vec<BlockArg> = r.iter().map(|&x| BlockArg::Value(x)).collect();
             self.b.ins().jump(join, &args);
             self.b.switch_to_block(no);
@@ -4375,11 +4728,20 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
         if w > 1 && let Some(a) = self.based(addr) {
             // A uniform base and each lane's 32-bit index: a lane's load of base and the index, extended and
-            // scaled (`ldr w, [x, w, uxtw #2]`), the index out of its vector; a lane that does not run reads the
-            // first running lane's place (none running: the scratch area's). Lanes `j` (a frame variable's) are
-            // every lane's readable.
+            // scaled (`ldr w, [x, w, uxtw #2]`), the index out of its vector; a lane that does not run reads an
+            // active lane's place (none running: the scratch area's), computed in registers without stack spills.
             let (base, po, from) = (a.base, a.idx.clone(), a.from);
             let (base, po) = if full || a.iota {
+                (base, po)
+            } else if w >= 4 {
+                let first = self.reduce_lanes(Builtin::SubGroupReduceMax, from, mask, po.clone());
+                let first = self.b.ins().ireduce(I32, first);
+                let any_v = k[1..].iter().fold(k[0], |acc, &x| self.b.ins().bor(acc, x));
+                let any = self.b.ins().vany_true(any_v);
+                let scratch = self.b.ins().load(I64, mf(), self.env, self.pl.scratch);
+                let base = self.b.ins().select(any, base, scratch);
+                let sp = self.b.ins().splat(self.r.i32s(), first);
+                let po: Vec<Value> = po.iter().zip(&k).map(|(&o, &km)| self.b.ins().bitselect(km, o, sp)).collect();
                 (base, po)
             } else {
                 let bits = self.mask_bits(&k);
@@ -4396,10 +4758,78 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let po: Vec<Value> = po.iter().zip(&k).map(|(&o, &km)| self.b.ins().bitselect(km, o, sp)).collect();
                 (base, po)
             };
-            let a = At { base, idx: po, ..a };
-            return self.gather(m, &mut |g, j| g.at_lane(&a, j));
+            // Pre-narrow 256-/512-bit index vectors to 128-bit parts once so `extractlane` doesn't split per lane.
+            let idx128 = if !a.iota && self.r.bits > 128 { Some(self.narrow_parts(&po)) } else { None };
+            let scale = a.scale;
+            let iota = a.iota;
+            let signed = from.signed();
+            return self.gather(m, &mut |g, j| {
+                if iota {
+                    return g.b.ins().iadd_imm(base, u64::from(j).wrapping_mul(scale) as i64);
+                }
+                let o = if let Some(ref p128) = idx128 {
+                    g.b.ins().extractlane(p128[(j / 4) as usize], (j % 4) as u8)
+                } else {
+                    g.extract(&po, from, j)
+                };
+                let o = if signed { g.b.ins().sextend(I64, o) } else { g.b.ins().uextend(I64, o) };
+                let o = g.times(o, scale);
+                g.b.ins().iadd(base, o)
+            });
         }
         let pa = self.lanes(addr, M::PTR);
+        // Runtime uniform-address fast path for indirect pointer vectors (mirrors AOT's `all_eq_w`):
+        // when all lanes hold the same pointer, issue one scalar load and splat instead of W gathers.
+        if w >= 4 && !m.is_agg() {
+            let pa128 = if self.r.bits > 128 { self.narrow_parts(&pa) } else { pa.clone() };
+            let p0 = self.b.ins().extractlane(pa128[0], 0);
+            let sp = self.b.ins().splat(self.r.i64s(), p0);
+            let mut diff = self.b.ins().bxor(pa[0], sp);
+            for &v in &pa[1..] {
+                let d = self.b.ins().bxor(v, sp);
+                diff = self.b.ins().bor(diff, d);
+            }
+            let any = self.b.ins().vany_true(diff);
+            let eq = self.b.ins().icmp_imm(IntCC::Equal, any, 0);
+            let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+            let (n, t) = self.r.parts(m);
+            let ps: Vec<Value> = (0..n).map(|_| self.b.append_block_param(join, t)).collect();
+            self.b.ins().brif(eq, yes, &[], no, &[]);
+            self.b.switch_to_block(yes);
+            self.splats.clear();
+            self.masks64.clear();
+            let p0_safe = if full { p0 } else { self.guarded(p0, mask) };
+            let u = self.load_u(m, p0_safe, 0);
+            let r = self.splat(u, m);
+            let args: Vec<BlockArg> = r.iter().map(|&x| BlockArg::Value(x)).collect();
+            self.b.ins().jump(join, &args);
+            self.b.switch_to_block(no);
+            self.splats.clear();
+            self.masks64.clear();
+            let pa_safe = if full {
+                pa128
+            } else {
+                let scratch = self.b.ins().load(I64, mf(), self.env, self.pl.scratch);
+                let ss = self.b.ins().splat(self.r.i64s(), scratch);
+                let masked: Vec<Value> = pa
+                    .iter()
+                    .enumerate()
+                    .map(|(p, &a)| {
+                        let km = k[p / 2];
+                        let wide_m = if p % 2 == 0 { self.b.ins().swiden_low(km) } else { self.b.ins().swiden_high(km) };
+                        self.b.ins().bitselect(wide_m, a, ss)
+                    })
+                    .collect();
+                if self.r.bits > 128 { self.narrow_parts(&masked) } else { masked }
+            };
+            let r = self.gather(m, &mut |g, j| g.b.ins().extractlane(pa_safe[(j / 2) as usize], (j % 2) as u8));
+            let args: Vec<BlockArg> = r.iter().map(|&x| BlockArg::Value(x)).collect();
+            self.b.ins().jump(join, &args);
+            self.b.switch_to_block(join);
+            self.splats.clear();
+            self.masks64.clear();
+            return ps;
+        }
         let pa = if full || w == 1 {
             pa
         } else {
@@ -4452,8 +4882,10 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
     }
 
-    /// The parts of `m` whose lane `j` is the value of `m` at the address `addr(j)` gives, each part made as its lanes
-    /// are loaded (no lane's value kept past its part's).
+    /// The parts of `m` whose lane `j` is the value of `m` at the address `addr(j)` gives.
+    /// On x86-64 (256-/512-bit or 128-bit), issues independent scalar loads per 128-bit sub-vector, packs 32-bit
+    /// integer pairs into 64-bit GPRs (`vmovq` + `vpinsrq`, half the GPR->XMM transfers), and joins sub-vectors via
+    /// `widen_parts` (avoiding `split_wide`'s per-lane `vlow`/`vhigh`/`vconcat` churn and serial `load_lane` chains).
     fn gather(&mut self, m: M, addr: &mut dyn FnMut(&mut Self, u32) -> Value) -> Vec<Value> {
         if self.w == 1 {
             let a = addr(self, 0);
@@ -4462,12 +4894,76 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
         let (n, t) = self.r.parts(m);
         let per = self.r.lanes_of(m);
+        // On x86-64: issue scalar loads independently per 128-bit sub-vector and pack 32-bit ints in 64-bit pairs
+        // (`I64X2` + bitcast to `I32X4`) before joining via `widen_parts` — halves cross-domain GPR->XMM transfers
+        // and completely avoids `split_wide` churning 512/256-bit vectors on every lane.
+        #[cfg(target_arch = "x86_64")]
+        if self.w >= 4 && self.w >= per && matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && !m.float() && t.lane_bits() == 8 * m.bytes() {
+            if m.bytes() == 4 {
+                let n128 = (self.w / 4) as usize;
+                let mut parts128 = Vec::with_capacity(n128);
+                for p in 0..n128 as u32 {
+                    let a0 = addr(self, p * 4);
+                    let a1 = addr(self, p * 4 + 1);
+                    let a2 = addr(self, p * 4 + 2);
+                    let a3 = addr(self, p * 4 + 3);
+                    let x0 = self.b.ins().uload32(mf(), a0, 0);
+                    let x1 = self.b.ins().uload32(mf(), a1, 0);
+                    let x2 = self.b.ins().uload32(mf(), a2, 0);
+                    let x3 = self.b.ins().uload32(mf(), a3, 0);
+                    let s1 = self.b.ins().ishl_imm(x1, 32);
+                    let lo = self.b.ins().bor(x0, s1);
+                    let s3 = self.b.ins().ishl_imm(x3, 32);
+                    let hi = self.b.ins().bor(x2, s3);
+                    let v = self.b.ins().scalar_to_vector(I64X2, lo);
+                    let v = self.b.ins().insertlane(v, hi, 1);
+                    parts128.push(self.b.ins().bitcast(I32X4, le(), v));
+                }
+                return self.widen_parts(&parts128);
+            } else {
+                let n128 = (self.w / 2) as usize;
+                let mut parts128 = Vec::with_capacity(n128);
+                for p in 0..n128 as u32 {
+                    let a0 = addr(self, p * 2);
+                    let a1 = addr(self, p * 2 + 1);
+                    let x0 = self.b.ins().load(I64, mf(), a0, 0);
+                    let x1 = self.b.ins().load(I64, mf(), a1, 0);
+                    let v = self.b.ins().scalar_to_vector(I64X2, x0);
+                    let v = self.b.ins().insertlane(v, x1, 1);
+                    parts128.push(v);
+                }
+                return self.widen_parts(&parts128);
+            }
+        }
         // A lane of the register's lane type: loaded into its vector (`load_lane`), in order with the other loads,
         // its first lane's splat (`ld1r`); no lane's value held apart from the vector (decision 0756).
-        // Cranelift's x64 ISLE backend does not implement `load_lane` for float vectors (`F32X4`/`F64X2`), so keep
-        // float loads on `load` + `insertlane` on non-aarch64 targets.
+        // On wide targets (`self.r.bits > 128`), build independent 128-bit parts and join once via `widen_parts`.
         if matches!(m.bytes(), 4 | 8) && m != M::B && !m.is_agg() && (!m.float() || cfg!(target_arch = "aarch64")) && t.lane_bits() == 8 * m.bytes() {
             let lt = t.lane_type();
+            if self.r.bits > 128 && self.w >= per {
+                let t128 = match lt {
+                    I32 => I32X4,
+                    I64 => I64X2,
+                    F32 => F32X4,
+                    F64 => F64X2,
+                    _ => t,
+                };
+                let per128 = t128.lane_count();
+                let n128 = (self.w / per128) as usize;
+                let parts128: Vec<Value> = (0..n128 as u32)
+                    .map(|p| {
+                        let a = addr(self, p * per128);
+                        let x = self.b.ins().load(lt, mf(), a, 0);
+                        let mut v = self.b.ins().splat(t128, x);
+                        for l in 1..per128 {
+                            let a = addr(self, p * per128 + l);
+                            v = self.b.ins().load_lane(v, a, l as u8);
+                        }
+                        v
+                    })
+                    .collect();
+                return self.widen_parts(&parts128);
+            }
             return (0..n as u32)
                 .map(|p| {
                     let a = addr(self, p * per);
@@ -4484,6 +4980,33 @@ impl<'a, 'b> Cg<'a, 'b> {
                     v
                 })
                 .collect();
+        }
+        // Narrow/float gathers on wide targets: issue scalar loads into 128-bit parts and join with `widen_parts`.
+        if self.r.bits > 128 && self.w >= per {
+            let t128 = match t.lane_type() {
+                I32 => I32X4,
+                I64 => I64X2,
+                F32 => F32X4,
+                F64 => F64X2,
+                _ => t,
+            };
+            let per128 = t128.lane_count();
+            let n128 = (self.w / per128) as usize;
+            let mut parts128 = Vec::with_capacity(n128);
+            for p in 0..n128 as u32 {
+                let mut xs = Vec::with_capacity(per128 as usize);
+                for l in 0..per128 {
+                    let a = addr(self, p * per128 + l);
+                    let u = self.load_u(m, a, 0);
+                    xs.push(self.lane_scalar(u, m));
+                }
+                let mut v = self.b.ins().splat(t128, xs[0]);
+                for l in 1..per128 {
+                    v = self.b.ins().insertlane(v, xs[l as usize], l as u8);
+                }
+                parts128.push(v);
+            }
+            return self.widen_parts(&parts128);
         }
         let mut out = Vec::with_capacity(n);
         // For 4-lane 32-bit gathers (1B/2B integers on all targets, or f32 on x86-64 where `load_lane`
@@ -4554,7 +5077,7 @@ impl<'a, 'b> Cg<'a, 'b> {
     /// a store that is not one of them lets the held ones go as they are.
     fn hold_bytes(&mut self, m: M, addr: V, x: V, mask: V) -> bool {
         let eb = i64::from(m.bytes());
-        let full = (mask == self.entry_v && self.kernel) || self.all(mask);
+        let full = self.all(mask);
         if !matches!(eb, 1 | 2) || m.float() || m.is_agg() || m == M::B || self.w < 2 || !full {
             return false;
         }
@@ -4689,6 +5212,12 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn store_lanes(&mut self, m: M, addr: V, x: V, mask: V) {
+        if self.sme {
+            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte store");
+            let v = self.lanes(x, m)[0];
+            self.b.ins().sme_st1w(at, v);
+            return;
+        }
         if ((mask == self.entry_v && self.kernel) || self.all(mask)) && let Some((at, off)) = self.one_lane_at(addr) {
             let px = self.lanes(x, m);
             let v = self.uniform_of(px[0], m);
@@ -4715,11 +5244,31 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     fn store_lanes_each(&mut self, m: M, addr: V, x: V, mask: V) {
         let w = self.w;
-        if let Some(&(base, stride)) = self.frame_of.get(&addr) && stride == m.bytes() && (m.bytes() == 4 || m.bytes() == 8) && w > 1 {
-            let at = self.frame_start(base, stride);
+        // Direct or indexed woven frame address (`FrameAddr` or `FrameAddr + uniform_offset`): contiguous in frame
+        // memory, so emit vector store(s) (or vector load+bitselect+store when masked) with no scalar scatter loop.
+        let (frame_base, local_frame) = if let Some(&(base, stride)) = self.frame_of.get(&addr)
+            && stride == m.bytes()
+            && (m.bytes() == 4 || m.bytes() == 8)
+            && w > 1
+        {
+            (Some(self.frame_start(base, stride)), true)
+        } else if w > 1
+            && (m.bytes() == 4 || m.bytes() == 8)
+            && !m.is_agg()
+            && let Some(a) = self.based(addr)
+            && a.iota
+            && a.scale == u64::from(m.bytes())
+        {
+            (Some(a.base), false)
+        } else {
+            (None, false)
+        };
+        if let Some(at) = frame_base {
             let px = self.lanes(x, m);
             let (_, t) = self.r.parts(m);
-            let full = mask == self.entry_v || self.all(mask);
+            // A callee's derived `FrameAddr + offset` may point into a caller's woven variable (`weave.rs`),
+            // so `mask == self.entry_v` is only unconditionally writable in the kernel or for direct local `frame_of`.
+            let full = self.all(mask) || (mask == self.entry_v && (self.kernel || local_frame));
             let px = if full {
                 px
             } else {
@@ -4740,7 +5289,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             return;
         }
-        if ((mask == self.entry_v && self.kernel) || self.all(mask)) && let Some(at) = self.consecutive(addr, m.bytes()) {
+        if (self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel)) && let Some(at) = self.consecutive(addr, m.bytes()) {
             let px = self.lanes(x, m);
             if w == 1 || w < self.r.lanes_of(m) {
                 for j in 0..w {
@@ -4754,10 +5303,47 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             return;
         }
+        // Consecutive store under a dynamic mask: take contiguous vector store(s) when all lanes are active.
+        let k = self.mask(mask);
+        let full = self.all(mask) || (self.w == 1 && mask == self.entry_v && self.kernel);
+        if !full
+            && w >= self.r.lanes_of(m)
+            && matches!(m.bytes(), 4 | 8)
+            && !m.is_agg()
+            && let Some(at) = self.consecutive(addr, m.bytes())
+        {
+            let px = self.lanes(x, m);
+            let all = k[1..].iter().fold(k[0], |a, &x| self.b.ins().band(a, x));
+            let all = self.b.ins().vall_true(all);
+            let (yes, no, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+            self.b.ins().brif(all, yes, &[], no, &[]);
+            self.b.switch_to_block(yes);
+            self.splats.clear();
+            self.masks64.clear();
+            for (p, v) in px.iter().enumerate() {
+                self.b.ins().store(mf(), *v, at, self.r.bytes() * p as i32);
+            }
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(no);
+            self.splats.clear();
+            self.masks64.clear();
+            let scratch = self.b.ins().load(I64, mf(), self.env, self.pl.scratch);
+            for j in 0..w {
+                let a = self.b.ins().iadd_imm(at, i64::from(j * m.bytes()));
+                let on = self.mask_lane(&k, j);
+                let a = self.b.ins().select(on, a, scratch);
+                let s = self.extract(&px, m, j);
+                let u = self.uniform_of(s, m);
+                self.store_u(m, a, u, 0);
+            }
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(join);
+            self.splats.clear();
+            self.masks64.clear();
+            return;
+        }
         // Each lane's address as written by hand: the first lane's plus the lane's place (consecutive), a uniform
         // base plus the lane's 32-bit index scaled (`str w, [x, w, uxtw #2]`), else the lane's of the addresses.
-        let k = self.mask(mask);
-        let full = self.all(mask);
         enum Each {
             Next(Value),
             Strided(Value, i64),
@@ -4778,7 +5364,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             _ => None,
         };
         let px = if u_val.is_some() { Vec::new() } else { self.lanes(x, m) };
-        let scratch = if full { Value::from_u32(0) } else { self.b.ins().load(I64, mf(), self.env, self.pl.scratch) };
+        let scratch = if full { None } else { Some(self.b.ins().load(I64, mf(), self.env, self.pl.scratch)) };
         for j in 0..w {
             let u = if let Some(u) = u_val {
                 u
@@ -4796,13 +5382,13 @@ impl<'a, 'b> Cg<'a, 'b> {
                 Each::Based(a) => self.at_lane(a, j),
                 Each::Lanes(pa) => self.extract(pa, M::PTR, j),
             };
-            if full {
-                self.store_u(m, a, u, 0);
-            } else {
+            let a = if let Some(scratch) = scratch {
                 let on = self.mask_lane(&k, j);
-                let a = self.b.ins().select(on, a, scratch);
-                self.store_u(m, a, u, 0);
-            }
+                self.b.ins().select(on, a, scratch)
+            } else {
+                a
+            };
+            self.store_u(m, a, u, 0);
         }
     }
 
@@ -4865,6 +5451,100 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.b.switch_to_block(done);
         self.splats.clear();
         self.masks64.clear();
+    }
+
+    /// `n` bytes of each lane of `mask` from woven `from` to woven `to` (`weave`), or cleared (`from` none): word `k`
+    /// of a lane `k` runs (`weave::RUN`) past its first. Where both are the lanes' consecutive words (a frame
+    /// variable's, a woven argument's) and the words whole, each word's run a vector's load and store, the lanes not in
+    /// the mask keeping theirs; else each lane's words.
+    fn woven_copy(&mut self, n: u32, to: V, from: Option<V>, mask: V) {
+        let per = self.r.lanes_of(M::U32);
+        if self.w >= per && n.is_multiple_of(4) {
+            let t0 = self.consecutive(to, 4);
+            let f0 = match from {
+                Some(f) => self.consecutive(f, 4).map(Some),
+                None => Some(None),
+            };
+            if let (Some(t0), Some(f0)) = (t0, f0) {
+                if (mask == self.entry_v && self.kernel) || self.all(mask) {
+                    self.woven_runs(n, t0, f0, mask, true);
+                    return;
+                }
+                // Some lanes: the runs move every lane's words (a load of both, a select, a store a register), each
+                // lane's copy only its own. The runs where half the lanes or more run, else each lane's.
+                let k = self.mask(mask);
+                let bits = self.mask_bits(&k);
+                let cnt = self.b.ins().popcnt(bits);
+                let few = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, cnt, i64::from(self.w / 2));
+                let (lanes, runs, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(few, lanes, &[], runs, &[]);
+                self.b.switch_to_block(runs);
+                self.splats.clear();
+                self.masks64.clear();
+                self.woven_runs(n, t0, f0, mask, false);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(lanes);
+                self.splats.clear();
+                self.masks64.clear();
+                self.woven_lanes(n, to, from, mask);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+                self.splats.clear();
+                self.masks64.clear();
+                return;
+            }
+        }
+        self.woven_lanes(n, to, from, mask);
+    }
+
+    /// `woven_copy`'s runs: word `k`'s lanes from `f0` (none: 0) to `t0`, each `k` runs on, a vector's load and store,
+    /// the lanes not in `mask` keeping theirs unless `full`.
+    fn woven_runs(&mut self, n: u32, t0: Value, f0: Option<Value>, mask: V, full: bool) {
+        let run = crate::weave::RUN as i64;
+        let (parts, _) = self.r.parts(M::U32);
+        for k in 0..i64::from(n / 4) {
+            let ta = self.b.ins().iadd_imm(t0, k * run);
+            let new: Vec<Value> = match f0 {
+                Some(f0) => {
+                    let fa = self.b.ins().iadd_imm(f0, k * run);
+                    self.load_contiguous(M::U32, fa)
+                }
+                None => self.zero_lanes(M::U32),
+            };
+            let v = if full {
+                new
+            } else {
+                let old = self.load_contiguous(M::U32, ta);
+                self.select_lanes(mask, M::U32, new, old)
+            };
+            for (p, x) in v.iter().enumerate().take(parts) {
+                self.b.ins().store(mf(), *x, ta, self.r.bytes() * p as i32);
+            }
+        }
+    }
+
+    /// `woven_copy`'s lane by lane: each running lane's words, `weave::RUN` apart.
+    fn woven_lanes(&mut self, n: u32, to: V, from: Option<V>, mask: V) {
+        let run = crate::weave::RUN as i64;
+        let words = n.div_ceil(4);
+        let k = self.mask(mask);
+        let to = self.lane_addrs(to);
+        let from = from.map(|f| self.lane_addrs(f));
+        self.each_lane(&k, &mut |g, j| {
+            let t = g.lane_addr(&to, j);
+            let f = from.as_ref().map(|f| g.lane_addr(f, j));
+            for w in 0..words {
+                let b = (n - 4 * w).min(4);
+                let ta = g.b.ins().iadd_imm(t, i64::from(w) * run);
+                match f {
+                    Some(f) => {
+                        let fa = g.b.ins().iadd_imm(f, i64::from(w) * run);
+                        g.copy_bytes(ta, fa, b);
+                    }
+                    None => g.zero_bytes(ta, b),
+                }
+            }
+        });
     }
 
     /// `n` bytes from `from` to `to` (at most 64 inline, else the runtime's).
@@ -5203,10 +5883,10 @@ impl<'a, 'b> Cg<'a, 'b> {
                     if wide(om) && !om.float() && let Some(a) = self.at_bin(op, i.a, i.b) {
                         return Ok(Rp::At(a));
                     }
-                    if op == Op::Or && let Some(r) = self.or_bytes(om, x) {
+                    if !self.sme && op == Op::Or && let Some(r) = self.or_bytes(om, x) {
                         return Ok(Rp::L(r));
                     }
-                    if let Some(r) = self.group_bin(op, om, i.a, i.b, x) {
+                    if !self.sme && let Some(r) = self.group_bin(op, om, i.a, i.b, x) {
                         return Ok(Rp::L(r));
                     }
                     if matches!(op, Op::And | Op::Or) && om == M::B {
@@ -5417,6 +6097,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 // Lane `j`'s variable at the chunk's first one's plus `j` strides.
                 self.frame_of.insert(x, (i.a, i.b));
                 let base = self.frame_start(i.a, i.b);
+                // Its lanes evenly apart, a stride (a woven variable's a word: its words' runs consecutive).
+                let d = self.depth[self.cur_block];
+                self.steps.insert(x, Steps { first: Lin::leaf(base, d), step: i64::from(i.b), exact: true, group: None });
                 let zero = self.b.ins().iconst(I64, 0);
                 let idx = self.iota(zero, M::U32);
                 Rp::At(At { base, idx, from: M::U32, scale: u64::from(i.b), iota: true })
@@ -5430,6 +6113,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             },
             O::Store => {
                 self.store_of(m, i.a, i.b, i.c);
+                Rp::None
+            }
+            O::Copy | O::Zero if i.d == crate::weave::WOVEN => {
+                self.woven_copy(m.0, i.a, if i.op == O::Copy { Some(i.b) } else { None }, if i.op == O::Copy { i.c } else { i.b });
                 Rp::None
             }
             O::Copy | O::Zero => {
@@ -5550,6 +6237,19 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Lin::leaf(q, 0).times(32)
                     });
                     self.steps.insert(x, Steps { first: Lin::leaf(first, d), step: 1, exact: true, group });
+                    if self.sme {
+                        let lid_ptr = self.b.ins().iadd_imm(at, i64::from(self.pl.lid));
+                        let mut vz = self.b.ins().sme_ld1w(lid_ptr);
+                        if i.op == O::Gid {
+                            let g = self.b.ins().uload32(mf(), self.env, self.pl.group);
+                            let bl = self.b.ins().uload32(mf(), self.env, self.pl.block);
+                            let gb = self.b.ins().imul(g, bl);
+                            let gb32 = self.b.ins().ireduce(I32, gb);
+                            let vgb = self.b.ins().sme_dup_z32(gb32);
+                            vz = self.b.ins().sme_add_z32(vz, vgb);
+                        }
+                        return Ok(Rp::L(vec![vz]));
+                    }
                     return Ok(Rp::L(self.iota(first, m)));
                 }
                 let dim = self.u(i.a);
@@ -5668,6 +6368,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::U(self.u_laneop(bi, m, from, a, b))
                 } else {
                     let pa = self.lanes(i.a, from);
+                    if self.sme && bi == Builtin::Popcount && matches!(m, M::U32 | M::I32) {
+                        return Ok(Rp::L(vec![self.b.ins().sme_cnt_z32(pa[0])]));
+                    }
                     let native = matches!((bi, m), (Builtin::Min | Builtin::Max, M::I32 | M::U32)) && i.b != NONE && w > 1;
                     let same = |x: M| !x.is_agg() && (x.float() || x.bytes() >= 4) && x.bytes() == from.bytes();
                     if bi == Builtin::As && same(m) && same(from) && matches!(from.bytes(), 4 | 8) {
@@ -5767,6 +6470,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Some(r) => self.b.ins().band(r, on),
                         None => on,
                     };
+                    // Unchunked below 32 lanes, a lane past the width is off (no bit of it in `bits`): its load kept
+                    // in the stack slot of the width's lanes.
+                    let src = if l0.is_none() && w < 32 { self.b.ins().band_imm(src, i64::from(w) - 1) } else { src };
                     let s64 = self.b.ins().uextend(I64, src);
                     let off = self.b.ins().imul_imm(s64, size);
                     let at = self.b.ins().iadd(base, off);
@@ -6157,6 +6863,45 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let t = self.helper(H_CLOCK, 0, 1, &[])[0];
                 Rp::U(norm_u(&mut self.b, i.m, t))
             }
+            O::Prefetch => Rp::None,
+            O::LanesAllEqual => match self.rp(i.a) {
+                Rp::U(_) => Rp::U(self.b.ins().iconst(I64, 1)),
+                Rp::L(p) if w == 1 => {
+                    let _ = p;
+                    Rp::U(self.b.ins().iconst(I64, 1))
+                }
+                Rp::L(p) if self.all(i.b) => {
+                    // Full mask: compare every lane against lane 0 (zero horizontal reductions).
+                    let v0 = self.extract(&p, M::U32, 0);
+                    let sp = self.b.ins().splat(self.r.i32s(), v0);
+                    let mut diff = self.b.ins().bxor(p[0], sp);
+                    for &x in &p[1..] {
+                        let d = self.b.ins().bxor(x, sp);
+                        diff = self.b.ins().bor(diff, d);
+                    }
+                    let any = self.b.ins().vany_true(diff);
+                    let eq = self.b.ins().icmp_imm(IntCC::Equal, any, 0);
+                    Rp::U(self.b.ins().uextend(I64, eq))
+                }
+                Rp::L(p) => {
+                    // Partial mask: single active-lane max reduction, then XOR against active lanes (1 reduction instead of 2).
+                    let v0 = self.reduce_lanes(Builtin::SubGroupReduceMax, M::U32, i.b, p.clone());
+                    let v0 = self.b.ins().ireduce(I32, v0);
+                    let sp = self.b.ins().splat(self.r.i32s(), v0);
+                    let k = self.mask(i.b);
+                    let d0 = self.b.ins().bxor(p[0], sp);
+                    let mut diff = self.b.ins().band(k[0], d0);
+                    for (&x, &km) in p[1..].iter().zip(&k[1..]) {
+                        let d = self.b.ins().bxor(x, sp);
+                        let masked = self.b.ins().band(km, d);
+                        diff = self.b.ins().bor(diff, masked);
+                    }
+                    let any = self.b.ins().vany_true(diff);
+                    let eq = self.b.ins().icmp_imm(IntCC::Equal, any, 0);
+                    Rp::U(self.b.ins().uextend(I64, eq))
+                }
+                r => return Err(Error(format!("all_equal of {r:?}"))),
+            },
             O::MatrixGemm => {
                 let kind = self.u(i.a);
                 let k = self.mask(i.c);
@@ -6314,10 +7059,16 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Shape::Lanes => self.lanes(i.a, rm),
                     _ => vec![],
                 };
+                if self.sme {
+                    self.b.ins().sme_smstop(1);
+                }
                 self.b.ins().return_(&vs);
                 Rp::None
             }
             O::Halt => {
+                if self.sme {
+                    self.b.ins().sme_smstop(1);
+                }
                 self.b.ins().return_(&[]);
                 Rp::None
             }

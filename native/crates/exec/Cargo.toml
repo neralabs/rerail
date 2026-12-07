@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "The planning and execution interface below setfix (the Class Executor plan, §3): the executors' traits, the plan they read, and the spec and arrives it is made of."
 
+[features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
+test-hooks = ["rerail-blocks/test-hooks", "rerail-logic-core/test-hooks", "rerail-prof/test-hooks"]
+
 [dependencies]
 rerail-blocks = { path = "../blocks" }
 rerail-section = { path = "../section" }
@@ -24,3 +28,6 @@ anyhow = "1"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 # The planner's records keyed by name (`Frozen`, `Shapes`).
 rustc-hash = "=2.1.3"
+
+[dev-dependencies]
+rerail-exec = { path = ".", features = ["test-hooks"] }

@@ -483,7 +483,7 @@ fn classify(ssa: &Ssa, fi: usize, f: &Func, cs: &mut Classes, unmatched: &mut Ha
                     let copy = i.op == O::Copy;
                     let bytes = i.m.0;
                     let (t, s) = (get(i.a), if copy { get(i.b) } else { None });
-                    let whole = |c: Option<Class>| c.is_some_and(|c| c.lo == Some(0)) && bytes % 4 == 0;
+                    let whole = |c: Option<Class>| c.is_some_and(|c| c.lo == Some(0)) && bytes.is_multiple_of(4);
                     match (t, s) {
                         (Some(a), Some(b)) if whole(t) && whole(s) => cs.union(a.node, b.node),
                         (Some(a), None) if !copy && whole(t) => {
@@ -517,6 +517,7 @@ fn classify(ssa: &Ssa, fi: usize, f: &Func, cs: &mut Classes, unmatched: &mut Ha
                             cs.union(c.node, a);
                         } else {
                             cs.refute(c.node, if takes { "an argument not the lanes' base" } else { "an argument not in lanes" });
+                            // The argument too: an address each lane's own (`cols[k]`, `k` in lanes) is no base.
                             if takes {
                                 let a = cs.node(Root::Arg(g, k as u32));
                                 cs.refute(a, "an argument not the lanes' base");
@@ -743,6 +744,89 @@ fn rewrite(f: &mut Func, cls: &[Option<Class>], cs: &mut Classes, woven_args: &[
             if let Some(a) = after.get(&x) {
                 out.extend_from_slice(a);
             }
+        }
+        blk.insts = out;
+    }
+}
+
+/// Each woven 64-bit load and store as its two words' (`RUN` apart: the low halves' run, then the high halves'), for
+/// a back end that reads and writes a word run as a vector (the JIT's): the address is each lane's true address of its
+/// low word, so each word's access is as an unwoven one of 4 bytes.
+pub fn split_wide(ssa: &mut Ssa) {
+    let n = ssa.funcs.len();
+    for fi in 0..=n {
+        let f = if fi == n { &mut ssa.full } else { &mut ssa.funcs[fi] };
+        split_wide_in(f);
+    }
+}
+
+fn split_wide_in(f: &mut Func) {
+    let mut before: HashMap<V, Vec<V>> = HashMap::new();
+    let order: Vec<V> = f.blocks.iter().flat_map(|b| b.insts.iter().copied()).collect();
+    let as_bits = crate::k::Builtin::As as u8;
+    for x in order {
+        let i = f.insts[x as usize];
+        if i.d != WOVEN || !matches!(i.op, O::Load | O::Store) || i.m.bytes() != 8 || i.m.is_agg() {
+            continue;
+        }
+        let mut new = Vec::new();
+        let ashape = f.inst(i.a).shape;
+        let run = konst_ptr(f, RUN as i64);
+        let hi_at = bin(f, Op::Add, ashape, i.a, run);
+        let c32 = push(f, O::Const, 0, M::U64, Shape::Uniform, [32, 0, 0, 0]);
+        new.extend([run, hi_at, c32]);
+        if i.op == O::Load {
+            let s = i.shape;
+            let lo = push(f, O::Load, 0, M::U32, s, [i.a, i.b, 0, WOVEN]);
+            let hi = push(f, O::Load, 0, M::U32, s, [hi_at, i.b, 0, WOVEN]);
+            let lo64 = push(f, O::Cast, 0, M::U64, s, [lo, M::U32.0, 0, 0]);
+            let hi64 = push(f, O::Cast, 0, M::U64, s, [hi, M::U32.0, 0, 0]);
+            let up = push(f, O::Bin, Op::Shl as u8, M::U64, s, [hi64, c32, NONE, M::U64.0]);
+            new.extend([lo, hi, lo64, hi64, up]);
+            // The load itself the value made of them, its uses unchanged.
+            f.insts[x as usize] = if i.m == M::U64 {
+                crate::ssa::Inst { op: O::Bin, sub: Op::Or as u8, shape: s, m: M::U64, a: up, b: lo64, c: NONE, d: M::U64.0 }
+            } else {
+                let or = push(f, O::Bin, Op::Or as u8, M::U64, s, [up, lo64, NONE, M::U64.0]);
+                new.push(or);
+                if i.m.float() {
+                    crate::ssa::Inst { op: O::LaneOp, sub: as_bits, shape: s, m: i.m, a: or, b: NONE, c: M::U64.0, d: NONE }
+                } else {
+                    crate::ssa::Inst { op: O::Cast, sub: 0, shape: s, m: i.m, a: or, b: M::U64.0, c: 0, d: 0 }
+                }
+            };
+        } else {
+            let s = f.inst(i.b).shape;
+            let bits = if i.m == M::U64 {
+                i.b
+            } else if i.m.float() {
+                let y = push(f, O::LaneOp, as_bits, M::U64, s, [i.b, NONE, i.m.0, NONE]);
+                new.push(y);
+                y
+            } else {
+                let y = push(f, O::Cast, 0, M::U64, s, [i.b, i.m.0, 0, 0]);
+                new.push(y);
+                y
+            };
+            let lo = push(f, O::Cast, 0, M::U32, s, [bits, M::U64.0, 0, 0]);
+            let down = push(f, O::Bin, Op::Shr as u8, M::U64, s, [bits, c32, NONE, M::U64.0]);
+            let hi = push(f, O::Cast, 0, M::U32, s, [down, M::U64.0, 0, 0]);
+            let st = push(f, O::Store, 0, M::U32, Shape::None, [i.a, lo, i.c, WOVEN]);
+            new.extend([lo, down, hi, st]);
+            f.insts[x as usize] = crate::ssa::Inst { op: O::Store, sub: 0, shape: i.shape, m: M::U32, a: hi_at, b: hi, c: i.c, d: WOVEN };
+        }
+        before.insert(x, new);
+    }
+    if before.is_empty() {
+        return;
+    }
+    for blk in &mut f.blocks {
+        let mut out = Vec::with_capacity(blk.insts.len());
+        for &x in &blk.insts {
+            if let Some(b) = before.get(&x) {
+                out.extend_from_slice(b);
+            }
+            out.push(x);
         }
         blk.insts = out;
     }

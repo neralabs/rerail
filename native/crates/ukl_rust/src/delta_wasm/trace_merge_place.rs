@@ -30,8 +30,8 @@ pub unsafe fn merge_place_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7424 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(28, 7680, 4, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, true, true), (27, 7424, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6924be2cad5f712c(cx);
+		ia046f371256ff59d(cx);
 	}
 }

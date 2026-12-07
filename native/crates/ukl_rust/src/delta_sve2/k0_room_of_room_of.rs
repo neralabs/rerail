@@ -30,8 +30,8 @@ pub unsafe fn room_of_room_of_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (8, 2560, 8, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (8, 2560, 8, true, true), (20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id0adbe4b778844bc(cx);
+		i3b529d5ac239698e(cx);
 	}
 }

@@ -100,7 +100,7 @@ pub struct FuncPressure {
 /// The 32-bit lanes a vector register holds at width `w`: 8 where `cl` uses 256-bit registers (x86-64 with AVX2, 8
 /// lanes or more, decision 0755), else 4.
 pub fn register_lanes(w: u32) -> u32 {
-    if crate::cl::wide_registers(w) { 8 } else { 4 }
+    crate::cl::wide_bits(w) / 32
 }
 
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
@@ -371,7 +371,8 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
         fp.lanes_on += w[7];
     }
     fp.work = work;
-    // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at 32 lanes).
+    // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at the lanes
+    // its launches fill, one chunk).
     let chunked = f.cross && f.body == 0;
     let dec = if chunked { crate::ssa::group_decisions(ssa, f) } else { vec![false; nb] };
     let (_, resume) = if chunked { crate::ssa::regions(f, &dec) } else { (Vec::new(), vec![false; nb]) };
@@ -633,7 +634,7 @@ pub struct LaneCost {
     /// Of those, the registers of the values each loop carries round (its header's parameters) past the target's,
     /// each time round.
     pub spilled_carried: f64,
-    /// Below 32 lanes, a chunked kernel's region boundaries, and the registers live across them.
+    /// Below the lanes a launch fills, a chunked kernel's region boundaries, and the registers live across them.
     pub region_ops: f64,
     pub region_regs: f64,
     /// Calls, for each of the width's sets of lanes, and the registers live across them.

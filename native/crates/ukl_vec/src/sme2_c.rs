@@ -2052,6 +2052,22 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                     }
                 }
             }
+            // A hint: a uniform address prefetched, lanes' left to the loads (as `rsa`'s per-lane form, no gather).
+            O::Prefetch => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    let _ = writeln!(self.body, "    __builtin_prefetch((const void*)(uintptr_t)({}));", self.u_expr(i.a));
+                }
+            }
+            // Every active lane holds the first active lane's value (`svlasta` after `svbrkb`, as `O::First`).
+            O::LanesAllEqual => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    let _ = writeln!(self.body, "    v{x} = ({})1;", c_u_ty(m)?);
+                } else {
+                    let k = self.m_expr(i.b);
+                    let a = self.l32_u_expr(i.a);
+                    let _ = writeln!(self.body, "    v{x} = ({})!svptest_any({k}, svcmpne_n_u32({k}, {a}, svlasta_u32(svbrkb_b_z(pt32, {k}), {a})));", c_u_ty(m)?);
+                }
+            }
             O::MaskOf => {
                 let a = self.inst(i.a);
                 let expr = match a.shape {

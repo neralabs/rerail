@@ -27,8 +27,8 @@ pub unsafe fn consolidate_passes_again_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(10, 3072, 8, false), (20, 5632, 8, false), (23, 6400, 8, false), (28, 7680, 4, false)]);
+		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6cf022b8af46ba40(cx);
+		i8230072faf848f7e(cx);
 	}
 }

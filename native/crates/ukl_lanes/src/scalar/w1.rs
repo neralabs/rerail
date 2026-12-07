@@ -756,19 +756,36 @@ pub static NO_LANE: [u8; 4096] = [0; 4096];
 pub unsafe fn addrs(lo: R<1>, hi: R<1>, k: R<1>) -> [usize; 1] {
 	[if k[0] != 0 { ((hi[0] as u64) << 32 | lo[0] as u64) as usize } else { NO_LANE.as_ptr() as usize }]
 }
+/// Software L1 prefetch of a uniform pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_u(_p: *const u8) {}
+/// Software L1 prefetch of each active lane's 64-bit pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_w(_a: R<2>, _k: R<1>) {}
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
 pub unsafe fn addrs_w(a: R<2>, k: R<1>) -> [usize; 1] {
 	addrs(lo(a), hi(a), k)
 }
+/// Whether every active lane of `k` holds the same `u32` value in `v` (1 lane: always true).
+#[inline(always)]
+pub unsafe fn all_eq_r(_v: &R<1>, _k: &R<1>) -> bool {
+	true
+}
 #[inline(always)]
 pub unsafe fn bsl_w(k: R<1>, a: R<2>, b: R<2>) -> R<2> {
 	{ let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = vbslq_u32(k[r % 1], a[r], b[r]); r += 1; } _o }
 }
-/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.
+/// Each lane's 64-bit values' sum, difference, product, shifts, order and equality, of their halves.
 #[inline(always)]
 pub unsafe fn add64(a: R<2>, b: R<2>) -> R<2> {
-	{ let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { vaddq_u32(a[r], b[r]) } else { vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - 1], b[r - 1]), a[r - 1])) }; r += 1; } _o }
+	let mut out = Z2;
+	for r in 0..1 {
+		let lo = vaddq_u32(a[r], b[r]);
+		out[r] = lo;
+		out[r + 1] = vadcq_u32(a[r + 1], b[r + 1], vcltq_u32(lo, a[r]));
+	}
+	out
 }
 #[inline(always)]
 pub unsafe fn sub64(a: R<2>, b: R<2>) -> R<2> {
@@ -780,17 +797,24 @@ pub unsafe fn mul64(a: R<2>, b: R<2>) -> R<2> {
 }
 #[inline(always)]
 pub unsafe fn shl64(a: R<2>, c: u32) -> R<2> {
-	let (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));
-	{ let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 1], d)) }; r += 1; } _o }
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return { let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { Z } else { a[r - 1] }; r += 1; } _o }; }
+	let (s, d) = (vdupq_n_s32(c as i32), vdupq_n_s32(c as i32 - 32));
+	{ let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { vshlq_u32(a[r], s) } else { vorrq_u32(vshlq_u32(a[r], s), vshlq_u32(a[r - 1], d)) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn shr64(a: R<2>, c: u32) -> R<2> {
-	let (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));
+	let c = c & 63;
+	if c == 0 { return a; }
+	if c == 32 { return { let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { a[r + 1] } else { Z }; r += 1; } _o }; }
+	let (n, u) = (vdupq_n_s32(-(c as i32)), vdupq_n_s32(32 - c as i32));
 	{ let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 1], u)) } else { vshlq_u32(a[r], n) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn sar64(a: R<2>, c: u32) -> R<2> {
 	let c = c & 63;
+	if c == 0 { return a; }
 	let sr = |x: Reg, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));
 	if c >= 32 {
 		return { let mut _o = R([Z; 2]); let mut r = 0usize; while r < 2 { _o.0[r] = if r < 1 { sr(a[r + 1], c as i32 - 32) } else { sr(a[r], 31) }; r += 1; } _o };

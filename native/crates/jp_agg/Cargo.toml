@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "A join class's aggregate part (join class crates, step b): each distinct key's matches folded once."
 
+[features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks", "rerail-jp-keyed/test-hooks"]
+
 [dependencies]
 rerail-blocks = { path = "../blocks" }
 rerail-join-chunk = { path = "../join_chunk" }
@@ -14,3 +18,6 @@ rerail-join-site = { path = "../join_site" }
 rerail-ukl-rust = { path = "../ukl_rust" }
 foldhash = "=0.2.0"
 rerail-jp-keyed = { path = "../jp_keyed" }
+
+[dev-dependencies]
+rerail-jp-agg = { path = ".", features = ["test-hooks"] }

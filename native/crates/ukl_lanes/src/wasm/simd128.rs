@@ -67,6 +67,17 @@ pub unsafe fn vmulhiq_u32(a: Reg, b: Reg) -> Reg {
     i32x4_shuffle::<1, 3, 5, 7>(lo, hi)
 }
 
+/// Phase 5 (E11): Fused 64-bit multiply sharing one `u64x2_extmul_{low,high}` pair for both low and high halves.
+#[inline(always)]
+pub unsafe fn vmul64_pair(al: Reg, ah: Reg, bl: Reg, bh: Reg) -> (Reg, Reg) {
+    let p0 = u64x2_extmul_low_u32x4(al, bl);
+    let p1 = u64x2_extmul_high_u32x4(al, bl);
+    let lo = i32x4_shuffle::<0, 2, 4, 6>(p0, p1);
+    let hi0 = i32x4_shuffle::<1, 3, 5, 7>(p0, p1);
+    let hi = i32x4_add(i32x4_add(hi0, i32x4_mul(al, bh)), i32x4_mul(bl, ah));
+    (lo, hi)
+}
+
 #[inline(always)]
 pub unsafe fn vandq_u32(a: Reg, b: Reg) -> Reg {
     v128_and(a, b)

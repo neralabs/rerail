@@ -27,8 +27,8 @@ pub unsafe fn chains_names_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(4).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1536 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(2304) as *mut u64).write_unaligned((argv.wrapping_add(7).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(2560) as *mut u64).write_unaligned((argv.wrapping_add(8).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(3, 768, 24, true)]);
+		fill(fp, argv, &[(3, 768, 24, true, false), (4, 1536, 8, true, true), (7, 2304, 8, false, true), (8, 2560, 8, false, true), (20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i12952de9bdc29315(cx);
+		i351f6dae8302fe17(cx);
 	}
 }

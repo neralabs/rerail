@@ -11,6 +11,7 @@ description = "A wave's node space and its chunked node sets (decision 0024 §1,
 test-hooks = []
 
 [dependencies]
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 
 [dev-dependencies]
 # A container test reads a segment back with the postings' decoder (`content_store::segment_positions`).

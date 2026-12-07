@@ -25,8 +25,8 @@ pub unsafe fn house_hash_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (20, 5632, 8, false)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (3, 768, 24, true, false), (20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i51585f8d6b0e36cc(cx);
+		ifb349cbd65b2de85(cx);
 	}
 }

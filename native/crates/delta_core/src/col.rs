@@ -276,18 +276,11 @@ fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [
     unpack_bits(words, lo * bits as usize, bits, mask, base, out);
 }
 
-/// `unpack` from bit `bit` on.
-#[inline]
+/// Phase 6 (E14): delegates bit-packed decoding to `rerail_ukl_lanes::wide_ops::unpack_bits_i64`
+/// (NEON, runtime AVX-512F, runtime AVX2, unaligned 1..=57-bit fast paths, and scalar fallback).
+#[inline(always)]
 fn unpack_bits(words: &[u64], bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
-    let mut bit = bit;
-    for o in out.iter_mut() {
-        let (w, sh) = (bit >> 6, (bit & 63) as u32);
-        debug_assert!(w + 1 < words.len());
-        // SAFETY: as `rd`'s: a column's words end with a spare one.
-        let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
-        *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
-        bit += bits as usize;
-    }
+    rerail_ukl_lanes::wide_ops::unpack_bits_i64(words, bit, bits, mask, base, out);
 }
 
 /// Measurement aid: the columns' reads (a sealed chunk's, `IntCol`'s, and a chunk not sealed, `rows::ColDir`'s),
@@ -737,6 +730,65 @@ impl Dec<'_> {
                 let a = search(lo, hi, key, |i| self.on_line(i));
                 if a == hi || self.on_line(a) != key { (a, a) } else { (a, upper_from(a, hi, key, |i| self.on_line(i))) }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unpack_tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    fn unpack_scalar_ref(words: &[u64], mut bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+        for o in out.iter_mut() {
+            let (w, sh) = (bit >> 6, (bit & 63) as u32);
+            let (a, b) = (words[w], words[w + 1]);
+            *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
+            bit += bits as usize;
+        }
+    }
+
+    #[test]
+    fn simd_unpack_bits_matches_scalar_all_widths_and_bench() {
+        // Deterministic pseudo-random packed bit stream with trailing spare word.
+        let n_words = 2048usize;
+        let words: std::vec::Vec<u64> = (0..n_words)
+            .map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_1234_5678)
+            .collect();
+        for bits in 0u32..=64 {
+            let mask = if bits == 0 { 0 } else if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            for &bit_off in &[0usize, 1, 3, 7, 8, 13, 31, 63] {
+                for &len in &[0usize, 1, 3, 4, 7, 8, 15, 16, 33, 129] {
+                    let base = if (bits + len as u32) & 1 == 0 { -1_000_000_007i64 } else { 42i64 };
+                    let mut got = vec![0i64; len];
+                    let mut want = vec![0i64; len];
+                    unpack_bits(&words, bit_off, bits, mask, base, &mut got);
+                    unpack_scalar_ref(&words, bit_off, bits, mask, base, &mut want);
+                    assert_eq!(got, want, "unpack_bits mismatch bits={bits} off={bit_off} len={len}");
+                }
+            }
+        }
+        // Benchmark 1024-row unpack across representative widths (8, 12, 16, 20, 32).
+        for &bits in &[8u32, 12, 16, 20, 32] {
+            let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let mut out = vec![0i64; 1024];
+            let iters = 20_000usize;
+            let t0 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_scalar_ref(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_sc = t0.elapsed().as_secs_f64();
+            let t1 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_bits(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_hw = t1.elapsed().as_secs_f64();
+            let gv_sc = (1024.0 * iters as f64) / dt_sc / 1e9;
+            let gv_hw = (1024.0 * iters as f64) / dt_hw / 1e9;
+            std::eprintln!("BENCH [E14 IntCol unpack_bits {bits:2}b] hw={gv_hw:.2} Gvals/s vs scalar={gv_sc:.2} Gvals/s ({:.2}x)", dt_sc / dt_hw);
         }
     }
 }

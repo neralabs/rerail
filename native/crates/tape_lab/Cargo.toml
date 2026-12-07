@@ -15,6 +15,7 @@ rerail-tape-format = { path = "../tape_format", features = ["ast-grep", "referen
 # As the engine builds them (its `ast-grep` and the reads' IR on), so the lab shares the engine's compiled crates.
 rerail-clif = { path = "../clif" }
 rerail-reads = { path = "../reads" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # A text's search in its source, as the engine's prefilter makes it.
 memchr = "=2.8.3"
 rustc-hash = "=2.1.3"

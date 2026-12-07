@@ -10,6 +10,8 @@ pub mod label_parents_w8;
 pub mod label_parents_sve2_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod label_leaves_sve2_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
 /// (`delta_wasm`, decision 0753).
@@ -47,12 +49,16 @@ pub mod delta_avx512;
 pub mod forest_avx512;
 #[cfg(target_arch = "wasm32")]
 pub mod delta_wasm;
-/// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
-/// (`x86::avx2`, `x86::avx512`).
+/// `label_parents` and `label_leaves` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each),
+/// run where the processor has them (`x86::avx2`, `x86::avx512`).
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx2_w8;
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx512_w16;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx2_w8;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx512_w16;
 /// `label_parents` and `label_leaves` on wasm's 128-bit SIMD at 8 lanes (the browser's / WASI build).
 #[cfg(target_arch = "wasm32")]
 pub mod label_parents_wasm_w8;
@@ -102,10 +108,45 @@ pub fn range_for(k: Kernel) -> Option<RangeKernel> {
 
 /// Kernel `k` over `groups` groups of `block` threads (1-D), `argv` its arguments (each the address of its bytes).
 ///
+/// Phase 5 (E12): large launches (`groups >= 256` on non-WASM hosts) fan workgroups across CPU cores via
+/// `std::thread::scope`, matching `compute_kernel_cpu`'s independent-workgroup execution model while keeping
+/// zero thread-spawn overhead for small grids.
+///
 /// # Safety
 ///
-/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes.
+/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes, and `k`'s workgroups are
+/// safe to run concurrently across threads (as UKL GPU workgroups are).
 pub unsafe fn launch(k: Kernel, argv: &[*const u8], groups: u32, block: u32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if groups >= 256 {
+        let cap = std::env::var("RERAIL_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        let threads = cap.min((groups / 128) as usize);
+        if threads > 1 {
+            let ptr = argv.as_ptr() as usize;
+            let chunk = groups.div_ceil(threads as u32);
+            std::thread::scope(|s| {
+                for t in 0..threads as u32 {
+                    let lo = t.saturating_mul(chunk);
+                    let hi = (lo.saturating_add(chunk)).min(groups);
+                    if lo >= hi {
+                        break;
+                    }
+                    s.spawn(move || {
+                        let ap = ptr as *const *const u8;
+                        for g in lo..hi {
+                            let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
+                            unsafe { k(ap, &l) };
+                        }
+                    });
+                }
+            });
+            return;
+        }
+    }
     for g in 0..groups {
         let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
         unsafe { k(argv.as_ptr(), &l) };
@@ -215,6 +256,7 @@ fn delta_set() -> Option<DeltaSet> {
     None
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str, Kernel)> {
     if ks.is_empty() {
         return ks;
@@ -284,8 +326,10 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     if d == LABEL_PASSES_16 {
         if rerail_ukl_lanes::sve2::available() {
             out.push(("label_parents", label_parents_sve2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_sve2_w8::label_leaves_w8));
         } else {
             out.push(("label_parents", label_parents_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_w8::label_leaves_w8));
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -296,8 +340,10 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
         // numbers: 203.9 vs 136.3 Mnodes/s, 5.76x host; random: 159.2 vs 133.3 Mnodes/s, 1.43x host).
         if x86::avx512() {
             out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+            out.push(("label_leaves", label_leaves_avx512_w16::label_leaves_w16));
         } else if x86::avx2() {
             out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_avx2_w8::label_leaves_w8));
         }
     }
     #[cfg(target_arch = "wasm32")]

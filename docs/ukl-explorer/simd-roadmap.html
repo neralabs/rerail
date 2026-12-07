@@ -80,6 +80,11 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
+    <button class="fbtn" data-filter="phase-9">Phase 9 · Wide JIT &amp; Sweep (4)</button>
+    <button class="fbtn" data-filter="phase-8">Phase 8 · Rerail SIMD Rules (2)</button>
+    <button class="fbtn" data-filter="phase-7">Phase 7 · E2E Hotspots (4)</button>
+    <button class="fbtn" data-filter="phase-6">Phase 6 · Columns &amp; Varints (2)</button>
+    <button class="fbtn" data-filter="phase-5">Phase 5 · Joins, 15 Lexers &amp; 64-bit (5)</button>
     <button class="fbtn" data-filter="phase-4">Phase 4 · Join, SVE2 &amp; Stage-1 (4)</button>
     <button class="fbtn" data-filter="phase-3">Phase 3 · Overall Perf (4)</button>
     <button class="fbtn" data-filter="phase-2">Phase 2 · Auto-Wiring (7)</button>
@@ -96,6 +101,96 @@
     <button class="fbtn" data-filter="x86">AVX2/AVX-512</button>
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
+
+  <section style="margin-top:12px" id="sec-phase9">
+    <h2>Phase 9 · Comprehensive Generic-SIMD Sweep, Multi-ISA label_leaves &amp; Vendored Cranelift AVX-512 / SME2 / AMX JIT (4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Cranelift JIT Backend &amp; Generic SIMD Generalization</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Coverage &amp; Hardware Verification (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p9"></tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:12px" id="sec-phase8">
+    <h2>Phase 8 · Rerail Policies Enforcing Generic SIMD Shapes (Zero Raw NEON / 128-bit Overspecialization — 2 / 2 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Rerail Policy &amp; Generic SIMD Migration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Rerail Rule Findings (Before → After)</th>
+          <th style="width:130px">Tests &amp; Mode</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p8"></tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:12px" id="sec-phase7">
+    <h2>Phase 7 · Profile-Guided End-to-End Engine Hotspots: TextNeedle, Stack-Chunked Run Prints, Prefetched RowSet/Counts &amp; SIMD Program-Image Lookup (4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Profile-Guided End-to-End Hotspot &amp; Fix</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Real-World Engine Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p7"></tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:12px" id="sec-phase6">
+    <h2>Phase 6 · Sealed IntCol Bit-Unpacking, Runtime AVX-512/AVX2 first_print, SIMD Varint Delta Decoding &amp; AVX-512 Label Dispatch (2 / 2 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>End-to-End Hot Path &amp; Multi-Arch Integration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Real-Silicon Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p6"></tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:12px" id="sec-phase5">
+    <h2>Phase 5 · Branch Sync, SIMD Join Hashing/Gathers, All 15 Lexers, Native 64-bit AOT Preludes, Multi-Core Launch &amp; Fused Prefilter Bitmaps (5 / 5 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>End-to-End Hot Path &amp; Multi-Arch Integration</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">Real-Silicon Measured Result (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p5"></tbody>
+    </table>
+  </section>
 
   <section style="margin-top:12px" id="sec-phase4">
     <h2>Phase 4 · Join Probing/Merging, ARM64 SVE2 Delta-Executor, Batched Stage-1 Lexing, Format-16/17 Writer &amp; Live AVX-512 Silicon Tuning (4 / 4 Complete)</h2>
@@ -182,14 +277,14 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (Phase 1: 12/12 · Phase 2: 7/7 · Phase 3: 4/4 complete — 23 / 23 verified)",
+  updated: "2026-12-06 (Phases 1–9 complete — 45 / 45 verified across 5 silicon targets + live Cranelift AVX-512/SME2/AMX UKL JIT)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
-    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1 SME2/NEON (29/29 ukl_lanes) + Phase 2 A1-A7: newlines SME2 42.80 GB/s (1.65×) & CRLF NEON 35.88 GB/s (1.75×), UKL exec 40–121×, ukl_label insns/node gates" },
-    { name: "Apple M3 Max & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8) (9/9 matrix+wide_ops)" },
-    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1 SVE2 (28/28) + Phase 2 A2-A6: label_parents_sve2_w8 +30% over NEON (1.03–4.85× vs host), UKL exec SVE2 HISTCNT & scan 17–100×, simd8 SVE2 MATCH" },
-    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified AVX-512 wide_ops (EPYC 9R45), Phase 2 A1 rerail-simd (12/12 AVX2) & A2/A5 AVX2/AVX-512 compile (9/9 x86+wide_ops)" },
-    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests (incl. A7 relaxed_madd + relaxed_laneselect + relaxed_min/max), 20/20 wgsl_tests, wasm32-wasip1 check, 10/10 Explorer auto-detect bundle" }
+    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1–9: live 512-bit SME2 streaming-SVE2 UKL C JIT + SME2 ZA tile GEMM (148/148 rerail-ukl-vec), portable ukl_aot::hand (17/17), ukl_rust (9/9), and 0/0/0 steer rules" },
+    { name: "Apple M3 & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8), and Phase 9 live Cranelift AMX tile GEMM JIT (6/6 accel_jit_tests on Apple M3 & M1 Max)" },
+    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1–6 SVE2 + Phase 9 live label_leaves_sve2_w8, portable ukl_aot::hand (17/17 ukl_aot, 9/9 ukl_rust), and 6/6 accel_jit_tests (TileBackend::Simd128)" },
+    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified live 512-bit EVEX ZMM Cranelift JIT on AMD EPYC 9R45 (10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests incl. w=32 ZMM UKL JIT & TileBackend::Avx512Zmm, 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B)" },
+    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 check with with_scalar_predict warning cleared, 10/10 Explorer bundle" }
   ],
   items: [
     {
@@ -435,6 +530,241 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 4 (E5–E8) — Live AVX-512 Silicon Validation & Tuning, Setfix Join Probing/Merging, 383 ARM64 SVE2 Delta Kernels, Batched Stage-1 Lexing & Writer16/G17",
       summary: "Validated Phase 3 on live AMD EPYC 9R45 AVX-512 silicon (17/17 rerail-simd8 selecting Avx512, 139.00 GB/s = 2.64× on 64 KB f16::code_groups AVX-512VBMI, 6.25–6.61 GB/s AVX-512F keysort) and fixed real-silicon Zen 4/5 microcode bottlenecks: replaced microcoded vpgatherdd/vpscatterdd in ukl_lanes::x86::{avx512,avx2} with active-lane vptestmd/vmovmskps loops and routed x86_64 LABEL_PASSES_16 to label_parents_avx2_w8 first (~3.0× faster than w16 on EPYC 9R45: 165.1 vs 55.5 Mnodes/s). Delivered all 4 Phase 4 wins: (E5) branchless lower_bound_i64/upper_bound_i64/gallop_i64 + SIMD first_print in delta_core::order and inline Entry{lead,idx} ping-pong merge in setfix::runs::merged_keyed (M5 Max 1.3M-row hash_led_order_costs: led 51/29/90 → 31/23/66 ns, hashed 46/82/259 → 30/38/165 ns = 2.16× merge / 1.57× probe / 0.52 s → 0.21 s = 2.48× total wall; EPYC 9R45: led 28/46/121 ns, hashed 34/66/165 ns in 0.30 s); (E6) generated & wired all 383 ARM64 Linux SVE2 delta-executor kernels (delta_sve2, +265 SVE2 SIMD calls, 0 64-bit fallbacks; verified byte-exact checked-in test + 3/3 live Cortex-X925 SVE2 delta_device boot/r1/r2 execution tests); (E7) batched ASCII-128 Stage-1 lexing (AVX-512VBMI vpermi2b 33.85 GB/s on EPYC 9R45; NEON vqtbl4q_u8 5.32 GB/s on M5 Max, 2.05× faster than SME2 multi-mask) wired into rust_lean, ecma_lean, python_lean, and c_lean (all 4 suites pass on M5 Max + EPYC 9R45); (E8) hoisted writer16/g17 line cursor into registers + sparse presence zero-skip (47/47 f16 tests 2.41 s → 1.80 s; full 71.4 MB rust_costs 112.8 → 117–123 MB/s). Commits e442d371bc & fc792c6869."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 5 (E9–E13) & Branch Sync — Merged uglykl-design-and-documentation, SIMD Join Hashing/Gathers, 15/15 Lean Lexers, Native 64-bit AOT Preludes, Multi-Core Launch & Fused NodeSet Bitmaps",
+      summary: "Merged jeremybarnes/uglykl-design-and-documentation (632710c5d0, commit 6cd870bf0a) keeping both sides' invariants and regenerating all 5 CPU delta targets (0 64-bit lane fallbacks). Delivered all 5 Phase 5 items: (E9) interleaved [x,y] bulk key_mix_{slice,const,at_u16} across 512-bit SME2, 4x NEON, AVX-512BW (9 inst/8 keys), and AVX2 wired into join_site::mix_lanes* (EPYC 9R45 AVX-512BW: 14.05 Gkeys/s = 112.4 GB/s = 18.46× vs scalar; M5 Max SME2: 2.50 Gkeys/s = 2.19×) + ColRead::read_slice & batched Segs::gather/gather_mapped across all 7 At join forms; (E10) added hi_mask, u16 (9–16 masks), and UTF-8 continuation Stage-1 variants and wired all 11 remaining *_lean lexers (15/15 = 100% of lean lexers; 68/68 tests pass on ARM64 Linux & live EPYC 9R45 AVX-512VBMI); (E11) upgraded all 17 AOT preludes with deduplicated add64 (5,495 sites), AVX-512 __mmask16 vadd64/vsub64/vmul64/vlt64/veq64 + scalar-count shifts, fused single-widening-multiply mul64 on NEON/AVX2/AVX-512/WASM, and zero-instruction c==0/32 shifts — live EPYC 9R45 label_parents AVX-512 w16 jumped 3.56× (55.5 → 197.2 Mnodes/s on records, beating AVX2 w8 158.6 Mnodes/s); (E12) parallelized standalone ukl_rust::launch across CPU cores for large grids (groups >= 256); (E13) single-pass fused SME2/AVX-512VPOPCNTDQ/AVX2/NEON bitmap_{and,andnot,or}_popcnt_u64 + runtime x86_64 pclmulqdq prefix_xor wired into node_space::NodeSet (EPYC 9R45 AVX-512VPOPCNTDQ: 126.62 GB/s = 2.17× vs 2-pass; M5 Max SME2: 26.21 GB/s = 1.34×). Verified 328/328 10-crate nextest gate + delta_device on Cortex-X925 SVE2, 3/3 live AVX-512 delta_device + 30/30 ukl_lanes on EPYC 9R45, 28/28 prefilter + 5/5 node_space on M5 Max, and wasm32-wasip1 check. Commits 6cd870bf0a, c7c01895b4, 8ae5299569."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 6 (E14–E15) — SIMD IntCol Bit-Unpacking, Runtime AVX-512/AVX2 first_print, Zero-GPR LEB128 Varint Delta Decoding & AVX-512 Label Dispatch",
+      summary: "Delivered both Phase 6 items: (E14) added no_std CPUID+XGETBV runtime AVX2/AVX-512F/BW dispatch in delta_core, SIMD unpack_bits across byte-aligned (8/16/32/64b), 4-per-load (1..=14b), 2-per-load (15..=28b), and single-load (29..=57b) widths exploiting the sealed IntCol spare-word invariant (M5 Max NEON: 8b 5.07 Gvals/s = 8.04×, 12b 4.64 Gvals/s = 7.17×, 16b 7.24 Gvals/s = 14.02×, 20b 3.74 Gvals/s = 5.57×, 32b 9.45 Gvals/s = 37.47×; live AMD EPYC 9R45 AVX-512F: 8b 10.63 Gvals/s = 13.45×, 12b 5.06 Gvals/s = 9.42×, 16b 10.26 Gvals/s = 18.40×, 20b 8.35 Gvals/s = 7.60×, 32b 21.83 Gvals/s = 19.92×; 41/41 rerail-delta-core PASS with 0 warnings) + runtime 64B AVX-512BW / 32B AVX2 first_print in delta_core::order; (E15) added no_std zero-GPR-transfer tree-carried SIMD LEB128 varint delta decoder decode_varint_deltas_u32 (NEON & AVX2 16-byte fast-path with safe-block overflow/bounds elision) in ukl_lanes::wide_ops, wired into prefilter/{terms,sets} (28/28 PASS), and flipped x86_64 LABEL_PASSES_16 back to AVX-512 w16 first following E11's 3.56× speedup (M5 Max NEON: 2.40 Gvals/s = 2.18× mixed-5.4%, 5.39 Gvals/s = 2.57× dense-1B; live EPYC 9R45 AVX2: 2.49 Gvals/s = 2.30× mixed-5.4%, 8.54 Gvals/s = 5.17× dense-1B). Commit 0581e7500d."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 7 (E16–E19) — End-to-End Profiling & Top Real-World Engine Hotspots (TextNeedle, Stack-Chunked Run Prints, Prefetched RowSet/Counts & SIMD Program-Image Lookup)",
+      summary: "Built identical --profile profiling rerail-engine binaries for pre-SIMD baseline (632710c5d0) vs HEAD and profiled real multi-language corpus runs (Rust-33 450 files / 3.43M nodes, JS-123 122 rules, Python-546 544 rules) via macOS sample. Delivered 4 profile-guided fixes verified end-to-end with 100% byte-exact output parity: (E16) reusable lazy TextNeedle in doc_index/syntax/made eliminating the 11.3% JS-123 memmem::Finder::new hotspot (JS-123 wait 3.62s → 2.69s = 1.35×, user CPU −9.1%, PMC instructions −13.35 G / −6.3%, PMC cycles −6.2%); (E17) zero-alloc 2048-row stack-chunked RowData::values print reads + 2-element tie fast-swap in setfix::runs::Index::{run_of,run_led}; (E18) 8-ahead software-prefetched RowSet::{insert_tagged,reserve} + unchecked place_raw/find_hashed and 8-ahead prefetched Counts::{add_batch_ones,grow} eliminating Counts::add (1.2%) & RowSet::place (1.5%) from Rust-33 top 20 (Rust-33 PMC instructions −7.06 G); (E19) NEON/SSE2 7-slot simultaneous bucket tag compare in program_image::strings::find_in + single-pass Version::rel_name (Python-546 wall 12.00s → 10.62s = 1.13×, user CPU −4.4%, prepare 1.94s → 1.33s = 1.46×; rel_name 1.7% → 1.0% on JS, 1.3% → 0.9% on Python). Commit 3ac81ef33d."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 8 (R1–R2) — Rerail Steer Policies Eliminating All Raw NEON / ISA SIMD & 128-bit Lane Overspecialization",
+      summary: "Authored two .rerail policies with embedded .test fixtures (and zero comment opt-outs) in docs/rule-syntax/packs/rerail-engine/ and ran them over the entire checkout with rerail-engine: engine-no-raw-neon-or-arch-simd caught 421 raw NEON/SSE/AVX/CPUID sites across 9 files, and engine-no-128bit-simd-lanes caught 40 hardcoded 128-bit lane sites across 5 files. Promoted prefix_xor_u64, first_byte_eq_or_ne, and unpack_bits_i64 into rerail_ukl_lanes::wide_ops and added vectorized 64-lane Mask::from_bitmask, lookup_table16, and wide aliases (i8x64, u16x16) to rerail_simd. Migrated every flagged crate (delta_core, program_image, node_space, compiler/block, compiler/strata + python_aot/tier1, json_lean, reads, tape_format, tape_lab) to generic SIMD shapes, driving both rules to 0 findings, promoted both to .mode steer, and verified on ARM64 M5 Max, x86-64 Linux, and wasm32-wasip1."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R3–R6) — Comprehensive Generic-SIMD Sweep, Vendored Cranelift AVX-512 / SME2 / AMX JIT, Widened JIT Callers & Multi-ISA label_leaves",
+      summary: "Completed the full secondary sweep and end-to-end wide/accelerator JIT path: (R3) generalized rerail-simd8 (slice/mask/lib) to 64B chunks, rerail-reads::bytes to lane-generic Bytes<N>, and rerail-simd::chunks::x86::cast to generic widths, narrowed .rerail exclusions to simd8/src/lib.rs only, and added engine-no-128bit-clif-vectors (798803b5d6); (R4) extended vendored cranelift-0.125.4 with full 512-bit EVEX L512 ZMM support (wide512.rs, wide_vectors_512, 64B spills/moves/callee-saves, split_wide_512 with AVX-512 sub-feature awareness) plus 22 AArch64 SME2 & Apple AMX CLIF opcodes/encodings/lowerings, verified live on Apple M5 Max SME2 (4/4 accel_jit_tests), Apple M1 Max AMX (4/4 accel_jit_tests), and x86-64 Linux (10/10 wide_tests incl. EVEX L512 codegen) (9e9ef30fc8); (R5) widened ukl_vec::cl and ukl_vec::jit (JitVec, 48→5 CLIF 128-bit findings) to 128/256/512 bits and generalized compiler::native_cpu_block::bitmask by lane_count() (144/144 ukl_vec PASS on x86-64 AVX2) (7b8e41d53c); (R6) rewrote ukl_aot::hand with portable rerail-simd (0 raw NEON intrinsics, unlocked for ARM64/x86-64/WASM), generated & wired multi-ISA label_leaves (sve2_w8, avx2_w8, avx512_w16, wasm_w8), tightened steer rules to enforce ukl_aot/src/hand.rs (0/0 findings), and verified across M5 Max (17/17 + 9/9), x86-64 Linux AVX2 (7/7 + 9/9), Cortex-X925 SVE2 (17/17 + 9/9), and wasm32-wasip1 (1b312b3be7)."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R7) — End-to-End SME2 Streaming-SVE2 & Multi-Accelerator Tile GEMM JIT + Live AMD EPYC 9R45 AVX-512 Execution & A/B Benchmarks",
+      summary: "Wired Cranelift's SME2, AMX, and 512-bit EVEX ZMM opcodes end-to-end into ukl_vec::cl and verified live across all 5 silicon targets: (1) added 5 streaming-SVE2 opcodes (sme_mul_z32, sme_fadd_z32, sme_fsub_z32, sme_fmul_z32, sme_dup_z32) to vendored Cranelift, wired automatic w=16 streaming-SVE2 lowering into ukl_vec::cl for eligible UKL C kernels (smstart sm..smstop sm with partial tail on NEON), and fixed a pre-existing partial-chunk masking bug where non-full kernel chunks bypassed lane masking; (2) added ukl_vec::cl_tile (cl::tile) unified 16×16×K f32 tile GEMM JIT dispatching across SME2 ZA (fmopa), Apple AMX (FMA32), AVX-512 ZMM (vmovdqu64+vfmadd213ps), AVX2 YMM, and SIMD128; (3) fixed 512-bit vconst32/vconst64 and wide_vectors flags in ukl_vec::cl (e5b5d63797) and verified live on AMD EPYC 9R45 AVX-512: 10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests (w=32 2×512-bit ZMM + TileBackend::Avx512Zmm), 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B (load avg 3.65, 50 runs: label_parents records 360.4 vs 322.2 Mnodes/s = +11.9%, random 166.1 vs 131.1 Mnodes/s = +26.7%; label_leaves records 41.6 vs 64.8 Mnodes/s showing gather/scatter-heavy tree walks favor w=8); (4) verified 148/148 rerail-ukl-vec on Apple M5 Max SME2, 6/6 accel_jit_tests on Apple M3 & M1 Max AMX, 6/6 on Cortex-X925 ARM64 Linux, and cleared the wasm32 with_scalar_predict warning (6fcc3ba3c5). Audited all 74 compiler CLIF 128-bit sites (Opcode::Swizzle/Shuffle/NEON addp/short-string bounds)."
+    },
+    {
+      date: "2026-12-06",
+      item: "Phase 9 (R8) — SIMD Gather/Scatter Prelude Overhaul, Portable UKL Compiler Hints & Reshaped label_leaves (3.22× on AMD EPYC 9R45 AVX-512)",
+      summary: "Resolved the scatter/gather bottleneck on wide CPU SIMD at both the compiler/prelude layer and the kernel-shape layer: (1) upgraded ukl_lanes & rs.rs preludes with register-zipped addrs() (vzip_addrs_u64 on AVX-512/AVX2 and NEON zip re-exports on SVE2), 4-op uniform-pointer fast paths (all_eq_w in lda_*/ldaf_*), non-STLF register packing (vpack16_u32/vpack8_u32 in 32-bit and 64-bit ld_*/ldj_*), and unrolled full-mask gather_u32/scatter_u32 — lifting label_leaves_avx512_w16 by +59.1% (41.6→66.2 Mnodes/s) with zero kernel edits; (2) added three portable UKL compiler hints end-to-end across ukl/backend.h, ukl_vec SSA, AOT Rust, Cranelift JIT, and WASM: UKL_UNROLL_2/UKL_UNROLL_4 (SSA uniform-loop unrolling for gather/scatter MLP), ukl_prefetch (software L1 prefetch), and ukl_lanes_all_equal/ukl_lanes_first (chunk-local uniformity specialization without cross-chunk sync); (3) reshaped label_leaves in label_passes.uglykl using those hints (uniform-document specialization, decoupled 8×4B format-16 code-number loads + prefetch, single 8B stride-24 DeviceCode header load via ld_u64, inverted uniform-op loops with UKL_UNROLL_4, contiguous vector stores into leaves) and regenerated all 6 checked-in targets. Live AMD EPYC 9R45 A/B (records 7M nodes, 50 runs, load avg 4.63): label_leaves_avx512_w16 41.6→66.2→134.0 Mnodes/s (3.22×; 1,897.7 Mnodes/s on code-table tests alone = 1.42× over AVX2's 1,335.7 Mnodes/s), label_leaves_avx2_w8 64.8→135.5 Mnodes/s (2.09×), label_parents_avx512_w16 360.4→399.3→503.8 Mnodes/s (1.40×), label_parents_avx2_w8 322.2→342.3→498.1 Mnodes/s (1.55×); Apple M5 Max label_leaves_w8 73.5 Mnodes/s all / 680.1 Mnodes/s codes-only (load avg 43.65). Verified parity across M5 Max, AMD EPYC 9R45, Cortex-X925 SVE2, wasm32-wasip1, and 0/0 steer rules."
+    }
+  ],
+  phase9: [
+    {
+      id: "R3", tier: 1, status: "done", archs: ["rust", "x86", "web"],
+      title: "Deep sweep Bucket 1: generalize rerail-simd8, rerail-reads::bytes & rerail-simd::chunks::x86::cast + add CLIF 128-bit log rule",
+      desc: "Replaced hardcoded 16B assumptions across rerail-simd8 (slice/mask), rerail-reads::bytes, and rerail-simd::chunks::x86::cast with generic lane-count / 64-byte SIMD shapes; tightened both steer rules to exclude only simd8/src/lib.rs instead of all of simd8/**; and added engine-no-128bit-clif-vectors (.mode log) to track hardcoded 128-bit Cranelift IR vector types across JIT emitters.",
+      targets: ["rerail-simd8", "rerail-reads", "rerail-simd", "docs/rule-syntax"],
+      before: "Entire simd8/** excluded from steer rules; reads::bytes & chunks::x86::cast hardcoded 128-bit lanes; no CLIF vector-width tracking",
+      after: "Only simd8/src/lib.rs excluded; 0/0 steer findings; engine-no-128bit-clif-vectors tracking JIT emitters",
+      speedup: "35/35 SIMD/reads tests on M5 Max & x86-64 Linux + wasm32-wasip1 clean",
+      tests: "rerail-simd (12/12) + rerail-simd8 (17/17) + rerail-reads (6/6) + check_engine_rules.py", commit: "798803b5d6"
+    },
+    {
+      id: "R4", tier: 1, status: "done", archs: ["sme2", "amx", "x86"],
+      title: "Vendored Cranelift AVX-512 (512-bit EVEX ZMM), AArch64 SME2 & Apple AMX opcodes with live hardware JIT verification",
+      desc: "Added full 512-bit ZMM EVEX L512 codegen (wide512.rs, wide_vectors_512, 64B spills/reloads/moves/callee-saves, ty_vec512, priority-50 x64 lower.isle rules, split_wide_512 with AVX-512 DQ/BITALG/VPOPCNTDQ awareness) and 22 AArch64 SME2 & Apple AMX CLIF opcodes (smstart/smstop clobbering v0..v31, zero_za, rdsvl, ptrue/whilelt, ld1w/st1w, fmopa/smopa/bmopa, za32 read/write, streaming Z ALU, AMX set/clr with 3 architectural NOPs + amx_op, sysctl FEAT_SME2 host detection).",
+      targets: ["vendor/cranelift-codegen", "vendor/cranelift-assembler-x64", "vendor/cranelift-native", "ukl_vec::jit"],
+      before: "Cranelift JIT topped out at 256-bit AVX2 on x86-64 and 128-bit NEON on AArch64 (no 512-bit ZMM, SME2, or AMX path)",
+      after: "Live SME2 JIT on Apple M5 Max (rdsvl, Z ALU, FMOPA 16×16 matmul), live AMX JIT on Apple M1 Max (FMA32 16×16), 512-bit EVEX L512 codegen on x86-64",
+      speedup: "End-to-end JIT viability for AVX-512 ZMM, Apple SME2, and Apple AMX",
+      tests: "4/4 accel_jit_tests on M5 Max (SME2) & M1 Max (AMX) + 10/10 wide_tests on x86-64 Linux", commit: "9e9ef30fc8"
+    },
+    {
+      id: "R5", tier: 1, status: "done", archs: ["x86", "rust"],
+      title: "Widen Cranelift JIT callers (ukl_vec::cl, ukl_vec::jit, compiler::native_cpu_block::bitmask) to 128 / 256 / 512 bits",
+      desc: "Extended ukl_vec::cl::Regs & pressure to 128/256/512 bits (recursive narrow_parts/widen_parts, horizontal reductions, load_lanes, AVX-512 vpsravq shifts), replaced 43 hardcoded 128-bit sites in ukl_vec::jit with width-parameterized JitVec (tag UKLJIT02), and generalized compiler::native_cpu_block::bitmask to derive mask width and offset from lane_count() (16/32/64).",
+      targets: ["ukl_vec::cl", "ukl_vec::jit", "ukl_vec::pressure", "compiler::native_cpu_block"],
+      before: "161 CLIF_128_VEC findings (ukl_vec::jit alone had 48 hardcoded 128-bit sites); compiler bitmask assumed 16B lanes",
+      after: "119 CLIF_128_VEC findings (ukl_vec::jit 48 → 5); JIT emits 128/256/512-bit vectors dynamically by host width",
+      speedup: "−42 hardcoded 128-bit JIT sites · 144/144 ukl_vec PASS running 256-bit AVX2 JIT on x86-64",
+      tests: "144/144 rerail-ukl-vec on x86-64 Linux (AVX2) + 5/5 on M5 Max + compiler check", commit: "7b8e41d53c"
+    },
+    {
+      id: "R6", tier: 1, status: "done", archs: ["rust", "aot", "sve2", "x86", "web"],
+      title: "Portable rerail-simd ukl_aot::hand, multi-ISA label_leaves (SVE2/AVX2/AVX-512/WASM) & tightened steer rules",
+      desc: "Replaced all 90 raw NEON intrinsics in ukl_aot/src/hand.rs with portable rerail-simd (Simd<u32,8>, Simd<u64,8>, Simd<u8,64/32>::swizzle_dyn) and removed its aarch64-only gate; generated & wired label_leaves_sve2_w8, label_leaves_avx2_w8, and label_leaves_avx512_w16 in rerail-ukl-rust (matching label_parents); narrowed both steer rules to exclude only generated ukl_aot/src/*_w{8,32}.rs; fixed wasm32 warning in wide_ops.",
+      targets: ["ukl_aot::hand", "ukl_rust::label_leaves_*", "ukl_vec::tests", "docs/rule-syntax"],
+      before: "ukl_aot::hand was aarch64-only raw NEON (excluded from steer rules); label_leaves lacked SVE2/AVX2/AVX-512 variants",
+      after: "0 raw NEON in hand.rs (enforced by steer rules at 0/0); full multi-ISA label_leaves dispatch across ARM64, x86-64 & WASM",
+      speedup: "Portable hand.rs verified on ARM64, x86-64 AVX2 & SVE2 · live SVE2 label_leaves verified on Cortex-X925",
+      tests: "M5 Max (17/17+9/9), x86-64 Linux (7/7+9/9), Cortex-X925 SVE2 (17/17+9/9), wasm32-wasip1, 0/0 steer rules", commit: "1b312b3be7"
+    },
+    {
+      id: "R7", tier: 1, status: "done", archs: ["sme2", "amx", "x86", "web"],
+      title: "End-to-end SME2 streaming-SVE2 & multi-accelerator tile GEMM in ukl_vec::cl + live AMD EPYC 9R45 AVX-512 A/B",
+      desc: "Added 5 streaming-SVE2 opcodes to vendored Cranelift and wired automatic 512-bit SME2 streaming-SVE2 lowering (w=16) plus unified 16×16×K f32 tile GEMM JIT (cl_tile: SME2 ZA / Apple AMX / AVX-512 ZMM / AVX2 YMM / SIMD128) into ukl_vec::cl; fixed 512-bit vconst32/vconst64 and partial-tail lane masking in cl.rs; gated wasm32 with_scalar_predict; unlocked cross-ISA label_bench and audited all 74 compiler CLIF 128-bit sites.",
+      targets: ["ukl_vec::cl", "ukl_vec::cl_tile", "vendor/cranelift-codegen", "ukl_rust", "label_bench"],
+      before: "SME2/AMX opcodes only exercised in standalone CLIF unit tests; 512-bit vconst fell back to 128-bit; label_bench aarch64-only",
+      after: "Live 512-bit SME2 & AVX-512 UKL C JIT + 5-backend tile GEMM verified across M5 Max, M3/M1 Max, EPYC 9R45, and Cortex-X925",
+      speedup: "EPYC 9R45 label_parents AVX-512 w16 vs AVX2 w8: +11.9% records (360.4 vs 322.2 Mnodes/s), +26.7% random (166.1 vs 131.1 Mnodes/s)",
+      tests: "M5 Max (148/148), M3/M1 Max (6/6 AMX), EPYC 9R45 (151/151+2/2+delta+forest), Cortex-X925 (6/6), wasm32, 0/0/0 steer", commit: "e5b5d63797 + 6fcc3ba3c5"
+    },
+    {
+      id: "R8", tier: 1, status: "done", archs: ["x86", "sve2", "rust", "aot", "web"],
+      title: "Gather/scatter prelude overhaul, portable UKL compiler hints (UNROLL/prefetch/uniform) & reshaped label_leaves",
+      desc: "Replaced scalar addrs() and STLF-stalled gather packing across AVX-512/AVX2/SVE2 with SIMD-zipped vzip_addrs_u64, uniform-pointer all_eq_w fast paths, non-STLF vpack16_u32/vpack8_u32 (32b & 64b), and unrolled full-mask gather_u32/scatter_u32; added UKL_UNROLL_2/UKL_UNROLL_4 (SSA uniform-loop unrolling), ukl_prefetch, and ukl_lanes_all_equal/ukl_lanes_first end-to-end across ukl_vec; reshaped label_leaves (uniform-doc specialization, decoupled 8×4B f16 code loads + 8B stride-24 DeviceCode header gather, hoisted uniform-op loops) and regenerated all 6 targets.",
+      targets: ["ukl_lanes", "ukl_vec", "ukl/backend.h", "label_passes.uglykl", "ukl_rust::label_leaves_*", "ukl_aot"],
+      before: "EPYC 9R45 label_leaves_avx512_w16 41.6 Mnodes/s (slower than AVX2 64.8); label_parents_avx512_w16 360.4 Mnodes/s",
+      after: "EPYC 9R45 label_leaves_avx512_w16 134.0 Mnodes/s (1,897.7 codes-only = 1.42× AVX2); label_parents_avx512_w16 503.8 Mnodes/s",
+      speedup: "3.22× label_leaves AVX-512 (+59.1% prelude-only → 3.22× reshaped) · 2.09× AVX2 · 1.40×–1.55× label_parents",
+      tests: "EPYC 9R45 (31+9+7+1), M5 Max (31+9+17), Cortex-X925 SVE2 (31+9+17), wasm32-wasip1, 0/0 steer rules", commit: "phase9-r8"
+    }
+  ],
+  phase8: [
+    {
+      id: "R1", tier: 1, status: "done", archs: ["rust", "aot", "x86", "web"],
+      title: "Rerail steer rule engine-no-raw-neon-or-arch-simd + full migration of all 9 non-backend files",
+      desc: "Created engine-no-raw-neon-or-arch-simd.rerail flagging raw core/std::arch SIMD imports, NEON/SSE/AVX/WASM intrinsics, CPUID calls, and raw vector types outside the 6 SIMD backend crates (allowing scalar _rdtsc & _mm_prefetch). Promoted prefix_xor_u64, first_byte_eq_or_ne, and unpack_bits_i64 into rerail_ukl_lanes::wide_ops and replaced all raw arch code in delta_core/{col,order,flat/encode}, program_image/strings, node_space/chunked, compiler/block, json_lean/{stage1,stage2}, and tape_lab/access (also removing delta_core's AtomicU8 CPUID cache).",
+      targets: ["docs/rule-syntax", "delta_core", "program_image", "json_lean", "compiler", "node_space", "tape_lab"],
+      before: "421 RAW_ARCH_SIMD findings across 9 non-backend Rust files (delta_core 220, json_lean 142, program_image 37, tape_lab 9, compiler 7, node_space 6)",
+      after: "0 RAW_ARCH_SIMD findings across the entire checkout (.mode steer enforced in check_engine_rules.py)",
+      speedup: "421 → 0 findings · portable across NEON, SME2, AVX2, AVX-512, SVE2 & WASM",
+      tests: "ARM64 M5 Max (41/41 delta_core, 2/2 json_lean vs C++ simdjson) + x86-64 Linux + wasm32-wasip1", commit: "steer"
+    },
+    {
+      id: "R2", tier: 1, status: "done", archs: ["rust", "aot", "x86", "web"],
+      title: "Rerail steer rule engine-no-128bit-simd-lanes + full migration of all 5 files to wide/generic SIMD shapes",
+      desc: "Created engine-no-128bit-simd-lanes.rerail flagging Simd<u8,16>/Simd<i8,16>/Simd<u32,4>/Simd<i64,2>, u8x16/u16x8/u32x4/i64x2, and raw 128-bit ISA types outside backend crates. Upgraded compiler/strata (+ python_aot/tier1) from [Simd<i8,16>;4] to single-vector Simd<i8,64> (collapsing count_block & count_run), json_lean from [uint8x16_t;4] to u8x64/u8x32, reads::bytes to lane-count-generic Bytes<N> (+ 64-byte B64 line scan in reads::tape), tape_format::pass_window17 from u16x8/u32x8 to u16x16/u32x16, and program_image::match_tags_7 to u32x8.",
+      targets: ["docs/rule-syntax", "compiler::strata", "python_aot", "reads", "tape_format", "json_lean"],
+      before: "40 SIMD_128_LANES findings across 5 files (json_lean 20, reads 16, python_aot 2, program_image 1, tape_format 1)",
+      after: "0 SIMD_128_LANES findings across the entire checkout (.mode steer enforced in check_engine_rules.py)",
+      speedup: "40 → 0 findings · full 256/512-bit vectorization on AVX2/AVX-512 & cleaner 64-lane codegen",
+      tests: "python_parser (11/11 strata + rust_is_current) + 12/12 rerail-simd + 6/6 rerail-reads + wasm32-wasip1", commit: "steer"
+    }
+  ],
+  phase7: [
+    {
+      id: "E16", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "Reusable lazy TextNeedle across DocIndex, Batch::text_matches, Projected::text_rows_of & made::keys_with_texts",
+      desc: "Replaced per-document memchr::memmem::find / Finder::new construction with a lazy TextNeedle (0 setup for 1–2B needles via memchr::memchr, bounded 32B prefix Finder with linear-time collision fallback for long literals) hoisted across all documents and passing first_hit directly into text_rows_of_with.",
+      targets: ["tape_format::doc_index", "facts::vtab::syntax", "NEON", "AVX2/SSE2"],
+      before: "JS-123 active CPU: 11.3% (1,490 samples) in twoway::Finder::new + FinderBuilder::build_forward_with_ranker; wait 3.62s, 213.25 G insns, 60.05 G cyc",
+      after: "Finder::new dropped to 0% in top 20; JS-123 wait 2.69s, user CPU 13.75s → 12.49s, 199.90 G insns, 56.33 G cyc (byte-exact 19.93 MB output)",
+      speedup: "1.35× JS-123 eval wait · −9.1% user CPU · −13.35 G insns · −6.2% cycles",
+      tests: "doc_index:: (M5 Max & x86-64 Linux) + JS-123/Rust-33/Python-546 E2E parity", commit: "3ac81ef33d"
+    },
+    {
+      id: "E17", tier: 2, status: "done", archs: ["rust"],
+      title: "Zero-alloc stack-chunked RowData::values print hashing & 2-element tie fast-swap in setfix::runs",
+      desc: "Vectorized single-column print hashing in Index::run_of via 2048-row stack chunks calling RowData::values (hitting SIMD IntCol::unpack_bits with zero heap allocation), reused the already-loaded head[0] column in Index::run_led for single-column prints, and added a branchless 2-element tie fast-swap.",
+      targets: ["setfix::runs", "delta_core::col"],
+      before: "Per-row data.value() dispatch for prints in run_of/run_led; Vec pairs alloc+sort on 2-row ties",
+      after: "Zero-alloc bulk SIMD column reads for prints; Rust-33 PMC instructions 511.28 G → 504.22 G (−7.06 G)",
+      speedup: "−7.06 G instructions on Rust-33 (3.43M AST nodes, byte-exact 95.90 MB output)",
+      tests: "21/21 rerail-setfix runs:: + Rust-33 E2E parity", commit: "3ac81ef33d"
+    },
+    {
+      id: "E18", tier: 1, status: "done", archs: ["rust"],
+      title: "8-ahead software-prefetched RowSet::{insert_tagged,reserve} & Counts::{add_batch_ones,grow} in setfix",
+      desc: "Added 8-ahead software prefetch pipelines and unchecked masked probes (place_raw, find_hashed) to RowSet::insert_tagged and RowSet::reserve, plus batched 64-key 8-ahead prefetched Counts::add_batch_ones and prefetch-ring Counts::grow (preserving the 12B/slot block memory layout).",
+      targets: ["setfix::keys::RowSet", "setfix::Counts", "M5 Max", "x86-64"],
+      before: "Rust-33 active CPU: RowSet::place 1.5%, RowSet::reserve 0.9%, Counts::add 1.2% (3.6% combined)",
+      after: "RowSet::place & Counts::add eliminated from Rust-33 top 20; Rust-33 median user CPU 29.10s → 28.84s, −7.06 G insns",
+      speedup: "RowSet::place & Counts::add removed from top 20 hotspots on 3.43M-node Rust corpus",
+      tests: "3/3 rerail-setfix keys:: + 4/4 histogram/counts tests + Rust-33 E2E parity", commit: "3ac81ef33d"
+    },
+    {
+      id: "E19", tier: 2, status: "done", archs: ["rust", "x86"],
+      title: "SIMD 7-slot bucket tag scan in program_image::strings::find_in + single-pass Version::rel_name",
+      desc: "Vectorized 64B bucket tag matching across all 7 slots simultaneously via NEON vuzp2q_u32+vceqq_u32 (aarch64) and SSE2 _mm_shuffle_ps+_mm_cmpeq_epi32+_mm_movemask_ps (x86-64), and fused Version::rel_name into a single Down stack traversal.",
+      targets: ["program_image::strings", "program_image::version", "NEON", "SSE2"],
+      before: "JS-123: rel_name 1.7%; Python-546: rel_name 1.3%, find_in 1.2%, wall 12.00s, user 21.92s, prepare 1.94s",
+      after: "JS-123: rel_name 1.0%; Python-546: rel_name 0.9%, find_in 0.9%, wall 10.62s, user 20.95s, prepare 1.33s",
+      speedup: "1.13× Python-546 wall (−11.5%) · 1.46× prepare · −4.4% user CPU",
+      tests: "rerail-program-image (M5 Max & x86-64 Linux) + JS-123 & Python-546 E2E parity", commit: "3ac81ef33d"
+    }
+  ],
+  phase6: [
+    {
+      id: "E14", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "SIMD sealed IntCol bit-unpacking (NEON, runtime AVX-512F & AVX2) + runtime AVX-512BW/AVX2 first_print",
+      desc: "Added zero-dependency no_std x86-64 CPUID+XGETBV cached feature detection in delta_core::col::cpu and vectorized unpack_bits across 8/16/32/64b widening, 4-values/load (1..=14b), 2-values/load (15..=28b), and single-load (29..=57b) paths exploiting the sealed IntCol spare-word invariant. Upgraded delta_core::order::first_print on x86_64 from compile-time AVX2 to runtime 64B AVX-512BW / 32B AVX2.",
+      targets: ["delta_core::col", "delta_core::order", "NEON", "AVX-512F/BW", "AVX2"],
+      before: "Scalar bit-by-bit unpack_bits loop (~0.25–1.10 Gvals/s); first_print fell back to scalar on standard x86_64 builds without -C target-feature=+avx2",
+      after: "M5 Max NEON: 8b 5.07 · 12b 4.64 · 16b 7.24 · 20b 3.74 · 32b 9.45 Gvals/s; EPYC 9R45 AVX-512F: 8b 10.63 · 12b 5.06 · 16b 10.26 · 20b 8.35 · 32b 21.83 Gvals/s",
+      speedup: "5.57×–37.47× on M5 Max NEON · 7.60×–19.92× on AMD EPYC 9R45 AVX-512F",
+      tests: "41/41 rerail-delta-core (M5 Max & EPYC 9R45, 0 warnings) + rerail-blocks col::", commit: "0581e7500d"
+    },
+    {
+      id: "E15", tier: 1, status: "done", archs: ["rust", "aot", "x86"],
+      title: "Zero-GPR SIMD LEB128 varint delta decoding in prefilter/{terms,sets} + x86_64 AVX-512 w16 label_parents dispatch",
+      desc: "Implemented no_std decode_varint_deltas_u32 in ukl_lanes::wide_ops using a tree-carried NEON & AVX2 16-byte SIMD prefix-sum loop with safe-block overflow/bounds elision (zero FP↔GPR round-trips inside 16B runs) and wired it into prefilter/terms.rs & prefilter/sets.rs. Flipped x86_64 LABEL_PASSES_16 in ukl_rust back to AVX-512 w16 first now that E11 made it 3.56× faster than before (beating AVX2 w8).",
+      targets: ["ukl_lanes::wide_ops", "rerail-prefilter", "ukl_rust", "NEON", "AVX2", "AVX-512"],
+      before: "Scalar byte-by-byte LEB128 varint+prefix-sum decode (~1.08–2.09 Gvals/s); x86_64 LABEL_PASSES_16 still prioritized AVX2 w8",
+      after: "EPYC 9R45 AVX2: 2.49 Gvals/s mixed-5.4%, 8.54 Gvals/s dense-1B; M5 Max NEON: 2.40 Gvals/s mixed-5.4%, 5.39 Gvals/s dense-1B; AVX-512 w16 primary on x86_64",
+      speedup: "5.17× dense / 2.30× mixed on EPYC 9R45 · 2.57× dense / 2.18× mixed on M5 Max",
+      tests: "30/30 ukl-lanes (M5 Max & EPYC 9R45) + 28/28 rerail-prefilter + 9/9 ukl-rust", commit: "0581e7500d"
+    }
+  ],
+  phase5: [
+    {
+      id: "E9", tier: 1, status: "done", archs: ["rust", "sme2", "x86"],
+      title: "SIMD join hashing (interleaved SME2 / NEON / AVX-512BW / AVX2 key_mix) & batched column gathers across all 7 At probe forms",
+      desc: "Replaced portable 8-lane core::simd key_mix in join_site::mix_lanes* with interleaved [x,y] 32-bit-multiply bulk key_mix_{slice,const_slice,at_u16_slice} (9 instructions per 8 keys on AVX-512BW & 512-bit SME2, 4x-unrolled NEON, AVX2). Added ColRead::read_slice, Segs::gather/gather_mapped, and overrode At::gather on all 7 probe forms (GroupRead, ByValueRead, KeyLedSearch/Merge/Ranged/Runs, HashLedSearch).",
+      targets: ["join_site", "delta_core::rows", "ukl_lanes::wide_ops", "SME2", "AVX-512BW"],
+      before: "1024-key mix_lanes: EPYC 9R45 scalar 0.76 Gkeys/s (SSE2 fallback in standard x86_64 build); M5 Max scalar 1.14 Gkeys/s; per-row Segs::get in all 7 At impls",
+      after: "EPYC 9R45 AVX-512BW: 14.05 Gkeys/s (112.4 GB/s); M5 Max SME2: 2.50 Gkeys/s (20.0 GB/s); batched ColRead::gather & read_slice across all 7 forms",
+      speedup: "18.46× on EPYC 9R45 AVX-512BW · 2.19× on M5 Max SME2 · chunk/sealed dispatch amortized",
+      tests: "30/30 ukl-lanes + 40/40 delta_core + join_site + 328/328 nextest gate", commit: "c7c01895b4"
+    },
+    {
+      id: "E10", tier: 1, status: "done", archs: ["rust", "x86"],
+      title: "Batched Stage-1 lexing wired into all 11 remaining *_lean lexers (15 / 15 = 100% coverage across all languages)",
+      desc: "Extended wide_ops & rerail-simd8::slice with try_stage1_ascii128_masks_hi (non-ASCII hi_mask for SQL), try_stage1_ascii128_masks_u16 (9–16 masks in one source load for HTML=9 & Vue=13), and try_stage1_ascii128_masks_utf8_cont (0x80..0xC0 for Markdown), wiring csharp, css, go, html, java, kotlin, markdown_inline, markdown, php, sql, and vue.",
+      targets: ["11 *_lean crates", "rerail-simd8", "AVX-512VBMI", "NEON vqtbl4q"],
+      before: "Only 4 of 15 *_lean lexers (rust, ecma, python, c) used single-pass LUT Stage-1",
+      after: "15 / 15 (100%) of *_lean lexers automatically run 32–34 GB/s AVX-512VBMI and 5.3–7.2 GB/s NEON vqtbl4q_u8 Stage-1",
+      speedup: "100% language lexer coverage on AVX-512VBMI & ARM64 NEON",
+      tests: "All 11 newly wired lexer suites (68/68 tests) PASS on both ARM64 Linux & live EPYC 9R45 AVX-512", commit: "c7c01895b4"
+    },
+    {
+      id: "E11", tier: 1, status: "done", archs: ["aot", "x86", "sve2", "web"],
+      title: "Native 64-bit SIMD in all 17 AOT Rust preludes (__mmask16 add64/sub64/lt64/eq64, fused mul64, zero-op c=0/32 shifts)",
+      desc: "Upgraded ukl_vec::rs & ukl_lanes and regenerated all 17 preludes (NEON/SVE2/AVX2/AVX-512/WASM): deduplicated add64 (5,495 sites), AVX-512 __mmask16 vadd64_pair/vsub64_pair/vlt64*/veq64 + single-instruction scalar-count shifts, fused single-widening-multiply mul64 (NEON/AVX2/AVX-512/WASM), and zero-instruction c==0/32 moves in shl64/shr64/sar64.",
+      targets: ["ukl_lanes (17 preludes)", "ukl_vec::rs", "AVX-512", "AVX2", "NEON", "SVE2", "WASM"],
+      before: "EPYC 9R45 label_parents AVX-512 w16: 55.5 / 46.9 / 43.6 Mnodes/s (records/numbers/random); duplicate add64 & 5-op x86 shifts across 7,000+ 64-bit sites",
+      after: "EPYC 9R45 label_parents AVX-512 w16: 197.2 / 124.7 / 115.7 Mnodes/s (beats AVX2 w8 158.6 Mnodes/s on records!)",
+      speedup: "3.56× (records) · 2.66× (numbers/random) on live EPYC 9R45 AVX-512",
+      tests: "EPYC 9R45 30/30 ukl-lanes + 3/3 delta_device; Cortex-X925 328/328 nextest + 2/2 delta_device; wasm32-wasip1", commit: "8ae5299569"
+    },
+    {
+      id: "E12", tier: 2, status: "done", archs: ["aot", "rust"],
+      title: "Multi-core workgroup fan-out in standalone ukl_rust::launch for large grids (groups >= 256)",
+      desc: "Parallelized standalone ukl_rust::launch across CPU cores via std::thread::scope when groups >= 256 on non-WASM hosts (matching compute_kernel_cpu's independent-workgroup execution model while keeping zero thread-spawn overhead on small launches).",
+      targets: ["ukl_rust::launch", "ukl_label", "CPU multi-core"],
+      before: "Standalone ukl_rust::launch looped for g in 0..groups on a single core",
+      after: "Large grids (groups >= 256) automatically partition across available_parallelism() cores; M5 Max ukl_label 219.7 / 192.1 / 186.7 Mnodes/s (up to 4.53× vs host)",
+      speedup: "Multi-core grid scaling on standalone CPU UKL launches (0 extra deps, WASM-clean)",
+      tests: "ukl-label (M5 Max, Cortex-X925, EPYC 9R45) + 328/328 nextest + wasm32-wasip1", commit: "8ae5299569"
+    },
+    {
+      id: "E13", tier: 1, status: "done", archs: ["rust", "sme2", "x86"],
+      title: "Prefilter NodeSet bitmaps: single-pass 512-bit SME2 / AVX-512VPOPCNTDQ / AVX2 / NEON and/andnot/or + popcount & runtime pclmulqdq",
+      desc: "Added fused single-pass bitmap_{and,andnot,or}_popcnt_u64 in ukl_lanes::wide_ops & sme2.c (replacing two-pass bitwise+popcnt loops over up to 8 KB Roaring-style chunks in node_space::NodeSet / prefilter::sets::evaluate) and enabled runtime-detected x86_64 pclmulqdq in prefix_xor.",
+      targets: ["rerail-node-space", "rerail-prefilter", "Apple SME2", "AVX-512VPOPCNTDQ", "PCLMULQDQ"],
+      before: "8 KB (1024-word) NodeSet bitmap_and_popcnt 2-pass: EPYC 9R45 58.24 GB/s; M5 Max 19.59 GB/s; x86_64 prefix_xor used 6-shift fallback",
+      after: "EPYC 9R45 1-pass AVX-512VPOPCNTDQ: 126.62 GB/s; M5 Max 1-pass SME2: 26.21 GB/s; runtime pclmulqdq on x86_64",
+      speedup: "2.17× on EPYC 9R45 AVX-512VPOPCNTDQ · 1.34× on M5 Max SME2",
+      tests: "5/5 rerail-node-space (M5 Max, Cortex-X925, EPYC 9R45) + 28/28 rerail-prefilter", commit: "c7c01895b4"
     }
   ],
   phase4: [
@@ -531,11 +861,16 @@ function render(filter = "all") {
   const p2Done = ROADMAP.phase2.filter(x => x.status === "done").length;
   const p3Done = ROADMAP.phase3.filter(x => x.status === "done").length;
   const p4Done = ROADMAP.phase4.filter(x => x.status === "done").length;
+  const p5Done = ROADMAP.phase5.filter(x => x.status === "done").length;
+  const p6Done = ROADMAP.phase6.filter(x => x.status === "done").length;
+  const p7Done = ROADMAP.phase7.filter(x => x.status === "done").length;
+  const p8Done = ROADMAP.phase8.filter(x => x.status === "done").length;
+  const p9Done = ROADMAP.phase9.filter(x => x.status === "done").length;
   document.getElementById("kpis").innerHTML = `
-    <div class="kpi"><div class="lbl">Phase 4 · Join, SVE2 &amp; Stage-1</div><div class="val">${p4Done} / ${ROADMAP.phase4.length}</div><div class="hint">Joins 2.48× · 383 SVE2 · 33.9 GB/s Stage-1</div></div>
-    <div class="kpi"><div class="lbl">Phase 3 · Overall Perf</div><div class="val">${p3Done} / ${ROADMAP.phase3.length}</div><div class="hint">Lexers · f16 139 GB/s · 383 Delta</div></div>
-    <div class="kpi"><div class="lbl">Phase 2 · Auto-Wiring</div><div class="val">${p2Done} / ${ROADMAP.phase2.length}</div><div class="hint">All 7 auto-wired (Rust + AOT + UKL)</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done} / 27</div><div class="hint">5 silicon targets · 0 Explorer refusals</div></div>
+    <div class="kpi"><div class="lbl">Phase 9 · Wide JIT &amp; Sweep</div><div class="val">${p9Done} / ${ROADMAP.phase9.length}</div><div class="hint">Cranelift AVX-512/SME2/AMX · multi-ISA leaves</div></div>
+    <div class="kpi"><div class="lbl">Phase 8 · Rerail SIMD Rules</div><div class="val">${p8Done} / ${ROADMAP.phase8.length}</div><div class="hint">421→0 raw arch · 40→0 128b (.mode steer)</div></div>
+    <div class="kpi"><div class="lbl">Phase 7 · E2E Hotspots</div><div class="val">${p7Done} / ${ROADMAP.phase7.length}</div><div class="hint">JS 1.35× eval (−9.1% CPU) · Py 1.13× wall</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done} / 45</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
   `;
 
   const match = (it, phase) => {
@@ -544,6 +879,11 @@ function render(filter = "all") {
     if (filter === "phase-2") return phase === 2;
     if (filter === "phase-3") return phase === 3;
     if (filter === "phase-4") return phase === 4;
+    if (filter === "phase-5") return phase === 5;
+    if (filter === "phase-6") return phase === 6;
+    if (filter === "phase-7") return phase === 7;
+    if (filter === "phase-8") return phase === 8;
+    if (filter === "phase-9") return phase === 9;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -571,14 +911,29 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p9Html = renderRows(ROADMAP.phase9, 9);
+  const p8Html = renderRows(ROADMAP.phase8, 8);
+  const p7Html = renderRows(ROADMAP.phase7, 7);
+  const p6Html = renderRows(ROADMAP.phase6, 6);
+  const p5Html = renderRows(ROADMAP.phase5, 5);
   const p4Html = renderRows(ROADMAP.phase4, 4);
   const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p9").innerHTML = p9Html;
+  document.getElementById("rows-p8").innerHTML = p8Html;
+  document.getElementById("rows-p7").innerHTML = p7Html;
+  document.getElementById("rows-p6").innerHTML = p6Html;
+  document.getElementById("rows-p5").innerHTML = p5Html;
   document.getElementById("rows-p4").innerHTML = p4Html;
   document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase9").style.display = p9Html ? "" : "none";
+  document.getElementById("sec-phase8").style.display = p8Html ? "" : "none";
+  document.getElementById("sec-phase7").style.display = p7Html ? "" : "none";
+  document.getElementById("sec-phase6").style.display = p6Html ? "" : "none";
+  document.getElementById("sec-phase5").style.display = p5Html ? "" : "none";
   document.getElementById("sec-phase4").style.display = p4Html ? "" : "none";
   document.getElementById("sec-phase3").style.display = p3Html ? "" : "none";
   document.getElementById("sec-phase2").style.display = p2Html ? "" : "none";

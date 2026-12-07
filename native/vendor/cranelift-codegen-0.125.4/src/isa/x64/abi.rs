@@ -734,7 +734,8 @@ impl ABIMachineSpec for X64ABIMachineSpec {
             let r_reg = reg.to_reg();
             let ty = match r_reg.class() {
                 RegClass::Int => types::I64,
-                // A vector register whole: 256 bits with `wide_vectors` (rerail's patch).
+                // A vector register whole: 512 bits with `wide_vectors_512`, 256 with `wide_vectors` (rerail's patch).
+                RegClass::Float if flags.wide_vectors_512() => types::I8X64,
                 RegClass::Float if flags.wide_vectors() => types::I8X32,
                 RegClass::Float => types::I8X16,
                 RegClass::Vector => unreachable!(),
@@ -783,6 +784,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
             let rreg = reg.to_reg();
             let ty = match rreg.class() {
                 RegClass::Int => types::I64,
+                RegClass::Float if flags.wide_vectors_512() => types::I8X64,
                 RegClass::Float if flags.wide_vectors() => types::I8X32,
                 RegClass::Float => types::I8X16,
                 RegClass::Vector => unreachable!(),
@@ -958,7 +960,14 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         regs.sort_unstable();
 
         // Compute clobber size.
-        let clobber_size = compute_clobber_size(&regs, flags.wide_vectors());
+        let vector_bytes = if flags.wide_vectors_512() {
+            64
+        } else if flags.wide_vectors() {
+            32
+        } else {
+            16
+        };
+        let clobber_size = compute_clobber_size(&regs, vector_bytes);
 
         // Compute setup area size.
         let setup_area_size = 16; // RBP, return address
@@ -1197,9 +1206,8 @@ fn is_callee_save_fastcall(r: RealReg, enable_pinned_reg: bool) -> bool {
     }
 }
 
-fn compute_clobber_size(clobbers: &[Writable<RealReg>], wide: bool) -> u32 {
-    // A vector register's bytes: 32 with `wide_vectors` (rerail's patch).
-    let vector = if wide { 32 } else { 16 };
+fn compute_clobber_size(clobbers: &[Writable<RealReg>], vector: u32) -> u32 {
+    // A vector register's bytes: 64 with `wide_vectors_512`, 32 with `wide_vectors`, else 16 (rerail's patch).
     let mut clobbered_size = 0;
     for reg in clobbers {
         match reg.to_reg().class() {
