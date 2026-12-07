@@ -340,7 +340,7 @@ fn a_version_is_registered_only_once_checked_against_the_reference() {
     let mut reg = Registry::default();
     let op = reg.declare(sig).unwrap();
     let ukl = Version { imp: Impl::Ukl { source: "", entry: "square" }, status: Status::Candidate, devices: Devices::METAL, ..Version::twin(op, "square ukl", twin, sig.shape) };
-    assert!(reg.register_reference(ukl).unwrap_err().contains("not the twin"));
+    assert!(reg.register_reference(ukl.clone()).unwrap_err().contains("not the twin"));
     reg.register_reference(Version::twin(op, "twin", twin, sig.shape)).unwrap();
     assert!(reg.register_reference(Version::twin(op, "twin 2", twin, sig.shape)).unwrap_err().contains("a second reference"));
 
@@ -354,7 +354,7 @@ fn a_version_is_registered_only_once_checked_against_the_reference() {
 
     let tiled = Version { status: Status::Default, ..Version::twin(op, "square, tiled", twin, sig.shape) };
     let checked = reg.check(&tiled, &case, &tilings).unwrap();
-    let other = Version { name: "unchecked", ..tiled };
+    let other = Version { name: "unchecked", ..tiled.clone() };
     assert!(reg.register(other, reg.check(&tiled, &case, &tilings).unwrap()).unwrap_err().contains("not the version checked"));
     reg.register(tiled, checked).unwrap();
     assert_eq!(reg.versions(op).len(), 2);

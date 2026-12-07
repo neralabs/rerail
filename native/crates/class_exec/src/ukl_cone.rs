@@ -11,16 +11,23 @@
 //!   `Children`, `Descendants`, `Ancestors`) and `AstMatch` (linear & branching `AstInst` VM) via `<ukl/reads/tape.h>`
 //!   over shared `TapeView` + `TapeCode` buffers!
 //!
-//! One generated UKL C source compiles through:
-//! - `rerail_gpu::kernels::program` → Metal GPU / CUDA / OpenCL / `RERAIL_GPU=cpu` (`ukl_vec` SSA + Cranelift SIMD),
-//! - `rerail_ukl_vec` SSA / `wgsl` / `rerail_ukl::opencl_c_1_2` for multi-backend compilation & verification.
+//! One generated `<ukl/delta/op.h>` UKL C source executes through the unified `OpsRuntime` (`rerail_delta_exec` +
+//! `rerail_delta_device`: Metal GPU / CUDA / OpenCL / `RERAIL_GPU=cpu` via `ukl_vec` SSA + Cranelift SIMD) with
+//! AD-001 batched command buffers, AD-003 residency, and automatic `Bound::Capacity(Over::Rerun)` output growth,
+//! and compiles through `rerail_ukl_vec` SSA / `wgsl` for multi-backend verification.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
+use rerail_blocks::block::kind;
+use rerail_blocks::gens::{BODY_AT, Table};
 use rerail_blocks::rows::RowsW;
+use rerail_delta_exec::dir::BlockId;
+use rerail_delta_exec::op::{
+    Across, Bound, Devices, Found, Independence, Mode, Output, Over, ParamsLayout, Phase, Signature, SlotSpec, Version,
+};
 use rerail_exec::local::{LocalOrder, LocalOrderBlock, LocalRels};
 use rerail_exec::pipeline::{
     AggKind, AstInst, ConePlan, KeyPlan, OpPlan, ProbeSrc, RangePlan, ScanSrc, ScanWindow, SinkPlan, TapeAxisKind,
@@ -45,12 +52,12 @@ pub struct UklProbeBinding {
     pub hashed: bool,
 }
 
-/// A compiled/lowered UKL C source program for one flattened `ConePlan` pipeline.
+/// A compiled/lowered `<ukl/delta/op.h>` UKL C source program for one flattened `ConePlan` pipeline.
 #[derive(Clone, Debug)]
 pub struct UklConeProgram {
     pub name: String,
-    pub kernel_name: String,
-    pub source: String,
+    pub kernel_name: Arc<str>,
+    pub source: Arc<str>,
     pub scan_src: ScanSrc,
     pub head: usize,
     pub head_k: usize,
@@ -157,26 +164,28 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
         }
     }
 
-    // Pass 2: emit portable UKL C source (OpenCL C 1.2 + Metal + CUDA + WGSL + ukl_vec SSA compatible).
+    // Pass 2: emit portable `<ukl/delta/op.h>` UKL C source (Metal + CUDA + OpenCL + WGSL + ukl_vec SSA compatible).
     let digest = flat.digest;
     let kernel_name = format!("cone_ukl_{digest:016x}");
     let name = format!("{kernel_name}.uglykl");
     let has_tape = tape_idx.is_some();
+    let head_k = out.len();
+    let row_bytes = head_k * 8;
     let mut src = String::with_capacity(4096);
 
-    src.push_str("#include <ukl/backend.h>\n");
+    src.push_str("#include <ukl/delta/op.h>\n");
     src.push_str("#include <ukl/reads/relation.h>\n");
     if has_tape {
         src.push_str("#include <ukl/reads/tape.h>\n");
     }
     src.push('\n');
 
-    // Fixed portable args struct shared between Rust `ConeUklArgs` and every lowered UKL kernel.
+    // Fixed portable params struct shared between Rust `ConeUklArgs` and every lowered UKL cone kernel.
     src.push_str(
         "typedef struct ConeUklArgs {\n\
          \x20   uint32_t scan_lo;\n\
          \x20   uint32_t scan_hi;\n\
-         \x20   uint32_t out_cap;\n\
+         \x20   uint32_t head_k;\n\
          \x20   uint32_t scan_rel_off;\n\
          \x20   uint32_t p0_rel_off;\n\
          \x20   uint32_t p0_ord_hdr;\n\
@@ -190,8 +199,7 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
          \x20   uint32_t tape_codes_len;\n\
          \x20   uint32_t tape_doc_lo;\n\
          \x20   uint32_t tape_doc_hi;\n\
-         } ConeUklArgs;\n\
-         UKL_REFLECT_STRUCT(ConeUklArgs, scan_lo, scan_hi, out_cap, scan_rel_off, p0_rel_off, p0_ord_hdr, p1_rel_off, p1_ord_hdr, p2_rel_off, p2_ord_hdr, p3_rel_off, p3_ord_hdr, tape_node_base, tape_codes_len, tape_doc_lo, tape_doc_hi)\n\n",
+         } ConeUklArgs;\n\n",
     );
 
     // Emit shared-block `LocalOrderBlock` search helpers whenever the kernel has probes or aggregates.
@@ -203,35 +211,51 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
         src.push_str(TAPE_UKL_HELPERS);
     }
 
-    // Kernel header via `UKL_DEFINE_KERNEL`.
-    writeln!(src, "UKL_DEFINE_KERNEL(cone_ukl, {kernel_name},").unwrap();
-    src.push_str("                  ARGS,     ConeUklArgs, args,     ,\n");
-    src.push_str("                  ROBUFFER, uint8_t,     scan_blk, \"[*]\",\n");
-    for p in &probes {
-        let s = p.slot;
-        writeln!(src, "                  ROBUFFER, uint8_t,     p{s}_blk,   \"[*]\",")
-            .unwrap();
-        writeln!(src, "                  ROBUFFER, uint8_t,     p{s}_ord,   \"[*]\",")
-            .unwrap();
-    }
-    if has_tape {
-        src.push_str("                  ROBUFFER, uint8_t,     tape_bytes, \"[*]\",\n");
-        src.push_str("                  ROBUFFER, uint32_t,    tape_view,  \"[*]\",\n");
-        src.push_str("                  ROBUFFER, uint8_t,     tape_codes, \"[*]\",\n");
-    }
-    src.push_str("                  RWBUFFER, uint32_t,    out_meta, \"[4]\",\n");
-    src.push_str("                  RWBUFFER, int64_t,     out_cols, \"[*]\",\n");
-    src.push_str("                  GID0,     uint32_t,    gid,      )\n{\n");
+    // Phase 0 (`clear`): reset atomic output counter and advance slot 12's front to its capacity so host range reads
+    // see the written columns across unified memory and discrete device replicas alike.
+    writeln!(
+        src,
+        "DELTA_ONE({kernel_name}_clear)\n{{\n    DELTA_ONE_ITEM(k);\n    Blk out_blk = SLOT(12);\n    U32(out_blk, BODY_AT) = 0u;\n    meter[2u * MAX_SLOTS + 12u] = meter[12u];\n}}\n"
+    )
+    .unwrap();
+
+    // Phase 1 (`run`): dynamic item count from `scan_hi - scan_lo`, one lane per root row, automatic capacity rerun
+    // via `REACH(12u, ...)` if emitted rows exceed slot 12's current capacity.
+    writeln!(
+        src,
+        "DELTA_COUNT({kernel_name}_run_items)\n{{\n    ConeUklArgs args = PARAMS(ConeUklArgs);\n    return args.scan_hi > args.scan_lo ? (args.scan_hi - args.scan_lo) : 0u;\n}}\n"
+    )
+    .unwrap();
+    writeln!(src, "DELTA_LANES({kernel_name}_run)\n{{").unwrap();
+    src.push_str("    DELTA_ITEM(gid);\n");
+    src.push_str("    ConeUklArgs args = PARAMS(ConeUklArgs);\n");
 
     // Bounds check for windowed root scan (`ScanWindow { lo, hi }`).
     src.push_str("    uint32_t row = args.scan_lo + gid;\n");
     src.push_str("    if (row >= args.scan_hi) return;\n");
+    src.push_str("    CBlk scan_blk = SLOT(0);\n");
     src.push_str("    if (clif_rel_dead(scan_blk, args.scan_rel_off, row) != 0u) return;\n");
+    for p in &probes {
+        let s = p.slot;
+        let rel_slot = 1 + 2 * s;
+        let ord_slot = 2 + 2 * s;
+        writeln!(src, "    CBlk p{s}_blk = SLOT({rel_slot});").unwrap();
+        writeln!(src, "    CBlk p{s}_ord = SLOT({ord_slot});").unwrap();
+    }
     if has_tape {
         let tv_words = core::mem::size_of::<rerail_reads::view::TapeView>() / 4;
+        src.push_str("    CBlk tape_bytes = SLOT(9) + BODY_AT;\n");
+        src.push_str("    CBlk tape_view_b = SLOT(10) + BODY_AT;\n");
+        src.push_str("    CBlk tape_codes = SLOT(11) + BODY_AT;\n");
         writeln!(src, "    uint32_t tv[{tv_words}];").unwrap();
-        writeln!(src, "    for (uint32_t _tvi = 0u; _tvi < {tv_words}u; _tvi++) tv[_tvi] = tape_view[_tvi];").unwrap();
+        writeln!(src, "    for (uint32_t _tvi = 0u; _tvi < {tv_words}u; _tvi++) tv[_tvi] = U32(tape_view_b, 4u * _tvi);").unwrap();
     }
+    src.push_str("    Blk out_blk = SLOT(12);\n");
+    writeln!(
+        src,
+        "    uint32_t out_cap = meter[12u] > (BODY_AT + 16u) ? (uint32_t)((meter[12u] - (BODY_AT + 16u)) / {row_bytes}u) : 0u;"
+    )
+    .unwrap();
 
     // Declare flat register slots `s0..s{nslots-1}`.
     for s in 0..flat.nslots {
@@ -286,11 +310,11 @@ pub fn lower_cone_to_ukl(plan: &ConePlan, root_pi: usize) -> Option<UklConeProgr
 
     Some(UklConeProgram {
         name,
-        kernel_name,
-        source: src,
+        kernel_name: Arc::from(kernel_name),
+        source: Arc::from(src),
         scan_src,
         head: *head,
-        head_k: out.len(),
+        head_k,
         probes,
         tape_idx,
         digest,
@@ -364,18 +388,26 @@ fn emit_range_check(src: &mut String, pad: &str, var: &str, r: RangePlan, fail: 
 fn emit_op_chain(src: &mut String, ctx: &mut EmitCtx<'_>, op_idx: usize, depth: usize) -> Option<()> {
     let pad = indent(depth);
     if op_idx >= ctx.ops.len() {
-        // SinkPlan::Head: reserve one output row atomically and write columns in column-major layout.
+        // SinkPlan::Head: reserve one output row atomically and write columns in column-major layout, requesting
+        // automatic `Bound::Capacity(Over::Rerun)` growth via `REACH(12u, ...)` if slot 12 overflows.
         let id = ctx.fresh();
-        writeln!(src, "{pad}uint32_t wr_{id} = ukl_atomic_add(&out_meta[0], 1u);").unwrap();
-        writeln!(src, "{pad}if (wr_{id} < args.out_cap) {{").unwrap();
+        let row_bytes = ctx.out.len() * 8;
+        writeln!(src, "{pad}uint32_t wr_{id} = ukl_atomic_add((UKL_GLOBAL uint32_t*)(out_blk + BODY_AT), 1u);").unwrap();
+        writeln!(src, "{pad}if (wr_{id} < out_cap) {{").unwrap();
         for (c, &term) in ctx.out.iter().enumerate() {
             let expr = fmt_term(term)?;
             writeln!(
                 src,
-                "{pad}    out_cols[(uint64_t){c}u * (uint64_t)args.out_cap + (uint64_t)wr_{id}] = {expr};"
+                "{pad}    I64(out_blk, (BODY_AT + 16u) + 8u * ({c}u * out_cap + wr_{id})) = {expr};"
             )
             .unwrap();
         }
+        writeln!(src, "{pad}}} else {{").unwrap();
+        writeln!(
+            src,
+            "{pad}    REACH(12u, (uint64_t)(BODY_AT + 16u) + (uint64_t)(wr_{id} + 1u) * (uint64_t){row_bytes}u);"
+        )
+        .unwrap();
         writeln!(src, "{pad}}}").unwrap();
         return Some(());
     }
@@ -1220,7 +1252,7 @@ UKL_INLINE uint64_t lo_mix(uint64_t h, int64_t v)
 }
 
 UKL_INLINE int32_t lo_cmp_row(
-    UKL_GLOBAL const uint8_t* rel_blk, uint32_t rel_off,
+    CBlk rel_blk, uint32_t rel_off,
     uint32_t row_id,
     UKL_PRIVATE const uint32_t* kcols, UKL_PRIVATE const int64_t* kvals, uint32_t nk)
 {
@@ -1233,8 +1265,8 @@ UKL_INLINE int32_t lo_cmp_row(
 }
 
 UKL_INLINE void lo_probe_range(
-    UKL_GLOBAL const uint8_t* rel_blk, uint32_t rel_off,
-    UKL_GLOBAL const uint8_t* ord_blk, uint32_t hdr,
+    CBlk rel_blk, uint32_t rel_off,
+    CBlk ord_blk, uint32_t hdr,
     UKL_PRIVATE const uint32_t* kcols, UKL_PRIVATE const int64_t* kvals, uint32_t nk,
     UKL_PRIVATE uint32_t* out_lo, UKL_PRIVATE uint32_t* out_hi)
 {
@@ -1310,32 +1342,32 @@ UKL_INLINE uint32_t tape_to_local(CLIF_VIEW_SPACE const uint32_t* v, uint32_t no
 }
 
 UKL_INLINE uint32_t tape_code_kind(
-    UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v,
-    UKL_GLOBAL const uint8_t* codes, uint32_t codes_len, uint32_t node)
+    CBlk t, CLIF_VIEW_SPACE const uint32_t* v,
+    CBlk codes, uint32_t codes_len, uint32_t node)
 {
     uint32_t c = clif_tape_number(t, v, t, node);
     return c < codes_len ? (uint32_t)ukl_ld_u16(codes, 8u * c) : 0xFFFFu;
 }
 
 UKL_INLINE uint32_t tape_code_field(
-    UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v,
-    UKL_GLOBAL const uint8_t* codes, uint32_t codes_len, uint32_t node)
+    CBlk t, CLIF_VIEW_SPACE const uint32_t* v,
+    CBlk codes, uint32_t codes_len, uint32_t node)
 {
     uint32_t c = clif_tape_number(t, v, t, node);
     return c < codes_len ? (uint32_t)ukl_ld_u16(codes, 8u * c + 2u) : 0u;
 }
 
 UKL_INLINE uint32_t tape_code_flags(
-    UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v,
-    UKL_GLOBAL const uint8_t* codes, uint32_t codes_len, uint32_t node)
+    CBlk t, CLIF_VIEW_SPACE const uint32_t* v,
+    CBlk codes, uint32_t codes_len, uint32_t node)
 {
     uint32_t c = clif_tape_number(t, v, t, node);
     return c < codes_len ? (uint32_t)ukl_ld_u8(codes, 8u * c + 4u) : 0u;
 }
 
 UKL_INLINE uint32_t tape_first_child_named(
-    UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v,
-    UKL_GLOBAL const uint8_t* codes, uint32_t codes_len, uint32_t node)
+    CBlk t, CLIF_VIEW_SPACE const uint32_t* v,
+    CBlk codes, uint32_t codes_len, uint32_t node)
 {
     uint32_t end = clif_tape_end_of(t, v, t, node);
     uint32_t c = clif_tape_first_child(t, v, t, node);
@@ -1347,8 +1379,8 @@ UKL_INLINE uint32_t tape_first_child_named(
 }
 
 UKL_INLINE uint32_t tape_next_sibling_named(
-    UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v,
-    UKL_GLOBAL const uint8_t* codes, uint32_t codes_len, uint32_t node)
+    CBlk t, CLIF_VIEW_SPACE const uint32_t* v,
+    CBlk codes, uint32_t codes_len, uint32_t node)
 {
     uint32_t p = clif_tape_parent(t, v, t, node);
     if (p == CLIF_T_NONE) return CLIF_T_NONE;
@@ -1369,49 +1401,14 @@ typedef struct AstFrame {
 } AstFrame;
 "#;
 
-/// Compiles a lowered `UklConeProgram` directly through **`rerail_ukl_vec` SSA** (and WebGPU WGSL when supported),
-/// verifying multi-target compilation (`CPU SIMD` via Cranelift SSA + `WebGPU WGSL`) from one IR!
+/// Compiles a lowered `<ukl/delta/op.h>` `UklConeProgram` directly through **`rerail_ukl_vec` SSA** (and WebGPU WGSL
+/// when supported), verifying multi-target compilation (`CPU SIMD` via Cranelift SSA + `WebGPU WGSL`) from one IR!
 #[cfg(feature = "device")]
 pub fn compile_ukl_cone_ssa(prog: &UklConeProgram) -> anyhow::Result<UklSsaArtifact> {
-    let path = format!("/<cone>/{}", prog.name);
-    let p = rerail_ukl_vec::preprocess().file(&path, prog.source.as_str());
-    let program = rerail_ukl_vec::program(&p, &path)
-        .map_err(|e| anyhow::anyhow!("ukl_vec lower {}: {e}", prog.name))?;
-    let k_idx = program
-        .funcs
-        .iter()
-        .position(|f| f.kernel && f.name == prog.kernel_name)
-        .ok_or_else(|| anyhow::anyhow!("kernel {} not found in ukl_vec program", prog.kernel_name))?;
-    let vk = rerail_ukl_vec::vector::vectorize(&program, k_idx as u32)
-        .map_err(|e| anyhow::anyhow!("ukl_vec vectorize {}: {e}", prog.kernel_name))?;
-    let names = |id: u32| {
-        if id == u32::MAX {
-            prog.kernel_name.clone()
-        } else {
-            program.funcs[id as usize].name.clone()
-        }
-    };
-    let ssa = rerail_ukl_vec::ssa::build(&vk.tape, program.data(), &names, &|id| {
-        program.funcs[id as usize].called
-    })
-    .map_err(|e| anyhow::anyhow!("ukl_vec ssa {}: {e}", prog.kernel_name))?;
-    for f in &ssa.funcs {
-        rerail_ukl_vec::ssa::verify(f)
-            .map_err(|e| anyhow::anyhow!("ukl_vec ssa verify {}: {e}", f.name))?;
-    }
-    let ssa_blocks: usize = ssa.funcs.iter().map(|f| f.blocks.len()).sum();
-    let ssa_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum();
-    let wp = rerail_ukl_vec::wgsl::preprocess(32).file(&path, prog.source.as_str());
-    let wgsl_bytes = rerail_ukl_vec::wgsl::kernels(&wp, &path, rerail_ukl_vec::wgsl::Options::default())
-        .map(|ks| ks.iter().map(|k| k.wgsl.len()).sum())
-        .unwrap_or(0);
-    Ok(UklSsaArtifact {
-        kernel_name: prog.kernel_name.clone(),
-        funcs: ssa.funcs.len(),
-        ssa_blocks,
-        ssa_insts,
-        wgsl_bytes,
-    })
+    let run_name = format!("{}_run", prog.kernel_name);
+    let mut art = crate::gpu_plan::compile_delta_op_ssa(&prog.name, &prog.source, &run_name)?;
+    art.kernel_name = prog.kernel_name.to_string();
+    Ok(art)
 }
 
 /// Cache hit/build telemetry for [`UklConeCache`].
@@ -1936,198 +1933,311 @@ pub struct UklConeOut {
 }
 
 #[cfg(feature = "device")]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ConeUklArgs {
-    scan_lo: u32,
-    scan_hi: u32,
-    out_cap: u32,
-    scan_rel_off: u32,
-    p0_rel_off: u32,
-    p0_ord_hdr: u32,
-    p1_rel_off: u32,
-    p1_ord_hdr: u32,
-    p2_rel_off: u32,
-    p2_ord_hdr: u32,
-    p3_rel_off: u32,
-    p3_ord_hdr: u32,
-    tape_node_base: u32,
-    tape_codes_len: u32,
-    tape_doc_lo: u32,
-    tape_doc_hi: u32,
+const UKL_CONE_SLOTS: &[SlotSpec] = &[
+    SlotSpec { name: "scan_blk", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p0_blk", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p0_ord", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p1_blk", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p1_ord", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p2_blk", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p2_ord", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p3_blk", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "p3_ord", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "tape_bytes", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "tape_view", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "tape_codes", mode: Mode::Read, kind: kind::ANY },
+    SlotSpec { name: "out_blk", mode: Mode::Write, kind: kind::SCRATCH },
+];
+
+#[cfg(feature = "device")]
+const UKL_CONE_SHAPE: &[Phase] = &[
+    Phase::lanes("clear", Found::Fixed, Across::Nothing, Output::InPlace, &[]),
+    Phase::lanes("run", Found::Fixed, Across::Nothing, Output::InPlace, &[Bound::Capacity(Over::Rerun)]),
+];
+
+#[cfg(feature = "device")]
+fn ukl_cone_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    if slot != 12 || bytes.len() < BODY_AT + 16 {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(bytes[BODY_AT..BODY_AT + 4].try_into().unwrap());
+    vec![vec![i64::from(count)]]
 }
 
 #[cfg(feature = "device")]
-rerail_gpu::pod_struct!(ConeUklArgs {
-    scan_lo,
-    scan_hi,
-    out_cap,
-    scan_rel_off,
-    p0_rel_off,
-    p0_ord_hdr,
-    p1_rel_off,
-    p1_ord_hdr,
-    p2_rel_off,
-    p2_ord_hdr,
-    p3_rel_off,
-    p3_ord_hdr,
-    tape_node_base,
-    tape_codes_len,
-    tape_doc_lo,
-    tape_doc_hi
+rerail_delta_twins::params!(#[derive(Default)] pub struct ConeUklArgs {
+    pub scan_lo: u32,
+    pub scan_hi: u32,
+    pub head_k: u32,
+    pub scan_rel_off: u32,
+    pub p0_rel_off: u32,
+    pub p0_ord_hdr: u32,
+    pub p1_rel_off: u32,
+    pub p1_ord_hdr: u32,
+    pub p2_rel_off: u32,
+    pub p2_ord_hdr: u32,
+    pub p3_rel_off: u32,
+    pub p3_ord_hdr: u32,
+    pub tape_node_base: u32,
+    pub tape_codes_len: u32,
+    pub tape_doc_lo: u32,
+    pub tape_doc_hi: u32,
 });
 
-/// Executes a `PreparedUklCone` on the active compute device (Metal GPU / CUDA / OpenCL / `RERAIL_GPU=cpu` via
-/// `ukl_vec` SSA) over `window`, reading shared `Facts` blocks and shared `LocalOrderBlock`s zero-copy via
-/// `Block::device_buffer` and writing output rows into a `FactsPart`.
+/// Universal operation signature for dynamically lowered `UklConeProgram` kernels (`Impl::UklDyn`).
+#[cfg(feature = "device")]
+pub static UKL_CONE: &Signature = &Signature::new(
+    "ukl_cone",
+    UKL_CONE_SLOTS,
+    ParamsLayout::of::<ConeUklArgs>(),
+    UKL_CONE_SHAPE,
+    Independence::Along("scan_row"),
+    ukl_cone_facts,
+);
+
+#[cfg(feature = "device")]
+impl ConeUklArgs {
+    fn to_bytes(self) -> [u8; 64] {
+        let words = [
+            self.scan_lo,
+            self.scan_hi,
+            self.head_k,
+            self.scan_rel_off,
+            self.p0_rel_off,
+            self.p0_ord_hdr,
+            self.p1_rel_off,
+            self.p1_ord_hdr,
+            self.p2_rel_off,
+            self.p2_ord_hdr,
+            self.p3_rel_off,
+            self.p3_ord_hdr,
+            self.tape_node_base,
+            self.tape_codes_len,
+            self.tape_doc_lo,
+            self.tape_doc_hi,
+        ];
+        let mut out = [0u8; 64];
+        for (i, w) in words.iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// Executes one or more `PreparedUklCone` items through the unified `OpsRuntime` (`Impl::UklDyn` + AD-001 batched
+/// command buffer + AD-003 residency + automatic `Bound::Capacity(Over::Rerun)` output growth).
+#[cfg(feature = "device")]
+fn run_ukl_cone_wave(items: &[(&PreparedUklCone, ScanWindow)]) -> anyhow::Result<Vec<UklConeOut>> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut results: Vec<Option<UklConeOut>> = (0..items.len()).map(|_| None).collect();
+    let mut non_empty: Vec<(usize, &PreparedUklCone, u32, u32)> = Vec::with_capacity(items.len());
+    for (idx, &(prep, window)) in items.iter().enumerate() {
+        let (lo, hi) = window.clamp(0, prep.scan_rows);
+        if lo >= hi {
+            let part = FactsPart::for_host(prep.prog.head_k, 0)
+                .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
+            results[idx] = Some(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 });
+        } else {
+            non_empty.push((idx, prep, lo, hi));
+        }
+    }
+    if non_empty.is_empty() {
+        return Ok(results.into_iter().map(|r| r.expect("empty item")).collect());
+    }
+
+    let mut rt = crate::ops::OpsRuntime::for_dynamic()
+        .map_err(|e| anyhow::anyhow!("OpsRuntime::for_dynamic: {e}"))?;
+    if !rt.is_device() {
+        anyhow::bail!("no compute device available");
+    }
+    let op_id = rt.declare(UKL_CONE).map_err(|e| anyhow::anyhow!("declare UKL_CONE: {e}"))?;
+
+    // Deduplicate adopted shared read blocks and tape scratch blocks across the wave.
+    let mut adopted: HashMap<usize, BlockId> = HashMap::new();
+    let mut adopt_block = |rt: &mut crate::ops::OpsRuntime, b: &Arc<rerail_blocks::Block>| -> BlockId {
+        let key = Arc::as_ptr(b) as usize;
+        *adopted.entry(key).or_insert_with(|| rt.adopt_open(Arc::clone(b)))
+    };
+    let write_scratch = |rt: &mut crate::ops::OpsRuntime, bytes: &[u8]| -> anyhow::Result<BlockId> {
+        let id = rt.dir_mut().make(kind::SCRATCH, bytes.len().max(8));
+        if !bytes.is_empty() {
+            let b = rt.dir().block(id).ok_or_else(|| anyhow::anyhow!("missing scratch block"))?;
+            let mut pin = rerail_blocks::region::pin_block(&b, "ukl_cone tape", true)
+                .map_err(|e| anyhow::anyhow!("pin scratch block: {e}"))?;
+            pin.bytes_mut()
+                .ok_or_else(|| anyhow::anyhow!("scratch block not writable"))?[BODY_AT..BODY_AT + bytes.len()]
+                .copy_from_slice(bytes);
+        }
+        Ok(id)
+    };
+    let mut tape_blocks: HashMap<(usize, usize, usize), (BlockId, BlockId, BlockId)> = HashMap::new();
+
+    struct Pending {
+        idx: usize,
+        head_k: usize,
+        out_id: BlockId,
+        init_cap: usize,
+    }
+    let mut pending: Vec<Pending> = Vec::with_capacity(non_empty.len());
+    let use_batch = non_empty.len() > 1;
+    let t0 = std::time::Instant::now();
+
+    if use_batch {
+        rt.open_batch();
+    }
+
+    for (idx, prep, lo, hi) in non_empty {
+        let head_k = prep.prog.head_k;
+        let scan_id = adopt_block(&mut rt, &prep.scan_block.facts.block);
+
+        let mut slots = [scan_id; 13];
+        let mut args = ConeUklArgs {
+            scan_lo: lo,
+            scan_hi: hi,
+            head_k: head_k as u32,
+            scan_rel_off: prep.scan_block.at as u32,
+            ..Default::default()
+        };
+        for (s, (ib, ob)) in prep.probe_blocks.iter().enumerate() {
+            slots[1 + 2 * s] = adopt_block(&mut rt, &ib.facts.block);
+            slots[2 + 2 * s] = adopt_block(&mut rt, ob.block());
+            let rel_off = ib.at as u32;
+            let ord_hdr = ob.header_off() as u32;
+            match s {
+                0 => {
+                    args.p0_rel_off = rel_off;
+                    args.p0_ord_hdr = ord_hdr;
+                }
+                1 => {
+                    args.p1_rel_off = rel_off;
+                    args.p1_ord_hdr = ord_hdr;
+                }
+                2 => {
+                    args.p2_rel_off = rel_off;
+                    args.p2_ord_hdr = ord_hdr;
+                }
+                3 => {
+                    args.p3_rel_off = rel_off;
+                    args.p3_ord_hdr = ord_hdr;
+                }
+                _ => {}
+            }
+        }
+        if let Some(th) = prep.tape {
+            let tkey = (th.bytes_ptr as usize, th.view as usize, th.codes_ptr as usize);
+            let (tb, tv, tc) = if let Some(&ids) = tape_blocks.get(&tkey) {
+                ids
+            } else {
+                // SAFETY: `th` is valid for the duration of this call (guaranteed by caller / `PreparedUklCone`).
+                let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
+                let t_view_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        th.view.cast::<u8>(),
+                        core::mem::size_of::<rerail_reads::view::TapeView>(),
+                    )
+                };
+                let t_codes_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        th.codes_ptr.cast::<u8>(),
+                        (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
+                    )
+                };
+                let ids = (
+                    write_scratch(&mut rt, t_bytes)?,
+                    write_scratch(&mut rt, t_view_bytes)?,
+                    write_scratch(&mut rt, t_codes_bytes)?,
+                );
+                tape_blocks.insert(tkey, ids);
+                ids
+            };
+            slots[9] = tb;
+            slots[10] = tv;
+            slots[11] = tc;
+            args.tape_node_base = th.node_base;
+            args.tape_codes_len = th.codes_len;
+            let du = th.doc_id as u64;
+            args.tape_doc_lo = du as u32;
+            args.tape_doc_hi = (du >> 32) as u32;
+        }
+
+        let init_rows = ((hi - lo) as usize * 4).max(1024);
+        let init_cap = BODY_AT + 16 + init_rows * head_k * 8;
+        let reserve = (init_cap * 16).max(64 * 1024 * 1024);
+        let out_id = rt.dir_mut().make_capped(kind::SCRATCH, 16, init_cap, reserve);
+        slots[12] = out_id;
+
+        let version = Version::ukl_dyn(
+            op_id,
+            "ukl_cone",
+            Arc::clone(&prep.prog.source),
+            Arc::clone(&prep.prog.kernel_name),
+            Devices::ALL,
+            UKL_CONE_SHAPE,
+        );
+        let params = args.to_bytes();
+        rt.run_version(UKL_CONE, &version, &slots, &params)
+            .map_err(|e| anyhow::anyhow!("run {}: {e}", prep.prog.kernel_name))?;
+        pending.push(Pending { idx, head_k, out_id, init_cap });
+    }
+
+    if use_batch {
+        rt.close_batch().map_err(|e| anyhow::anyhow!("ukl_cone wave close_batch: {e}"))?;
+    }
+
+    let total_secs = t0.elapsed().as_secs_f64();
+    let per_item_secs = total_secs / (pending.len() as f64);
+
+    for item in pending {
+        let final_cap = rt.dir().capacity(item.out_id);
+        let launches = if final_cap > item.init_cap { 2 } else { 1 };
+        let out_cap = final_cap.saturating_sub(BODY_AT + 16) / (8 * item.head_k);
+        let meta = rt
+            .read_range("ukl_cone meta", item.out_id, BODY_AT, 4)
+            .map_err(|e| anyhow::anyhow!("read ukl_cone meta: {e}"))?;
+        let count = u32::from_le_bytes(meta.bytes()[0..4].try_into().unwrap());
+        let n = count as usize;
+        let part = FactsPart::for_host(item.head_k, n)
+            .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
+        if n > 0 {
+            let cols_bytes = if item.head_k == 1 { n * 8 } else { out_cap * item.head_k * 8 };
+            let cols = rt
+                .read_range("ukl_cone cols", item.out_id, BODY_AT + 16, cols_bytes)
+                .map_err(|e| anyhow::anyhow!("read ukl_cone cols: {e}"))?;
+            let raw = cols.bytes();
+            for c in 0..item.head_k {
+                let base = c * out_cap;
+                for r in 0..n {
+                    let off = (base + r) * 8;
+                    let val = i64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+                    // SAFETY: `for_host(head_k, n)` reserved and claimed `0..n` rows; we are sole owner.
+                    unsafe { part.rel().rows.put(r as u32, c, val) };
+                }
+            }
+        }
+        results[item.idx] = Some(UklConeOut {
+            part,
+            rows: count,
+            launches,
+            seconds: per_item_secs,
+        });
+    }
+
+    Ok(results.into_iter().map(|r| r.expect("wave item result")).collect())
+}
+
+/// Executes a `PreparedUklCone` through the unified `OpsRuntime` (`Impl::UklDyn`, Metal GPU / CUDA / OpenCL /
+/// `RERAIL_GPU=cpu` via `ukl_vec` SSA), reading shared `Facts` blocks and `LocalOrderBlock`s zero-copy via
+/// `Directory::adopt_open` and writing output rows into a `FactsPart`.
 #[cfg(feature = "device")]
 pub fn run_prepared_ukl_cone(
     prep: &PreparedUklCone,
     window: ScanWindow,
 ) -> anyhow::Result<UklConeOut> {
-    use rerail_gpu::device::ComputeQueue;
-    use rerail_gpu::kernels::{alloc, buffer_of, launch, program, read};
-
-    let (lo, hi) = window.clamp(0, prep.scan_rows);
-    let head_k = prep.prog.head_k;
-    if lo >= hi {
-        let part = FactsPart::for_host(head_k, 0).map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-        return Ok(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 });
-    }
-
-    let shared = rerail_gpu::shared::get().ok_or_else(|| anyhow::anyhow!("no compute device available"))?;
-    let prog = program(&prep.prog.name, &prep.prog.source)
-        .map_err(|e| anyhow::anyhow!("compile {}: {e}", prep.prog.name))?;
-    let func = prog
-        .function(&prep.prog.kernel_name)
-        .map_err(|e| anyhow::anyhow!("function {}: {e}", prep.prog.kernel_name))?;
-
-    // Zero-copy device buffers directly over the shared `rerail_blocks::Block`s!
-    let scan_buf = prep
-        .scan_block
-        .facts
-        .block
-        .device_buffer(&shared.device)
-        .map_err(|e| anyhow::anyhow!("scan block device_buffer: {e}"))?;
-    let mut probe_bufs: Vec<(rerail_gpu::device::Buffer, rerail_gpu::device::Buffer)> =
-        Vec::with_capacity(prep.probe_blocks.len());
-    for (ib, ob) in &prep.probe_blocks {
-        let rb = ib
-            .facts
-            .block
-            .device_buffer(&shared.device)
-            .map_err(|e| anyhow::anyhow!("probe rel block device_buffer: {e}"))?;
-        let obuf = ob
-            .block()
-            .device_buffer(&shared.device)
-            .map_err(|e| anyhow::anyhow!("probe order block device_buffer: {e}"))?;
-        probe_bufs.push((rb, obuf));
-    }
-
-    // Optional tape buffers (`tape_bytes`, `tape_view`, `tape_codes`).
-    let tape_bufs = if let Some(th) = prep.tape {
-        // SAFETY: `th` is valid for the duration of this call (guaranteed by caller / `PreparedUklCone`).
-        let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
-        let t_view_words = unsafe {
-            core::slice::from_raw_parts(
-                th.view.cast::<u32>(),
-                core::mem::size_of::<rerail_reads::view::TapeView>() / 4,
-            )
-        };
-        let t_codes_bytes = unsafe {
-            core::slice::from_raw_parts(
-                th.codes_ptr.cast::<u8>(),
-                (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
-            )
-        };
-        Some((
-            buffer_of(t_bytes).map_err(|e| anyhow::anyhow!("upload tape_bytes: {e}"))?,
-            buffer_of(t_view_words).map_err(|e| anyhow::anyhow!("upload tape_view: {e}"))?,
-            buffer_of(t_codes_bytes).map_err(|e| anyhow::anyhow!("upload tape_codes: {e}"))?,
-        ))
-    } else {
-        None
-    };
-
-    let rel_off = |ib: &InBlock| ib.at as u32;
-    let mut args = ConeUklArgs {
-        scan_lo: lo,
-        scan_hi: hi,
-        out_cap: ((hi - lo) * 4).max(1024),
-        scan_rel_off: rel_off(&prep.scan_block),
-        ..Default::default()
-    };
-    if let Some((ib, ob)) = prep.probe_blocks.first() {
-        args.p0_rel_off = rel_off(ib);
-        args.p0_ord_hdr = ob.header_off() as u32;
-    }
-    if let Some((ib, ob)) = prep.probe_blocks.get(1) {
-        args.p1_rel_off = rel_off(ib);
-        args.p1_ord_hdr = ob.header_off() as u32;
-    }
-    if let Some((ib, ob)) = prep.probe_blocks.get(2) {
-        args.p2_rel_off = rel_off(ib);
-        args.p2_ord_hdr = ob.header_off() as u32;
-    }
-    if let Some((ib, ob)) = prep.probe_blocks.get(3) {
-        args.p3_rel_off = rel_off(ib);
-        args.p3_ord_hdr = ob.header_off() as u32;
-    }
-    if let Some(th) = prep.tape {
-        args.tape_node_base = th.node_base;
-        args.tape_codes_len = th.codes_len;
-        let du = th.doc_id as u64;
-        args.tape_doc_lo = du as u32;
-        args.tape_doc_hi = (du >> 32) as u32;
-    }
-
-    let n_items = (hi - lo) as u64;
-    let t0 = std::time::Instant::now();
-    let mut launches = 0u32;
-
-    // Single-pass atomic append with automatic exact-size retry if `written > out_cap`.
-    let (written, out_cap, out_cols_buf) = loop {
-        let out_meta = buffer_of(&[0u32; 4]).map_err(|e| anyhow::anyhow!("upload out_meta: {e}"))?;
-        let out_cols = alloc::<i64>((args.out_cap as usize) * head_k)
-            .map_err(|e| anyhow::anyhow!("alloc out_cols: {e}"))?;
-        let mut q = ComputeQueue::new(&shared.queue);
-        let mut ln = launch(&q, func).value("args", &args).buffer("scan_blk", &scan_buf);
-        for (s, (rb, ob)) in probe_bufs.iter().enumerate() {
-            ln = ln.buffer(&format!("p{s}_blk"), rb).buffer(&format!("p{s}_ord"), ob);
-        }
-        if let Some((tb, tv, tc)) = &tape_bufs {
-            ln = ln.buffer("tape_bytes", tb).buffer("tape_view", tv).buffer("tape_codes", tc);
-        }
-        ln = ln.buffer("out_meta", &out_meta).buffer("out_cols", &out_cols);
-        ln.run(&[n_items.div_ceil(64)], &[64])
-            .map_err(|e| anyhow::anyhow!("launch {}: {e}", prep.prog.kernel_name))?;
-        q.flush()
-            .await_()
-            .map_err(|e| anyhow::anyhow!("await {}: {e}", prep.prog.kernel_name))?;
-        launches += 1;
-
-        let count = read::<u32>(&out_meta, 1)[0];
-        if count <= args.out_cap {
-            break (count, args.out_cap, out_cols);
-        }
-        args.out_cap = count;
-    };
-
-    let seconds = t0.elapsed().as_secs_f64();
-    let n = written as usize;
-    let part = FactsPart::for_host(head_k, n).map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-    if n > 0 {
-        let total_cells = (out_cap as usize) * head_k;
-        let raw = read::<i64>(&out_cols_buf, total_cells);
-        for c in 0..head_k {
-            let base = c * (out_cap as usize);
-            for r in 0..n {
-                // SAFETY: `for_host(head_k, n)` reserved and claimed `0..n` rows; we are sole owner.
-                unsafe { part.rel().rows.put(r as u32, c, raw[base + r]) };
-            }
-        }
-    }
-    Ok(UklConeOut { part, rows: written, launches, seconds })
+    let mut out = run_ukl_cone_wave(&[(prep, window)])?;
+    Ok(out.pop().expect("single item result"))
 }
 
 #[cfg(not(feature = "device"))]
@@ -2140,8 +2250,9 @@ pub fn run_prepared_ukl_cone(
 }
 
 /// Multi-root command-buffer wave batcher for general [`PreparedUklCone`] pipelines: encodes N independent UKL cone
-/// dispatches (multi-root acyclic cones or recursive SCC rounds) into **ONE** shared `ComputeQueue` flush/await so
-/// Metal's ~200 µs submission overhead is amortized across the entire wave!
+/// dispatches (multi-root acyclic cones or recursive SCC rounds) into **ONE** AD-001 batched command buffer via
+/// `OpsRuntime::open_batch` / `close_batch` so GPU submission overhead is amortized across the entire wave and any
+/// output overflow grows and retries automatically.
 pub struct UklConeWave<'a> {
     items: Vec<(&'a PreparedUklCone, ScanWindow)>,
 }
@@ -2169,213 +2280,10 @@ impl<'a> UklConeWave<'a> {
         self.items.is_empty()
     }
 
-    /// Encodes all non-empty items into a single GPU command buffer (`ComputeQueue::flush().await_()`), retrying only
-    /// items whose emitted count exceeded their initial `out_cap`.
+    /// Encodes all non-empty items into a single AD-001 batched device command buffer via `OpsRuntime`.
     #[cfg(feature = "device")]
     pub fn run(self) -> anyhow::Result<Vec<UklConeOut>> {
-        use rerail_gpu::device::ComputeQueue;
-        use rerail_gpu::kernels::{alloc, buffer_of, launch, program, read};
-
-        if self.items.is_empty() {
-            return Ok(Vec::new());
-        }
-        if self.items.len() == 1 {
-            let (prep, win) = self.items[0];
-            return Ok(vec![run_prepared_ukl_cone(prep, win)?]);
-        }
-
-        let shared = rerail_gpu::shared::get().ok_or_else(|| anyhow::anyhow!("no compute device available"))?;
-        let t0 = std::time::Instant::now();
-
-        struct PendingItem {
-            idx: usize,
-            head_k: usize,
-            args: ConeUklArgs,
-            scan_buf: rerail_gpu::device::Buffer,
-            probe_bufs: Vec<(rerail_gpu::device::Buffer, rerail_gpu::device::Buffer)>,
-            tape_bufs: Option<(
-                rerail_gpu::device::Buffer,
-                rerail_gpu::device::Buffer,
-                rerail_gpu::device::Buffer,
-            )>,
-            out_meta: rerail_gpu::device::Buffer,
-            out_cols: rerail_gpu::device::Buffer,
-            n_items: u64,
-        }
-
-        let mut results: Vec<Option<UklConeOut>> = (0..self.items.len()).map(|_| None).collect();
-        let mut pending: Vec<PendingItem> = Vec::with_capacity(self.items.len());
-        let mut funcs: Vec<&'static rerail_gpu::device::ComputeFunction> = Vec::with_capacity(self.items.len());
-
-        for (idx, &(prep, window)) in self.items.iter().enumerate() {
-            let (lo, hi) = window.clamp(0, prep.scan_rows);
-            let head_k = prep.prog.head_k;
-            if lo >= hi {
-                let part = FactsPart::for_host(head_k, 0).map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-                results[idx] = Some(UklConeOut { part, rows: 0, launches: 0, seconds: 0.0 });
-                continue;
-            }
-            let prog = program(&prep.prog.name, &prep.prog.source)
-                .map_err(|e| anyhow::anyhow!("compile {}: {e}", prep.prog.name))?;
-            let func = prog
-                .function(&prep.prog.kernel_name)
-                .map_err(|e| anyhow::anyhow!("function {}: {e}", prep.prog.kernel_name))?;
-            let scan_buf = prep
-                .scan_block
-                .facts
-                .block
-                .device_buffer(&shared.device)
-                .map_err(|e| anyhow::anyhow!("scan block device_buffer: {e}"))?;
-            let mut probe_bufs = Vec::with_capacity(prep.probe_blocks.len());
-            for (ib, ob) in &prep.probe_blocks {
-                let rb = ib
-                    .facts
-                    .block
-                    .device_buffer(&shared.device)
-                    .map_err(|e| anyhow::anyhow!("probe rel block device_buffer: {e}"))?;
-                let obuf = ob
-                    .block()
-                    .device_buffer(&shared.device)
-                    .map_err(|e| anyhow::anyhow!("probe order block device_buffer: {e}"))?;
-                probe_bufs.push((rb, obuf));
-            }
-            let tape_bufs = if let Some(th) = prep.tape {
-                let t_bytes = unsafe { core::slice::from_raw_parts(th.bytes_ptr, th.bytes_len) };
-                let t_view_words = unsafe {
-                    core::slice::from_raw_parts(
-                        th.view.cast::<u32>(),
-                        core::mem::size_of::<rerail_reads::view::TapeView>() / 4,
-                    )
-                };
-                let t_codes_bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        th.codes_ptr.cast::<u8>(),
-                        (th.codes_len as usize) * core::mem::size_of::<rerail_exec::pipeline::TapeCode>(),
-                    )
-                };
-                Some((
-                    buffer_of(t_bytes).map_err(|e| anyhow::anyhow!("upload tape_bytes: {e}"))?,
-                    buffer_of(t_view_words).map_err(|e| anyhow::anyhow!("upload tape_view: {e}"))?,
-                    buffer_of(t_codes_bytes).map_err(|e| anyhow::anyhow!("upload tape_codes: {e}"))?,
-                ))
-            } else {
-                None
-            };
-            let rel_off = |ib: &InBlock| ib.at as u32;
-            let mut args = ConeUklArgs {
-                scan_lo: lo,
-                scan_hi: hi,
-                out_cap: ((hi - lo) * 4).max(1024),
-                scan_rel_off: rel_off(&prep.scan_block),
-                ..Default::default()
-            };
-            if let Some((ib, ob)) = prep.probe_blocks.first() {
-                args.p0_rel_off = rel_off(ib);
-                args.p0_ord_hdr = ob.header_off() as u32;
-            }
-            if let Some((ib, ob)) = prep.probe_blocks.get(1) {
-                args.p1_rel_off = rel_off(ib);
-                args.p1_ord_hdr = ob.header_off() as u32;
-            }
-            if let Some((ib, ob)) = prep.probe_blocks.get(2) {
-                args.p2_rel_off = rel_off(ib);
-                args.p2_ord_hdr = ob.header_off() as u32;
-            }
-            if let Some((ib, ob)) = prep.probe_blocks.get(3) {
-                args.p3_rel_off = rel_off(ib);
-                args.p3_ord_hdr = ob.header_off() as u32;
-            }
-            if let Some(th) = prep.tape {
-                args.tape_node_base = th.node_base;
-                args.tape_codes_len = th.codes_len;
-                let du = th.doc_id as u64;
-                args.tape_doc_lo = du as u32;
-                args.tape_doc_hi = (du >> 32) as u32;
-            }
-            let out_meta = buffer_of(&[0u32; 4]).map_err(|e| anyhow::anyhow!("upload out_meta: {e}"))?;
-            let out_cols = alloc::<i64>((args.out_cap as usize) * head_k)
-                .map_err(|e| anyhow::anyhow!("alloc out_cols: {e}"))?;
-            pending.push(PendingItem {
-                idx,
-                head_k,
-                args,
-                scan_buf,
-                probe_bufs,
-                tape_bufs,
-                out_meta,
-                out_cols,
-                n_items: (hi - lo) as u64,
-            });
-            funcs.push(func);
-        }
-
-        if !pending.is_empty() {
-            // Single batched command buffer encoding ALL pipelines in this wave!
-            let mut q = ComputeQueue::new(&shared.queue);
-            for (item, &func) in pending.iter().zip(&funcs) {
-                let mut ln = launch(&q, func).value("args", &item.args).buffer("scan_blk", &item.scan_buf);
-                for (s, (rb, ob)) in item.probe_bufs.iter().enumerate() {
-                    ln = ln.buffer(&format!("p{s}_blk"), rb).buffer(&format!("p{s}_ord"), ob);
-                }
-                if let Some((tb, tv, tc)) = &item.tape_bufs {
-                    ln = ln.buffer("tape_bytes", tb).buffer("tape_view", tv).buffer("tape_codes", tc);
-                }
-                ln = ln.buffer("out_meta", &item.out_meta).buffer("out_cols", &item.out_cols);
-                ln.run(&[item.n_items.div_ceil(64)], &[64])
-                    .map_err(|e| anyhow::anyhow!("wave launch: {e}"))?;
-            }
-            q.flush().await_().map_err(|e| anyhow::anyhow!("wave await: {e}"))?;
-
-            let wave_secs = t0.elapsed().as_secs_f64();
-            let per_item_secs = wave_secs / (pending.len() as f64);
-
-            for (mut item, func) in pending.into_iter().zip(funcs) {
-                let mut launches = 1u32;
-                let mut count = read::<u32>(&item.out_meta, 1)[0];
-                if count > item.args.out_cap {
-                    // Exact-size single retry for this overflowing item.
-                    item.args.out_cap = count;
-                    item.out_meta = buffer_of(&[0u32; 4]).map_err(|e| anyhow::anyhow!("upload out_meta: {e}"))?;
-                    item.out_cols = alloc::<i64>((count as usize) * item.head_k)
-                        .map_err(|e| anyhow::anyhow!("alloc out_cols: {e}"))?;
-                    let mut rq = ComputeQueue::new(&shared.queue);
-                    let mut ln = launch(&rq, func).value("args", &item.args).buffer("scan_blk", &item.scan_buf);
-                    for (s, (rb, ob)) in item.probe_bufs.iter().enumerate() {
-                        ln = ln.buffer(&format!("p{s}_blk"), rb).buffer(&format!("p{s}_ord"), ob);
-                    }
-                    if let Some((tb, tv, tc)) = &item.tape_bufs {
-                        ln = ln.buffer("tape_bytes", tb).buffer("tape_view", tv).buffer("tape_codes", tc);
-                    }
-                    ln = ln.buffer("out_meta", &item.out_meta).buffer("out_cols", &item.out_cols);
-                    ln.run(&[item.n_items.div_ceil(64)], &[64])
-                        .map_err(|e| anyhow::anyhow!("wave retry launch: {e}"))?;
-                    rq.flush().await_().map_err(|e| anyhow::anyhow!("wave retry await: {e}"))?;
-                    count = read::<u32>(&item.out_meta, 1)[0];
-                    launches += 1;
-                }
-                let n = count as usize;
-                let part = FactsPart::for_host(item.head_k, n)
-                    .map_err(|e| anyhow::anyhow!("FactsPart::for_host: {e}"))?;
-                if n > 0 {
-                    let out_cap = item.args.out_cap as usize;
-                    let raw = read::<i64>(&item.out_cols, out_cap * item.head_k);
-                    for c in 0..item.head_k {
-                        let base = c * out_cap;
-                        for r in 0..n {
-                            unsafe { part.rel().rows.put(r as u32, c, raw[base + r]) };
-                        }
-                    }
-                }
-                results[item.idx] = Some(UklConeOut {
-                    part,
-                    rows: count,
-                    launches,
-                    seconds: per_item_secs,
-                });
-            }
-        }
-
-        Ok(results.into_iter().map(|r| r.expect("wave item result")).collect())
+        run_ukl_cone_wave(&self.items)
     }
 
     #[cfg(not(feature = "device"))]

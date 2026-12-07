@@ -319,7 +319,7 @@ fn register_one_on(reg: &mut Registry, device: &dyn Kernels, u: &Ukl) -> Result<
     let op = reg.find(u.sig).ok_or_else(|| format!("{}: not declared", u.sig.name))?;
     let twin = reg.reference(op).ok_or_else(|| format!("{}: no twin", u.sig.name))?;
     let name = static_version_name(u.sig.name);
-    let v = crate::op::Version { name, imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
+    let v = crate::op::Version { name, imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..twin.clone() };
     let key = CheckedKey { devices: device.devices().0, domain: device.domain(), in_memory: device.memory().is_some(), budget: device.budget(), op_id: op, op: u.sig.name };
     let mut cache = checked_cache().lock().unwrap_or_else(|e| e.into_inner());
     let checked = match cache.get(&key).copied() {
@@ -366,7 +366,7 @@ pub fn check_alone(device: &dyn Kernels, op: &str) -> Vec<(usize, Tiling, Result
     let source = static_module_source(u.module);
     let id = reg.find(u.sig).expect("declared");
     let twin = reg.reference(id).expect("a twin");
-    let v = crate::op::Version { name: "ukl", imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
+    let v = crate::op::Version { name: "ukl", imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..twin.clone() };
     let mut out = Vec::new();
     for (k, case) in u.cases.iter().enumerate() {
         for &t in TILINGS.iter() {

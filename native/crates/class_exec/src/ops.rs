@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rerail_blocks::{Block, Frozen};
 use rerail_delta_exec::dir::{BlockId, Directory};
-use rerail_delta_exec::op::{Case, Checked, Devices, Impl, Kernels, Runner, Signature, Tiling, Version};
+use rerail_delta_exec::op::{Case, Checked, Devices, Kernels, OpId, Runner, Signature, Tiling, Version};
 use rerail_delta_exec::program::{self, Declarations, Program};
 use rerail_delta_twins::Twin;
 
@@ -181,6 +181,35 @@ impl OpsRuntime {
         Ok(OpsRuntime { runner, dir })
     }
 
+    /// Creates a bare runtime wired to the active compute device (or CPU when none is present) without eagerly
+    /// registering static `main_ops()` — used by dynamically lowered UKL operations (`ukl_cone`) that pass an explicit
+    /// `Version::ukl_dyn` through [`Self::run_version`].
+    pub fn for_dynamic() -> Result<Self, String> {
+        if std::env::var("RERAIL_OPS_CPU").as_deref() == Ok("1") {
+            let runner = Runner::empty()?;
+            return Ok(OpsRuntime { runner, dir: Directory::default().with_regions() });
+        }
+        #[cfg(feature = "device")]
+        if let Some(gpu) = rerail_delta_device::Gpu::new() {
+            let runner = Runner::empty_on(Box::new(gpu))?;
+            let mut dir = Directory::default().with_regions();
+            if let Some(mem) = runner.memory() {
+                dir = dir.with_memory(mem);
+            }
+            if let Some(budget) = runner.budget() {
+                dir = dir.with_device_budget(budget);
+            }
+            return Ok(OpsRuntime { runner, dir });
+        }
+        let runner = Runner::empty()?;
+        Ok(OpsRuntime { runner, dir: Directory::default().with_regions() })
+    }
+
+    /// Declares an additional operation signature on this runtime's runner and returns its [`OpId`].
+    pub fn declare(&mut self, sig: &'static Signature) -> Result<OpId, String> {
+        self.runner.declare(sig)
+    }
+
     /// Whether this runtime dispatches UKL versions to a compute device (`false` = Rust reference CPU execution).
     pub fn is_device(&self) -> bool {
         !self.runner.on_cpu()
@@ -219,6 +248,31 @@ impl OpsRuntime {
         self.runner.run(&self.dir, sig, slots, params, Tiling::WHOLE)
     }
 
+    /// Runs an explicit [`Version`] (e.g., a dynamically compiled `Impl::UklDyn` cone kernel or `Impl::NativeCpu`
+    /// flavor) through the unified executor (`Directory`, AD-001 batching when open, AD-003 residency, and automatic
+    /// `Over::Rerun` capacity growth).
+    pub fn run_version(
+        &self,
+        sig: &'static Signature,
+        version: &Version,
+        slots: &[BlockId],
+        params: &[u8],
+    ) -> Result<(), String> {
+        self.runner.run_version(&self.dir, sig, version, slots, params, Tiling::WHOLE)
+    }
+
+    /// Opens an AD-001 command-buffer batch on the underlying directory so subsequent `run` / `run_version` launches
+    /// encode into one shared device command buffer until [`Self::close_batch`].
+    pub fn open_batch(&self) {
+        self.runner.open_batch(&self.dir);
+    }
+
+    /// Flushes and closes the active AD-001 batch, automatically growing and rerunning any launch that overflowed
+    /// a `Bound::Capacity(Over::Rerun)` slot.
+    pub fn close_batch(&mut self) -> Result<(), String> {
+        self.dir.close_batch()
+    }
+
     /// Runs a checked UglyCL program combining registered main-engine operations (AD-001 batched on device, direct on
     /// CPU).
     pub fn run_program(
@@ -255,7 +309,7 @@ pub fn device_available() -> bool {
 
 /// Suppresses dead-code warnings when inspecting `Impl` variants in downstream tests.
 pub fn is_ukl_version(v: &Version) -> bool {
-    matches!(v.imp, Impl::Ukl { .. })
+    v.imp.is_ukl()
 }
 
 #[cfg(test)]
@@ -385,5 +439,114 @@ mod tests {
         assert_eq!(got_rule_id, want_batch[0].rule_id);
         assert_eq!(got_lit_count, want_batch[0].lit_count);
         assert_eq!([got_first, got_second], [want_batch[0].order[0], want_batch[0].order[1]]);
+    }
+
+    #[test]
+    fn native_cpu_version_checks_and_runs_through_runner() {
+        use rerail_blocks::gens::Table;
+        use rerail_delta_exec::op::{
+            Across, Found, Independence, Mode, NativeCpu, Output, ParamsLayout, Phase, SlotSpec,
+        };
+        use rerail_delta_twins::{Ctx, Tile, TwinPhase, params};
+
+        params!(pub struct ScaleP {
+            pub n: u32,
+        });
+
+        fn twin_items(ctx: &Ctx<'_, '_, '_>) -> u32 {
+            u32::from_le_bytes(ctx.params[0..4].try_into().unwrap())
+        }
+        fn twin_run(ctx: &mut Ctx<'_, '_, '_>, tile: Tile) {
+            let src = ctx.slots[0].bytes().to_vec();
+            let dst = ctx.slots[1].bytes_mut().expect("writable out");
+            for i in tile.lo..tile.hi {
+                let at = BODY_AT + (i as usize) * 8;
+                let v = i64::from_le_bytes(src[at..at + 8].try_into().unwrap());
+                dst[at..at + 8].copy_from_slice(&(v * 3 + 1).to_le_bytes());
+            }
+        }
+        fn extract_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+            if slot != 1 || bytes.len() < BODY_AT + 16 * 8 {
+                return Vec::new();
+            }
+            let mut rows = Vec::with_capacity(16);
+            for i in 0..16usize {
+                let at = BODY_AT + i * 8;
+                let v = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                rows.push(vec![i as i64, v]);
+            }
+            rows
+        }
+
+        static SLOTS: &[SlotSpec] = &[
+            SlotSpec { name: "in", mode: Mode::Read, kind: kind::SCRATCH },
+            SlotSpec { name: "out", mode: Mode::Write, kind: kind::SCRATCH },
+        ];
+        static SHAPE: &[Phase] = &[Phase::lanes("scale", Found::Fixed, Across::Nothing, Output::InPlace, &[])];
+        static SIG: &Signature = &Signature::new(
+            "test_native_scale",
+            SLOTS,
+            ParamsLayout::of::<ScaleP>(),
+            SHAPE,
+            Independence::Along("item"),
+            extract_facts,
+        );
+        static TWIN: &[TwinPhase] = &[TwinPhase { name: "scale", items: twin_items, run: twin_run, again: None }];
+
+        struct SpecializedScale {
+            factor: i64,
+            bias: i64,
+        }
+        impl NativeCpu for SpecializedScale {
+            fn items(&self, _phase: usize, ctx: &Ctx<'_, '_, '_>) -> u32 {
+                u32::from_le_bytes(ctx.params[0..4].try_into().unwrap())
+            }
+            fn run(&self, _phase: usize, ctx: &mut Ctx<'_, '_, '_>, tile: Tile) {
+                let src = ctx.slots[0].bytes().to_vec();
+                let dst = ctx.slots[1].bytes_mut().expect("writable out");
+                for i in tile.lo..tile.hi {
+                    let at = BODY_AT + (i as usize) * 8;
+                    let v = i64::from_le_bytes(src[at..at + 8].try_into().unwrap());
+                    dst[at..at + 8].copy_from_slice(&(v * self.factor + self.bias).to_le_bytes());
+                }
+            }
+        }
+
+        let mk_case = |dir: &mut Directory| -> Case {
+            let n = 16usize;
+            let inp = dir.make(kind::SCRATCH, n * 8);
+            let out = dir.make(kind::SCRATCH, n * 8);
+            {
+                let b = dir.block(inp).unwrap();
+                let mut pin = rerail_blocks::region::pin_block(&b, "init", true).unwrap();
+                let buf = pin.bytes_mut().unwrap();
+                for i in 0..n {
+                    buf[BODY_AT + i * 8..BODY_AT + (i + 1) * 8].copy_from_slice(&((i as i64) - 5).to_le_bytes());
+                }
+            }
+            Case { slots: vec![inp, out], params: (n as u32).to_le_bytes().to_vec() }
+        };
+
+        let mut runner = Runner::empty().expect("empty runner");
+        let rop = runner.declare(SIG).expect("declare on runner");
+        runner.register_reference(Version::twin(rop, "twin", TWIN, SHAPE)).expect("ref");
+
+        // A buggy NativeCpu implementation must be rejected by Registry::check.
+        let bad = Version::native_cpu(rop, "bad_jit", Arc::new(SpecializedScale { factor: 2, bias: 1 }), SHAPE);
+        assert!(runner.registry().check(&bad, &mk_case, &CHECK_TILINGS).is_err(), "wrong NativeCpu must fail equivalence check");
+
+        // A semantically equivalent NativeCpu implementation passes check (tilings + wide) and runs via Runner!
+        let good = Version::native_cpu(rop, "good_jit", Arc::new(SpecializedScale { factor: 3, bias: 1 }), SHAPE);
+        let token = runner.registry().check(&good, &mk_case, &CHECK_TILINGS).expect("matching NativeCpu must pass check");
+        runner.register(good, token).expect("register verified NativeCpu");
+
+        let mut dir = Directory::default().with_regions();
+        let case = mk_case(&mut dir);
+        runner.run(&dir, SIG, &case.slots, &case.params, Tiling::WHOLE).expect("run NativeCpu via Runner");
+        let pin = dir.read_range("check out", case.slots[1], BODY_AT, 16 * 8).expect("read out");
+        for i in 0..16usize {
+            let got = i64::from_le_bytes(pin.bytes()[i * 8..i * 8 + 8].try_into().unwrap());
+            assert_eq!(got, ((i as i64) - 5) * 3 + 1);
+        }
     }
 }

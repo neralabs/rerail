@@ -339,15 +339,22 @@ struct GpuBound {
     wide: (usize, usize, usize),
     /// The slots' ids and the params' bytes, written into `slots` and `params` by the program's command.
     args: (Vec<u32>, Vec<u8>),
-    programs: HashMap<usize, &'static Program>,
+    programs: HashMap<u64, &'static Program>,
     /// The device's batch, which `encode` queues the launch into.
     batch: Rc<RefCell<Option<Batch>>>,
 }
 
 impl GpuBound {
     /// The program of `source`, compiled once for the process.
-    fn program_of(&mut self, source: &'static str, entry: &str) -> Result<&'static Program, String> {
-        if let Some(p) = self.programs.get(&(source.as_ptr() as usize)) {
+    fn program_of(&mut self, source: &str, entry: &str) -> Result<&'static Program, String> {
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            entry.hash(&mut h);
+            source.hash(&mut h);
+            h.finish()
+        };
+        if let Some(p) = self.programs.get(&key) {
             return Ok(*p);
         }
         let group = group_on(&self.shared.device);
@@ -359,9 +366,9 @@ impl GpuBound {
                 rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?
             }
             None => {
-                // External or main-engine operation: pass `DELTA_TG` / `UKL_SIMD_WIDTH` via `defines` on CPU so
-                // `rerail_ukl_rust` still matches by digest when checked in (e.g. `square`), while operations without
-                // checked-in Rust run seamlessly on CPU via `ukl_vec` SSA JIT.
+                // External or dynamically lowered operation: pass `DELTA_TG` / `UKL_SIMD_WIDTH` via `defines` on CPU
+                // so `rerail_ukl_rust` still matches by digest when checked in (e.g. `square`), while operations
+                // without checked-in Rust run seamlessly on CPU via `ukl_vec` SSA JIT.
                 let text = program_text(source, rerail_delta_exec::ukl::GPU_GROUP);
                 let name = format!("op_{entry}.uglykl");
                 if group == rerail_delta_exec::ukl::GPU_GROUP {
@@ -372,7 +379,7 @@ impl GpuBound {
                 }
             }
         };
-        self.programs.insert(source.as_ptr() as usize, p);
+        self.programs.insert(key, p);
         Ok(p)
     }
 
@@ -475,7 +482,7 @@ impl GpuBound {
 }
 
 impl OnDevice for GpuBound {
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String> {
+    fn program(&mut self, source: &str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;
@@ -491,7 +498,7 @@ impl OnDevice for GpuBound {
         self.read_back(entry, phases, rooms)
     }
 
-    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String> {
+    fn encode(&mut self, source: &str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;

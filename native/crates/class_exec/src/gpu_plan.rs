@@ -1464,7 +1464,7 @@ pub fn compile_gpu_batch_plan_ssa() -> anyhow::Result<crate::ukl_cone::UklSsaArt
 
 /// Shared multi-target `ukl_vec` SSA + verifier + WGSL compile helper for `<ukl/delta/op.h>` operations.
 #[cfg(feature = "device")]
-fn compile_delta_op_ssa(
+pub(crate) fn compile_delta_op_ssa(
     filename: &str,
     source: &str,
     kernel_name: &str,
