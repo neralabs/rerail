@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
-import { accessLink } from "./support/daemon-client.js";
+import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { removeStale, stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
@@ -17,7 +17,8 @@ import { watchProgram, type TimedLine } from "./support/process.js";
 import { npmStepsPrintedLate } from "./support/step-lines.js";
 import { assertCandidateInstalled, lastSetupScreen } from "./support/install.js";
 import { buildRepository, createSandbox, keepLogs, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
-import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
+import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand, steerFor, steersIn, type TurnResult } from "./support/scripted-agent.js";
+import { suggestedPacks } from "./support/state-checks.js";
 
 const CORE = "@neralabs/rerail";
 
@@ -948,13 +949,131 @@ describe("a watched program that exits while a process it started keeps its outp
 });
 
 describe("the dashboard's access link", () => {
-  it("carries the daemon's access token in rerail-access, on the origin a browser reaches", () => {
-    expect(accessLink({ url: "http://0.0.0.0:4791/", accessToken: "secret" })).toBe("http://127.0.0.1:4791/?rerail-access=secret");
-    expect(accessLink({ url: "http://127.0.0.1:20000/", accessToken: "a b" })).toBe("http://127.0.0.1:20000/?rerail-access=a+b");
+  it("carries what gives access in rerail-access, on the origin a browser reaches", () => {
+    expect(accessLink({ url: "http://0.0.0.0:4791/" }, "secret")).toBe("http://127.0.0.1:4791/?rerail-access=secret");
+    expect(accessLink({ url: "http://127.0.0.1:20000/" }, "a b")).toBe("http://127.0.0.1:20000/?rerail-access=a+b");
   });
 
-  it("is the bare address for a daemon that records no token", () => {
-    expect(accessLink({ url: "http://127.0.0.1:20000/" })).toBe("http://127.0.0.1:20000/");
+  it("is the bare address with nothing that gives access, and for a page of another origin", () => {
+    expect(accessLink({ url: "http://127.0.0.1:20000/" }, undefined)).toBe("http://127.0.0.1:20000/");
+    expect(accessLink({ url: "http://127.0.0.1:20000/" }, "secret", "http://127.0.0.1:20001/")).toBe("http://127.0.0.1:20001/");
+  });
+});
+
+describe("the link that opens a sandbox's dashboard", () => {
+  /** A stand-in daemon that answers `POST /access/code` with `answer`, and a Rerail home whose `daemon.json` names it as `version`. */
+  async function daemonOf(version: string, answer: { status: number; body: string }): Promise<{ home: string; url: string; asked: Array<{ method: string; path: string; access: string | undefined }>; close(): Promise<void> }> {
+    const asked: Array<{ method: string; path: string; access: string | undefined }> = [];
+    const server = createServer((request, response) => {
+      const access = request.headers["x-rerail-access"];
+      asked.push({ method: request.method ?? "", path: request.url ?? "", access: typeof access === "string" ? access : undefined });
+      response.writeHead(answer.status, { "content-type": "application/json" }).end(answer.body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const home = mkdtempSync(join(tmpdir(), "rerail-journey-link-"));
+    writeFileSync(join(home, "daemon.json"), JSON.stringify({ url, accessToken: "token", version }));
+    return {
+      home,
+      url,
+      asked,
+      close: async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(home, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("carries a one-time code the daemon issues, asked for with the access token, from the first core that issues one", async () => {
+    const daemon = await daemonOf("0.2.4-next.1", { status: 200, body: JSON.stringify({ code: "once" }) });
+    try {
+      expect(await dashboardLink({ rerailHome: daemon.home }, "/?repository=r#overview")).toBe(`${daemon.url}?repository=r&rerail-access=once#overview`);
+      expect(daemon.asked).toEqual([{ method: "POST", path: "/access/code", access: "token" }]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("carries the access token for an older daemon, which is asked for nothing", async () => {
+    const daemon = await daemonOf("0.2.3", { status: 404, body: "{}" });
+    try {
+      expect(await dashboardLink({ rerailHome: daemon.home })).toBe(`${daemon.url}?rerail-access=token`);
+      expect(daemon.asked).toEqual([]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("throws when a daemon that issues codes answers with none", async () => {
+    const daemon = await daemonOf("0.2.4", { status: 404, body: JSON.stringify({ error: "not-found" }) });
+    try {
+      await expect(dashboardLink({ rerailHome: daemon.home })).rejects.toThrow(/POST \/access\/code on the 0\.2\.4 daemon issued no one-time code for a dashboard link \(404\)/u);
+    } finally {
+      await daemon.close();
+    }
+  });
+});
+
+describe("the steers a hook's answer carries", () => {
+  const EDIT = "Rerail found 2 problems in your last edit:";
+  const LATE = "Rerail finished checking your earlier edits after you moved on:";
+  const LATITUDE = "Fix it, or tell the user in one line why you won't and run `rerail feedback local:no-old-call '<that line>'`.";
+  /** Claude Code's answer to a context event: the steer in `additionalContext`, the person's line beside it. */
+  const claudeAnswer = (context: string): string => JSON.stringify({ systemMessage: "◆ Rerail · No oldCall call  steered", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } });
+
+  it("reads an edit's steer: its lead, and the file of each finding once, with the place as inline code", () => {
+    const steer = [EDIT, "- `src/a.ts:1:1` — Do not call oldCall(). [local:no-old-call]", "- `src/a.ts:3:18` — Do not call oldCall(). [local:no-old-call]", "  Suggested fix: delete 3:18–3:27"].join("\n");
+    expect(steersIn(claudeAnswer(`${steer}\n${LATITUDE}`), "result")).toEqual([{ at: "result", lead: "edit", files: ["src/a.ts"], text: steer }]);
+  });
+
+  it("reads the place as 0.2.3 and earlier write it, without inline code, and a finding of a whole file", () => {
+    const steer = ["Rerail found 1 problem in your last edit:", "- ../other/src/b.ts:1:1 — Do not call oldCall(). [local:no-old-call]", "- `docs/c.md` — Keep it short. [local:short]"].join("\n");
+    expect(steersIn(JSON.stringify({ additional_context: `${steer}\n${LATITUDE}\n\nCursor shows the user none of this.` }), "end")).toEqual([{ at: "end", lead: "edit", files: ["../other/src/b.ts", "docs/c.md"], text: steer }]);
+  });
+
+  it("reads a late steer and the call's own from one answer, each with its lead", () => {
+    const late = [LATE, "- `src/earlier.ts:1:1` — Do not call oldCall(). [local:no-old-call]"].join("\n");
+    const own = ["Rerail found 1 problem in your last edit:", "- `src/now.ts:2:1` — Do not call oldCall(). [local:no-old-call]"].join("\n");
+    expect(steersIn(claudeAnswer(`${late}\n${LATITUDE}\n\n${own}\n${LATITUDE}`), "result").map(({ lead, files }) => ({ lead, files }))).toEqual([{ lead: "late", files: ["src/earlier.ts"] }, { lead: "edit", files: ["src/now.ts"] }]);
+  });
+
+  it("reads none from an answer that steers no one: an empty one, a session note, a lead quoted inside a line", () => {
+    expect(steersIn("{}", "before")).toEqual([]);
+    expect(steersIn("", "before")).toEqual([]);
+    expect(steersIn(claudeAnswer(`Rerail is on in this repo.\nWhen a rule is broken, you get a message starting "Rerail found" that lists each problem.`), "before")).toEqual([]);
+    expect(steersIn(claudeAnswer(`The rule's message quotes: ${EDIT}`), "before")).toEqual([]);
+  });
+
+  it("finds the steer for a file among a write's turn and the calls after it, by the path the steer ends with", () => {
+    const turn = (answer: string, at: "result" | "end" | "before" = "result"): TurnResult => ({ steers: steersIn(answer, at), steeredAtResult: false, output: answer });
+    const none = turn("{}");
+    const late = turn(claudeAnswer(`${LATE}\n- \`../other/src/elsewhere.ts:1:1\` — Do not call oldCall(). [local:no-old-call]\n${LATITUDE}`), "before");
+    expect(steerFor("src/elsewhere.ts", none, late)).toMatchObject({ at: "before", lead: "late" });
+    expect(steerFor("src/elsewhere.ts", none, undefined)).toBeUndefined();
+    // Another file whose name ends the same is not the file.
+    expect(steerFor("where.ts", none, late)).toBeUndefined();
+    expect(steerFor("src/other.ts", late)).toBeUndefined();
+  });
+});
+
+describe("the packs rerail packs recommend suggests", () => {
+  const HEADING = "Rule packs suggested for /repo:";
+
+  it("reads each suggested pack's npm name and version, whatever the output ends with", () => {
+    // 0.2.2 and earlier, nothing installed.
+    expect([...suggestedPacks([HEADING, "  @neralabs/rerail-pack-typescript@0.3.1 (41 rules): TypeScript files", "  @neralabs/rerail-pack-react@0.2.0 (1 rules): react in package.json", "Other rule packs:", "  @neralabs/rerail-pack-python@0.4.0 (30 rules)", "Install them with: rerail packs add typescript@0.3.1 react@0.2.0"].join("\n"))])
+      .toEqual([["@neralabs/rerail-pack-typescript", "0.3.1"], ["@neralabs/rerail-pack-react", "0.2.0"]]);
+    // From 0.2.3, every suggested pack installed and added: no command line ends it.
+    expect([...suggestedPacks([HEADING, "  @neralabs/rerail-pack-typescript@0.3.1 (41 rules): TypeScript files  (installed, added here)", "  rerail-pack-acme@1.0.0-next.2 (1 rule): acme.json; added in app/  (0.9.0 installed, added here)", ""].join("\n"))])
+      .toEqual([["@neralabs/rerail-pack-typescript", "0.3.1"], ["rerail-pack-acme", "1.0.0-next.2"]]);
+    // From 0.2.3, in a repository Rerail has not recorded.
+    expect([...suggestedPacks([HEADING, "  @neralabs/rerail-pack-go@0.1.0 (12 rules): go.mod", "Install with: rerail packs add go@0.1.0", "Then, to turn on go, run rerail start in this repository: its set-up offers them"].join("\r\n"))])
+      .toEqual([["@neralabs/rerail-pack-go", "0.1.0"]]);
+  });
+
+  it("reads none where no pack is suggested, and refuses a heading with no pack under it", () => {
+    expect(suggestedPacks("No rule pack matches what /repo is built with.\nOther rule packs:\n  @neralabs/rerail-pack-python@0.4.0 (30 rules): looks for Python files\n").size).toBe(0);
+    expect(() => suggestedPacks(`${HEADING}\n- typescript 0.3.1\n`)).toThrow(/printed its heading and no suggested pack under it/u);
   });
 });
 

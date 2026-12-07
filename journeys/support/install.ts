@@ -15,10 +15,14 @@ import { pollUntil, type Sandbox } from "./sandbox.js";
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** A person accepting the defaults: allow sessions, scan this repository, start with the packs it suggests. */
-export const SETUP_ANSWERS: Record<string, string> = { sessions: "allow", "read-repo": "yes", "confirm-packs": "start" };
+/**
+ * A person accepting the defaults: allow sessions, scan this repository, start with the packs it suggests. In a
+ * repository that keeps its own Rerail configuration in `.rerail`, as a teammate's clone does, set-up asks first
+ * whether to use it (`repo-config`, from 0.2.3), and the person does, so it asks neither of the last two.
+ */
+export const SETUP_ANSWERS: Record<string, string> = { sessions: "allow", "repo-config": "use-config", "read-repo": "yes", "confirm-packs": "start" };
 
-/** Set-up asks three questions; more steps than this means it is asking something a person was never asked. */
+/** Set-up asks at most three questions; more steps than this means it is asking something a person was never asked. */
 const MOST_SETUP_STEPS = 6;
 
 /** npx downloads core, checks its signatures and installs it and its engine package. */

@@ -45,7 +45,8 @@ candidate lacks is skipped as "not in <version>", unless today's `latest` had it
 that is open: it passes while the bug holds, and fails, asking to be switched on as a plain test, once the bug is
 fixed. Its preconditions run before `bug.expectFixed(…)`, so an unrelated failure fails it instead of reading as the
 bug. `unfiledBug("<what>", …)` is the same for a bug no issue records yet. The issue goes in `KNOWN_BUGS`. The run
-summary lists each one still open.
+summary lists each one still open. A bug that came with a release gives `knownBug` a last argument that returns why
+the candidate does not have it, for a candidate that predates that release: the check is skipped with that reason.
 
 ## Exempting an item
 

@@ -19,7 +19,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor } from "../support/scripted-agent.js";
 import type { EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package; set-up then installs the packs. */
@@ -159,10 +159,10 @@ describe("rules moved to another machine", () => {
       const logging = breakingFile(LOGS);
       const steering = breakingFile(STEERS);
       const first = await session.write(logging.path, logging.text);
-      expect(first.steered, `${LOGS.id} only logs:\n${first.output}`).toBe(false);
+      expect(first.steers, `${LOGS.id} only logs:\n${first.output}`).toEqual([]);
       await auditSettled(api, sessionId);
       const second = await session.write(steering.path, steering.text);
-      expect(second.steered, `${STEERS.id} steers:\n${second.output}`).toBe(true);
+      expect(steerFor(steering.path, second), `${STEERS.id} steers:\n${second.output}`).toBeDefined();
       expect(second.output).toContain(STEERS.id);
       await auditSettled(api, sessionId);
 

@@ -10,7 +10,7 @@
 import { it } from "vitest";
 
 /** Every issue a `knownBug` names; the coverage check prints the list. `knownBug` refuses an issue missing here. */
-export const KNOWN_BUGS: readonly number[] = [557, 633, 642, 731, 732];
+export const KNOWN_BUGS: readonly number[] = [557, 633, 731, 732, 1440];
 
 export interface KnownBugCheck {
   /**
@@ -111,10 +111,19 @@ export function knownBugTest(label: string, body: (bug: KnownBugCheck) => Promis
 /**
  * Registers the check of open issue `issue` as `known bug #<issue>: <name>`, passing while the bug holds
  * ({@link knownBugTest}). `issue` must be in {@link KNOWN_BUGS}.
+ *
+ * A bug that only some candidates have gives `absent`: the reason this run's candidate does not have it (it predates
+ * the change that brought the bug), or undefined when it does. The check is skipped with that reason, since on such a
+ * candidate the bug's assertion passes and says nothing about the fix.
  */
-export function knownBug(issue: number, name: string, body: (bug: KnownBugCheck) => Promise<void>, timeout?: number): void {
+export function knownBug(issue: number, name: string, body: (bug: KnownBugCheck) => Promise<void>, timeout?: number, absent?: () => Promise<string | undefined>): void {
   if (!KNOWN_BUGS.includes(issue)) throw new Error(`known bug #${issue}: ${issue} is not in KNOWN_BUGS`);
-  it(`known bug #${issue}: ${name}`, knownBugTest(`known bug #${issue}`, body), timeout);
+  const check = knownBugTest(`known bug #${issue}`, body);
+  it(`known bug #${issue}: ${name}`, async (context) => {
+    const reason = await absent?.();
+    if (reason !== undefined) context.skip(reason);
+    await check();
+  }, timeout);
 }
 
 /**

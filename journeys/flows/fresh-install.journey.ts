@@ -18,7 +18,7 @@ import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail, type SetupScreens } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type Host } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
 import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStartedWithPackRules, installedPack as installedPackOf, recommendedPacks, repositoryRules as repositoryRulesOf, type EffectiveRule, type PackRule } from "../support/state-checks.js";
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
@@ -135,11 +135,12 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
 
       // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
       const caughtTurn = await session.write(caught.path, caught.text);
-      const steered = caughtTurn.steered ? caughtTurn : await session.shell("git status --short");
-      expect(steered.steered, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${steered.output}`).toBe(true);
-      expect(steered.output, host).toContain(rule!.id);
+      const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
+      const steer = steerFor(caught.path, caughtTurn, next);
+      expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
+      expect(steer!.text, host).toContain(rule!.id);
       const fixed = await session.write(passes.path, passes.text);
-      expect(fixed.steered, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toBe(false);
+      expect(fixed.steers, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toEqual([]);
       await session.stop();
     }
 
@@ -159,7 +160,7 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
       expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
       const written = await session.write(`cmd/${host}/main.go`, "package main\n\nfunc main() { println(1) }\n");
-      expect(written.steered, `${host}'s write in a repository with no rule on:\n${written.output}`).toBe(false);
+      expect(written.steers, `${host}'s write in a repository with no rule on:\n${written.output}`).toEqual([]);
       await session.stop();
     }
     const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);

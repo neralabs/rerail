@@ -8,24 +8,25 @@
  * - a session started in the main checkout that edits the linked worktree is checked there too (#460);
  * - a session that adds a worktree with Git and commits its own write there records only that write, none of the
  *   worktree's existing files (#533);
- * - known bug #642: the status line of a session whose latest audit ran in another worktree reads "audit unavailable".
+ * - the status line of a session whose latest audit ran in another worktree draws that audit, where it read
+ *   "audit unavailable" until the fix of #642.
  *
  * Only the session's own (ongoing) findings count: a scan runs in Log and never steers, and the file committed before
  * the session steers no one.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_DRAWING_AN_AUDIT_ELSEWHERE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import { runProgram } from "../support/process.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
 import { commitFiles, excludeFromGit, gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -109,7 +110,7 @@ describe("a session in a worktree", () => {
     const sessionId = "worktree-in-linked";
     await inSession(sessionId, linked(), async (session) => {
       const broken = await session.write("src/inLinked.ts", BREAKS);
-      expect(broken.steered, `${RULE.id} steers the session in the linked worktree:\n${broken.output}`).toBe(true);
+      expect(steerFor("src/inLinked.ts", broken), `${RULE.id} steers the session in the linked worktree:\n${broken.output}`).toBeDefined();
       expect(broken.output).toContain(RULE.id);
       await auditSettled(api(), sessionId);
     });
@@ -129,7 +130,7 @@ describe("a session in a worktree", () => {
     const sessionId = "worktree-from-main";
     await inSession(sessionId, undefined, async (session) => {
       const broken = await session.write(join(linked(), "src", "fromMain.ts"), BREAKS);
-      expect(broken.steered, `${RULE.id} steers the main checkout's session for its edit in the linked worktree:\n${broken.output}`).toBe(true);
+      expect(steerFor("src/fromMain.ts", broken), `${RULE.id} steers the main checkout's session for its edit in the linked worktree:\n${broken.output}`).toBeDefined();
       await auditSettled(api(), sessionId);
     });
     const own = await violationsOf({ sessionId });
@@ -143,7 +144,7 @@ describe("a session in a worktree", () => {
     await inSession(sessionId, undefined, async (session) => {
       const added = await session.shell(`git worktree add -q -b fresh ${[".claude", "worktrees", "fresh"].join("/")} HEAD`);
       expect(added.status, `git worktree add:\n${added.stdout}\n${added.stderr}`).toBe(0);
-      expect(added.steered, `adding the worktree steers no one:\n${added.output}`).toBe(false);
+      expect(added.steers, `adding the worktree steers no one:\n${added.output}`).toEqual([]);
       const fresh = realpathSync(join(installed().repo, WORKTREES, "fresh"));
       expect(existsSync(join(fresh, COMMITTED)), "the new worktree holds the committed file that breaks the rule").toBe(true);
 
@@ -153,7 +154,7 @@ describe("a session in a worktree", () => {
       expect((await awaitFindings(api(), { ruleId: RULE.id, since }, "notes.ts")).map((each) => each.sessionId), "who src/notes.ts's finding is recorded for").toEqual([sessionId]);
       const committed = await session.shell("git add src/notes.ts && git commit -q -m notes", { cwd: fresh });
       expect(committed.status, `git commit:\n${committed.stdout}\n${committed.stderr}`).toBe(0);
-      expect(written.steered || committed.steered, `${RULE.id} steers the session for its own write in the new worktree:\n${written.output}\n${committed.output}`).toBe(true);
+      expect(steerFor("src/notes.ts", written, committed), `${RULE.id} steers the session for its own write in the new worktree:\n${written.output}\n${committed.output}`).toBeDefined();
       // A write after the commit, recorded once a walk after the commit has run.
       await session.write("src/after.ts", BREAKS, { via: "shell", cwd: fresh });
       await awaitFindings(api(), { ruleId: RULE.id, since }, "after.ts");
@@ -165,31 +166,45 @@ describe("a session in a worktree", () => {
     expect(existing, `findings of ${COMMITTED}, recorded for any session or the repository, since the session started`).toEqual([]);
   }, STEP_TIMEOUT_MS);
 
-  knownBug(642, "the status line of a session whose latest audit ran in another worktree reads \"audit unavailable\"", async (bug) => {
+  it("draws the status line of a session whose latest audit ran in another worktree, not \"audit unavailable\" (#642)", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_DRAWING_AN_AUDIT_ELSEWHERE)) context.skip(`the candidate (${core}) predates the status line reading an audit that ran outside the session's folder (first in ${FIRST_CORE_DRAWING_AN_AUDIT_ELSEWHERE}, #642)`);
     const rerail = installed();
     const sessionId = "worktree-status-line";
     await inSession(sessionId, undefined, async (session) => {
-      const broken = await session.write(join(linked(), "src", "statusLine.ts"), BREAKS);
-      expect(broken.steered, broken.output).toBe(true);
+      const since = Date.now();
+      await session.write(join(linked(), "src", "statusLine.ts"), BREAKS);
+      // The write's check may start after the write's hooks have answered, so its finding is waited for: the session
+      // has an audit to settle from then on.
+      await awaitFindings(api(), { ruleId: RULE.id, since }, "statusLine.ts");
       await auditSettled(api(), sessionId);
 
-      // The bug's preconditions: the session's latest audit is done and ran in the linked worktree, not its own folder,
-      // and the daemon has drawn the session's line since it finished. The status command prints the line the daemon
-      // keeps in `<Rerail home>/claude-status-lines/<session id>` (`claude-status.sh`), redrawn within seconds of a change.
+      // What the check needs next: the session's latest audit is done and ran in the linked worktree, not its own
+      // folder, and the daemon has drawn the session's line since it finished. The status command prints the line the
+      // daemon keeps in `<Rerail home>/claude-status-lines/<session id>` (`claude-status.sh`).
       const { audit } = await api().get<{ audit: { workspaceRoot: string; status: string } | null }>(`/api/sessions/${sessionId}`);
       expect(audit, "the session's latest audit").not.toBeNull();
       expect({ folder: realpathSync(audit!.workspaceRoot), status: audit!.status }).toEqual({ folder: linked(), status: "completed" });
       const { audits } = await api().get<{ audits: Array<{ finishedAt: number | null }> }>("/api/audits", { sessionId, limit: "200" });
       const finished = Math.max(...audits.map((each) => each.finishedAt ?? Number.POSITIVE_INFINITY));
+      // The daemon writes the file only when the line's text changes, and an audit that reads well leaves the text as it
+      // was, so the file's time alone cannot say the line was drawn since. The file is removed here, after the audit:
+      // the daemon writes a removed file again at its next pass (`#forgetRemovedFiles` in
+      // `src/presentation/claude-status-files.ts`), which the session's next call brings on.
       const drawn = join(rerail.rerailHome, "claude-status-lines", sessionId);
+      rmSync(drawn, { force: true });
+      await session.shell("git status --short");
       await vi.waitFor(() => {
         if (!existsSync(drawn) || statSync(drawn).mtimeMs < finished) throw new Error(`the daemon has not drawn ${drawn} since the session's last audit finished`);
       }, { timeout: REDRAWN_WITHIN_MS, interval: 250 });
+      // The call above started no audit in the session's own folder: the line drawn is of the audit in the linked worktree.
+      const latest = (await api().get<{ audit: { workspaceRoot: string } | null }>(`/api/sessions/${sessionId}`)).audit;
+      expect(latest === null ? null : realpathSync(latest.workspaceRoot), "where the session's latest audit ran when its line is read").toBe(linked());
 
       const line = await statusLine(rerail, sessionId, realpathSync(rerail.repo));
       expect(line.status, `the status line command:\n${line.stdout}\n${line.stderr}`).toBe(0);
       expect(line.stdout, "the status line draws the session's rules").toMatch(/\d+ rules?/u);
-      bug.expectFixed(() => expect(line.stdout, "the session's status line").not.toContain("audit unavailable"));
+      expect(line.stdout, "the session's status line").not.toContain("audit unavailable");
     });
   }, STEP_TIMEOUT_MS);
 });

@@ -26,7 +26,7 @@ import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail, startRerailIn } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { buildRepository, createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type HookRun, type ScriptedSession, type TurnResult } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type HookRun, type ScriptedSession, type TurnResult } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -105,8 +105,8 @@ describe("Rerail on day two", () => {
   const expectSteered = async (session: ScriptedSession, sessionId: string, file: string, text: string, ruleId: string, cwd?: string): Promise<void> => {
     const since = Date.now() - 1_000;
     const written: TurnResult = await session.write(file, text, cwd === undefined ? {} : { cwd });
-    const next = written.steered ? undefined : await session.shell("git status --short", cwd === undefined ? {} : { cwd });
-    expect(written.steered || next?.steered === true, `${ruleId} steers ${sessionId} for ${file}:\n${written.output}\n${next?.output ?? ""}`).toBe(true);
+    const next = steerFor(file, written) === undefined ? await session.shell("git status --short", cwd === undefined ? {} : { cwd }) : undefined;
+    expect(steerFor(file, written, next), `${ruleId} steers ${sessionId} for ${file}:\n${written.output}\n${next?.output ?? ""}`).toBeDefined();
     await auditSettled(api(), sessionId);
     const found = await awaitFindings(api(), { ruleId, since }, file.replace(/^.*\//u, ""));
     expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
@@ -267,8 +267,8 @@ describe("Rerail on day two", () => {
         console.info(`day-two #933 timings: ${JSON.stringify(report)}`);
 
         // The edit was checked by the second repository's rules: steered in its turn or at the editor's next call.
-        const next = edited.steered ? undefined : await editor.shell("git status --short");
-        expect(edited.steered || next?.steered === true, `${SECOND_RULE.id} steers the editor for its edit in the second repository:\n${edited.output}\n${next?.output ?? ""}`).toBe(true);
+        const next = steerFor("src/cold.ts", edited) === undefined ? await editor.shell("git status --short") : undefined;
+        expect(steerFor("src/cold.ts", edited, next), `${SECOND_RULE.id} steers the editor for its edit in the second repository:\n${edited.output}\n${next?.output ?? ""}`).toBeDefined();
         const found = await awaitFindings(api(), { ruleId: SECOND_RULE.id, since }, "cold.ts");
         expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the cold edit's finding is recorded for").toEqual([{ sessionId: editorId, logged: false }]);
 

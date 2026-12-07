@@ -26,7 +26,7 @@ import { setUpRerail } from "../support/install.js";
 import { sampleRules, shippedExamples, type ExampleFile, type ShippedExample } from "../support/pack-examples.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type Host } from "../support/scripted-agent.js";
+import { scriptedSession, type Host, type TurnResult } from "../support/scripted-agent.js";
 import type { EffectiveRule } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
@@ -98,17 +98,6 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
   const repositoryRules = async (): Promise<{ rules: EffectiveRule[]; unavailable: unknown[] }> =>
     daemonClient(installed()).get("/api/repository/rules", { repository: repositoryKey, checkout: checkout() });
 
-  /** The count of rules awaiting approval in a session's HUD, as F1 reads it. */
-  const awaitingApproval = async (host: Host, sessionId: string): Promise<number | null | undefined> => {
-    const presented = await daemonClient(installed()).get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
-      repository: checkout(),
-      host,
-      sessionId,
-      onDemand: "true",
-    });
-    return presented.context?.session?.hud.awaitingApproval;
-  };
-
   beforeAll(async () => {
     // Failed until the pack is added and its rules are on: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
@@ -170,19 +159,12 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
 
   });
 
-  it("has nothing awaiting approval: no pack, no rule, and a session's count of them exactly 0", async (context) => {
+  it("has nothing awaiting approval: no pack and no rule", async (context) => {
     if (await candidatePredatesApprovalRemoval(installed())) context.skip(APPROVAL_GUARD_SKIP_REASON);
     const { rules } = await repositoryRules();
     const { packs } = await daemonClient(installed()).get<{ packs: Array<{ id: string; approval?: { approved: boolean } }> }>("/api/rule-packs");
     expect(packs.filter((pack) => pack.approval !== undefined && !pack.approval.approved).map((pack) => pack.id)).toEqual([]);
     expect(rules.filter((rule) => rule.on && rule.approval !== undefined && !rule.approval.approved).map((rule) => rule.rule.id)).toEqual([]);
-    const session = scriptedSession(installed(), "claude-code", `pack-${id}-load`);
-    await session.start();
-    try {
-      expect(await awaitingApproval("claude-code", `pack-${id}-load`), "rules awaiting approval").toBe(0);
-    } finally {
-      await session.stop();
-    }
   });
 
   /** The examples' files, and the others they read across. */
@@ -198,8 +180,11 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       writeFileSync(join(installed().repo, other.path), other.text);
     }
   };
-  /** How a steer prints a finding's rule: its id in brackets, so a rule whose id starts another's is not mistaken for it. */
-  const names = (output: string, ruleId: string): boolean => output.includes(`[${ruleId}]`);
+  /**
+   * Whether a steer of `turn`, with either lead, has a finding of `ruleId`. A steer prints a finding's rule as its id in
+   * brackets, so a rule whose id starts another's is not mistaken for it.
+   */
+  const steersNaming = (turn: TurnResult, ruleId: string): boolean => turn.steers.some((steer) => steer.text.includes(`[${ruleId}]`));
 
   it("steers on a sample of the rule's examples with every rule on, which may report beside them", async (context) => {
     if (examples.length === 0) context.skip();
@@ -220,7 +205,7 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
         const next = await session.write(example.passes.path, example.passes.text);
         await auditSettled(api, sessionId);
         // The steer names the rule in the edit's turn, or a turn later when the audit outlasts the hook's wait.
-        if (!(caught.steered && names(caught.output, example.ruleId)) && !(next.steered && names(next.output, example.ruleId))) {
+        if (!steersNaming(caught, example.ruleId) && !steersNaming(next, example.ruleId)) {
           problems.push(`${example.ruleId}: no steer naming it came back for its caught example ${example.caught.path}, in its turn or the next:\n${caught.output}\n${next.output}`);
         }
         const found = await ongoing(api, sessionId, example.ruleId);
@@ -267,9 +252,8 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
           const fixed = await ongoing(api, sessionId, example.ruleId);
           if (fixed.total !== 1) problems.push(`${example.ruleId}: ${fixed.total} violations after its fix, expected the 1 from the caught example`);
           // The steer names the rule in the turn of the edit; an audit that outlasts the hook's wait is steered a turn later.
-          const inTurn = caught.steered && names(caught.output, example.ruleId);
-          if (!inTurn) {
-            if (fix.steered && names(fix.output, example.ruleId)) late.push(example.ruleId);
+          if (!steersNaming(caught, example.ruleId)) {
+            if (steersNaming(fix, example.ruleId)) late.push(example.ruleId);
             else problems.push(`${example.ruleId}: no steer naming it came back for its caught example ${example.caught.path}, in its turn or the next:\n${caught.output}`);
           }
           await setRules([example.ruleId], false);

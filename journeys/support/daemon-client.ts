@@ -1,20 +1,24 @@
 /**
  * The installed daemon, as a person's own tools reach it: its address and access token from `<rerailHome>/daemon.json`,
  * which the daemon writes when it starts and removes when it stops, and the token sent in the header the dashboard
- * page sends. Read again on every request, so a daemon that restarted is followed.
+ * page sends. Read again on every request, so a daemon that restarted is followed. Also the link that opens its
+ * dashboard in a browser.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
+import { FIRST_CORE_WITH_DASHBOARD_LINK_CODES, predatesRelease } from "./candidate-features.js";
 import type { Sandbox } from "./sandbox.js";
 
 /**
- * The header and the link's query parameter that carry the access token. `src/runtime/daemon-control.ts`
- * (`DAEMON_ACCESS_HEADER`, `DAEMON_ACCESS_PARAM`) defines them; the runtime's index does not export them, so they are
- * written here as the product spells them.
+ * The header that carries the access token, the dashboard link's query parameter, and the path that issues a link's
+ * one-time code. `src/runtime/daemon-control.ts` (`DAEMON_ACCESS_HEADER`, `DAEMON_ACCESS_PARAM`,
+ * `DAEMON_ACCESS_CODE_PATH`) defines them; the runtime's index does not export them, so they are written here as the
+ * product spells them.
  */
 const ACCESS_HEADER = "x-rerail-access";
 const ACCESS_PARAM = "rerail-access";
+const ACCESS_CODE_PATH = "/access/code";
 
 /** What a journey reads from `daemon.json`: the fields every daemon of a published version writes. */
 export interface DaemonFile {
@@ -32,20 +36,53 @@ export function readDaemonFile(sandbox: Pick<Sandbox, "rerailHome">): DaemonFile
 }
 
 /**
- * `page` (the daemon's root by default) as the link `rerail manage` gives a person, in the form `dashboardLink`
+ * `page` (the daemon's root by default) as a link a person opens, in the form `dashboardLink`
  * (`src/runtime/daemon-control.ts`) builds: on the origin a browser on this machine reaches (an unspecified bind
- * address is loopback), with the access token in `rerail-access`, which the page keeps and then sends as a header.
+ * address is loopback), with `access` in `rerail-access`. `access` is what the daemon's page takes there: a one-time
+ * code, or the access token itself for a daemon older than `FIRST_CORE_WITH_DASHBOARD_LINK_CODES`. Without one, or
+ * for a page of another origin, `page` as it is.
  */
-export function accessLink(state: Pick<DaemonFile, "url" | "accessToken">, page: string = state.url): string {
+export function accessLink(state: Pick<DaemonFile, "url">, access: string | undefined, page: string = state.url): string {
   const reachable = (url: string): URL => {
     const parsed = new URL(url);
     if (parsed.hostname === "0.0.0.0" || parsed.hostname === "[::]") parsed.hostname = "127.0.0.1";
     return parsed;
   };
   const link = reachable(page);
-  if (state.accessToken === undefined || link.origin !== reachable(state.url).origin) return page;
-  link.searchParams.set(ACCESS_PARAM, state.accessToken);
+  if (access === undefined || link.origin !== reachable(state.url).origin) return page;
+  link.searchParams.set(ACCESS_PARAM, access);
   return link.href;
+}
+
+/**
+ * A one-time code for a dashboard link, as the daemon issues one to whoever holds the access token
+ * (`POST /access/code`). A daemon that issues none throws.
+ */
+async function issueLinkCode(state: DaemonFile, accessToken: string): Promise<string> {
+  const response = await fetch(requestUrl(state, ACCESS_CODE_PATH, {}), { method: "POST", headers: { [ACCESS_HEADER]: accessToken } });
+  const answered = await response.text();
+  let code: unknown;
+  try {
+    code = (JSON.parse(answered) as { code?: unknown } | null)?.code;
+  } catch {
+    code = undefined;
+  }
+  if (!response.ok || typeof code !== "string" || code === "") throw new Error(`POST ${ACCESS_CODE_PATH} on the ${state.version} daemon issued no one-time code for a dashboard link (${response.status}): ${answered}`);
+  return code;
+}
+
+/**
+ * The link `rerail manage` gives a person in their own terminal for `page` (a path on the sandbox's daemon, its root
+ * by default), built as that command builds it (`requestDashboardLink`): a daemon from
+ * `FIRST_CORE_WITH_DASHBOARD_LINK_CODES` is asked for a one-time code, which the link carries and the page exchanges
+ * once, so each call gives a link that opens the dashboard once; an older daemon's link carries the access token. The
+ * daemon's own version in `daemon.json` decides which, never a probe of the route.
+ */
+export async function dashboardLink(sandbox: Pick<Sandbox, "rerailHome">, page = "/"): Promise<string> {
+  const state = readDaemonFile(sandbox);
+  const target = new URL(page, state.url).href;
+  if (state.accessToken === undefined || predatesRelease(state.version, FIRST_CORE_WITH_DASHBOARD_LINK_CODES)) return accessLink(state, state.accessToken, target);
+  return accessLink(state, await issueLinkCode(state, state.accessToken), target);
 }
 
 export interface DaemonClient {

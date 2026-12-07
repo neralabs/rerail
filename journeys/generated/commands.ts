@@ -7,7 +7,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "../support/candidate-features.js";
 import type { Sandbox } from "../support/sandbox.js";
+import { suggestedPacks } from "../support/state-checks.js";
 
 export type CommandCase =
   | { run: string[]; status: number; check?: (result: { stdout: string; stderr: string }, sandbox: Sandbox) => Promise<void> }
@@ -77,9 +79,16 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "packs recommend": {
     run: ["packs", "recommend"],
     status: 0,
-    check: async ({ stdout }) => {
-      expect(stdout).toContain("Rule packs suggested for");
-      expect(stdout).toMatch(/^Install them with: rerail packs add /mu);
+    check: async ({ stdout }, sandbox) => {
+      const suggested = suggestedPacks(stdout);
+      expect(suggested.size, stdout).toBeGreaterThan(0);
+      if (predatesRelease(await candidateCoreVersion(sandbox), FIRST_CORE_ATTACHING_ON_ADD)) {
+        expect(stdout).toMatch(/^Install them with: rerail packs add /mu);
+        return;
+      }
+      // Set-up added every suggested pack to this repository: each line says so, and no command is left to run.
+      expect(stdout.split(/\r?\n/u).filter((line) => line.endsWith(", added here)")), stdout).toHaveLength(suggested.size);
+      expect(stdout).not.toMatch(/^(?:To turn on|Install with:|Then, to turn on) /mu);
     },
   },
   "packs calibrate": {

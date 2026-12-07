@@ -247,7 +247,7 @@ const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<v
   },
   { names: ["rerail-show-me"], check: checkShowMe },
   { names: ["rerail"], check: checkOverview },
-  { names: ["rerail-manage"], check: async ({ sandbox, command }) => expectDashboardLinkAnswers(sandbox, ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"])) },
+  { names: ["rerail-manage"], check: async ({ command }) => expectDashboardLinkAnswers(ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"])) },
   { names: ["rerail-help"], check: async ({ shipped, command }) => expectListsEveryCommand(ranCleanly((await command("/rerail-help")).transcriptPath, ["session"]), "/", shipped) },
   {
     names: ["rerail-update"],

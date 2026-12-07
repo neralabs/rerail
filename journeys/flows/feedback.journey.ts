@@ -19,7 +19,7 @@ import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
 
 /** A finding as `GET /api/violations` lists it. */
 type Violation = RecordedFinding & { declinedReasons: string[] };
@@ -66,7 +66,7 @@ describe("declining a steer with a reason", () => {
     await session.start();
     const file = breakingFile(RULE);
     const broken = await session.write(file.path, file.text);
-    expect(broken.steered, `the session is steered by ${RULE.id}:\n${broken.output}`).toBe(true);
+    expect(steerFor(file.path, broken), `the session is steered by ${RULE.id}:\n${broken.output}`).toBeDefined();
     expect(broken.output).toContain(RULE.id);
     await auditSettled(api, SESSION_ID);
     failed = false;

@@ -5,7 +5,12 @@
  *
  * - the committed rule runs in the clone in the mode its document sets, Steer, with no approval asked;
  * - a session in the clone is steered for its own edit that breaks the committed rule, and the finding is recorded for
- *   it, and in the same run it is never steered, nor has a finding, for the committed file that already breaks it.
+ *   it, and in the same run it is never steered, nor has a finding, for the committed file that already breaks it;
+ * - a second clone of the repository that a coding agent's session reaches before the person does runs none of the
+ *   repository's rules until the person accepts it (`POST /api/checkouts/accept`), and runs them from then on.
+ *
+ * The clone's remote is the address of the team's host, never contacted, so Rerail knows the repository by it, as it
+ * does a repository cloned from a host.
  *
  * Set-up runs no session, and its first repository audit is experimental and off by default
  * (`RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT`), so nothing of set-up's could steer anyone: no case claims it.
@@ -18,14 +23,15 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
-import { auditSettled, type RecordedFinding } from "../support/audit.js";
+import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { approveWhereAsked, draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 import type { EffectiveRule } from "../support/state-checks.js";
 
@@ -39,6 +45,8 @@ const BREAKS = `${RULE.marker}();\n`;
 const RULE_FILE = ".rerail/rules/teammate-call.json";
 const COMMITTED = "src/teammate.ts";
 const SESSION_ID = "teammate-clone";
+/** The repository's address on the team's host, which each clone has as its remote. No step contacts it. */
+const TEAM_REMOTE = "https://git.example.test/team/app.git";
 
 describe("a teammate's clone of a repository with a committed rule", () => {
   let teammate: Sandbox | undefined;
@@ -79,6 +87,7 @@ describe("a teammate's clone of a repository with a committed rule", () => {
 
     // The person clones it into a sandbox of their own and sets Rerail up there.
     person = await createSandbox({ name: "teammate-clone", cloneOf: teammate.repo });
+    gitAsPerson(person, ["remote", "set-url", "origin", TEAM_REMOTE]);
     person.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(person, { version: candidate.core, agents: ["claude-code"] });
     failed = false;
@@ -116,18 +125,63 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     session = scriptedSession(clone(), "claude-code", SESSION_ID);
     await session.start();
     const plain = await session.write("src/plain.ts", "export const plain = 1;\n");
-    expect(plain.steered, `a write that breaks no rule steers the session in a checkout whose committed file breaks one:\n${plain.output}`).toBe(false);
+    expect(plain.steers, `a write that breaks no rule steers the session in a checkout whose committed file breaks one:\n${plain.output}`).toEqual([]);
 
     // The positive half, in the same session: the rule runs and steers here, so the committed file's absence below is
     // read from a session the rule checks, after its own finding is recorded.
     const broken = await session.write("src/own.ts", BREAKS);
-    const next = broken.steered ? undefined : await session.shell("git status --short");
-    expect(broken.steered || next?.steered === true, `${RULE.id} steers the session for its own edit:\n${broken.output}\n${next?.output ?? ""}`).toBe(true);
+    const next = steerFor("src/own.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
+    expect(steerFor("src/own.ts", broken, next), `${RULE.id} steers the session for its own edit:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
     await auditSettled(api(), SESSION_ID);
     const own = await violations({ sessionId: SESSION_ID });
     expect(own.map((each) => ({ file: each.path?.replace(/^.*[\\/]/u, "") ?? null, logged: each.logged })), "the session's findings of the rule").toEqual([{ file: "own.ts", logged: false }]);
     expect(`${plain.output}\n${broken.output}\n${next?.output ?? ""}`, `the session's steers name ${COMMITTED}`).not.toContain("teammate.ts");
     expect((await violations()).filter((each) => !each.logged && each.path?.endsWith("teammate.ts") === true), `findings of ${COMMITTED} that steered anyone`).toEqual([]);
     await assertNothingAsksForApproval(clone(), SESSION_ID, context);
+  }, STEP_TIMEOUT_MS);
+
+  it("runs none of the repository's rules in a second clone a session reaches first, until the person accepts it", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS)) context.skip(`the candidate (${core}) predates a checkout that waits for a person to accept it (first in ${FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS})`);
+    const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+    const repositoryKey = repositories[0]!.repositoryKey;
+
+    // A second clone of the team's repository beside the first, with the same remote. No one runs `rerail start` in it.
+    const second = join(clone().root, "second");
+    gitAsPerson(clone(), ["clone", "-q", clone().repo, second], clone().root);
+    gitAsPerson(clone(), ["remote", "set-url", "origin", TEAM_REMOTE], second);
+    const checkout = realpathSync(second);
+    const read = (sessionId: string): Promise<{ repositoryState: string; accepted?: false }> =>
+      api().get("/api/presentation", { repository: checkout, host: "claude-code", sessionId });
+    const since = Date.now() - 1_000;
+
+    // A coding agent's session reaches it first: Rerail files the checkout under the repository its remote names, not
+    // accepted, so the session runs none of the repository's rules.
+    const before = scriptedSession(clone(), "claude-code", "teammate-second-before", { cwd: second });
+    await before.start();
+    try {
+      const broken = await before.write("src/unaccepted.ts", BREAKS);
+      const next = await before.shell("git status --short");
+      expect([...broken.steers, ...next.steers], `steers in a checkout no person accepted:\n${broken.output}\n${next.output}`).toEqual([]);
+      expect(await read("teammate-second-before"), "what a hook reads of the checkout before it is accepted").toMatchObject({ repositoryState: "not-set-up", accepted: false });
+    } finally {
+      await before.stop();
+    }
+    expect((await violations({ since: String(since) })).filter((each) => each.path?.endsWith("unaccepted.ts") === true), "findings of the write in the checkout no person accepted").toEqual([]);
+
+    // The person accepts it, as `rerail start` there does: the checkout is the repository's, and its rules run there.
+    expect(await api().post("/api/checkouts/accept", { checkout })).toEqual({ checkoutPath: checkout, repositoryKey });
+    const after = scriptedSession(clone(), "claude-code", "teammate-second-after", { cwd: second });
+    await after.start();
+    try {
+      const accepted = await read("teammate-second-after");
+      expect({ repositoryState: accepted.repositoryState, accepted: accepted.accepted }, "what a hook reads of the checkout once it is accepted").toEqual({ repositoryState: "started", accepted: undefined });
+      const broken = await after.write("src/accepted.ts", BREAKS);
+      const next = steerFor("src/accepted.ts", broken) === undefined ? await after.shell("git status --short") : undefined;
+      expect(steerFor("src/accepted.ts", broken, next), `${RULE.id} steers a session in the accepted checkout:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+      expect((await awaitFindings(api(), { ruleId: RULE.id, since }, "accepted.ts")).map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the finding in the accepted checkout is recorded for").toEqual([{ sessionId: "teammate-second-after", logged: false }]);
+    } finally {
+      await after.stop();
+    }
   }, STEP_TIMEOUT_MS);
 });

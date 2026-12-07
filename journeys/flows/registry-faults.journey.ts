@@ -36,6 +36,12 @@ const SLOW_DELAY_MS = 1_000;
 const OFFLINE_BOUND_MS = 60_000;
 /** How long an offline set-up may run before it is ended, so the bound, not the test's timeout, is what fails. */
 const OFFLINE_CAP_MS = OFFLINE_BOUND_MS + 15_000;
+/**
+ * How long the steps around the offline set-up may take: the candidate's install is checked, a repository is built, and
+ * every file of the Rerail home, the repository and the person's home is hashed before and after. On a machine that
+ * runs other journeys beside this one they took over 100 s, where 60 s ended the test before its assertion.
+ */
+const AROUND_OFFLINE_SETUP_MS = 300_000;
 
 /** npx downloads core and its engine package, and set-up then installs the packs, every answer a second late. */
 const SLOW_SETUP_TIMEOUT_MS = 1_800_000;
@@ -202,7 +208,7 @@ describe("set-up when npm is slow, then offline", () => {
       expect(offline.output, "set-up names the registry").toContain(registryHost(sandbox));
       expect(changed, "files set-up changed").toEqual([]);
     });
-  }, OFFLINE_CAP_MS + 60_000);
+  }, OFFLINE_CAP_MS + AROUND_OFFLINE_SETUP_MS);
 });
 
 describe("update when npm is slow, then failing", () => {

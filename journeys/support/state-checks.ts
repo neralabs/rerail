@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { expect } from "vitest";
 import type { CandidateSet } from "./candidate-set.js";
-import { accessLink, daemonClient, readDaemonFile } from "./daemon-client.js";
+import { daemonClient } from "./daemon-client.js";
 import { openDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
 
@@ -49,18 +49,38 @@ export function installedPack(sandbox: Sandbox, npmName: string): { version: str
   return { version, rules };
 }
 
+/** The heading `rerail packs recommend` prints over the packs it suggests (`recommendHeading` in `src/cli/packs-cli.ts`). */
+const SUGGESTED_HEADING = "Rule packs suggested for ";
+/** A suggested pack's line (`discoveredLine`): two spaces, `<npm name>@<version>`, then its rule count in brackets. */
+const SUGGESTED_PACK = /^ {2}((?:@[^\s@/]+\/)?[^\s@/]+)@(\S+) \(\d+ rules?\)/u;
+
 /**
- * The packs `rerail packs recommend` suggests for the sandbox's repository, by npm name, with the version it would
- * install: the `id@version` words of its last line, `Install them with: rerail packs add …`.
+ * The packs `rerail packs recommend` printed as suggested, by npm name, with the version it suggests: the lines under
+ * its heading `Rule packs suggested for <repository>:`, one per pack, up to the first line that is not one. Every core
+ * prints these lines, whether the packs are installed and added or not; the command line it ends with is not read,
+ * since it differs by core and is absent once the packs are added (from 0.2.3). No pack where it prints no such
+ * heading (`No rule pack matches …`); a heading with no pack line under it throws, since the output is then not what
+ * this reads.
  */
+export function suggestedPacks(printed: string): Map<string, string> {
+  const lines = printed.split(/\r?\n/u);
+  const heading = lines.findIndex((line) => line.startsWith(SUGGESTED_HEADING));
+  const packs = new Map<string, string>();
+  if (heading === -1) return packs;
+  for (const line of lines.slice(heading + 1)) {
+    const pack = SUGGESTED_PACK.exec(line);
+    if (pack === null) break;
+    packs.set(pack[1]!, pack[2]!);
+  }
+  if (packs.size === 0) throw new Error(`rerail packs recommend printed its heading and no suggested pack under it:\n${printed}`);
+  return packs;
+}
+
+/** The packs `rerail packs recommend` suggests for the sandbox's repository ({@link suggestedPacks}). */
 export async function recommendedPacks(sandbox: Sandbox): Promise<Map<string, string>> {
   const run = await sandbox.rerail(["packs", "recommend", "--repo", sandbox.repo]);
   expect(run.status, run.stderr).toBe(0);
-  const words = /^Install them with: rerail packs add (.+)$/mu.exec(run.stdout)?.[1]?.trim().split(/\s+/u) ?? [];
-  return new Map(words.map((word) => {
-    const at = word.lastIndexOf("@");
-    return [`${PACK_PREFIX}${word.slice(0, at)}`, word.slice(at + 1)];
-  }));
+  return suggestedPacks(run.stdout);
 }
 
 /** The one repository the daemon lists, which set-up started, and its rules in the sandbox's checkout. */
@@ -75,14 +95,16 @@ export async function repositoryRules(sandbox: Sandbox): Promise<{ repositoryKey
 
 /**
  * Every pack recommended for the repository is installed at its candidate version and listed by `rerail packs list`.
- * Answers the packs recommended.
+ * Answers the packs recommended. A recommended pack the candidate set leaves out has no candidate version, so it fails
+ * here with the set's reason.
  */
 export async function expectRecommendedPacksInstalled(sandbox: Sandbox, candidate: CandidateSet): Promise<Map<string, string>> {
   const packs = await recommendedPacks(sandbox);
   const list = await sandbox.rerail(["packs", "list"]);
   expect(list.status, list.stderr).toBe(0);
   for (const [npmName, version] of packs) {
-    expect(version, npmName).toBe(candidate.packs[npmName]);
+    const leftOut = candidate.leftOut[npmName];
+    expect(version, leftOut === undefined ? npmName : `${npmName}, left out of the candidate set: ${leftOut}`).toBe(candidate.packs[npmName]);
     expect(installedPack(sandbox, npmName).version, npmName).toBe(version);
     expect(list.stdout).toContain(`  ${npmName.slice(PACK_PREFIX.length)}@${version}  `);
   }
@@ -211,10 +233,12 @@ export function expectListsEveryCommand(printed: string, sigil: Sigil, names: re
 }
 
 /** `/rerail-manage` prints a link to the dashboard, which answers 200. */
-export async function expectDashboardLinkAnswers(sandbox: Sandbox, printed: string): Promise<void> {
+export async function expectDashboardLinkAnswers(printed: string): Promise<void> {
   const link = /https?:\/\/\S+/u.exec(printed)?.[0];
   expect(link, printed).toBeDefined();
-  const response = await fetch(accessLink(readDaemonFile(sandbox), link!));
+  // The page's own files need no access (`PUBLIC_PAGE_FILE` in `src/api/http.ts`), so the link is fetched as printed:
+  // a one-time code it may carry is left for the browser that opens it.
+  const response = await fetch(link!);
   expect(response.status).toBe(200);
 }
 

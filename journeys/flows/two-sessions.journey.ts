@@ -27,7 +27,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type HookRun, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type HookRun, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -73,7 +73,7 @@ describe("two sessions open in one checkout", () => {
   const sentinel = async (sessionId: string): Promise<void> => {
     const file = `src/sentinel${++sentinels}.ts`;
     const written = await session(sessionId).write(file, BREAKS);
-    expect(written.steered, `the sentinel write ${file} steers ${sessionId}:\n${written.output}`).toBe(true);
+    expect(steerFor(file, written), `the sentinel write ${file} steers ${sessionId}:\n${written.output}`).toBeDefined();
     await auditSettled(api(), sessionId);
     expect(await ownIn(sessionId, `sentinel${sentinels}.ts`), `the sentinel ${file}'s finding, recorded for ${sessionId}`).toHaveLength(1);
   };
@@ -115,8 +115,7 @@ describe("two sessions open in one checkout", () => {
       for (const [sessionId, otherId] of [[FIRST, SECOND], [SECOND, FIRST]] as const) {
         const file = `src/interleaved-${name[sessionId]}-${round}.ts`;
         const turn = await session(sessionId).write(file, BREAKS);
-        expect(turn.steered, `${RULE.id} steers ${sessionId} for ${file}:\n${turn.output}`).toBe(true);
-        expect(turn.output, `${sessionId}'s steer names its own file`).toContain(file);
+        expect(steerFor(file, turn), `${RULE.id} steers ${sessionId} for ${file}:\n${turn.output}`).toBeDefined();
         expect(turn.output, `${sessionId}'s steer names no file of ${otherId}'s`).not.toContain(`interleaved-${name[otherId]}-`);
       }
     }
@@ -143,7 +142,7 @@ describe("two sessions open in one checkout", () => {
     // repository's worktrees has run since the first session's write.
     const looked = await session(SECOND).shell("git log --oneline -1");
     expect(looked.status, `git log:\n${looked.stdout}\n${looked.stderr}`).toBe(0);
-    expect(looked.steered, `the second session's command steers it for the first session's write:\n${looked.output}`).toBe(false);
+    expect(looked.steers, `the second session's command steers it for the first session's write:\n${looked.output}`).toEqual([]);
     await sentinel(SECOND);
     // The first session's next call there, where its steer for the write may come.
     const next = await session(FIRST).shell("git status --short", { cwd: other() });
@@ -151,7 +150,7 @@ describe("two sessions open in one checkout", () => {
 
     const { violations } = await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: String(since), limit: "200" });
     expect(violations.filter((each) => each.path?.endsWith("elsewhere.ts") === true).map(owner), "the findings of src/elsewhere.ts, for any session or the repository").toEqual([{ sessionId: FIRST, logged: false }]);
-    expect(writtenThere.steered || next.steered, `${RULE.id} steers the first session for its write in the other worktree:\n${writtenThere.output}\n${next.output}`).toBe(true);
+    expect(steerFor("src/elsewhere.ts", writtenThere, next), `${RULE.id} steers the first session for its write in the other worktree:\n${writtenThere.output}\n${next.output}`).toBeDefined();
   }, STEP_TIMEOUT_MS);
 
   it("gives a file one session writes with its edit tool while the other session's shell call runs to the first session alone", async (context) => {
@@ -174,7 +173,7 @@ describe("two sessions open in one checkout", () => {
     expect(longTurn.status, `${longCall}:\n${longTurn.stdout}\n${longTurn.stderr}`).toBe(0);
     const post = longRuns.find((run) => run.event === "PostToolUse");
     expect({ preEnded: callStarted <= writeStarted, postStarted: post !== undefined && post.startedAt >= writeEnded }, "the write ran inside the second session's call").toEqual({ preEnded: true, postStarted: true });
-    expect(written.steered, `${RULE.id} steers the first session for ${file}:\n${written.output}`).toBe(true);
+    expect(steerFor(file, written), `${RULE.id} steers the first session for ${file}:\n${written.output}`).toBeDefined();
     await auditSettled(api(), FIRST);
     await auditSettled(api(), SECOND);
     expect((await ownIn(FIRST, "overlap.ts")).map(owner), `the first session's finding of ${file}`).toEqual([{ sessionId: FIRST, logged: false }]);
@@ -182,7 +181,7 @@ describe("two sessions open in one checkout", () => {
     const taken = (await ownIn(SECOND, "overlap.ts")).map(owner);
 
     expect(taken, `findings of ${file}, which the first session wrote, recorded for the second session`).toEqual([]);
-    expect(longTurn.steered, `the second session is steered for ${file}, which it did not write:\n${longTurn.output}`).toBe(false);
+    expect(longTurn.steers, `the second session is steered for ${file}, which it did not write:\n${longTurn.output}`).toEqual([]);
   }, STEP_TIMEOUT_MS);
 
   it("records a program's write to a file claimed with `rerail provenance claim` for the session the claim names", async (context) => {
