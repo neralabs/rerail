@@ -4,9 +4,10 @@
  * registry's `latest` set to it and the packs that fit it:
  *
  * - today's npm `latest` set, the state most users are in now;
- * - 0.1.4, the last release before two changes an update from it must bridge: its daemon offers no proof of who it is,
- *   so a later release finds and replaces it another way (PR #975, for Windows), and its database predates upgrade
- *   steps a later release runs on it (PR #1174).
+ * - {@link OLDER_RELEASE}, the oldest release an update is tested from: the first whose updater installs the candidate
+ *   as set-up does, with this machine's engine package alone. Its packs are older versions than today's `latest`,
+ *   the newest that release loads, and its database predates upgrade steps a later release runs on it. An update from
+ *   a release before it is not tested: that updater installs every system's engine package (#1483, a known issue).
  *
  * A person sets Rerail up in a React and TypeScript repository, adds a rule (approving it where that release still
  * asks for approval), and a scripted session breaks it once and is steered. The dashboard's API is read, and then,
@@ -20,19 +21,18 @@
  * Either way the candidate's daemon replaces the one that ran before (the old process is gone, and only the new one
  * listens on the port), the candidate is what runs, its packs are at their candidate versions, what the dashboard's
  * API listed before still reads the same (so the candidate upgraded the database it found), and a new session is
- * steered by the rule. From 0.1.4 a last case damages one audit of the database before the update, and the candidate
- * upgrades it all the same (PR #1174).
+ * steered by the rule. From the older release a last case damages one audit of the database before the update, and the
+ * candidate upgrades it all the same (PR #1174).
  */
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
-import { FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS, FIRST_CORE_WITH_ENGINE_PACKAGES, FIRST_CORE_WITH_RULE_TITLE, predatesRelease } from "../support/candidate-features.js";
-import { CORE_PACKAGE, resolveCandidateSet, resolveLatestSet, type CandidateSet } from "../support/candidate-set.js";
+import { FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS, predatesRelease } from "../support/candidate-features.js";
+import { CORE_PACKAGE, resolveLatestSet, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
-import { assertCandidateInstalled, AUTOSTART_ALLOWED, enginePackagesHeld, setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
+import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { listenerPids } from "../support/port-listeners.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -52,7 +52,6 @@ const RULE_ID = "local:no-console-log";
 /**
  * The rule a person adds: no `console.log` call in the repository's TypeScript source. The draft envelope is
  * `docs/writing-rules.md`'s ("Testing a draft"), with a case it catches and cases it passes, one of them a near miss.
- * A release before {@link FIRST_CORE_WITH_RULE_TITLE} takes no `title` ({@link draftFor}).
  */
 const DRAFT = {
   kind: "code",
@@ -81,13 +80,6 @@ const DRAFT = {
   },
 };
 
-/** The draft a person on core `version` writes: without the rule's `title` where that release rejects the key. */
-function draftFor(version: string): typeof DRAFT {
-  if (!predatesRelease(version, FIRST_CORE_WITH_RULE_TITLE)) return DRAFT;
-  const { title: _title, ...rule } = DRAFT.rule;
-  return { ...DRAFT, rule: rule as typeof DRAFT.rule };
-}
-
 /** The sandbox with `AUTOSTART_ALLOWED` laid over the environment of the coding agent's hooks, as on a person's computer. */
 function personsAgent(sandbox: Sandbox): Sandbox {
   return {
@@ -104,25 +96,24 @@ interface Start {
   name: string;
   /** A short name for the sandbox. */
   label: string;
-  /** The release's core, where it is fixed rather than read from npm. */
-  core?: string;
   set(): Promise<CandidateSet>;
 }
 
-const OLDER_RELEASE = "0.1.4";
+/**
+ * The oldest release an update is tested from: the first whose updater installs only this machine's engine package
+ * (`FIRST_CORE_WITH_ENGINE_PACKAGES`). The updater of a release before it installs the candidate with plain
+ * `npm install`, and npm then installs every system's engine package (#1483, a known issue that will not be fixed).
+ */
+const OLDER_RELEASE = "0.2.1";
+const OLDER_LABEL = OLDER_RELEASE.replaceAll(".", "");
+
+/** The older release's set: each pack at the newest version that release loads, since today's `latest` of a pack may need a newer core. */
+const olderSet = (): Promise<CandidateSet> => resolveSetFittingCore(OLDER_RELEASE);
 
 const STARTS: Start[] = [
   { name: "today's latest", label: "latest", set: resolveLatestSet },
-  // The packs that fit 0.1.4, of today's `latest` and `next` versions; a pack whose every version needs a later core is left out.
-  { name: OLDER_RELEASE, label: OLDER_RELEASE.replaceAll(".", ""), core: OLDER_RELEASE, set: () => resolveCandidateSet({ core: OLDER_RELEASE }) },
+  { name: OLDER_RELEASE, label: OLDER_LABEL, set: olderSet },
 ];
-
-/**
- * Whether the update from core `version` is run by an updater older than the engine packages, which installs the
- * candidate with plain `npm install`: npm then installs every engine package core's shrinkwrap lists, each system's,
- * where the updater of {@link FIRST_CORE_WITH_ENGINE_PACKAGES} and later installs only this machine's.
- */
-const updaterPredatesEnginePackages = (version: string): boolean => predatesRelease(version, FIRST_CORE_WITH_ENGINE_PACKAGES);
 
 /** Whether the process `pid` runs (signal 0 checks without sending one; a process of another user still runs). */
 function running(pid: number): boolean {
@@ -184,7 +175,7 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   // A person adds a rule and checks it first. A release that still has the approval guard holds the rule in Log until a
   // person approves it; one without runs it in Steer at once.
   const draft = join(rerail.root, "draft.json");
-  writeFileSync(draft, JSON.stringify(draftFor(previous.core), null, 2));
+  writeFileSync(draft, JSON.stringify(DRAFT, null, 2));
   const tested = await rerail.rerail(["rules", "test", draft]);
   expect(tested.status, `${tested.stdout}\n${tested.stderr}`).toBe(0);
   const added = await rerail.rerail(["rules", "add", draft]);
@@ -224,9 +215,6 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     writeFileSync(join(installed().root, "artifacts", `api-${label}.json`), JSON.stringify(taken, null, 2));
     return taken;
   };
-
-  /** An update an older updater ran leaves the other systems' engine packages to their own check (the known bug below). */
-  const enginesApart = (): { otherEnginePackages?: "checked apart" } => (updaterPredatesEnginePackages(previous.core) ? { otherEnginePackages: "checked apart" } : {});
 
   /** The daemon's installed packs: their ids and versions. */
   const packs = async (): Promise<PackListed[]> => (await daemonClient(installed()).get<{ packs: PackListed[] }>("/api/rule-packs")).packs;
@@ -311,7 +299,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     // daemon ends, and the candidate's alone listens on the port: never two daemons side by side (PR #975).
     const session = scriptedSession(personsAgent(installed()), "claude-code", "upgrade-after");
     await session.start();
-    await assertCandidateInstalled(installed(), candidate.core, enginesApart());
+    await assertCandidateInstalled(installed(), candidate.core);
     const replaced = readDaemonFile(installed());
     expect(replaced.port).toBe(installed().ports.first);
     expect(replaced.port).toBe(oldDaemon.port);
@@ -344,7 +332,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     }
 
     // The candidate steers: its daemon is what answers, and the rule is still on in Steer.
-    await assertCandidateInstalled(installed(), candidate.core, enginesApart());
+    await assertCandidateInstalled(installed(), candidate.core);
     const broken = await session.write("src/after.ts", BREAKS_RULE);
     expect(steerFor("src/after.ts", broken), broken.output).toBeDefined();
     expect(broken.output).toContain(RULE_ID);
@@ -355,18 +343,6 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     // From the first release without the approval guard, nothing asks for an approval after the upgrade either.
     await assertNothingAsksForApproval(installed(), "upgrade-after", context);
   }, UPDATE_TIMEOUT_MS);
-
-  // 0.1.4's updater runs `npm install @neralabs/rerail@<candidate>` with optional dependencies, and npm 11 installs
-  // every engine package core's shrinkwrap lists, nested under core, whatever their `os` and `cpu`; a plain
-  // `npm install` of 0.2.2 does the same.
-  if (start.core !== undefined && updaterPredatesEnginePackages(start.core)) {
-    knownBug(1483, `the update from ${start.core} installs only this machine's engine package, not every system's (about 750 MB)`, async (bug) => {
-      const engines = enginePackagesHeld(installed(), candidate.core);
-      // The update installed the candidate with this machine's engine package, which the test above ran on.
-      expect(engines.own, "this machine's engine package").toHaveLength(1);
-      bug.expectFixed(() => expect(engines.held, "the candidate's engine packages installed").toEqual(engines.own));
-    });
-  }
 }));
 
 /**
@@ -389,8 +365,9 @@ function damageTheAudit(path: string): void {
 }
 
 /**
- * C9 with a damaged database: one audit of a 0.1.4 database is damaged ({@link damageTheAudit}) before the update. A
- * candidate's upgrade of the database goes through all the same, and its daemon runs and serves the person's sessions.
+ * C9 with a damaged database: one audit of the older release's database is damaged ({@link damageTheAudit}) before the
+ * update. A candidate's upgrade of the database goes through all the same, and its daemon runs and serves the person's
+ * sessions.
  * Before {@link FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS} the damaged row stops every open of the database (#1157), so
  * the case is skipped for such a candidate.
  */
@@ -409,8 +386,8 @@ describe(`upgrade from ${OLDER_RELEASE} with one audit row damaged`, () => {
     const candidate = await journeyCandidate();
     if (predatesRelease(candidate.core, FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS)) context.skip(`the candidate predates the upgrade that survives a damaged row (${FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS}, PR #1174)`);
     failed = true;
-    const previous = await resolveCandidateSet({ core: OLDER_RELEASE });
-    sandbox = await createSandbox({ name: "upgrade-014-damaged", contentStore: "default" });
+    const previous = await olderSet();
+    sandbox = await createSandbox({ name: `upgrade-${OLDER_LABEL}-damaged`, contentStore: "default" });
     await buildStart(sandbox, previous);
 
     // The daemon stops, so nothing writes the database while one of its rows is damaged.
@@ -425,7 +402,7 @@ describe(`upgrade from ${OLDER_RELEASE} with one audit row damaged`, () => {
     // A session's start: the candidate's hook starts its daemon, whose open upgrades the database.
     const session = scriptedSession(personsAgent(sandbox), "claude-code", "upgrade-after");
     await session.start();
-    await assertCandidateInstalled(sandbox, candidate.core, { otherEnginePackages: "checked apart" });
+    await assertCandidateInstalled(sandbox, candidate.core);
     const { sessions } = await daemonClient(sandbox).get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
     expect(sessions.map((each) => each.sessionId)).toContain("upgrade-before");
     await session.stop();

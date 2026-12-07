@@ -157,7 +157,7 @@ function strings(value: unknown): string[] {
 const readPackage = (folder: string): { version: string; os?: string[]; cpu?: string[]; optionalDependencies?: Record<string, string> } => JSON.parse(readFileSync(join(folder, "package.json"), "utf8"));
 
 /** The engine packages core `version` pins, by count, and the folders of those installed with it, beside core or inside it; `own` are this machine's. */
-export function enginePackagesHeld(sandbox: Pick<Sandbox, "rerailHome">, version: string): { pinned: number; held: string[]; own: string[] } {
+function enginePackagesHeld(sandbox: Pick<Sandbox, "rerailHome">, version: string): { pinned: number; held: string[]; own: string[] } {
   const versionRoot = join(sandbox.rerailHome, "versions", version);
   const core = join(versionRoot, "node_modules", CORE_PACKAGE);
   const pinned = Object.keys(readPackage(core).optionalDependencies ?? {});
@@ -168,12 +168,11 @@ export function enginePackagesHeld(sandbox: Pick<Sandbox, "rerailHome">, version
 
 /**
  * The engine package of core `version`: core pins one per system and processor as an optional dependency, and set-up
- * installs exactly this machine's (docs/release.md, "Engine packages"), at core's own version. `othersAllowed` leaves
- * the others to a check of their own.
+ * installs exactly this machine's (docs/release.md, "Engine packages"), at core's own version.
  */
-function assertEnginePackage(sandbox: Sandbox, version: string, othersAllowed: boolean): void {
+function assertEnginePackage(sandbox: Sandbox, version: string): void {
   const { pinned, held, own } = enginePackagesHeld(sandbox, version);
-  if (own.length !== 1 || (!othersAllowed && held.length !== 1)) throw new Error(`expected one of core's ${pinned} engine packages installed, the one for ${process.platform} ${process.arch}; found ${held.join(", ") || "none"}`);
+  if (own.length !== 1 || held.length !== 1) throw new Error(`expected one of core's ${pinned} engine packages installed, the one for ${process.platform} ${process.arch}; found ${held.join(", ") || "none"}`);
   const engine = readPackage(own[0]!);
   if (engine.version !== version) throw new Error(`the engine package at ${own[0]} is ${engine.version}, not core's ${version}`);
 }
@@ -240,14 +239,13 @@ async function awaitDaemonFile(sandbox: Pick<Sandbox, "root" | "rerailHome">): P
  * dashboard, and was started from `<rerailHome>/versions/<version>`; that version holds this
  * machine's engine package at the same version, and no other (or, before {@link FIRST_CORE_WITH_ENGINE_PACKAGES}, core's
  * bundled engine for this machine); and nothing in `daemon.json` points into the repository checkout.
- * `otherEnginePackages: "checked apart"` leaves out "no other", for a journey that checks it on its own.
  */
-export async function assertCandidateInstalled(sandbox: Sandbox, version: string, options: { otherEnginePackages?: "checked apart" } = {}): Promise<void> {
+export async function assertCandidateInstalled(sandbox: Sandbox, version: string): Promise<void> {
   const printed = await sandbox.rerail(["version"]);
   if (printed.status !== 0 || printed.stdout.trim() !== `rerail ${version}`) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status}), not "rerail ${version}"\n${printed.stderr}`);
   const versionRoot = join(sandbox.rerailHome, "versions", version);
   await awaitDaemonFile(sandbox);
   assertDaemonIsCandidate(sandbox, version, versionRoot);
   if (predatesRelease(version, FIRST_CORE_WITH_ENGINE_PACKAGES)) assertBundledEngine(versionRoot);
-  else assertEnginePackage(sandbox, version, options.otherEnginePackages === "checked apart");
+  else assertEnginePackage(sandbox, version);
 }

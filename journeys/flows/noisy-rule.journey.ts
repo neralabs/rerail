@@ -9,7 +9,7 @@
  *   that breaks it is recorded as logged and steers nothing, and set to Steer again, the next write steers (#731; from
  *   `FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD`, where an older sheet shows the mode read-only).
  *
- * The dashboard offers no control that limits a rule to a folder either, and nothing documents one: a rule's scope
+ * The dashboard offers no control that limits a rule to a folder, and nothing documents one: a rule's scope
  * is changed by the coding agent (`/rerail-create`, "Scope"). That step of the noisy-rule situation is left to the
  * agent tier.
  *

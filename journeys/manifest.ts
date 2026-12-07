@@ -47,7 +47,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["update", "update status", "rules add", "packs"],
       routes: ["GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code"],
-      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:upgraded-from-latest", "install:upgraded-from-0.1.4", "network:online"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:upgraded-from-latest", "install:upgraded-from-older-release", "network:online"],
     },
   },
   {

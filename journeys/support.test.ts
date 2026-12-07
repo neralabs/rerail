@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/registry/candidate-registry.js";
-import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
+import { candidateSetHash, createNpmVersionsView, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, resolveSetFittingCore, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { removeStale, stateFolder, takePortBlock } from "./support/port-blocks.js";
@@ -106,6 +106,52 @@ describe("resolving the candidate set", () => {
   it("resolves today's latest set", async () => {
     const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0-next.2" } } });
     expect(await resolveLatestSet(view, packs("react"))).toEqual({ core: "0.2.0", packs: { "@neralabs/rerail-pack-react": "1.0.0" }, leftOut: {} });
+  });
+});
+
+describe("resolving the set an older core runs", () => {
+  /** npm's stable versions of each pack, with the core range each needs. */
+  const versionsView = (packuments: Record<string, Record<string, string>>): NpmView => async (name) => {
+    const ranges = packuments[name];
+    if (ranges === undefined) return undefined;
+    return { "dist-tags": {}, versions: Object.fromEntries(Object.entries(ranges).map(([version, range]) => [version, { peerDependencies: { [CORE]: range } }])) };
+  };
+
+  it("takes each pack at its newest version whose range admits that core, in version order, not in the order npm lists them", async () => {
+    const view = versionsView({
+      "@neralabs/rerail-pack-react": { "0.1.9": ">=0.1.0-0", "0.1.12": ">=0.2.0-0", "0.1.10": ">=0.2.0-0", "0.2.0": ">=0.2.3-0" },
+      "@neralabs/rerail-pack-typescript": { "0.2.0": ">=0.2.1-0", "0.2.1": ">=0.2.3-0" },
+    });
+    expect(await resolveSetFittingCore("0.2.1", view, packs("react", "typescript"))).toEqual({
+      core: "0.2.1",
+      packs: { "@neralabs/rerail-pack-react": "0.1.12", "@neralabs/rerail-pack-typescript": "0.2.0" },
+      leftOut: {},
+    });
+  });
+
+  it("leaves out a pack none of whose versions admits that core, naming its newest version's range, and one npm lacks", async () => {
+    const view = versionsView({ "@neralabs/rerail-pack-celery": { "0.2.0": ">=0.2.3-0", "0.2.1": ">=0.2.4-0" } });
+    const set = await resolveSetFittingCore("0.2.1", view, packs("celery", "fastapi"));
+    expect(set.packs).toEqual({});
+    expect(set.leftOut).toEqual({ "@neralabs/rerail-pack-celery": `0.2.1 needs ${CORE} >=0.2.4-0, which leaves out 0.2.1`, "@neralabs/rerail-pack-fastapi": NOT_ON_NPM });
+  });
+
+  it("reads every stable version from one npm view, whether npm prints a list or, for one version, an object", async () => {
+    const calls: string[][] = [];
+    const printing = (stdout: string) => async (_file: string, args: string[]): Promise<{ stdout: string }> => (calls.push(args), { stdout });
+    const several = `[{ "version": "0.1.9", "peerDependencies": { "${CORE}": ">=0.1.0-0" } }, { "version": "0.2.0" }]`;
+    expect(await createNpmVersionsView(printing(several))("@neralabs/rerail-pack-react")).toEqual({
+      "dist-tags": {},
+      versions: { "0.1.9": { peerDependencies: { [CORE]: ">=0.1.0-0" } }, "0.2.0": {} },
+    });
+    expect((await createNpmVersionsView(printing('{ "version": "0.2.0" }'))("@neralabs/rerail-pack-celery"))?.versions).toEqual({ "0.2.0": {} });
+    // The range `x`: npm reads `*` as `latest` alone.
+    expect(calls[0]).toEqual(["view", "@neralabs/rerail-pack-react@x", "version", "peerDependencies", "--json"]);
+  });
+
+  it("answers no package for npm's E404, and throws on any other failure", async () => {
+    expect(await createNpmVersionsView(failedExec(NPM_E404_STDOUT))("@neralabs/rerail-pack-fastapi")).toBeUndefined();
+    await expect(createNpmVersionsView(failedExec(NPM_E404_STDOUT.replace("E404", "ETIMEDOUT")))("@neralabs/rerail-pack-react")).rejects.toThrow("Command failed");
   });
 });
 
