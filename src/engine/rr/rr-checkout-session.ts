@@ -5,14 +5,21 @@
  * at a time: the checks asked for while one runs share the next, which starts once it ends, so a run never reads the
  * checkout as it was before a check was asked for.
  *
+ * The session's child is the repository's (`rr-repository-session.ts`, decision 0790): every checkout of the
+ * repository runs on it, each run naming its checkout, so a new worktree's first run reruns only what its files do not
+ * share with the checkouts run before. What a check is judged by stays the checkout's own: its last run's findings,
+ * its rule set, how long its checks take, and the checks waiting for its next run, which no other checkout's check
+ * joins.
+ *
  * Each run is of every active `.rerail` rule of the checkout, whichever files changed: the session keeps its work
  * under the program it ran, so a run of other rules would compute again what the last one kept.
  *
  * The session is part of the process's `.rerail` pool (`rr-run-slots.ts`): each of its runs takes a turn in the pool's
  * queue, a check after a completed run of its rules ahead of every run that reads a checkout cold, and its child counts
- * in the pool's memory budget. Past that budget, the least recently used session that neither holds the turn nor has a
- * check waiting is ended first; a check waiting for an ended session starts it again at its turn where what it held
- * fits, else the checkout's edits go to the runs after edits until a rules load finds room for it again.
+ * once, the repository's, in the pool's memory budget. Past that budget, the least recently used child that neither
+ * holds the turn nor has a check waiting is ended first; a check waiting for an ended session starts it again at its
+ * turn where what it held fits, else the checkout's edits go to the runs after edits until a rules load finds room for
+ * it again.
  *
  * Every check ends within a bound (decision 0781): one whose run has not started within its wait (that run's own
  * deadline) ends `waited`, and one asked of a session that cannot run ends at once, saying why. A run killed at its
@@ -24,25 +31,29 @@ import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
 import { rrBudgets, turnWaitMs } from "./rr-budgets.js";
 import { knownOverBudget, rememberOverBudget, repositoryOf } from "./rr-over-budget.js";
-import { type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
+import { mib, type RepositoryRrSession, type RepositoryRrUser, repositoryRrSession, told } from "./rr-repository-session.js";
+import { type LeftRunEnd, type PoolMemory, PROCESS_SLOTS, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
 import { checkoutRemoved } from "./rr-removed-checkout.js";
 import { RrSession, type RrSessionRun } from "./rr-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { overBudgetMessage } from "./rr-violations.js";
 
-/** What the checkout's runs need of its resident session (`RrSession`): a test gives a fake. */
+/** What the checkouts' runs need of their repository's resident session (`RrSession`): a test gives a fake. */
 export interface ResidentRrSession {
   readonly lost: string | undefined;
-  run(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome>;
+  /** A run over the checkout at `root`. */
+  run(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome>;
+  /** The checkout at `root` runs here no more: its outputs are removed. */
+  forget(root: string): void;
   /** Kills its child; resolves once the child has exited. */
   close(): Promise<void>;
 }
 
-/** Starts the resident session of the checkout at `root`, whose child's memory reports go to `reported`. */
-export type StartResidentSession = (root: string, reported: (rssBytes: number) => void) => ResidentRrSession;
+/** Starts a repository's resident session, whose child's memory reports go to `reported`. */
+export type StartResidentSession = (reported: (rssBytes: number) => void) => ResidentRrSession;
 
-/** The resident session of the checkout at `root`, its child started now with the runner's budgets (`rrBudgets`). */
-const startSession: StartResidentSession = (root, reported) => new RrSession(root, rrBudgets(), reported);
+/** A repository's resident session, its child started now with the runner's budgets (`rrBudgets`). */
+const startSession: StartResidentSession = reported => new RrSession(rrBudgets(), reported);
 
 /** The rules a run of the session carries: their files and the repository's option values (`rrRunPolicies`, `rrRunOptions`). */
 export interface RrRuleSet {
@@ -155,21 +166,14 @@ function folderIdentity(root: string): string | undefined {
   }
 }
 
-/** `bytes` in whole MiB. */
-function mib(bytes: number): number {
-  return Math.round(bytes / 1024 ** 2);
-}
-
-/** Writes `line` to the daemon's log (its standard error): each kill, eviction and check left unchecked, once. */
-function told(line: string): void {
-  process.stderr.write(`rerail: .rerail: ${line}\n`);
-}
-
-export class CheckoutRrSession implements PoolMember {
+export class CheckoutRrSession implements RepositoryRrUser {
   readonly #root: string;
   readonly #open: StartResidentSession;
   readonly #slots: RrRunSlots;
   readonly #memory: PoolMemory;
+  /** The repository's session the checkout uses, from its first run until it lets it go (`#leave`). */
+  #repository: RepositoryRrSession | undefined;
+  /** The repository's child the checkout's runs go to; none until the next run where it was ended. */
   #session: ResidentRrSession | undefined;
   /** The checkout's folder as the session's child started (`folderIdentity`). */
   #folder: string | undefined;
@@ -186,8 +190,6 @@ export class CheckoutRrSession implements PoolMember {
   #lastWallMs = Infinity;
   /** Whether a run of the session holds the pool's turn now. */
   #running = false;
-  /** The most the checkout's session children reported holding: what one takes again when it starts again. */
-  #size = 0;
   /** Where a later start may start the session again (`warm`, or a check's turn). */
   #retry: Retry | undefined;
   /** The rule set the session last started again for (`#startAgain`), until one of its runs completes. */
@@ -212,22 +214,22 @@ export class CheckoutRrSession implements PoolMember {
     this.#memory = slots.memory;
   }
 
+  /** The checkout's folder: the root its runs name. */
+  get root(): string {
+    return this.#root;
+  }
+
   /** Why the checkout's edits are not checked in the session: it could not start or was lost. Undefined while it can run. */
   get lost(): string | undefined {
     return this.#lost?.why ?? this.#session?.lost;
   }
 
-  /** Whether the session's child lives: the pool's memory budget counts what it holds. */
-  get live(): boolean {
-    return this.#session !== undefined && this.lost === undefined;
-  }
-
-  /** Whether a run of the session holds the pool's turn: a session waiting for its turn may be ended for memory. */
+  /** Whether a run of the session holds the pool's turn: a child waiting for its turn may be ended for memory. */
   get busy(): boolean {
     return this.#running;
   }
 
-  /** Whether a check waits for the session's next run: the memory budget ends it only after the sessions none waits for. */
+  /** Whether a check waits for the session's next run: the memory budget ends its child only after those none waits for. */
   get wanted(): boolean {
     return this.#waiting !== undefined || this.#queued !== undefined;
   }
@@ -288,53 +290,62 @@ export class CheckoutRrSession implements PoolMember {
   }
 
   /**
-   * A session that worked in the checkout ended; with the last, the session's child is killed and its state dropped,
-   * a check waiting for its run ends at once, run by none, and no run starts here again. Resolves once that child has
-   * exited.
+   * A session that worked in the checkout ended; with the last, the checkout stops using the repository's session (its
+   * child is killed where no other checkout uses it) and its state is dropped, a check waiting for its run ends at
+   * once, run by none, and no run starts here again. Resolves once that child has exited.
    */
   async release(): Promise<void> {
     this.#holders -= 1;
     if (this.#holders > 0) return;
-    const session = this.#session;
-    this.#session = undefined;
-    this.#last = undefined;
     this.#retry = undefined;
     this.#lost = { why: "the sessions that worked in the checkout ended", overBudget: undefined };
     const waiting = this.#waiting;
     this.#waiting = undefined;
     if (waiting !== undefined) this.#letGo(waiting);
     this.#queued?.abort();
-    this.#memory.left(this);
     sessions.delete(this.#root);
-    await session?.close();
+    await this.#leave();
   }
 
   /**
-   * The pool's memory budget ends this session, which does not hold the pool's turn: its child is killed, and a check
-   * waiting for its turn, or a rules load, starts another where what it held fits again. A session started again
-   * after an eviction and ended again is not started again for the same rules (`Retry`).
+   * The pool's memory budget ended `session`, the repository's child, which no run held the turn of. Where the
+   * checkout ran on it, a check waiting for its turn, or a rules load, starts another where what it held fits again; a
+   * session started again after an eviction and ended again is not started again for the same rules (`Retry`), which
+   * is returned. Undefined where the checkout ran on another child.
    */
-  evict(pressure: PoolPressure): void {
-    const session = this.#session;
-    if (session === undefined) return;
+  evicted(session: ResidentRrSession): boolean | undefined {
+    if (this.#session !== session) return undefined;
     this.#session = undefined;
     this.#last = undefined;
     this.#lost = { why: "the .rerail session was ended: the .rerail children of this process passed their memory budget together, and no check had used it for longest", overBudget: undefined };
     const again = this.#asked !== undefined && this.#startedAfterEviction === this.#asked;
     this.#retry = { except: again ? this.#asked : undefined, evicted: true };
-    told(`${this.#root}: the session was ended for memory: the .rerail children of this process held ${mib(pressure.heldBytes)} MiB together (${pressure.children} children), past their budget of ${mib(pressure.budgetBytes)} MiB, and it ${this.wanted ? "had a check waiting, but every session with none had been ended" : "had no check waiting and was the least recently used"}${again ? "; it had been started again after an eviction already, so it does not start again until the rules change" : ""}`);
-    void session.close();
+    return again;
   }
 
-  /** A turn starts: where the checkout was removed, the session's child is let go; a later run there starts none. */
-  sweep(): void {
-    const session = this.#session;
-    if (session === undefined || this.#running || !checkoutRemoved(this.#root)) return;
+  /**
+   * `session`, the repository's child, was ended for another checkout's run, as `why` says. Where the checkout ran on
+   * it, its next check or rules load starts another, which reads the checkout cold: nothing this checkout ran failed.
+   */
+  ended(session: ResidentRrSession, why: string): void {
+    if (this.#session !== session) return;
     this.#session = undefined;
     this.#last = undefined;
-    this.#memory.left(this);
-    told(`${this.#root}: the checkout was removed: its session's child, which held ${mib(this.#size)} MiB at most, is let go`);
-    void session.close();
+    this.#lost = { why: `the .rerail session was ended: ${why}`, overBudget: undefined };
+    this.#retry = { except: undefined, evicted: false };
+  }
+
+  /**
+   * A turn starts: where the checkout was removed, it stops using the repository's session, whose child is let go
+   * where no other checkout uses it; a later run there starts none.
+   */
+  sweep(): void {
+    const repository = this.#repository;
+    if (repository === undefined || this.#running || !checkoutRemoved(this.#root)) return;
+    told(repository.users > 1
+      ? `${this.#root}: the checkout was removed: it stops using its repository's session, which ${repository.users - 1} other checkouts use`
+      : `${this.#root}: the checkout was removed: its session's child, which held ${mib(repository.size)} MiB at most, is let go`);
+    void this.#leave();
   }
 
   /**
@@ -413,7 +424,6 @@ export class CheckoutRrSession implements PoolMember {
     const startedAt = Date.now();
     const outcome = await this.#run(waiting, before);
     if (outcome.status === "left") return { outcome: this.#stoppedWaiting(), before };
-    if (outcome.status === "failed") this.#runFailed(outcome.message, rules);
     if (outcome.status !== "completed") return { outcome, before };
     this.#last = { findings: outcome.findings, failures: outcome.failures, paths: new Set(outcome.paths ?? []), startedAt, rules };
     this.#lastWallMs = before === undefined ? Infinity : outcome.wallMs;
@@ -481,9 +491,9 @@ export class CheckoutRrSession implements PoolMember {
   /**
    * `waiting`'s run, its turn come; the session starts then on the first, or starts again where it was lost for a
    * reason a start lifts (`Retry`) and what it held fits; else the check runs nothing. A run with no run of its rules
-   * `before` it reads the whole checkout cold for them: it takes a scan's deadline; a run after one an edit's. A
-   * checkout removed by then (`checkoutRemoved`) starts no child, and the session's child, if any, is let go: the run
-   * fails with nothing read.
+   * `before` it reads the whole checkout cold for them (however much the repository's session kept of the files other
+   * checkouts share with it): it takes a scan's deadline; a run after one an edit's. A checkout removed by then
+   * (`checkoutRemoved`) starts no child, and stops using the repository's session: the run fails with nothing read.
    */
   async #turn(waiting: Waiting, before: LastRun | undefined): Promise<RrCheckOutcome> {
     waiting.started = true;
@@ -500,65 +510,75 @@ export class CheckoutRrSession implements PoolMember {
     const skipped = before === undefined ? this.#skippedFirstRun(waiting.rules, rules) : undefined;
     if (skipped !== undefined) return skipped;
     const session = this.#opened();
-    if (session === undefined) return { status: "failed", message: this.lost! };
+    const repository = this.#repository;
+    if (session === undefined || repository === undefined) return { status: "failed", message: this.lost! };
     const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
-    this.#memory.used(this);
+    repository.used();
     this.#running = true;
     let outcome: RrRunOutcome;
     try {
-      outcome = await session.run({ policies: [...waiting.rules.policies], options: { ...waiting.rules.options } }, deadlineMs);
+      outcome = await session.run(this.#root, { policies: [...waiting.rules.policies], options: { ...waiting.rules.options } }, deadlineMs);
     } finally {
       this.#running = false;
     }
-    // Within the turn, so the run the pool starts next already knows these rules passed a budget.
-    if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(waiting.rules, rules, outcome.reason, outcome, before === undefined);
+    // Within the turn, so the run the pool starts next, another checkout's on the same child included, already knows
+    // the child was ended and these rules passed a budget.
+    if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(session, repository, waiting.rules, rules, outcome.reason, outcome, before === undefined);
+    if (outcome.status === "failed") this.#runFailed(session, repository, outcome.message, rules);
     return outcome;
   }
 
   /**
-   * A run of the rule set `rules` ended `failed`. Where the session's child answered it (the engine's error, or a
-   * panic it contained), the session's store may hold part of that run: the session is lost and its child killed, so
-   * the checkout's edits go to the runs after edits, and the next start (a rules load, or a check's turn) starts
-   * another, unless this was a session started again for the same rules (`Retry`). A session lost already, or none
-   * started, has nothing more to lose.
+   * A run of the rule set `rules` on `session`, the repository's child, ended `failed`. Where the child answered it
+   * (the engine's error, or a panic it contained), the session's store may hold part of that run: the child is killed,
+   * and every checkout that ran on it starts another; here the session is lost, so the checkout's edits go to the runs
+   * after edits, and the next start (a rules load, or a check's turn) starts another, unless this was a session
+   * started again for the same rules (`Retry`). A child lost already has nothing more to lose.
    */
-  #runFailed(message: string, rules: string): void {
-    const session = this.#session;
-    if (session === undefined || session.lost !== undefined) return;
-    this.#session = undefined;
-    this.#last = undefined;
-    this.#lost = { why: `a run of the .rerail session failed: ${message}`, overBudget: undefined };
-    this.#retry = { except: this.#startedAgainFor === rules ? rules : undefined, evicted: false };
-    this.#memory.left(this);
-    void session.close();
+  #runFailed(session: ResidentRrSession, repository: RepositoryRrSession, message: string, rules: string): void {
+    if (session.lost !== undefined) return;
+    const why = `a run of the .rerail session failed: ${message}`;
+    if (this.#session === session) {
+      this.#session = undefined;
+      this.#last = undefined;
+      this.#lost = { why, overBudget: undefined };
+      this.#retry = { except: this.#startedAgainFor === rules ? rules : undefined, evicted: false };
+    }
+    repository.ended(session, this, `its run over ${this.#root} failed: ${message}`);
   }
 
   /**
-   * A run of the rule set `rules` (`ruleSet`) was killed at its deadline or its memory cap, as `outcome` says: those
-   * rules do not fit this checkout, so the session is lost for them until they change (its child already killed), and
-   * each later check of them is recorded as not checked, saying why, with no run after edits. A first run (`cold`)
-   * tells the other checkouts of the repository to skip theirs (`rememberOverBudget`). The daemon's log is told once.
+   * A run of the rule set `rules` (`ruleSet`) on `session`, the repository's child, was killed at its deadline or its
+   * memory cap, as `outcome` says: those rules do not fit this checkout, so the session is lost here for them until
+   * they change, and each later check of them is recorded as not checked, saying why, with no run after edits. Every
+   * other checkout that ran on the child starts another. A first run (`cold`) tells the other checkouts of the
+   * repository to skip theirs (`rememberOverBudget`). The daemon's log is told once.
    */
-  #overBudget(ruleSet: RrRuleSet, rules: string, reason: "deadline" | "memory", outcome: Extract<RrRunOutcome, { status: "killed" }>, cold: boolean): void {
-    const session = this.#session;
-    this.#session = undefined;
-    this.#last = undefined;
+  #overBudget(session: ResidentRrSession, repository: RepositoryRrSession, ruleSet: RrRuleSet, rules: string, reason: "deadline" | "memory", outcome: Extract<RrRunOutcome, { status: "killed" }>, cold: boolean): void {
     const passed = reason === "deadline" ? `passed its deadline of ${outcome.budgets.deadlineMs} ms` : `passed its memory cap of ${mib(outcome.budgets.memoryBytes)} MiB`;
     const run = cold ? "first run" : "check";
-    this.#lost = { why: `the .rerail session's ${run} ${passed}`, overBudget: overBudgetMessage(reason, outcome.budgets, undefined) };
-    this.#retry = { except: rules, evicted: false };
-    this.#memory.left(this);
-    void session?.close();
+    if (this.#session === session) {
+      this.#session = undefined;
+      this.#last = undefined;
+      this.#lost = { why: `the .rerail session's ${run} ${passed}`, overBudget: overBudgetMessage(reason, outcome.budgets, undefined) };
+      this.#retry = { except: rules, evicted: false };
+    }
     const shared = cold && rememberOverBudget(this.#root, ruleSet, overBudgetMessage(reason, outcome.budgets, this.#root));
+    repository.ended(session, this, `its ${run} over ${this.#root} ${passed}`);
     told(`${this.#root}: the session's ${run} of ${ruleSet.policies.length} rule files was stopped after ${Math.round(outcome.wallMs / 1000)} s: it ${passed}, holding ${mib(outcome.peakRssBytes)} MiB at most; its checks of these rules here are recorded as not checked until the rules change${shared ? `, and the other checkouts of the repository at ${repositoryOf(this.#root)} skip their first run of them until then or until the daemon starts again` : ""}`);
   }
 
-  /** Whether a start of the rule set `rules` starts the session again (`startsAgain`): where it was lost, it may and fits. */
+  /**
+   * Whether a start of the rule set `rules` starts the session again (`startsAgain`): where it was lost, it may, and
+   * the repository's child lives or what it held fits.
+   */
   #startsAgainFor(rules: string | undefined): boolean {
-    return this.#retry !== undefined && this.#retry.except !== rules && this.#memory.fits(this.#size);
+    if (this.#retry === undefined || this.#retry.except === rules) return false;
+    const repository = this.#repository;
+    return repository === undefined || repository.live || this.#memory.fits(repository.size);
   }
 
-  /** The session starts again for the rule set `rules`: its next run starts a new child, which reads cold. */
+  /** The session starts again for the rule set `rules`: its next run goes to the repository's child, a new one where none lives. */
   #startAgain(rules: string): void {
     if (this.#retry?.evicted === true) this.#startedAfterEviction = rules;
     this.#retry = undefined;
@@ -567,39 +587,45 @@ export class CheckoutRrSession implements PoolMember {
   }
 
   /**
-   * Where the checkout's folder was removed, or replaced at its path, since the session's child started, that child's
-   * session is of a checkout no longer there: it is closed, and this run starts another, which reads the folder there
-   * now cold, with no run before it. A child left running would hold on to what it kept of the files that were there.
+   * Where the checkout's folder was removed, or replaced at its path, since it started using the repository's session,
+   * the checkout it ran is no longer there: it stops using the session, and this run, with no run before it, starts
+   * again in the session of the repository the folder there now belongs to. Where no other checkout uses the child, it
+   * is closed, and would else hold on to what it kept of the files that were there.
    */
   #leaveReplaced(): void {
     const session = this.#session;
     // A lost session stays lost while sessions hold it (`lost`), its folder replaced or not.
     if (session === undefined || session.lost !== undefined || folderIdentity(this.#root) === this.#folder) return;
-    this.#session = undefined;
-    this.#last = undefined;
-    this.#memory.left(this);
-    void session.close();
+    void this.#leave();
   }
 
-  /** The session, its child started on first use; undefined where it cannot start (the reason in `#lost`). */
+  /**
+   * The checkout stops using the repository's session: its last run is dropped, and the child is killed where no other
+   * checkout uses it. Resolves once that child has exited.
+   */
+  async #leave(): Promise<void> {
+    const repository = this.#repository;
+    this.#repository = undefined;
+    this.#session = undefined;
+    this.#last = undefined;
+    await repository?.leave(this);
+  }
+
+  /**
+   * The repository's child, started where none lives (`RepositoryRrSession.open`); undefined where it cannot start
+   * (the reason in `#lost`).
+   */
   #opened(): ResidentRrSession | undefined {
     if (this.#lost !== undefined) return undefined;
     if (this.#session !== undefined) return this.#session;
     try {
       this.#folder = folderIdentity(this.#root);
-      const session = this.#open(this.#root, bytes => this.#measured(session, bytes));
-      this.#session = session;
+      this.#repository ??= repositoryRrSession(this.#memory, repositoryOf(this.#root), this.#open);
+      this.#session = this.#repository.open(this);
     } catch (error) {
       this.#lost = { why: `the .rerail session could not start: ${error instanceof Error ? error.message : String(error)}`, overBudget: undefined };
     }
     return this.#session;
-  }
-
-  /** `session`'s child reported holding `bytes`: the memory budget reads it while that child is the checkout's. */
-  #measured(session: ResidentRrSession, bytes: number): void {
-    if (session !== this.#session) return;
-    this.#size = Math.max(this.#size, bytes);
-    this.#memory.measured(this, bytes);
   }
 }
 

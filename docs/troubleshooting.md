@@ -979,12 +979,15 @@ file`, and its `daemon.log` said such a pack was `left out`. Update Rerail (`rer
 
 ### The status line says `N rules over budget in this checkout`, or a `.rerail` check says `Not checked: …`
 
-A checkout's `.rerail` rules (a pack's, or the repository's own) run in a process the daemon keeps per checkout. Its
-first run reads the whole checkout. Where that run, or a later check, passes its deadline (10 minutes for a first run,
-5 for a check) or its memory (half the machine's), those rules do not run in that checkout again until they change or
-the daemon starts again: each check of them is recorded as not checked, a coverage gap that fails no audit, and the
-status line counts them. A first run that passed a budget stops the same rules' first run in every other worktree of
-the repository too, and `daemon.log` says so once, with the checkout and the figures. The audit's failures say which:
+A checkout's `.rerail` rules (a pack's, or the repository's own) run in a process the daemon keeps per repository,
+which the main checkout and every worktree of it share. A checkout's first run reads the whole checkout, evaluating
+only what the process has not read in the repository's other checkouts. Where that run, or a later check, passes its
+deadline (10 minutes for a first run, 5 for a check) or its memory (half the machine's), those rules do not run in that
+checkout again until they change or the daemon starts again: each check of them is recorded as not checked, a coverage
+gap that fails no audit, and the status line counts them. The stop ends the process for the repository's other
+checkouts too, which start another at their next check. A first run that passed a budget stops the same rules' first
+run in every other worktree of the repository too, and `daemon.log` says so once, with the checkout and the figures.
+The audit's failures say which:
 
 - `Not checked: a run of these .rerail rules over this checkout passed its deadline of … ms` (or `its memory cap of …
   MiB`): this checkout's run did.

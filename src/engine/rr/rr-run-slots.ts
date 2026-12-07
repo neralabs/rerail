@@ -16,11 +16,12 @@
  * A turn may say how long it waits at most (`TurnAsk.waitMs`, its run's own deadline): one whose turn has not come by
  * then ends `waited` and starts no child, so every run asked for ends within its wait and its deadline.
  *
- * The memory (`PoolMemory`): the resident session children, which live between their turns, and the child of the
- * turn going on, summed from their memory reports. Past the budget the least recently used resident session no check
- * waits for is ended, then the next, and only then those a check waits for, until the rest fit or only the turn's child
- * is left, which its own cap (the same budget) bounds. Each turn that starts first lets go of the resident children of
- * checkouts removed since (`PoolMember.sweep`).
+ * The memory (`PoolMemory`): the resident session children, which live between their turns (one per repository, which
+ * all its checkouts share: `rr-repository-session.ts`, counted once), and the child of the turn going on, summed from
+ * their memory reports. Past the budget the least recently used resident session no check waits for is ended, then
+ * the next, and only then those a check waits for, until the rest fit or only the turn's child is left, which its own
+ * cap (the same budget) bounds. Each turn that starts first lets go of the resident children's removed checkouts
+ * (`PoolMember.sweep`).
  */
 import { rrMemoryBytes } from "./rr-budgets.js";
 import { type RrRun, type RrRunOutcome, runRerailPolicies } from "./rr-runner.js";
@@ -82,7 +83,7 @@ export interface PoolPressure {
   readonly children: number;
 }
 
-/** What the pool's memory budget needs of a child it counts: a checkout's resident session, or the turn's child. */
+/** What the pool's memory budget needs of a child it counts: a repository's resident session, or the turn's child. */
 export interface PoolMember {
   /** Whether its child lives: started, and neither lost nor closed. */
   readonly live: boolean;
@@ -92,7 +93,7 @@ export interface PoolMember {
   readonly wanted: boolean;
   /** Ends its child, which the budget no longer counts, the pool's children being as `pressure` says. */
   evict(pressure: PoolPressure): void;
-  /** A turn starts: a member whose checkout was removed lets its child go. */
+  /** A turn starts: a member lets go of its removed checkouts, and of its child with the last. */
   sweep(): void;
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { CheckoutRrSession, type ResidentRrSession, type StartResidentSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { NOTHING_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -52,33 +52,44 @@ function finding(path: string): RrFinding {
 
 const completed = (findings: RrFinding[], wallMs = 1): RrRunOutcome => ({ status: "completed", findings, failures: [], files: 1, wallMs, peakRssBytes: 1 });
 
-/** A resident session whose runs end when the test says, the runs it was given, and whether it was closed. */
+/** A run a fake session was given: the checkout it names, the run, its deadline, and how the test ends it. */
+interface FakeRun {
+  readonly root: string;
+  readonly run: RrSessionRun;
+  readonly deadlineMs: number;
+  readonly end: (outcome: RrRunOutcome) => void;
+}
+
+/** A resident session whose runs end when the test says, the runs it was given, the checkouts it forgot, and whether it was closed. */
 interface FakeSession {
   readonly session: ResidentRrSession;
-  readonly runs: { run: RrSessionRun; deadlineMs: number; end: (outcome: RrRunOutcome) => void }[];
+  readonly runs: FakeRun[];
+  readonly forgotten: string[];
   lose(why: string): void;
   closed(): boolean;
 }
 
 function fakeSession(): FakeSession {
-  const runs: { run: RrSessionRun; deadlineMs: number; end: (outcome: RrRunOutcome) => void }[] = [];
+  const runs: FakeRun[] = [];
+  const forgotten: string[] = [];
   let lost: string | undefined;
   let closed = false;
   const session: ResidentRrSession = {
     get lost() {
       return lost;
     },
-    run: (run, deadlineMs) => {
+    run: (root, run, deadlineMs) => {
       const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
-      runs.push({ run, deadlineMs, end: resolve });
+      runs.push({ root, run, deadlineMs, end: resolve });
       return promise;
     },
+    forget: root => void forgotten.push(root),
     close: async () => {
       closed = true;
     },
   };
   return {
-    session, runs,
+    session, runs, forgotten,
     lose: (why: string) => {
       lost = why;
     },
@@ -93,7 +104,7 @@ function fakeSession(): FakeSession {
 function checkout(fake: FakeSession, slots = new RrRunSlots(), root = folder("checkout")) {
   let starts = 0;
   let reported: ((rssBytes: number) => void) | undefined;
-  const shared = new CheckoutRrSession(root, (_root, report) => {
+  const shared = new CheckoutRrSession(root, report => {
     starts += 1;
     reported = report;
     return fake.session;
@@ -612,7 +623,7 @@ describe("a checkout's resident .rerail session", () => {
     expect(fake.closed()).toBe(false);
     const told = daemonLog();
     await slots.run({ start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) });
-    expect([fake.closed(), shared.live]).toEqual([true, false]);
+    expect(fake.closed()).toBe(true);
     expect(told()).toEqual([`rerail: .rerail: ${root}: the checkout was removed: its session's child, which held 4 MiB at most, is let go\n`]);
   });
 
@@ -736,5 +747,203 @@ describe("a checkout's resident .rerail session", () => {
     expect(fake.closed()).toBe(false);
     shared.release();
     expect(fake.closed()).toBe(true);
+  });
+});
+
+/** A Git repository made now, with one commit, and a worktree of it outside it: two checkouts of one repository. */
+function repositoryWithWorktree(): { main: string; worktree: string } {
+  const main = folder("repository");
+  const git = (...args: string[]) => execFileSync("git", ["-C", main, "-c", "user.name=rerail", "-c", "user.email=rerail@example.com", ...args]);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "first");
+  const worktree = join(folder("worktrees"), "agent-a");
+  git("worktree", "add", "-q", worktree);
+  return { main, worktree };
+}
+
+/**
+ * Checkout sessions at `roots`, each held once, in the pool `slots`: every child any of them starts is a fake of its
+ * own, in `children` in the order started, its memory reports by `report(child, bytes)`.
+ */
+function sharing(roots: readonly string[], slots = new RrRunSlots()) {
+  const children: FakeSession[] = [];
+  const reports: ((rssBytes: number) => void)[] = [];
+  const start: StartResidentSession = report => {
+    const fake = fakeSession();
+    children.push(fake);
+    reports.push(report);
+    return fake.session;
+  };
+  const checkouts = roots.map(root => {
+    const shared = new CheckoutRrSession(root, start, slots);
+    shared.hold();
+    return shared;
+  });
+  return { checkouts, children, report: (child: number, rssBytes: number) => reports[child]!(rssBytes) };
+}
+
+/** Each run `children` are given ends `completed` with nothing found as it comes, until none comes. */
+async function completeAll(children: readonly FakeSession[]): Promise<void> {
+  const ended = new Map<FakeSession, number>();
+  for (let quiet = 0; quiet < 3; quiet += 1) {
+    await settle();
+    for (const child of children) {
+      const from = ended.get(child) ?? 0;
+      if (from < child.runs.length) quiet = 0;
+      for (const run of child.runs.slice(from)) run.end(completed([]));
+      ended.set(child, child.runs.length);
+    }
+  }
+}
+
+describe("a repository's resident .rerail session, shared by its checkouts", () => {
+  it("runs every checkout of the repository on one child, each run naming its checkout, each check judged by its own checkout's last run", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b], children } = sharing([main, worktree]);
+    a!.warm(RULES);
+    await settle();
+    const child = children[0]!;
+    child.runs[0]!.end(completed([finding("a.py")]));
+    await settle();
+    child.runs[1]!.end(completed([finding("a.py")]));
+    await settle();
+    b!.warm(RULES);
+    await settle();
+    child.runs[2]!.end(completed([finding("b.py")]));
+    await settle();
+    child.runs[3]!.end(completed([finding("b.py")]));
+    await settle();
+    // Two checks asked together are two runs, each over its own checkout.
+    const checkedA = a!.check(RULES);
+    const checkedB = b!.check(RULES);
+    expect(checkedA).not.toBe(checkedB);
+    await settle();
+    child.runs[4]!.end(completed([finding("a.py"), finding("c.py")]));
+    await settle();
+    child.runs[5]!.end(completed([finding("b.py")]));
+    expect((await checkedA).before?.findings.map(found => found.path)).toEqual(["a.py"]);
+    expect((await checkedB).before?.findings.map(found => found.path)).toEqual(["b.py"]);
+    expect(children).toHaveLength(1);
+    expect(child.runs.map(run => [run.root, run.deadlineMs])).toEqual([
+      [main, 10 * 60_000], [main, 5 * 60_000],
+      // The worktree's first run has no run of its own before it: a scan's deadline, though its child is warm.
+      [worktree, 10 * 60_000], [worktree, 5 * 60_000],
+      [main, 5 * 60_000], [worktree, 5 * 60_000],
+    ]);
+  });
+
+  it("lets one checkout go without ending the child the others use, forgetting its outputs; the last one lets the child go", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b], children } = sharing([main, worktree]);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    const child = children[0]!;
+    void a!.release();
+    expect([child.closed(), child.forgotten]).toEqual([false, [main]]);
+    const checked = b!.check(RULES);
+    await settle();
+    child.runs.at(-1)!.end(completed([]));
+    expect((await checked).outcome.status).toBe("completed");
+    expect(child.runs.at(-1)!.root).toBe(worktree);
+    void b!.release();
+    expect(child.closed()).toBe(true);
+    expect(children).toHaveLength(1);
+  });
+
+  it("lets a removed worktree stop using the child the main checkout keeps, its check ending with nothing read", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const slots = new RrRunSlots(async () => NOTHING_RUN);
+    const { checkouts: [a, b], children } = sharing([main, worktree], slots);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    const child = children[0]!;
+    const runs = child.runs.length;
+    await removeFolder(worktree);
+    const told = daemonLog();
+    // The pool's next turn lets the removed worktree go; the child stays for the main checkout.
+    await slots.run({ start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) });
+    expect(told()).toEqual([`rerail: .rerail: ${worktree}: the checkout was removed: it stops using its repository's session, which 1 other checkouts use\n`]);
+    expect((await b!.check(RULES)).outcome).toEqual({ status: "failed", message: `${worktree} was removed` });
+    expect([child.closed(), child.forgotten, child.runs.length]).toEqual([false, [worktree], runs]);
+    const checked = a!.check(RULES);
+    await settle();
+    child.runs.at(-1)!.end(completed([]));
+    expect((await checked).outcome.status).toBe("completed");
+    expect(children).toHaveLength(1);
+  });
+
+  it("counts the child once in the pool's memory, and an eviction ends it for every checkout using it, which start one again together", async () => {
+    const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b, c], children, report } = sharing([main, worktree, folder("other")], slots);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    c!.warm(RULES);
+    await completeAll(children);
+    expect(children).toHaveLength(2);
+    report(0, 4);
+    report(1, 4);
+    expect(children.map(child => child.closed())).toEqual([false, false]);
+    const told = daemonLog();
+    // The other repository's child grows: the shared one, the least recently used, is ended, once.
+    report(1, 7);
+    expect(children.map(child => child.closed())).toEqual([true, false]);
+    expect([a!.lost, b!.lost]).toEqual([expect.stringMatching(/passed their memory budget together/u), expect.stringMatching(/passed their memory budget together/u)]);
+    expect(told()).toEqual([expect.stringMatching(new RegExp(`the session was ended for memory: .*; it served ${main}, ${worktree}\\n$`, "u"))]);
+    report(1, 2);
+    expect([a!.startsAgain, b!.startsAgain]).toEqual([true, true]);
+    a!.warm(RULES);
+    const checked = b!.check(RULES);
+    await completeAll(children);
+    expect((await checked).outcome.status).toBe("completed");
+    expect(children).toHaveLength(3);
+    // Each checkout's first run, then the check that measures it.
+    expect(children[2]!.runs.map(run => run.root)).toEqual([main, worktree, main, worktree]);
+  });
+
+  it("ends the child for every checkout using it when a run of one passes a budget, which is lost for its rules there alone", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b], children } = sharing([main, worktree]);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    const child = children[0]!;
+    const killed = a!.check(RULES);
+    await settle();
+    child.lose("the .rerail session process was stopped (memory)");
+    child.runs.at(-1)!.end({ status: "killed", reason: "memory", wallMs: 1, peakRssBytes: 2, budgets: BUDGETS });
+    expect((await killed).outcome.status).toBe("killed");
+    expect(child.closed()).toBe(true);
+    expect([a!.lost, a!.overBudget, a!.startsAgain]).toEqual(["the .rerail session's check passed its memory cap of 1024 MiB", true, false]);
+    expect([b!.lost, b!.overBudget, b!.takesChecks]).toEqual([`the .rerail session was ended: its check over ${main} passed its memory cap of 1024 MiB`, false, true]);
+    // The worktree's check starts another child, which reads it cold.
+    const checked = b!.check(RULES);
+    await settle();
+    expect(children).toHaveLength(2);
+    expect(children[1]!.runs.map(run => [run.root, run.deadlineMs])).toEqual([[worktree, 10 * 60_000]]);
+    children[1]!.runs[0]!.end(completed([]));
+    expect(await checked).toMatchObject({ outcome: { status: "completed" }, before: undefined });
+  });
+
+  it("ends the child for every checkout using it when a run of one fails in it, each starting another at its next rules load", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b], children } = sharing([main, worktree]);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    const failed = a!.check(RULES);
+    await settle();
+    children[0]!.runs.at(-1)!.end({ status: "failed", message: "the engine panicked" });
+    expect((await failed).outcome.status).toBe("failed");
+    expect(children[0]!.closed()).toBe(true);
+    expect([a!.lost, b!.lost]).toEqual(["a run of the .rerail session failed: the engine panicked", `the .rerail session was ended: its run over ${main} failed: the engine panicked`]);
+    expect([a!.startsAgain, b!.startsAgain]).toEqual([true, true]);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    expect([a!.lost, b!.lost, children.length]).toEqual([undefined, undefined, 2]);
   });
 });

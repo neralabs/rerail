@@ -77,6 +77,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
       runs.push(resolve);
       return promise;
     },
+    forget: () => undefined,
     close: async () => {
       children.closed += 1;
     },

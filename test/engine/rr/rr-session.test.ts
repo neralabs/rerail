@@ -85,13 +85,13 @@ function readable(path: string, read: (path: string) => string = entry => readFi
 describe("a checkout's resident .rerail session", () => {
   it("runs again and again in one process, each run reading the checkout as it is then", async () => {
     writeFileSync(join(root, "a.py"), "shout(1)\n");
-    const session = new RrSession(root, rrBudgets());
+    const session = new RrSession(rrBudgets());
     try {
-      const first = await session.run({ policies: [policy] }, 120_000);
+      const first = await session.run(root, { policies: [policy] }, 120_000);
       expect(first).toMatchObject({ status: "completed" });
       expect(first.status === "completed" && first.findings.map(finding => [finding.path, finding.line])).toEqual([["a.py", 1]]);
       writeFileSync(join(root, "b.py"), "x = 1\nshout(2)\n");
-      const second = await session.run({ policies: [policy] }, 120_000);
+      const second = await session.run(root, { policies: [policy] }, 120_000);
       expect(second.status === "completed" && second.findings.map(finding => [finding.path, finding.line]).sort()).toEqual([["a.py", 1], ["b.py", 2]]);
       expect(session.lost).toBeUndefined();
     } finally {
@@ -101,14 +101,14 @@ describe("a checkout's resident .rerail session", () => {
 
   it("is lost once closed: its process is killed and its directory removed, and its runs end, those asked before and after", async () => {
     await expect.poll(() => sessionDirectories()).toEqual([]);
-    const session = new RrSession(root, rrBudgets());
+    const session = new RrSession(rrBudgets());
     try {
       expect(sessionDirectories()).toHaveLength(1);
-      const running = session.run({ policies: [policy] }, 120_000);
+      const running = session.run(root, { policies: [policy] }, 120_000);
       await session.close();
       expect(await running).toMatchObject({ status: "killed", reason: "aborted" });
       expect(session.lost).toBe("the .rerail session process was stopped (aborted)");
-      expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "killed", reason: "aborted" });
+      expect(await session.run(root, { policies: [policy] }, 120_000)).toMatchObject({ status: "killed", reason: "aborted" });
       expect(sessionDirectories()).toEqual([]);
     } finally {
       await session.close();
@@ -116,9 +116,9 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("is lost when its process passes its memory budget", async () => {
-    const session = new RrSession(root, { ...rrBudgets(), memoryBytes: 1 });
+    const session = new RrSession({ ...rrBudgets(), memoryBytes: 1 });
     try {
-      const outcome = await session.run({ policies: [policy] }, 120_000);
+      const outcome = await session.run(root, { policies: [policy] }, 120_000);
       expect(outcome).toMatchObject({ status: "killed", reason: "memory" });
       expect(session.lost).toBe("the .rerail session process was stopped (memory)");
     } finally {
@@ -127,11 +127,11 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("is lost when a run passes its deadline, reporting that run's own deadline, and says a run asked after did not start", async () => {
-    const session = new RrSession(root, rrBudgets());
+    const session = new RrSession(rrBudgets());
     try {
-      expect(await session.run({ policies: [policy] }, 1)).toMatchObject({ status: "killed", reason: "deadline", budgets: { deadlineMs: 1 } });
+      expect(await session.run(root, { policies: [policy] }, 1)).toMatchObject({ status: "killed", reason: "deadline", budgets: { deadlineMs: 1 } });
       expect(session.lost).toBe("the .rerail session process was stopped (deadline)");
-      expect(await session.run({ policies: [policy] }, 120_000)).toEqual({
+      expect(await session.run(root, { policies: [policy] }, 120_000)).toEqual({
         status: "failed", message: "the run did not start: the .rerail session process was stopped (deadline)",
       });
     } finally {
@@ -140,9 +140,9 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("answers a run over a checkout that is not there with why, its process running on, and leaves no directory once closed", async () => {
-    const session = new RrSession(join(temporary, "no-such-checkout"), rrBudgets());
+    const session = new RrSession(rrBudgets());
     try {
-      const outcome = await session.run({ policies: [policy] }, 120_000);
+      const outcome = await session.run(join(temporary, "no-such-checkout"), { policies: [policy] }, 120_000);
       expect(outcome.status).toBe("failed");
       expect(session.lost).toBeUndefined();
     } finally {
@@ -157,9 +157,9 @@ describe("a checkout's resident .rerail session", () => {
     const checkout = join(temporary, "replaced");
     mkdirSync(checkout);
     writeFileSync(join(checkout, "a.py"), "shout(1)\n");
-    const session = new RrSession(checkout, rrBudgets());
+    const session = new RrSession(rrBudgets());
     try {
-      expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "completed" });
+      expect(await session.run(checkout, { policies: [policy] }, 120_000)).toMatchObject({ status: "completed" });
       const [directory] = sessionDirectories();
       const pid = readdirSync("/proc").find(entry => /^\d+$/u.test(entry) && readable(`/proc/${entry}/cmdline`).includes(join(children(), directory!)));
       expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(join(children(), directory!));
@@ -168,7 +168,7 @@ describe("a checkout's resident .rerail session", () => {
       await removeFolder(checkout);
       mkdirSync(checkout);
       writeFileSync(join(checkout, "b.py"), "x = 1\nshout(2)\n");
-      const again = await session.run({ policies: [policy] }, 120_000);
+      const again = await session.run(checkout, { policies: [policy] }, 120_000);
       expect(again.status === "completed" && again.findings.map(finding => [finding.path, finding.line])).toEqual([["b.py", 2]]);
     } finally {
       await session.close();
@@ -181,7 +181,7 @@ describe("a checkout's resident .rerail session", () => {
     mkdirSync(held);
     const home = process.env.RERAIL_HOME;
     process.env.RERAIL_HOME = held;
-    const session = new RrSession(root, rrBudgets());
+    const session = new RrSession(rrBudgets());
     process.env.RERAIL_HOME = home;
     const folder = join(held, RR_CHILDREN_FOLDER);
     const [directory] = readdirSync(folder);
@@ -207,16 +207,16 @@ describe("a checkout's resident .rerail session", () => {
     // Each policy runs alone, into an outputs directory of its own by its place in the run, as a policy of a language
     // of its own does, or one that asks for guests: c's is the third in the first run, the second after.
     process.env.RERAIL_BATCH_PACK = "off";
-    const session = new RrSession(checkout, rrBudgets());
-    const cold = new RrSession(checkout, rrBudgets());
+    const session = new RrSession(rrBudgets());
+    const cold = new RrSession(rrBudgets());
     delete process.env.RERAIL_BATCH_PACK;
     try {
-      expect(await session.run({ policies: [a, b, c] }, 120_000)).toMatchObject({ status: "completed" });
-      expect(await session.run({ policies: [b, c] }, 120_000)).toMatchObject({ status: "completed" });
+      expect(await session.run(checkout, { policies: [a, b, c] }, 120_000)).toMatchObject({ status: "completed" });
+      expect(await session.run(checkout, { policies: [b, c] }, 120_000)).toMatchObject({ status: "completed" });
       // c()'s argument moves along its line: a finding's span reads the columns its run's outputs give its line.
       writeFileSync(join(checkout, "m.py"), "x = 0\nb(22)\ny = c(333)\nb(4)\n");
-      const kept = await session.run({ policies: [b, c] }, 120_000);
-      const fresh = await cold.run({ policies: [b, c] }, 120_000);
+      const kept = await session.run(checkout, { policies: [b, c] }, 120_000);
+      const fresh = await cold.run(checkout, { policies: [b, c] }, 120_000);
       // In one order, whatever order a run gave them in.
       const found = (outcome: RrRunOutcome) => outcome.status !== "completed" ? outcome
         : [...outcome.findings].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
@@ -224,6 +224,42 @@ describe("a checkout's resident .rerail session", () => {
       expect(found(kept)).toEqual(found(fresh));
     } finally {
       await Promise.all([session.close(), cold.close()]);
+    }
+  });
+
+  // Four runs over two checkouts in one session, and one in each of two fresh sessions.
+  it("runs over several checkouts, each run finding in its own checkout what a fresh session finds there, spans and fixes alike, each keeping its outputs until forgotten", { timeout: 60_000 }, async () => {
+    const [one, two] = ["one", "two"].map(name => {
+      const checkout = join(temporary, `several-${name}`);
+      mkdirSync(checkout);
+      writeFileSync(join(checkout, "shared.py"), "b(22)\nx = b(1)\n");
+      return checkout;
+    }) as [string, string];
+    writeFileSync(join(one, "m.py"), "b(1)\n");
+    writeFileSync(join(two, "m.py"), "y = 0\nz = b(333)\n");
+    const rule = join(temporary, "several.rerail");
+    writeFileSync(rule, called("b"));
+    const earlier = new Set(sessionDirectories());
+    const session = new RrSession(rrBudgets());
+    const [directory] = sessionDirectories().filter(name => !earlier.has(name));
+    const outputs = () => readdirSync(join(children(), directory!, "out"));
+    const fresh = [new RrSession(rrBudgets()), new RrSession(rrBudgets())] as const;
+    const found = (outcome: RrRunOutcome) => outcome.status !== "completed" ? outcome
+      : [...outcome.findings].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    try {
+      expect(await session.run(one, { policies: [rule] }, 120_000)).toMatchObject({ status: "completed" });
+      const second = await session.run(two, { policies: [rule] }, 120_000);
+      writeFileSync(join(one, "m.py"), "w = 1\nb(4444)\n");
+      const first = await session.run(one, { policies: [rule] }, 120_000);
+      expect(outputs()).toHaveLength(2);
+      expect(found(first)).toHaveLength(6);
+      expect(found(first)).toEqual(found(await fresh[0].run(one, { policies: [rule] }, 120_000)));
+      expect(found(second)).toEqual(found(await fresh[1].run(two, { policies: [rule] }, 120_000)));
+      session.forget(two);
+      expect(await session.run(one, { policies: [rule] }, 120_000)).toMatchObject({ status: "completed" });
+      await expect.poll(() => outputs()).toHaveLength(1);
+    } finally {
+      await Promise.all([session.close(), ...fresh.map(each => each.close())]);
     }
   });
 });

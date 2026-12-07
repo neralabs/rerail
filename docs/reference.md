@@ -847,7 +847,8 @@ Delivery is not an audit: it has no acceptance callback, acknowledgement persist
 
 A pack's rules written in `.rerail` ([pack format](pack-format.md#rules-written-in-rerail)) run through a separate
 engine path: the engine reads the checkout's files from disk and runs the rules over all of them, in a process of its
-own that each checkout keeps while a session works in it.
+own that each repository keeps while a session works in one of its checkouts, and that all its checkouts (the main
+one and each worktree) share.
 
 | When | What runs | Recorded as |
 | --- | --- | --- |
@@ -887,12 +888,22 @@ own that each checkout keeps while a session works in it.
   checked, a `budget-exceeded` coverage gap of each rule that says which budget its run passed and how to raise it, and
   no run over the whole checkout is made for them either, since it would read the checkout cold with them too. Where
   that was the session's first run, every other checkout of the same repository (each worktree) skips its first run
-  of those rules the same way, saying which checkout's run passed the budget; `daemon.log` says so once.
+  of those rules the same way, saying which checkout's run passed the budget; `daemon.log` says so once. The stop ends
+  the repository's process for its other checkouts too, as a run that failed in it does: each starts another at its
+  next check, which reads that checkout cold.
+- **Worktrees of one repository.** Every checkout of a repository (those sharing its Git folder: the main checkout and
+  its worktrees, such as the ones Claude Code makes for subagents) runs in one process, each run naming its checkout.
+  The engine keeps what it read of each file by the file's path in its checkout and its content, so a new worktree's
+  first run evaluates only what differs from the checkouts run before: on a 1,769-file TypeScript repository the
+  TypeScript pack's first run of a new worktree took 1.5 seconds there, against 113 in a process of its own, with the
+  same findings. Each checkout's checks still go by its own runs: an edit's check compares with that checkout's last
+  run, and writes in two checkouts are two runs. A clone of its own is another repository, with a process of its own.
 - **A checkout removed.** A check or run of a checkout whose folder is gone by its turn in the queue below (a coding
   agent's worktree removed once its work was done, as Claude Code removes a finished subagent's) starts no process
-  and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and a
-  check's turn there ends the checkout's session process. A run the removal cut short ends the same way. A checkout's
-  session process idle in a removed folder ends when the queue next starts a turn.
+  and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and
+  the checkout stops using its repository's session process, which ends where no other checkout uses it. A run the
+  removal cut short ends the same way. A removed checkout's place in an idle process goes when the queue next starts a
+  turn, and the process with it where it was the last.
 - **Worktrees inside the checkout.** The list of the checkout's files that rules read (whether an import's target
   exists, which `package.json` a file belongs to) leaves out every folder below it that is a checkout of its own: one
   holding a `.git` entry, such as a subagent's worktree Claude Code adds under `.claude/worktrees/`, a clone or a
