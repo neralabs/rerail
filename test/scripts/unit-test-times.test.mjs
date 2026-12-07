@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compareShardTimes } from "../../scripts/check/ci/unit-test-shard-drift.mjs";
 import { parseUnitLog, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
@@ -59,6 +60,27 @@ describe("unit-test-times", () => {
     expect(Object.fromEntries(log.files)).toEqual({ "test/engine/a.test.ts": 353000 });
     expect(log.suiteMs).toBe(300000);
     expect(log.extraMs).toBe(60000);
+  });
+
+  it("reports drift above five percent of an even split, but not at the bound", () => {
+    const files = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"];
+    const times = (weights) => ({
+      files: Object.fromEntries(files.map((file, i) => [file, weights[i]])),
+      firstShardExtraMs: 0,
+    });
+    const committed = times([9, 8, 7, 6]);
+    // Both refreshed splits are 100/100; the committed split (a+d, b+c) scores 105/95 and 106/94.
+    expect(compareShardTimes(files, 2, committed, times([50, 50, 45, 55])).overBudget).toBe(false);
+    expect(compareShardTimes(files, 2, committed, times([50, 50, 44, 56])).overBudget).toBe(true);
+  });
+
+  it("counts a newly measured slow file even when the committed table does not list it", () => {
+    const committed = { firstShardExtraMs: 0, files: { "a.test.ts": 100, "b.test.ts": 90, "c.test.ts": 80 } };
+    const measured = { ...committed, files: { ...committed.files, "new.test.ts": 400 } };
+    const check = compareShardTimes(Object.keys(measured.files), 2, committed, measured);
+    // The real split places the unlisted file with b at the median weight. Its measured load swamps that shard.
+    expect(check.improvementMs).toBe(90);
+    expect(check.overBudget).toBe(true);
   });
 
   it("refuses a platform whose jobs give no test file's time, rather than writing it with none", () => {
