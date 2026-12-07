@@ -24,6 +24,9 @@ const RECENT_SESSIONS = 5;
 
 /* ---------- what the page knows ---------- */
 
+/** The selected range and the since-install session count have both answered. */
+const activityReady = () => data.loaded && data.activitySince === sinceFor() && data.activityAllSessions !== null;
+
 /** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
   const sections = ruleSections();
@@ -101,7 +104,7 @@ function welcomeBanner(repo) {
 }
 
 function renderBanner(root, state) {
-  const kind = data.loaded ? bannerFor(state, welcomeDismissed()) : null;
+  const kind = data.loaded && (state === "stopped" || activityReady()) ? bannerFor(state, welcomeDismissed()) : null;
   const repo = repoName();
   const on = rulesArray().filter(isRunning).length;
   setContent(root, JSON.stringify([kind, repo, on, data.repository?.repositoryKey, [...data.attachedPacks.keys()], rulesArray().filter(isRunning).map(r => r.rule.mode)]), () =>
@@ -180,8 +183,7 @@ const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key
 
 /** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
 function setTile(el, hash, big, of, line) {
-  // A reply for an older range can land while the selected range is still waiting.
-  if (el.dataset.tile !== RULES_ON && data.activitySince !== sinceFor()) {
+  if (el.dataset.tile !== RULES_ON && !activityReady()) {
     waitingTile(el);
     return;
   }
@@ -394,7 +396,7 @@ export function render(root) {
 /** Below the tiles: the most violations logged and the newest sessions, or the empty block that says what to do next. */
 function renderBody({ ruleCount, sessionsEver }, sources, repo) {
   const top = topRules(rulesArray().map(stored => ({ id: stored.rule.id, title: titleOf(stored), fires: fires(stored.rule.id), stored })));
-  const body = data.loaded ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";
+  const body = activityReady() ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";
   page.lists.hidden = body !== "lists";
   page.empty.hidden = body === "lists" || body === "loading";
   if (body === "lists") renderLists(top, repo);
