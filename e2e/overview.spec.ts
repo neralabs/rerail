@@ -162,7 +162,7 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
   await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
 });
 
-test("activity tiles wait for their first read after Settings", async ({ page, rerail }) => {
+test("Overview waits for activity after Settings before showing a welcome or counts", async ({ page, rerail }) => {
   const entered = Promise.withResolvers<void>();
   const hold = Promise.withResolvers<void>();
   await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") !== "0", async route => {
@@ -184,6 +184,8 @@ test("activity tiles wait for their first read after Settings", async ({ page, r
       await expect(tile).toContainText("Loading…", { useInnerText: true });
       await expect(tile).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
     }
+    await expect(content(page).getByText(/^Hi! Rerail is on/u)).toBeHidden();
+    await expect(content(page).getByRole("heading", { name: "No sessions yet." })).toBeHidden();
   } finally {
     hold.resolve();
   }
@@ -192,6 +194,43 @@ test("activity tiles wait for their first read after Settings", async ({ page, r
     await expect(tile).toBeEnabled();
     await expect(tile).toContainText(/[1-9][\d,]* of [\d,]+/u);
   }
+  await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
+  await expect(content(page).getByRole("heading", { name: "Recent sessions" })).toBeVisible();
+});
+
+test("Overview lists wait for the selected range before showing counts", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(sinceOf(30)), async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+
+  const ranking = content(page).getByRole("heading", { name: "Most violations logged" });
+  const recent = content(page).getByRole("heading", { name: "Recent sessions" });
+  const url = await rerail.dashboard("mature");
+  const { manifest } = await rerail.scenario("mature");
+  const activity = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+    `/api/rules/activity?since=${sinceOf(30)}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
+  const counts = Object.values(activity.rules).map(a => a.distinctViolations).filter(n => n > 0).sort((a, b) => b - a);
+
+  try {
+    await page.goto(url);
+    await expect(ranking).toBeVisible();
+    await expect(recent).toBeVisible();
+    await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
+    await rangeButton(page, 30).click();
+    await requested.promise;
+    await expect(ranking).toBeHidden();
+    await expect(recent).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(ranking).toBeVisible();
+  await expect(recent).toBeVisible();
+  await expect(content(page).getByRole("button", { name: "View all 27" })).toBeVisible();
+  expect((await topRows(page).locator(".count b").allTextContents()).map(Number)).toEqual(counts.slice(0, 10));
 });
 
 test("activity tiles wait for the selected range when its reply follows an older one", async ({ page, rerail }) => {
