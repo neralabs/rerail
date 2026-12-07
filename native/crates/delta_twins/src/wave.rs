@@ -407,7 +407,7 @@ pub const K_MAP: u32 = ch::OP_MAP;
 /// The kernel that runs a step of operator `op`.
 pub const fn kernel_of(op: u32) -> u32 {
     match op {
-        ch::OP_ANTI => K_SEMI,
+        ch::OP_ANTI | ch::OP_COUNT => K_SEMI,
         ch::OP_GIVEN => K_SOURCE,
         ch::OP_CHECK => K_HEAD,
         _ => op,
@@ -422,6 +422,9 @@ pub struct Doc<'t> {
     pub syms: &'t [u8],
     /// The run's value room: a function's values a frame column reads (`SRC_VALUE`).
     pub vals: &'t [u8],
+    /// A relation's row's cell (R14, S4d: a single-file chain's step on a relation, `SRC_TRACE`), by its location: the
+    /// tuple's reader, set where the tuple is known (`Env::tdoc`).
+    pub rows: Option<&'t dyn Fn(u32) -> i64>,
 }
 
 /// Document `k` of the docs block `docs`, its blocks reached through the descriptor table; the run's value room `vals`.
@@ -433,7 +436,7 @@ pub fn doc_at<'t>(table: &Table<'t>, docs: &[u8], k: usize, vals: &'t [u8]) -> D
     let src = core::str::from_utf8(&source[w(4) as usize..(w(4) + w(5)) as usize]).expect("a source the file layer checked is UTF-8");
     let t = Reads::in_place(&tape[w(6) as usize..(w(6) + w(7)) as usize], src).expect("a tape the parser wrote");
     let syms = table.block(w(3) as u32).expect("a symbols block, reached by reference");
-    Doc { module: w(0) as i64, t, syms, vals }
+    Doc { module: w(0) as i64, t, syms, vals, rows: None }
 }
 
 /// The documents of a docs block.
@@ -545,16 +548,37 @@ pub fn of_run(chb: &[u8], rels: &[u8], x: u32, mode: u32) -> bool {
     let (s, at) = (word::<u32>(rels, RL_STRATUM_AT), ch::chain_at(chb, x as usize));
     let part = chain_part(chb, x);
     let cold = matches!(mode, MODE_COLD | MODE_BUILD);
-    let pass = if word::<u32>(chb, at + 20) == ch::WAVE_REDERIVE { mode == MODE_REDERIVE } else { (word::<u32>(chb, at + 16) == ch::NONE32) == cold };
+    let wave = word::<u32>(chb, at + 20);
+    let pass = if wave == ch::WAVE_REDERIVE {
+        mode == MODE_REDERIVE
+    } else if ch::single_wave(wave) {
+        mode == MODE_SINGLE
+    } else {
+        (word::<u32>(chb, at + 16) == ch::NONE32) == cold
+    };
     let built = mode != MODE_BUILD || windowed_chain(chb, x);
-    (s == ch::NONE32 || word::<u32>(chb, at + 12) == s) && part == word::<u32>(rels, RL_PART_AT) && (part == ch::PART_RULE || pass) && built
+    (s == ch::NONE32 || word::<u32>(chb, at + 12) == s) && part == word::<u32>(rels, RL_PART_AT) && (part == ch::PART_RULE || pass) && built && formed(chb, x)
 }
 
-/// Chain `x`'s part of its stratum (R14, S4): an aggregate's context's, its body's, or its rule's own.
+/// Whether chain `x` runs in its aggregate's form (S5): a rank's body's own cold chain where its form is the range's,
+/// its rank chain and its count chain where it is the rank's (`AR_FORM`); any other chain.
+pub fn formed(chb: &[u8], x: u32) -> bool {
+    let at = ch::chain_at(chb, x as usize);
+    let form = ch::chain_agg_word(chb, x as usize, ch::AR_FORM) == ch::FORM_RANK;
+    match word::<u32>(chb, at + 20) {
+        ch::WAVE_BODY | ch::WAVE_SINGLE_BODY => !form || word::<u32>(chb, at + 16) != ch::NONE32,
+        ch::WAVE_RANK_BODY | ch::WAVE_RANK | ch::WAVE_SINGLE_RANK_BODY | ch::WAVE_SINGLE_RANK => form,
+        _ => true,
+    }
+}
+
+/// Chain `x`'s part of its stratum (R14, S4): an aggregate's context's, its body's (a rank's chain too, S5), a rank's
+/// count chain's (S5, its pass of its own), or its rule's own.
 pub fn chain_part(chb: &[u8], x: u32) -> u32 {
     match wave_of(chb, x) {
-        ch::WAVE_CONTEXT => ch::PART_CONTEXT,
-        ch::WAVE_BODY | ch::WAVE_REDERIVE => ch::PART_BODY,
+        ch::WAVE_CONTEXT | ch::WAVE_SINGLE_CONTEXT => ch::PART_CONTEXT,
+        ch::WAVE_BODY | ch::WAVE_REDERIVE | ch::WAVE_SINGLE_BODY | ch::WAVE_RANK_BODY | ch::WAVE_SINGLE_RANK_BODY => ch::PART_BODY,
+        ch::WAVE_RANK | ch::WAVE_SINGLE_RANK => ch::PART_RANK,
         _ => ch::PART_RULE,
     }
 }
@@ -586,6 +610,12 @@ pub fn grouped(st: &Step) -> bool {
 /// Chain `x`'s wave (`chains::WAVE_*`).
 pub fn wave_of(chb: &[u8], x: u32) -> u32 {
     word::<u32>(chb, ch::chain_at(chb, x as usize) + 20)
+}
+
+/// Whether tuple `t`'s step `st` reads its document (R14, S4d): a single-file chain's step but one on a relation (a
+/// context's `C`, an aggregate's `G`), which reads a trace state as a cross-file step does.
+pub fn view_step(chb: &[u8], t: &[u32], st: &Step) -> bool {
+    ch::single_wave(wave_of(chb, t[T_CHAIN])) && !(matches!(st.op, ch::OP_SOURCE | ch::OP_JOIN | ch::OP_SEMI | ch::OP_ANTI | ch::OP_COUNT) && st.view() == ch::WHERE_TRACE)
 }
 
 /// The step of chain `x` that adds frame column `f`.
@@ -772,6 +802,12 @@ impl<'c> Env<'c> {
         doc_at(self.table, self.docs, k, self.vals)
     }
 
+    /// Single-file tuple `t`'s document, the rows of its steps on relations read through `rows` (R14, S4d: `xvalue_at`
+    /// of the tuple).
+    pub fn tdoc<'a>(&'a self, t: &[u32], rows: &'a dyn Fn(u32) -> i64) -> Doc<'a> {
+        Doc { rows: Some(rows), ..self.doc(t[T_DOC] as usize) }
+    }
+
     /// Entry `e`'s output in the component's group, when it is the run's own (an output a chain reads: a recursive
     /// component's relation).
     pub fn own(&self, e: usize) -> Option<usize> {
@@ -880,6 +916,12 @@ pub fn value_at(chb: &[u8], d: &Doc<'_>, cols: &[u32], l: u32) -> i64 {
     if src == SRC_VALUE {
         return vl_value(d.vals, cols[f as usize] as usize);
     }
+    if src == ch::SRC_COUNT {
+        return i64::from(cols[f as usize]);
+    }
+    if src == ch::SRC_TRACE {
+        return (d.rows.expect("a relation's row read where its tuple is known"))(l);
+    }
     assert!(src < ch::VIEWS as u32, "a single-file location in a view");
     let n = if src == VIEW_DOC || f == FCOL_NONE { 0 } else { cols[f as usize] as usize };
     d.cell(chb, src, n, c as usize)
@@ -899,8 +941,16 @@ fn known(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, i: usize) -> Option<i
 /// flip, the other).
 pub fn xvalue_at(env: &Env<'_>, t: &[u32], l: u32) -> i64 {
     let (f, c) = (ch::loc_fcol(l), ch::loc_col(l) as usize);
+    // A single-file tuple's location in its document (a view's cell, the document, a value): its document's (S4d).
+    if ch::loc_src(l) != ch::SRC_TRACE && ch::single_wave(wave_of(env.chb, t[T_CHAIN])) {
+        let cols = &t[T_COLS..T_COLS + word::<u32>(env.chb, ch::CH_WIDEST_AT) as usize];
+        return value_at(env.chb, &env.doc(t[T_DOC] as usize), cols, l);
+    }
     if ch::loc_src(l) == SRC_VALUE {
         return vl_value(env.vals, t[T_COLS + f as usize] as usize);
+    }
+    if ch::loc_src(l) == ch::SRC_COUNT {
+        return i64::from(t[T_COLS + f as usize]);
     }
     let st = adder(env.chb, t[T_CHAIN], f);
     let e = rel_find(env.rels, st.rel).expect("a relation the run binds");
@@ -1015,6 +1065,47 @@ pub fn match_bound(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step) -> u32 {
 /// known columns a trace column holds; on its change, each row added (+1) then each gone (−1).
 pub fn each_xmatch(env: &Env<'_>, t: &[u32], st: &Step, f: &mut dyn FnMut(u32, i32) -> bool) {
     each_xmatch_on(env, t, st, st.side(), f);
+}
+
+/// A rank's count (S5, `OP_COUNT`) for tuple `t`: the rows of `K`'s after state (one folded layer, its rows in its
+/// canonical order, each live) whose first columns are its entries' values but the last (`X'`) and whose next (`i`)
+/// holds its comparison against the last's (`j`), `[lo, hi]` the comparison's range (`range_bounds`). The rows are
+/// narrowed a column at a time: within the rows that agree on the columns before, two binary searches of column `c`
+/// for `X'`'s value there, then two of `i`'s for the range. Each entry's value is read once, and each search reads
+/// one cell a row it reads, in place (each row walked): O(|X'| log k) for k rows.
+pub fn rank_count(env: &Env<'_>, t: &[u32], st: &Step) -> u32 {
+    let Some(e) = rel_find(env.rels, st.rel) else { return 0 };
+    let Some(s) = env.state(e, rel(env.rels, e, RL_AFTER)) else { return 0 };
+    let nk = st.arity - 1;
+    let cmp = (st.wh & ch::WH_COUNT_MASK) >> ch::WH_COUNT_SHIFT;
+    let (lo, hi) = range_bounds(cmp & ch::RK_CODE_MASK, cmp & ch::RK_FIRST != 0, xknown(env, t, st, nk).expect("a count's entries known"));
+    if lo > hi {
+        return 0;
+    }
+    // The first row of `a..b` whose column `c` is at or past `v` (`past`: past it); the rows of `a..b` agree on the
+    // columns before `c`, so they lie in `c`'s order.
+    let first = |a: u32, b: u32, c: usize, v: i64, past: bool| {
+        let (mut a, mut b) = (a, b);
+        while a < b {
+            let mid = a + (b - a) / 2;
+            env.table.walk(1);
+            let id = RowId::new(mid);
+            debug_assert!(Read::live(&s, id), "a folded layer's rows, each live");
+            let x = env.cell(e, &s, id, c);
+            if if past { x <= v } else { x < v } { a = mid + 1 } else { b = mid }
+        }
+        a
+    };
+    let (mut a, mut b) = (0u32, Read::end(&s).get());
+    for c in 0..nk {
+        let v = xknown(env, t, st, c).expect("a count's entries known");
+        a = first(a, b, c, v, false);
+        b = first(a, b, c, v, true);
+        if a == b {
+            return 0;
+        }
+    }
+    first(a, b, nk, hi, true) - first(a, b, nk, lo, false)
 }
 
 /// Whether a row of `st`'s relation on side `side` matches tuple `t`.
@@ -1633,7 +1724,8 @@ fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], pick: &[u8], cache: &[u8], mode
         // the cache held the run's before.
         MODE_BUILD if crate::cache::held(cache) => 0,
         MODE_BUILD => w(ch::CH_AGGS_AT),
-        MODE_SINGLE => w(ch::CH_SINGLE_AT) * docs_len(docs),
+        // A document's rules' own chains, then its aggregates' parts' (R14, S4d: `of_run` keeps the pass's part's).
+        MODE_SINGLE => (w(ch::CH_SINGLE_AT) + w(ch::CH_SAGGS_AT)) * docs_len(docs),
         // A cold run's chains, then the aggregates' parts' (R14, S4: `of_run` keeps the run's part's cold ones).
         MODE_COLD => w(ch::CH_COLD_AT) + w(ch::CH_AGGS_AT),
         // A round past the first that reads no input's change: its round chains alone (the terms' first), none when
@@ -1720,8 +1812,9 @@ fn seed(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     for i in tile.items() {
         let (x, doc, col0) = match mode {
             MODE_SINGLE => {
-                let single = word::<u32>(chb, ch::CH_SINGLE_AT) as usize;
-                (list(ch::CH_SINGLE_AT, i % single), (i / single) as u32, 0)
+                let (single, parts) = (word::<u32>(chb, ch::CH_SINGLE_AT) as usize, word::<u32>(chb, ch::CH_SAGGS_AT) as usize);
+                let j = i % (single + parts);
+                (if j < single { list(ch::CH_SINGLE_AT, j) } else { list(ch::CH_SAGGS_AT, j - single) }, (i / (single + parts)) as u32, 0)
             }
             MODE_COLD => {
                 let n = word::<u32>(chb, ch::CH_COLD_AT) as usize;
@@ -1799,10 +1892,11 @@ fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn F
         }
         return;
     }
-    if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
+    if !view_step(chb, t, &st) {
         return xoutputs(env, cands, t, cols, &st, p, f);
     }
-    let d = env.doc(t[T_DOC] as usize);
+    let rows = |l: u32| xvalue_at(env, t, l);
+    let d = env.tdoc(t, &rows);
     match k {
         K_SOURCE | K_JOIN => {
             let mut out = [0u32; MAX_STRIDE - T_COLS];
@@ -1857,10 +1951,11 @@ fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
     if is_end(&st) {
         return exact();
     }
-    if wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
+    if view_step(chb, t, &st) {
         let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
+        let rows = |l: u32| xvalue_at(env, t, l);
         return match st.op {
-            ch::OP_SOURCE | ch::OP_JOIN => match_bound(chb, &env.doc(t[T_DOC] as usize), cols, &st),
+            ch::OP_SOURCE | ch::OP_JOIN => match_bound(chb, &env.tdoc(t, &rows), cols, &st),
             ch::OP_SEMI | ch::OP_ANTI => 1,
             _ => exact(),
         };
@@ -1869,7 +1964,7 @@ fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
         ch::OP_SOURCE => xmatch_bound(env, t, &st, st.side()),
         // A join's group: the fewest matches of its atoms (§5a).
         ch::OP_JOIN => proposer(env, t, &st, p).1,
-        ch::OP_SEMI | ch::OP_ANTI => 1,
+        ch::OP_SEMI | ch::OP_ANTI | ch::OP_COUNT => 1,
         _ => exact(),
     }
 }
@@ -1920,6 +2015,16 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, p: 
             match proposer(env, t, st, p).0 {
                 Some(m) => each_proposed(env, t, st, &m, &mut emit),
                 None => each_xmatch(env, t, st, &mut emit),
+            }
+        }
+        ch::OP_COUNT => {
+            // A rank's count (S5): its frame column the count, where it is not 0.
+            let n = rank_count(env, t, st);
+            if n != 0 {
+                let mut out = [0u32; MAX_STRIDE - T_COLS];
+                out[..cols.len()].copy_from_slice(cols);
+                out[st.adds as usize] = n;
+                f(&out[..cols.len()], 1);
             }
         }
         ch::OP_SEMI | ch::OP_ANTI => {
@@ -2121,7 +2226,7 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             // by its whole key for each of its matches (its count's bound).
             if K == K_JOIN
                 && !end_here
-                && let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| st.op == ch::OP_JOIN && wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE)
+                && let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| st.op == ch::OP_JOIN && !view_step(chb, &t, st))
             {
                 let (m, n, probed) = proposer(&env, &t, &st, p);
                 extra += u64::from(probed) + if m.is_some() { u64::from(n) } else { 0 };
@@ -2243,8 +2348,9 @@ type Located<'a> = &'a dyn Fn(u32) -> i64;
 /// `f` with tuple `t`'s located values' reader: its document's (single-file) or its rows' (cross-file).
 fn fn_with<R>(env: &Env<'_>, t: &[u32], f: &mut dyn FnMut(Located<'_>) -> R) -> R {
     let cols = &t[T_COLS..T_COLS + word::<u32>(env.chb, ch::CH_WIDEST_AT) as usize];
-    if wave_of(env.chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
-        let d = env.doc(t[T_DOC] as usize);
+    if ch::single_wave(wave_of(env.chb, t[T_CHAIN])) {
+        let rows = |l: u32| xvalue_at(env, t, l);
+        let d = env.tdoc(t, &rows);
         f(&|l| value_at(env.chb, &d, cols, l))
     } else {
         f(&|l| xvalue_at(env, t, l))
@@ -2379,8 +2485,9 @@ pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<
     if out == NONE32 || out / OUTS as u32 != group {
         return None;
     }
+    // A single-file part's counted head (a context's `C`, S4d) is a set's: its document computed whole, nothing before.
     let counts = match e {
-        Some(e) if counted(&st) => {
+        Some(e) if counted(&st) && !ch::single_wave(wave_of(chb, t[T_CHAIN])) => {
             let ce = rel(rels, e, RL_COUNTS);
             let cout = if ce == NONE32 { NONE32 } else { rel(rels, ce as usize, RL_OUT) };
             if cout == NONE32 || cout / OUTS as u32 != group {
@@ -2626,7 +2733,8 @@ fn map_place(env: &Env<'_>, k: u32, key: &[i64]) -> usize {
 fn row_of(env: &Env<'_>, t: &[u32], st: &Step) -> Row {
     let widest = word::<u32>(env.chb, ch::CH_WIDEST_AT) as usize;
     if wave_of(env.chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
-        let d = env.doc(t[T_DOC] as usize);
+        let rows = |l: u32| xvalue_at(env, t, l);
+        let d = env.tdoc(t, &rows);
         head_row(env.chb, &d, &t[T_COLS..T_COLS + widest], st)
     } else {
         xhead_row(env, t, st)

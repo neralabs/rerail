@@ -87,17 +87,17 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case, merge_patterns_case, merge_range_patterns_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case, chains_aggs_case], shape: None },
-    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case, plan_agg_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_calls_case, chains_real_case, chains_recursive_case, chains_negrec_case, chains_range_case, chains_aggs_case, chains_ranks_case], shape: None },
+    Ukl { sig: &crate::chains::PLAN_ORDER, module: "chains", cases: &[plan_two_case, plan_removal_case, plan_skewed_case, plan_hinted_case, plan_drawn_case, plan_observed_case, plan_listed_case, plan_search_case, plan_cmp_case, plan_call_case, plan_cross_case, plan_wider_case, plan_range_case, plan_agg_case, plan_rank_form_case, plan_range_form_case], shape: None },
     Ukl { sig: &crate::chains::PLAN_LINES, module: "chains", cases: &[lines_init_case, lines_fresh_case, lines_ran_case, lines_closure_case, lines_doubled_case, lines_range_case, lines_agg_case], shape: None },
-    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square, wave_seed_agg, wave_seed_build, wave_seed_rederive], shape: None },
-    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise, wave_source_agg, wave_source_contexts, wave_source_bodies, wave_source_rederive], shape: None },
-    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned, wave_join_agg, wave_join_rederive], shape: None },
-    Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg, wave_semi_agg, wave_semi_agg_recheck], shape: None },
-    Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix], shape: None },
+    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square, wave_seed_agg, wave_seed_build, wave_seed_rederive, wave_seed_saggs, wave_seed_rank_body, wave_seed_ranks, wave_seed_sranks], shape: None },
+    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd, wave_source_rise, wave_source_agg, wave_source_contexts, wave_source_bodies, wave_source_rederive, wave_source_scontexts, wave_source_sbodies, wave_source_rank_body, wave_source_ranks, wave_source_sranks], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_rise, wave_join_square, wave_join_mutual, wave_join_square_gone, wave_join_heavy, wave_join_cross, wave_join_range, wave_join_range_turned, wave_join_agg, wave_join_rederive, wave_join_sbodies, wave_join_saggs], shape: None },
+    Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg, wave_semi_agg, wave_semi_agg_recheck, wave_semi_ranks, wave_semi_sranks], shape: None },
+    Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order, wave_filter_fix, wave_filter_sbodies], shape: None },
     Ukl { sig: &crate::wave::MAP, module: "wave", cases: &[wave_map_l0, wave_map_calls, wave_map_calls_recheck], shape: None },
     Ukl { sig: &crate::intern::INTERN_MADE, module: "intern", cases: &[intern_made_l0, intern_made_calls], shape: None },
-    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg, wave_head_groups, wave_head_build, wave_head_window, wave_head_window_rederive, wave_head_rederive], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg, wave_head_fix1, wave_head_fix2, wave_head_remove, wave_head_check, wave_head_readd, wave_head_square1, wave_head_square2, wave_head_mutual, wave_head_square_gone, wave_head_agg, wave_head_groups, wave_head_build, wave_head_window, wave_head_window_rederive, wave_head_rederive, wave_head_scontexts, wave_head_sbodies, wave_head_saggs, wave_head_rank_body, wave_head_ranks, wave_head_sranks], shape: None },
     Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg, wave_retract_remove, wave_retract_readd, wave_retract_rise], shape: None },
     Ukl { sig: &crate::program::GATE, module: "program", cases: &[uglycl_gate_case, uglycl_gate_refused_case], shape: None },
     Ukl { sig: &crate::wave::GATE, module: "wave", cases: &[wave_gate_fix1, wave_gate_fix2, wave_gate_remove_terms, wave_gate_recheck, wave_gate_remove, wave_gate_readd, wave_gate_square2], shape: None },
@@ -1028,6 +1028,16 @@ fn chains_aggs_case(dir: &mut Directory) -> Case {
     ])
 }
 
+/// Ranks (R14, S5): a body with a `_` (its rank chain's `K` a column of the `_`'s), each order's comparison either way,
+/// a rank whose `X'` is not empty (`h`, bound by the context beside `j`), and a single-file rank; a `count` that is no
+/// rank (its comparison's other side a constant) beside them.
+fn chains_ranks_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "r(g, j, n) :- k(g, j), n = count : { e(g, i, _), i < j }.\ns(g, j, n) :- k(g, j), n = count : { e(g, i, _), j >= i }.\nt(g, h, j, n) :- k(g, j), q(g, h), n = count : { e(g, i, h), j > i }.\nu(g, j, n) :- k(g, j), n = count : { e(g, i, _), i <= 3 }.\n"),
+        ("b.rerail", "v(d, n, c) :- child(d, p, i, n), c = count : { child(d, p, _, y), i <= y }.\n"),
+    ])
+}
+
 /// Rules refused for each reason a walk finds, between rules that lower (`y`'s aggregate among them, R14), single-file and
 /// across files.
 fn chains_refused_case(dir: &mut Directory) -> Case {
@@ -1118,7 +1128,6 @@ fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str
 
 /// `wave_launch` with the probe rules `probe` beside l0's.
 fn wave_launch_of(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str)], probe: &str) -> Case {
-    use rerail_delta_twins::wave as wt;
     let cpu = Runner::new().expect("the CPU's runner");
     let p2 = kform_of(dir, &[("bootstrap-l0.rerail", crate::L0), ("probe.rerail", probe)]);
     let ch = crate::chains::chains(&cpu, dir, &p2.heads, p2.atoms).expect("P2's chains");
@@ -1128,29 +1137,99 @@ fn wave_launch_of(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &
     let runs: Vec<crate::dir::BlockId> = (0..8).map(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096)).collect();
     let shapes: Vec<_> = (0..8).map(|k| crate::kform::shape(k).encode().expect("a K-form shape")).collect();
     let rels = crate::wave::rels_block(dir, &[], &shapes, crate::wave::Select::ALL).expect("the relations block");
-    let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::MAP, wt::K_MAP), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
     let program = crate::wave::program(ch.answer.longest, 1, None, crate::wave::Pass::Single, ch.answer.maps != 0, ch.answer.derives != 0).expect("the wave's program");
     let named = s.named(&ch, d.first, read.lang, rels, &runs);
     let named: Vec<(&str, crate::dir::BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-    let chains = ch.block;
-    let mut stop = |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
+    let mut stop = work_due(sig, ch.block);
+    match crate::program::run_until(&cpu, dir, &program, &named, &[], &mut stop) {
+        Ok(Some((_, slots, params))) => Case { slots, params },
+        Ok(None) => panic!("{}: no launch of the wave has work for it", sig.name),
+        Err(e) => panic!("{}: the wave before its case: {e}", sig.name),
+    }
+}
+
+/// Whether a single-file wave's launch of `sig` has work, the chain block `chains` its (`run_until`'s stop): a frame
+/// operator's input frame holds a tuple whose step at its position is the operator's (the head's, a chain's end); the
+/// seed's first launch; `intern_made`'s with a text due.
+fn work_due(sig: &'static Signature, chains: crate::dir::BlockId) -> impl FnMut(&Directory, &'static Signature, &[crate::dir::BlockId], &[u8]) -> bool {
+    use rerail_delta_twins::wave as wt;
+    let kernel = [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::MAP, wt::K_MAP), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, sig)).map(|(_, k)| k);
+    move |dir: &Directory, l: &'static Signature, slots: &[crate::dir::BlockId], params: &[u8]| -> bool {
         if !core::ptr::eq(l, sig) {
             return false;
         }
         if core::ptr::eq(sig, &crate::intern::INTERN_MADE) {
             return made_due(dir, slots);
         }
-        let Some(k) = kernel(sig) else { return true };
+        let Some(k) = kernel else { return true };
         let p = <wt::WaveP as rerail_delta_twins::Params>::read(params).p;
         let r = dir.read("a frame", &[chains, slots[1]]).expect("the frame");
         let (chb, fin) = (r.block(0), r.block(1));
         (0..wt::frame_len(fin)).any(|i| wt::step_of(chb, wt::tuple(fin, i)[wt::T_CHAIN], p).is_some_and(|st| if k == wt::K_HEAD { wt::is_end(&st) } else { wt::owner(&st) == k }))
-    };
-    match crate::program::run_until(&cpu, dir, &program, &named, &[], &mut stop) {
-        Ok(Some((_, slots, params))) => Case { slots, params },
-        Ok(None) => panic!("{}: no launch of the wave has work for it", sig.name),
-        Err(e) => panic!("{}: the wave before its case: {e}", sig.name),
     }
+}
+
+/// Single-file rules' aggregates (R14, S4d), K-form relations their heads (the document their first column, their
+/// partition): over each clause's children (`child(d, p, n, x)`: the child's node `n`, its place `x`), a `count`, a
+/// `sum` of places, a `min` and a `max` of nodes; and each child's rank among its clause's (a context) beside a `count`
+/// whose groups are mostly empty (a node past 10: the empty cell's 0), two aggregates of one rule (the rank in its rank
+/// form, S5); and each clause's children (`k_arg`), the plain rows a test aggregates to check them, each with its sum of
+/// its clause's places below its own (a context's range, joined: no rank, so the bodies' pass keeps a join).
+pub const SINGLE_AGGS: &str = "k_num(d, p, c) :- kind(d, p, \"clause\"), c = count : { child(d, p, n, _) }.\n\
+    k_str(d, p, t) :- kind(d, p, \"clause\"), t = sum x : { child(d, p, _, x) }.\n\
+    k_var(d, p, m) :- kind(d, p, \"clause\"), m = min n : { child(d, p, n, _) }.\n\
+    k_rule(d, p, m) :- kind(d, p, \"clause\"), m = max n : { child(d, p, n, _) }.\n\
+    k_step(d, p, n, x, r, e) :- kind(d, p, \"clause\"), child(d, p, n, x), r = count : { child(d, p, _, y), y < x }, e = count : { child(d, p, m, _), m > 10 }.\n\
+    k_arg(d, p, n, x, s, 0) :- kind(d, p, \"clause\"), child(d, p, n, x), s = sum y : { child(d, p, _, y), y < x }.\n";
+
+/// A launch of the single-file wave's operation `sig` where it has work in the pass of part `part` (R14, S4d: the
+/// aggregates' contexts', their bodies' or the rules' own, `chains::PART_*`): `SINGLE_AGGS`' chains over two documents,
+/// the passes before it run on the CPU (their scratch traces kept, read by the case).
+fn single_aggs_launch(dir: &mut Directory, sig: &'static Signature, part: u32) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let p = kform_of(dir, &[("aggs.rerail", SINGLE_AGGS)]);
+    let ch = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let read = kform_of(dir, &[("m1.rerail", "a(x) :- b(x), c(x, y), d(y).\ne(x, z) :- f(x), g(z).\n"), ("m2.rerail", "h(x) :- i(x).\n")]);
+    let d = crate::k0::DocsIn::of(&cpu, dir, &read.docs).expect("the docs block");
+    let runs: [crate::dir::BlockId; crate::kform::RELATIONS.len()] = core::array::from_fn(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096));
+    let mut stop = work_due(sig, ch.block);
+    let mut stopped = None;
+    let mut run = |ops: &Runner, dir: &mut Directory, program: &crate::program::Program, named: &[(&str, crate::dir::BlockId)], select: crate::wave::Select| -> Result<bool, String> {
+        if select.part != part {
+            return crate::program::run(ops, dir, program, named, &[]).map(|_| false);
+        }
+        let s = crate::program::run_until(ops, dir, program, named, &[], &mut stop)?.unwrap_or_else(|| panic!("{}: no launch of the pass has work for it", sig.name));
+        stopped = Some(s);
+        Ok(true)
+    };
+    let ran = crate::wave::single_file_with(&cpu, dir, &ch, d.first, read.lang, &runs, &mut run);
+    assert_eq!(ran, Ok(true), "{}: the pass stopped at the case", sig.name);
+    let (_, slots, params) = stopped.expect("the case's launch");
+    Case { slots, params }
+}
+
+macro_rules! single_aggs_cases {
+    ($($name:ident, $part:ident, $sig:path;)*) => {$(
+        /// The operation's launch with work in a single-file aggregates' pass (R14, S4d).
+        fn $name(dir: &mut Directory) -> Case {
+            single_aggs_launch(dir, &$sig, rerail_delta_twins::chains::$part)
+        }
+    )*};
+}
+single_aggs_cases! {
+    wave_seed_saggs, PART_BODY, crate::wave::SEED;
+    wave_source_scontexts, PART_CONTEXT, crate::wave::SOURCE;
+    wave_head_scontexts, PART_CONTEXT, crate::wave::HEAD;
+    wave_source_sbodies, PART_BODY, crate::wave::SOURCE;
+    wave_join_sbodies, PART_BODY, crate::wave::JOIN;
+    wave_filter_sbodies, PART_BODY, crate::wave::FILTER;
+    wave_head_sbodies, PART_BODY, crate::wave::HEAD;
+    wave_join_saggs, PART_RULE, crate::wave::JOIN;
+    wave_head_saggs, PART_RULE, crate::wave::HEAD;
+    wave_seed_sranks, PART_RANK, crate::wave::SEED;
+    wave_source_sranks, PART_RANK, crate::wave::SOURCE;
+    wave_semi_sranks, PART_RANK, crate::wave::SEMI;
+    wave_head_sranks, PART_RANK, crate::wave::HEAD;
 }
 
 /// `plan_order`'s launch over a wave's bound relations `x` (their K-form's chains, their relations block, a memo made
@@ -1290,6 +1369,35 @@ fn plan_search_case(dir: &mut Directory) -> Case {
 fn plan_two_case(dir: &mut Directory) -> Case {
     let x = two_rules(dir);
     plan_launch(dir, x, 0)
+}
+
+/// A rank's lines (R14, S5) over `b` and its context `C`, each `groups` groups of `keys` keys: its range form's cold body
+/// chain and its rank chain priced, and its form chosen in `patterns` (`AR_FORM`).
+fn rank_plan(dir: &mut Directory, groups: i64, keys: i64) -> Case {
+    use rerail_delta_twins::chains as ct;
+    let p = kform_of(dir, &[("rank.rerail", "r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let rows: Vec<Vec<i64>> = (0..groups).flat_map(|g| (0..keys).map(move |k| vec![g, k])).collect();
+    let b = crate::sym::Atoms(p.atoms).find(dir, "b").expect("a relation's name") as u32;
+    let (rb, _) = two_states(dir, &pair_shape(), &rows, &[] as &[(Vec<i64>, i32)]);
+    let (rc, _) = two_states(dir, &pair_shape(), &rows, &[] as &[(Vec<i64>, i32)]);
+    let binds = vec![
+        crate::wave::Bind { sym: b, arity: 2, before: None, after: rb, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: ct::agg_rel(0, 0, ct::AGG_C), arity: 2, before: None, after: rc, out: None, docs: None, counts: None },
+    ];
+    let select = crate::wave::Select { stratum: None, part: ct::PART_BODY };
+    plan_launch(dir, Cross { chains, binds, shapes: Vec::new(), runs: Vec::new(), fix: None, round: 0, mode: None, phase: None, select }, 0)
+}
+
+/// One group of 60 keys: the rank form.
+fn plan_rank_form_case(dir: &mut Directory) -> Case {
+    rank_plan(dir, 1, 60)
+}
+
+/// 60 groups of one key: the range form.
+fn plan_range_form_case(dir: &mut Directory) -> Case {
+    rank_plan(dir, 60, 1)
 }
 
 /// A closure's lines over a levelled `reach`: its term over `reach`, its term over `edge`, its removal check.
@@ -1578,6 +1686,11 @@ struct Cross {
 }
 
 fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case {
+    cross_launch_in(dir, sig, x, crate::wave::Pass::Delta)
+}
+
+/// `cross_launch` in the wave's program of pass `pass` (a cold run's ranks', S5: `Pass::Cold`, `Pass::Ranks`).
+fn cross_launch_in(dir: &mut Directory, sig: &'static Signature, x: Cross, pass: crate::wave::Pass) -> Case {
     use rerail_delta_twins::wave as wt;
     let cpu = Runner::new().expect("the CPU's runner");
     let lang = crate::intern::language(&cpu, dir).expect("the language's table");
@@ -1586,7 +1699,7 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     let s = crate::wave::Scratch::new(dir);
     let cands = s.cands;
     let spare: Vec<_> = (x.runs.len()..wt::OUTS).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, crate::wave::Pass::Delta, x.chains.answer.maps != 0, x.chains.answer.derives != 0).expect("the wave's program");
+    let program = crate::wave::program(x.chains.answer.longest, 1, x.fix, pass, x.chains.answer.maps != 0, x.chains.answer.derives != 0).expect("the wave's program");
     let all: Vec<crate::dir::BlockId> = x.runs.iter().chain(&spare).copied().collect();
     let mut named = s.named(&x.chains, docs, lang, rels, &all);
     // A delta that keeps windows (R14, S4c): its rebuild's relations; its cache the scratch's (never held: the rebuild
@@ -2175,6 +2288,60 @@ cross_cases! {
     wave_source_rederive, window_rederive, crate::wave::SOURCE;
     wave_join_rederive, window_rederive, crate::wave::JOIN;
     wave_head_rederive, window_rederive, crate::wave::HEAD;
+}
+
+/// A rank (R14, S5) in its rank form, a cold run's two passes: `r(g, j, n) :- k(g, j), n = count : { e(g, i, _), i <
+/// j }`. Its rank chain's (`part` PART_BODY, `Pass::Cold`): `e` in, `K(g, i, _)` out (the `_` a column of its own, so
+/// `e`'s two rows that differ there are two). Its count chain's (PART_RANK, `Pass::Ranks`): `C(g, j)` and `K`'s folded
+/// layer in (group 1's keys tied at 1, group 2's one key, group 3 none), `G(g, j, n)` out (a context row whose count
+/// is 0, none).
+fn rank_rules(dir: &mut Directory, part: u32) -> Cross {
+    use rerail_delta_twins::chains as ct;
+    let p = kform_of(dir, &[("rank.rerail", "r(g, j, n) :- k(g, j), n = count : { e(g, i, _), i < j }.\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let e_rows: Vec<Vec<i64>> = [[1, 1, 0], [1, 1, 1], [1, 3, 0], [1, 5, 2], [2, 2, 0]].iter().map(|r| r.to_vec()).collect();
+    let (c, kr, g) = (ct::agg_rel(0, 0, ct::AGG_C), ct::agg_rel(0, 0, ct::AGG_K), ct::agg_rel(0, 0, ct::AGG_G));
+    let three = crate::wave::scratch_shape(3);
+    let binds = if part == ct::PART_BODY {
+        let e = crate::sym::Atoms(p.atoms).find(dir, "e").expect("a relation's name") as u32;
+        let (rows, _) = two_states(dir, &three, &e_rows, &[] as &[(Vec<i64>, i32)]);
+        vec![
+            crate::wave::Bind { sym: e, arity: 3, before: None, after: rows, out: None, docs: None, counts: None },
+            crate::wave::Bind { sym: kr, arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+        ]
+    } else {
+        let ctx: Vec<Vec<i64>> = [[1, 0], [1, 1], [1, 2], [1, 4], [1, 6], [2, 2], [2, 3], [3, 1]].iter().map(|r| r.to_vec()).collect();
+        let (crows, _) = two_states(dir, &crate::wave::scratch_shape(2), &ctx, &[] as &[(Vec<i64>, i32)]);
+        let (krows, _) = two_states(dir, &three, &e_rows, &[] as &[(Vec<i64>, i32)]);
+        vec![
+            crate::wave::Bind { sym: c, arity: 2, before: None, after: crows, out: None, docs: None, counts: None },
+            crate::wave::Bind { sym: kr, arity: 3, before: None, after: krows, out: None, docs: None, counts: None },
+            crate::wave::Bind { sym: g, arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+        ]
+    };
+    let runs = vec![Trace::new(&three).expect("a trace").open(dir, 256)];
+    let select = crate::wave::Select { stratum: None, part };
+    Cross { chains, binds, shapes: vec![three.encode().expect("a shape")], runs, fix: None, round: 0, mode: None, phase: None, select }
+}
+
+macro_rules! rank_cases {
+    ($($name:ident, $part:ident, $pass:ident, $sig:path;)*) => {$(
+        /// The operation's launch in a cold run's pass of a rank's rank form (R14, S5).
+        fn $name(dir: &mut Directory) -> Case {
+            let x = rank_rules(dir, rerail_delta_twins::chains::$part);
+            cross_launch_in(dir, &$sig, x, crate::wave::Pass::$pass)
+        }
+    )*};
+}
+rank_cases! {
+    wave_seed_rank_body, PART_BODY, Cold, crate::wave::SEED;
+    wave_source_rank_body, PART_BODY, Cold, crate::wave::SOURCE;
+    wave_head_rank_body, PART_BODY, Cold, crate::wave::HEAD;
+    wave_seed_ranks, PART_RANK, Ranks, crate::wave::SEED;
+    wave_source_ranks, PART_RANK, Ranks, crate::wave::SOURCE;
+    wave_semi_ranks, PART_RANK, Ranks, crate::wave::SEMI;
+    wave_head_ranks, PART_RANK, Ranks, crate::wave::HEAD;
 }
 
 /// A `min` and a `max` over `b`, their bodies' stage (R14, S4c), each window's room 2: `b` before holds group 1's
@@ -3204,7 +3371,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_AGG_G", ch_twin::AGG_G as usize),
         ("CH_AGG_M", ch_twin::AGG_M as usize),
         ("CH_AGG_C", ch_twin::AGG_C as usize),
-        ("CH_AGG_S", ch_twin::AGG_S as usize),
+        ("CH_AGG_K", ch_twin::AGG_K as usize),
         ("CH_AGG_PARTS", ch_twin::AGG_PARTS as usize),
         ("CH_MAX_AGGS", ch_twin::MAX_AGGS),
         ("CH_AGG_BYTES", ch_twin::AGG_BYTES),
@@ -3239,6 +3406,26 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WAVE_REDERIVE", ch_twin::WAVE_REDERIVE as usize),
         ("CH_WAVE_SINGLE_CONTEXT", ch_twin::WAVE_SINGLE_CONTEXT as usize),
         ("CH_WAVE_SINGLE_BODY", ch_twin::WAVE_SINGLE_BODY as usize),
+        ("CH_WAVE_RANK_BODY", ch_twin::WAVE_RANK_BODY as usize),
+        ("CH_WAVE_RANK", ch_twin::WAVE_RANK as usize),
+        ("CH_WAVE_SINGLE_RANK_BODY", ch_twin::WAVE_SINGLE_RANK_BODY as usize),
+        ("CH_WAVE_SINGLE_RANK", ch_twin::WAVE_SINGLE_RANK as usize),
+        ("CH_PART_RANK", ch_twin::PART_RANK as usize),
+        ("CH_AR_RANK", ch_twin::AR_RANK),
+        ("CH_RK_CODE_MASK", ch_twin::RK_CODE_MASK as usize),
+        ("CH_RK_FIRST", ch_twin::RK_FIRST as usize),
+        ("CH_RK_STEP_SHIFT", ch_twin::RK_STEP_SHIFT as usize),
+        ("CH_RK_STEP_MASK", ch_twin::RK_STEP_MASK as usize),
+        ("CH_RK_J_SHIFT", ch_twin::RK_J_SHIFT as usize),
+        ("CH_RK_J_MASK", ch_twin::RK_J_MASK as usize),
+        ("CH_AR_FORM", ch_twin::AR_FORM),
+        ("CH_FORM_RANK", ch_twin::FORM_RANK as usize),
+        ("CH_RK_ARITY_SHIFT", ch_twin::RK_ARITY_SHIFT as usize),
+        ("CH_RK_ARITY_MASK", ch_twin::RK_ARITY_MASK as usize),
+        ("CH_OP_COUNT", ch_twin::OP_COUNT as usize),
+        ("CH_SRC_COUNT", ch_twin::SRC_COUNT as usize),
+        ("CH_WH_COUNT_SHIFT", ch_twin::WH_COUNT_SHIFT as usize),
+        ("CH_WH_COUNT_MASK", ch_twin::WH_COUNT_MASK as usize),
         ("CH_HEAD_AGG_SHIFT", ch_twin::HEAD_AGG_SHIFT as usize),
         ("CH_HEAD_AGG_MASK", ch_twin::HEAD_AGG_MASK as usize),
         ("CH_WH_EMPTY", ch_twin::WH_EMPTY as usize),
@@ -3336,6 +3523,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PO_ME_ORDER", ch_twin::ME_ORDER),
         ("PO_ME_BASIS", ch_twin::ME_BASIS),
         ("PO_ME_ROWS", ch_twin::ME_ROWS),
+        ("PO_ME_BINDS", ch_twin::ME_BINDS),
         ("PO_PLANNED_NONE", ch_twin::PLANNED_NONE as usize),
         ("PO_PLANNED_KEY", ch_twin::PLANNED_KEY as usize),
         ("PO_PLANNED_PRICED", ch_twin::PLANNED_PRICED as usize),

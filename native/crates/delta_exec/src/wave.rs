@@ -366,30 +366,141 @@ pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], select:
 /// its heads' rows (+1, each once) into the K-form relations' δ runs `runs` (in `kform::RELATIONS`' order), every
 /// chain and document in each launch (`launches`). A program with a single-file head no K-form relation names is
 /// refused. Its ports are the relations a rule derives (`chains::KFORM`, the first eight): `k_shape`, a hint's, is
-/// `k0_pass`'s alone, and its runs are left as they are.
+/// `k0_pass`'s alone, and its runs are left as they are. Its rules' aggregates (R14, S4d) run first, a pass a part:
+/// the contexts write each `C`, the bodies each `G`, into scratch traces of the run, each folded (sorted in the
+/// operation) before the next pass reads it; all let go at its end, never kept (the document is the grain).
 pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, runs: &[BlockId; RELATIONS.len()]) -> Result<(), String> {
+    let mut to_end = |ops: &Runner, dir: &mut Directory, p: &crate::program::Program, named: &[(&str, BlockId)], _: Select| crate::program::run(ops, dir, p, named, &[]).map(|_| false);
+    single_file_with(ops, dir, chains, docs, lang, runs, &mut to_end).map(|_| ())
+}
+
+/// How a single-file pass's program runs, given the pass's selection: to its end (`program::run`; false), or a test's
+/// case's stopped before a launch (true: its blocks kept, the passes after it not run).
+pub type PassRun<'r> = &'r mut dyn FnMut(&Runner, &mut Directory, &crate::program::Program, &[(&str, BlockId)], Select) -> Result<bool, String>;
+
+/// `single_file`, each pass's program run by `run`: whether one stopped (its scratch traces then kept, the case's).
+pub fn single_file_with(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, runs: &[BlockId; RELATIONS.len()], run: PassRun<'_>) -> Result<bool, String> {
     if chains.answer.unported != 0 {
         return Err(format!("the single-file wave: {} chains' heads are no K-form relation", chains.answer.unported));
     }
-    let ports = rerail_delta_twins::chains::KFORM;
-    let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
-    let rels = rels_block(dir, &[], &shapes, crate::wave::Select::ALL)?;
-    let s = Scratch::kept(dir);
-    let ran = program(chains.answer.longest, ports.div_ceil(OUTS), None, Pass::Single, chains.answer.maps != 0, chains.answer.derives != 0).and_then(|p| {
-        let named = s.named(chains, docs, lang, rels, &runs[..ports]);
-        let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        crate::program::run(ops, dir, &p, &named, &[])
+    let mut scratch: Vec<(Bind, crate::trace::Trace)> = Vec::new();
+    let ran = single_parts(ops, dir, chains, docs, lang, &mut scratch, run).and_then(|stopped| {
+        if stopped {
+            return Ok(true);
+        }
+        let ports = rerail_delta_twins::chains::KFORM;
+        let shapes: Vec<ShapeW> = (0..ports).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
+        let ins: Vec<Bind> = scratch.iter().map(|(b, _)| *b).collect();
+        single_pass(ops, dir, chains, docs, lang, &ins, &shapes, &runs[..ports], Select::ALL, run)
     });
-    s.keep(dir);
-    dir.release(rels);
-    ran.map(|_| ())
+    if ran != Ok(true) {
+        for (_, mut t) in scratch {
+            t.clear(dir);
+        }
+    }
+    ran
 }
 
-/// The cross-file wave of the program whose chain block is `chains` over the relations `rels` binds (each output's
-/// shape in `shapes`, its runs in `runs`), its chains `select`'s: a cold run (`cold`: its outputs' rows from ∅, each +1 once), or a delta
-/// (each output's change from its before state). Its work is the operators' count of it (P1's counters: the rows its
-/// steps read, its probes, the rows it wrote). A refusal names why (the wave's `WHY`).
+/// A single-file wave's aggregates' parts (R14, S4d): the contexts' pass, then the bodies', then the ranks' count
+/// chains' (S5: the bodies' pass wrote their `K`), each over the documents, its heads' relations (`C`, `G`, `K`) written
+/// into scratch traces and folded, each pushed to `scratch` as an input of the passes after it (its after state the
+/// fold's layer). A rank's body's own chain is none of them (its form is the rank's: `twin::formed`).
+fn single_parts(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, scratch: &mut Vec<(Bind, crate::trace::Trace)>, run: PassRun<'_>) -> Result<bool, String> {
+    use rerail_delta_twins::chains as ch;
+    // Each part's heads' relations, by symbol, with their arity: its chains' ends (a `min` or `max` body's, `M(X, x)`,
+    // writes its aggregate's `G(X, v)`, S4c).
+    let heads: Vec<(u32, u32, usize)> = {
+        let l = dir.read("the chain block", &[chains.block])?;
+        let chb = l.block(0);
+        let mut v: Vec<(u32, u32, usize)> = ch::list(chb, ch::CH_SAGGS_AT)
+            .filter(|&x| twin::formed(chb, x))
+            .filter_map(|x| twin::step_of(chb, x, u32::MAX).map(|st| (twin::chain_part(chb, x), if twin::windowed(&st) { st.rel - ch::AGG_M + ch::AGG_G } else { st.rel }, st.arity)))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    for part in [ch::PART_CONTEXT, ch::PART_BODY, ch::PART_RANK] {
+        let outs: Vec<(u32, usize)> = heads.iter().filter(|h| h.0 == part).map(|h| (h.1, h.2)).collect();
+        if outs.is_empty() {
+            continue;
+        }
+        let mut traces = Vec::new();
+        let mut shapes = Vec::new();
+        for &(sym, arity) in &outs {
+            let shape = scratch_shape(arity);
+            let mut t = crate::trace::Trace::new(&shape)?;
+            t.set_patterns(chains.block, sym);
+            shapes.push(shape.encode()?);
+            traces.push(t);
+        }
+        let blocks: Vec<BlockId> = traces.iter().zip(&shapes).map(|(_, s)| crate::trace::open_runs(dir, s, 1)).collect();
+        let mut binds: Vec<Bind> = scratch.iter().map(|(b, _)| *b).collect();
+        binds.extend(outs.iter().enumerate().map(|(k, &(sym, arity))| Bind { sym, arity, before: None, after: None, out: Some(k), docs: None, counts: None }));
+        let ran = single_pass(ops, dir, chains, docs, lang, &binds, &shapes, &blocks, Select { stratum: None, part }, run);
+        if ran == Ok(true) {
+            return Ok(true);
+        }
+        // Each part's rows folded into its trace's layer (sorted in the operation), the next passes' input.
+        let mut folded = Ok(());
+        for ((t, &(sym, arity)), b) in traces.into_iter().zip(&outs).zip(blocks) {
+            let mut t = t;
+            let layer = match (&ran, &folded) {
+                (Ok(_), Ok(())) => match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        folded = Err(e);
+                        None
+                    }
+                },
+                _ => {
+                    dir.release(b);
+                    None
+                }
+            };
+            scratch.push((Bind { sym, arity, before: None, after: layer, out: None, docs: None, counts: None }, t));
+        }
+        ran?;
+        folded?;
+    }
+    Ok(false)
+}
+
+/// A scratch trace's shape (R14, S4d): `arity` columns of 64 bits, sorted in column order.
+pub(crate) fn scratch_shape(arity: usize) -> rerail_blocks::layer::Shape {
+    rerail_blocks::layer::Shape::run(vec![rerail_blocks::layer::ColType::I64; arity], (0..arity as u16).collect(), None)
+}
+
+/// One single-file pass (`MODE_SINGLE`) over the documents of `docs`, its chains `select`'s, over the relations `binds`
+/// binds (its outputs' shapes `shapes`), into the runs `runs`, its program run by `run` (true: stopped, its blocks kept).
 #[allow(clippy::too_many_arguments)]
+fn single_pass(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, binds: &[Bind], shapes: &[ShapeW], runs: &[BlockId], select: Select, run: PassRun<'_>) -> Result<bool, String> {
+    let rels = rels_block(dir, binds, shapes, select)?;
+    let groups = runs.len().div_ceil(OUTS).max(1);
+    let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
+    let s = Scratch::kept(dir);
+    let ran = program(chains.answer.longest, groups, None, Pass::Single, chains.answer.maps != 0, false).and_then(|p| {
+        let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
+        let named = s.named(chains, docs, lang, rels, &all);
+        let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        run(ops, dir, &p, &named, select)
+    });
+    if ran == Ok(true) {
+        return Ok(true);
+    }
+    // Its refusal, from the candidates' header (the wave's `WHY`).
+    let head = dir.words::<8>("a wave's candidates", s.cands, twin::CD_N_AT);
+    s.keep(dir);
+    dir.release(rels);
+    for b in spare {
+        dir.release(b);
+    }
+    match (ran, head) {
+        (Err(_), Ok([w, ..])) if w >> 32 != 0 => Err(format!("the single-file wave refused: {}", twin::WHY[(w >> 32) as usize])),
+        (r, _) => r,
+    }
+}
+
 /// The relations block of a delta's rebuild (R14, S4c; `MODE_BUILD`): each input at its before state on both sides.
 pub fn before_rels(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], select: Select) -> Result<BlockId, String> {
     let before: Vec<Bind> = rels.iter().map(|b| if b.out.is_none() { Bind { after: b.before, ..*b } } else { *b }).collect();
@@ -398,9 +509,71 @@ pub fn before_rels(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], select
 
 /// A delta whose chains have `min` or `max` bodies keeps their windows in `cache`, the stage's operator cache (opened:
 /// `CacheW::write`), and rebuilds them first from its inputs' before states when the cache did not hold the run's before
-/// (R14, S4c; `MODE_BUILD`).
+/// (R14, S4c; `MODE_BUILD`). A cold run of a bodies' stage whose ranks take the rank form (R14, S5): its rank chains
+/// write each rank's `K` beside the stage's outputs, into a scratch trace of the run; then, `K` folded (sorted in the
+/// operation), a pass of the count chains (`PART_RANK`) over the inputs and `K`'s layer writes their `G`; `K` let go.
 #[allow(clippy::too_many_arguments)]
 pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], select: Select, cold: bool, cache: Option<BlockId>) -> Result<crate::contract::Work, String> {
+    let ks = if cold && select.part == rerail_delta_twins::chains::PART_BODY { rank_heads(dir, chains, select)? } else { Vec::new() };
+    if ks.is_empty() {
+        return cross_pass(ops, dir, chains, rels, shapes, runs, select, if cold { Pass::Cold } else { Pass::Delta }, cache);
+    }
+    let mut traces = Vec::new();
+    let (mut binds, mut shapes1, mut runs1) = (rels.to_vec(), shapes.to_vec(), runs.to_vec());
+    for &(sym, arity) in &ks {
+        let shape = scratch_shape(arity);
+        let mut t = crate::trace::Trace::new(&shape)?;
+        t.set_patterns(chains.block, sym);
+        let sw = shape.encode()?;
+        binds.push(Bind { sym, arity, before: None, after: None, out: Some(shapes1.len()), docs: None, counts: None });
+        runs1.push(crate::trace::open_runs(dir, &sw, 1));
+        shapes1.push(sw);
+        traces.push(t);
+    }
+    let first = cross_pass(ops, dir, chains, &binds, &shapes1, &runs1, select, Pass::Cold, None);
+    // Each `K` folded into its trace's layer, the count chains' input.
+    let mut folded: Result<Vec<Bind>, String> = Ok(Vec::new());
+    for ((t, &(sym, arity)), &b) in traces.iter_mut().zip(&ks).zip(&runs1[runs.len()..]) {
+        match (&first, &mut folded) {
+            (Ok(_), Ok(v)) => match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
+                Ok(layer) => v.push(Bind { sym, arity, before: None, after: layer, out: None, docs: None, counts: None }),
+                Err(e) => folded = Err(e),
+            },
+            _ => dir.release(b),
+        }
+    }
+    let ran = first.and(folded).and_then(|ins| {
+        let mut binds: Vec<Bind> = rels.to_vec();
+        binds.extend(ins);
+        cross_pass(ops, dir, chains, &binds, shapes, runs, Select { part: rerail_delta_twins::chains::PART_RANK, ..select }, Pass::Ranks, None)
+    });
+    for mut t in traces {
+        t.clear(dir);
+    }
+    ran
+}
+
+/// The ranks' `K` (R14, S5) whose rank chains a cold run of `select`'s bodies runs (the rank form's), each its symbol
+/// and its arity (its rank chain's head's), once.
+fn rank_heads(dir: &mut Directory, chains: &Chains, select: Select) -> Result<Vec<(u32, usize)>, String> {
+    use rerail_delta_twins::chains as ch;
+    let l = dir.read("the chain block", &[chains.block])?;
+    let chb = l.block(0);
+    let mut v: Vec<(u32, usize)> = ch::list(chb, ch::CH_AGGS_AT)
+        .filter(|&x| twin::wave_of(chb, x) == ch::WAVE_RANK_BODY && twin::formed(chb, x))
+        .filter(|&x| select.stratum.is_none_or(|s| word::<u32>(chb, ch::chain_at(chb, x as usize) + 12) == s))
+        .filter_map(|x| twin::step_of(chb, x, u32::MAX).map(|st| (st.rel, st.arity)))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    Ok(v)
+}
+
+/// One program of the cross-file wave (`cross_file`'s): its cold run (`Pass::Cold`), a cold run's ranks' count chains
+/// after it (`Pass::Ranks`: its work kept), or its delta.
+#[allow(clippy::too_many_arguments)]
+fn cross_pass(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], select: Select, pass: Pass, cache: Option<BlockId>) -> Result<crate::contract::Work, String> {
+    let cold = pass != Pass::Delta;
     let lang = crate::intern::language(ops, dir)?;
     let fix = fix_group(shapes)?;
     let rels_id = rels_block(dir, rels, shapes, select)?;
@@ -412,7 +585,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let ran = program(chains.answer.longest, groups, fix, if cold { Pass::Cold } else { Pass::Delta }, chains.answer.maps != 0, derives).and_then(|p| {
+    let ran = program(chains.answer.longest, groups, fix, pass, chains.answer.maps != 0, derives).and_then(|p| {
         let all: Vec<BlockId> = runs.iter().chain(&spare).copied().collect();
         let mut named = s.named(chains, docs, lang, rels_id, &all);
         if let (Some(c), Some(r0)) = (cache, rels0) {
@@ -452,6 +625,8 @@ fn wave_ops() -> (&'static [&'static Signature], &'static crate::program::Declar
 pub enum Pass {
     Single,
     Cold,
+    /// A cold run's second program (R14, S5): its ranks' count chains, its work kept.
+    Ranks,
     Delta,
 }
 
@@ -505,9 +680,10 @@ fn call(out: &mut String, indent: usize, sig: &Signature, slots: &[&str], params
 /// A delta whose chains have seeded body chains (`derives`: `min` or `max` aggregates, R14 S4c) keeps their windows in
 /// its stage's cache: it runs their rebuild first (`MODE_BUILD`, over `rels0`, the inputs' before states: nothing when
 /// the cache held the run's before), and its rederive pass after its rechecks (those chains over its rederive
-/// candidates, each group built again).
+/// candidates, each group built again). A cold run's ranks' count chains (`Pass::Ranks`, R14 S5) are a cold run's pass
+/// of their own, its work kept (`open` 2).
 pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool, derives: bool) -> String {
-    let cold = run == Pass::Cold;
+    let cold = matches!(run, Pass::Cold | Pass::Ranks);
     let runs = |g: usize| -> Vec<String> { (0..OUTS).map(|k| format!("r{g}-{k}")).collect() };
     let mut params: Vec<String> = ["chains", "memo", "docs", "lang", "f0", "f1", "ends", "set", "rels", "cands", "map", "pick", "vals", "texts", "atoms", "cache"].map(String::from).into();
     let build = derives && run == Pass::Delta;
@@ -585,7 +761,7 @@ pub fn text(longest: u32, groups: usize, fix: Option<u32>, run: Pass, maps: bool
     if build {
         pass(&mut t, 2, twin::MODE_BUILD, Some(None), "rels0", 1);
     }
-    pass(&mut t, 2, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Some(fix), "rels", if build { 2 } else { 1 });
+    pass(&mut t, 2, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Some(fix), "rels", if build || run == Pass::Ranks { 2 } else { 1 });
     if !cold {
         // A delta's candidates rechecked (a run of rounds picks those outside its component first), then retracted.
         if let Some(g) = fix {
