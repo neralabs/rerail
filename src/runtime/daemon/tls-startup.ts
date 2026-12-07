@@ -67,7 +67,7 @@ export interface TlsReadBounds {
   /** Opens `file` to read it without waiting: a FIFO with no writer opens at once, a leased file fails with EAGAIN. */
   readonly open: (file: string) => Promise<number>;
   /** Logs `line` and ends this process, for a system call that outlived the deadline: Node's exit would wait for it. */
-  readonly end: (line: string) => void;
+  readonly end?: (line: string) => void;
 }
 
 const openFile = promisify(open);
@@ -78,7 +78,6 @@ const readWholeFd = promisify(readOpenFile);
 const DAEMON_READS: TlsReadBounds = {
   waitMs: START_TIMEOUT_MS,
   open: file => openFile(file, constants.O_RDONLY | constants.O_NONBLOCK),
-  end: endDaemon,
 };
 
 /**
@@ -125,7 +124,7 @@ class TlsReads {
   readonly #timer: NodeJS.Timeout;
   #failure = "";
 
-  constructor({ waitMs, open: openInput, end }: TlsReadBounds) {
+  constructor({ waitMs, open: openInput, end = endDaemon }: TlsReadBounds) {
     this.until = Date.now() + waitMs;
     this.open = openInput;
     this.#end = end;

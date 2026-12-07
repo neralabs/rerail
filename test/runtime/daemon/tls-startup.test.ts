@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, open, writeFile, type FileHandle } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -48,6 +49,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await writer?.close();
     writer = undefined;
     await removeFolder(root);
@@ -63,28 +65,61 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(limits.end).not.toHaveBeenCalled();
   });
 
-  it("refuses a pipe whose writer stays silent at the deadline, by name, and closes it", async () => {
-    writer = await open(pipe, constants.O_RDWR);
-    const limits = bounds(300);
-    const failure = await within(2_000, readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], undefined, limits));
-    expectFacts(failure, [`TLS private key ${pipe}`, "within 0.3s", "writer has not finished"]);
-    expect(limits.end).not.toHaveBeenCalled();
-  });
+  // A successful blocking write of this size needs the reader to drain more than the initial read and the FIFO buffer.
+  const pipeBody = "x".repeat(2 * 1024 * 1024);
 
-  it("reads a pipe to its end once its writer closes it, and says its reads settled", async () => {
-    writer = await open(pipe, constants.O_RDWR);
-    await writer.write("piped certificate");
-    const held = writer;
-    // The writer closes its end only once the daemon has opened the pipe, so what it wrote stays there for the daemon.
-    const limits = bounds(60_000, async file => {
+  function readingPipe(anchor: FileHandle, waitMs: number) {
+    const opened = Promise.withResolvers<void>();
+    const limits = bounds(waitMs, async file => {
       const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
-      if (file === pipe) await held.close();
+      if (file === pipe) {
+        await anchor.close();
+        opened.resolve();
+      }
       return fd;
     });
-    writer = undefined;
+    return { limits, opened: opened.promise };
+  }
+
+  it("refuses a stalled writer at the deadline, names the input, and closes its FIFO reader", async () => {
+    await using anchor = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await using feed = await open(pipe, constants.O_WRONLY);
+    const { limits, opened } = readingPipe(anchor, 300);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const failure = readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], undefined, limits).catch((error: unknown) => error);
+    await Promise.race([opened, failure]);
+    await feed.writeFile(pipeBody);
+    await vi.advanceTimersByTimeAsync(300);
+    vi.useRealTimers();
+    expectFacts(await failure, [`TLS private key ${pipe}`, "within 0.3s", "writer has not finished"]);
+    expect(limits.end).not.toHaveBeenCalled();
+    // Only this writer remains. A second nonblocking writer must get ENXIO once the daemon closes the reader.
+    await vi.waitFor(async () => {
+      const reopened = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(async fd => {
+        await fd.close();
+        return "reader still open";
+      }, (error: unknown) => error);
+      expect(reopened).toMatchObject({ code: "ENXIO" });
+    });
+  });
+
+  it("returns the FIFO suffix beyond the first read and says its reads settled", async () => {
+    await using anchor = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await using feed = await open(pipe, constants.O_WRONLY);
+    const { limits, opened } = readingPipe(anchor, 60_000);
+    const contents = `${pipeBody}\nlast certificate bytes`;
     const notices: TlsStartupNotice[] = [];
     const read = readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits);
-    await expect(within(2_000, read)).resolves.toEqual(["piped certificate", "key text"]);
+    try {
+      await Promise.race([opened, read]);
+      await feed.writeFile(contents);
+    } finally {
+      await feed.close();
+    }
+    const [certificate, privateKey] = await read;
+    expect(certificate.endsWith("\nlast certificate bytes")).toBe(true);
+    expect(certificate === contents).toBe(true);
+    expect(privateKey).toBe("key text");
     expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }, TLS_SETTLED_NOTICE]);
   });
 
@@ -123,17 +158,9 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(limits.end).not.toHaveBeenCalled();
   });
 
-  it("ends the process, naming the call, only when a system call outlives the deadline", async () => {
-    let release: (error: Error) => void = () => undefined;
-    const stuck = new Promise<number>((_resolve, reject) => {
-      release = reject;
-    });
-    const limits = bounds(300, async file => (file === cert.file ? await stuck : await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK)));
-    const read = readTlsPem([cert, key], undefined, limits).catch((error: unknown) => error);
-    await vi.waitFor(() => expect(limits.end).toHaveBeenCalledOnce(), { timeout: 2_000 });
-    expect(limits.end).toHaveBeenCalledWith(expect.stringContaining(`opening ${cert.file} has not returned within 0.3s`));
-    // The daemon is gone by now; here the call returns, and the read settles on the deadline's refusal.
-    release(new Error(`EIO: i/o error, open '${cert.file}'`));
-    await expect(read).resolves.toMatchObject({ message: expect.stringContaining(cert.file) });
-  });
+  it("kills the child and names its pending certificate open at the deadline", async () => {
+    const child = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
+    const run = promisify(execFile)(process.execPath, ["--import", "tsx", child, cert.file, key.file], { timeout: 10_000 });
+    await expect(run).rejects.toMatchObject({ signal: "SIGKILL", stderr: expect.stringContaining(`opening ${cert.file}`) });
+  }, 12_000);
 });

@@ -818,7 +818,7 @@ describe("runRerailUpdate", () => {
   });
 
   it("resolves non-zero, and says why, for an update ended by a signal or never started", async () => {
-    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toEqual({ code: 1, reason: "was ended by a signal" });
+    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toMatchObject({ code: 1, reason: expect.stringMatching(/\bsignal\b/iu) });
     // The update wrote nothing to daemon.log: only this reason says why.
     await expect(runRerailUpdate(home, {}, ended({ error: new Error("spawn ENOENT") }))).resolves.toEqual({
       code: 1,

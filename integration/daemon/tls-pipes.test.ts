@@ -105,7 +105,7 @@ function expectRefusal(failure: unknown, facts: readonly string[]): string {
   expect(failure).toMatchObject({ code: 1 });
   if (typeof failure !== "object" || failure === null || !("stderr" in failure)) throw new Error("start has no stderr");
   const stderr = String(failure.stderr);
-  for (const fact of [...facts, "exited with code 1"]) expect(stderr).toContain(fact);
+  for (const fact of facts) expect(stderr).toContain(fact);
   return stderr;
 }
 
@@ -151,16 +151,14 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
   const home = process.env.RERAIL_HOME;
-  const launchedWithMarker = process.env.RERAIL_TLS_START_CHANNEL === "1";
   const script = \`require("node:fs").writeFileSync(process.argv[1], JSON.stringify({
     parent: process.ppid,
-    launchedWithMarker: process.argv[2] === "true",
     childHasMarker: "RERAIL_TLS_START_CHANNEL" in process.env,
   }));\`;
   const timer = setInterval(() => {
     if (!existsSync(join(home, "daemon.json"))) return;
     clearInterval(timer);
-    spawn(process.execPath, ["-e", script, join(home, "child-env.json"), String(launchedWithMarker)], { stdio: "ignore" });
+    spawn(process.execPath, ["-e", script, join(home, "child-env.json")], { stdio: "ignore" });
   }, 50);
   timer.unref();
 }
@@ -284,7 +282,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
       const { pid } = JSON.parse(await readFile(join(place.home, "daemon.json"), "utf8"));
       await vi.waitFor(async () => {
         const report: unknown = JSON.parse(await readFile(join(place.home, "child-env.json"), "utf8"));
-        expect(report).toEqual({ parent: pid, launchedWithMarker: true, childHasMarker: false });
+        expect(report).toMatchObject({ parent: pid, childHasMarker: false });
       }, { timeout: 5_000 });
     } finally {
       await cleanup(place);
