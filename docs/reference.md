@@ -893,6 +893,11 @@ own that each checkout keeps while a session works in it.
   and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and a
   check's turn there ends the checkout's session process. A run the removal cut short ends the same way. A checkout's
   session process idle in a removed folder ends when the queue next starts a turn.
+- **Worktrees inside the checkout.** The list of the checkout's files that rules read (whether an import's target
+  exists, which `package.json` a file belongs to) leaves out every folder below it that is a checkout of its own: one
+  holding a `.git` entry, such as a subagent's worktree Claude Code adds under `.claude/worktrees/`, a clone or a
+  submodule. Adding or removing one changes nothing the next check reads, so that check still evaluates only what
+  changed. Rerail 0.2.4 listed their files too, and re-evaluated every file after each such change.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since

@@ -2897,3 +2897,49 @@ found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c), line(c, l).
     assert_eq!(native, rows);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Decision 0789: a worktree added inside the checkout (`git worktree add .claude/worktrees/…`, as Claude Code adds a
+/// subagent's) leaves the `file` rows a rule reads as they were, so a session's next run reads every file from the
+/// memo, with the same findings.
+#[test]
+fn a_worktree_added_inside_the_checkout_leaves_a_sessions_memo_whole() {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension("nested-worktree");
+    let _ = std::fs::remove_dir_all(&base);
+    let (src, out) = (base.join("src"), base.join("out"));
+    std::fs::create_dir_all(&src).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").arg("-C").arg(&src).args(args).output().unwrap().status.success(), "git {args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(src.join("marker.txt"), "").unwrap();
+    for i in 0..3 {
+        std::fs::write(src.join(format!("m{i}.py")), format!("shout({i})\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    let rule = base.join("shout.rerail");
+    std::fs::write(
+        &rule,
+        r#".policy "nested-worktree-shout" revision 1
+.description "Calls of shout() in a checkout with a marker file."
+.language python
+.mode steer
+.scope include "**/*.py"
+
+.violation Shout(at: node) "shout() is called here"
+Shout(c) :- kind(c, "call"), field(c, "function", f), text(f, "shout"), file("marker.txt").
+"#,
+    )
+    .unwrap();
+    let program = crate::code_rule_dsl::tools::flatten(&rule).unwrap();
+    let run = || super::run(&program, &src, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let findings = || crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap();
+    let session = super::session::start(&base.join("session")).unwrap();
+    run();
+    let expected = findings();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(run().memo.0, 3, "an unchanged checkout is read from the memo");
+    git(&["worktree", "add", "-q", ".claude/worktrees/agent-1"]);
+    assert!(src.join(".claude/worktrees/agent-1/m0.py").is_file());
+    assert_eq!((run().memo.0, findings()), (3, expected), "the worktree's files are its own checkout's");
+    drop(session);
+    let _ = std::fs::remove_dir_all(&base);
+}
