@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { answeredFacts, type AdapterEvent, type EventAnswerFacts, type RerailEventLoop, type RerailHost } from "../engine/adapter-contract.js";
 import { autostartTurnedOff, DaemonUnreachableError, hookRerailStarted, lostEventReason, unreachable } from "./hook-host.js";
-import { recordHookFailure } from "./hook-failures.js";
+import { recordHookFailure } from "../engine/storage/hook-records/hook-failures.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import {
   decodeRerailEventFrame,

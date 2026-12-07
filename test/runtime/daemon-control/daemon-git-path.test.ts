@@ -10,7 +10,7 @@
  */
 import { spawnSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -22,6 +22,8 @@ import {
   SESSION_LAUNCH_VARIABLE,
   sessionLaunchEnvironment,
   startDaemon,
+  recordPersonPathAtStop,
+  stopDaemon,
   type StartedChild,
 } from "../../../src/runtime/daemon-control.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
@@ -140,5 +142,40 @@ describe.skipIf(process.platform === "win32")("the PATH a daemon a session launc
     await start(sessionLaunchEnvironment({ PATH: workerPath }));
     expect(launched[0]!.PATH).toBe(workerPath);
     await expect(readFile(join(home, DAEMON_PATH_FILE), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // Every Git call the daemon makes, for every session, inherits its environment (`gitEnvironment` in git.ts).
+  it("hands a daemon a session launches none of the session's Git variables, and one the person starts theirs", async () => {
+    const sessionGit = { GIT_DIR: join(root, "elsewhere", ".git"), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/x", GIT_EXEC_PATH: join(root, "libexec") };
+    await start(sessionLaunchEnvironment({ PATH: workerPath, ...sessionGit, GITHUB_TOKEN: "kept", HOME: root }));
+    await start({ PATH: personPath, GIT_DIR: sessionGit.GIT_DIR });
+    const [worker, person] = launched;
+    expect(Object.keys(worker!).filter(name => name.startsWith("GIT_"))).toEqual([]);
+    expect(worker).toMatchObject({ GITHUB_TOKEN: "kept", HOME: root, [SESSION_LAUNCH_VARIABLE]: "1" });
+    expect(person!.GIT_DIR).toBe(sessionGit.GIT_DIR);
+  });
+
+  // The reporter's 14:00:52 `rerail daemon stop` in their terminal, then at 14:01:00 a worker's hook started the daemon,
+  // on a version where no start of theirs had recorded a PATH yet.
+  it("records the person's PATH at their rerail daemon stop, which the daemon a worker's hook starts next gets", async () => {
+    await mkdir(home, { recursive: true });
+    const person = fakeMachine("linux", { env: { PATH: personPath, RERAIL_HOME: home } });
+    await recordPersonPathAtStop(home, person);
+    expect(await stopDaemon(home, person)).toBe("not-running");
+    expect(JSON.parse(await readFile(join(home, DAEMON_PATH_FILE), "utf8"))).toEqual({ path: [personPath] });
+    await start(sessionLaunchEnvironment({ PATH: workerPath }));
+    expect(launched[0]!.PATH).toBe(personPath);
+    expect(locate(launched[0]!.PATH)).toMatchObject({ status: 0, stderr: "" });
+  });
+
+  it("records nothing at a stop a coding agent runs in its session, nor at the stop itself, and makes no home for a stop", async () => {
+    await mkdir(home, { recursive: true });
+    await recordPersonPathAtStop(home, fakeMachine("linux", { env: { PATH: workerPath, CLAUDECODE: "1", RERAIL_HOME: home } }));
+    // An uninstall's stop, which records nothing in the home it removes.
+    await stopDaemon(home, fakeMachine("linux", { env: { PATH: personPath, RERAIL_HOME: home } }));
+    await expect(readFile(join(home, DAEMON_PATH_FILE), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    const none = join(root, "no-home");
+    await recordPersonPathAtStop(none, fakeMachine("linux", { env: { PATH: personPath, RERAIL_HOME: none } }));
+    expect(existsSync(none)).toBe(false);
   });
 });

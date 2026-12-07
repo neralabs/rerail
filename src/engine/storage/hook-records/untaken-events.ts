@@ -2,15 +2,16 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync, type FSWatcher, type Stats } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { heldOnWindows, replaceFile, sidecarWriter } from "../file-replace.js";
-import { openNoFollowSync } from "../no-follow.js";
-import { processState } from "../process-liveness.js";
+import { heldOnWindows, replaceFile, sidecarWriter } from "../../file-replace.js";
+import { openNoFollowSync } from "../../no-follow.js";
+import { processState } from "../../process-liveness.js";
 
 /**
- * The Rerail home's untaken events: events whose hook found the home's daemon running but not reading. The first hook
- * of such a silence waits its whole bounded wait for the daemon, then leaves its event here; while an event left for
- * that daemon is still untaken, the daemon has not run its event loop since, so a later hook leaves its event behind it
- * at once instead of waiting again. Each event is one file, written whole (`replaceFile`), named
+ * The Rerail home's untaken events: events whose hook found the home's daemon running but not reading, or found none
+ * running and started one (filed under daemon pid 0, which no daemon has, so no hook reads them as a silence). The
+ * first hook of such a silence waits its whole bounded wait for the daemon, then leaves its event here; while an event
+ * left for that daemon is still untaken, the daemon has not run its event loop since, so a later hook leaves its event
+ * behind it at once instead of waiting again. Each event is one file, written whole (`replaceFile`), named
  * `<arrival ms>-<daemon pid>-<hook pid>-<count>-<bytes>.json`: the order hooks met their events, whose silence it was,
  * and its size. The daemon takes the folder in that order whenever its event loop runs (a watch of the folder, its
  * start, and before any event sent to it), so no event sent after a silence is checked before one left during it, but

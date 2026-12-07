@@ -27,7 +27,7 @@ import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
-import { UNTAKEN_EVENTS_DIR } from "../engine/storage/untaken-events.js";
+import { UNTAKEN_EVENTS_DIR } from "../engine/storage/hook-records/untaken-events.js";
 import { contentStoreFiles, contentStoreOverride, legacyWindowsContentStoreDirectory, mainContentStoreDirectory } from "../engine/native/rerail-build.js";
 import {
   accessTokenKept,
@@ -97,7 +97,7 @@ import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
-import { HOOK_FAILURES_FILE } from "../harness/hook-failures.js";
+import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
 import { runRegisteredClaudeHook } from "../setup/registered-hooks.js";

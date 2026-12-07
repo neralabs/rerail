@@ -39,8 +39,8 @@ import {
 } from "../../src/runtime/index.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import {
-  type AdapterEvent, leaveUntaken, openRerailDatabase, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore, SqliteAuditControlStore,
-  UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
+  type AdapterEvent, leaveUntaken, openRerailDatabase, recordHookFailure, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore,
+  SqliteAuditControlStore, UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
 } from "../../src/engine/index.js";
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -221,6 +221,33 @@ describe("Rerail daemon", () => {
       presence: "compact", context: { daemon: { pid: process.pid, native: { ok: false } }, session: null },
     });
     expect(existsSync(join(root, "rerail.sqlite"))).toBe(false);
+  });
+
+  // 174 of the reporter's hooks failed while their status line showed nothing wrong: it read no hook failure.
+  it("answers a session's hook failures since its newest recorded event with its presentation, and none once there are none", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const databasePath = join(root, "rerail.sqlite");
+    setUpTestRepository(root, {}, databasePath);
+    const session = { host: "claude-code" as const, sessionId: "failing-session", cwd: root };
+    const store = new SqliteSessionStore(databasePath);
+    try {
+      store.openSession(session, 1_000);
+      store.append({ sessionId: session.sessionId, eventId: "recorded", kind: "call", observedAt: 5_000, payload: {} }, session);
+    } finally {
+      store.close();
+    }
+    const home = join(root, "home");
+    const failed = (sessionId: string, now: number) => recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "Git could not say", session: sessionId }, { home, now, env: {} });
+    failed(session.sessionId, 4_000);
+    failed(session.sessionId, 6_000);
+    failed(session.sessionId, 7_000);
+    failed("another-session", 7_000);
+    const daemon = await start();
+    const read = async (sessionId: string) => (await getJson<{ context: Record<string, unknown> }>(daemon, `/api/presentation?${new URLSearchParams({ repository: root, host: "claude-code", sessionId })}`)).body;
+    expect((await read(session.sessionId)).context).toMatchObject({ session: { session: { sessionId: session.sessionId } }, hookFailures: 2 });
+    // A session none of whose events was recorded counts every failure of its own.
+    expect((await read("another-session")).context).toMatchObject({ session: null, hookFailures: 1 });
+    expect((await read("quiet-session")).context).not.toHaveProperty("hookFailures");
   });
 
   // A Rerail with no content store loads its kernel, but every code rule audit fails to open its workspace.
@@ -478,6 +505,36 @@ describe("Rerail daemon", () => {
       store.close();
     }
   }, 60_000);
+
+  // A failing hook records nothing in the database, whose change the keeper otherwise waits for.
+  it("draws a Claude Code session's failed hook events on its status line as the hook failure log changes, until an event of it is recorded", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const home = join(root, "home");
+    const folder = join(home, "claude-status-lines");
+    await mkdir(folder, { recursive: true });
+    setUpTestRepository(root, {}, databasePath);
+    const session = { host: "claude-code" as const, sessionId: "claude-session", cwd: root };
+    const store = new SqliteSessionStore(databasePath);
+    try {
+      store.openSession(session);
+      store.startHudTracking(session, true);
+      store.append({ sessionId: session.sessionId, eventId: "recorded", kind: "call", observedAt: Date.now() - 60_000, payload: {} }, session);
+      const status = statusKeeper(folder);
+      await start({ statusLines: status.statusLines });
+      const line = async (): Promise<string> => (await readFile(join(folder, session.sessionId), "utf8")).split("\n")[2]!;
+      await status.refresh();
+      expect(await line()).not.toContain("not recorded");
+      for (let count = 0; count < 3; count += 1) {
+        recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "Git could not say", session: session.sessionId }, { home, env: {} });
+      }
+      await vi.waitFor(async () => expect(await line()).toContain("3 hook events not recorded"), { timeout: 50_000 });
+      store.append({ sessionId: session.sessionId, eventId: "recorded again", kind: "call", payload: {} }, session);
+      await vi.waitFor(async () => expect(await line()).not.toContain("not recorded"), { timeout: 50_000 });
+    } finally {
+      store.close();
+    }
+  }, 120_000);
 
   it("keeps session status bounded even when an audit contains multi-megabyte violations", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));

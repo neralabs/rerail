@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../harness/hook-failures.js";
+import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { replaceFile } from "../../engine/file-replace.js";
 

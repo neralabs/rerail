@@ -149,7 +149,19 @@ export { type SemanticEmbedder, type Watermark } from "./native/semantic-types.j
 export { deniedByPathBoundary, sensitiveByName, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
 export { endProcessStartedByPowerShell, ENGINE_READER_ANSWER_MS, processStartedAt } from "./process-liveness.js";
 export { agentTranscriptPayload, callNamesDeniedPath, WITHHELD_INPUT, WITHHELD_OUTPUT, WITHHELD_PAYLOAD } from "./transcript-boundary.js";
-export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/untaken-events.js";
+export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/hook-records/untaken-events.js";
+export {
+  HOOK_FAILURES_FILE,
+  hookFailureLines,
+  lateCheckLines,
+  readHookFailures,
+  recordHookFailure,
+  recordLateCheck,
+  sessionHookFailures,
+  untakenWaitingLines,
+  type HookFailure,
+  type HookFailureLog,
+} from "./storage/hook-records/hook-failures.js";
 export { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "./stable-json.js";
 export { commandLine, shellWord, type Shell } from "./command-line.js";
 export {

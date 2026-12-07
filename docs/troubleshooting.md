@@ -478,14 +478,17 @@ coming, run `git -C <folder> rev-parse --show-toplevel` in a terminal: Git's own
 
 When `stderr:` shows a Git that is not yours, such as a stand-in a tool puts first on its coding agents' `PATH`
 (`runner: refused: …`), the daemon was started with that `PATH`. The one daemon runs Git for every session, so it runs
-with the `PATH` of the last daemon start you made yourself: `rerail daemon start`, or `rerail setup` or `rerail update`
-where they start the daemon, run in a terminal of yours, not by a coding agent (Rerail tells by the variable each agent
-sets for its commands, such as `CLAUDECODE`). That start records the `PATH` entries Rerail may run a program from in
-`~/.rerail/daemon-path.json`, readable by you alone and holding nothing else, and a daemon a session's hook starts gets
-that `PATH` in place of the session's. Until such a start has run once, a daemon a session starts gets that session's
-`PATH`. Run `rerail daemon stop`, then `rerail daemon start` in a terminal of yours: the daemon then runs the Git your
-terminal finds, and so does every daemon a session starts later. Do the same after you move Git. A Git the daemon kept
-that is deleted or loses its execute bit is looked for again at the next ask.
+with the `PATH` of the last daemon start or stop you made yourself: `rerail daemon start` or `rerail daemon stop`, or
+`rerail setup` or `rerail update` where they start the daemon, run in a terminal of yours, not by a coding agent
+(Rerail tells by the variable each agent sets for its commands, such as `CLAUDECODE`). That start or stop records the
+`PATH` entries Rerail may run a program from in `~/.rerail/daemon-path.json`, readable by you alone and holding nothing
+else, and a daemon a session's hook starts gets that `PATH` in place of the session's. Such a daemon also gets none of
+the session's Git variables (`GIT_DIR`, `GIT_CONFIG_*`, `GIT_EXEC_PATH` and every other `GIT_*`): every session's Git
+call inherits the daemon's environment. Until such a start or stop has run once, a daemon a session starts gets that
+session's `PATH`. Run `rerail daemon stop` in a terminal of yours: the next hook starts the daemon again, which then
+runs the Git your terminal finds, and so does every daemon a session starts later (or run `rerail daemon start` there
+too, to start it now). Do the same after you move Git. A Git the daemon kept that is deleted or loses its execute bit
+is looked for again at the next ask.
 
 ### Node was upgraded or removed after set-up
 
@@ -704,7 +707,9 @@ accepts it. The repository's rules then run there, and the agent's tools reach i
 A coding agent ran Rerail's hooks, and Rerail could not record their events (or the `rerail events` stream's, under
 its own names for them, such as `user-prompt`). The line names the last event that
 failed, the coding agent and its version, the Rerail version and the reason, such as `no Rerail daemon answered`
-(the daemon was down; the next hook starts it), `the Rerail daemon (pid …) is running but did not answer within 12 s`
+(the `rerail events` stream found the daemon down; its next event starts it), `no Rerail daemon was running, and …`
+(a hook found the daemon down and could not leave its event for the daemon it starts, for a reason as below),
+`the Rerail daemon (pid …) is running but did not answer within 12 s`
 (it was busy, for example opening a large checkout, and the hook could not leave the event for it: the daemon is of an
 older version, or could not watch `untaken-events`; events are recorded again once it answers), `the Rerail daemon
 (pid …) is running but not reading, and 256 events already wait for it, the most Rerail keeps` or `… would pass the
@@ -731,6 +736,11 @@ was: `since <time>, as far back as the log goes`; when another program keeps `ho
 it counts from when `hook-failures.jsonl` began. When every failure it still holds came after the last recorded
 event, hooks may have failed before the time it leads with, and the line says `as far back as the log goes` too.
 
+A session's footer, Claude Code's status line among them, says the same for its own session while a daemon runs: it
+ends with `N hook events not recorded` once its hooks failed after the session's newest recorded event (or ever, for a
+session none of whose events was recorded), and drops it once an event of the session is recorded again. A failure
+Rerail 0.2.4 or earlier logged names no session and counts in no footer.
+
 Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
 file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
 leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
@@ -743,7 +753,8 @@ it puts it in place, so a crash leaves the old file or the new one, whole.
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
 its own behind it at once without asking the daemon. A session's start still waits, unless the daemon is upgrading the
-database. As soon as the daemon reads again
+database. A hook that finds no daemon running, as the first after `rerail daemon stop`, leaves its event there too and
+starts the daemon in the background, which checks it as it starts. As soon as the daemon reads again
 it checks those events as it checks any event, in the order their hooks met them and before any later event; what a
 check finds reaches the agent with the session's next answer, not with the hook that left the event. Rerail never saw
 such a tool call's files before it ran, so it tells the call its own lines only where the file before the call is

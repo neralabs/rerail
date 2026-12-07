@@ -28,7 +28,7 @@ import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
-import { untakenFor } from "../engine/storage/untaken-events.js";
+import { untakenFor } from "../engine/storage/hook-records/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
 import { formatDuration } from "../engine/storage/duration.js";
 import { databasePipeListed, enginePipeListed, isNamedPipe, listPipes, pipeListed, pipeNameOf, pipeServer, type PipeServer, type PipeServerAnswer } from "./daemon/engine-pipe.js";
@@ -1621,7 +1621,7 @@ export async function startDaemon(
   options: DaemonLaunchOptions,
   machine: DaemonMachine = THIS_MACHINE,
 ): Promise<StartDaemonResult> {
-  await recordPersonPath(control, options, machine);
+  await recordPersonPath(control.home, options, machine);
   return await startBesideStarting(control, machine, async () => {
     const lookup = await startLookup(control.home, machine);
     if (lookup.status === "coming-up") return lookup;
@@ -1678,7 +1678,7 @@ export async function startDaemonForPackage(
   options: DaemonLaunchOptions,
   machine: DaemonMachine = THIS_MACHINE,
 ): Promise<StartDaemonResult> {
-  await recordPersonPath(control, options, machine);
+  await recordPersonPath(control.home, options, machine);
   return await startBesideStarting(control, machine, async () => {
     const lookup = await startLookup(control.home, machine);
     if (lookup.status === "coming-up") return lookup;
@@ -2135,13 +2135,25 @@ function personStarts(env: NodeJS.ProcessEnv): boolean {
  * ({@link recordPersonPath}) in place of the session's: a session can put a program of its own first on `PATH`, as
  * a tool that runs coding-agent workers puts a Git stand-in before its workers' Git that refuses Rerail's `-c` options,
  * in a folder it deletes when the job ends. With no record yet, the daemon gets the starter's `PATH`, as every start
- * did before.
+ * did before. Such a start also hands it none of the session's Git variables ({@link sessionGitVariable}): every Git
+ * call the daemon makes, for every session, inherits its environment (`gitEnvironment`), and a session's `GIT_DIR`,
+ * `GIT_CONFIG_*` or `GIT_EXEC_PATH` is that session's alone.
  */
 async function daemonEnvironment(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<NodeJS.ProcessEnv> {
   const launched = { ...env, RERAIL_HOME: home };
   if (personStarts(env)) return launched;
+  const own = Object.fromEntries(Object.entries(launched).filter(([name]) => !sessionGitVariable(name)));
   const recorded = await recordedPersonPath(home);
-  return recorded === undefined ? launched : { ...launched, [pathVariable(launched, platform)]: recorded.join(platform === "win32" ? ";" : ":") };
+  return recorded === undefined ? own : { ...own, [pathVariable(own, platform)]: recorded.join(platform === "win32" ? ";" : ":") };
+}
+
+/**
+ * Whether a variable is one of Git's (`GIT_` and any name after it, as Git names all it reads of its own: where the
+ * repository is, which config it reads and adds, which programs it runs, what it traces), which a daemon a session
+ * launches does not take from it. Windows reads names in any case, so the prefix is matched so there too.
+ */
+function sessionGitVariable(name: string): boolean {
+  return name.toUpperCase().startsWith("GIT_");
 }
 
 /** The `PATH` entries {@link DAEMON_PATH_FILE} holds; undefined when there is none, or it holds no list of entries. */
@@ -2155,25 +2167,27 @@ async function recordedPersonPath(home: string): Promise<string[] | undefined> {
 }
 
 /**
- * Records in {@link DAEMON_PATH_FILE}, for a start that is the person's ({@link personStarts}), whether or not it
- * launches a daemon, the `PATH` entries it runs with that Rerail may run a program from (`trustedPathEntries`, judged
- * from the folder the daemon serves, so a repository's own `bin` stays out as Git's search leaves it out). It holds
- * that `PATH` alone, owner-only as the rest of the Rerail home. A record that cannot be written leaves the last one in
- * place, and the start goes on: the record only steers a later start by a session.
+ * Records in {@link DAEMON_PATH_FILE}, for a start or stop that is the person's ({@link personStarts}), whether or not
+ * it launches or ends a daemon, the `PATH` entries it runs with that Rerail may run a program from
+ * (`trustedPathEntries`, judged from the folder the daemon serves, so a repository's own `bin` stays out as Git's search
+ * leaves it out). A stop records too: the daemon a session's hook starts after it then runs on that `PATH`, though no
+ * start of the person's has recorded one yet. It holds that `PATH` alone, owner-only as the rest of the Rerail home. A
+ * record that cannot be written leaves the last one in place, and the start or stop goes on: the record only steers a
+ * later start by a session.
  */
-async function recordPersonPath(control: DaemonControl, options: DaemonLaunchOptions, machine: DaemonMachine): Promise<void> {
+async function recordPersonPath(home: string, options: Pick<DaemonLaunchOptions, "env" | "cwd">, machine: DaemonMachine): Promise<void> {
   const env = options.env ?? machine.env;
   if (!personStarts(env)) return;
   const cwd = resolve(options.cwd ?? process.cwd());
   const path = trustedPathEntries({ platform: machine.platform, path: env[pathVariable(env, machine.platform)], cwd });
   if (path.length === 0) return;
-  const file = join(control.home, DAEMON_PATH_FILE);
+  const file = join(home, DAEMON_PATH_FILE);
   try {
-    makeRerailHome(control.home);
+    makeRerailHome(home);
     await writeFile(file, `${JSON.stringify({ path })}\n`, { mode: 0o600 });
     keepPrivate(file);
   } catch {
-    // The start does not depend on the record (above).
+    // The start or stop does not depend on the record (above).
   }
 }
 
@@ -2471,9 +2485,14 @@ export function launchAutostart(machine: DaemonMachine = THIS_MACHINE): boolean 
  */
 export type StopDaemonResult = "stopped" | "not-running" | "not-daemon" | "record-changed";
 
-/** What `rerail daemon stop` says of each {@link StopDaemonResult}. */
+/**
+ * What `rerail daemon stop` says of each {@link StopDaemonResult}. A stop ends the records of the sessions the daemon
+ * held, since nothing checks them until a daemon runs again; a session still running opens again at its next hook's
+ * event, which that hook leaves for the daemon it starts (`leaveForStart` in hook-host.ts), so `stopped` says so.
+ */
 export const STOP_ANSWERS: Readonly<Record<StopDaemonResult, string>> = {
-  stopped: "Rerail daemon stopped.\n",
+  stopped: "Rerail daemon stopped. A coding agent session still running is checked again from its next hook, which starts "
+    + "the daemon again (with RERAIL_AUTOSTART=0, once you run rerail daemon start).\n",
   "not-running": "The Rerail daemon is not running.\n",
   "not-daemon": `${NOT_HOME_DAEMON_NOTE}\nThe Rerail daemon is not running.\n`,
   "record-changed": "daemon.json changed while Rerail was stopping the daemon it named, so Rerail ended nothing and left that "
@@ -2625,6 +2644,16 @@ export async function stopDaemon(home: string, machine: DaemonMachine = THIS_MAC
   const lookup = await lookupHomeDaemon(home, machine, STOP_TIMEOUT_MS);
   if (lookup.status === "absent") return lookup.notDaemon === undefined ? "not-running" : "not-daemon";
   return await stopFoundDaemon(home, lookup, machine);
+}
+
+/**
+ * For `rerail daemon stop` the person runs in an existing home: records their `PATH`, as their start does
+ * ({@link recordPersonPath}), so the daemon a session's hook starts next runs on it, though no start of theirs recorded
+ * one yet. Not part of {@link stopDaemon}: an uninstall's or set-up's stop records nothing in a home it is removing or
+ * starting again.
+ */
+export async function recordPersonPathAtStop(home: string, machine: DaemonMachine = THIS_MACHINE): Promise<void> {
+  if (existsSync(home)) await recordPersonPath(home, {}, machine);
 }
 
 /** A daemon a lookup found alive: running, of a release before the proof, unresponsive or refusing the capability. */

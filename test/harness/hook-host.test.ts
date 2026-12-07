@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { appendFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
@@ -27,7 +27,7 @@ import {
   type HookOutput,
 } from "../../src/harness/hook-adapter.js";
 import type { HookOptions } from "../../src/harness/hook-host.js";
-import { HOOK_FAILURES_FILE } from "../../src/harness/hook-failures.js";
+import { HOOK_FAILURES_FILE, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
@@ -869,7 +869,7 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
     expect(lookups.autostartDaemon).toHaveBeenCalledTimes(1);
   });
 
-  it("answers at once without the marker, logging the event lost and starting a daemon in the background", async () => {
+  it("answers at once without the marker, leaving the event for the daemon it starts in the background", async () => {
     const root = await temporaryDirectory();
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
     vi.stubEnv("RERAIL_AUTOSTART", "1");
@@ -880,6 +880,7 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
     expect(await runCursorHook(toolResult(root), daemonPath)).toEqual({});
     expect(lookups.daemonEngineEndpoint).not.toHaveBeenCalled();
     expect(lookups.autostartDaemon).toHaveBeenCalledTimes(1);
-    expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(true);
+    expect(readdirSync(join(process.env.RERAIL_HOME!, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json"))).toHaveLength(1);
+    expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(false);
   });
 });

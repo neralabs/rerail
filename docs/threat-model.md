@@ -474,9 +474,10 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
   (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`). The engine's
   reading of each, which the daemon takes in place of its own as it takes a pack's kept reading, is kept beside its
   folder (`<folder>.readings.json`, 0600) and holds only while the rule's files keep the bytes it was read from.
-- An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
-  secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
-  the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
+- An event a hook left while the daemon ran but did not read, or while no daemon ran and the hook started one (a
+  prompt, a reply or a tool's input, its recognized secrets redacted and a tool's output left out), waits in
+  `untaken-events/` in the home, 0700 with files 0600, until the daemon takes it
+  (`src/engine/storage/hook-records/untaken-events.ts`). A process that can write there can already read
   `daemon.json`'s capability and send events itself.
 - Each `.rerail` child's folder (the request, a run's outputs, a session's store: source text and findings) is made
   in `rr/` in the home, 0700, and the child runs with umask `077`, so what it and the engine write there is 0600

@@ -422,10 +422,12 @@ Git for Windows and scoop on Windows. On macOS the `/usr/bin/git` stub counts on
 Xcode installed.
 
 The daemon serves every session, so its `PATH` is yours, not that of the coding agent's session whose hook started it:
-a session can put a Git of its own first on `PATH`. A daemon start you make yourself, in a terminal and not through a
-coding agent (`rerail daemon start`, or set-up or `rerail update` where they start the daemon), records its `PATH`
-entries that pass the checks above in `~/.rerail/daemon-path.json`, owner-only and holding nothing else. A daemon a
-session starts runs with that `PATH`, or with the session's while no such start has recorded one.
+a session can put a Git of its own first on `PATH`. A daemon start or stop you make yourself, in a terminal and not
+through a coding agent (`rerail daemon start`, `rerail daemon stop`, or set-up or `rerail update` where they start the
+daemon), records its `PATH` entries that pass the checks above in `~/.rerail/daemon-path.json`, owner-only and holding
+nothing else. A daemon a session starts runs with that `PATH`, or with the session's while no such start or stop has
+recorded one, and with none of the session's Git variables (`GIT_*`): every Git call the daemon makes, for any
+session, inherits its environment.
 
 </details>
 

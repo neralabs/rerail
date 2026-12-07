@@ -22,7 +22,7 @@ import {
   RERAIL_DATABASE_FILE,
   STATUS_LINES_FOLDER,
 } from "./rerail-home.js";
-import { UNTAKEN_EVENTS_DIR } from "./untaken-events.js";
+import { UNTAKEN_EVENTS_DIR } from "./hook-records/untaken-events.js";
 import { insideProfile, WINDOWS_ACL, type WindowsAcl } from "./windows-acl.js";
 
 /** The system a path is kept private on: its platform, Windows' access control and the profile folder; tests pass their own. */
