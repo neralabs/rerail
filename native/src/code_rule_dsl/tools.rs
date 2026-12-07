@@ -1114,7 +1114,8 @@ fn csv_command(args: &[String]) -> Result<String, String> {
 /// # a comment, and blank lines, are skipped
 /// ```
 ///
-/// Each engine command prints one line to stderr: its CPU (user + sys) and the process's footprint, now and at most.
+/// Each engine command prints one line to stderr: its CPU (user + sys), its wall time, and the process's footprint,
+/// now and at most.
 #[cfg(not(target_family = "wasm"))]
 fn repeat_command(script: &str) -> Result<String, String> {
     #[cfg(unix)]
@@ -1159,13 +1160,16 @@ fn repeat_command(script: &str) -> Result<String, String> {
             _ => {
                 let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
                 let (u0, s0) = cpu();
+                let started = std::time::Instant::now();
                 let result = cli_in(&args, &mut kept);
+                let wall = started.elapsed().as_secs_f64();
                 let (u1, s1) = cpu();
                 eprintln!(
-                    "repeat line {n}: {:.2} s CPU ({:.2} user + {:.2} sys); footprint {} MB, at most {} MB; {}",
+                    "repeat line {n}: {:.2} s CPU ({:.2} user + {:.2} sys), {:.3} s wall; footprint {} MB, at most {} MB; {}",
                     (u1 - u0) + (s1 - s0),
                     u1 - u0,
                     s1 - s0,
+                    wall,
                     crate::code_rule_dsl::prof::footprint_mb(),
                     crate::code_rule_dsl::prof::max_footprint_mb(),
                     if result.is_ok() { "ok" } else { "failed" }
