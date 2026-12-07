@@ -14,6 +14,7 @@
     "{op_name} over symbol variable {v} compares opaque intern IDs rather than string order: use a .lattice or aggregate over a number"
 .violation duplicate_aggregate_var(at: node, v: symbol) code "RR524"
     "Variable {v} is assigned by two aggregates in the same clause: bind each aggregate to a distinct variable and compare them explicitly"
+    fix safe split_agg_var "Bind second aggregate to `{v}_2` and compare `{v} = {v}_2`"
 
 .decl in_test(x: node)
 in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
@@ -55,14 +56,21 @@ alt(x) :- kind(g, "disjunction"), within(x, g).
 .decl nested_in_agg(q: node)
 nested_in_agg(q) :- kind(q, "comparison"), kind(g, "aggregate"), within(q, g).
 
-.decl top_agg_bind(c: node, ag: node, v: symbol)
-top_agg_bind(c, ag, v) :- kind(c, "clause"), !in_test(c), field(c, "body", b),
+.decl top_agg_bind(c: node, q: node, ag: node, v: symbol)
+top_agg_bind(c, q, ag, v) :- kind(c, "clause"), !in_test(c), field(c, "body", b),
     kind(q, "comparison"), within(q, b), !alt(q), !nested_in_agg(q), op(q, "="),
     ((field(q, "left", vn), field(q, "right", ag)) ; (field(q, "right", vn), field(q, "left", ag))),
     kind(vn, "variable"), text(vn, v), kind(ag, "aggregate").
 
-duplicate_aggregate_var(ag2, v) :- top_agg_bind(c, ag1, v), top_agg_bind(c, ag2, v),
+.decl clause_uses_var(c: node, v: symbol)
+clause_uses_var(c, v) :- kind(c, "clause"), !in_test(c), kind(vn, "variable"), within(vn, c), text(vn, v).
+
+duplicate_aggregate_var(ag2, v) :- top_agg_bind(c, _, ag1, v), top_agg_bind(c, _, ag2, v),
     node(_, ag1, _, s1, _), node(_, ag2, _, s2, _), s2 > s1.
+split_agg_var(ag2, v) :- top_agg_bind(c, _, ag1, v), top_agg_bind(c, q2, ag2, v),
+    node(_, ag1, _, s1, _), node(_, ag2, _, s2, _), s2 > s1,
+    v2 = cat(v, "_2"), !clause_uses_var(c, v2)
+    => replace(q2, `$v2 = $ag2, $v = $v2`).
 
 .test aggregate_pitfalls_are_reported exactly
     .fixture "agg.rerail" ```

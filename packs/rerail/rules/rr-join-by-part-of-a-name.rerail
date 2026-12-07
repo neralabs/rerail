@@ -18,6 +18,7 @@
 
 .violation joined_by_part(at: node) code "RR107" "this relation is reached only through part of a name: each binding of the part scans all of it; split or index it once into a relation keyed by the part"
 .violation duplicate_split_dot(at: node) code "RR109" "this clause calls split_dot on the same variable twice: combine them into one split_dot(q, parent, leaf) call"
+    fix safe merge_split_dot "Combine duplicate `split_dot` calls into one"
 
 // ---- a clause's joins -------------------------------------------------------------------------------------------
 
@@ -93,6 +94,16 @@ joined_by_part(a) :- by_part(c, q, m), reads(c, a, q), reads(c, b, m), a != b, !
 // RR109: two distinct non-alternative `split_dot(q, ...)` atoms on the same variable q in one clause.
 duplicate_split_dot(a2) :- atom_in(c, a1, "split_dot"), atom_in(c, a2, "split_dot"), !alt(a1), !alt(a2),
     arg_var(c, a1, 0, q), arg_var(c, a2, 0, q), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s2 > s1.
+merge_split_dot(a2) :- atom_in(c, a1, "split_dot"), atom_in(c, a2, "split_dot"), !alt(a1), !alt(a2),
+    arg_var(c, a1, 0, q), arg_var(c, a2, 0, q), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s2 > s1,
+    field(a1, "arguments", l1), child(l1, qa, 0), child(l1, p1, 1), !kind(p1, "wildcard"), child(l1, w1, 2), kind(w1, "wildcard"),
+    field(a2, "arguments", l2), child(l2, w2, 1), kind(w2, "wildcard"), child(l2, r2, 2), !kind(r2, "wildcard")
+    => replace(a1, `split_dot($qa, $p1, $r2)`), delete(a2).
+merge_split_dot(a2) :- atom_in(c, a1, "split_dot"), atom_in(c, a2, "split_dot"), !alt(a1), !alt(a2),
+    arg_var(c, a1, 0, q), arg_var(c, a2, 0, q), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s2 > s1,
+    field(a1, "arguments", l1), child(l1, qa, 0), child(l1, w1, 1), kind(w1, "wildcard"), child(l1, r1, 2), !kind(r1, "wildcard"),
+    field(a2, "arguments", l2), child(l2, p2, 1), !kind(p2, "wildcard"), child(l2, w2, 2), kind(w2, "wildcard")
+    => replace(a1, `split_dot($qa, $p2, $r1)`), delete(a2).
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/slow-join.rerail" ```

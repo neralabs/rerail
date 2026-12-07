@@ -21,6 +21,7 @@
 .violation whole_file_regex(at: node) code "RR105" "a regex or substring scan over a file's whole text made a string: test the module's text in a matcher (its kind module, its regex beside it), or find the construct with the syntax relations"
 .violation whole_file_matcher_regex(at: node) code "RR106" "a capturing regex over the file's root node reads structure from text: match the construct's node (by kind, and a regex on its own short text) instead"
 .violation text_materialized_for_match(at: node) code "RR108" "text(n, s) materializes and interns a string only to test a non-capturing regex: match directly on the node or span with match(re, n) instead"
+    fix safe match_in_place "Match directly on the node or span without `text(...)`"
 
 .decl wf_in_test(x: node)
 wf_in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
@@ -110,6 +111,9 @@ wf_var_other_use(c, ta, ma, s) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, m
 
 text_materialized_for_match(ta) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, ma, s),
     !wf_var_other_use(c, ta, ma, s).
+match_in_place(ta) :- wf_text_bind(c, ta, sp, s), wf_plain_match(c, ma, s), kind(ma, "atom"),
+    field(ma, "arguments", al), child(al, sarg, 1), !wf_var_other_use(c, ta, ma, s)
+    => delete(ta), replace(sarg, `$sp`).
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/whole-file-bad.rerail" ```

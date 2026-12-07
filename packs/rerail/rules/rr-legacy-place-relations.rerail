@@ -41,17 +41,43 @@ lpr_engine_only("token_before", "node_to_token_before(n, t) or token_previous(t,
 lpr_engine_only("token_after", "node_to_token_after(n, t) or token_next(t, x)").
 lpr_engine_only("end_point", "node_to_end_position(n, p)").
 
+.decl lpr_exact_rename(rel: symbol, new_name: symbol)
+lpr_exact_rename("source", "document_source").
+lpr_exact_rename("first_token", "node_to_first_token").
+lpr_exact_rename("last_token", "node_to_last_token").
+lpr_exact_rename("end_point", "node_to_end_position").
+
+.decl lpr_node_rename(rel: symbol, new_name: symbol)
+lpr_node_rename("line", "node_line_number").
+lpr_node_rename("end_line", "node_end_line_number").
+lpr_node_rename("col", "node_start_column").
+lpr_node_rename("token_before", "node_to_token_before").
+lpr_node_rename("token_after", "node_to_token_after").
+
 .violation REMOVED_LINE_RELATION(at: node, rel: symbol) code "RR403"
     "`{rel}` was removed in Rerail 0.3.0: use `document_line(d, l)` or `document_line_by_number(d, k, l)` with `line_number(l, k)` and `line_text(l, s)`."
+    fix to_document_line "Replace `{rel}` with `document_line` or `document_line_by_number`"
 REMOVED_LINE_RELATION(a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
     !lpr_tested(a), field(a, "relation", rn), text(rn, rel), lpr_removed_line(rel),
     docof(a, d), !lpr_local_decl(d, rel).
+to_document_line(a, _) :- field(a, "arguments", al), child(al, da, 0), child(al, ka, 1), kind(ka, "wildcard"),
+    child(al, la, 2) => replace(a, `document_line($da, $la)`).
+to_document_line(a, _) :- field(a, "relation", rn), field(a, "arguments", al), child(al, ka, 1),
+    !kind(ka, "wildcard") => replace(rn, `document_line_by_number`).
 
 .violation UNTYPED_PLACE_RELATION(at: node, rel: symbol, replacement: symbol) code "RR404"
     "`{rel}` is an untyped engine read refused in Rerail 0.3.0 (decision 0724): replace it with {replacement}."
+    fix safe rename_exact "Replace `{rel}` with its 0.3.0 typed relation"
+    fix rename_node "Replace `{rel}` with the node-typed 0.3.0 relation"
 UNTYPED_PLACE_RELATION(a, rel, replacement) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
     !lpr_tested(a), field(a, "relation", rn), text(rn, rel), lpr_engine_only(rel, replacement),
     docof(a, d), !lpr_local_decl(d, rel).
+rename_exact(a, rel, _) :- lpr_exact_rename(rel, nn), field(a, "relation", rn) => replace(rn, `$nn`).
+rename_exact(a, "src_line", _) :- field(a, "arguments", al), child(al, da, 0), child(al, ka, 1),
+    kind(ka, "wildcard"), child(al, la, 2) => replace(a, `document_line($da, $la)`).
+rename_exact(a, "src_line", _) :- field(a, "relation", rn), field(a, "arguments", al), child(al, ka, 1),
+    !kind(ka, "wildcard") => replace(rn, `document_line_by_number`).
+rename_node(a, rel, _) :- lpr_node_rename(rel, nn), field(a, "relation", rn) => replace(rn, `$nn`).
 
 .test removed_and_untyped_place_relations_are_caught exactly
     .fixture "packs/example/rules/old-lines.rerail" ```

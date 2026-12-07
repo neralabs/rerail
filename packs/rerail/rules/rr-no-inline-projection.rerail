@@ -14,6 +14,7 @@
 
 .violation missing_no_inline_projection(at: node, rel: symbol) code "RR506"
     "{rel} is a shared projection helper missing `no_inline`: add `no_inline` to its .decl so callers probe the deduplicated projection instead of re-scanning the wider relation"
+    fix safe add_no_inline "Add `no_inline` to `{rel}`"
 .violation wide_wildcard_probe(at: node, rel: symbol) code "RR507"
     "Probing staged/cross_file relation {rel} with multiple wildcards scans wide tuples: project the queried columns into a `no_inline` helper first"
 .violation repeated_doc_path_join(at: node, p: symbol) code "RR508"
@@ -86,6 +87,7 @@ read_twice(d, r) :- reader_clause(d, r, c1), reader_clause(d, r, c2), c1 != c2.
 missing_no_inline_projection(dc, r) :- single_proj_rel(d, r, dc, src, an),
     (an >= 3 ; wide_rel(d, src) ; wide_rel(d, r)),
     (read_twice(d, r) ; wide_rel(d, r)).
+add_no_inline(dc, _) :- field(dc, "columns", cl) => insert_after(cl, ` no_inline`).
 
 // ---- RR507: multi-wildcard probe on staged/cross_file relation -------------------------------------------------
 

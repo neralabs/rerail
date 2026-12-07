@@ -16,6 +16,7 @@
 // RR102 also flags a deliberate second character; write it as `@substr(n, 1, 1)` only with a comment saying so, or
 // suppress the finding there.
 .violation substr_from_one(at: node) code "RR102" "@substr counts from 0: a start of 1 is the second character (SQL's substr(s, 1, n) is @substr(s, 0, n))"
+    fix zero_based_start "Change start index from `1` to `0`"
 .violation substr_after_length(at: node) code "RR103" "@substr counts from 0, so this skips one character past the prefix h; for the text after h write t = cat(h, x), and for one after h and a separator t = cat(h, \"/\", x)"
 .violation substr_two_arguments(at: node) code "RR104" "@substr takes three arguments (a text, a start counted from 0, a length)"
 .violation substr_prefix_cut(at: node) code "RR111" "slicing after a prefix with @substr(t, @strlen(h), ...) allocates substrings: write t = cat(h, rest) instead"
@@ -37,6 +38,7 @@ one(n) :- node(_, n, "number", _, _), text(n, "1").
 length_call(n) :- node(_, n, "functor_call", _, _), field(n, "function", f), (text(f, "length") ; text(f, "strlen")).
 
 substr_from_one(c) :- substr_arg(c, a, 1), one(a).
+zero_based_start(c) :- substr_arg(c, a, 1), one(a) => replace(a, `0`).
 
 substr_after_length(c) :- substr_arg(c, a, 1), node(_, a, "binary_expression", _, _), field(a, "left", x), length_call(x),
     op(a, "+"), field(a, "right", y), one(y).

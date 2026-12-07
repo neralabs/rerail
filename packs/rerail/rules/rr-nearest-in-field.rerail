@@ -12,8 +12,10 @@
 
 .violation use_nearest_in_field(at: node, fld: symbol) code "RR502"
     "Combine nearest(...) with field(..., \"{fld}\", p) and within(n, p) into nearest_in_field(n, a, kind_set, \"{fld}\") to avoid redundant subtree checks"
+    fix safe to_nearest_in_field "Replace with `nearest_in_field(..., \"{fld}\")`"
 .violation use_nearest_four_arg(at: node) code "RR503"
     "Combine nearest(n, a, kind_set) with child(a, p, _) and within(n, p) into four-argument nearest(n, a, kind_set, p)"
+    fix safe to_nearest_four "Replace with four-argument `nearest(n, a, kind_set, p)`"
 
 .decl in_test(x: node)
 in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
@@ -36,14 +38,53 @@ atom_str(a, i, s) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i)
     match("\"(?<s>[^\"]*)\"", raw).
 
 // RR502a: nearest(n, a, S) + field(a, "F", p) + within(n, p)
-use_nearest_in_field(nr, fld) :- pos_atom(c, nr, "nearest"), atom_var(nr, 0, n), atom_var(nr, 1, a),
+.decl nif_match_a(c: node, nr: node, fa: node, wa: node, fld: symbol, p: symbol)
+nif_match_a(c, nr, fa, wa, fld, p) :- pos_atom(c, nr, "nearest"), !has_arg3(nr), atom_var(nr, 0, n), atom_var(nr, 1, a),
     pos_atom(c, fa, "field"), atom_var(fa, 0, a), atom_str(fa, 1, fld), atom_var(fa, 2, p),
     pos_atom(c, wa, "within"), atom_var(wa, 0, n), atom_var(wa, 1, p), n != p, a != p.
 
 // RR502b: nearest(n, a, S, p) + field(a, "F", p)
-use_nearest_in_field(nr, fld) :- pos_atom(c, nr, "nearest"), atom_var(nr, 0, n), atom_var(nr, 1, a),
+.decl nif_match_b(c: node, nr: node, fa: node, fld: symbol, p: symbol)
+nif_match_b(c, nr, fa, fld, p) :- pos_atom(c, nr, "nearest"), atom_var(nr, 0, n), atom_var(nr, 1, a),
     atom_var(nr, 3, p),
     pos_atom(c, fa, "field"), atom_var(fa, 0, a), atom_str(fa, 1, fld), atom_var(fa, 2, p), n != p, a != p.
+
+// p_used_outside_a(c, fa, wa, p): variable p appears in clause c outside fa and wa.
+.decl p_used_outside_a(c: node, fa: node, wa: node, p: symbol)
+p_used_outside_a(c, fa, wa, p) :- nif_match_a(c, _, fa, wa, _, p),
+    kind(v, "variable"), within(v, c), text(v, p), !within(v, fa), !within(v, wa).
+
+// p_used_outside_b(c, nr, fa, p): variable p appears in clause c outside nr and fa.
+.decl p_used_outside_b(c: node, nr: node, fa: node, p: symbol)
+p_used_outside_b(c, nr, fa, p) :- nif_match_b(c, nr, fa, _, p),
+    kind(v, "variable"), within(v, c), text(v, p), !within(v, nr), !within(v, fa).
+
+use_nearest_in_field(nr, fld) :- nif_match_a(_, nr, _, _, fld, _).
+use_nearest_in_field(nr, fld) :- nif_match_b(_, nr, _, fld, _).
+
+// adj_last(fa, wa): fa and wa are the last two adjacent atoms of a conjunction, where `delete(fa), delete(wa)`
+// would both claim the comma between them.
+.decl adj_last(a: node, b: node)
+adj_last(a, b) :- next_sibling(a, b), !next_sibling(b, _).
+
+to_nearest_in_field(nr, fld) :- nif_match_a(c, nr, fa, wa, fld, p), !p_used_outside_a(c, fa, wa, p),
+    !adj_last(fa, wa), !adj_last(wa, fa),
+    field(nr, "arguments", al), child(al, na, 0), child(al, aa, 1), child(al, sa, 2),
+    field(fa, "arguments", fal), child(fal, fstr, 1)
+    => replace(nr, `nearest_in_field($na, $aa, $sa, $fstr)`), delete(fa), delete(wa).
+to_nearest_in_field(nr, fld) :- nif_match_a(c, nr, fa, wa, fld, p),
+    (p_used_outside_a(c, fa, wa, p) ; adj_last(fa, wa) ; adj_last(wa, fa)),
+    field(nr, "arguments", al), child(al, na, 0), child(al, aa, 1), child(al, sa, 2),
+    field(fa, "arguments", fal), child(fal, fstr, 1)
+    => replace(nr, `nearest_in_field($na, $aa, $sa, $fstr)`), delete(wa).
+to_nearest_in_field(nr, fld) :- nif_match_b(c, nr, fa, fld, p), !p_used_outside_b(c, nr, fa, p),
+    field(nr, "arguments", al), child(al, na, 0), child(al, aa, 1), child(al, sa, 2),
+    field(fa, "arguments", fal), child(fal, fstr, 1)
+    => replace(nr, `nearest_in_field($na, $aa, $sa, $fstr)`), delete(fa).
+to_nearest_in_field(nr, fld) :- nif_match_b(c, nr, fa, fld, p), p_used_outside_b(c, nr, fa, p),
+    field(nr, "arguments", al), child(al, na, 0), child(al, aa, 1), child(al, sa, 2),
+    field(fa, "arguments", fal), child(fal, fstr, 1)
+    => replace(nr, `nearest_in_field($na, $aa, $sa, $fstr)`).
 
 // RR503: nearest(n, a, S) [3-arg] + child(a, p, _) + within(n, p)
 .decl has_arg3(a: node)
@@ -52,6 +93,12 @@ has_arg3(a) :- kind(a, "atom"), field(a, "arguments", al), child(al, _, 3).
 use_nearest_four_arg(nr) :- pos_atom(c, nr, "nearest"), !has_arg3(nr), atom_var(nr, 0, n), atom_var(nr, 1, a),
     pos_atom(c, ch, "child"), atom_var(ch, 0, a), atom_var(ch, 1, p),
     pos_atom(c, wa, "within"), atom_var(wa, 0, n), atom_var(wa, 1, p), n != p, a != p.
+to_nearest_four(nr) :- pos_atom(c, nr, "nearest"), !has_arg3(nr), atom_var(nr, 0, n), atom_var(nr, 1, a),
+    pos_atom(c, ch, "child"), atom_var(ch, 0, a), atom_var(ch, 1, p),
+    pos_atom(c, wa, "within"), atom_var(wa, 0, n), atom_var(wa, 1, p), n != p, a != p,
+    field(nr, "arguments", al), child(al, na, 0), child(al, aa, 1), child(al, sa, 2),
+    field(wa, "arguments", wal), child(wal, pa, 1)
+    => replace(nr, `nearest($na, $aa, $sa, $pa)`), delete(wa).
 
 .test nearest_with_field_and_child_is_reported exactly
     .fixture "nif.rerail" ```

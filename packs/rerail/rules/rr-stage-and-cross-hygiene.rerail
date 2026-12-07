@@ -12,8 +12,10 @@
 
 .violation redundant_staged(at: node, rel: symbol) code "RR515"
     "{rel} is marked `staged` but no per-file rule in this policy reads it: drop `staged` to avoid unnecessary staging overhead"
+    fix safe drop_staged "Remove redundant `staged` modifier"
 .violation dual_staged_read(at: node, rel: symbol) code "RR516"
     "{rel} is read by both staged/cross_file and per-file rules without `staged`: mark it `staged` (if place-free) so it is computed once"
+    fix add_staged "Add `staged` modifier to `{rel}`"
 .violation unused_doc_in_cross_file(at: node, rel: symbol, i: number) code "RR517"
     "cross_file relation {rel} declares a `doc` column at position {i} that every reader discards with `_`: drop the `doc` column"
 .violation tagged_union_relation(at: node, rel: symbol, i: number) code "RR518"
@@ -65,6 +67,7 @@ read_by_cross(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c,
 
 redundant_staged(dc, r) :- has_policy(d), decl_node(d, r, dc), decl_mod(d, r, "staged"),
     read_by_cross(d, r), !read_by_per_file(d, r).
+drop_staged(dc, _) :- field(dc, "modifier", m), text(m, "staged") => delete(m).
 
 // ---- RR516: unstaged non-place relation read by both cross/staged and per-file rules ---------------------------
 
@@ -76,6 +79,7 @@ has_place_col(d, r) :- decl_col(d, r, _, ty), place_type(ty).
 
 dual_staged_read(dc, r) :- decl_node(d, r, dc), !is_cross_or_staged(d, r), has_rule_body(d, r),
     !has_place_col(d, r), read_by_cross(d, r), read_by_per_file(d, r).
+add_staged(dc, _) :- field(dc, "columns", cl) => insert_after(cl, ` staged`).
 
 // ---- RR517: cross_file (non-staged) relation with `doc` column discarded by every reader in the file -----------
 

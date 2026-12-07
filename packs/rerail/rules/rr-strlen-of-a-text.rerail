@@ -11,9 +11,13 @@
 //   w(n) :- line(n), text(n, t), match("#.*", t), strlen(t) > 3.   fine: match reads t too
 
 .violation strlen_of_text(at: node) code "RR102" "this text is made only for strlen: @text_len counts it in the source, making no text"
+    fix safe use_text_len "Replace `text` and `strlen` with `@text_len`"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
 
 .decl var_use(c: node, s: symbol, v: node)              // v is a use of the variable s in the clause c
-var_use(c, s, v) :- kind(c, "clause"), within(v, c), kind(v, "variable"), name(v, s).
+var_use(c, s, v) :- kind(c, "clause"), !in_test(c), within(v, c), kind(v, "variable"), name(v, s).
 .decl text_bound(c: node, a: node, s: symbol, v: node)  // the atom a is `text(_, s)` in c; v is its s
 text_bound(c, a, s, v) :- kind(a, "atom"), field(a, "relation", r), name(r, "text"), field(a, "arguments", l),
     child(l, v, 1), var_use(c, s, v).
@@ -28,6 +32,10 @@ read_else(c, s) :- var_use(c, s, v), !measured(v), !text_arg(v).
 texts_twice(c, s) :- text_bound(c, a, s, _), text_bound(c, b, s, _), a != b.
 strlen_of_text(a) :- text_bound(c, a, s, _), var_use(c, s, m), measured(m), !read_else(c, s),
     !texts_twice(c, s).
+use_text_len(a) :- text_bound(c, a, s, _), field(a, "arguments", al), child(al, narg, 0),
+    kind(k, "call"), within(k, c), field(k, "function", f), name(f, "strlen"),
+    field(k, "arguments", kal), child(kal, m, 0), var_use(c, s, m), !read_else(c, s), !texts_twice(c, s)
+    => delete(a), replace(k, `@text_len($narg)`).
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/strlen-bad.rerail" ```

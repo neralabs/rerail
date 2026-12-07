@@ -13,6 +13,7 @@
 
 .violation bad_violation_template(at: node, ph: symbol) code "RR521"
     "Unescaped {{{ph}}} in .violation message is not a declared column or valid accessor: escape literal braces as double braces or declare the column"
+    fix escape_braces "Escape literal `{{{ph}}}` as double braces"
 .violation guest_node_as_violation_place(at: node, vrel: symbol, v: symbol) code "RR522"
     "Violation {vrel} reports node {v} from an embedded parsed() guest tree directly: map {v} back to its host node via guest_of(...) instead"
 
@@ -46,6 +47,10 @@ valid_placeholder(vd, ph) :- msg_placeholder(vd, _, ph),
     viol_col(vd, col).
 
 bad_violation_template(msg, ph) :- msg_placeholder(vd, msg, ph), !valid_placeholder(vd, ph).
+escape_braces(msg, ph) :- kind(msg, "string"),
+    node_regex_match("\\{\\{|\\}\\}|\\{[^{}]*\\}", msg, br),
+    match_text(br, btxt), btxt = cat("{", ph, "}")
+    => replace(br, `{{$ph}}`).
 
 // ---- RR522: guest node from parsed(...) reported directly as a violation place ---------------------------------
 

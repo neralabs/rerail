@@ -23,13 +23,17 @@ rgr_removed_name("doc_root").
 
 .violation REMOVED_GUEST_RELATION(at: node, rel: symbol) code "RR401"
     "`{rel}` was removed in Rerail 0.3.0 (decision 0431): use `parsed(at, grammar, root)` for embedded code, `guest_of(n, s)` / `guest_place(n, s, l, c)` for string-parsed guests, and `doc_grammar(d, g)` for a file's grammar."
+    fix to_doc_grammar "Replace `doc_role` with `doc_grammar`"
 REMOVED_GUEST_RELATION(a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
     !rgr_tested(a), field(a, "relation", rn), text(rn, rel), rgr_removed_name(rel),
     docof(a, d), !rgr_local_decl(d, rel).
+to_doc_grammar(a, "doc_role") :- field(a, "relation", rn) => replace(rn, `doc_grammar`).
 
 .violation REMOVED_GUESTS_DIRECTIVE(at: node) code "RR402"
     "`.guests` was removed in Rerail 0.3.0 (decision 0431): remove this directive; rules only inspect guests when they query `parsed` or `sub_tape`."
+    fix safe remove_guests "Remove retired `.guests` directive"
 REMOVED_GUESTS_DIRECTIVE(s) :- kind(s, "setting"), !rgr_tested(s), text(s, t), match("\\s*\\.guests\\b.*", t).
+remove_guests(s) => delete(s).
 
 .test removed_guest_relations_and_directive_are_caught exactly
     .fixture "packs/example/rules/old-vue.rerail" ```

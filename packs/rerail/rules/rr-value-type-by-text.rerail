@@ -10,6 +10,7 @@
 
 .violation value_type_by_text(at: node, prod: symbol) code "RR520"
     "Joining {prod}(n, v) with value_type(v, t) conflates literals that share text (like \"12\" and 12): use value_type_of(n, t) or static_value_type_of(n, t) instead"
+    fix safe to_value_type_of "Replace with `value_type_of` or `static_value_type_of`"
 
 .decl in_test(x: node)
 in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
@@ -21,8 +22,27 @@ clause_atom(c, a, r) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kin
 .decl atom_var(a: node, i: number, x: symbol)
 atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
 
+.decl v_used_elsewhere(c: node, va: node, vt: node, v: symbol)
+v_used_elsewhere(c, va, vt, v) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    kind(uv, "variable"), within(uv, c), text(uv, v), !within(uv, va), !within(uv, vt).
+
 value_type_by_text(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
     atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v).
+to_value_type_of(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    !v_used_elsewhere(c, va, vt, v),
+    field(va, "arguments", val), child(val, na, 0),
+    field(vt, "arguments", vtl), child(vtl, ta, 1),
+    trel = cat(prod, "_type_of")
+    => delete(va), replace(vt, `$trel($na, $ta)`).
+to_value_type_of(vt, prod) :- clause_atom(c, va, prod), (prod = "value" ; prod = "static_value"),
+    atom_var(va, 1, v), clause_atom(c, vt, "value_type"), atom_var(vt, 0, v),
+    v_used_elsewhere(c, va, vt, v),
+    field(va, "arguments", val), child(val, na, 0),
+    field(vt, "arguments", vtl), child(vtl, ta, 1),
+    trel = cat(prod, "_type_of")
+    => replace(vt, `$trel($na, $ta)`).
 
 .test value_type_by_text_is_reported exactly
     .fixture "vtype.rerail" ```

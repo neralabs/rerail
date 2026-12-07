@@ -41,10 +41,12 @@
 
 .violation subtree_walk(at: node, d: symbol, a: symbol, ar: symbol, x: symbol, dr: symbol) code "RR301"
     "within({d}, {a}) is walked from {a}'s subtree when {ar} gives {a} with {x} and {dr} gives {d} with {x}: start from {d}'s ancestors. After the rule: `.shape within bound {d}` and `.shape {ar} bound {a}, {x}`"
+    fix add_shape_hint "Add `.shape` directives below this clause"
 .violation walked_from_seed(at: node, rel: symbol, s: symbol) code "RR302"
     "{rel} is walked from every {s} (nodes of some kinds, a share of the whole tree), and each of its readers gives the start by a narrower atom: walk it from the readers' starts instead, a relation of the start and each step, seeded as the readers are"
 .violation rare_within_common(at: node, d: symbol, a: symbol, rk: symbol, ck: symbol) code "RR305"
     "within({d}, {a}) walks every {ck} subtree looking for rare {rk} nodes: add `.shape within bound {d}` or walk up with `nearest({d}, {a}, ...)` instead"
+    fix add_rare_shape "Add `.shape within bound {d}` below this clause"
 
 // ---- clauses and their atoms -----------------------------------------------------------------------------------
 
@@ -92,6 +94,9 @@ subtree_walk(w, d, a, ar, x, dr) :- pos_atom(c, w, "within"), atom_var(w, d, 0),
     pos_atom(c, ka, ar), ka != w, atom_var(ka, a, _), atom_var(ka, x, _), x != a, x != d,
     pos_atom(c, kd, dr), kd != w, kd != ka, atom_var(kd, d, _), atom_var(kd, x, _), name_var(c, x),
     !shaped(c, "within", d).
+add_shape_hint(w, d, a, ar, x, _) :- pos_atom(c, w, "within"),
+    hint = cat(".shape within bound ", d, "\n.shape ", ar, " bound ", a, ", ", x)
+    => insert_after(c, `$hint`).
 // name_var(c, x): clause c's x is a name: a node's text (`text(n, x)`), or a column this file declares a symbol.
 .decl name_var(c: node, x: symbol)
 name_var(c, x) :- pos_atom(c, a, "text"), atom_var(a, x, 1).
@@ -115,6 +120,8 @@ rare_within_common(w, d, a, rk, ck) :- pos_atom(c, w, "within"), atom_var(w, d, 
     pos_atom(c, kd, "kind"), atom_var(kd, d, 0), atom_str(kd, rk, 1), rare_kind(rk),
     pos_atom(c, ka, "kind"), atom_var(ka, a, 0), atom_str(ka, ck, 1), common_container_kind(ck),
     !shaped(c, "within", d).
+add_rare_shape(w, d, _, _, _) :- pos_atom(c, w, "within")
+    => insert_after(c, `.shape within bound $d`).
 
 // ---- RR302 -----------------------------------------------------------------------------------------------------
 
