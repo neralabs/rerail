@@ -60,7 +60,9 @@ def load_seeds(extra=None):
         digest = hashlib.sha256(data).hexdigest()
         corpus[dialect].setdefault(digest, (origin, data))
 
-    for line in CATALOG.read_text().splitlines():
+    for line in CATALOG.read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
         entry = json.loads(line)
         if "file" in entry:
             path = entry["file"]
@@ -68,7 +70,7 @@ def load_seeds(extra=None):
         else:
             add(entry["dialect"], entry["origin"], entry["text"].encode())
     if REGRESSIONS.is_file():
-        for line in REGRESSIONS.read_text(encoding="utf-8").splitlines():
+        for line in REGRESSIONS.read_text(encoding="utf-8").split("\n"):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue

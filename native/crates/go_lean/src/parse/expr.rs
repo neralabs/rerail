@@ -532,7 +532,7 @@ impl<'a> P<'a> {
                 }
                 T::Name => typed |= matches!(t.word, w::MAP | w::CHAN | w::FUNC | w::STRUCT | w::INTERFACE),
                 T::LtMinus => typed = true,
-                T::Eof => return false,
+                T::DotDotDot | T::Eof => return false,
                 _ => {}
             }
             j += 1;

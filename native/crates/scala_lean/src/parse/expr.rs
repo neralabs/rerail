@@ -399,7 +399,7 @@ impl P<'_> {
                 return self.refuse();
             }
             if matches!(nx.kind, T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
-                if nx.kind == T::RBrace && (nx.nl || self.right_operand) {
+                if nx.kind == T::RBrace {
                     return self.refuse();
                 }
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
@@ -1008,7 +1008,12 @@ impl P<'_> {
                     }
                     Some(Ext::Outdent | Ext::CommaOutdent) if region == Region::Indent => return Ok(()),
                     Some(_) => return p.refuse(),
-                    None => {}
+                    None => match p.peek() {
+                        T::Semi => {}
+                        T::RBrace | T::Eof => return Ok(()),
+                        _ if p.is_word(w::CASE) && !matches!(p.word_at(1), w::CLASS | w::OBJECT) => return Ok(()),
+                        _ => return p.refuse(),
+                    },
                 }
             }
         })

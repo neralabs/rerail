@@ -114,7 +114,11 @@ impl<'a> P<'a> {
                     }
                 }
                 code => {
-                    // A modifier, where a declaration follows.
+                    // A modifier, where a declaration follows; `external@t` is a label, not a
+                    // modifier followed by an annotation.
+                    if next.kind == T::At && next.start == t.end {
+                        return None;
+                    }
                     modifier(code)?;
                     k += 1;
                     continue;
@@ -262,7 +266,7 @@ impl<'a> P<'a> {
             if t.kind == T::Name && !t.tick && modifier(t.word).is_some() && (!params || matches!(t.word, w::VARARG | w::NOINLINE | w::CROSSINLINE)) {
                 // A modifier where a name, `val`/`var` or another modifier follows it.
                 let n = self.peek_at(k + 1);
-                if n.kind == T::Name || n.kind == T::At {
+                if n.kind == T::Name || (n.kind == T::At && n.start > t.end) {
                     k += 1;
                     continue;
                 }
@@ -275,6 +279,9 @@ impl<'a> P<'a> {
 
     /// `annotation`.
     pub(super) fn annotation_node(&mut self) -> R<()> {
+        if !self.adjacent(0) {
+            return self.refuse();
+        }
         let n = self.open(K::Annotation);
         self.tk(K::TAt)?;
         let t = self.tok();
@@ -706,21 +713,26 @@ impl<'a> P<'a> {
             && let Some(end) = self.receiver_end(false) {
                 self.receiver(end)?;
             }
+        let has_type = !matches!(self.peek(), T::LParen | T::LBracket) && self.kind_at(1) == T::Colon;
         if matches!(self.peek(), T::LParen | T::LBracket) {
             self.multi_variable_declaration()?;
         } else {
             self.variable_declaration()?;
         }
+        let mut has_tail = has_type;
         if self.is_word(w::WHERE) && !self.ended() {
+            has_tail = true;
             self.type_constraints()?;
         }
         self.cx.by = true;
         let by = self.is_word(w::BY) && !self.ended();
         self.cx.by = false;
         if self.peek() == T::Eq && !self.ended() {
+            has_tail = true;
             self.tk(K::TEq)?;
             self.expression()?;
         } else if by {
+            has_tail = true;
             let n = self.open(K::PropertyDelegate);
             self.tk(K::TBy)?;
             self.expression()?;
@@ -729,6 +741,7 @@ impl<'a> P<'a> {
         // Accessors on the same line.
         if !self.ended()
             && let Some((d @ (Decl::Getter | Decl::Setter), k)) = self.declaration_ahead(true) {
+                has_tail = true;
                 let first = d;
                 let n = self.open(if d == Decl::Getter { K::Getter } else { K::Setter });
                 if k > 0 {
@@ -747,6 +760,12 @@ impl<'a> P<'a> {
                             self.close(n);
                         }
             }
+        // In tree-sitter-kotlin, `property_declaration` makes `.` after `receiver_type` optional,
+        // so a bare `val receiver.b\n\npacik` (no `: Type`, `=`, `by`, or accessor) parses
+        // `receiver.b` as the receiver type and the next line's identifier as the property name.
+        if !has_tail && self.peek() != T::Semi && (self.is_ident() || matches!(self.peek(), T::LParen | T::LBracket)) {
+            return self.refuse();
+        }
         Ok(())
     }
 

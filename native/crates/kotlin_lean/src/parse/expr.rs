@@ -318,14 +318,23 @@ impl<'a> P<'a> {
             T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang => {
                 let n = self.open(K::PrefixExpression);
                 self.tk(punct(t.kind).expect("an operator"))?;
-                self.expr(prec::PREFIX)?;
+                self.prefix_depth += 1;
+                let r = self.expr(prec::PREFIX);
+                let deep = self.prefix_depth >= 4;
+                self.prefix_depth -= 1;
+                r?;
                 self.close(n);
+                // Deep prefix chains before `<` (`+++...+++A<v`) hit tree-sitter-kotlin's GLR
+                // stack/version limit on `<` and keep `<` inside the prefix expression.
+                if deep && self.peek() == T::Lt {
+                    return self.refuse();
+                }
                 Ok(())
             }
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
-                if self.peek() == T::At {
+                if self.peek() == T::At || self.tok().nl {
                     return self.refuse();
                 }
                 self.expr(0)?;
@@ -592,10 +601,20 @@ impl<'a> P<'a> {
                 w::DATA if self.is_word_at(1, w::OBJECT) => self.object_literal(),
                 w::FUN => self.anonymous_function(),
                 w::SUSPEND if self.is_word_at(1, w::FUN) => self.anonymous_function(),
-                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => self.callable_reference(),
+                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => {
+                    if !self.is_word_at(2, w::CLASS) {
+                        return self.refuse();
+                    }
+                    self.callable_reference()
+                }
                 _ => self.simple_identifier().map(|_| ()),
             },
-            T::Name if self.kind_at(1) == T::ColonColon => self.callable_reference(),
+            T::Name if self.kind_at(1) == T::ColonColon => {
+                if !self.is_word_at(2, w::CLASS) {
+                    return self.refuse();
+                }
+                self.callable_reference()
+            }
             T::Name => self.simple_identifier().map(|_| ()),
             _ => self.refuse(),
         }
