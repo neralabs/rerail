@@ -2244,7 +2244,11 @@ function walkPath(walk: SourceWalk, absolute: string): string {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   if (!absolute.startsWith(prefix)) return sessionPath(root, absolute);
   const below = absolute.slice(prefix.length);
-  return sep === "/" ? below : below.replaceAll(sep, "/");
+  return ownString(sep === "/" ? below : below.replaceAll(sep, "/"));
+}
+/** Copy the text without keeping the backing string of a V8 slice. A separator replacement with no matches does not copy. */
+function ownString(text: string): string {
+  return [text.slice(0, 1), text.slice(1)].join("");
 }
 /** `configuredPath` (as a tool names it) relative to the session folder `root`, `/`-separated; undefined for the folder itself or another drive. */
 function sessionRelativePath(root: string, configuredPath: string): string | undefined {
