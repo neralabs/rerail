@@ -25,13 +25,13 @@ ripgrep regular expression, with no look-ahead or look-behind.
 1. The run's folder is the absolute path this skill was started with: `$ARGUMENTS`. When it is empty, or
    `<folder>/plan.json` does not exist, write nothing and stop with: "No plan. For a local run, see 'Run
    release prep locally' in docs/release.md."
-2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stableMoved` (the stable release moved
-   since the last run), `stale`, `refusedPrevious` (the previous run's edits the plan step dropped, each with its path
-   and reason), and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder), `stable` (the
-   repository at the stable release's tag; empty when the plan step made none) and `trusted` (where the three scripts
-   run from). Unless `kind` is `incremental`, `entries` or `full`, write nothing and stop, naming the kind: a
-   `reproduce`, `needs-full`, `skip` or `foreign` run has no model step. An `entries` run is an incremental one that
-   also checks every entry since the stable release, before the Release pull request is merged.
+2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stale`, `refusedPrevious` (the
+   previous run's edits the plan step dropped, each with its path and reason), and `paths`: `workspace` (the work
+   tree, where you are), `out` (the run's folder), `stable` (the repository at the stable release's tag; empty when the
+   plan step made none) and `trusted` (where the three scripts run from).
+   Unless `kind` is `incremental`, `entries` or `full`, write nothing and stop, naming the kind: a `reproduce`,
+   `needs-full`, `skip` or `foreign` run has no model step. An `entries` run is an incremental one that also checks
+   every entry since the stable release, before the Release pull request is merged.
 3. `out` must not be inside `workspace`: files the run leaves inside the work tree would count as its edits. When it
    is, write nothing and stop.
 
@@ -144,8 +144,8 @@ Each agent writes its two files and answers in one line, `wrote <n> findings, <m
    - In an entry or PR batch, each entry (item `entry <n>`) or PR (`#<n>`) with neither a `not reached` finding nor
      one for every check: for an entry `true-for-upgrader`, `shipped-before`, `type`, `duplicate`,
      `internal-testing`, `wording` and `scrub`; for a PR `entry`, `earlier-entries` (its scan, item exactly
-     `#<n>: earlier-entries`), `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub` (`lead-impact` is not
-     required). An `entry-stale-<n>` agent's items are `stale <n>: <check>`, checked the same way (item `stale <n>`).
+     `#<n>: earlier-entries`), `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub`. An `entry-stale-<n>`
+     agent's items are `stale <n>: <check>`, checked the same way (item `stale <n>`).
    - In a PR batch, for each PR with no `not reached` finding, each bullet its `<out>/context/overlap/<n>.md` lists
      with no finding whose item is exactly `#<n>: earlier-entries <k>` (item `#<n>: earlier-entries <k>`): an item
      for bullet 1 is not one for bullet 10. Grep `^## [0-9]+\.` in that file: one heading `## <k>.` per bullet; a
@@ -179,13 +179,14 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 
 ## 5. Lead
 
-Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current lead,
-when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:` (a PR agent writes one only when
-the lead must change), when `stale` holds a `{ lead }`, when `stableMoved` is true, or on a full pass or an entries run.
-Give it the baseline path, its two answer files, the current lead verbatim (with none, the candidate lead verbatim,
-named as `<version>`'s lead, or `none`), and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead (a high-level summary: the release's one main idea and what it means for a
-user, never a list of its changes) to its edits file when it rewrites it, and no edit when it keeps it: apply that file
-as in step 4. Step 6's notes check counts its words.
+Every run that reaches this step writes and updates the lead in the same run, never as a separate step: start one
+`release-prep-lead`, `lead-release` (mode `release`, for the version released), once every other agent has answered
+and its edits are applied, so it reads the notes as this run leaves them. Give it the baseline path, its two answer
+files, the current lead verbatim (with none, the candidate lead verbatim, named as `<version>`'s lead, or `none`), and
+the pull requests in `prs`, the ones merged since the last run (`none` when it is empty). It checks the lead against
+every entry since stable, those pull requests' first, and writes the new lead (a high-level summary: the release's one
+main idea and what it means for a user, never a list of its changes) to its edits file when the lead must change, and
+no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its words.
 
 When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode
 `promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its edits the same
@@ -222,7 +223,7 @@ Write `<out>/status.md` from `baseline.md`, the files in `findings/`, the last n
 from memory. A number you write comes from a file: `plan.json` (`prs`, `entriesTotal`), a check's output, or the lines
 one Grep returned. Never a sum of your own across files: the overlap files list one entry under each pull request that
 touched it, so say "the earlier entries each pull request's overlap file lists", not a count. Read the findings with
-Grep: `"status":\s*"(needs-you|fixed)"` with the line after it (the evidence), `not reached` and `upgrader:`. For each
+Grep: `"status":\s*"(needs-you|fixed)"` with the line after it (the evidence), and `not reached`. For each
 checklist line, Grep the findings of the checks that cover it (the checklist or docs agent's on a full pass, else the PR
 agents' `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub`) for `"status":\s*"ok"` too, with the line after
 it. A `not-checked` or `not-applied` finding outweighs the finding it names. Write the sections `## Checklist status`,
@@ -237,12 +238,14 @@ counts as none: build the status afresh.
 - **Checklist status:** one line per checklist item, `- **<label>** done: <what was checked, and the evidence>` or
   `- **<label>** left: <what is left>`. An item is left when a check that covers it has a "not checked" or "not
   reached" finding, or an `ok` whose evidence is empty or names nothing checked; a missing answer is not a check. The
-  Scrub line is never done: it says the run covered internal ticket ids and old product names only, where it looked,
-  and that customer names, internal names and internal URLs are the merger's to check.
+  Scrub line is never done: it says the run covered old product names only, where it looked, and that customer names,
+  internal names and internal URLs are the merger's to check. It never mentions ticket ids: release prep does not
+  look for them.
 - **Needs you:** `- <file or location>: <what is wrong, and what you propose>`, for every `needs-you` finding, every
   stale edit dropped, every entry of `refusedPrevious` (its path and reason), every set still stale or refused after its
   second try, every refused path, and every check that failed or did not run. Keep a previous line that still holds;
-  remove one this run fixed. A scrub hit outside the editable files is named by location only: commit hash, PR number
+  remove one this run fixed, and every previous line that reports an internal ticket id: release prep no longer looks
+  for them. A scrub hit outside the editable files is named by location only: commit hash, PR number
   and field, or file and line. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
   What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or summed

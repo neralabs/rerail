@@ -677,7 +677,7 @@ describe("prsComplete", () => {
 
   it("is true when every pull request the plan step listed has a finding for each check and each overlapping entry", () => {
     expect(complete({})).toBe(true);
-    // lead-impact is not required; another batch's file, an entry batch's here, says nothing of the pull requests.
+    // Another batch's file, the lead's here, says nothing of the pull requests.
     expect(complete({ findings: [...done, file("lead.json", [finding("lead", "needs-you", "not checked: cut short")])] })).toBe(true);
   });
 
@@ -831,7 +831,7 @@ describe("release-prep subagents", () => {
     const sonnet = "us.anthropic.claude-sonnet-5-5";
     const expected = {
       "release-prep-lead": { model: "opus", maxTurns: 40 },
-      "release-prep-docs": { model: "opus", maxTurns: 80 },
+      "release-prep-docs": { model: "opus", maxTurns: 200 },
       "release-prep-entry": { model: sonnet, maxTurns: 100 },
       "release-prep-pr": { model: sonnet, maxTurns: 80 },
       "release-prep-checklist": { model: sonnet, maxTurns: 60 },
@@ -903,7 +903,15 @@ describe("release-prep subagents", () => {
     expect(skill).toContain("Unless `kind` is `incremental`, `entries` or `full`");
     expect(skill).toContain("- **Every entry** (`kind` is `full` or `entries`): the entries since stable in batches of up to six consecutive ones");
     expect(skill).toContain("- **Full pass** (`kind` is `full`): one `release-prep-docs`");
-    expect(skill).toContain("on a full pass or an entries run.");
+    expect(skill).toContain("Every run that reaches this step writes and updates the lead in the same run");
+  });
+
+  it("looks for no internal ticket id, and drops a previous status line that reports one", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("every previous line that reports an internal ticket id: release prep no longer looks");
+    for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-checklist.md"]) {
+      expect(readFileSync(join(agents, name), "utf8"), name).not.toContain("`TICKET` pattern");
+    }
   });
 
   it("has a pull request agent give a verdict on each earlier entry its overlap file lists, which the skill counts", () => {

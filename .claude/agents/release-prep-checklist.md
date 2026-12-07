@@ -53,14 +53,13 @@ Check only your item. Do what its text asks; for the items known today:
   `"private": true`, is not on npm: a `needs-you` finding naming it, never `ok`, saying its first publish is by hand
   (`docs/publishing-a-new-pack.md`) and whether its changesets have text, as once its first tag exists its notes are
   written against that tag.
-- **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: Grep
-  with its source, case-insensitive) and the old product name "Tempo" (case-sensitive, a whole word). For a range of
-  pull requests: each one's commit message (the top of `context/diffs/<sha>.diff`) and its title and body
-  (`context/prs/<N>.json`). For "tracked files": the work tree, changelogs included. A line that names "Tempo" as the example of a name to keep out
-  (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these agent files) is not a hit. Fix hits in
-  files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
-  Never quote the matched text. Customer names, internal names and internal URLs are outside your scope: say so in
-  the evidence.
+- **Scrub.** Covers only the old product name "Tempo" (case-sensitive, a whole word); internal ticket ids are not part
+  of it. For a range of pull requests: each one's commit message (the top of `context/diffs/<sha>.diff`) and its title
+  and body (`context/prs/<N>.json`). For "tracked files": the work tree, changelogs included. A line that names "Tempo"
+  as the example of a name to keep out (`CONTRIBUTING.md`, the pull request template, `release-version.mjs`, these
+  agent files) is not a hit. Fix hits in files you may edit. Report every other hit by location only: commit hash, or
+  PR number and field, or file and line. Never quote the matched text. Customer names, internal names and internal URLs
+  are outside your scope: say so in the evidence.
 - **Any other item.** Do what its text asks over the whole tree, the same way.
 
 Each finding names one thing you checked, and its `evidence` what you checked it with: the file and line, the
