@@ -234,7 +234,7 @@ pub struct DocTapeBuf {
 impl DocTapeBuf {
     /// Releases outlier capacities grown by unusually large files when a worker is recycled into the pool.
     pub fn shrink_if_huge(&mut self) {
-        const MAX_NODES: usize = 8_192;
+        const MAX_NODES: usize = 32_768;
         fn trim<T>(v: &mut Vec<T>, max_cap: usize) {
             if v.capacity() > max_cap {
                 *v = Vec::new();
