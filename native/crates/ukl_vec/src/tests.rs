@@ -1139,9 +1139,9 @@ fn run_block(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::
     out
 }
 
-/// A kernel launched in groups of 8 threads compiles for the 8 lanes they fill (`exec::lanes_filled`,
-/// `pressure::width_at`), at 8 lanes or fewer where filling all 32 it takes 32, and runs as interpreted: no lane's
-/// work done for the 24 lanes no thread has.
+/// A kernel launched in groups of 8 threads compiles for a SIMD group of 8 lanes (`exec::sg_lanes_for`,
+/// `pressure::width_for`), at 8 lanes or fewer where a group of 32 takes 32, and runs as interpreted: no lane's work
+/// done for the 24 lanes no thread has.
 #[test]
 fn a_kernel_launched_in_groups_of_8_compiles_for_8_lanes() {
     let (p, k) = kernel_of(concat!(
@@ -1152,18 +1152,18 @@ fn a_kernel_launched_in_groups_of_8_compiles_for_8_lanes() {
     let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
     let ps = super::pressure::of(&ssa);
     let files = super::pressure::Files::host();
-    assert_eq!(super::pressure::width(&ps, files), 32, "filling 32 lanes, the kernel takes 32");
-    assert!(super::pressure::width_at(&ps, files, 8) <= 8, "filling 8 lanes, at most 8");
+    assert_eq!(super::pressure::width(&ps, files), 32, "a SIMD group of 32 lanes, the kernel takes 32");
+    assert!(super::pressure::width_for(&ps, files, 8) <= 8, "a SIMD group of 8 lanes, at most 8");
     let want = run_block(&p, &k, super::run::Exec::Interpret, 8);
     assert_eq!(run_block(&p, &k, super::run::Exec::Ssa, 8), want, "the JIT's against the interpreter");
-    let c = k.cl_fill[3].get().expect("compiled for a fill of 8").as_ref().unwrap();
+    let c = k.cl_slot(8).get().expect("compiled for a SIMD group of 8").as_ref().unwrap();
     assert!(c.width <= 8 && !c.chunked, "compiled at {} lanes, chunked {}", c.width, c.chunked);
     assert!(k.cl.get().is_none(), "nothing compiled for 32 lanes");
 }
 
 /// A kernel whose callee shuffles, sums and ballots its SIMD group's lanes, launched in groups of 8 threads: compiled
-/// at the 8 lanes they fill (not the 32 a cross-lane callee took), its SIMD group one chunk, unchunked; each lane's
-/// as interpreted, a shuffle from a lane past the 8 (none runs there) included.
+/// at the SIMD group's 8 lanes (not the 32 a cross-lane callee took), one chunk, unchunked; each lane's as
+/// interpreted, a shuffle from a lane past the 8 (none runs there) included.
 #[test]
 fn a_cross_lane_callee_in_groups_of_8_runs_at_8_lanes() {
     let (p, k) = kernel_of_with(
@@ -1182,7 +1182,7 @@ fn a_cross_lane_callee_in_groups_of_8_runs_at_8_lanes() {
         assert_eq!(want[l as usize], x((l + 3) % 8) * 7 + sum + ballot, "lane {l}, interpreted");
     }
     assert_eq!(run_block(&p, &k, super::run::Exec::Ssa, 8), want, "the JIT's against the interpreter");
-    let c = k.cl_fill[3].get().expect("compiled for a fill of 8").as_ref().unwrap();
+    let c = k.cl_slot(8).get().expect("compiled for a SIMD group of 8").as_ref().unwrap();
     assert!(c.width == 8 && !c.chunked, "compiled at {} lanes, chunked {}", c.width, c.chunked);
 }
 
@@ -2199,14 +2199,21 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
         assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
     }
     let kl = super::vector::vectorize(&p, p.kernel("label_leaves").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
-    let rust = super::rs::kernel_for(&p, &kl, 8, Target::Wasm).unwrap_or_else(|e| panic!("label_leaves_wasm_w8: {}", e.0));
-    assert!(rust.contains(&format!("use {}::*;", Target::Wasm.prelude_module(8).unwrap())), "label_leaves_wasm_w8: not the library's prelude");
-    let at = format!("{}/../ukl_rust/src/label_leaves_wasm_w8.rs", env!("CARGO_MANIFEST_DIR"));
-    if std::env::var_os("UKL_RS_WRITE").is_some() {
-        std::fs::write(&at, &rust).unwrap();
+    for (t, w, file) in [
+        (Target::Sve2, 8, "label_leaves_sve2_w8"),
+        (Target::Avx2, 8, "label_leaves_avx2_w8"),
+        (Target::Avx512, 16, "label_leaves_avx512_w16"),
+        (Target::Wasm, 8, "label_leaves_wasm_w8"),
+    ] {
+        let rust = super::rs::kernel_for(&p, &kl, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
+        assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
+        let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &rust).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
     }
-    let kept = std::fs::read_to_string(&at).unwrap_or_default();
-    assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
 }
 
 /// Spike: `f16_parent`'s look-back kernel (no barrier) as Rust at 8 lanes, as checked in.
@@ -2619,7 +2626,7 @@ fn the_libraries_write_structures_by_value_and_constant_memory() {
 #[test]
 fn the_preludes_are_the_checked_in_ones() {
     use super::rs::Target;
-    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2, Target::Scalar].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
         let text = super::rs::prelude(t, w);
         let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
@@ -2676,7 +2683,10 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
         assert!(n >= at_least, "{n} atomics `{op}` where the kernel makes {at_least} in each function:\n{rust}");
     }
     // The store where some lanes run: of those lanes alone.
-    assert!(own.lines().any(|l| l.contains(".swap(") && l.contains("if b >> j & 1 != 0")), "no store of some lanes:\n{rust}");
+    assert!(
+        own.lines().any(|l| l.contains(".swap(") && (l.contains("if b >> j & 1 != 0") || l.contains("while b != 0"))),
+        "no store of some lanes:\n{rust}"
+    );
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("bsl_r(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }
@@ -3378,5 +3388,87 @@ fn a_row_each_lane_chooses_is_passed_in_lanes() {
         let rust = group_rust_at(pre, "LID0,     uint32_t, lid, ", body, 8).unwrap_or_else(|e| panic!("{e}"));
         let versions: Vec<&str> = rust.lines().filter(|l| l.contains(" fn b") && l.contains("_pr(")).collect();
         assert!(versions.iter().any(|l| l.contains("a1_0: uint32x4_t")), "no version of `pr` takes the row in lanes:\n{rust}");
+    }
+}
+
+/// Compiler hints for scatter/gather-bound kernels: `ukl_prefetch`, `ukl_lanes_all_equal` + `ukl_lanes_first`
+/// (chunk-local uniformity specialization without cross-chunk sync), and `UKL_UNROLL_2` / `UKL_UNROLL_4`
+/// (SSA loop unrolling for memory-level parallelism).
+#[test]
+fn compiler_hints_prefetch_uniform_and_unroll_lower_and_match_scalar() {
+    let src = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, hinted_gather,
+                  ROBUFFER, uint32_t, keys, "[64]",
+                  ROBUFFER, uint32_t, vals, "[64]",
+                  RWBUFFER, uint32_t, out,  "[64]",
+                  ARGS,     uint32_t, n,    ,
+                  LID0,     uint32_t, lid,  )
+{
+    uint32_t base = keys[lid];
+    uint32_t acc = 0u;
+    if (UKL_LIKELY(ukl_lanes_all_equal(base))) {
+        uint32_t ub = ukl_lanes_first(base);
+        for (uint32_t k = 0u; UKL_UNROLL_4(k < n); k++) {
+            ukl_prefetch(&vals[(ub + k) & 63u]);
+            acc += vals[(ub + k) & 63u] + k;
+        }
+    } else {
+        for (uint32_t k = 0u; UKL_UNROLL_2(k < n); k++) {
+            uint32_t idx = (base + k) & 63u;
+            ukl_prefetch(&vals[idx]);
+            acc += vals[idx] + k;
+        }
+    }
+    out[lid] = acc;
+}
+"#;
+    let s = super::source("/<test>/hinted_gather.uglykl", src, &[]).unwrap();
+    let t = super::c_tape(&s).unwrap();
+    let p = super::lower::lower(&s, &t).unwrap();
+    let k = super::vector::vectorize(&p, p.kernel("hinted_gather").unwrap()).unwrap();
+    let ssa = super::rsa::jit_ssa(&p, &k, super::exec::kept_inline()).unwrap();
+    assert!(!ssa.funcs[0].cross, "chunk-local hints must not force cross-lane chunking");
+
+    // Verify AOT Rust codegen emits `all_eq_r`, `prefetch_u`, `prefetch_w`, and unrolled loop bodies (AVX-512 w=16).
+    let rust = super::rsa::kernel_for(&p, &k, 16, super::rs::Target::Avx512).unwrap();
+    assert!(rust.contains("all_eq_r("), "missing chunk-local `all_eq_r`:\n{rust}");
+    assert!(rust.contains("prefetch_u("), "missing uniform `prefetch_u`:\n{rust}");
+    assert!(rust.contains("prefetch_w("), "missing varying `prefetch_w`:\n{rust}");
+    assert!(rust.matches("prefetch_u(").count() >= 4, "UKL_UNROLL_4 should unroll uniform loop 4x:\n{rust}");
+    assert!(rust.matches("prefetch_w(").count() >= 2, "UKL_UNROLL_2 should unroll varying loop 2x:\n{rust}");
+
+    // Verify live Cranelift JIT + interpreter parity on both uniform (`all_equal == true`) and divergent keys.
+    let vals: Vec<u32> = (0..64u32).map(|i| i.wrapping_mul(17) ^ 0x55aa).collect();
+    for (label, keys) in [
+        ("uniform_keys", vec![7u32; 64]),
+        ("divergent_keys", (0..64u32).map(|i| i & 15).collect::<Vec<_>>()),
+    ] {
+        for n in [0u32, 1, 3, 4, 7, 10] {
+            let mut out_jit = vec![0u32; 64];
+            let mut out_interp = vec![0u32; 64];
+            let mk_args = |out: &mut Vec<u32>| {
+                vec![
+                    super::run::Arg::Bytes((keys.as_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes((vals.as_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes((out.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes(n.to_le_bytes().to_vec()),
+                    super::run::Arg::Bytes(vec![0; 8]),
+                    super::run::Arg::Bytes(vec![0; 4]),
+                ]
+            };
+            let launch = super::run::Launch { grid: [1, 1, 1], block: [50, 1, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa };
+            super::exec::run(&p, &k, &mk_args(&mut out_jit), launch).unwrap();
+            super::run::run(&p, &k, &mk_args(&mut out_interp), launch).unwrap();
+            assert_eq!(out_jit, out_interp, "{label} n={n}: JIT vs interpreter mismatch");
+            for i in 0..50usize {
+                let mut want = 0u32;
+                for kk in 0..n {
+                    want = want.wrapping_add(vals[((keys[i] + kk) & 63) as usize]).wrapping_add(kk);
+                }
+                assert_eq!(out_jit[i], want, "{label} n={n} lane {i}");
+            }
+        }
     }
 }

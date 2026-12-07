@@ -195,29 +195,11 @@ pub mod carry {
         (y, ((y as i64) >> 63) as u64)
     }
 
-    /// simdjson's `prefix_xor` on aarch64: a carry-less multiply by all ones (`vmull_p64`).
-    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    /// Inclusive prefix XOR of a 64-bit word: delegates to `rerail_ukl_lanes::wide_ops::prefix_xor_u64`
+    /// (ARM64 PMULL, x86-64 PCLMULQDQ, or shift-XOR fallback).
+    #[inline]
     pub fn prefix_xor(word: u64) -> u64 {
-        use core::arch::aarch64::vmull_p64;
-        // SAFETY: `aes` (PMULL) is enabled for this target.
-        unsafe { vmull_p64(word, u64::MAX) as u64 }
-    }
-
-    /// On x86-64 with PCLMULQDQ (simdjson haswell's): the same multiply, `pclmulqdq`.
-    #[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
-    pub fn prefix_xor(word: u64) -> u64 {
-        use core::arch::x86_64::*;
-        // SAFETY: `pclmulqdq` is enabled for this target.
-        unsafe { _mm_cvtsi128_si64(_mm_clmulepi64_si128::<0>(_mm_cvtsi64_si128(word as i64), _mm_set1_epi8(-1))) as u64 }
-    }
-
-    /// Elsewhere (no carry-less multiply in the build), six shift-XOR rounds.
-    #[cfg(not(any(all(target_arch = "aarch64", target_feature = "aes"), all(target_arch = "x86_64", target_feature = "pclmulqdq"))))]
-    pub fn prefix_xor(mut word: u64) -> u64 {
-        for k in [1, 2, 4, 8, 16, 32] {
-            word ^= word << k;
-        }
-        word
+        rerail_ukl_lanes::wide_ops::prefix_xor_u64(word)
     }
 
     /// `fill`: `f[i] = s[i] | (f[i - 1] & !e[i])`, with `f[-1] = cin` (0 or 1). With `a = s` and

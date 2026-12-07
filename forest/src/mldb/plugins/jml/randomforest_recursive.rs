@@ -222,6 +222,7 @@ fn choose_ordinal_split(w: &[W], max_bucket: i32, w_all: &W, criterion: SplitCri
 
 /// Tests one feature over the rows: (best score, best split, best left, best right, feature is still active, the
 /// categorical split's subset).
+#[cfg(test)]
 pub fn test_feature_number(feature_num: usize, features: &[Feature], row_iterator: RowIterator<'_>, num_rows: usize, w_all: &W, criterion: SplitCriterion) -> (f64, i32, W, W, bool, CategorySet) {
     let feature = &features[feature_num];
     let buckets = &feature.buckets;
@@ -290,6 +291,7 @@ pub fn extract_tree(depth: i32, tree: &mut Tree, root: PartitionIndex, splits: &
 /// The best split over every active feature, the rows read from the row iterator: (score, feature, split, left,
 /// right, which features are still active). Features are searched in parallel near the root, and reduced in order
 /// so that the choice is deterministic (the first feature with the lowest score).
+#[cfg(test)]
 pub fn test_all_cpu(depth: i32, features: &[Feature], rows: &Rows, criterion: SplitCriterion) -> (f64, i32, i32, W, W, Vec<u8>, CategorySet) {
     let mut new_active: Vec<u8> = features.iter().map(|f| f.active as u8).collect();
     // We have no impurity in our bucket. Time to stop.
@@ -315,6 +317,7 @@ pub fn test_all_cpu(depth: i32, features: &[Feature], rows: &Rows, criterion: Sp
 }
 
 /// `testAll`: upstream's only form is the CPU one.
+#[cfg(test)]
 pub fn test_all(depth: i32, features: &[Feature], rows: &Rows, criterion: SplitCriterion) -> (f64, i32, i32, W, W, Vec<u8>, CategorySet) {
     test_all_cpu(depth, features, rows, criterion)
 }
@@ -887,8 +890,9 @@ pub fn active_bucket_offsets(features: &[Feature]) -> (Vec<u32>, Vec<i32>) {
 }
 
 /// Trains the tree over the rows on the CPU, partitioned: the root's buckets accumulated per feature (in
-/// parallel), then `train_partitioned_recursive` from the root. The rows' example numbers must be their row
-/// numbers.
+/// parallel), then `train_partitioned_recursive` from the root. Retired from production; kept under `#[cfg(test)]`
+/// solely as a reference oracle for device parity tests.
+#[cfg(test)]
 pub fn train_partitioned_end_to_end_cpu(depth: i32, max_depth: i32, tree: &mut Tree, rows: &Rows, features: &[Feature], fs: &DatasetFeatureSpace) -> Result<Ptr, String> {
     let (bucket_offsets, active_features) = active_bucket_offsets(features);
     let num_active_buckets = *bucket_offsets.last().unwrap();

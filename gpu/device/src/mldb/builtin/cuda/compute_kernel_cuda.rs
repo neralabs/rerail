@@ -1081,6 +1081,125 @@ impl CudaDevice {
         unsafe { b.contents().cast::<u64>().write_volatile(0) };
         CudaSharedEvent { word: b }
     }
+
+    /// Raw primary CUDA context handle after making it current on this thread (for `optix_rt`).
+    pub(crate) fn raw_ctx(&self) -> Ptr {
+        let _ = self.current();
+        self.ctx
+    }
+
+    /// Synchronously copies `bytes` from `src` to `dst` on the default stream (for `optix_rt`).
+    pub(crate) fn copy_buffer_sync(&self, src: &CudaBuffer, dst: &CudaBuffer, bytes: usize) -> Result<(), String> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let a = self.current();
+        unsafe {
+            ck((a.cu_memcpy_async)(dst.device_address(), src.device_address(), bytes, std::ptr::null_mut()), "cuMemcpyAsync")?;
+            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "cuStreamSynchronize")
+        }
+    }
+
+    /// Compiles CUDA C++ source to whole-program PTX via NVRTC for OptiX (`optixModuleCreate`).
+    pub(crate) fn compile_optix_ptx(&self, source: &str, name: &str) -> Result<String, String> {
+        let a = self.current();
+        let src = CString::new(source).map_err(|e| e.to_string())?;
+        let cname = CString::new(name).map_err(|e| e.to_string())?;
+        let arch = CString::new("--gpu-architecture=compute_80").map_err(|e| e.to_string())?;
+        let opts = [arch.as_ptr(), c"-std=c++20".as_ptr(), c"-default-device".as_ptr(), c"--use_fast_math".as_ptr()];
+        let mut prog = std::ptr::null_mut();
+        unsafe {
+            if (a.nvrtc_create_program)(&mut prog, src.as_ptr(), cname.as_ptr(), 0, std::ptr::null(), std::ptr::null()) != 0 {
+                return Err("NVRTC create program failed for OptiX PTX".into());
+            }
+            let r = (a.nvrtc_compile_program)(prog, opts.len() as i32, opts.as_ptr());
+            if r != 0 {
+                let mut n = 0;
+                (a.nvrtc_get_program_log_size)(prog, &mut n);
+                let mut log = vec![0u8; n.max(1)];
+                (a.nvrtc_get_program_log)(prog, log.as_mut_ptr().cast());
+                (a.nvrtc_destroy_program)(&mut prog);
+                let msg = String::from_utf8_lossy(&log);
+                let errs: Vec<&str> = msg.lines().take(30).collect();
+                return Err(format!("NVRTC OptiX PTX compile of {name} failed:\n{}", errs.join("\n")));
+            }
+            let mut n = 0;
+            (a.nvrtc_get_ptx_size)(prog, &mut n);
+            let mut ptx = vec![0u8; n];
+            (a.nvrtc_get_ptx)(prog, ptx.as_mut_ptr().cast());
+            (a.nvrtc_destroy_program)(&mut prog);
+            if ptx.last() == Some(&0) {
+                ptx.pop();
+            }
+            String::from_utf8(ptx).map_err(|e| format!("OptiX PTX utf8: {e}"))
+        }
+    }
+
+    /// Runs `f` on the default CUDA stream bracketed by CUDA events, returning GPU elapsed seconds.
+    pub(crate) fn timed_stream_op(&self, f: impl FnOnce(Ptr) -> Result<(), String>) -> Result<f64, String> {
+        let a = self.current();
+        let mut start = std::ptr::null_mut();
+        let mut end = std::ptr::null_mut();
+        unsafe {
+            ck((a.cu_event_create)(&mut start, 0), "cuEventCreate(start)")?;
+            ck((a.cu_event_create)(&mut end, 0), "cuEventCreate(end)")?;
+            ck((a.cu_event_record)(start, std::ptr::null_mut()), "cuEventRecord(start)")?;
+            let res = f(std::ptr::null_mut());
+            let rec_end = ck((a.cu_event_record)(end, std::ptr::null_mut()), "cuEventRecord(end)");
+            let sync = ck((a.cu_event_synchronize)(end), "cuEventSynchronize(end)");
+            let mut ms = 0.0f32;
+            let elap = ck((a.cu_event_elapsed_time)(&mut ms, start, end), "cuEventElapsedTime");
+            let _ = (a.cu_event_destroy)(start);
+            let _ = (a.cu_event_destroy)(end);
+            res?;
+            rec_end?;
+            sync?;
+            elap?;
+            Ok(ms as f64 * 1e-3)
+        }
+    }
+
+    /// Creates a `CU_STREAM_NON_BLOCKING` stream (for concurrent OptiX + compute overlap benchmarks).
+    pub(crate) fn create_nonblocking_stream(&self) -> Result<Ptr, String> {
+        let a = self.current();
+        let mut s = std::ptr::null_mut();
+        unsafe { ck((a.cu_stream_create)(&mut s, 1), "cuStreamCreate(nonblocking)") }?;
+        Ok(s)
+    }
+
+    /// Launches `f` on `stream` bracketed by CUDA events without synchronizing yet; call `finish_timed_events` later.
+    pub(crate) fn begin_timed_stream_op(&self, stream: Ptr, f: impl FnOnce(Ptr) -> Result<(), String>) -> Result<(Ptr, Ptr), String> {
+        let a = self.current();
+        let mut start = std::ptr::null_mut();
+        let mut end = std::ptr::null_mut();
+        unsafe {
+            ck((a.cu_event_create)(&mut start, 0), "cuEventCreate(start)")?;
+            ck((a.cu_event_create)(&mut end, 0), "cuEventCreate(end)")?;
+            ck((a.cu_event_record)(start, stream), "cuEventRecord(start)")?;
+            if let Err(e) = f(stream) {
+                let _ = (a.cu_event_destroy)(start);
+                let _ = (a.cu_event_destroy)(end);
+                return Err(e);
+            }
+            ck((a.cu_event_record)(end, stream), "cuEventRecord(end)")?;
+        }
+        Ok((start, end))
+    }
+
+    /// Waits for `(start, end)` from `begin_timed_stream_op`, destroys both events, and returns GPU seconds.
+    pub(crate) fn finish_timed_events(&self, start: Ptr, end: Ptr) -> Result<f64, String> {
+        let a = self.current();
+        unsafe {
+            let sync = ck((a.cu_event_synchronize)(end), "cuEventSynchronize(end)");
+            let mut ms = 0.0f32;
+            let elap = ck((a.cu_event_elapsed_time)(&mut ms, start, end), "cuEventElapsedTime");
+            let _ = (a.cu_event_destroy)(start);
+            let _ = (a.cu_event_destroy)(end);
+            sync?;
+            elap?;
+            Ok(ms as f64 * 1e-3)
+        }
+    }
 }
 
 /// The device memory of a buffer: pinned host memory, mapped for the device.

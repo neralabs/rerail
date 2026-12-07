@@ -27,6 +27,6 @@ pub unsafe fn wave_filter_scan_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6d29ea38c2920624(cx);
+		idbe71937cf2e68e6(cx);
 	}
 }

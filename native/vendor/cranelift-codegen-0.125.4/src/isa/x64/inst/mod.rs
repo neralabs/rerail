@@ -319,6 +319,7 @@ impl Inst {
                         asm::inst::movdqu_a::new(to_reg, from_addr).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_ay::new(to_reg, from_addr).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_az::new(to_reg, from_addr).into(),
                     _ => unimplemented!("unable to load type: {}", ty),
                 };
                 Inst::External { inst }
@@ -360,6 +361,7 @@ impl Inst {
                         asm::inst::movdqu_b::new(to_addr, from_reg).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_by::new(to_addr, from_reg).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_bz::new(to_addr, from_reg).into(),
                     _ => unimplemented!("unable to store type: {}", ty),
                 }
             }
@@ -1369,6 +1371,7 @@ impl MachInst for Inst {
                         asm::inst::movdqa_a::new(dst_reg, src_reg).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_ay::new(dst_reg, src_reg).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_az::new(dst_reg, src_reg).into(),
                     _ => unimplemented!("unable to move type: {}", ty),
                 }
             }
@@ -1392,8 +1395,9 @@ impl MachInst for Inst {
             types::F64 => Ok((&[RegClass::Float], &[types::F64])),
             types::F128 => Ok((&[RegClass::Float], &[types::F128])),
             types::I128 => Ok((&[RegClass::Int, RegClass::Int], &[types::I64, types::I64])),
-            // A 256-bit vector, in a vector register's whole (AVX2, `wide_vectors`; rerail's patch).
+            // A 256-bit or 512-bit vector, in a vector register's whole (AVX2 / AVX-512; rerail's patch).
             _ if ty.is_vector() && ty.bits() == 256 => Ok((&[RegClass::Float], &[types::I8X32])),
+            _ if ty.is_vector() && ty.bits() == 512 => Ok((&[RegClass::Float], &[types::I8X64])),
             _ if ty.is_vector() && ty.bits() <= 128 => {
                 let types = &[types::I8X2, types::I8X4, types::I8X8, types::I8X16];
                 Ok((
@@ -1545,6 +1549,14 @@ impl asm::AvailableFeatures for &EmitInfo {
 
     fn avx512vl(&self) -> bool {
         self.isa_flags.has_avx512vl()
+    }
+
+    fn avx512bw(&self) -> bool {
+        self.isa_flags.has_avx512bw()
+    }
+
+    fn avx512vpopcntdq(&self) -> bool {
+        self.isa_flags.has_avx512vpopcntdq()
     }
 
     fn cmpxchg16b(&self) -> bool {

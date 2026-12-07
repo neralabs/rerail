@@ -32,6 +32,18 @@ pub(crate) fn define() -> TargetIsa {
         false,
     );
     settings.add_bool(
+        "has_sme2",
+        "Has Scalable Matrix Extension 2 (FEAT_SME2) support for streaming SVE and ZA matrix tiles (rerail's patch).",
+        "",
+        false,
+    );
+    settings.add_bool(
+        "has_amx",
+        "Has Apple AMX matrix coprocessor instructions (rerail's patch).",
+        "",
+        false,
+    );
+    settings.add_bool(
         "sign_return_address_all",
         "If function return address signing is enabled, then apply it to all \
         functions; does not have an effect on code generation by itself.",

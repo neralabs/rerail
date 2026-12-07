@@ -626,7 +626,7 @@ pub mod f16z {
 /// its starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
 pub mod f17 {
     use super::{NONE, TapeView};
-    use crate::bytes::B16;
+    use crate::bytes::{B16, B64};
 
     /// Nodes a group holds: 12 where the tape holds places (five fields), 15 where not (four); the view's `stride`
     /// (AD-008). A group's bytes.
@@ -1002,15 +1002,11 @@ pub mod f17 {
             let at = base + g as usize * LINE;
             let line: &[u8; LINE] = self.t[at..at + LINE].try_into().unwrap();
             let from = u32::from_le_bytes(line[..4].try_into().unwrap());
-            // Steps 1..=k: node j's at byte 4 + j, 16 nodes a vector, each summed and checked for an escape (AD-009).
-            let (mut sum, mut escaped) = (0u32, false);
-            for v in 0..(k + 16) / 16 {
-                let steps = B16::load(line, LINE_STEPS + 16 * v).keep(16 * v as u8, 1, k as u8);
-                escaped |= steps.has(ESCAPE);
-                sum += steps.sum();
-            }
-            if !escaped {
-                return Some(from.wrapping_add(sum));
+            // Steps 1..=k lie at bytes `LINE_STEPS + 1..=LINE_STEPS + k` inside the 64-byte line:
+            // one wide 64-byte vector check & sum instead of a 16-byte loop (AD-009).
+            let steps = B64::load(line, 0).keep(0, (LINE_STEPS + 1) as u8, (LINE_STEPS + k) as u8);
+            if !steps.has(ESCAPE) {
+                return Some(from.wrapping_add(steps.sum()));
             }
             let first = i - k as u32;
             Some((1..=k).fold(from, |l, j| {

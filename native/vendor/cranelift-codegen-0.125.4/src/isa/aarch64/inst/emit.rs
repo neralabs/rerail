@@ -3640,6 +3640,167 @@ impl MachInstEmit for Inst {
                 .emit(sink, emit_info, state);
                 sink.bind_label(loop_end, &mut state.ctrl_plane);
             }
+
+            // ---- Apple AMX coprocessor instructions (rerail's patch) ----
+            &Inst::AmxSet => {
+                // Apple Silicon requires 3 NOPs before AMX_SET (`0x0020_1220`).
+                sink.put4(0xd503_201f);
+                sink.put4(0xd503_201f);
+                sink.put4(0xd503_201f);
+                sink.put4(0x0020_1220);
+            }
+            &Inst::AmxClr => {
+                // Apple Silicon requires 3 NOPs before AMX_CLR (`0x0020_1221`).
+                sink.put4(0xd503_201f);
+                sink.put4(0xd503_201f);
+                sink.put4(0xd503_201f);
+                sink.put4(0x0020_1221);
+            }
+            &Inst::AmxOp { rn, op } => {
+                let enc = 0x0020_1000 | (u32::from(op & 0x1f) << 5) | machreg_to_gpr(rn);
+                sink.put4(enc);
+            }
+
+            // ---- ARM64 SME2 streaming SVE & ZA matrix instructions (rerail's patch) ----
+            &Inst::SmeSmstart { mode } => {
+                let enc = match mode {
+                    1 => 0xd503_437f, // smstart sm
+                    2 => 0xd503_457f, // smstart za
+                    _ => 0xd503_477f, // smstart
+                };
+                sink.put4(enc);
+            }
+            &Inst::SmeSmstop { mode } => {
+                let enc = match mode {
+                    1 => 0xd503_427f, // smstop sm
+                    2 => 0xd503_447f, // smstop za
+                    _ => 0xd503_467f, // smstop
+                };
+                sink.put4(enc);
+            }
+            &Inst::SmeZeroZa { mask } => {
+                sink.put4(0xc008_0000 | u32::from(mask));
+            }
+            &Inst::SmeRdsvl { rd } => {
+                sink.put4(0x04bf_5820 | machreg_to_gpr(rd.to_reg()));
+            }
+            &Inst::SmePtrueS => {
+                sink.put4(0x2598_e3e0);
+            }
+            &Inst::SmeWhileltS { rn, rm } => {
+                let enc = 0x25a0_1400 | (machreg_to_gpr(rm) << 16) | (machreg_to_gpr(rn) << 5);
+                sink.put4(enc);
+            }
+            &Inst::SmeLd1w { rt, rn } => {
+                let enc = 0xa540_a000 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(rt.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeSt1w { rn, rt } => {
+                let enc = 0xe540_e000 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(rt);
+                sink.put4(enc);
+            }
+            &Inst::SmeFmopaZa32 { zn, zm, tile } => {
+                let enc = 0x8080_0000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | u32::from(tile & 3);
+                sink.put4(enc);
+            }
+            &Inst::SmeSmopaZa32 { zn, zm, tile } => {
+                let enc = 0xa080_0000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | u32::from(tile & 3);
+                sink.put4(enc);
+            }
+            &Inst::SmeBmopaZa32 { zn, zm, tile } => {
+                let enc = 0x8080_0008
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | u32::from(tile & 3);
+                sink.put4(enc);
+            }
+            &Inst::SmeReadZa32H { rd, row, tile } => {
+                debug_assert_eq!(machreg_to_gpr(row), 12, "SmeReadZa32H row must be allocated to w12");
+                let enc = 0xc082_0000 | (u32::from(tile & 3) << 7) | machreg_to_vec(rd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeWriteZa32H { row, zn, tile } => {
+                debug_assert_eq!(machreg_to_gpr(row), 12, "SmeWriteZa32H row must be allocated to w12");
+                let enc = 0xc080_0000 | (machreg_to_vec(zn) << 5) | (u32::from(tile & 3) << 2);
+                sink.put4(enc);
+            }
+            &Inst::SmeAddZ32 { zd, zn, zm } => {
+                let enc = 0x04a0_0000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeSubZ32 { zd, zn, zm } => {
+                let enc = 0x04a0_0400
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeAndZ { zd, zn, zm } => {
+                let enc = 0x0420_3000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeOrrZ { zd, zn, zm } => {
+                let enc = 0x0460_3000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeEorZ { zd, zn, zm } => {
+                let enc = 0x04a0_3000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeCntZ32 { zd, zn } => {
+                let enc = 0x049a_a000 | (machreg_to_vec(zn) << 5) | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeMulZ32 { zd, zn, zm } => {
+                let enc = 0x04a0_6000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFaddZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFsubZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0400
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFmulZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0800
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeDupZ32 { zd, rn } => {
+                let enc = 0x05a0_3800 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
         }
 
         let end_off = sink.cur_offset();

@@ -30,28 +30,28 @@ impl<const K: usize> core::ops::Not for R<K> {
 	type Output = R<K>;
 	#[inline(always)]
 	fn not(self) -> R<K> {
-		unsafe { R(core::array::from_fn(|r| vmvnq_u32(self.0[r]))) }
+		unsafe { let mut _o = R([Z; K]); let mut r = 0usize; while r < K { _o.0[r] = vmvnq_u32(self.0[r]); r += 1; } _o }
 	}
 }
 impl<const K: usize> core::ops::BitAnd for R<K> {
 	type Output = R<K>;
 	#[inline(always)]
 	fn bitand(self, b: R<K>) -> R<K> {
-		unsafe { R(core::array::from_fn(|r| vandq_u32(self.0[r], b.0[r]))) }
+		unsafe { let mut _o = R([Z; K]); let mut r = 0usize; while r < K { _o.0[r] = vandq_u32(self.0[r], b.0[r]); r += 1; } _o }
 	}
 }
 impl<const K: usize> core::ops::BitOr for R<K> {
 	type Output = R<K>;
 	#[inline(always)]
 	fn bitor(self, b: R<K>) -> R<K> {
-		unsafe { R(core::array::from_fn(|r| vorrq_u32(self.0[r], b.0[r]))) }
+		unsafe { let mut _o = R([Z; K]); let mut r = 0usize; while r < K { _o.0[r] = vorrq_u32(self.0[r], b.0[r]); r += 1; } _o }
 	}
 }
 impl<const K: usize> core::ops::BitXor for R<K> {
 	type Output = R<K>;
 	#[inline(always)]
 	fn bitxor(self, b: R<K>) -> R<K> {
-		unsafe { R(core::array::from_fn(|r| veorq_u32(self.0[r], b.0[r]))) }
+		unsafe { let mut _o = R([Z; K]); let mut r = 0usize; while r < K { _o.0[r] = veorq_u32(self.0[r], b.0[r]); r += 1; } _o }
 	}
 }
 impl core::ops::Add for R<4> {
@@ -122,12 +122,15 @@ pub unsafe fn all(k: &R<4>) -> bool {
 /// Mask `k`'s lanes as bits, lane `j` bit `j`.
 #[inline(always)]
 pub unsafe fn bits(k: &R<4>) -> u32 {
-    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());
-    let mut b = 0u32;
-    for r in 0..4 {
-        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);
-    }
-    b
+    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));
+let u1 = vuzp1q_u16(vreinterpretq_u16_u32(k[2]), vreinterpretq_u16_u32(k[3]));
+let b0 = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));
+let w = vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+let m = vandq_u8(b0, w);
+let p0 = vpaddq_u8(m, m);
+let p1 = vpaddq_u8(p0, p0);
+let p2 = vpaddq_u8(p1, p1);
+vgetq_lane_u16(vreinterpretq_u16_u8(p2), 0) as u32
 }
 
 /// The largest and the least of the lanes of `a`; the largest of those mask `k` has on (0 for one off).
@@ -188,6 +191,10 @@ pub unsafe fn vfdivq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vreinterpretq_u32_f32(vdivq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
 }
 #[inline(always)]
+pub unsafe fn vsqrtq_f32_bits(a: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vsqrtq_f32(vreinterpretq_f32_u32(a)))
+}
+#[inline(always)]
 pub unsafe fn vfmaq_f32_bits(a: uint32x4_t, b: uint32x4_t, c: uint32x4_t) -> uint32x4_t {
 	vreinterpretq_u32_f32(vfmaq_f32(vreinterpretq_f32_u32(c), vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
 }
@@ -198,6 +205,46 @@ pub unsafe fn vfminq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 #[inline(always)]
 pub unsafe fn vfmaxq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
 	vreinterpretq_u32_f32(vmaxnmq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfcmpeqq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vceqq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))
+}
+#[inline(always)]
+pub unsafe fn vfcmpneq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vmvnq_u32(vceqq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b)))
+}
+#[inline(always)]
+pub unsafe fn vfcmpltq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vcltq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))
+}
+#[inline(always)]
+pub unsafe fn vfcmpleq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vcleq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))
+}
+#[inline(always)]
+pub unsafe fn vfcmpgtq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vcgtq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))
+}
+#[inline(always)]
+pub unsafe fn vfcmpgeq_f32_bits(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+	vcgeq_f32(vreinterpretq_f32_u32(a), vreinterpretq_f32_u32(b))
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_s32_bits(a: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vcvtq_f32_s32(vreinterpretq_s32_u32(a)))
+}
+#[inline(always)]
+pub unsafe fn vcvtq_f32_u32_bits(a: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_f32(vcvtq_f32_u32(a))
+}
+#[inline(always)]
+pub unsafe fn vcvtq_s32_f32_bits(a: uint32x4_t) -> uint32x4_t {
+	vreinterpretq_u32_s32(vcvtq_s32_f32(vreinterpretq_f32_u32(a)))
+}
+#[inline(always)]
+pub unsafe fn vcvtq_u32_f32_bits(a: uint32x4_t) -> uint32x4_t {
+	vcvtq_u32_f32(vreinterpretq_f32_u32(a))
 }
 #[inline(always)]
 pub unsafe fn vshuf_xor1_u32(a: uint32x4_t) -> uint32x4_t {
@@ -253,163 +300,163 @@ pub unsafe fn splat(x: u32) -> R<4> {
 /// A 64-bit value in every lane: its halves.
 #[inline(always)]
 pub unsafe fn splat64(v: u64) -> R<8> {
-	R(core::array::from_fn(|r| vdupq_n_u32(if r < 4 { v as u32 } else { (v >> 32) as u32 })))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = vdupq_n_u32(if r < 4 { v as u32 } else { (v >> 32) as u32 }); r += 1; } _o }
 }
 /// Lanes `f + j`.
 #[inline(always)]
 pub unsafe fn iota(f: u32) -> R<4> {
-	R(core::array::from_fn(|r| vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE[r].as_ptr()))))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE[r].as_ptr())); r += 1; } _o }
 }
 /// An array's first registers, and those from its 4th (a 64-bit value's halves).
 #[inline(always)]
 pub unsafe fn lo<const N: usize, const M: usize>(a: R<M>) -> R<N> {
-	R(core::array::from_fn(|r| a[r]))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = a[r]; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn hi<const N: usize, const M: usize>(a: R<M>) -> R<N> {
-	R(core::array::from_fn(|r| a[r + 4]))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = a[r + 4]; r += 1; } _o }
 }
 /// `vcneq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn cne_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vcneq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vcneq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vmulhiq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn mulhi_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vmulhiq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vmulhiq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vadcq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn adc_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vadcq_u32(a0[r], a1[r], a2[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vadcq_u32(a0[r], a1[r], a2[r]); r += 1; } _o }
 }
 /// `vsbcq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn sbc_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vsbcq_u32(a0[r], a1[r], a2[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vsbcq_u32(a0[r], a1[r], a2[r]); r += 1; } _o }
 }
 /// `vlt64q_u32` over the registers.
 #[inline(always)]
 pub unsafe fn lt64_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vlt64q_u32(a0[r], a1[r], a2[r], a3[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vlt64q_u32(a0[r], a1[r], a2[r], a3[r]); r += 1; } _o }
 }
 /// `vlt64sq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn lt64s_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vlt64sq_u32(a0[r], a1[r], a2[r], a3[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vlt64sq_u32(a0[r], a1[r], a2[r], a3[r]); r += 1; } _o }
 }
 /// `veq64q_u32` over the registers.
 #[inline(always)]
 pub unsafe fn eq64_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| veq64q_u32(a0[r], a1[r], a2[r], a3[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = veq64q_u32(a0[r], a1[r], a2[r], a3[r]); r += 1; } _o }
 }
 /// `vandq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn and_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vandq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vandq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vorrq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn orr_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vorrq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vorrq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `veorq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn eor_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| veorq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = veorq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vbicq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn bic_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vbicq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vbicq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vmvnq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn mvn_r<const N: usize>(a0: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vmvnq_u32(a0[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vmvnq_u32(a0[r]); r += 1; } _o }
 }
 /// `vbslq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn bsl_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vbslq_u32(a0[r], a1[r], a2[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vbslq_u32(a0[r], a1[r], a2[r]); r += 1; } _o }
 }
 /// `vaddq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn add_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vaddq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vaddq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vsubq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn sub_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vsubq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vsubq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vmulq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn mul_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vmulq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vmulq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vmlaq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn mla_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vmlaq_u32(a0[r], a1[r], a2[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vmlaq_u32(a0[r], a1[r], a2[r]); r += 1; } _o }
 }
 /// `vmaxq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn max_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vmaxq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vmaxq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vminq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn min_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vminq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vminq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vceqq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn ceq_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vceqq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vceqq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vcltq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn clt_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vcltq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vcltq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vcleq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn cle_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vcleq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vcleq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vcgtq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn cgt_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vcgtq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vcgtq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vcgeq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn cge_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vcgeq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vcgeq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vtstq_u32` over the registers.
 #[inline(always)]
 pub unsafe fn tst_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vtstq_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vtstq_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vuzp1q_u32` over the registers.
 #[inline(always)]
 pub unsafe fn uzp1_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vuzp1q_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vuzp1q_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// `vuzp2q_u32` over the registers.
 #[inline(always)]
 pub unsafe fn uzp2_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
-	R(core::array::from_fn(|r| vuzp2q_u32(a0[r], a1[r])))
+	{ let mut _o = R([Z; N]); let mut r = 0usize; while r < N { _o.0[r] = vuzp2q_u32(a0[r], a1[r]); r += 1; } _o }
 }
 /// The lanes' indexes `a` where mask `k` is on, else the largest of those (a lane that does not run loads where one that does
 /// does).
 #[inline(always)]
 pub unsafe fn ix_on(k: R<4>, a: R<4>) -> R<4> {
 	let s = vdupq_n_u32(maxv_on(&k, &a));
-	R(core::array::from_fn(|r| vbslq_u32(k[r], a[r], s)))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vbslq_u32(k[r], a[r], s); r += 1; } _o }
 }
 #[inline]
 pub unsafe fn ld_u8(b: *const u8, ix: R<4>, s: usize) -> R<4> {
@@ -483,6 +530,14 @@ pub unsafe fn ldj_u8(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_u8(a: R<8>, k: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u8).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u8(|j| at[j] as *const u8)
 }
@@ -498,6 +553,11 @@ unsafe extern "C" fn lda_u8_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a3
 }
 #[inline(always)]
 pub unsafe fn ldaf_u8(a: R<8>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u8).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_u8(|j| at[j] as *const u8)
 }
@@ -612,6 +672,14 @@ pub unsafe fn ldj_i8(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_i8(a: R<8>, k: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const i8).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_i8(|j| at[j] as *const u8)
 }
@@ -627,6 +695,11 @@ unsafe extern "C" fn lda_i8_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a3
 }
 #[inline(always)]
 pub unsafe fn ldaf_i8(a: R<8>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const i8).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_i8(|j| at[j] as *const u8)
 }
@@ -663,6 +736,14 @@ pub unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_u16(a: R<8>, k: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u16).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u16(|j| at[j] as *const u8)
 }
@@ -678,6 +759,11 @@ unsafe extern "C" fn lda_u16_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a
 }
 #[inline(always)]
 pub unsafe fn ldaf_u16(a: R<8>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u16).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_u16(|j| at[j] as *const u8)
 }
@@ -792,6 +878,14 @@ pub unsafe fn ldj_i16(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_i16(a: R<8>, k: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const i16).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_i16(|j| at[j] as *const u8)
 }
@@ -807,6 +901,11 @@ unsafe extern "C" fn lda_i16_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a
 }
 #[inline(always)]
 pub unsafe fn ldaf_i16(a: R<8>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const i16).read_unaligned();
+		return splat(v as i32 as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_i16(|j| at[j] as *const u8)
 }
@@ -843,6 +942,14 @@ pub unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> R<4> {
 }
 #[inline(always)]
 pub unsafe fn lda_u32(a: R<8>, k: R<4>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat(0);
+		}
+		let v = (p0 as *const u32).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, k);
 	ldj_u32(|j| at[j] as *const u8)
 }
@@ -858,6 +965,11 @@ unsafe extern "C" fn lda_u32_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a
 }
 #[inline(always)]
 pub unsafe fn ldaf_u32(a: R<8>) -> R<4> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u32).read_unaligned();
+		return splat(v as u32);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_u32(|j| at[j] as *const u8)
 }
@@ -973,6 +1085,14 @@ pub unsafe fn ldj_u64(mut at: impl FnMut(usize) -> *const u8) -> R<8> {
 }
 #[inline(always)]
 pub unsafe fn lda_u64(a: R<8>, k: R<4>) -> R<8> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		if !any(&k) {
+			return splat64(0);
+		}
+		let v = (p0 as *const u64).read_unaligned();
+		return splat64(v);
+	}
 	let at = addrs_w(a, k);
 	ldj_u64(|j| at[j] as *const u8)
 }
@@ -988,6 +1108,11 @@ unsafe extern "C" fn lda_u64_c(a0: uint32x4_t, a1: uint32x4_t, a2: uint32x4_t, a
 }
 #[inline(always)]
 pub unsafe fn ldaf_u64(a: R<8>) -> R<8> {
+	let (eq, p0) = all_eq_w(a);
+	if eq {
+		let v = (p0 as *const u64).read_unaligned();
+		return splat64(v);
+	}
 	let at = addrs_w(a, R([vdupq_n_u32(u32::MAX); 4]));
 	ldj_u64(|j| at[j] as *const u8)
 }
@@ -1111,24 +1236,61 @@ pub unsafe fn addrs(lo: R<4>, hi: R<4>, k: R<4>) -> [usize; 16] {
 	}
 	a
 }
+/// Whether every lane of 64-bit address vector `a` holds the same pointer, and lane 0's address.
+#[inline(always)]
+pub unsafe fn all_eq_w(a: R<8>) -> (bool, u64) {
+	let (l0, h0) = (vgetq_lane_u32::<0>(a[0]), vgetq_lane_u32::<0>(a[4]));
+	let (vl, vh) = (vdupq_n_u32(l0), vdupq_n_u32(h0));
+	let mut eq = vandq_u32(vceqq_u32(a[0], vl), vceqq_u32(a[4], vh));
+	for r in 1..4 {
+		eq = vandq_u32(eq, vandq_u32(vceqq_u32(a[r], vl), vceqq_u32(a[r + 4], vh)));
+	}
+	(vminvq_u32(eq) != 0, ((h0 as u64) << 32) | (l0 as u64))
+}
+/// Software L1 prefetch of a uniform pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_u(_p: *const u8) {}
+/// Software L1 prefetch of each active lane's 64-bit pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_w(_a: R<8>, _k: R<4>) {}
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
 pub unsafe fn addrs_w(a: R<8>, k: R<4>) -> [usize; 16] {
 	addrs(lo(a), hi(a), k)
 }
+/// Whether every active lane of `k` holds the same `u32` value in `v` (empty mask: `true`).
+#[inline(always)]
+pub unsafe fn all_eq_r(v: &R<4>, k: &R<4>) -> bool {
+	let b = bits(k);
+	if b == 0 {
+		return true;
+	}
+	let f = b.trailing_zeros() as usize % 16;
+	let v0 = vdupq_n_u32(words4(*v)[f]);
+	let mut diff = Z4;
+	for r in 0..4 {
+		diff[r] = vandq_u32(k[r], veorq_u32(v[r], v0));
+	}
+	!any(&diff)
+}
 #[inline(always)]
 pub unsafe fn bsl_w(k: R<4>, a: R<8>, b: R<8>) -> R<8> {
-	R(core::array::from_fn(|r| vbslq_u32(k[r % 4], a[r], b[r])))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = vbslq_u32(k[r % 4], a[r], b[r]); r += 1; } _o }
 }
 /// Each lane's 64-bit values' sum, difference, product, shifts, order and equality, of their halves.
 #[inline(always)]
 pub unsafe fn add64(a: R<8>, b: R<8>) -> R<8> {
-	let lo: R<4> = R(core::array::from_fn(|r| vaddq_u32(a[r], b[r])));
-	R(core::array::from_fn(|r| if r < 4 { lo[r] } else { vadcq_u32(a[r], b[r], vcltq_u32(lo[r - 4], a[r - 4])) }))
+	let mut out = Z8;
+	for r in 0..4 {
+		let lo = vaddq_u32(a[r], b[r]);
+		out[r] = lo;
+		out[r + 4] = vadcq_u32(a[r + 4], b[r + 4], vcltq_u32(lo, a[r]));
+	}
+	out
 }
 #[inline(always)]
 pub unsafe fn sub64(a: R<8>, b: R<8>) -> R<8> {
-	R(core::array::from_fn(|r| if r < 4 { vsubq_u32(a[r], b[r]) } else { vsbcq_u32(a[r], b[r], vcltq_u32(a[r - 4], b[r - 4])) }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { vsubq_u32(a[r], b[r]) } else { vsbcq_u32(a[r], b[r], vcltq_u32(a[r - 4], b[r - 4])) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn mul64(a: R<8>, b: R<8>) -> R<8> {
@@ -1145,17 +1307,17 @@ pub unsafe fn mul64(a: R<8>, b: R<8>) -> R<8> {
 pub unsafe fn shl64(a: R<8>, c: u32) -> R<8> {
 	let c = c & 63;
 	if c == 0 { return a; }
-	if c == 32 { return R(core::array::from_fn(|r| if r < 4 { Z } else { a[r - 4] })); }
+	if c == 32 { return { let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { Z } else { a[r - 4] }; r += 1; } _o }; }
 	let (s, d) = (vdupq_n_s32(c as i32), vdupq_n_s32(c as i32 - 32));
-	R(core::array::from_fn(|r| if r < 4 { vshlq_u32(a[r], s) } else { vorrq_u32(vshlq_u32(a[r], s), vshlq_u32(a[r - 4], d)) }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { vshlq_u32(a[r], s) } else { vorrq_u32(vshlq_u32(a[r], s), vshlq_u32(a[r - 4], d)) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn shr64(a: R<8>, c: u32) -> R<8> {
 	let c = c & 63;
 	if c == 0 { return a; }
-	if c == 32 { return R(core::array::from_fn(|r| if r < 4 { a[r + 4] } else { Z })); }
+	if c == 32 { return { let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { a[r + 4] } else { Z }; r += 1; } _o }; }
 	let (n, u) = (vdupq_n_s32(-(c as i32)), vdupq_n_s32(32 - c as i32));
-	R(core::array::from_fn(|r| if r < 4 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 4], u)) } else { vshlq_u32(a[r], n) }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 4], u)) } else { vshlq_u32(a[r], n) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn sar64(a: R<8>, c: u32) -> R<8> {
@@ -1163,69 +1325,81 @@ pub unsafe fn sar64(a: R<8>, c: u32) -> R<8> {
 	if c == 0 { return a; }
 	let sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));
 	if c >= 32 {
-		return R(core::array::from_fn(|r| if r < 4 { sr(a[r + 4], c as i32 - 32) } else { sr(a[r], 31) }));
+		return { let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { sr(a[r + 4], c as i32 - 32) } else { sr(a[r], 31) }; r += 1; } _o };
 	}
-	R(core::array::from_fn(|r| if r < 4 { vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + 4], vdupq_n_s32(32 - c as i32))) } else { sr(a[r], c as i32) }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + 4], vdupq_n_s32(32 - c as i32))) } else { sr(a[r], c as i32) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn shlv64(a: R<8>, c: R<4>) -> R<8> {
-	R(core::array::from_fn(|r| {
+	let mut _o = R([Z; 8]);
+	let mut r = 0usize;
+	while r < 8 {
 		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 4], vdupq_n_u32(63)));
-		if r < 4 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 4], vsubq_s32(c, vdupq_n_s32(32)))) }
-	}))
+		_o.0[r] = if r < 4 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 4], vsubq_s32(c, vdupq_n_s32(32)))) };
+		r += 1;
+	}
+	_o
 }
 #[inline(always)]
 pub unsafe fn shrv64(a: R<8>, c: R<4>) -> R<8> {
-	R(core::array::from_fn(|r| {
+	let mut _o = R([Z; 8]);
+	let mut r = 0usize;
+	while r < 8 {
 		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 4], vdupq_n_u32(63)));
-		if r < 4 { vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + 4], vsubq_s32(vdupq_n_s32(32), c))) } else { vshlq_u32(a[r], vnegq_s32(c)) }
-	}))
+		_o.0[r] = if r < 4 { vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + 4], vsubq_s32(vdupq_n_s32(32), c))) } else { vshlq_u32(a[r], vnegq_s32(c)) };
+		r += 1;
+	}
+	_o
 }
 #[inline(always)]
 pub unsafe fn sarv64(a: R<8>, c: R<4>) -> R<8> {
 	let sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));
-	R(core::array::from_fn(|r| {
+	let mut _o = R([Z; 8]);
+	let mut r = 0usize;
+	while r < 8 {
 		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 4], vdupq_n_u32(63)));
-		if r < 4 {
+		_o.0[r] = if r < 4 {
 			let big = vcgeq_s32(c, vdupq_n_s32(32));
 			vbslq_u32(big, sr(a[r + 4], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + 4], vsubq_s32(vdupq_n_s32(32), c))))
 		} else {
 			sr(a[r], c)
-		}
-	}))
+		};
+		r += 1;
+	}
+	_o
 }
 /// Each lane's signed 32-bit value as 64 bits.
 #[inline(always)]
 pub unsafe fn sx64(a: R<4>) -> R<8> {
-	R(core::array::from_fn(|r| if r < 4 { a[r] } else { vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - 4]))) }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { a[r] } else { vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - 4]))) }; r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn lt64(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| vlt64q_u32(a[r], a[r + 4], b[r], b[r + 4])))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vlt64q_u32(a[r], a[r + 4], b[r], b[r + 4]); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn lt64s(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| vlt64sq_u32(a[r], a[r + 4], b[r], b[r + 4])))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vlt64sq_u32(a[r], a[r + 4], b[r], b[r + 4]); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn ge64(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| vmvnq_u32(vlt64q_u32(a[r], a[r + 4], b[r], b[r + 4]))))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vmvnq_u32(vlt64q_u32(a[r], a[r + 4], b[r], b[r + 4])); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn ge64s(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| vmvnq_u32(vlt64sq_u32(a[r], a[r + 4], b[r], b[r + 4]))))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vmvnq_u32(vlt64sq_u32(a[r], a[r + 4], b[r], b[r + 4])); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn eq64(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| veq64q_u32(a[r], a[r + 4], b[r], b[r + 4])))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = veq64q_u32(a[r], a[r + 4], b[r], b[r + 4]); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn ne64(a: R<8>, b: R<8>) -> R<4> {
-	R(core::array::from_fn(|r| vmvnq_u32(veq64q_u32(a[r], a[r + 4], b[r], b[r + 4]))))
+	{ let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vmvnq_u32(veq64q_u32(a[r], a[r + 4], b[r], b[r + 4])); r += 1; } _o }
 }
 #[inline(always)]
 pub unsafe fn cat_w(a: R<4>, b: R<4>) -> R<8> {
-	R(core::array::from_fn(|r| if r < 4 { a[r] } else { b[r - 4] }))
+	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { a[r] } else { b[r - 4] }; r += 1; } _o }
 }
 /// Registers' lanes as words, and words as registers' lanes.
 #[inline(always)]

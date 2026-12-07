@@ -1396,6 +1396,8 @@ pub mod x86;
 /// and the kernels' preludes at each width there (`w{w}`), as `neon`'s.
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+/// Portable 1-lane scalar prelude (`Target::Scalar`, `w = 1`) for pointer-chasing AOT kernels.
+pub mod scalar;
 /// The operations of a register's lanes one at a time, which `x86`, `wasm`, and `sve2` tests use.
 #[cfg(any(target_arch = "x86_64", target_arch = "wasm32", all(target_arch = "aarch64", test)))]
 mod each;

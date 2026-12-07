@@ -10,7 +10,6 @@
 //!
 //! The tests run all three on the same inputs; `examples/nearest_bench.rs` times them.
 
-#[cfg(target_arch = "aarch64")]
 pub mod hand;
 /// The engine's kernels as Rust (`rerail-ukl-rust`): what the CPU device runs, and the launch they all take.
 #[cfg(target_arch = "aarch64")]

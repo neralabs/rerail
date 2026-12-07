@@ -1686,10 +1686,20 @@ impl<'a> FnCg<'a> {
                     self.w.set(dst[0]);
                 }
             }
-            O::Bar | O::SgBar | O::Yield => {}
+            O::Bar | O::SgBar | O::Yield | O::Prefetch => {}
             O::Clock => {
                 self.w.i64c(0);
                 self.w.set(dst[0]);
+            }
+            O::LanesAllEqual => {
+                if self.f.inst(i.a).shape == Shape::Uniform {
+                    self.w.i32c(1);
+                    self.w.set(dst[0]);
+                } else {
+                    // Conservative chunk-local hint on WASM: false unless statically uniform.
+                    self.w.i32c(0);
+                    self.w.set(dst[0]);
+                }
             }
             O::Call => self.emit_call(x, i)?,
             O::Jump | O::Br | O::Switch | O::Ret | O::Halt => unreachable!(),
@@ -2668,6 +2678,10 @@ impl<'a> FnCg<'a> {
                     self.w.get(lc);
                     self.w.op(if m == M::F64 { 0xA0 } else { 0x92 });
                 }
+                Builtin::Sqrt => {
+                    self.w.get(la);
+                    self.w.op(if m == M::F64 { 0x9F } else { 0x91 });
+                }
                 _ => return err(format!("wasm: unsupported uniform lane_op {b:?}")),
             }
             self.w.set(dst[0]);
@@ -2777,6 +2791,11 @@ impl<'a> FnCg<'a> {
                         self.get_lane_reg(i.d, m, r);
                         self.w.simd(if m == M::F64 { 240 } else { 228 });
                     }
+                }
+                Builtin::Sqrt => {
+                    self.get_lane_reg(i.a, m, r);
+                    // f32x4.sqrt (227) / f64x2.sqrt (239).
+                    self.w.simd(if m == M::F64 { 239 } else { 227 });
                 }
                 Builtin::Popcount | Builtin::Clz if wide(from) => {
                     let va = self.s_v128[0];
@@ -3440,16 +3459,16 @@ impl<'a> FnCg<'a> {
             cg.w.get(addr_l);
             match b {
                 Builtin::AtomicXchg => cg.w.get(val_l.unwrap()),
-                Builtin::AtomicAdd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7C } else { 0x6A }); }
-                Builtin::AtomicSub => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7D } else { 0x6B }); }
+                Builtin::AtomicAdd | Builtin::LocalAtomicAdd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7C } else { 0x6A }); }
+                Builtin::AtomicSub | Builtin::LocalAtomicSub => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x7D } else { 0x6B }); }
                 Builtin::AtomicAnd => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x83 } else { 0x71 }); }
                 Builtin::AtomicOr => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x84 } else { 0x72 }); }
                 Builtin::AtomicXor => { cg.w.get(old_l); cg.w.get(val_l.unwrap()); cg.w.op(if is64 { 0x85 } else { 0x73 }); }
-                Builtin::AtomicInc => {
+                Builtin::AtomicInc | Builtin::LocalAtomicInc => {
                     cg.w.get(old_l);
                     if is64 { cg.w.i64c(1); cg.w.op(0x7C); } else { cg.w.i32c(1); cg.w.op(0x6A); }
                 }
-                Builtin::AtomicDec => {
+                Builtin::AtomicDec | Builtin::LocalAtomicDec => {
                     cg.w.get(old_l);
                     if is64 { cg.w.i64c(1); cg.w.op(0x7D); } else { cg.w.i32c(1); cg.w.op(0x6B); }
                 }

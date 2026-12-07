@@ -24,7 +24,7 @@ use objc::{msg_send, sel, sel_impl};
 
 pub use crate::compute_kernel::*;
 
-use metal::{ArgumentRef, ArrayTypeRef, ComputePipelineDescriptor, ComputePipelineState, DeviceRef, Function, Library, MTLArgumentAccess, MTLArgumentType, MTLDataType, MTLPipelineOption, StructTypeRef};
+use metal::{ArgumentRef, ArrayTypeRef, ComputePipelineDescriptor, ComputePipelineState, DeviceRef, Function, Library, MTLArgumentAccess, MTLDataType, MTLPipelineOption, StructTypeRef};
 
 /// A file URL of `path`, owned. Not `metal::URL::new_with_string`: it wraps `URLWithString:`'s autoreleased URL as
 /// owned, so dropping it releases the URL once too often (a crash in the next autorelease drain).
@@ -178,6 +178,7 @@ fn get_kernel_type_from_data_type(data_type: MTLDataType) -> Result<KernelBaseTy
         ULong4 => basic("u64", 8, &[4]),
         // A pointer a structure holds: 8 bytes in its layout. None is written to device memory (decision 0749).
         Pointer => basic("u64", 8, &[1]),
+        PrimitiveAccelerationStructure | InstanceAccelerationStructure => basic("u64", 8, &[1]),
         other => return Err(format!("getKernelTypeFromDataType: unknown type {other:?}")),
     })
 }
@@ -257,29 +258,35 @@ fn get_kernel_type_from_array_type(array_type: &ArrayTypeRef, name: &str, align:
 /// Parses a Metal kernel argument info structure, and turns it into a compute kernel type.
 fn get_kernel_type(arg: &ArgumentRef) -> Result<ComputeKernelType, String> {
     let name = format!("__metal_arg_{}", arg.name());
-    let (base_type, dims) = match arg.type_() {
-        MTLArgumentType::Buffer => {
+    // Read raw MTLArgumentType so newer values (25 = InstanceAccelerationStructure, 26 = PrimitiveAccelerationStructure)
+    // are handled safely without transmuting into the deprecated Rust enum.
+    let raw_type: u64 = unsafe { msg_send![arg, type] };
+    let (base_type, dims) = match raw_type {
+        0 => {
             let align = arg.buffer_alignment();
             let width = arg.buffer_data_size();
             match arg.buffer_data_type() {
                 MTLDataType::None => return Err("Can't handle void (MtlDataType::None) types".into()),
                 MTLDataType::Struct => (get_kernel_type_from_struct_type(arg.buffer_struct_type(), &name, Some(align), Some(width))?, 0),
                 MTLDataType::Array => return Err("Can't handle arrays as Metal arguments".into()),
+                MTLDataType::PrimitiveAccelerationStructure | MTLDataType::InstanceAccelerationStructure => (basic("u64", 8, &[1]), 0),
                 // If it's a basic type, it must be an array.
                 dt => (get_kernel_type_from_data_type(dt)?, 1),
             }
         }
-        MTLArgumentType::ThreadgroupMemory => (KernelBaseType::Atom { name, width: arg.threadgroup_memory_data_size(), align: arg.threadgroup_memory_alignment() }, 0),
-        _ => return Err("Not implemented: non-buffer and non-thread group argument types".into()),
+        1 => (KernelBaseType::Atom { name, width: arg.threadgroup_memory_data_size(), align: arg.threadgroup_memory_alignment() }, 0),
+        25 | 26 => (basic("u64", 8, &[1]), 0),
+        _ => return Err(format!("Not implemented: non-buffer and non-thread group argument type {raw_type}")),
     };
     Ok(ComputeKernelType { base_type, dims, access: convert_access(arg.access()) })
 }
 
-fn get_disposition(arg_type: MTLArgumentType) -> Result<GridComputeFunctionArgumentDisposition, String> {
-    match arg_type {
-        MTLArgumentType::Buffer => Ok(GridComputeFunctionArgumentDisposition::Buffer),
-        MTLArgumentType::ThreadgroupMemory => Ok(GridComputeFunctionArgumentDisposition::Threadgroup),
-        _ => Err("Unimplemented: Metal sampler or texture arguments".into()),
+fn get_disposition(arg: &ArgumentRef) -> Result<GridComputeFunctionArgumentDisposition, String> {
+    let raw_type: u64 = unsafe { msg_send![arg, type] };
+    match raw_type {
+        0 | 25 | 26 => Ok(GridComputeFunctionArgumentDisposition::Buffer),
+        1 => Ok(GridComputeFunctionArgumentDisposition::Threadgroup),
+        _ => Err(format!("Unimplemented: Metal argument type {raw_type}")),
     }
 }
 
@@ -329,7 +336,7 @@ impl MetalComputeFunction {
         let mut arguments = Vec::new();
         for i in 0..args.count() {
             let arg = args.object_at(i).ok_or("argument")?;
-            arguments.push(GridComputeFunctionArgument { name: arg.name().to_string(), disposition: get_disposition(arg.type_())?, ty: get_kernel_type(arg)?, compute_function_arg_index: arg.index() });
+            arguments.push(GridComputeFunctionArgument { name: arg.name().to_string(), disposition: get_disposition(arg)?, ty: get_kernel_type(arg)?, compute_function_arg_index: arg.index() });
         }
         if std::env::var_os("RERAIL_METAL_ENCODER_EACH").is_some() {
             eprintln!("RERAIL_METAL_PIPELINE {}: max threads a group {}, SIMD width {}", function.name(), state.max_total_threads_per_threadgroup(), state.thread_execution_width());
@@ -814,6 +821,10 @@ impl MetalBindContext {
         self.encoder.set_threadgroup_memory_length(arg_num, n_bytes);
     }
 
+    pub fn set_acceleration_structure(&mut self, arg_num: u64, accel: &metal::AccelerationStructureRef) {
+        self.encoder.set_acceleration_structure(arg_num, Some(accel));
+    }
+
     pub fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String> {
         let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1);
         let grid_size = metal::MTLSize::new(d(grid, 0), d(grid, 1), d(grid, 2));
@@ -961,5 +972,112 @@ impl Drop for Sparse {
         unsafe {
             let () = msg_send![self.queue, release];
         }
+    }
+}
+
+/// A triangle-mesh bottom-level acceleration structure (BLAS) built on Metal for inline ray tracing (`<ukl/rt.h>`).
+pub struct MetalAccelerationStructure {
+    pub accel: metal::AccelerationStructure,
+    pub size_bytes: u64,
+}
+
+// SAFETY: Metal acceleration structures are thread-safe read-only resources once built (as `metal::Buffer` is).
+unsafe impl Send for MetalAccelerationStructure {}
+unsafe impl Sync for MetalAccelerationStructure {}
+
+impl MetalAccelerationStructure {
+    /// Whether `device` supports Metal ray tracing (Apple M1+ software/hardware; M3/M4/M5 hardware RT).
+    pub fn supports_raytracing(device: &DeviceRef) -> bool {
+        unsafe { msg_send![device, supportsRaytracing] }
+    }
+
+    /// Builds a static opaque-triangle BLAS from `vertices` (`[x, y, z]`) and optional 32-bit `indices`.
+    /// When `compact` is true, compacts the BVH into a tight allocation after building.
+    /// Returns the acceleration structure and the GPU seconds spent building (and compacting) it.
+    pub fn build_triangles(
+        device: &DeviceRef,
+        queue: &metal::CommandQueueRef,
+        vertices: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        compact: bool,
+    ) -> Result<(Self, f64), String> {
+        if !Self::supports_raytracing(device) {
+            return Err("Metal device does not support ray tracing".into());
+        }
+        let tri_count = match indices {
+            Some(idx) => idx.len() / 3,
+            None => vertices.len() / 3,
+        };
+        if tri_count == 0 {
+            return Err("cannot build an acceleration structure with 0 triangles".into());
+        }
+        pooled(|| {
+            let vbuf = device.new_buffer_with_data(
+                vertices.as_ptr().cast(),
+                std::mem::size_of_val(vertices) as u64,
+                metal::MTLResourceOptions::StorageModeShared,
+            );
+            let ibuf = indices.map(|idx| {
+                device.new_buffer_with_data(
+                    idx.as_ptr().cast(),
+                    std::mem::size_of_val(idx) as u64,
+                    metal::MTLResourceOptions::StorageModeShared,
+                )
+            });
+            let geom = metal::AccelerationStructureTriangleGeometryDescriptor::descriptor();
+            geom.set_opaque(true);
+            geom.set_vertex_buffer(Some(&vbuf));
+            geom.set_vertex_stride(12);
+            geom.set_vertex_format(metal::MTLAttributeFormat::Float3);
+            if let Some(ref ib) = ibuf {
+                geom.set_index_buffer(Some(ib));
+                geom.set_index_type(metal::MTLIndexType::UInt32);
+            }
+            geom.set_triangle_count(tri_count as u64);
+
+            let prim_desc = metal::PrimitiveAccelerationStructureDescriptor::descriptor();
+            let geoms = metal::Array::<metal::AccelerationStructureGeometryDescriptor>::from_slice(&[&geom]);
+            prim_desc.set_geometry_descriptors(geoms);
+
+            let sizes = device.acceleration_structure_sizes_with_descriptor(&prim_desc);
+            let raw_accel = device.new_acceleration_structure_with_size(sizes.acceleration_structure_size);
+            let scratch = device.new_buffer(sizes.build_scratch_buffer_size.max(16), metal::MTLResourceOptions::StorageModePrivate);
+
+            let size_buf = compact.then(|| device.new_buffer(8, metal::MTLResourceOptions::StorageModeShared));
+            let cb = queue.new_command_buffer();
+            let enc = cb.new_acceleration_structure_command_encoder();
+            enc.build_acceleration_structure(&raw_accel, &prim_desc, &scratch, 0);
+            if let Some(ref sb) = size_buf {
+                enc.write_compacted_acceleration_structure_size(&raw_accel, sb, 0);
+            }
+            enc.end_encoding();
+            cb.commit();
+            cb.wait_until_completed();
+            if cb.status() != metal::MTLCommandBufferStatus::Completed {
+                return Err(format!("Metal acceleration structure build failed: {:?}", cb.status()));
+            }
+            let (s0, e0): (f64, f64) = unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
+            let mut gpu_secs = (e0 - s0).max(0.0);
+
+            if let Some(sb) = size_buf {
+                let compact_size = unsafe { *(sb.contents().cast::<u64>()) };
+                if compact_size > 0 && compact_size < sizes.acceleration_structure_size {
+                    let compact_accel = device.new_acceleration_structure_with_size(compact_size);
+                    let cb2 = queue.new_command_buffer();
+                    let enc2 = cb2.new_acceleration_structure_command_encoder();
+                    enc2.copy_and_compact_acceleration_structure(&raw_accel, &compact_accel);
+                    enc2.end_encoding();
+                    cb2.commit();
+                    cb2.wait_until_completed();
+                    if cb2.status() != metal::MTLCommandBufferStatus::Completed {
+                        return Err(format!("Metal acceleration structure compaction failed: {:?}", cb2.status()));
+                    }
+                    let (s1, e1): (f64, f64) = unsafe { (msg_send![cb2, GPUStartTime], msg_send![cb2, GPUEndTime]) };
+                    gpu_secs += (e1 - s1).max(0.0);
+                    return Ok((MetalAccelerationStructure { accel: compact_accel, size_bytes: compact_size }, gpu_secs));
+                }
+            }
+            Ok((MetalAccelerationStructure { accel: raw_accel, size_bytes: sizes.acceleration_structure_size }, gpu_secs))
+        })
     }
 }

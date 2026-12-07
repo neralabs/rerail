@@ -490,6 +490,17 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // favoured side without masks where a chunk's lanes all agree on it (rs.rs), and otherwise both sides, masked.
 #define UKL_LIKELY(c) __ukl_likely(c)
 #define UKL_UNLIKELY(c) __ukl_unlikely(c)
+// Loop unroll hints (`UKL_UNROLL_2`, `UKL_UNROLL_4`): unroll uniform loops 2x/4x in SSA to overlap scatter/gather
+// latency (MLP) across iterations.
+#define UKL_UNROLL_2(c) __ukl_unroll2(c)
+#define UKL_UNROLL_4(c) __ukl_unroll4(c)
+// Software L1 prefetch hint (`ukl_prefetch`): decouples address generation from indirect loads on CPU AOT.
+#define ukl_prefetch(p) __ukl_prefetch((const void*)(p))
+// Chunk-local uniformity specialization without cross-chunk SIMD-group synchronization:
+// `ukl_lanes_all_equal(v)` is true when every active lane of the current CPU SIMD chunk holds the same `u32`,
+// and `ukl_lanes_first(v)` yields that value as a statically uniform scalar.
+#define ukl_lanes_all_equal(v) __ukl_lanes_all_equal(v)
+#define ukl_lanes_first(v) __ukl_lanes_first(v)
 // The device's clock for a trace (`ukl_clock_ns`): the host's, in nanoseconds, read once by the SIMD group
 // (rerail-ukl-vec's `ClockNs`).
 #define ukl_clock_ns() __ukl_clock_ns()
@@ -517,7 +528,9 @@ UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b) { return __ukl_mulhi(a,
 UKL_INLINE uint32_t ukl_ctz32(uint32_t x) { return x == 0u ? 32u : 31u - __ukl_clz(x & (0u - x)); }
 UKL_INLINE uint32_t ukl_ctz64(uint64_t x) { return x == 0ul ? 64u : 63u - (uint32_t)__ukl_clz(x & (0ul - x)); }
 // A multiply-add rounded once, by OpenCL C's and MSL's name (`<ukl/dot.h>`).
+#ifndef __UKL_VEC_SHIM_FMA
 UKL_INLINE float fma(float a, float b, float c) { return __ukl_fma(a, b, c); }
+#endif
 
 UKL_INLINE void ukl_tg_barrier() { __ukl_barrier(); }
 UKL_INLINE void ukl_tg_barrier_device() { __ukl_barrier(); }
@@ -1033,6 +1046,21 @@ UKL_INLINE uint32_t ukl_mask_rank(ukl_mask_t m, uint32_t l) { return ukl_mask_co
 #endif
 #ifndef UKL_UNLIKELY
 #define UKL_UNLIKELY(c) (c)
+#endif
+#ifndef UKL_UNROLL_2
+#define UKL_UNROLL_2(c) (c)
+#endif
+#ifndef UKL_UNROLL_4
+#define UKL_UNROLL_4(c) (c)
+#endif
+#ifndef ukl_prefetch
+#define ukl_prefetch(p) ((void)(p))
+#endif
+#ifndef ukl_lanes_all_equal
+#define ukl_lanes_all_equal(v) ((void)(v), true)
+#endif
+#ifndef ukl_lanes_first
+#define ukl_lanes_first(v) (v)
 #endif
 
 // A poll of another group's progress: nothing on a GPU, where the groups run at once.

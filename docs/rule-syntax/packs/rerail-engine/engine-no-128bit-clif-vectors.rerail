@@ -1,0 +1,46 @@
+.policy "engine-no-128bit-clif-vectors" revision 1
+.description "Avoid hardcoding 128-bit Cranelift vector types (types::I8X16, I16X8, I32X4, I64X2, F32X4, F64X2) in JIT compilers: parameterize vector width by the target (128 / 256 / 512 bits)."
+.language rust
+.mode log
+.scope include "native/crates/compiler/src/**/*.rs", "native/crates/clif/src/**/*.rs", "native/crates/ukl_vec/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// Hardcoding 128-bit Cranelift IR vector types (`I8X16`, `I16X8`, `I32X4`, `I64X2`, `F32X4`, `F64X2`) directly at
+// JIT emission sites prevents the JIT from widening to 256-bit AVX2 or 512-bit AVX-512 registers. Express vector
+// types through a width-parameterized shape (`Regs::i32s()`, `VecShape::bytes_ty()`, etc.) so one JIT pipeline
+// lowers cleanly across 128-bit NEON/SSE, 256-bit AVX2, and 512-bit AVX-512.
+//   f.ins().load(types::I8X16, flags, ptr, 0)                    CLIF_128_VEC
+//   f.ins().splat(I32X4, val)                                    CLIF_128_VEC
+//   f.ins().load(shape.bytes_ty(), flags, ptr, 0)                not reported
+
+.violation CLIF_128_VEC(at: node) code "CLIF_128_VEC" "Hardcoded 128-bit Cranelift IR vector type in JIT codegen: select vector width through a target-generic shape (128 / 256 / 512 bits)."
+
+.decl clif_128_name(x: symbol)
+clif_128_name("I8X16"). clif_128_name("I16X8"). clif_128_name("I32X4").
+clif_128_name("I64X2"). clif_128_name("F32X4"). clif_128_name("F64X2").
+
+.decl clif_128_ref(at: node)
+// Match `types::I8X16` or bare `I32X4` in expression/call positions (excluding `use` imports).
+clif_128_ref(n) :- kind(n, "identifier"), text(n, x), clif_128_name(x), !inside(n, _, "use_declaration").
+CLIF_128_VEC(at) :- clif_128_ref(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at).
+
+.test clif_128_caught exactly
+    .fixture "native/crates/compiler/src/jit_sample.rs" ```
+        use cranelift_codegen::ir::types::{self, I8X16, I32X4, I32X8};
+
+        pub fn bad_jit(f: &mut Builder, p: Value) -> Value {
+            let a = f.ins().load(types::I8X16, fl, p, 0);
+            let b = f.ins().splat(I32X4, a);
+            b
+        }
+        pub fn good_jit(f: &mut Builder, p: Value, ty: Type) -> Value {
+            let a = f.ins().load(ty, fl, p, 0);
+            f.ins().splat(I32X8, a)
+        }
+        #[cfg(test)]
+        fn test_only(f: &mut Builder, p: Value) {
+            let _ = f.ins().load(types::I8X16, fl, p, 0);
+        }
+        ```
+    .expect CLIF_128_VEC at "native/crates/compiler/src/jit_sample.rs":4
+    .expect CLIF_128_VEC at "native/crates/compiler/src/jit_sample.rs":5
+.end

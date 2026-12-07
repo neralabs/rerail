@@ -272,9 +272,10 @@ pub fn expr(e: &Expr, name: &dyn Fn(&str) -> Result<Value, String>, out: &mut Co
                 '/' => DIV,
                 'm' => MIN,
                 'M' => MAX,
-                _ => unreachable!(),
+                _ => return Err(format!("operator {op} is host-only (not a gate operation)")),
             });
         }
+        Expr::Slice(n, _) => return Err(format!("(slice {n} ...) is a buffer, not a gate value")),
     }
     Ok(())
 }

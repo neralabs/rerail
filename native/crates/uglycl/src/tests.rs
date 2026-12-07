@@ -254,6 +254,7 @@ struct Sim {
     params: Vec<Vec<u32>>,
     control: Vec<u32>,
     rooms: Vec<Vec<u32>>,
+    buffers: Vec<Vec<u32>>,
     slots: Vec<Vec<u32>>,
     sels: Vec<Vec<u32>>,
     capacities: Vec<u32>,
@@ -286,7 +287,11 @@ impl Sim {
     fn mem(&mut self, a: Arg) -> (&mut Vec<u32>, usize) {
         match a {
             Arg::Param(i) => (&mut self.params[i], 0),
+            Arg::ParamSlice(i, off) => (&mut self.params[i], (off / 4) as usize),
+            Arg::Buffer(b) => (&mut self.buffers[b], 0),
+            Arg::BufferSlice(b, off) => (&mut self.buffers[b], (off / 4) as usize),
             Arg::Room(r) => (&mut self.rooms[r], 0),
+            Arg::RoomSlice(r, off) => (&mut self.rooms[r], (off / 4) as usize),
             Arg::QueueSlots(q) => (&mut self.slots[q], 0),
             Arg::Sel(s) => (&mut self.sels[s], 0),
             Arg::Control(at) => (&mut self.control, at as usize),
@@ -330,6 +335,7 @@ impl Launcher for Sim {
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
         self.control = layout.control.clone();
         self.rooms = layout.rooms.iter().map(|r| vec![0; r.bytes as usize / 4]).collect();
+        self.buffers = layout.buffers.iter().map(|&b| vec![0; (b as usize).div_ceil(4)]).collect();
         self.slots = layout.queues.iter().map(|&(_, cap)| vec![0; cap as usize]).collect();
         self.capacities = layout.queues.iter().map(|q| q.1).collect();
         self.queue_at = layout.queues.iter().map(|q| q.0 as usize).collect();
@@ -938,4 +944,20 @@ fn a_phase_is_restartable_or_refused() {
     // Written first by the phase's own launch, then read: nothing to reset. Written first in a loop: not sure.
     checked(&prog("(phase (put #:out out2 #:n n #:v 1) (bump #:b out2) (emit ...))")).unwrap_or_else(|e| panic!("{e:#?}"));
     has(&errs("(phase (do ((i 0 (+ i 1))) ((= i 2)) (put #:out out2 #:n n #:v 1)) (bump #:b out2) (emit ...))"), "reads and writes out2 (#:out)");
+}
+
+#[test]
+fn working_buffers_slices_and_shifts() {
+    let text = "
+(define (p batches stride out)
+  (buffer tmp uint32_t #:count (* batches stride))
+  (do ((b 0 (+ b 1))) ((= b batches))
+    (fill #:out (slice tmp (* b stride)) #:n stride #:v (+ (shl 1 b) (remainder b 2)))
+    (fill #:out (slice out (* b stride)) #:n stride #:v (+ (shl 1 b) (remainder b 2)))))";
+    let mut s = Sim::new(vec![vec![], vec![], vec![0; 12]]);
+    let c = checked(text).unwrap_or_else(|e| panic!("{e:#?}"));
+    let r = run(&c, &[("batches", 3), ("stride", 4)], &mut s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r.launches, 6);
+    assert_eq!(s.params[2], vec![1, 1, 1, 1, 3, 3, 3, 3, 4, 4, 4, 4]);
+    assert_eq!(s.buffers[0], vec![1, 1, 1, 1, 3, 3, 3, 3, 4, 4, 4, 4]);
 }

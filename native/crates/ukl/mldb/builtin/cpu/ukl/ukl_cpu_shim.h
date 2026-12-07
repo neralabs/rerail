@@ -954,6 +954,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_INNER_PARAMETER_LSZ2(Type) const Type
 #define GEN_INNER_PARAMETER_ARGS(Type) const Type &
 #define GEN_INNER_PARAMETER_CONSTBUFFER(Type) const Type *
+#define GEN_INNER_PARAMETER_RTACCEL(Type) Type
 #define GEN_INNER_PARAMETER_TGID0(Type) const Type
 #define GEN_INNER_PARAMETER_TGID1(Type) const Type
 #define GEN_INNER_PARAMETER_TGID2(Type) const Type
@@ -983,6 +984,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define PASS_INNER_ARG_LSZ2(Type, Name) (__ukl_L->block[2])
 #define PASS_INNER_ARG_ARGS(Type, Name) Name
 #define PASS_INNER_ARG_CONSTBUFFER(Type, Name) Name
+#define PASS_INNER_ARG_RTACCEL(Type, Name) Name
 #define PASS_INNER_ARG_TGID0(Type, Name) (__ukl_sched->tgid[0])
 #define PASS_INNER_ARG_TGID1(Type, Name) (__ukl_sched->tgid[1])
 #define PASS_INNER_ARG_TGID2(Type, Name) (__ukl_sched->tgid[2])
@@ -997,6 +999,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_OUTER_LOAD_ROBUFFER(Type, Name) const Type * Name = *(const Type * const *)__ukl_args[__ukl_k++];
 #define GEN_OUTER_LOAD_WOBUFFER(Type, Name) Type * Name = *(Type * const *)__ukl_args[__ukl_k++];
 #define GEN_OUTER_LOAD_CONSTBUFFER(Type, Name) const Type * Name = *(const Type * const *)__ukl_args[__ukl_k++];
+#define GEN_OUTER_LOAD_RTACCEL(Type, Name) Type Name = *(const Type *)__ukl_args[__ukl_k++];
 #define GEN_OUTER_LOAD_ARGS(Type, Name) const Type & Name = *(const Type *)__ukl_args[__ukl_k++];
 #define GEN_OUTER_LOAD_LITERAL(Type, Name) Type Name = *(const Type *)__ukl_args[__ukl_k++];
 #define GEN_OUTER_LOAD_TUNEABLE(Type, Name) Type Name = *(const Type *)__ukl_args[__ukl_k++];

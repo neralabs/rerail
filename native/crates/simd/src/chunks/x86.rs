@@ -775,8 +775,8 @@ x86!(i64, true, 64, 2, w64, add _mm_add_epi64, sub _mm_sub_epi64, eq w64::eq);
 x86!(usize, false, 64, 2, w64, add _mm_add_epi64, sub _mm_sub_epi64, eq w64::eq);
 x86!(isize, true, 64, 2, w64, add _mm_add_epi64, sub _mm_sub_epi64, eq w64::eq);
 
-/// `chunks::cast`'s x86-64 code: 4 lanes a step, 4 bytes wide to 8 (unpacked with their sign or zero) or 8 to 4 (each
-/// lane's low word).
+/// `chunks::cast`'s x86-64 code: widens 4B -> 8B and narrows 8B -> 4B using AVX-512F (8 lanes/step),
+/// AVX2 (4 lanes/step), or SSE2 (4 lanes/step).
 ///
 /// # Safety
 /// As `chunks::cast`, `N` a multiple of 4.
@@ -785,20 +785,54 @@ pub unsafe fn cast<T: Chunks, U: Chunks, const N: usize>(a: *const T, o: *mut U)
     let (st_, su) = (size_of::<T>(), size_of::<U>());
     unsafe {
         if st_ == 4 && su == 8 {
-            for i in (0..N).step_by(4) {
+            let mut i = 0;
+            #[cfg(target_feature = "avx512f")]
+            while i + 8 <= N {
+                let v = _mm256_loadu_si256(a.add(i).cast());
+                let w = if T::SIGNED { _mm512_cvtepi32_epi64(v) } else { _mm512_cvtepu32_epi64(v) };
+                _mm512_storeu_si512(o.add(i).cast(), w);
+                i += 8;
+            }
+            #[cfg(target_feature = "avx2")]
+            while i + 4 <= N {
+                let v = ld(a.add(i));
+                let w = if T::SIGNED { _mm256_cvtepi32_epi64(v) } else { _mm256_cvtepu32_epi64(v) };
+                y::st(o.add(i), w);
+                i += 4;
+            }
+            while i < N {
                 let v = ld(a.add(i));
                 let s = if T::SIGNED { _mm_srai_epi32::<31>(v) } else { zero() };
                 let o = o.add(i).cast::<u64>();
                 st(o, _mm_unpacklo_epi32(v, s));
                 st(o.add(2), _mm_unpackhi_epi32(v, s));
+                i += 4;
             }
             return true;
         }
         if st_ == 8 && su == 4 {
-            for i in (0..N).step_by(4) {
+            let mut i = 0;
+            #[cfg(target_feature = "avx512f")]
+            while i + 8 <= N {
+                let v = _mm512_loadu_si512(a.add(i).cast());
+                _mm256_storeu_si256(o.add(i).cast(), _mm512_cvtepi64_epi32(v));
+                i += 8;
+            }
+            #[cfg(target_feature = "avx2")]
+            while i + 8 <= N {
+                let lo = _mm256_castsi256_ps(y::ld(a.add(i)));
+                let hi = _mm256_castsi256_ps(y::ld(a.add(i + 4)));
+                // Pack low 32 bits of each 64-bit lane across both 256-bit halves, then restore order [0,1,2,3,4,5,6,7].
+                let shuf = _mm256_castps_si256(_mm256_shuffle_ps::<0b10_00_10_00>(lo, hi));
+                let perm = _mm256_permute4x64_epi64::<0b11_01_10_00>(shuf);
+                y::st(o.add(i), perm);
+                i += 8;
+            }
+            while i < N {
                 let p = a.add(i).cast::<u64>();
                 let (x, y) = (_mm_castsi128_ps(ld(p)), _mm_castsi128_ps(ld(p.add(2))));
                 st(o.add(i), _mm_castps_si128(_mm_shuffle_ps::<0b10_00_10_00>(x, y)));
+                i += 4;
             }
             return true;
         }

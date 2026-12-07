@@ -393,6 +393,16 @@ macro_rules! isle_common_prelude_methods {
         }
 
         #[inline]
+        fn ty_vec512(&mut self, ty: Type) -> Option<Type> {
+            // rerail's patch: x64's 512-bit vectors (AVX-512).
+            if ty.is_vector() && ty.bits() == 512 {
+                Some(ty)
+            } else {
+                None
+            }
+        }
+
+        #[inline]
         fn ty_vec128(&mut self, ty: Type) -> Option<Type> {
             if ty.is_vector() && ty.bits() == 128 {
                 Some(ty)
