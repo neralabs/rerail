@@ -23,10 +23,10 @@ const PATCH_MARK = ["Vb3Qm8", "Tz5Rk2Lw"].join("");
 
 /** A file of waiting shell patch calls left with no bytes, by a write cut short, by a hand edit, or by a writer of another shape. */
 const damagedPatches: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
-  { damage: "no bytes", why: "is no JSON", damaged: () => "" },
-  { damage: "a write cut short", why: "is no JSON", damaged: text => text.slice(0, text.indexOf(PATCH_MARK) + 6) },
-  { damage: "a hand edit", why: "is no JSON", damaged: text => text.replace(`"${PATCH_MARK}`, `#${PATCH_MARK}`) },
-  { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ [PATCH_MARK]: true }) },
+  { damage: "no bytes", why: "is not valid JSON", damaged: () => "" },
+  { damage: "a write cut short", why: "is not valid JSON", damaged: text => text.slice(0, text.indexOf(PATCH_MARK) + 6) },
+  { damage: "a hand edit", why: "is not valid JSON", damaged: text => text.replace(`"${PATCH_MARK}`, `#${PATCH_MARK}`) },
+  { damage: "an object", why: "is valid JSON but not in the format Rerail writes", damaged: () => JSON.stringify({ [PATCH_MARK]: true }) },
 ];
 
 /** The file beside the session's held steers where its hooks keep Codex's shell patch calls waiting for their result. */
@@ -399,8 +399,8 @@ describe("Codex one-shot hook", () => {
     const naming = failures.filter(({ reason }) => typeof reason === "string" && reason.includes(patches));
     expect(naming.map(({ host, event, reason }) => ({ host, event, reason }))).toEqual([{
       host: "codex",
-      event: "unknown",
-      reason: `${patches}, where Rerail holds Codex's shell patch calls until a later hook sends their results, ${why}: the calls it held end with the agent's turn`,
+      event: "PreToolUse",
+      reason: `Damaged file ${patches} (Codex's shell patch calls waiting for their results) ${why}. Rerail removed it; the calls it held are checked when the agent's turn ends`,
     }]);
     expect(log).not.toContain(PATCH_MARK.slice(0, 6));
   });

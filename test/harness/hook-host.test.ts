@@ -126,10 +126,10 @@ const HELD_MARK = ["Qm7Lx2Vb9", "Rk4Tz8Wp3Hs"].join("");
 
 /** A held-steers file left by a hand edit, a write the system lost the end of, a crash after its rename, or a writer of another shape. */
 const damagedHeld: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
-  { damage: "a hand edit", why: "is no JSON", damaged: text => text.replace(`"content":"`, `"content":#`) },
-  { damage: "a write cut short", why: "is no JSON", damaged: text => text.slice(0, text.indexOf(HELD_MARK) + 6) },
-  { damage: "no bytes", why: "is no JSON", damaged: () => "" },
-  { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ steers: 1 }) },
+  { damage: "a hand edit", why: "is not valid JSON", damaged: text => text.replace(`"content":"`, `"content":#`) },
+  { damage: "a write cut short", why: "is not valid JSON", damaged: text => text.slice(0, text.indexOf(HELD_MARK) + 6) },
+  { damage: "no bytes", why: "is not valid JSON", damaged: () => "" },
+  { damage: "an object", why: "is valid JSON but not in the format Rerail writes", damaged: () => JSON.stringify({ steers: 1 }) },
 ];
 
 /** Holds `held` at `path` as Rerail writes it, one steer of the session's own agent unless named, then leaves the file as `damaged` makes it. */
@@ -144,7 +144,7 @@ async function damageHeld(
 
 /** The reason the hook failure log gives for the held-steers file at `path`, which `why` does not parse. */
 const droppedReason = (path: string, why: string): string =>
-  `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
+  `Damaged file ${path} (steers held for the coding agent's next turn) ${why}. Rerail removed it; the steers it held are lost`;
 
 /** The host, event and reason of each line of this test's hook failure log whose reason names `path`. */
 async function failuresNaming(path: string): Promise<Array<{ host: string; event: string; reason: string }>> {
@@ -348,7 +348,7 @@ describe("hook host durable state", () => {
     const log = await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8");
     const failures = log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as { event: string; reason: string });
     expect(failures.map(({ event, reason }) => ({ event, reason }))).toEqual([
-      { event: "PreToolUse", reason: "SyntaxError: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text" },
+      { event: "PreToolUse", reason: "SyntaxError: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)" },
       { event: "PreToolUse", reason: "the daemon went away" },
     ]);
     expect(log).not.toContain(HELD_MARK.slice(0, 6));
@@ -386,7 +386,7 @@ describe("hook host durable state", () => {
     await damageHeld(path, damagedHeld[0]!.damaged);
     await holdStopSteers(path, [delivery("found at the turn's end")]);
     expect(await readPending(path)).toEqual([{ ...delivery("found at the turn's end"), late: true }]);
-    expect(await failuresNaming(path)).toEqual([{ host: "codex", event: "Stop", reason: droppedReason(path, "is no JSON") }]);
+    expect(await failuresNaming(path)).toEqual([{ host: "codex", event: "Stop", reason: droppedReason(path, "is not valid JSON") }]);
   });
 
   it("drops every agent's held steers from a file that does not parse, and gives each agent the steers found for it from then on", async () => {
@@ -400,7 +400,7 @@ describe("hook host durable state", () => {
     expect(await readPending(path)).toEqual([delivery("found for the session")]);
     expect(await routeDeliveries(path, "PreToolUse", [], contextEvents)).toEqual([delivery("found for the session")]);
     expect(existsSync(path)).toBe(false);
-    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "SubagentStop", reason: droppedReason(path, "is no JSON") }]);
+    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "SubagentStop", reason: droppedReason(path, "is not valid JSON") }]);
   });
 
   it.each(hookCases)("answers a $host hook past held steers that do not parse with its own answer, naming the file once", async ({ host, run, input }) => {
@@ -411,7 +411,7 @@ describe("hook host durable state", () => {
     const note = sessionStartNote(undefined, host, "session-1", { setUp: true, ruleCount: null });
     const event = String(input(root).hook_event_name);
     expect(await run(input(root), options)).toEqual(host === "cursor" ? { additional_context: note } : { hookSpecificOutput: { hookEventName: event, additionalContext: note } });
-    expect(await failuresNaming(path)).toEqual([{ host, event, reason: droppedReason(path, "is no JSON") }]);
+    expect(await failuresNaming(path)).toEqual([{ host, event, reason: droppedReason(path, "is not valid JSON") }]);
   });
 
   it("keeps only steer entries from a pending file", async () => {

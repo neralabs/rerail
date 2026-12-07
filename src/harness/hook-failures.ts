@@ -80,7 +80,7 @@ const PART_START_PAST_CLOCK_MS = 16 + 1;
  * text it could not parse (a held file's, a prompt's), the error's name and fixed words alone.
  */
 export function thrownReason(error: unknown): string {
-  if (error instanceof SyntaxError) return `${error.name}: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text`;
+  if (error instanceof SyntaxError) return `${error.name}: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)`;
   return error instanceof Error ? error.message : String(error);
 }
 

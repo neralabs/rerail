@@ -46,9 +46,8 @@ const CLOUD_START_SUFFIX = ".cloud-start";
  * so: sending the start again would do no harm, but the note would reach the model twice.
  */
 const RECORDED_START: HeldFile<CloudStart> = {
-  where: "where Rerail keeps that this Cursor cloud agent's session start was sent and the note it still owes the agent",
-  shape: "what",
-  lost: "the start stays sent, and a note it owed is not given",
+  holds: "the record that this Cursor cloud agent's session start was sent",
+  lost: "the start counts as sent, and any note still owed to the agent is not given",
   decode: value => cloudStartSchema.safeParse(value).data,
   replacement: () => ({}),
 };

@@ -9,11 +9,9 @@ import { recordHookFailure, thrownReason } from "./hook-failures.js";
  * `held-files` of `scripts/check/check-owned-builtins.mjs` refuses a hook's `JSON.parse` of a file's text anywhere else.
  */
 export interface HeldFile<T> {
-  /** What the hook failure log says of the file after its path, as `where Rerail holds ...`. */
-  readonly where: string;
-  /** What Rerail writes there, as the log names a file that parses to something else: `the list`, `what`. */
-  readonly shape: string;
-  /** What a damaged file costs, the log's last words. */
+  /** What the file holds, as the hook failure log names it in brackets after its path: `steers held for ...`. */
+  readonly holds: string;
+  /** What a damaged file costs, the log's last words: `the steers it held are lost`. */
   readonly lost: string;
   /** The value the file's JSON holds, or undefined when it is not what Rerail writes there. */
   readonly decode: (value: unknown) => T | undefined;
@@ -24,9 +22,9 @@ export interface HeldFile<T> {
   readonly replacement?: () => T;
 }
 
-/** A held file that holds a list, `where` and `lost` as {@link HeldFile} says. */
-export function heldList(where: string, lost: string): HeldFile<unknown[]> {
-  return { where, shape: "the list", lost, decode: value => (Array.isArray(value) ? value : undefined) };
+/** A held file that holds a list, `holds` and `lost` as {@link HeldFile} says. */
+export function heldList(holds: string, lost: string): HeldFile<unknown[]> {
+  return { holds, lost, decode: value => (Array.isArray(value) ? value : undefined) };
 }
 
 /** The host a held file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
@@ -57,7 +55,7 @@ export async function readHeldFile<T>(path: string, file: HeldFile<T>, event: st
   const held = heldValue(text, file);
   if ("value" in held) return held.value;
   const value = file.replacement?.();
-  if (read.repair !== false) await putInPlace(path, value, `${path}, ${file.where}, ${held.why}: ${file.lost}`, event);
+  if (read.repair !== false) await putInPlace(path, value, `Damaged file ${path} (${file.holds}) ${held.why}`, file.lost, event);
   return value;
 }
 
@@ -72,27 +70,28 @@ export function heldValue<T>(text: string, file: HeldFile<T>): { value: T } | { 
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    return { why: "is no JSON" };
+    return { why: "is not valid JSON" };
   }
   const value = file.decode(parsed);
-  return value === undefined ? { why: `is not ${file.shape} Rerail writes there` } : { value };
+  return value === undefined ? { why: "is valid JSON but not in the format Rerail writes" } : { value };
 }
 
 /**
  * Puts the damaged held file at `path` right, `value` written whole and flushed in its place, or with none the file
  * removed (`removeWithRetry`, which waits out another program holding it on Windows), so no later hook meets it. It is
- * named in the hook failure log, which `rerail status` prints, for the hook `event`, by `reason`: its path and fixed
- * words, never its text, since the parser's message quotes the characters around the damage. A removal or a write that
- * still fails leaves the file, and the hook goes on: the line says so, and the next hook that holds the session's lock
- * and reads it names it again (`HeldRead.repair`).
+ * named in the hook failure log, which `rerail status` prints, for the hook `event`: `damage`, its path and fixed
+ * words, never its text, since the parser's message quotes the characters around the damage; what Rerail did with it;
+ * and `lost`. A removal or a write that still fails leaves the file, and the hook goes on: the line says so, and the
+ * next hook that holds the session's lock and reads it names it again (`HeldRead.repair`).
  */
-async function putInPlace(path: string, value: unknown, reason: string, event: string): Promise<void> {
-  let stays = "";
+async function putInPlace(path: string, value: unknown, damage: string, lost: string, event: string): Promise<void> {
+  const action = value === undefined ? "remove" : "rewrite";
+  let done = `Rerail ${action === "remove" ? "removed" : "rewrote"} it`;
   try {
     if (value === undefined) await removeWithRetry(path);
     else await replaceFile(path, JSON.stringify(value), { mode: 0o600 });
   } catch (error) {
-    stays = `; it stays, since Rerail could not remove or rewrite it: ${thrownReason(error)}`;
+    done = `Rerail could not ${action} it (${thrownReason(error)}), so the next hook reports it again`;
   }
-  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason: `${reason}${stays}` });
+  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason: `${damage}. ${done}; ${lost}` });
 }

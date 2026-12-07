@@ -19,8 +19,8 @@ type KeptCall = z.infer<typeof keptCallSchema>;
 
 /** A damaged calls' file costs its calls: a failure that names no call then ends with the turn, as an unmatched one does. */
 const OPEN_CALLS = heldList(
-  "where Rerail keeps this Cursor session's open tool calls",
-  "a failure Cursor sends without its call's id then takes an id of its own, and the call it failed ends with the agent's turn",
+  "this Cursor session's open tool calls",
+  "a failure Cursor reports without a call id gets an id of its own, and the call it failed ends with the agent's turn",
 );
 
 /** How many open calls the file keeps: calls whose end never came (interrupted ones) fall out of it. */

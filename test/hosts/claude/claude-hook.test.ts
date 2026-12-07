@@ -1118,7 +1118,7 @@ describe("Claude Code one-shot hook", () => {
     expect(await serve({ ...common, ...subagent, hook_event_name: "SubagentStop", last_assistant_message: "Fixed.", stop_hook_active: true }, scriptedLoop({ "agent-stop": [forSubagent] })))
       .toEqual({});
     const log = await readFile(join(process.env.RERAIL_HOME!, "hook-failures.jsonl"), "utf8");
-    const reason = `${held}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    const reason = `Damaged file ${held} (steers held for the coding agent's next turn) is not valid JSON. Rerail removed it; the steers it held are lost`;
     expect(log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as unknown))
       .toEqual([expect.objectContaining({ host: "claude-code", event: "SubagentStop", reason })]);
     expect(await serve({ ...common, ...subagent, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-1", tool_input: {} }, scriptedLoop({}))).toEqual({
@@ -1396,7 +1396,7 @@ describe.skipIf(process.platform === "win32")("a Claude Code session's end hande
       expect(await runClaudeHook({ session_id: "ending", cwd: root, hook_event_name: "SessionEnd", reason: "exit" }, engine.options)).toEqual({});
       await vi.waitFor(async () => expect((await failures()).map(({ event }) => event)).toContain("SessionEnd"), { timeout: 5_000, interval: 20 });
       expect((await failures()).filter(({ event }) => event === "SessionEnd").map(({ reason }) => reason)).toEqual([
-        "SyntaxError: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text",
+        "SyntaxError: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)",
       ]);
     } finally {
       await engine.close();

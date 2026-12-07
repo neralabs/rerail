@@ -64,9 +64,8 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
  * under the transcript's ids. The sidecar is replaced by the start, so no later hook meets it.
  */
 const TRANSCRIPT_MARK: HeldFile<CursorTranscriptState> = {
-  where: "where Rerail keeps how far it read this Cursor session's transcript",
-  shape: "what",
-  lost: "Rerail starts it again from the transcript's first line",
+  holds: "how far Rerail has read this Cursor session's transcript",
+  lost: "the transcript is read again from its first line",
   decode: value => CursorTranscriptStateSchema.safeParse(value).data,
   replacement: () => ({ ...INITIAL_STATE }),
 };

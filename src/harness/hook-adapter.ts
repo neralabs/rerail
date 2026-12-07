@@ -108,7 +108,7 @@ function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
 }
 
 /** The session's held steers: nothing else keeps them, so a damaged file's steers are dropped. */
-const HELD_STEERS = heldList("where Rerail holds steers for the coding agent's next turn", "the steers it held are dropped");
+const HELD_STEERS = heldList("steers held for the coding agent's next turn", "the steers it held are lost");
 
 /**
  * The steers held at `path` (`readHeldList`). A steer held at `Stop` is `late`; the 0.1.2 hook marked one `shown`,

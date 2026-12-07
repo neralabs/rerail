@@ -447,7 +447,7 @@ describe("rerail events in a main build", () => {
     });
 
     expect(readHookFailures(home, 0).failures.map(({ event, reason }) => ({ event, reason }))).toEqual([
-      { event: "session-start", reason: "SyntaxError: Rerail read a text that does not parse; the parser's message is left out, since it quotes that text" },
+      { event: "session-start", reason: "SyntaxError: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)" },
     ]);
   });
 

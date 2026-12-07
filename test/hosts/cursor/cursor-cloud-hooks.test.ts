@@ -138,8 +138,8 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
   // once, and the note it owed, which a hand edit or a crash just after its write left unreadable, is not given. The
   // hand edit's '#' stands where the parser's message would quote the note's first words from.
   it.each([
-    { damage: "a hand edit", why: "is no JSON", damaged: (text: string) => text.replace('"Rerail is on', "#Rerail is on") },
-    { damage: "a list", why: "is not what Rerail writes there", damaged: (text: string) => JSON.stringify([text]) },
+    { damage: "a hand edit", why: "is not valid JSON", damaged: (text: string) => text.replace('"Rerail is on', "#Rerail is on") },
+    { damage: "a list", why: "is valid JSON but not in the format Rerail writes", damaged: (text: string) => JSON.stringify([text]) },
   ])("keeps the start sent past a start file left as $damage, naming the file once, never its text", async ({ why, damaged }) => {
     const root = await temporaryDirectory({ started: false });
     const storage = join(root, "sessions");
@@ -158,13 +158,13 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain("Rerail is");
     expect(await failuresNaming(start)).toEqual([{
       event: "postToolUse",
-      reason: `${start}, where Rerail keeps that this Cursor cloud agent's session start was sent and the note it still owes the agent, ${why}: the start stays sent, and a note it owed is not given`,
+      reason: `Damaged file ${start} (the record that this Cursor cloud agent's session start was sent) ${why}. Rerail rewrote it; the start counts as sent, and any note still owed to the agent is not given`,
     }]);
   });
 
-  /** The hook failure log's reason for the start file at `start` left as `{#`. */
-  const startNoJson = (start: string) =>
-    `${start}, where Rerail keeps that this Cursor cloud agent's session start was sent and the note it still owes the agent, is no JSON: the start stays sent, and a note it owed is not given`;
+  /** The hook failure log's reason for the start file at `start` left as `{#`, `done` saying what Rerail did with it. */
+  const startNoJson = (start: string, done = "Rerail rewrote it") =>
+    `Damaged file ${start} (the record that this Cursor cloud agent's session start was sent) is not valid JSON. ${done}; the start counts as sent, and any note still owed to the agent is not given`;
 
   // A damaged start file Rerail cannot write again, as when another program holds it open on Windows, stays: the hook
   // still records its event, and its one line says the file stays. The next hook names it again and writes it again.
@@ -182,7 +182,7 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect(stopped.events.map(event => event.kind)).toEqual(["turn-end"]);
     expect(await readFile(start, "utf8")).toBe("{#");
     expect(await failuresNaming(start)).toEqual([
-      { event: "stop", reason: `${startNoJson(start)}; it stays, since Rerail could not remove or rewrite it: EPERM: another program held ${start} open` },
+      { event: "stop", reason: startNoJson(start, `Rerail could not rewrite it (EPERM: another program held ${start} open), so the next hook reports it again`) },
     ]);
     refused.clear();
     await handleCursorEvent(run.nextResult, daemonLoop(), storage, undefined, true);
@@ -225,7 +225,7 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
     expect(JSON.parse(await readFile(mark, "utf8"))).toMatchObject({ path: transcript });
     expect(await failuresNaming(mark)).toEqual([{
       event: "preToolUse",
-      reason: `${mark}, where Rerail keeps how far it read this Cursor session's transcript, is no JSON: Rerail starts it again from the transcript's first line`,
+      reason: `Damaged file ${mark} (how far Rerail has read this Cursor session's transcript) is not valid JSON. Rerail rewrote it; the transcript is read again from its first line`,
     }]);
   });
 
@@ -413,8 +413,8 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
   // A calls' file that does not parse, or holds no list, costs its calls alone: the failure that came for one takes an
   // id of its own, the file is named once, never by its text, and the next calls are kept and paired again.
   it.each([
-    { damage: "a hand edit", why: "is no JSON", damaged: (text: string, mark: string) => text.replace(`"${mark}`, `#${mark}`) },
-    { damage: "an object", why: "is not the list Rerail writes there", damaged: (_text: string, mark: string) => JSON.stringify({ [mark]: true }) },
+    { damage: "a hand edit", why: "is not valid JSON", damaged: (text: string, mark: string) => text.replace(`"${mark}`, `#${mark}`) },
+    { damage: "an object", why: "is valid JSON but not in the format Rerail writes", damaged: (_text: string, mark: string) => JSON.stringify({ [mark]: true }) },
   ])("goes on past a calls' file left as $damage, naming it once, never its text", async ({ why, damaged }) => {
     const root = await temporaryDirectory({ started: false });
     const storage = join(root, "sessions");
@@ -431,14 +431,14 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     expect(resultIds()).toEqual([expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u), "t2"]);
     expect(await failuresNaming(calls)).toEqual([{
       event: "postToolUseFailure",
-      reason: `${calls}, where Rerail keeps this Cursor session's open tool calls, ${why}: a failure Cursor sends without its call's id then takes an id of its own, and the call it failed ends with the agent's turn`,
+      reason: `Damaged file ${calls} (this Cursor session's open tool calls) ${why}. Rerail removed it; a failure Cursor reports without a call id gets an id of its own, and the call it failed ends with the agent's turn`,
     }]);
     expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain(mark.slice(0, 6));
   });
 
-  /** The hook failure log's reason for the calls' file at `calls` left as `[#`. */
-  const callsNoJson = (calls: string) =>
-    `${calls}, where Rerail keeps this Cursor session's open tool calls, is no JSON: a failure Cursor sends without its call's id then takes an id of its own, and the call it failed ends with the agent's turn`;
+  /** The hook failure log's reason for the calls' file at `calls` left as `[#`, `done` saying what Rerail did with it. */
+  const callsNoJson = (calls: string, done = "Rerail removed it") =>
+    `Damaged file ${calls} (this Cursor session's open tool calls) is not valid JSON. ${done}; a failure Cursor reports without a call id gets an id of its own, and the call it failed ends with the agent's turn`;
 
   // A damaged calls' file Rerail cannot remove, as when another program holds it open on Windows, stays: the hook still
   // records its event, and its one line says the file stays. The next hook names it again and removes it.
@@ -455,7 +455,7 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     expect(resultIds()).toEqual([expect.stringMatching(/^unpaired-[0-9a-f]{16}$/u)]);
     expect(await readFile(calls, "utf8")).toBe("[#");
     expect(await failuresNaming(calls)).toEqual([
-      { event: "postToolUseFailure", reason: `${callsNoJson(calls)}; it stays, since Rerail could not remove or rewrite it: ${code}: another program held ${calls} open` },
+      { event: "postToolUseFailure", reason: callsNoJson(calls, `Rerail could not remove it (${code}: another program held ${calls} open), so the next hook reports it again`) },
     ]);
     refused.clear();
     await hook({ ...read("b.ts"), hook_event_name: "preToolUse", tool_use_id: "t2" });

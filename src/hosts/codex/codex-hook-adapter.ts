@@ -70,21 +70,21 @@ export function codexHookOutput(hook: string, deliveries: readonly HeldDelivery[
  * turn, as a call with no result does.
  */
 const WAITING_PATCHES = heldList(
-  "where Rerail holds Codex's shell patch calls until a later hook sends their results",
-  "the calls it held end with the agent's turn",
+  "Codex's shell patch calls waiting for their results",
+  "the calls it held are checked when the agent's turn ends",
 );
 
 /**
  * The ids of the shell patch calls waiting in `path` for their result (`shellPatchCall`); a file that does not parse
- * holds none (`readHeldList`). The hook's name is not passed down to these reads, so the log names the hook `unknown`.
+ * holds none (`readHeldList`), named in the log for the hook `hook`.
  */
-async function openPatches(path: string): Promise<string[]> {
-  return (await readHeldList(path, WAITING_PATCHES, "unknown")).filter((id): id is string => typeof id === "string");
+async function openPatches(path: string, hook: string): Promise<string[]> {
+  return (await readHeldList(path, WAITING_PATCHES, hook)).filter((id): id is string => typeof id === "string");
 }
 
-/** Adds `ids` to the shell patch calls waiting in `path`, each once; with none left, the file goes. */
-async function keepPatches(path: string, ids: readonly string[]): Promise<void> {
-  const waiting = [...new Set([...await openPatches(path), ...ids])];
+/** Adds `ids` to the shell patch calls waiting in `path`, each once, for the hook `hook`; with none left, the file goes. */
+async function keepPatches(path: string, ids: readonly string[], hook: string): Promise<void> {
+  const waiting = [...new Set([...await openPatches(path, hook), ...ids])];
   if (waiting.length === 0) await rm(path, { force: true });
   else await writeLedgerFile(path, dirname(path), JSON.stringify(waiting));
 }
@@ -106,19 +106,19 @@ export async function handleCodexEvent(
     eventLoop.untaken === true ? withSessionLock(storageRoot, "codex", sessionId, async () => await work()) : work();
   const patches = join(dirname(path), `${basename(path, ".json")}.patches`);
   const open = await locked(async () => {
-    const waiting = await openPatches(patches);
+    const waiting = await openPatches(patches, hook);
     if (waiting.length > 0) await rm(patches, { force: true });
     return waiting;
   });
   try {
     for (const event of [...shellPatchResults(input, open), ...codexHookEvents(input)]) deliveries.push(...await eventLoop.ingest(event));
   } catch (error) {
-    if (open.length > 0) await locked(() => keepPatches(patches, open));
+    if (open.length > 0) await locked(() => keepPatches(patches, open, hook));
     throw error;
   }
   // Read again: a hook of the session may have written the file while this one's events went out without the lock.
   const patchCall = shellPatchCall(input);
-  if (patchCall !== undefined) await locked(() => keepPatches(patches, [patchCall]));
+  if (patchCall !== undefined) await locked(() => keepPatches(patches, [patchCall], hook));
   // Left for a daemon that is not reading: the session's held steers wait in their file for the next hook it answers.
   if (eventLoop.untaken === true) return {};
   // The daemon's answer carries the note's link and rules and the steers' links; an older daemon's is read after it. A
