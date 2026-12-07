@@ -378,13 +378,13 @@ impl Text {
             return Ok(Some(own));
         }
         let _cone = crate::code_rule_dsl::logic::profile::span(|| "the library's cone copied".to_owned());
-        super::plan::corpus::cone_on_version(&own, &library.version, &asked, &declared).map(Some).map_err(Error::Syntax)
+        super::plan::corpus::cone_on_version(&own, &library.version, &asked, declared).map(Some).map_err(Error::Syntax)
     }
 
     /// The text's own program, lowered and linked in its libraries' scope, and what it asks of the library: the
     /// library relations it adds to (decision 0089 §3), and every relation the library's files declare.
     /// `library`, the scope's library linked, gives the guarantees of its relations to the value cycles' check.
-    fn lowered_own(self, scoped: &Scoped, library: Option<&Library>) -> Result<Option<Own>, Error> {
+    fn lowered_own<'a>(self, scoped: &'a Scoped, library: Option<&Library>) -> Result<Option<Own<'a>>, Error> {
         let Read::Modular { files, own, .. } = self.0 else { return Ok(None) };
         let checked: Statements = own.iter().filter(|s| !(matches!(s.what(), Some(S::Clause)) && !s.has_body())).collect();
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
@@ -397,7 +397,7 @@ impl Text {
         // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
         // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
         // (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request.
-        let declared = scoped.declared(&files).clone();
+        let declared = scoped.declared(&files);
         // A fact adds as a rule does (`lit_repr_threshold(16384).`): left out, the library's readers read the library's
         // relation without it, and found nothing in a pack (PR #508's 363b91c0b, t47).
         let asked: BTreeSet<String> = version
@@ -1587,10 +1587,10 @@ fn queue_renewal(store: &crate::content_store::ContentStore, id: crate::content_
 }
 
 /// A text's own program lowered (`Text::lowered_own`), and what it asks of the library.
-struct Own {
+struct Own<'a> {
     version: std::sync::Arc<super::program_image::Version>,
     asked: BTreeSet<String>,
-    declared: BTreeSet<String>,
+    declared: &'a BTreeSet<String>,
 }
 
 /// The relations of `library`'s cone for `asked` (`with_cone_version`'s): those reading what `asked` reaches, and the helpers
@@ -1723,9 +1723,11 @@ pub(crate) fn with_cone_version(program: &std::sync::Arc<super::program_image::V
 fn link_seeded_version(linked: lower::Linked, scoped: &Scoped, core: &BTreeSet<String>, library: Option<&Library>) -> Result<std::sync::Arc<super::program_image::Version>, Error> {
     let seeds = &scoped.seeds;
     let (union, lowered) = linked.union(&scoped.version()?)?;
-    let v = lowering_tail_on(union, true, lowered, library)?;
+    // Keep tail steps as lightweight overlays over the ~600-decl scope header; `unseed_to_base` strips seeded
+    // declarations and folds into a single compact base image once at the end.
+    let v = tail_steps_with(union, true, lowered, library, &TAIL, None, true, None)?.version;
     let _unseeding = crate::code_rule_dsl::logic::profile::span(|| "the scope's seeds taken out".to_owned());
-    lower::unseed_into_base(&v, seeds, core, library.map(|l| &*l.version))
+    lower::unseed_to_base(&v, seeds, core, library.map(|l| &*l.version)).map_err(Error::Syntax)
 }
 
 
@@ -1879,16 +1881,18 @@ pub struct Tailed {
 /// library's modules having checked the others; and the steps after the downward ones run over what changed alone
 /// (E16): the link's modules' tails ran them, so their last run left the link as it was (`Pipeline::left_as_is`).
 pub fn tail_steps_in(start: std::sync::Arc<super::program_image::Version>, declared: bool, lowered: lower::Lowered, library: Option<&Library>, steps: &[TailStep], own: Option<&std::collections::BTreeSet<String>>) -> Result<Tailed, Error> {
-    tail_steps_in_checked(start, declared, lowered, library, steps, own, None)
+    tail_steps_with(start, declared, lowered, library, steps, own, false, None)
 }
 
-fn tail_steps_in_checked(
+#[allow(clippy::too_many_arguments)]
+fn tail_steps_with(
     start: std::sync::Arc<super::program_image::Version>,
     declared: bool,
     lowered: lower::Lowered,
     library: Option<&Library>,
     steps: &[TailStep],
     own: Option<&std::collections::BTreeSet<String>>,
+    keep_overlays: bool,
     checked_union: Option<(&TailUnionBase, &super::program_image::Version)>,
 ) -> Result<Tailed, Error> {
     use super::program_image::manager::Pipeline;
@@ -1904,6 +1908,9 @@ fn tail_steps_in_checked(
     // whether its input was an edit of the link.
     let mut onto: Option<(Option<std::collections::BTreeSet<String>>, Vec<bool>)> = None;
     let mut p = Pipeline::new("the lowering's tail", start);
+    if keep_overlays {
+        p = p.keep_overlays();
+    }
     for (at, &step) in steps.iter().enumerate() {
         let _s = crate::code_rule_dsl::logic::profile::span(|| format!("the lowering's tail: {step:?}"));
         // A step of several passes (`SourcesOnRequest`'s rounds) has its changes read pass by pass: two passes' layers
@@ -2290,7 +2297,7 @@ fn tail_module_with_bases(scope_base: &lower::LinkedLibrary, tail_union: &TailUn
     let own = std::sync::Arc::clone(m.version());
     let linked = scope_base.with(Some(m))?;
     let lowered = std::sync::Arc::clone(&linked.version);
-    let v = tail_steps_in_checked(linked.version, false, linked.lowered, None, &module_steps(), None, Some((tail_union, &own)))?.version;
+    let v = tail_steps_with(linked.version, false, linked.lowered, None, &module_steps(), None, false, Some((tail_union, &own)))?.version;
     // core.rerail's declaration of a relation the link reads and no module of it declares, an input (`CoreDecls`): the
     // program's to make, where no module of it declares the relation (a reader may, `typing/calls.rerail`'s `docof`
     // and `env`), so the tail keeps it for its own steps and states none (`program_steps` runs `CoreDecls` first). One

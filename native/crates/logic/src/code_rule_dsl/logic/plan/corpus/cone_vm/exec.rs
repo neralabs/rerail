@@ -1129,7 +1129,7 @@ fn run_doc(
         }
     }
 
-    let tape = if need_tape {
+    let mut tape = if need_tape {
         let t_tape = prof_on.then(std::time::Instant::now);
         let t = DocTape::read_into(&mut ws.tape_buf, batch, doc_idx, p, doc_key, &cone.tape_schema, &cone.code_tables, &mut ws.tape_cache);
         if let Some(t0) = t_tape {
@@ -1137,7 +1137,7 @@ fn run_doc(
         }
         t
     } else {
-        DocTape::dummy(batch, doc_idx, p, doc_key)
+        DocTape::dummy(&mut ws.tape_buf, batch, doc_idx, p, doc_key)
     };
 
     // Reset reusable per-document stores in O(|rows|) time (static fact tables & shared globals stay intact!).
@@ -1250,14 +1250,16 @@ fn run_doc(
             match stratum {
                 StratumPlan::NonRecursive { rules, .. } => {
                     for rule in rules {
-                        run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
+                        run_rule_ops(cone, rule, &rule.ops, &mut tape, stores, delta_ranges, scratch);
                     }
                 }
                 StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
                     for rule in seed_rules {
-                        run_rule_ops(cone, rule, &rule.ops, &tape, stores, delta_ranges, scratch);
+                        run_rule_ops(cone, rule, &rule.ops, &mut tape, stores, delta_ranges, scratch);
                     }
-                    let mut d_start: Vec<usize> = vec![0; heads.len()];
+                    let mut d_start_stack = [0usize; 8];
+                    let mut d_start_heap: Vec<usize> = if heads.len() > d_start_stack.len() { vec![0; heads.len()] } else { Vec::new() };
+                    let d_start: &mut [usize] = if heads.len() <= d_start_stack.len() { &mut d_start_stack[..heads.len()] } else { &mut d_start_heap };
                     loop {
                         let mut any_new = false;
                         for (hi, &h) in heads.iter().enumerate() {
@@ -1277,7 +1279,7 @@ fn run_doc(
                                 if lo >= hi {
                                     continue;
                                 }
-                                run_rule_ops(cone, rule, d_ops, &tape, stores, delta_ranges, scratch);
+                                run_rule_ops(cone, rule, d_ops, &mut tape, stores, delta_ranges, scratch);
                             }
                         }
                     }
@@ -1286,7 +1288,7 @@ fn run_doc(
                     }
                 }
                 StratumPlan::KeyedWalk(kw) => {
-                    run_keyed_walk(cone, kw, &tape, stores, delta_ranges, scratch);
+                    run_keyed_walk(cone, kw, &mut tape, stores, delta_ranges, scratch);
                 }
             }
             if let (Some(t0), Some(ns)) = (t0, ws.stratum_ns.as_mut()) {
@@ -1302,13 +1304,14 @@ fn run_doc(
                 }
             }
         }
-        // Release dead internal relations immediately after their final consumer stratum finishes, except
-        // relations scheduled for publication into `RunDocCache` at the end of `run_doc`.
+        // Reset dead internal relations immediately after their final consumer stratum finishes (except relations
+        // scheduled for publication into `RunDocCache` at the end of `run_doc`), releasing only mega-file outlier
+        // capacities (`> 64k` elements) per-doc while normal capacities stay warm across the shard.
         for &rid in &cone.stratum_dead_rels[si] {
             if !ws.is_static_rel[rid] && !(will_publish && cache_plan.keep_for_publish[rid]) {
                 let st = &mut stores[rid];
                 st.reset(0);
-                st.shrink_if_huge();
+                st.shrink_if_outlier();
             }
         }
     }
@@ -1411,7 +1414,7 @@ fn run_doc(
 fn run_keyed_walk(
     cone: &CompiledCone,
     kw: &KeyedWalkPlan,
-    tape: &DocTape<'_>,
+    tape: &mut DocTape<'_>,
     stores: &mut [RelStore],
     delta_ranges: &[(usize, usize)],
     ws: &mut ExecScratch,
@@ -1734,7 +1737,7 @@ fn run_rule_ops(
     cone: &CompiledCone,
     rule: &RulePlan,
     ops: &[Op],
-    tape: &DocTape<'_>,
+    tape: &mut DocTape<'_>,
     stores: &mut [RelStore],
     delta_ranges: &[(usize, usize)],
     ws: &mut ExecScratch,
@@ -1792,6 +1795,27 @@ fn run_rule_ops(
     }
 
     prepare_indexes(cone, ops, stores);
+    // For hot rules scanning >= n/16 nodes and querying `Op::Nearest` / `Op::ScanNearest` (e.g. `wstart_tape`
+    // scanning 6.86M `nameref` rows), build a flat `near[node]` table in one linear preorder pass (`par[l] < l`)
+    // so every lookup is an O(1) array load instead of chasing 6-15 parent pointers.
+    if tape.n >= 32 {
+        let hot_scan = match ops.first() {
+            Some(Op::ScanNearest { .. }) => true,
+            Some(Op::ScanRel { rel_id, delta_only: false, .. }) => stores[*rel_id].len() >= (tape.n >> 4).max(16),
+            Some(Op::ScanKind { kind_id, .. }) => tape.nodes_of_kind(*kind_id).len() >= (tape.n >> 4).max(16),
+            _ => false,
+        };
+        if hot_scan {
+            for op in ops {
+                match op {
+                    Op::Nearest { ks, neg: false, .. } | Op::ScanNearest { ks, .. } => {
+                        tape.ensure_near_table(*ks);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     if ws.regs.len() < rule.n_regs {
         ws.regs.resize(rule.n_regs, 0);
     }
@@ -2328,6 +2352,67 @@ fn eval_step(
             let ai = a as usize;
             if ai < tape.n && tape.in_ks(a, *ks) {
                 let a_end = tape.sub_end[ai] as usize;
+                // Fast path (e.g. `qualname`: `delta_qualname(s, p) -> NearestFromAnc(s -> f, scope) -> ProbeRel(def_name, f)`):
+                // when immediately followed by a single-column col-0 probe on `node_reg` into a small per-doc
+                // node-indexed/node-bits relation (`|rel| * 4 < subtree_size`), iterate ONLY the distinct candidate
+                // nodes in that relation and verify `ai < cur < a_end && near_of(ks, cur) == a`, instead of walking
+                // thousands of non-matching AST nodes inside `s`'s body!
+                if let Some(Op::ProbeRel { rel_id, delta_only: false, key_cols, key_srcs, .. }) = ops.get(pc + 1)
+                    && key_cols.as_slice() == [0]
+                    && matches!(key_srcs.as_slice(), [RegOrConst::Reg(r)] if *r == *node_reg)
+                {
+                    let st = &stores[*rel_id];
+                    if st.shared_global.is_none() {
+                        if st.is_empty() {
+                            return;
+                        }
+                        let sub_span = a_end.saturating_sub(ai);
+                        // Checking `cur > ai && cur < a_end` over dense `u32` node lists costs ~1 ns/entry vs
+                        // ~20 ns/node for calling `eval_step` + `ProbeRel` across every AST node in `ai+1..a_end`.
+                        if st.len() < sub_span.saturating_mul(2) {
+                            match st.kind {
+                                StoreKind::NodeBits => {
+                                    for &cand in &st.node_list {
+                                        let cur = cand as usize;
+                                        if cur > ai && cur < a_end && tape.near_of(*ks, cur) == a {
+                                            regs[*node_reg as usize] = cur as i64;
+                                            eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                                        }
+                                    }
+                                    return;
+                                }
+                                StoreKind::NodeIndexed => {
+                                    if st.head_indexed {
+                                        for &cand in &st.touched_nodes {
+                                            let cur = cand as usize;
+                                            if cur > ai && cur < a_end && tape.near_of(*ks, cur) == a {
+                                                regs[*node_reg as usize] = cur as i64;
+                                                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                                            }
+                                        }
+                                        return;
+                                    } else {
+                                        let w = st.width;
+                                        let nrows = st.rows.len() / w;
+                                        for r in 0..nrows {
+                                            let cand = st.rows[r * w];
+                                            if (0..r).any(|p| st.rows[p * w] == cand) {
+                                                continue;
+                                            }
+                                            let cur = cand as usize;
+                                            if cur > ai && cur < a_end && tape.near_of(*ks, cur) == a {
+                                                regs[*node_reg as usize] = cur as i64;
+                                                eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                                            }
+                                        }
+                                        return;
+                                    }
+                                }
+                                StoreKind::Table => {}
+                            }
+                        }
+                    }
+                }
                 let mut cur = ai + 1;
                 while cur < a_end {
                     regs[*node_reg as usize] = cur as i64;

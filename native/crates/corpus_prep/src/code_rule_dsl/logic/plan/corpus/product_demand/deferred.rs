@@ -473,7 +473,7 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
         }
     }
     let current = p.made.clone().unwrap_or_else(|| Arc::clone(input));
-    if let Some((made, lines, choices)) = crate::code_rule_dsl::typing::file_local::factorize_intermediates(&current, p.first(), &broad, adaptive && cache_pairs)? {
+    if let Some((made, lines, choices)) = crate::code_rule_dsl::typing::file_local::factorize_intermediates(&current, p.origin_end(), &broad, adaptive && cache_pairs)? {
         p.set(made);
         plans.factors = lines;
         plans.cached = choices.values().any(Option::is_some);
@@ -495,7 +495,7 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
         for rel in &no_inline {
             qualifiers.entry(rel.clone()).or_default().insert("no_inline".to_owned());
         }
-        let made = if let Some(cur) = p.made.as_ref() {
+        let made = if let Some(cur) = p.v_arc().filter(|v| v.depth() < 16) {
             use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
             let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(cur);
             b.fields().set_field(Field::Qualifiers(&qualifiers));
@@ -559,14 +559,14 @@ fn share(p: &mut Program<'_>, rel: &str, n: usize) -> Result<Option<String>, Str
         qualifiers.entry(r.clone()).or_default().extend(["no_inline".to_owned(), "no_magic".to_owned()]);
     }
     qualifiers.entry(hot.clone()).or_default().insert(crate::code_rule_dsl::typing::file_local::STRATEGY.to_owned());
-    let made = if let Some(cur) = p.made.as_ref() {
+    let made = if let Some(cur) = p.v_arc().filter(|v| v.depth() < 16) {
         use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
         let v: &Version = cur;
         let r = v.rule(id).expect("the shared rule");
         let lits: Vec<_> = r.body().collect();
         let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(cur);
         b.remove(id);
-        let mut rb = rewritten(false, v, r, &mut b);
+        let mut rb = super::rewritten_with(p.rule_origin(r), v, r, &mut b);
         for l in r.body() {
             rb = rb.lit(v, r, l);
         }
@@ -665,7 +665,7 @@ impl ProgramPass for DeferJoins {
 
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let version: &Arc<Version> = cx.v();
-        let mut program = Program::of(version);
+        let mut program = Program::of_arc(version);
         let plans = rewrite(&mut program, version, self.deferral.adaptive, self.deferral.cache_pairs)?;
         cx.decide("deferred joins", || {
             format!("pair demand: {:?}; endpoint demand: {:?}; reduced factors: {:?}; fanout sharing: {:?}; left as written, read across files: {:?}; left as written, asked at no location: {:?}; left as written, constants: {:?}", plans.pairs, plans.one_sided, plans.factors, plans.shared, plans.cross, plans.unlocated, plans.constants)

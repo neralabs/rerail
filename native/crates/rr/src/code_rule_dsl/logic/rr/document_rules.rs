@@ -164,11 +164,9 @@ struct Atom {
 pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<String>>, seeded: &BTreeMap<String, BTreeSet<String>>) -> Result<(), Error> {
     // core.rerail's qualifiers (`load`'s `cross_file`) are a program's through its statements (an `#include` read
     // inline) or its seeds (core held once): a program that declares a relation of core's name alone has its own.
-    let mut quals: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (r, q) in seeded {
-        quals.entry(r.clone()).or_default().extend(q.iter().cloned());
-    }
-    let mut cols: BTreeMap<String, Vec<String>> = given.clone();
+    // Layer the module's own qualifiers and declarations over `seeded`/`given` without cloning the scope maps.
+    let mut own_quals: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut own_cols: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut callable: BTreeSet<String> = BTreeSet::new();
     // The requests an `.answer` answers (`c_pp_file_req`, `rr_file_req`): asked where what binds them lies.
     let mut requests: BTreeSet<String> = BTreeSet::new();
@@ -181,16 +179,21 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             Some(S::Setting { key: "answer", text }) => requests.extend(text.split_whitespace().next().map(str::to_owned)),
             Some(S::Decl(_)) => {
                 if let Ok((name, c, words)) = t.decl(n) {
-                    quals.entry(name.clone()).or_default().extend(words);
-                    cols.insert(name, c.into_iter().map(|(_, t)| t).collect());
+                    if !words.is_empty() {
+                        own_quals.entry(name.clone()).or_default().extend(words);
+                    }
+                    own_cols.insert(name, c.into_iter().map(|(_, t)| t).collect());
                 }
             }
             Some(S::Violation(_)) => {
                 if let Ok((name, c, _)) = t.violation(n) {
                     // `cross_file` (decision 0729 rule 3): its findings are the run's, as a `.decl`'s qualifier says.
-                    quals.entry(name.clone()).or_default().extend(t.all(n, Field::Modifier).map(|m| t.text(m).to_owned()));
+                    let mods: Vec<String> = t.all(n, Field::Modifier).map(|m| t.text(m).to_owned()).collect();
+                    if !mods.is_empty() {
+                        own_quals.entry(name.clone()).or_default().extend(mods);
+                    }
                     findings.insert(name.clone());
-                    cols.insert(name, c.into_iter().map(|(_, t)| t).collect());
+                    own_cols.insert(name, c.into_iter().map(|(_, t)| t).collect());
                 }
             }
             _ => {}
@@ -206,7 +209,11 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         atoms_of(f, body, &mut each, &mut eqs);
         clauses.push(Clause { line: s.line(), heads: f.heads_at(n).into_iter().map(|h| h.rel).collect(), read, named, atoms: each, eqs });
     }
-    let has = |r: &str, q: &str| quals.get(r).is_some_and(|w| w.contains(q));
+    let col_of = |r: &str| own_cols.get(r).or_else(|| given.get(r));
+    let has = |r: &str, q: &str| {
+        own_quals.get(r).is_some_and(|w| w.contains(q))
+            || seeded.get(r).is_some_and(|w| w.contains(q))
+    };
     let cross = |r: &str| has(r, "cross_file") && !has(r, "staged");
     let routed = |r: &str| has(r, "cross_file") || has(r, "staged");
     let derived: BTreeSet<&str> = clauses.iter().flat_map(|c| c.heads.iter().map(String::as_str)).collect();
@@ -257,21 +264,29 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     // relation, its places (`rr_place_<finding>`, under a combined run's prefix too) and the lowering's `violation`
     // rules over them. A relation with places is a finding, its `at` its own; and the `violation` rule of a `cross_file`
     // finding, reading its places, is that finding's, the cross part's, as when it was written (decision 0729 rule 3).
-    let unprefixed = |r: &str| -> (String, String) {
+    fn unprefixed(r: &str) -> (&str, &str) {
         match r.split_once('_') {
-            Some((p, rest)) if p.len() > 1 && p.starts_with('p') && p[1..].bytes().all(|b| b.is_ascii_digit()) => (format!("{p}_"), rest.to_owned()),
-            _ => (String::new(), r.to_owned()),
+            Some((p, rest)) if p.len() > 1 && p.starts_with('p') && p[1..].bytes().all(|b| b.is_ascii_digit()) => (&r[..p.len() + 1], rest),
+            _ => ("", r),
         }
-    };
+    }
     let places_of = |r: &str| -> Option<String> {
         let (prefix, rest) = unprefixed(r);
         rest.strip_prefix("rr_place_").map(|f| format!("{prefix}{f}"))
     };
-    let lowered: Vec<String> = cols.keys().map(String::as_str).chain(derived.iter().copied()).filter_map(places_of).filter(|f| cols.contains_key(f)).collect();
+    let lowered: Vec<String> = own_cols
+        .keys()
+        .chain(given.keys())
+        .map(String::as_str)
+        .chain(derived.iter().copied())
+        .filter(|r| r.contains("rr_place_"))
+        .filter_map(places_of)
+        .filter(|f| col_of(f).is_some())
+        .collect();
     findings.extend(lowered);
     let finding_rule = |h: &str, r: &str| unprefixed(h).1 == "violation" && places_of(r).is_some_and(|f| findings.contains(&f));
     let mut found: Vec<String> = Vec::new();
-    for (r, c) in &cols {
+    for (r, c) in own_cols.iter().chain(given.iter().filter(|(r, _)| !own_cols.contains_key(*r))) {
         if routed(r)
             && let Some(t) = c.iter().skip(usize::from(findings.contains(r))).find(|t| super::place_type::is_place(t))
         {
@@ -283,7 +298,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     let doc_rows = |r: &str| (base().contains(r) && !derived.contains(r)) || (rows.contains(r) && !routed(r));
     // A read the program does not declare is core.rerail's as written: a print writes an engine read by its typed name
     // (`place_document` for `docof`, `place_type::printed_name`), and declares the engine's.
-    let typed = |r: &str, i: usize| match cols.get(r) {
+    let typed = |r: &str, i: usize| match col_of(r) {
         Some(c) => c.get(i).map(String::as_str),
         None => super::place_type::core_column_type(r, i),
     };
@@ -336,7 +351,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
                 break;
             }
         }
-        let named_doc = |a: &Atom| cols.get(&a.rel).is_some_and(|t| t.iter().any(|t| t == "doc"));
+        let named_doc = |a: &Atom| col_of(&a.rel).is_some_and(|t| t.iter().any(|t| t == "doc"));
         let mut docs: BTreeMap<String, String> = BTreeMap::new();
         for (i, a) in c.atoms.iter().enumerate().filter(|(_, a)| a.binds && a.top && doc_rows(&a.rel) && named_doc(a) && !places(a).iter().any(|x| foreign.contains(x))) {
             let k = places(a).first().map_or_else(|| format!("#{i}"), |x| find(&mut root, x));
@@ -374,7 +389,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     // A staged relation's rule its stage runs per document (it reads a document's rows, and no cross-file relation that
     // is not staged nor the run's) names that document by a declared `doc` column (RR326): its rows are each file's,
     // kept with the file, and nothing infers where they lie.
-    let has_doc = |r: &str| cols.get(r).is_some_and(|c| c.iter().any(|t| t == "doc"));
+    let has_doc = |r: &str| col_of(r).is_some_and(|c| c.iter().any(|t| t == "doc"));
     // Every file's rows, named by no document: a cross-file relation, staged or not (`pc_mans` through a class's bases,
     // read by its own recursive rule), unless a `doc` column names each row's (one document's, as RR326 asks).
     let every_file = |r: &str| cross(r) || (has(r, "cross_file") && !has_doc(r));
@@ -401,7 +416,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             for r in &c.read {
                 if of_cross && base().contains(r) && !derived.contains(r.as_str()) {
                     found.push(format!("line {}: RR301: `{h}`, a cross-file relation, reads the base relation `{r}`: the cross part reads none (decision 0727). Read the document's facts in its file's own rules and join what they derive", c.line));
-                } else if of_cross && !routed(r) && !lifted.contains(r.as_str()) && !callable.contains(r) && rows.contains(r.as_str()) && !cols.get(r).is_some_and(|c| c.iter().any(|t| t == "doc")) {
+                } else if of_cross && !routed(r) && !lifted.contains(r.as_str()) && !callable.contains(r) && rows.contains(r.as_str()) && !col_of(r).is_some_and(|c| c.iter().any(|t| t == "doc")) {
                     found.push(format!("line {}: RR320: `{h}`, a cross-file relation, reads `{r}`, a per-file relation whose rows name no document: declare a `doc` column on it and fill it from `docof` or `doc` (decision 0729)", c.line));
                 } else if !routed(h) && !lifted.contains(h.as_str()) && cross(r) && !finding_rule(h, r) {
                     found.push(format!("line {}: RR322: `{h}`, a per-file relation, reads `{r}`, a cross-file relation that is not staged: declare `{r}` `staged` (a relation of names a stage makes before the program) or `{h}` `cross_file` (decision 0729)", c.line));

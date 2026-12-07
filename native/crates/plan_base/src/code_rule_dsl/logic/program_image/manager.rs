@@ -1176,6 +1176,9 @@ pub struct Pipeline<'s> {
     asked_again: bool,
     /// The version each later step's last run left as it was, and the sum of its rules' hashes (`left_as_is`).
     left: Option<(Arc<Version>, u64)>,
+    /// Keep `Mode::Edit` steps as lightweight overlays without auto-folding on `2 * size >= parent.size()`.
+    /// Used when a small module overlays a large seeded scope header that will be stripped and folded once at the end.
+    unfolded: bool,
 }
 
 /// The request record (`Version::asked`, decision 0174's `asked` rows) by rule id, carried through a pipeline's
@@ -1408,7 +1411,12 @@ impl<'s> Pipeline<'s> {
 
     pub fn new(name: &'static str, v: Arc<Version>) -> Pipeline<'s> {
         let asked = AskedByRule::of(&v);
-        Pipeline { name, input: v.clone(), v, decided: RefCell::new(Vec::new()), stages: Vec::new(), failed: None, keep: false, last: Vec::new(), kept: Vec::new(), keyed: None, asked, asked_again: false, left: None }
+        Pipeline { name, input: v.clone(), v, decided: RefCell::new(Vec::new()), stages: Vec::new(), failed: None, keep: false, last: Vec::new(), kept: Vec::new(), keyed: None, asked, asked_again: false, left: None, unfolded: false }
+    }
+    /// Keeps `Mode::Edit` steps as lightweight overlays instead of auto-folding against `parent.size()`.
+    pub fn keep_overlays(mut self) -> Self {
+        self.unfolded = true;
+        self
     }
     /// From here on, each step's last run left `last` as it was (decision 0639 §6a: a program linked from modules
     /// whose tails ran the same steps, which leave the link as it is): the current version is written as an edit of
@@ -1655,7 +1663,7 @@ impl<'s> Pipeline<'s> {
                 let keep = (form != Form::Folded || own_end == 0).then_some(RuleKept { select, asked: all, named: Vec::new(), own_end });
                 return Ok(Some((out, Ran::Delta, form, visited, base, keep, carry)));
             }
-            let mut w = ProgramW::new(&v);
+            let mut w = ProgramW { unfolded: self.unfolded, ..ProgramW::new(&v) };
             if matches!(select, Select::All) {
                 w.derive()?;
             }
@@ -1676,7 +1684,7 @@ impl<'s> Pipeline<'s> {
         let (out, form, visited, keep) = {
             let cx = Cx { v: &v, store: v.analyses(), pass: P::NAME, decided: &self.decided, asked: self.keep.then_some(&asked) };
             let select = pass.begin(&cx)?;
-            let mut w = ProgramW::new(&v);
+            let mut w = ProgramW { unfolded: self.unfolded, ..ProgramW::new(&v) };
             if matches!(select, Select::All) {
                 w.derive()?;
             }
@@ -1755,7 +1763,7 @@ impl<'s> Pipeline<'s> {
         let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
         let made = {
             let cx = Cx { v: &v, store: v.analyses(), pass: P::NAME, decided: &self.decided, asked: None };
-            let mut w = ProgramW::new(&v);
+            let mut w = ProgramW { unfolded: self.unfolded, ..ProgramW::new(&v) };
             pass.run(&cx, &mut w).and_then(|()| w.finish())
         };
         let said = deciding.close();

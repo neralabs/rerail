@@ -172,6 +172,35 @@ pub fn copies(base: &Arc<Version>, reads: &[(RuleId, usize)], defs: &[RuleId], b
     Ok((v, out))
 }
 
+/// Unfolds all candidate `(reads, defs)` batches into one shared overlay of `base` for pricing in `keeps::price_all`,
+/// avoiding per-candidate `Builder::on` + `Version::over_image` churn.
+pub fn copies_batch(base: &Arc<Version>, batches: &[(Vec<(RuleId, usize)>, Vec<RuleId>)], below: &Below) -> Result<(Arc<Version>, Vec<Result<Vec<Vec<RuleId>>, String>>), String> {
+    let mut b = Builder::on(base);
+    let mut results = Vec::with_capacity(batches.len());
+    for (reads, defs) in batches {
+        let ds: Vec<RuleRef<'_>> = defs.iter().map(|&d| base.rule(d).expect("a def")).collect();
+        let mut out = Vec::with_capacity(reads.len());
+        let mut err = None;
+        for &(id, at) in reads {
+            let reader = base.rule(id).expect("a reader");
+            let read = reader.body().nth(at).and_then(|l| l.atom()).expect("a read");
+            match unfold(&mut b, base, reader, at, read, &ds, 0, super::RULE_COPIES, below) {
+                Ok(ids) => out.push(ids.unwrap_or_default()),
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        results.push(match err {
+            Some(e) => Err(e),
+            None => Ok(out),
+        });
+    }
+    let v = b.finish_overlay()?;
+    Ok((v, results))
+}
+
 /// The ids of `seq`'s rules after their edit folded (`Builder::finish_placing`'s `order`; `None` where it did not).
 fn renumber(order: Option<BTreeMap<RuleId, RuleId>>, seq: &mut [(RuleId, RuleId, BTreeSet<String>)]) {
     if let Some(order) = order {

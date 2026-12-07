@@ -1803,12 +1803,21 @@ impl LocalRel {
                         out.extend_from_slice(&c0);
                     }
                     2 => {
+                        const READ_CHUNK: usize = 4096;
                         let (o0, o1) = (lying_cols[0], lying_cols[1]);
-                        let mut k0 = vec![0i64; total];
-                        let mut k1 = vec![0i64; total];
-                        self.rows.read_range(o0, 0, &mut k0);
-                        self.rows.read_range(o1, 0, &mut k1);
-                        let mut pairs: Vec<(i64, i64)> = k0.into_iter().zip(k1).collect();
+                        let mut k0 = [0i64; READ_CHUNK];
+                        let mut k1 = [0i64; READ_CHUNK];
+                        let mut pairs: Vec<(i64, i64)> = Vec::with_capacity(total);
+                        let mut at = 0usize;
+                        while at < total {
+                            let len = (total - at).min(READ_CHUNK);
+                            self.rows.read_range(o0, at as u32, &mut k0[..len]);
+                            self.rows.read_range(o1, at as u32, &mut k1[..len]);
+                            for i in 0..len {
+                                pairs.push((k0[i], k1[i]));
+                            }
+                            at += len;
+                        }
                         pairs.sort_unstable();
                         for chunk in pairs.chunks(GATHER_BATCH) {
                             batch.clear();
@@ -1827,15 +1836,23 @@ impl LocalRel {
                         }
                     }
                     3 => {
+                        const READ_CHUNK: usize = 4096;
                         let (o0, o1, o2) = (lying_cols[0], lying_cols[1], lying_cols[2]);
-                        let mut k0 = vec![0i64; total];
-                        let mut k1 = vec![0i64; total];
-                        let mut k2 = vec![0i64; total];
-                        self.rows.read_range(o0, 0, &mut k0);
-                        self.rows.read_range(o1, 0, &mut k1);
-                        self.rows.read_range(o2, 0, &mut k2);
-                        let mut triples: Vec<(i64, i64, i64)> =
-                            k0.into_iter().zip(k1).zip(k2).map(|((a, b), c)| (a, b, c)).collect();
+                        let mut k0 = [0i64; READ_CHUNK];
+                        let mut k1 = [0i64; READ_CHUNK];
+                        let mut k2 = [0i64; READ_CHUNK];
+                        let mut triples: Vec<(i64, i64, i64)> = Vec::with_capacity(total);
+                        let mut at = 0usize;
+                        while at < total {
+                            let len = (total - at).min(READ_CHUNK);
+                            self.rows.read_range(o0, at as u32, &mut k0[..len]);
+                            self.rows.read_range(o1, at as u32, &mut k1[..len]);
+                            self.rows.read_range(o2, at as u32, &mut k2[..len]);
+                            for i in 0..len {
+                                triples.push((k0[i], k1[i], k2[i]));
+                            }
+                            at += len;
+                        }
                         triples.sort_unstable();
                         let mut row = [0i64; 3];
                         for chunk in triples.chunks(GATHER_BATCH) {

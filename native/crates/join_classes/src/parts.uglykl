@@ -430,12 +430,20 @@ UKL_INLINE UKL_GLOBAL uint32_t* cp_pool(UKL_GLOBAL const int64_t* q) {
 
 // ---- The parts ----
 
+// Rows `rel` reads by id (`Relation::len_all`): its own, plus a continuation's `base_rows` (`CONTINUES` = 16 at +4,
+// `base_rows` at +8 = `UKL_REL_BASE_ROWS_AT`).
+UKL_INLINE uint32_t cp_rel_len(CPB b, uint32_t rel) {
+    uint32_t own = clif_rel_len(b, rel);
+    uint32_t flags = *(CLIF_BLOCK_SPACE const uint32_t*)(b + rel + 4u);
+    return (flags & 16u) != 0u ? *(CLIF_BLOCK_SPACE const uint32_t*)(b + rel + UKL_REL_BASE_ROWS_AT) + own : own;
+}
+
 // The rows a part reads: a recursive head's delta or its rows so far (`hof`, by the round's words), else its
-// record's `from..to` (`to` 0: to the relation's length).
+// record's `from..to` (`to` 0: to the relation's length, including any continuation chain).
 UKL_INLINE void cp_range(CPP p, CPB b, UKL_GLOBAL uint32_t* rnd, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
     if (p->hof == CP_NONE) {
         *from = p->from;
-        *to = p->to != 0u ? p->to : clif_rel_len(b, p->rel);
+        *to = p->to != 0u ? p->to : cp_rel_len(b, (uint32_t)p->rel);
         return;
     }
     UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * p->hof;
@@ -650,7 +658,7 @@ UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_
         if (row >= to + cp_hextra(p, rnd)) return false;
         row = cp_hrow(p, rnd, to, row);
     }
-    if (row >= clif_rel_len(b, p->rel)) return false;
+    if (row >= cp_rel_len(b, (uint32_t)p->rel)) return false;
     if (cp_dead(p, b, p->rel, row)) return false;
     if (!cp_tested(p, b, row CPV_ARGS) || !cp_kept(p, b, row, s, r CPV_ARGS)) return false;
     cp_bind(p, b, row, s CPV_ARGS);

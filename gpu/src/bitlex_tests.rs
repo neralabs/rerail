@@ -783,7 +783,11 @@ fn json_tier1_long_records() {
     for (form, big) in [false, true].into_iter().flat_map(|f| [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000].map(|b| (f, b))) {
         let lx = lexer(Options { long: Some(big), group: Some(form), ..Options::from_env() });
         let form = if form { "a group a piece" } else { "a thread a piece" };
+        // New rooms, so a first run comes up short of its long rooms: its buffers poisoned with all ones, so that a
+        // phase after the token pass that read a token it did not write would follow a long token's slot far past
+        // the block (the GB10 and the CPU device fault), not read a token that happens to fit.
         let mut kept = Kept::default();
+        kept.poison = Some(0xff);
         for (k, f) in all.iter().enumerate() {
             let buf = rerail_json_aot::padded(f);
             let n = f.len();

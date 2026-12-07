@@ -706,21 +706,26 @@ impl<'a> P<'a> {
             && let Some(end) = self.receiver_end(false) {
                 self.receiver(end)?;
             }
+        let has_type = !matches!(self.peek(), T::LParen | T::LBracket) && self.kind_at(1) == T::Colon;
         if matches!(self.peek(), T::LParen | T::LBracket) {
             self.multi_variable_declaration()?;
         } else {
             self.variable_declaration()?;
         }
+        let mut has_tail = has_type;
         if self.is_word(w::WHERE) && !self.ended() {
+            has_tail = true;
             self.type_constraints()?;
         }
         self.cx.by = true;
         let by = self.is_word(w::BY) && !self.ended();
         self.cx.by = false;
         if self.peek() == T::Eq && !self.ended() {
+            has_tail = true;
             self.tk(K::TEq)?;
             self.expression()?;
         } else if by {
+            has_tail = true;
             let n = self.open(K::PropertyDelegate);
             self.tk(K::TBy)?;
             self.expression()?;
@@ -729,6 +734,7 @@ impl<'a> P<'a> {
         // Accessors on the same line.
         if !self.ended()
             && let Some((d @ (Decl::Getter | Decl::Setter), k)) = self.declaration_ahead(true) {
+                has_tail = true;
                 let first = d;
                 let n = self.open(if d == Decl::Getter { K::Getter } else { K::Setter });
                 if k > 0 {
@@ -747,6 +753,12 @@ impl<'a> P<'a> {
                             self.close(n);
                         }
             }
+        // In tree-sitter-kotlin, `property_declaration` makes `.` after `receiver_type` optional,
+        // so a bare `val receiver.b\n\npacik` (no `: Type`, `=`, `by`, or accessor) parses
+        // `receiver.b` as the receiver type and the next line's identifier as the property name.
+        if !has_tail && self.peek() != T::Semi && (self.is_ident() || matches!(self.peek(), T::LParen | T::LBracket)) {
+            return self.refuse();
+        }
         Ok(())
     }
 

@@ -2183,18 +2183,14 @@ fn run_observed_within(
     // staging, the program was combined again from its texts, unstaged, and its staged relations' readers were the
     // cross part's (`gives`, read by `type_of`, which holds a node: decision 0677). A run's files are listed here as
     // its listing lists them (`scoped`): their imports name the summaries a site demands.
+    let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     let mut typed = TypingReport::default();
     let mut declared = BTreeMap::new();
     if v.declares("declared_ret") && (!typing.declarations.is_empty() || typing.site.is_some()) {
-        let files: Vec<String> = match (typing.site.is_some(), options.get("inputFiles").and_then(|f| f.as_array())) {
-            (false, _) => Vec::new(),
-            (true, Some(supplied)) => supplied.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
-            (true, None) => {
-                let language = v.setting_values("language").into_iter().next().map(|value| value.trim_matches('"').to_owned());
-                let found = scoped(corpus_files(root)?, &*v, options);
-                let label = corpus_language(language.as_deref(), typing, &found);
-                found.of(label).into_iter().filter(|p| !text_document(root, p, label)).collect()
-            }
+        let files: Vec<String> = if typing.site.is_some() {
+            declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?
+        } else {
+            Vec::new()
         };
         let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
         if !facts.is_empty() {
@@ -2206,7 +2202,6 @@ fn run_observed_within(
     }
     // The phases' programs read beside the stages' cut, kept for the plan of the run's phases (below).
     let phases_read = (!nested).then(|| phases::read_ahead(&v, &shape, options)).flatten();
-    let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
@@ -2214,21 +2209,6 @@ fn run_observed_within(
     let reader_keys = phases::reader_keys(&v, options);
     let reader_keys_digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(format!("{reader_keys:?}").as_bytes()).into();
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(reader_keys);
-    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
-    // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
-    // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
-    // program whole, its staged relations made in its cross part.
-    let mut typed = TypingReport::default();
-    let mut declared = BTreeMap::new();
-    if v.declares("declared_ret") {
-        let files = declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?;
-        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
-        if !facts.is_empty() {
-            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version_parsed(programs, masked, &given.graphs, &given.files, &added, read)?;
-        }
-        declared = d;
-    }
     // The cone baseline lab's capture: this run's own (`setfix::cone_capture::run`), until it returns.
     let _capture = crate::code_rule_dsl::logic::native::setfix::cone_capture::run();
     cones_report(&v, programs)?;
@@ -3373,6 +3353,12 @@ fn run_observed_within(
         });
     }
     phase_runs.splice(0..0, phase_one_run.take());
+    // Phase 1's cached document list and digests have already been read by this run and every upstream phase
+    // (`phases_under_way` has joined): release the `PhaseOne` payload before `main`'s waves begin while keeping
+    // the context `Bound` guard in LIFO order.
+    if let Some(ref held) = _phase_one {
+        held.clear();
+    }
     // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
     let nested_plans: Vector<[u8; 32]> = {
         let mut p: Vector<[u8; 32]> = phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())
@@ -4284,8 +4270,13 @@ fn run_observed_within(
         BTreeSet::new()
     };
     let memo_whole = memo::plan_digest(&memo::with_unpackaged(memo::with_modules(memo::with_tree_demand(memo_program, memo_tree_stats), &renamed_modules), &unpackaged_folders));
-    // The documents' table's tag (`retain::table_tag`): the memo plan's and, when entries are kept under settings, theirs.
-    let table_tag = retain::table_tag(&memo_whole, (!settings_scopes.is_empty()).then(|| settings.all()));
+    let has_own_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::OwnFile);
+    let has_all_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::All);
+    // The documents' table's tag (`retain::table_tag`): the memo plan's and, when entries are kept under whole-run
+    // (`All`) settings, theirs. Per-file (`OwnFile`) settings are verified per document via `loaded_memo_layer`
+    // (which snapshots the immediately preceding run's exact per-file setting hashes), so multi-round phases with
+    // `OwnFile` asks keep their kept inputs and `same_docs` across rounds instead of decoding every unchanged hit whole.
+    let table_tag = retain::table_tag(&memo_whole, has_all_settings.then(|| settings.all()));
     // The frames' space: the plan without the program (decision 0225 §2), so an entry made before a rule's edit is
     // read for the relations the edit did not reach (`memo_ids`).
     let memo_program = memo::with_unpackaged(memo::with_modules(memo::with_tree_demand(memo_space, memo_tree_stats), &renamed_modules), &unpackaged_folders);
@@ -4574,8 +4565,6 @@ fn run_observed_within(
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
         && std::env::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
-    let has_own_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::OwnFile);
-    let has_all_settings = settings_scopes.values().any(|s| *s == memo::SettingsScope::All);
     let own_file_rels: BTreeSet<String> = settings_scopes
         .iter()
         .filter_map(|(r, s)| (*s == memo::SettingsScope::OwnFile).then(|| r.clone()))
@@ -4604,6 +4593,7 @@ fn run_observed_within(
     } else {
         None
     };
+    let had_loaded_memo_layer = loaded_memo_layer.is_some();
     let loaded_partial_layer: Option<memo_layer::LoadedMemoLayer> = if loaded_memo_layer.is_none()
         && let (Some(key), Some(s_tag)) = (memo_layer_key, memo_layer_settings_tag)
     {
@@ -4714,7 +4704,7 @@ fn run_observed_within(
         // neither read nor hashed. One it must read is recorded with it once read below (`digest_read`).
         let mut pending: HashMap<usize, crate::content_store::observe::DigestRead> = HashMap::new();
         let mut observed: Vec<Option<[u8; 32]>> = vec![None; window.len()];
-        if let (true, true, Some(memo)) = (observing, reading, memo) {
+        if let (true, true, Some(memo)) = (observing, reading || !keep, memo) {
             let _observe = crate::code_rule_dsl::logic::profile::span(|| "observe".into());
             let steps: Vec<crate::content_store::observe::DigestStep> = observe(|o| window.iter().map(|(_, path, _)| o.digest_step(&root.join(path))).collect());
             let mut answered: Vec<(usize, [u8; 32])> = Vec::new();
@@ -4730,7 +4720,7 @@ fn run_observed_within(
                     }
                 }
             }
-            if !answered.is_empty() {
+            if reading && !answered.is_empty() {
                 let digests: Vec<_> = answered.iter().map(|(_, d)| *d).collect();
                 for ((i, _), content) in answered.into_iter().zip(memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?) {
                     known[i] = content.and_then(|c| c.stored());
@@ -4757,6 +4747,7 @@ fn run_observed_within(
         // A known file's digest is the observer's: its entry's write needs it, and no read gives it.
         // When a `CorpusMemoLayer` is loaded and some `known` sources lack an observer digest (e.g. from the stat
         // index without an active observer), batch-resolve their SHA-256 digests so cold `CONTENT_UNSTORED` rows match.
+        let observed_checked: Vec<Option<[u8; 32]>> = if reading { observed.clone() } else { Vec::new() };
         let mut digest: Vec<Option<[u8; 32]>> = observed;
         if reading && (loaded_memo_layer.is_some() || loaded_partial_layer.is_some()) {
             let need: Vec<(usize, crate::content_store::SourceId)> = (0..window.len())
@@ -4946,6 +4937,14 @@ fn run_observed_within(
                     .map(|i| {
                         let _in = carry.enter();
                         let path = &window[*i].1;
+                        // When the observer (or git blob alias) already vouched for this file's current SHA-256
+                        // digest, reuse it directly during pre-wave `!keep` lookup instead of re-reading and
+                        // re-hashing every file across phases (non-grammar text files still validate UTF-8 below).
+                        if let Some(d) = digest[*i]
+                            && !text_document(root, path, label)
+                        {
+                            return Ok(Some((0, d)));
+                        }
                         let _read = crate::code_rule_dsl::logic::profile::span(|| "read".into());
                         if let Some(source) = source_texts.text(&root.join(path), false) {
                             let bytes = source.as_bytes();
@@ -4993,8 +4992,29 @@ fn run_observed_within(
                 }
             };
             // A content the store does not hold is new: its source is written with its tape, behind the run.
+            // Reuse `memo.found` answers already checked above for observer-vouched digests.
             let contents: Vec<Option<memo::Content>> = if reading {
-                memo.found(&digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(&digests).map(|(c, d)| c.or(Some(memo::Content::Unstored(*d)))).collect()
+                let mut out: Vec<Option<memo::Content>> = Vec::with_capacity(digests.len());
+                let mut need_idx: Vec<usize> = Vec::new();
+                let mut need_digests: Vec<[u8; 32]> = Vec::new();
+                for (r, (&i, &d)) in rest.iter().zip(&digests).enumerate() {
+                    if observed_checked.get(i).copied().flatten() == Some(d) {
+                        out.push(Some(known[i].map_or(memo::Content::Unstored(d), memo::Content::Stored)));
+                    } else {
+                        out.push(None);
+                        need_idx.push(r);
+                        need_digests.push(d);
+                    }
+                }
+                if !need_digests.is_empty() {
+                    for (r, (c, d)) in need_idx
+                        .into_iter()
+                        .zip(memo.found(&need_digests).map_err(|e| Error::Plan(e.to_string()))?.into_iter().zip(need_digests))
+                    {
+                        out[r] = c.or(Some(memo::Content::Unstored(d)));
+                    }
+                }
+                out
             } else {
                 digests.iter().map(|d| Some(memo::Content::Unstored(*d))).collect()
             };
@@ -5189,6 +5209,12 @@ fn run_observed_within(
                 Self::Entry(e) => Ok((e.key == key).then(|| e.clone())),
             }
         }
+        fn entry_cow(&self, key: i64) -> std::result::Result<Option<std::borrow::Cow<'_, memo::Entry>>, String> {
+            match self {
+                Self::Found(f) => Ok(f.entry(key).map_err(|e| e.to_string())?.map(std::borrow::Cow::Owned)),
+                Self::Entry(e) => Ok((e.key == key).then_some(std::borrow::Cow::Borrowed(e))),
+            }
+        }
     }
     let counted_before: HashMap<String, Option<CountedBefore>> = match (memo, keeper.borrow().as_ref()) {
         (Some(memo @ memo::Memo::Stored(_)), Some(k)) if looking => {
@@ -5211,15 +5237,40 @@ fn run_observed_within(
             {
                 let refs: Vec<&str> = changed.iter().map(|(p, _, _)| p.as_str()).collect();
                 let atoms = store.intern_atoms(&refs).ok();
-                for (idx, (p, c, k_doc)) in changed.into_iter().enumerate() {
-                    let from_layer = atoms
-                        .as_ref()
-                        .and_then(|a| a.get(idx).copied())
-                        .and_then(|pa| ml.full_entry_for_doc(k_doc, i64::from(pa), &store_atoms));
-                    if let Some(entry) = from_layer {
-                        map.insert(p, Some(CountedBefore::Entry(entry)));
-                    } else {
-                        missing.push((p, c));
+                if changed.len() > 64 {
+                    use rayon::prelude::*;
+                    let resolved: Vec<(String, memo::Content, Option<memo::Entry>)> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                        changed
+                            .into_par_iter()
+                            .enumerate()
+                            .carried()
+                            .map(|(idx, (p, c, k_doc))| {
+                                let from_layer = atoms
+                                    .as_ref()
+                                    .and_then(|a| a.get(idx).copied())
+                                    .and_then(|pa| ml.rows_entry_for_doc(k_doc, i64::from(pa)));
+                                (p, c, from_layer)
+                            })
+                            .collect()
+                    });
+                    for (p, c, from_layer) in resolved {
+                        if let Some(entry) = from_layer {
+                            map.insert(p, Some(CountedBefore::Entry(entry)));
+                        } else {
+                            missing.push((p, c));
+                        }
+                    }
+                } else {
+                    for (idx, (p, c, k_doc)) in changed.into_iter().enumerate() {
+                        let from_layer = atoms
+                            .as_ref()
+                            .and_then(|a| a.get(idx).copied())
+                            .and_then(|pa| ml.rows_entry_for_doc(k_doc, i64::from(pa)));
+                        if let Some(entry) = from_layer {
+                            map.insert(p, Some(CountedBefore::Entry(entry)));
+                        } else {
+                            missing.push((p, c));
+                        }
                     }
                 }
             } else {
@@ -6196,6 +6247,21 @@ fn run_observed_within(
     // Cap at 128 MiB regardless of `RERAIL_MEMORY_MB` so large budgets (e.g. 8 GiB) do not scale `RunBuiltSources`
     // to 2 GiB of pinned anonymous `FACTS` blocks across phases (`tape decompress` over 30k files costs <0.4s CPU).
     let built_cap = rerail_accel::budget::share(256 << 20).min(128 << 20);
+    // Before the final outer run's waves begin, drop any Phase 1 / upstream `built_sources` entries that lack
+    // tapes when this run requires `keep_tapes`, since they can never hit below.
+    if !nested && keep_tapes {
+        let mut inner = built_sources.0.write();
+        let RunBuiltSourcesInner { entries, bytes } = &mut *inner;
+        entries.retain(|_, (h, sz)| {
+            if h.1.is_some() {
+                true
+            } else {
+                *bytes = bytes.saturating_sub(*sz);
+                false
+            }
+        });
+        entries.shrink_to_fit();
+    }
     let claims: [parking_lot::Mutex<()>; 64] = std::array::from_fn(|_| parking_lot::Mutex::new(()));
     let build_doc = |d: &i64, path: &String, module: Option<Arc<str>>, unbuilt: Unbuilt| -> Result<(Option<memo::Content>, Option<[u8; 32]>, syntax::Document)> {
         let Unbuilt { text: source, content: source_id, digest, tape, partial } = unbuilt;
@@ -6346,9 +6412,48 @@ fn run_observed_within(
         let tape = tape.cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
         Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest: *digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
     };
+    let fast_build = |d: &i64, path: &String, module: &Option<Arc<str>>, content: Option<memo::Content>, u: Unbuilt| -> std::result::Result<Made, (Option<memo::Content>, Unbuilt)> {
+        if text_document(root, path, label) && !host(path) {
+            return Err((content, u));
+        }
+        let own = if host(path) { crate::code_rule_dsl::language::label_of_path(path).unwrap_or(label) } else { label };
+        let has_built = !built_sources.0.read().entries.is_empty();
+        let has_tape_map = tapes.is_some() && !(if host(path) { &host_text } else { &by_text }).is_empty();
+        let can_fast = u.tape.is_some()
+            || ((has_built || has_tape_map) && {
+                let source_digest = u.digest.unwrap_or_else(|| {
+                    use sha2::{Digest as _, Sha256};
+                    Sha256::digest(u.text.as_bytes()).into()
+                });
+                let in_built = has_built && {
+                    use sha2::{Digest as _, Sha256};
+                    let mut key = Sha256::new();
+                    key.update(source_digest);
+                    key.update(own.as_bytes());
+                    let shared: [u8; 32] = key.finalize().into();
+                    built_sources
+                        .0
+                        .read()
+                        .entries
+                        .get(&shared)
+                        .is_some_and(|(h, _)| !keep_tapes || h.1.is_some())
+                };
+                in_built
+                    || (has_tape_map
+                        && if host(path) { &host_text } else { &by_text }
+                            .contains_key(&crate::content_store::HashKey::from_sha256_digest(source_digest)))
+            });
+        if !can_fast {
+            return Err((content, u));
+        }
+        if memoised {
+            crate::code_rule_dsl::logic::profile::warm_fault("a document missed the memo", || path.clone());
+        }
+        Ok(build_doc(d, path, module.clone(), u).map(|(c, digest, doc)| Some((c, Err((doc, digest))))))
+    };
     // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
-    // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
-    const WINDOW: usize = 1024;
+    // warm/incremental corpora saturate all cores while bounding buffered decompressed documents ahead of `c.next`.
+    const WINDOW: usize = 512;
     let resolver = parking_lot::Mutex::new(resolve);
 
     // A document: a memo hit, or built from its source; `None` for a file that is no document.
@@ -6526,7 +6631,7 @@ fn run_observed_within(
     /// The chunk builder (decision 0100 §12): no thread of its own. Each window's files are resolved, each document
     /// built, and each chunk projected, as a job on the machine's pool; whichever job ends, or the main thread when it asks
     /// for a chunk, advances the builder: the documents taken in order and cut into chunks, handed on as cut.
-    struct Builder<'a, B, P, R> {
+    struct Builder<'a, B, F, P, R> {
         cut: parking_lot::Mutex<Cut>,
         /// Something may have changed since the builder last advanced (a job ended, or a chunk was taken).
         dirty: std::sync::atomic::AtomicBool,
@@ -6546,6 +6651,7 @@ fn run_observed_within(
         fixed_in_flight: Option<usize>,
         resolve: &'a parking_lot::Mutex<R>,
         build: &'a B,
+        fast_build: &'a F,
         project: &'a P,
         run_docs: &'a std::sync::Mutex<input_delta::Docs>,
         /// The chunks' sizes, by their order (Q314): a cut waits for its size.
@@ -6561,9 +6667,10 @@ fn run_observed_within(
         /// Signals progress to the outer sequencer, which begins and files the chunks in order.
         bell: rerail_accel::exec::Bell,
     }
-    impl<'a, B, P, R> Builder<'a, B, P, R>
+    impl<'a, B, F, P, R> Builder<'a, B, F, P, R>
     where
         B: Fn(&Docs, usize) -> Made + Sync,
+        F: Fn(&i64, &String, &Option<Arc<str>>, Option<memo::Content>, Unbuilt) -> std::result::Result<Made, (Option<memo::Content>, Unbuilt)> + Sync,
         P: Fn(Vec<syntax::Document>) -> (Result<(Sources, Vec<syntax::Document>)>, (f64, f64)) + Sync,
         R: FnMut(&[(i64, String, Option<Arc<str>>)]) -> Result<Vec<Option<Resolved>>> + Send,
     {
@@ -6727,19 +6834,58 @@ fn run_observed_within(
                     let from = thread_usage();
                     let end = (to + WINDOW).min(docs.asked.len());
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*self.resolve.lock())(&docs.asked[to..end]))).map_err(rerail_accel::exec::abort_over_budget);
-                    Self::add(&mut self.jobs_cpu.lock(), from);
                     match r {
                         Ok(Ok(r)) => {
-                            let (mut resolved, mut built) = (docs.resolved.lock(), docs.built.lock());
+                            let mut ready_built: Vec<(usize, Made)> = Vec::new();
+                            let mut unbuilt_items: Vec<(usize, Option<memo::Content>, Unbuilt)> = Vec::new();
                             for (i, row) in (to..end).zip(r) {
                                 match row {
                                     Some((content, Ok(entry))) => {
                                         self.ready_hits.fetch_add(1, Relaxed);
-                                        built.insert(i, Ok(Some((content, Ok(entry)))));
+                                        ready_built.push((i, Ok(Some((content, Ok(entry))))));
                                     }
-                                    None => { built.insert(i, Ok(None)); }
-                                    miss => { resolved.insert(i, miss); }
+                                    None => {
+                                        ready_built.push((i, Ok(None)));
+                                    }
+                                    Some((content, Err(u))) => {
+                                        unbuilt_items.push((i, content, u));
+                                    }
                                 }
+                            }
+                            let mut misses: Vec<(usize, Option<Resolved>)> = Vec::new();
+                            if !unbuilt_items.is_empty() {
+                                let try_one = |(i, content, u): (usize, Option<memo::Content>, Unbuilt)| {
+                                    let (d, path, module) = &docs.asked[i];
+                                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        (self.fast_build)(d, path, module, content, u)
+                                    }))
+                                    .unwrap_or_else(|p| {
+                                        rerail_accel::exec::abort_over_budget(p);
+                                        Ok(Err(Error::Plan("the chunk builder panicked".to_owned())))
+                                    });
+                                    (i, res)
+                                };
+                                let outcomes: Vec<_> = if unbuilt_items.len() >= 16 {
+                                    use rayon::prelude::*;
+                                    crate::code_rule_dsl::logic::profile::on_cores(|| {
+                                        unbuilt_items.into_par_iter().carried().map(try_one).collect()
+                                    })
+                                } else {
+                                    unbuilt_items.into_iter().map(try_one).collect()
+                                };
+                                for (i, res) in outcomes {
+                                    match res {
+                                        Ok(made) => ready_built.push((i, made)),
+                                        Err((content, u)) => misses.push((i, Some((content, Err(u))))),
+                                    }
+                                }
+                            }
+                            let (mut resolved, mut built) = (docs.resolved.lock(), docs.built.lock());
+                            for (i, made) in ready_built {
+                                built.insert(i, made);
+                            }
+                            for (i, miss) in misses {
+                                resolved.insert(i, miss);
                             }
                         }
                         Ok(Err(e)) => {
@@ -6749,6 +6895,7 @@ fn run_observed_within(
                             docs.built.lock().insert(to, Err(Error::Plan("the chunk builder panicked".to_owned())));
                         }
                     }
+                    Self::add(&mut self.jobs_cpu.lock(), from);
                     docs.resolved_to.store(end, Release);
                     docs.resolving.store(false, Release);
                     self.advance(jobs);
@@ -6769,17 +6916,49 @@ fn run_observed_within(
             };
             c.spawned = c.spawned.max(horizon.min(to));
             ready.sort_by(|a, b| b.cmp(a));
-            for (_, i) in ready {
+            // Large files (>= 4 KiB) keep dedicated jobs longest-first; small files are batched (up to 8 files / 16 KiB)
+            // to cut per-file rayon scheduling, `getrusage`, and `docs.built` lock traffic during cold parses.
+            const SMALL_FILE_BYTES: usize = 4096;
+            const SMALL_BATCH_MAX_FILES: usize = 8;
+            const SMALL_BATCH_MAX_BYTES: usize = 16_384;
+            let mut small_batch: Vec<usize> = Vec::new();
+            let mut small_bytes: usize = 0;
+            let mut spawn_batch = |batch: Vec<usize>| {
                 let docs = Arc::clone(&docs);
                 self.build_jobs.fetch_add(1, Relaxed);
                 jobs.spawn("a document built", move |jobs| {
                     let from = thread_usage();
-                    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.build)(&docs, i))).unwrap_or_else(|p| { rerail_accel::exec::abort_over_budget(p); Err(Error::Plan("the chunk builder panicked".to_owned())) });
+                    let mut results: Vec<(usize, Made)> = Vec::with_capacity(batch.len());
+                    for i in batch {
+                        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.build)(&docs, i)))
+                            .unwrap_or_else(|p| { rerail_accel::exec::abort_over_budget(p); Err(Error::Plan("the chunk builder panicked".to_owned())) });
+                        results.push((i, made));
+                    }
                     Self::add(&mut self.jobs_cpu.lock(), from);
-                    docs.built.lock().insert(i, made);
+                    {
+                        let mut built = docs.built.lock();
+                        for (i, made) in results {
+                            built.insert(i, made);
+                        }
+                    }
                     self.advance(jobs);
                 });
                 progress = true;
+            };
+            for (bytes, i) in ready {
+                if bytes >= SMALL_FILE_BYTES {
+                    spawn_batch(vec![i]);
+                } else {
+                    if !small_batch.is_empty() && (small_batch.len() >= SMALL_BATCH_MAX_FILES || small_bytes + bytes > SMALL_BATCH_MAX_BYTES) {
+                        spawn_batch(std::mem::take(&mut small_batch));
+                        small_bytes = 0;
+                    }
+                    small_batch.push(i);
+                    small_bytes += bytes;
+                }
+            }
+            if !small_batch.is_empty() {
+                spawn_batch(small_batch);
             }
             // The next document is taken unless the front of what is cut holds the builder: ready and waiting for the
             // main thread, or more than `in_flight` chunks projecting.
@@ -7011,12 +7190,13 @@ fn run_observed_within(
         jobs_cpu: Default::default(),
         build_jobs: 0.into(),
         ready_hits: 0.into(),
-        ahead: builders * 8,
+        ahead: builders * 16,
         // Beside the one waiting for the main thread, as many projecting as the chunks evaluating at once.
         in_flight: &at_once_allowed,
         fixed_in_flight: t.is_some().then_some(2),
         resolve: &resolver,
         build: &build,
+        fast_build: &fast_build,
         project: &project,
         partial: &|d| partials.lock().contains_key(&d),
         run_docs,
@@ -7501,8 +7681,14 @@ fn run_observed_within(
         }
         // Handed on to the corpus batch (decision 0458): the same documents, not their rows.
         let documents = if stored.is_empty() { Vec::new() } else { documents };
-        // Its documents' projections, its rounds' with them (the grower's last batch holds every one).
-        let projections = grower.as_ref().and_then(syntax::Grower::batch).or(chunk_batch.as_ref()).map(|b| b.projections());
+        // Its documents' projections, its rounds' with them (the grower's last batch holds every one):
+        // only needed for the corpus batch (decision 0683), which is skipped when `stored` is empty.
+        let projections = if stored.is_empty() {
+            None
+        } else {
+            grower.as_ref().and_then(syntax::Grower::batch).or(chunk_batch.as_ref()).map(|b| b.projections())
+        };
+        drop(grower);
         drop(chunk_batch);
         // The rows of its exports not handed off, read out before its relations are forgotten. A relation the engine
         // holds is read from it (an output is not written to a table to be read back); one a SQL stratum derived is in
@@ -8026,8 +8212,10 @@ fn run_observed_within(
         chunk_counts.add(base_counts);
         totals.absorb(&export_totals);
         drop(export_totals);
-        corpus_docs.extend(documents);
-        corpus_projections.extend(projections);
+        if !stored.is_empty() {
+            corpus_docs.extend(documents);
+            corpus_projections.extend(projections);
+        }
         for (rel, rows, measured) in &totals_add {
             totals.add(rel, *rows, measured);
         }
@@ -10351,6 +10539,12 @@ fn run_observed_within(
                 if base_table_plan.get() != Some(Some(table_tag)) {
                     return Err("the kept inputs are of another memo plan than this run's".to_owned());
                 }
+                // When entries are keyed by per-file (`OwnFile`) settings, kept inputs are sound iff every
+                // kept hit matched the immediately preceding run's `loaded_memo_layer` snapshot (not a stale
+                // SQLite `RRIM` entry from an older run with different per-file settings).
+                if has_own_settings && (loaded_memo_layer.is_none() || kept_hits.values().any(|(_, _, f)| f.is_some())) {
+                    return Err("the kept inputs are of another run's per-file settings".to_owned());
+                }
                 let maintained = match early_maintained.take() {
                     Some(m) => m,
                     None => maintained_cross_of(shared_maintained, &cross).map_err(|e| e.to_string())?,
@@ -10368,19 +10562,22 @@ fn run_observed_within(
                 };
                 let _s1 = crate::code_rule_dsl::logic::profile::span(|| "the changed files' old and new rows".into());
                 // The changed files' entries as the kept inputs hold them: the keeper's, found before the first wave.
-                let mut old_entries = Vec::new();
+                // Borrow `CountedBefore::Entry` in place via `Cow` to avoid deep-cloning 14k+ `memo::Entry`s (~184 MB).
+                let mut old_entries: Vec<std::borrow::Cow<'_, memo::Entry>> = Vec::with_capacity(counted_before.len());
                 for (path, found) in &counted_before {
                     let Some((_, key)) = counted_now.get(path) else { continue };
-                    let entry = found.as_ref().ok_or_else(|| format!("{path}: its counted entry is not in the memo"))?.entry(*key).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path}: its counted entry is another document's"))?;
-                    old_entries.push((path.clone(), entry));
+                    let entry = found.as_ref().ok_or_else(|| format!("{path}: its counted entry is not in the memo"))?.entry_cow(*key).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path}: its counted entry is another document's"))?;
+                    old_entries.push(entry);
                 }
                 let no_holders = rustc_hash::FxHashMap::default();
                 let mut changed = 0usize;
                 let mut results: Vec<(String, usize, Vec<String>, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, OwnerPatch, Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>)> = Vec::new();
                 // Each input's old rows (the changed files' entries) and this run's, before any is patched.
-                #[allow(clippy::type_complexity)]
-                let mut staged: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>)> = Vec::new();
-                for rel in &rels {
+                let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
+                let exports_guard = exports.borrow();
+                let exports_ref = &*exports_guard;
+                let stage_one = |idx: usize| {
+                    let rel = &rels[idx];
                     let k = &kept[rel];
                     let width = fields.width(rel);
                     if k.source.columns().len() != width {
@@ -10392,40 +10589,49 @@ fn run_observed_within(
                         return Err(format!("{rel}: its rows are kept by column {g}, the memo attributes them by {:?} (declared {:?})", split.locations.get(rel), fields.columns(rel)));
                     }
                     // Each changed file's old rows, as its entry holds them (flat, the input's width a row).
-                    let mut old: Vec<&[i64]> = Vec::new();
-                    for (_, e) in &old_entries {
+                    let mut old: Vec<&[i64]> = Vec::with_capacity(old_entries.len());
+                    for e in &old_entries {
                         match e.rows.get(rel) {
                             Some((w, _)) if *w != width => return Err(format!("{rel}: an entry's rows are {w} wide, the input {width}")),
                             Some((_, flat)) => old.push(&flat[..]),
                             None => old.push(&[]),
                         }
                     }
-                    // This run's rows of the changed files: the sum of their new entries, one buffer a row after another.
-                    let new: Vec<i64> = {
-                        let s = exports.borrow().snapshot_own(rel, width);
-                        let all: Vector<usize> = (0..width).collect();
-                        let mut row = rerail_blocks::vector![0i64; width];
-                        let mut flat = Vec::with_capacity(s.len() * width);
-                        for r in 0..s.len() {
-                            s.row_at(r, &all, &mut row);
-                            flat.extend_from_slice(&row);
-                        }
-                        flat
-                    };
-                    staged.push((rel, g, old, new));
-                }
+                    // This run's rows of the changed files: walked segment-by-segment directly into a flat buffer.
+                    let new: Vec<i64> = exports_ref.flat_own(rel, width);
+                    // Extract node-owned document IDs in parallel alongside staging.
+                    let mut rel_owners = rustc_hash::FxHashSet::default();
+                    if matches!(memo::owner(rel), memo::Owner::Node(_)) {
+                        let w = width.max(1);
+                        rel_owners.extend(
+                            old.iter()
+                                .flat_map(|o| o.chunks_exact(w))
+                                .chain(new.chunks_exact(w))
+                                .map(|r| retain::owner_of(r, g))
+                                .filter(|o| *o < values),
+                        );
+                    }
+                    Ok((rel, g, old, new, rel_owners))
+                };
+                #[allow(clippy::type_complexity)]
+                let staged_with_owners: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>, rustc_hash::FxHashSet<i64>)> = if rels.len() > 1 {
+                    use rayon::prelude::*;
+                    crate::code_rule_dsl::logic::profile::on_cores(|| (0..rels.len()).into_par_iter().carried().map(stage_one).collect::<std::result::Result<Vec<_>, String>>())?
+                } else {
+                    (0..rels.len()).map(stage_one).collect::<std::result::Result<Vec<_>, String>>()?
+                };
+                drop(exports_guard);
                 // The documents this run evaluated: every real document a changed file's old entry or this run's rows
                 // name. A chunk evaluates its unchanged files with its changed ones, so this is more than the files
                 // the keeper counted as changed. Each such document's rows are this run's (`patch_owners`).
                 drop(_s1);
                 let _s2 = crate::code_rule_dsl::logic::profile::span(|| "the evaluated owners, patched".into());
-                let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
-                // Of the relations owned by a node: a string's owner (`memo::Owner::Text`) is no document.
-                // One owner a row, deduplicated as read: a set of every row's owner sorted millions (Q20).
                 let mut owners: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
-                for (rel, g, old, new) in staged.iter().filter(|(rel, ..)| matches!(memo::owner(rel), memo::Owner::Node(_))) {
-                    let w = fields.width(rel).max(1);
-                    owners.extend(old.iter().flat_map(|o| o.chunks_exact(w)).chain(new.chunks_exact(w)).map(|r| retain::owner_of(r, *g)).filter(|o| *o < values));
+                #[allow(clippy::type_complexity)]
+                let mut staged: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>)> = Vec::with_capacity(staged_with_owners.len());
+                for (rel, g, old, new, rel_owners) in staged_with_owners {
+                    owners.extend(rel_owners);
+                    staged.push((rel, g, old, new));
                 }
                 // And the documents the cone loaded and took back (decision 0145): their kept rows go.
                 owners.extend(withdrawn.iter().copied());
@@ -10437,32 +10643,61 @@ fn run_observed_within(
                 // The memo hits' documents: not evaluated, their rows the kept ones (`patch_owners`).
                 let hit_keys: rustc_hash::FxHashSet<i64> = kept_hits.values().map(|(_, key, _)| *key).collect();
                 // `RERAIL_STATS_KEEP_TRACE`: what the patches read, by input.
-                let mut read_trace: Option<Vec<(usize, usize, usize, String)>> = std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some().then(Vec::new);
-                for (rel, g, old, new) in staged {
+                let want_read_trace = std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some();
+                let want_kept_trace = std::env::var_os("RERAIL_KEPT_INPUTS_TRACE").is_some();
+                let atoms = store.atoms_handle();
+                let work: Vec<_> = staged
+                    .into_iter()
+                    .map(|(rel, g, old, new)| {
+                        let width = fields.width(rel);
+                        let cells = retain::cells_of(&atoms, prog, &maintained.domains, rel, width);
+                        let holders = keeper.as_ref().and_then(|k| k.holders(rel)).unwrap_or(&no_holders);
+                        let reb = rebuilt.get(rel);
+                        (rel, width, g, old, new, cells, holders, reb)
+                    })
+                    .collect();
+                let patch_one = |(rel, width, g, old, new, cells, holders, reb): (
+                    &String,
+                    usize,
+                    usize,
+                    Vec<&[i64]>,
+                    Vec<i64>,
+                    _,
+                    &rustc_hash::FxHashMap<i64, i64>,
+                    Option<&rustc_hash::FxHashSet<i64>>,
+                )| -> std::result::Result<_, String> {
                     let k = &kept[rel];
-                    let width = fields.width(rel);
-                    let holders = keeper.as_ref().and_then(|k| k.holders(rel)).unwrap_or(&no_holders);
-                    // `RERAIL_KEPT_INPUTS_TRACE`: each input's old and new rows of the changed files, and its patch.
-                    let trace_rows = std::env::var_os("RERAIL_KEPT_INPUTS_TRACE").is_some().then(|| (old.clone(), new.clone()));
-                    let atoms = store.atoms_handle();
-                    let cells = retain::cells_of(&atoms, prog, &maintained.domains, rel, width);
-                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, &new, &cells, rebuilt.get(rel), &|d| hit_keys.contains(&d))?;
-                    if let Some(t) = read_trace.as_mut() {
-                        t.push((patch.read.1, patch.read.0, patch.read.2, rel.clone()));
-                    }
+                    let trace_rows = want_kept_trace.then(|| (old.clone(), new.clone()));
+                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, &new, &cells, reb, &|d| hit_keys.contains(&d))?;
+                    let read_stat = want_read_trace.then(|| (patch.read.1, patch.read.0, patch.read.2, rel.clone()));
                     if let Some((o, n)) = trace_rows.filter(|(o, n)| !o.iter().all(|v| v.is_empty()) || !n.is_empty() || !patch.changed.is_empty()) {
                         eprintln!("rerail: kept input {rel} (owner column {g}, {} kept rows): old {o:?}; new {n:?}; owners changed {:?}; minus {:?}; plus {:?}", k.source.len(), patch.changed.iter().map(|(o, r)| (*o, r.len())).collect::<Vec<_>>(), patch.minus, patch.plus);
                     }
                     let bound: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
-                    let (source, added): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, _) = if patch.changed.is_empty() {
-                        (retain::renamed(Arc::clone(&k.source), bound.clone()), None)
+                    let (source, added, did_change): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, _, bool) = if patch.changed.is_empty() {
+                        (retain::renamed(Arc::clone(&k.source), bound.clone()), None, false)
                     } else {
-                        changed += 1;
                         let layered = retain::Layered::new(bound.clone(), Arc::clone(&k.source), Arc::clone(k.ranges()?), std::mem::take(&mut patch.changed));
                         let added = Arc::clone(layered.added());
-                        (Arc::new(layered), Some(added))
+                        (Arc::new(layered), Some(added), true)
                     };
-                    results.push((rel.clone(), width, bound, source, patch, added));
+                    Ok(((rel.clone(), width, bound, source, patch, added), did_change, read_stat))
+                };
+                let patched: std::result::Result<Vec<_>, String> = if work.len() > 1 {
+                    use rayon::prelude::*;
+                    crate::code_rule_dsl::logic::profile::on_cores(|| work.into_par_iter().carried().map(patch_one).collect())
+                } else {
+                    work.into_iter().map(patch_one).collect()
+                };
+                let mut read_trace: Option<Vec<(usize, usize, usize, String)>> = want_read_trace.then(Vec::new);
+                for (res, did_change, stat) in patched? {
+                    if did_change {
+                        changed += 1;
+                    }
+                    if let (Some(t), Some(s)) = (read_trace.as_mut(), stat) {
+                        t.push(s);
+                    }
+                    results.push(res);
                 }
                 if let Some(mut t) = read_trace {
                     let real = evaluated.len();
@@ -11406,8 +11641,16 @@ fn run_observed_within(
                                     match base_table_plan.get() { Some(Some(p)) if p == plan_now => "this run's", Some(Some(_)) => "another", Some(None) => "none", None => "not read" }
                                 );
                             }
-                            changed.filter(|_| base_table_plan.get() == Some(Some(plan_now))).map(|changed| {
-                                now.iter().filter(|(p, _)| !changed.contains(*p) && (!keyed_beyond_content || hit.contains(*p))).map(|(_, (_, d))| *d).collect()
+                            let own_settings_ok = !has_own_settings || had_loaded_memo_layer;
+                            changed.filter(|_| own_settings_ok && base_table_plan.get() == Some(Some(plan_now))).map(|changed| {
+                                now.iter()
+                                    .filter(|(p, (_, d))| {
+                                        !changed.contains(*p)
+                                            && (!keyed_beyond_content || hit.contains(*p))
+                                            && (!has_own_settings || layer_hit_keys.contains(d))
+                                    })
+                                    .map(|(_, (_, d))| *d)
+                                    .collect()
                             })
                         }
                         None => None,

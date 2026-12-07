@@ -499,7 +499,7 @@ pub struct RelStore {
     pub head_indexed: bool,
     pub next_row: Vec<u32>,
     /// Nodes whose `head_by_node[n]` is non-empty, enabling O(|touched|) sparse reset across documents!
-    touched_nodes: Vec<u32>,
+    pub touched_nodes: Vec<u32>,
     /// Lazy overflow dedup table for `NodeIndexed` (only allocated if a single node's chain exceeds 16 rows)
     /// and zero-alloc dedup table for `Table` with `width >= 4` (stores `row_id` indexing into `self.rows`).
     dedup_rows: hashbrown::HashTable<u32>,
@@ -607,47 +607,43 @@ impl RelStore {
         }
     }
 
-    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
-    /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
-    pub fn shrink_if_huge(&mut self) {
-        // Keep per-relation retained capacity tight so 300+ relation cones pooled across up to 16 parallel
-        // workers do not pin hundreds of MB of idle buffers while normal-size files still hit zero-alloc reuse.
-        const MAX_VEC_CAP: usize = 2_048;
-        const MAX_MAP_CAP: usize = 512;
-        if self.rows.capacity() > MAX_VEC_CAP {
+    /// Releases buffers exceeding `(max_vec_cap, max_map_cap)` so outlier documents do not pin memory while
+    /// normal documents keep zero-alloc reuse.
+    fn shrink_over(&mut self, max_vec_cap: usize, max_map_cap: usize) {
+        if self.rows.capacity() > max_vec_cap {
             self.rows = Vec::new();
         }
-        if self.node_bits.capacity() > MAX_VEC_CAP / 8 {
+        if self.node_bits.capacity() > max_vec_cap / 8 {
             self.node_bits = Vec::new();
         }
-        if self.node_list.capacity() > MAX_VEC_CAP {
+        if self.node_list.capacity() > max_vec_cap {
             self.node_list = Vec::new();
         }
-        if self.head_by_node.capacity() > MAX_VEC_CAP {
+        if self.head_by_node.capacity() > max_vec_cap {
             self.head_by_node = Vec::new();
             self.head_indexed = false;
         }
-        if self.next_row.capacity() > MAX_VEC_CAP {
+        if self.next_row.capacity() > max_vec_cap {
             self.next_row = Vec::new();
         }
-        if self.touched_nodes.capacity() > MAX_VEC_CAP {
+        if self.touched_nodes.capacity() > max_vec_cap {
             self.touched_nodes = Vec::new();
         }
-        if self.dedup_rows.capacity() > MAX_MAP_CAP {
+        if self.dedup_rows.capacity() > max_map_cap {
             self.dedup_rows = hashbrown::HashTable::new();
         }
-        if self.dedup_1.capacity() > MAX_MAP_CAP {
+        if self.dedup_1.capacity() > max_map_cap {
             self.dedup_1 = FxHashSet::default();
         }
-        if self.dedup_2.capacity() > MAX_MAP_CAP {
+        if self.dedup_2.capacity() > max_map_cap {
             self.dedup_2 = FxHashSet::default();
         }
-        if self.dedup_3.capacity() > MAX_MAP_CAP {
+        if self.dedup_3.capacity() > max_map_cap {
             self.dedup_3 = FxHashSet::default();
         }
         for ix in &mut self.indexes {
             if let KeyIndexData::Dynamic(map) = &mut ix.data
-                && map.capacity() > MAX_MAP_CAP
+                && map.capacity() > max_map_cap
             {
                 *map = FxHashMap::default();
             }
@@ -655,6 +651,21 @@ impl RelStore {
         if self.agg_indexes.capacity() > 16 {
             self.agg_indexes = FxHashMap::default();
         }
+    }
+
+    /// Shrinks only truly huge mega-file buffers (`> 64k` elements / `> 8k` map entries) after a dead internal
+    /// relation finishes within a document, so normal documents reuse warm `head_by_node` / `rows` buffers with
+    /// zero reallocations across the shard instead of thrashing gigabytes of allocs.
+    pub fn shrink_if_outlier(&mut self) {
+        self.shrink_over(65_536, 8_192);
+    }
+
+    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
+    /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
+    pub fn shrink_if_huge(&mut self) {
+        // Keep per-relation retained capacity tight so pooled workers across up to 16 parallel threads do not
+        // pin large idle buffers while typical files (up to ~8k nodes/entries) hit zero-alloc reuse.
+        self.shrink_over(8_192, 2_048);
     }
 
     #[inline]

@@ -1002,6 +1002,18 @@ pub fn call_uniformity(vt: &Tape, called: &dyn Fn(u32) -> bool) -> HashMap<u32, 
     out
 }
 
+/// Whether `n` derives a pointer to a local stack variable (which may differ per lane even at uniform level).
+fn is_local_ptr(v: &View, n: usize) -> bool {
+    match v.kind(n) {
+        Kind::Local => true,
+        Kind::Cast => is_local_ptr(v, v.child(n, 0)),
+        Kind::Bin => is_local_ptr(v, v.child(n, 0)) || is_local_ptr(v, v.child(n, 1)),
+        Kind::Comma => is_local_ptr(v, v.child(n, 1)),
+        Kind::Cond => is_local_ptr(v, v.child(n, 1)) || is_local_ptr(v, v.child(n, 2)),
+        _ => false,
+    }
+}
+
 /// The calls of the function at `root` (through the bodies it inlines too) to `out`, and each called body's
 /// arguments' uniformity (every call's, by its context's levels) joined into `uniform_arg`.
 fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out: &mut Vec<usize>, uniform_arg: &mut HashMap<u32, Vec<bool>>) {
@@ -1015,7 +1027,14 @@ fn walk_calls(v: &View, root: usize, bodies: &HashMap<u32, (usize, usize)>, out:
             }
             out.push(k);
             let bp = v.p(body);
-            let u: Vec<bool> = v.children(i).enumerate().map(|(a, c)| v.level(c) <= Level::SimdGroup && !M(bp[8 + 2 * a]).is_agg()).collect();
+            let u: Vec<bool> = v
+                .children(i)
+                .enumerate()
+                .map(|(a, c)| {
+                    let pm = M(bp[8 + 2 * a]);
+                    v.level(c) <= Level::SimdGroup && !pm.is_agg() && !(pm == M::PTR && is_local_ptr(v, c))
+                })
+                .collect();
             let e = uniform_arg.entry(id).or_insert_with(|| u.clone());
             for (x, y) in e.iter_mut().zip(&u) {
                 *x &= *y;
