@@ -81,6 +81,9 @@ typedef struct UklB {
     // the area is laid out (by the records' room: the host's); the records; the source's length, its first byte past a
     // byte order mark, a lane block's bytes and 16-bit words, tier 1's span's lane blocks, the file's lane blocks.
     uint32_t chunks, spans, b, tree, lspans, count, n, off, lb, slots, per, nw;
+    // 1 where the run came up short of a long room, its long tokens' or its long records' (`ukl_lex_long_short`): some
+    // tokens were not written, and the host runs the file again; no phase after the token pass reads a token then.
+    uint32_t long_short;
 } UklB;
 
 // The pool's words as B reads them: plainly (what earlier launches wrote: the header, tier 1's words, COUNT's spans for
@@ -114,6 +117,7 @@ UKL_INLINE void ukl_b_file(UKL_PRIVATE UklB* r, UKL_GLOBAL uint32_t* blk, UKL_GL
     r->slots = (m[7] >> 8) & 255u;
     r->per = m[UKL_LEX_BLOCKS] * 64u / r->lb;
     r->nw = r->n > r->off ? (r->n - r->off + r->lb - 1u) / r->lb : 0u;
+    r->long_short = ukl_lex_long_short(m, blk + at[4]) ? 1u : 0u;
 }
 
 // Node `x` of the tree (a message), span `s`'s words, and the kinds pushed.
@@ -581,7 +585,7 @@ UKL_INLINE void ukl_b_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* meet
     UklB r;
     ukl_b_file(&r, blk, meet, at);
     UklBWords m = UKL_B_M(&r);
-    if (j >= r.spans || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u)
+    if (j >= r.spans || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || r.long_short != 0u)
         return;
     uint32_t c = j / UKL_SIMD_WIDTH;
     UklBWords w = ukl_b_span(&r, j);

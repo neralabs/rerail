@@ -178,6 +178,420 @@ void ukl_sme2_mma_b1(int32_t *c, const uint64_t *a, uint32_t lda, const uint64_t
     }
 }
 
+// 64x64xK Level-2 GEMM tiles using all 4 ZA tiles (za0..za3) in a single streaming region.
+// Preserves exact K accumulation order of `ukl_sme2_mma_*` (bit-exact with Level-1 reference).
+__arm_locally_streaming __arm_new("za")
+void ukl_sme2_gemm_tile_f16(
+    float *c, uint32_t ldc, uint32_t lc,
+    const float16_t *a, uint32_t lda, uint32_t la,
+    const float16_t *b, uint32_t ldb, uint32_t lb,
+    uint32_t k
+) {
+    svbool_t p32 = svptrue_b32();
+    svbool_t p16 = svptrue_b16();
+    svbool_t p16_16 = svwhilelt_b16(0u, 16u);
+    svfloat16_t zf16 = svdup_f16((float16_t)0);
+    float16_t zero = (float16_t)0;
+    float16_t apack[32];
+    float16_t bpack[4][32];
+
+    for (uint32_t bi = 0; bi < 4; bi++) {
+        uint32_t row0 = bi * 16;
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                float *cr = c + (size_t)(row0 + r) * ldc;
+                svwrite_hor_za32_f32_m(0, r, p32, svld1_f32(p32, cr + 0));
+                svwrite_hor_za32_f32_m(1, r, p32, svld1_f32(p32, cr + 16));
+                svwrite_hor_za32_f32_m(2, r, p32, svld1_f32(p32, cr + 32));
+                svwrite_hor_za32_f32_m(3, r, p32, svld1_f32(p32, cr + 48));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svwrite_ver_za32_f32_m(0, col, p32, svld1_f32(p32, c + (size_t)(0  + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(1, col, p32, svld1_f32(p32, c + (size_t)(16 + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(2, col, p32, svld1_f32(p32, c + (size_t)(32 + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(3, col, p32, svld1_f32(p32, c + (size_t)(48 + col) * ldc + row0));
+            }
+        }
+
+        for (uint32_t kk = 0; kk < k; kk += 2) {
+            int has1 = (kk + 1 < k);
+            svfloat16_t va;
+            if (la != 0) {
+                svfloat16_t a0 = svld1_f16(p16_16, a + (size_t)kk * lda + row0);
+                svfloat16_t a1 = has1 ? svld1_f16(p16_16, a + (size_t)(kk + 1) * lda + row0) : zf16;
+                va = svzip1_f16(a0, a1);
+            } else {
+                for (uint32_t r = 0; r < 16; r++) {
+                    const float16_t *ar = a + (size_t)(row0 + r) * lda + kk;
+                    apack[2 * r]     = ar[0];
+                    apack[2 * r + 1] = has1 ? ar[1] : zero;
+                }
+                va = svld1_f16(p16, apack);
+            }
+
+            svfloat16_t vb0, vb1, vb2, vb3;
+            if (lb == 0) {
+                const float16_t *br0 = b + (size_t)kk * ldb;
+                svfloat16_t b0l = svld1_f16(p16, br0);
+                svfloat16_t b0h = svld1_f16(p16, br0 + 32);
+                svfloat16_t b1l = has1 ? svld1_f16(p16, br0 + ldb) : zf16;
+                svfloat16_t b1h = has1 ? svld1_f16(p16, br0 + ldb + 32) : zf16;
+                vb0 = svzip1_f16(b0l, b1l);
+                vb1 = svzip2_f16(b0l, b1l);
+                vb2 = svzip1_f16(b0h, b1h);
+                vb3 = svzip2_f16(b0h, b1h);
+            } else {
+                for (uint32_t bj = 0; bj < 4; bj++) {
+                    for (uint32_t j = 0; j < 16; j++) {
+                        const float16_t *bc = b + (size_t)(bj * 16 + j) * ldb + kk;
+                        bpack[bj][2 * j]     = bc[0];
+                        bpack[bj][2 * j + 1] = has1 ? bc[1] : zero;
+                    }
+                }
+                vb0 = svld1_f16(p16, bpack[0]);
+                vb1 = svld1_f16(p16, bpack[1]);
+                vb2 = svld1_f16(p16, bpack[2]);
+                vb3 = svld1_f16(p16, bpack[3]);
+            }
+
+            svmopa_za32_f16_m(0, p16, p16, va, vb0);
+            svmopa_za32_f16_m(1, p16, p16, va, vb1);
+            svmopa_za32_f16_m(2, p16, p16, va, vb2);
+            svmopa_za32_f16_m(3, p16, p16, va, vb3);
+        }
+
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                float *cr = c + (size_t)(row0 + r) * ldc;
+                svst1_f32(p32, cr + 0,  svread_hor_za32_f32_m(svundef_f32(), p32, 0, r));
+                svst1_f32(p32, cr + 16, svread_hor_za32_f32_m(svundef_f32(), p32, 1, r));
+                svst1_f32(p32, cr + 32, svread_hor_za32_f32_m(svundef_f32(), p32, 2, r));
+                svst1_f32(p32, cr + 48, svread_hor_za32_f32_m(svundef_f32(), p32, 3, r));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svst1_f32(p32, c + (size_t)(0  + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 0, col));
+                svst1_f32(p32, c + (size_t)(16 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 1, col));
+                svst1_f32(p32, c + (size_t)(32 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 2, col));
+                svst1_f32(p32, c + (size_t)(48 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 3, col));
+            }
+        }
+    }
+}
+
+__arm_locally_streaming __arm_new("za")
+void ukl_sme2_gemm_tile_bf16(
+    float *c, uint32_t ldc, uint32_t lc,
+    const bfloat16_t *a, uint32_t lda, uint32_t la,
+    const bfloat16_t *b, uint32_t ldb, uint32_t lb,
+    uint32_t k
+) {
+    svbool_t p32 = svptrue_b32();
+    svbool_t p16 = svptrue_b16();
+    svbool_t p16_16 = svwhilelt_b16(0u, 16u);
+    bfloat16_t zero;
+    uint16_t zero_bits = 0;
+    memcpy(&zero, &zero_bits, sizeof(zero));
+    svbfloat16_t zbf16 = svdup_bf16(zero);
+    bfloat16_t apack[32];
+    bfloat16_t bpack[4][32];
+
+    for (uint32_t bi = 0; bi < 4; bi++) {
+        uint32_t row0 = bi * 16;
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                float *cr = c + (size_t)(row0 + r) * ldc;
+                svwrite_hor_za32_f32_m(0, r, p32, svld1_f32(p32, cr + 0));
+                svwrite_hor_za32_f32_m(1, r, p32, svld1_f32(p32, cr + 16));
+                svwrite_hor_za32_f32_m(2, r, p32, svld1_f32(p32, cr + 32));
+                svwrite_hor_za32_f32_m(3, r, p32, svld1_f32(p32, cr + 48));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svwrite_ver_za32_f32_m(0, col, p32, svld1_f32(p32, c + (size_t)(0  + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(1, col, p32, svld1_f32(p32, c + (size_t)(16 + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(2, col, p32, svld1_f32(p32, c + (size_t)(32 + col) * ldc + row0));
+                svwrite_ver_za32_f32_m(3, col, p32, svld1_f32(p32, c + (size_t)(48 + col) * ldc + row0));
+            }
+        }
+
+        for (uint32_t kk = 0; kk < k; kk += 2) {
+            int has1 = (kk + 1 < k);
+            svbfloat16_t va;
+            if (la != 0) {
+                svbfloat16_t a0 = svld1_bf16(p16_16, a + (size_t)kk * lda + row0);
+                svbfloat16_t a1 = has1 ? svld1_bf16(p16_16, a + (size_t)(kk + 1) * lda + row0) : zbf16;
+                va = svzip1_bf16(a0, a1);
+            } else {
+                for (uint32_t r = 0; r < 16; r++) {
+                    const bfloat16_t *ar = a + (size_t)(row0 + r) * lda + kk;
+                    apack[2 * r]     = ar[0];
+                    apack[2 * r + 1] = has1 ? ar[1] : zero;
+                }
+                va = svld1_bf16(p16, apack);
+            }
+
+            svbfloat16_t vb0, vb1, vb2, vb3;
+            if (lb == 0) {
+                const bfloat16_t *br0 = b + (size_t)kk * ldb;
+                svbfloat16_t b0l = svld1_bf16(p16, br0);
+                svbfloat16_t b0h = svld1_bf16(p16, br0 + 32);
+                svbfloat16_t b1l = has1 ? svld1_bf16(p16, br0 + ldb) : zbf16;
+                svbfloat16_t b1h = has1 ? svld1_bf16(p16, br0 + ldb + 32) : zbf16;
+                vb0 = svzip1_bf16(b0l, b1l);
+                vb1 = svzip2_bf16(b0l, b1l);
+                vb2 = svzip1_bf16(b0h, b1h);
+                vb3 = svzip2_bf16(b0h, b1h);
+            } else {
+                for (uint32_t bj = 0; bj < 4; bj++) {
+                    for (uint32_t j = 0; j < 16; j++) {
+                        const bfloat16_t *bc = b + (size_t)(bj * 16 + j) * ldb + kk;
+                        bpack[bj][2 * j]     = bc[0];
+                        bpack[bj][2 * j + 1] = has1 ? bc[1] : zero;
+                    }
+                }
+                vb0 = svld1_bf16(p16, bpack[0]);
+                vb1 = svld1_bf16(p16, bpack[1]);
+                vb2 = svld1_bf16(p16, bpack[2]);
+                vb3 = svld1_bf16(p16, bpack[3]);
+            }
+
+            svmopa_za32_bf16_m(0, p16, p16, va, vb0);
+            svmopa_za32_bf16_m(1, p16, p16, va, vb1);
+            svmopa_za32_bf16_m(2, p16, p16, va, vb2);
+            svmopa_za32_bf16_m(3, p16, p16, va, vb3);
+        }
+
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                float *cr = c + (size_t)(row0 + r) * ldc;
+                svst1_f32(p32, cr + 0,  svread_hor_za32_f32_m(svundef_f32(), p32, 0, r));
+                svst1_f32(p32, cr + 16, svread_hor_za32_f32_m(svundef_f32(), p32, 1, r));
+                svst1_f32(p32, cr + 32, svread_hor_za32_f32_m(svundef_f32(), p32, 2, r));
+                svst1_f32(p32, cr + 48, svread_hor_za32_f32_m(svundef_f32(), p32, 3, r));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svst1_f32(p32, c + (size_t)(0  + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 0, col));
+                svst1_f32(p32, c + (size_t)(16 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 1, col));
+                svst1_f32(p32, c + (size_t)(32 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 2, col));
+                svst1_f32(p32, c + (size_t)(48 + col) * ldc + row0, svread_ver_za32_f32_m(svundef_f32(), p32, 3, col));
+            }
+        }
+    }
+}
+
+__arm_locally_streaming __arm_new("za")
+void ukl_sme2_gemm_tile_i8(
+    int32_t *c, uint32_t ldc, uint32_t lc,
+    const int8_t *a, uint32_t lda, uint32_t la,
+    const int8_t *b, uint32_t ldb, uint32_t lb,
+    uint32_t k
+) {
+    svbool_t p32 = svptrue_b32();
+    svbool_t p8 = svptrue_b8();
+    svbool_t p8_16 = svwhilelt_b8(0u, 16u);
+    svint8_t zs8 = svdup_s8(0);
+    int8_t apack[64];
+    int8_t bpack[4][64];
+
+    for (uint32_t bi = 0; bi < 4; bi++) {
+        uint32_t row0 = bi * 16;
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                int32_t *cr = c + (size_t)(row0 + r) * ldc;
+                svwrite_hor_za32_s32_m(0, r, p32, svld1_s32(p32, cr + 0));
+                svwrite_hor_za32_s32_m(1, r, p32, svld1_s32(p32, cr + 16));
+                svwrite_hor_za32_s32_m(2, r, p32, svld1_s32(p32, cr + 32));
+                svwrite_hor_za32_s32_m(3, r, p32, svld1_s32(p32, cr + 48));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svwrite_ver_za32_s32_m(0, col, p32, svld1_s32(p32, c + (size_t)(0  + col) * ldc + row0));
+                svwrite_ver_za32_s32_m(1, col, p32, svld1_s32(p32, c + (size_t)(16 + col) * ldc + row0));
+                svwrite_ver_za32_s32_m(2, col, p32, svld1_s32(p32, c + (size_t)(32 + col) * ldc + row0));
+                svwrite_ver_za32_s32_m(3, col, p32, svld1_s32(p32, c + (size_t)(48 + col) * ldc + row0));
+            }
+        }
+
+        for (uint32_t kk = 0; kk < k; kk += 4) {
+            svint8_t va;
+            if (la != 0) {
+                svint8_t a0 = svld1_s8(p8_16, a + (size_t)kk * lda + row0);
+                svint8_t a1 = (kk + 1 < k) ? svld1_s8(p8_16, a + (size_t)(kk + 1) * lda + row0) : zs8;
+                svint8_t a2 = (kk + 2 < k) ? svld1_s8(p8_16, a + (size_t)(kk + 2) * lda + row0) : zs8;
+                svint8_t a3 = (kk + 3 < k) ? svld1_s8(p8_16, a + (size_t)(kk + 3) * lda + row0) : zs8;
+                va = svzip1_s8(svzip1_s8(a0, a2), svzip1_s8(a1, a3));
+            } else {
+                for (uint32_t r = 0; r < 16; r++) {
+                    const int8_t *ar = a + (size_t)(row0 + r) * lda + kk;
+                    apack[4 * r + 0] = ar[0];
+                    apack[4 * r + 1] = (kk + 1 < k) ? ar[1] : 0;
+                    apack[4 * r + 2] = (kk + 2 < k) ? ar[2] : 0;
+                    apack[4 * r + 3] = (kk + 3 < k) ? ar[3] : 0;
+                }
+                va = svld1_s8(p8, apack);
+            }
+
+            svint8_t vb0, vb1, vb2, vb3;
+            if (lb == 0) {
+                const int8_t *br0 = b + (size_t)kk * ldb;
+                svint8_t r0 = svld1_s8(p8, br0);
+                svint8_t r1 = (kk + 1 < k) ? svld1_s8(p8, br0 + ldb) : zs8;
+                svint8_t r2 = (kk + 2 < k) ? svld1_s8(p8, br0 + (size_t)2 * ldb) : zs8;
+                svint8_t r3 = (kk + 3 < k) ? svld1_s8(p8, br0 + (size_t)3 * ldb) : zs8;
+                svint8_t lo02 = svzip1_s8(r0, r2), hi02 = svzip2_s8(r0, r2);
+                svint8_t lo13 = svzip1_s8(r1, r3), hi13 = svzip2_s8(r1, r3);
+                vb0 = svzip1_s8(lo02, lo13);
+                vb1 = svzip2_s8(lo02, lo13);
+                vb2 = svzip1_s8(hi02, hi13);
+                vb3 = svzip2_s8(hi02, hi13);
+            } else {
+                for (uint32_t bj = 0; bj < 4; bj++) {
+                    for (uint32_t j = 0; j < 16; j++) {
+                        const int8_t *bc = b + (size_t)(bj * 16 + j) * ldb + kk;
+                        bpack[bj][4 * j + 0] = bc[0];
+                        bpack[bj][4 * j + 1] = (kk + 1 < k) ? bc[1] : 0;
+                        bpack[bj][4 * j + 2] = (kk + 2 < k) ? bc[2] : 0;
+                        bpack[bj][4 * j + 3] = (kk + 3 < k) ? bc[3] : 0;
+                    }
+                }
+                vb0 = svld1_s8(p8, bpack[0]);
+                vb1 = svld1_s8(p8, bpack[1]);
+                vb2 = svld1_s8(p8, bpack[2]);
+                vb3 = svld1_s8(p8, bpack[3]);
+            }
+
+            svmopa_za32_s8_m(0, p8, p8, va, vb0);
+            svmopa_za32_s8_m(1, p8, p8, va, vb1);
+            svmopa_za32_s8_m(2, p8, p8, va, vb2);
+            svmopa_za32_s8_m(3, p8, p8, va, vb3);
+        }
+
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                int32_t *cr = c + (size_t)(row0 + r) * ldc;
+                svst1_s32(p32, cr + 0,  svread_hor_za32_s32_m(svundef_s32(), p32, 0, r));
+                svst1_s32(p32, cr + 16, svread_hor_za32_s32_m(svundef_s32(), p32, 1, r));
+                svst1_s32(p32, cr + 32, svread_hor_za32_s32_m(svundef_s32(), p32, 2, r));
+                svst1_s32(p32, cr + 48, svread_hor_za32_s32_m(svundef_s32(), p32, 3, r));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                svst1_s32(p32, c + (size_t)(0  + col) * ldc + row0, svread_ver_za32_s32_m(svundef_s32(), p32, 0, col));
+                svst1_s32(p32, c + (size_t)(16 + col) * ldc + row0, svread_ver_za32_s32_m(svundef_s32(), p32, 1, col));
+                svst1_s32(p32, c + (size_t)(32 + col) * ldc + row0, svread_ver_za32_s32_m(svundef_s32(), p32, 2, col));
+                svst1_s32(p32, c + (size_t)(48 + col) * ldc + row0, svread_ver_za32_s32_m(svundef_s32(), p32, 3, col));
+            }
+        }
+    }
+}
+
+__arm_locally_streaming __arm_new("za")
+void ukl_sme2_gemm_tile_b1(
+    int32_t *c, uint32_t ldc, uint32_t lc,
+    const uint64_t *a, uint32_t lda, uint32_t la,
+    const uint64_t *b, uint32_t ldb, uint32_t lb,
+    uint32_t k_words
+) {
+    if (k_words == 0) return;
+    svbool_t p32 = svptrue_b32();
+    uint32_t k32 = k_words * 2;
+    uint32_t bpop[4][16];
+    for (uint32_t bj = 0; bj < 4; bj++) {
+        for (uint32_t j = 0; j < 16; j++) {
+            uint32_t col = bj * 16 + j;
+            uint32_t s = 0;
+            for (uint32_t w = 0; w < k_words; w++) {
+                uint64_t word = (lb == 0) ? b[(size_t)w * ldb + col] : b[(size_t)col * ldb + w];
+                s += (uint32_t)__builtin_popcountll(word);
+            }
+            bpop[bj][j] = s;
+        }
+    }
+    svuint32_t vbpop0 = svld1_u32(p32, bpop[0]);
+    svuint32_t vbpop1 = svld1_u32(p32, bpop[1]);
+    svuint32_t vbpop2 = svld1_u32(p32, bpop[2]);
+    svuint32_t vbpop3 = svld1_u32(p32, bpop[3]);
+
+    uint32_t apop[16];
+    uint32_t aw0[16], aw1[16];
+    uint32_t bw0[4][16], bw1[4][16];
+
+    for (uint32_t bi = 0; bi < 4; bi++) {
+        uint32_t row0 = bi * 16;
+        for (uint32_t i = 0; i < 16; i++) {
+            uint32_t r = row0 + i;
+            uint32_t s = 0;
+            for (uint32_t w = 0; w < k_words; w++) {
+                uint64_t word = (la == 0) ? a[(size_t)r * lda + w] : a[(size_t)w * lda + r];
+                s += (uint32_t)__builtin_popcountll(word);
+            }
+            apop[i] = s - 32u * k32;
+        }
+        svuint32_t vapop = svld1_u32(p32, apop);
+        svzero_za();
+        svaddva_za32_u32_m(0, p32, p32, vapop);
+        svaddva_za32_u32_m(1, p32, p32, vapop);
+        svaddva_za32_u32_m(2, p32, p32, vapop);
+        svaddva_za32_u32_m(3, p32, p32, vapop);
+        svaddha_za32_u32_m(0, p32, p32, vbpop0);
+        svaddha_za32_u32_m(1, p32, p32, vbpop1);
+        svaddha_za32_u32_m(2, p32, p32, vbpop2);
+        svaddha_za32_u32_m(3, p32, p32, vbpop3);
+
+        for (uint32_t w = 0; w < k_words; w++) {
+            for (uint32_t i = 0; i < 16; i++) {
+                uint32_t r = row0 + i;
+                uint64_t word = (la == 0) ? a[(size_t)r * lda + w] : a[(size_t)w * lda + r];
+                aw0[i] = (uint32_t)word;
+                aw1[i] = (uint32_t)(word >> 32);
+            }
+            for (uint32_t bj = 0; bj < 4; bj++) {
+                for (uint32_t j = 0; j < 16; j++) {
+                    uint32_t col = bj * 16 + j;
+                    uint64_t word = (lb == 0) ? b[(size_t)w * ldb + col] : b[(size_t)col * ldb + w];
+                    bw0[bj][j] = (uint32_t)word;
+                    bw1[bj][j] = (uint32_t)(word >> 32);
+                }
+            }
+            svuint32_t va0 = svld1_u32(p32, aw0);
+            svbmopa_za32_u32_m(0, p32, p32, va0, svld1_u32(p32, bw0[0]));
+            svbmopa_za32_u32_m(1, p32, p32, va0, svld1_u32(p32, bw0[1]));
+            svbmopa_za32_u32_m(2, p32, p32, va0, svld1_u32(p32, bw0[2]));
+            svbmopa_za32_u32_m(3, p32, p32, va0, svld1_u32(p32, bw0[3]));
+
+            svuint32_t va1 = svld1_u32(p32, aw1);
+            svbmopa_za32_u32_m(0, p32, p32, va1, svld1_u32(p32, bw1[0]));
+            svbmopa_za32_u32_m(1, p32, p32, va1, svld1_u32(p32, bw1[1]));
+            svbmopa_za32_u32_m(2, p32, p32, va1, svld1_u32(p32, bw1[2]));
+            svbmopa_za32_u32_m(3, p32, p32, va1, svld1_u32(p32, bw1[3]));
+        }
+
+        if (lc == 0) {
+            for (uint32_t r = 0; r < 16; r++) {
+                int32_t *cr = c + (size_t)(row0 + r) * ldc;
+                svst1_s32(p32, cr + 0,  svadd_s32_x(p32, svld1_s32(p32, cr + 0),  svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_hor_za32_u32_m(svundef_u32(), p32, 0, r), 1))));
+                svst1_s32(p32, cr + 16, svadd_s32_x(p32, svld1_s32(p32, cr + 16), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_hor_za32_u32_m(svundef_u32(), p32, 1, r), 1))));
+                svst1_s32(p32, cr + 32, svadd_s32_x(p32, svld1_s32(p32, cr + 32), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_hor_za32_u32_m(svundef_u32(), p32, 2, r), 1))));
+                svst1_s32(p32, cr + 48, svadd_s32_x(p32, svld1_s32(p32, cr + 48), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_hor_za32_u32_m(svundef_u32(), p32, 3, r), 1))));
+            }
+        } else {
+            for (uint32_t col = 0; col < 16; col++) {
+                int32_t *c0 = c + (size_t)(0  + col) * ldc + row0;
+                int32_t *c1 = c + (size_t)(16 + col) * ldc + row0;
+                int32_t *c2 = c + (size_t)(32 + col) * ldc + row0;
+                int32_t *c3 = c + (size_t)(48 + col) * ldc + row0;
+                svst1_s32(p32, c0, svadd_s32_x(p32, svld1_s32(p32, c0), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_ver_za32_u32_m(svundef_u32(), p32, 0, col), 1))));
+                svst1_s32(p32, c1, svadd_s32_x(p32, svld1_s32(p32, c1), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_ver_za32_u32_m(svundef_u32(), p32, 1, col), 1))));
+                svst1_s32(p32, c2, svadd_s32_x(p32, svld1_s32(p32, c2), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_ver_za32_u32_m(svundef_u32(), p32, 2, col), 1))));
+                svst1_s32(p32, c3, svadd_s32_x(p32, svld1_s32(p32, c3), svreinterpret_s32_u32(svlsr_n_u32_x(p32, svread_ver_za32_u32_m(svundef_u32(), p32, 3, col), 1))));
+            }
+        }
+    }
+}
+
 // ============================================================================
 // P4: Apple SME2 512-bit Streaming SVE2 non-GEMM vector kernels
 // Every instruction below is strictly legal in Streaming SVE2 mode (Apple M4/M5).

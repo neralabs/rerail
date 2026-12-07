@@ -198,7 +198,7 @@ fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'stat
 pub fn native_code(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<String>, String> {
     let Some(shared) = crate::shared::get() else { return Ok(None) };
     if crate::vec::on(&shared.device) {
-        return Ok(None);
+        return crate::vec::native_code(name, &format!("/<kernels>/{name}"), text, defines);
     }
     let source = preprocess_with(name, text, defines)?;
     ComputeFunctionLibrary::native_code(&shared.device, &source, name)
@@ -318,7 +318,7 @@ impl Program {
         if let Some(f) = fns.get(name) {
             return Ok(f);
         }
-        let f = self.library.get_function(self.device, name).map_err(|e| format!("{}: {e}", self.name))?;
+        let f = self.library.get_function(self.device, name).map_err(|e| format!("{} {name}: {e}", self.name))?;
         let f: &'static ComputeFunction = Box::leak(Box::new(f));
         fns.insert(name.to_string(), f);
         Ok(f)

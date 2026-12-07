@@ -27,6 +27,6 @@ pub unsafe fn square_map_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i9a771ce2c12ed838(cx);
+		ia0b29f73ca928987(cx);
 	}
 }

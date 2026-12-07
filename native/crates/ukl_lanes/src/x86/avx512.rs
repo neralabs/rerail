@@ -341,7 +341,8 @@ pub unsafe fn store_masked_u32(ptr: *mut u32, val: Reg, mask: Reg) {
 }
 
 /// Predicated 16-lane 32-bit gather (scale = 4, unsigned `u32` indices):
-/// Uses AVX-512 `vptestmd` k-mask + active-lane scalar loop to avoid microcoded `vpgatherdd`
+/// Uses AVX-512 `vptestmd` k-mask + unrolled 64-bit-packed MLP fast path when all 16 lanes are
+/// active (or active-lane scalar loop otherwise) to avoid microcoded `vpgatherdd`
 /// (~47 uops on AMD Zen 4/5 and Downfall-mitigated Intel CPUs) and guarantee unsigned `u32` indexing.
 #[inline(always)]
 pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
@@ -384,8 +385,8 @@ pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
 }
 
 /// Predicated 16-lane 32-bit scatter (scale = 4, unsigned `u32` indices):
-/// Uses AVX-512 `vptestmd` k-mask + active-lane scalar loop to avoid microcoded `vpscatterdd`
-/// (~53 uops / 40+ cycles on AMD Zen 4/5 — measured 3.2x slowdown on `label_parents_avx512_w16`).
+/// Uses AVX-512 `vptestmd` k-mask + unrolled fast path when all 16 lanes are active (or active-lane
+/// scalar loop otherwise) to avoid microcoded `vpscatterdd` (~53 uops / 40+ cycles on AMD Zen 4/5).
 #[inline(always)]
 pub unsafe fn scatter_u32(base: *mut u32, idx: Reg, val: Reg, mask: Reg) {
     unsafe {

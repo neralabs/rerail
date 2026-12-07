@@ -108,7 +108,10 @@ UKL_INLINE uint64_t choice_bytes(Choice c) { return c.tag == COL_CONST ? 0u : 8u
 #define ENC_NO (~(uint64_t)0u)
 #define ENC_FAR (ENC_NO / 4u)
 
-// Every encoding's size (`Scan::sizes`, with `Stats::scan`'s line): `is_const` when it is `CONST`.
+// Every encoding's size (`Scan::sizes`, with `Stats::scan`'s line): `is_const` when it is `CONST`. Written through a
+// pointer, not returned: a function Metal's compiler chose to call, returning this struct (120 bytes) by value, failed
+// the M3's back end ("unable to translate instruction: ret { %struct.EncStats, ... }", `metal-tt`), and with it the
+// trace module's `encplan` pipeline.
 typedef struct Sizes {
     EncStats s;
     bool is_const;
@@ -133,12 +136,15 @@ UKL_INLINE Choice choice_const(uint32_t n, int64_t base) {
     return c;
 }
 
-UKL_INLINE Sizes enc_sizes(EncStats s, uint32_t max_runs) {
+UKL_INLINE void enc_sizes(EncStats s, uint32_t max_runs, UKL_PRIVATE Sizes* zp) {
     Sizes z;
     z.s = s;
     z.is_const = s.n == 0u || s.lo == s.hi;
     z.done = choice_const(s.n, s.n == 0u ? 0 : s.lo);
-    if (z.is_const) return z;
+    if (z.is_const) {
+        *zp = z;
+        return;
+    }
     uint32_t n = s.n;
     // The line: its residuals' range (no line past 64 bits, or below `i64::MIN`).
     I128 range = i128_sub(s.rhi, s.rlo);
@@ -166,7 +172,7 @@ UKL_INLINE Sizes enc_sizes(EncStats s, uint32_t max_runs) {
     b = z.line < b ? z.line : b;
     b = z.groups0 + z.groups1 < b ? z.groups0 + z.groups1 : b;
     z.best = b;
-    return z;
+    *zp = z;
 }
 
 // The smallest of PACK, RUNS, LINE and GROUPS, or the constant (`Sizes::pick`).
@@ -243,7 +249,8 @@ UKL_INLINE Choice enc_dict(Sizes z, uint32_t distinct) {
 // fewer, `DICT` of its `distinct` values where it is smallest and they are within its limit.
 #define ENC_RUNS_FOR_READS 32u
 UKL_INLINE Choice enc_for_reads(EncStats s, uint32_t distinct) {
-    Sizes z = enc_sizes(s, ENC_RUNS_FOR_READS);
+    Sizes z;
+    enc_sizes(s, ENC_RUNS_FOR_READS, &z);
     uint64_t limit = enc_dict_limit(z);
     if (limit >= 2u && (uint64_t)distinct <= limit) {
         Choice d = enc_dict(z, distinct);

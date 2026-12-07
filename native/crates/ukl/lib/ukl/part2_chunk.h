@@ -70,7 +70,7 @@ UKL_INLINE void ukl_c2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     UklS2 s;
     ukl_b_file(&s.b, blk, blk, at);
     UklBWords m = UKL_B_M(&s.b);
-    if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&s.b)[0] != UKL_P1_NONE)
+    if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || s.b.long_short != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&s.b)[0] != UKL_P1_NONE)
         return;
     s.tokens = blk + at[4];
     s.room = m[UKL_LEX_ROOM];

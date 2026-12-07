@@ -364,7 +364,18 @@ the host and copied in, and the writer's 338 MB region was built and copied twic
 - The buffers are kept from file to file (`Kept`), grown by a quarter only when a file needs more, never zeroed.
   A run writes its header and layout. The writer's region gets the state and each part's bytes in use
   (`device_region_into`), not its room, since the writer's ops write before they read. The tests poison every new
-  buffer with 0xa5 (`RERAIL_T2_POISON`) and stay byte-exact.
+  buffer with 0xa5 (`RERAIL_T2_POISON`, or another byte given in hex) and stay byte-exact.
+- A run short of a long room writes no token for the long records past it (2026-12-06). The token pass leaves a long
+  record's token to the long pass, which writes only those `ukl_long_put` noted, and a long token past
+  `UKL_LEX_LONG_ROOM` names a slot the area does not hold. Tier 2's phases read those words in the same submission,
+  before the host's `Lex::done` sees the shortfall and runs the file again: stale words from the kept buffers' last
+  use. Under 0xa5 such a word reads as a short token (tag 5), and the rerun hid it. Under whatever a buffer last held,
+  a word tagged long sent Part 1's `ukl_p1_token` far past the block: CUDA error 700 in `json_t2_p1` on the GB10, one
+  run in four of `rerail-gpu`'s tests with no kernel store, and a segfault on the CPU device. Now `ukl_b_file` reads
+  the shortfall (`ukl_lex_long_short`: the long tokens' count past their room, or the long records' past theirs) into
+  `UklB::long_short`, and every phase that stops on `UKL_LEX_SHORT` stops on it too (B, Part 1, Part 2's four, the
+  finish). `json_tier1_long_records` poisons its buffers with 0xff, where an unwritten token word is a long one far
+  past the block: it segfaulted on the CPU device before.
 - The trees' arrivals exchange a per-run epoch into a buffer that only ever holds epochs (`ukl_run_meet`,
   `ukl_lex_meet`): the second arrival finds it there, so no counter is reset between runs.
 - The rooms are twice the average so far and a bit: tier 1's records (0.3 a byte before any file), tier 2's pool

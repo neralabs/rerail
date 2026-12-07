@@ -2323,6 +2323,29 @@ UKL_FUNCTION(v1,uint32_t,predictPick16Pairs)(uint32_t f,
     return (pair >> ((f & 1u) << 4u)) & 0xffffu;
 }
 
+#if defined(UKL_VEC)
+static inline int32_t predictStepByte8(int32_t at, uint32_t lo4, uint32_t hi4,
+                                       ROBUFFER(uint64_t) nodePairs, ROBUFFER(uint32_t) subsets)
+{
+    uint32_t uat = (uint32_t)at;
+    uint64_t hdr  = nodePairs[uat * 2u];
+    uint64_t kids = (nodePairs + 1u)[uat * 2u];
+    uint32_t w0 = (uint32_t)hdr;
+    uint32_t splitBucket = (uint32_t)(hdr >> 32u);
+    uint32_t feature = w0 & 0xffffu;
+    uint32_t ordinal = w0 >> 24u;
+    uint32_t packed = (feature < 4u) ? lo4 : hi4;
+    uint32_t bucket = (packed >> ((feature & 3u) << 3u)) & 0xffu;
+    bool isTrue;
+    if (ordinal < 2u) {
+        isTrue = (ordinal == 1u) ? (bucket < splitBucket) : (bucket == splitBucket);
+    } else {
+        isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
+    }
+    return (int32_t)(isTrue ? (uint32_t)kids : (uint32_t)(kids >> 32u));
+}
+#endif
+
 // [row group]: the forest's prediction for each row, the trees' leaf distributions (two labels) weighted.
 // Zero-barrier, zero-RWLOCAL prediction kernel:
 // - When lanesPerRow == 1: each lane walks all trees of one item directly with zero shuffles.
@@ -2406,39 +2429,64 @@ predictForest1LaneImpl) (uint32_t numItems,
     uint32_t startTree = forestTreeStart[forest];
     uint32_t endTree = forestTreeStart[forest + 1u];
     if (useByte8) {
-        for (uint32_t t = startTree;  t < endTree;  ++t) {
-            int32_t at = treeRoots[t];
-            for (uint32_t d = 0u;  d < maxDepth;  ++d) {
-                if (at < 0)
-                    break;
-                uint32_t uat = (uint32_t)at;
-                uint64_t hdr  = nodePairs[uat * 2u];
-                uint64_t kids = (nodePairs + 1u)[uat * 2u];
-                uint32_t w0 = (uint32_t)hdr;
-                uint32_t splitBucket = (uint32_t)(hdr >> 32u);
-                uint32_t feature = w0 & 0xffffu;
-                uint32_t ordinal = w0 >> 24u;
-                uint32_t packed = (feature < 4u) ? lo4 : hi4;
-                uint32_t bucket = (packed >> ((feature & 3u) << 3u)) & 0xffu;
-                bool isTrue;
-                if (ordinal == 1u) {
-                    isTrue = bucket < splitBucket;
-                } else if (ordinal == 0u) {
-                    isTrue = bucket == splitBucket;
-                } else {
-                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
-                }
-                at = (int32_t)(isTrue ? (uint32_t)kids : (uint32_t)(kids >> 32u));
+        // Walk 4 trees in lockstep so the CPU issues 4 independent node loads per depth step
+        // (4x L1/L2 memory-level parallelism), accumulating leaves in exact tree order.
+        uint32_t t = startTree;
+        bool bad = false;
+        for (;  t + 4u <= endTree;  t += 4u) {
+            int32_t at0 = treeRoots[t];
+            int32_t at1 = treeRoots[t + 1u];
+            int32_t at2 = treeRoots[t + 2u];
+            int32_t at3 = treeRoots[t + 3u];
+            uint32_t d = 0u;
+            for (;  d < maxDepth && at0 >= 0 && at1 >= 0 && at2 >= 0 && at3 >= 0;  ++d) {
+                at0 = predictStepByte8(at0, lo4, hi4, nodePairs, subsets);
+                at1 = predictStepByte8(at1, lo4, hi4, nodePairs, subsets);
+                at2 = predictStepByte8(at2, lo4, hi4, nodePairs, subsets);
+                at3 = predictStepByte8(at3, lo4, hi4, nodePairs, subsets);
             }
-            if (at >= 0) {
+            for (uint32_t d0 = d;  d0 < maxDepth && at0 >= 0;  ++d0) at0 = predictStepByte8(at0, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d1 = d;  d1 < maxDepth && at1 >= 0;  ++d1) at1 = predictStepByte8(at1, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d2 = d;  d2 < maxDepth && at2 >= 0;  ++d2) at2 = predictStepByte8(at2, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d3 = d;  d3 < maxDepth && at3 >= 0;  ++d3) at3 = predictStepByte8(at3, lo4, hi4, nodePairs, subsets);
+            if (at0 >= 0 || at1 >= 0 || at2 >= 0 || at3 >= 0) {
                 p0 = p1 = NAN;
+                bad = true;
                 break;
             }
-            uint32_t leaf = (uint32_t)(-(at + 1));
-            float w = treeWeights[t];
-            uint64_t lp = leafPairs[leaf];
-            p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
-            p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+            float w0 = treeWeights[t];
+            float w1 = treeWeights[t + 1u];
+            float w2 = treeWeights[t + 2u];
+            float w3 = treeWeights[t + 3u];
+            uint64_t lp0 = leafPairs[(uint32_t)(-(at0 + 1))];
+            uint64_t lp1 = leafPairs[(uint32_t)(-(at1 + 1))];
+            uint64_t lp2 = leafPairs[(uint32_t)(-(at2 + 1))];
+            uint64_t lp3 = leafPairs[(uint32_t)(-(at3 + 1))];
+            p0 += w0 * reinterpretIntAsFloat((int32_t)(uint32_t)lp0);
+            p1 += w0 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp0 >> 32u));
+            p0 += w1 * reinterpretIntAsFloat((int32_t)(uint32_t)lp1);
+            p1 += w1 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp1 >> 32u));
+            p0 += w2 * reinterpretIntAsFloat((int32_t)(uint32_t)lp2);
+            p1 += w2 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp2 >> 32u));
+            p0 += w3 * reinterpretIntAsFloat((int32_t)(uint32_t)lp3);
+            p1 += w3 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp3 >> 32u));
+        }
+        if (!bad) {
+            for (;  t < endTree;  ++t) {
+                int32_t at = treeRoots[t];
+                for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                    at = predictStepByte8(at, lo4, hi4, nodePairs, subsets);
+                }
+                if (at >= 0) {
+                    p0 = p1 = NAN;
+                    break;
+                }
+                uint32_t leaf = (uint32_t)(-(at + 1));
+                float w = treeWeights[t];
+                uint64_t lp = leafPairs[leaf];
+                p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
+                p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+            }
         }
     } else {
         for (uint32_t t = startTree;  t < endTree;  ++t) {
@@ -2921,39 +2969,64 @@ predictValuesForest1LaneImpl) (uint32_t numItems,
     uint32_t startTree = forestTreeStart[forest];
     uint32_t endTree = forestTreeStart[forest + 1u];
     if (useByte8) {
-        for (uint32_t t = startTree;  t < endTree;  ++t) {
-            int32_t at = treeRoots[t];
-            for (uint32_t d = 0u;  d < maxDepth;  ++d) {
-                if (at < 0)
-                    break;
-                uint32_t uat = (uint32_t)at;
-                uint64_t hdr  = nodePairs[uat * 2u];
-                uint64_t kids = (nodePairs + 1u)[uat * 2u];
-                uint32_t w0 = (uint32_t)hdr;
-                uint32_t splitBucket = (uint32_t)(hdr >> 32u);
-                uint32_t feature = w0 & 0xffffu;
-                uint32_t ordinal = w0 >> 24u;
-                uint32_t packed = (feature < 4u) ? lo4 : hi4;
-                uint32_t bucket = (packed >> ((feature & 3u) << 3u)) & 0xffu;
-                bool isTrue;
-                if (ordinal == 1u) {
-                    isTrue = bucket < splitBucket;
-                } else if (ordinal == 0u) {
-                    isTrue = bucket == splitBucket;
-                } else {
-                    isTrue = inCategorySet(subsets + splitBucket * CATEGORY_SET_WORDS, (uint16_t)bucket);
-                }
-                at = (int32_t)(isTrue ? (uint32_t)kids : (uint32_t)(kids >> 32u));
+        // Walk 4 trees in lockstep so the CPU issues 4 independent node loads per depth step
+        // (4x L1/L2 memory-level parallelism), accumulating leaves in exact tree order.
+        uint32_t t = startTree;
+        bool bad = false;
+        for (;  t + 4u <= endTree;  t += 4u) {
+            int32_t at0 = treeRoots[t];
+            int32_t at1 = treeRoots[t + 1u];
+            int32_t at2 = treeRoots[t + 2u];
+            int32_t at3 = treeRoots[t + 3u];
+            uint32_t d = 0u;
+            for (;  d < maxDepth && at0 >= 0 && at1 >= 0 && at2 >= 0 && at3 >= 0;  ++d) {
+                at0 = predictStepByte8(at0, lo4, hi4, nodePairs, subsets);
+                at1 = predictStepByte8(at1, lo4, hi4, nodePairs, subsets);
+                at2 = predictStepByte8(at2, lo4, hi4, nodePairs, subsets);
+                at3 = predictStepByte8(at3, lo4, hi4, nodePairs, subsets);
             }
-            if (at >= 0) {
+            for (uint32_t d0 = d;  d0 < maxDepth && at0 >= 0;  ++d0) at0 = predictStepByte8(at0, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d1 = d;  d1 < maxDepth && at1 >= 0;  ++d1) at1 = predictStepByte8(at1, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d2 = d;  d2 < maxDepth && at2 >= 0;  ++d2) at2 = predictStepByte8(at2, lo4, hi4, nodePairs, subsets);
+            for (uint32_t d3 = d;  d3 < maxDepth && at3 >= 0;  ++d3) at3 = predictStepByte8(at3, lo4, hi4, nodePairs, subsets);
+            if (at0 >= 0 || at1 >= 0 || at2 >= 0 || at3 >= 0) {
                 p0 = p1 = NAN;
+                bad = true;
                 break;
             }
-            uint32_t leaf = (uint32_t)(-(at + 1));
-            float w = treeWeights[t];
-            uint64_t lp = leafPairs[leaf];
-            p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
-            p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+            float w0 = treeWeights[t];
+            float w1 = treeWeights[t + 1u];
+            float w2 = treeWeights[t + 2u];
+            float w3 = treeWeights[t + 3u];
+            uint64_t lp0 = leafPairs[(uint32_t)(-(at0 + 1))];
+            uint64_t lp1 = leafPairs[(uint32_t)(-(at1 + 1))];
+            uint64_t lp2 = leafPairs[(uint32_t)(-(at2 + 1))];
+            uint64_t lp3 = leafPairs[(uint32_t)(-(at3 + 1))];
+            p0 += w0 * reinterpretIntAsFloat((int32_t)(uint32_t)lp0);
+            p1 += w0 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp0 >> 32u));
+            p0 += w1 * reinterpretIntAsFloat((int32_t)(uint32_t)lp1);
+            p1 += w1 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp1 >> 32u));
+            p0 += w2 * reinterpretIntAsFloat((int32_t)(uint32_t)lp2);
+            p1 += w2 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp2 >> 32u));
+            p0 += w3 * reinterpretIntAsFloat((int32_t)(uint32_t)lp3);
+            p1 += w3 * reinterpretIntAsFloat((int32_t)(uint32_t)(lp3 >> 32u));
+        }
+        if (!bad) {
+            for (;  t < endTree;  ++t) {
+                int32_t at = treeRoots[t];
+                for (uint32_t d = 0u;  d < maxDepth && at >= 0;  ++d) {
+                    at = predictStepByte8(at, lo4, hi4, nodePairs, subsets);
+                }
+                if (at >= 0) {
+                    p0 = p1 = NAN;
+                    break;
+                }
+                uint32_t leaf = (uint32_t)(-(at + 1));
+                float w = treeWeights[t];
+                uint64_t lp = leafPairs[leaf];
+                p0 += w * reinterpretIntAsFloat((int32_t)(uint32_t)lp);
+                p1 += w * reinterpretIntAsFloat((int32_t)(uint32_t)(lp >> 32u));
+            }
         }
     } else {
         for (uint32_t t = startTree;  t < endTree;  ++t) {

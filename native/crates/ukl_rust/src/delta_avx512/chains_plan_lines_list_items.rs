@@ -27,8 +27,8 @@ pub unsafe fn plan_lines_list_items_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(20, 5632, 8, false, true), (28, 7680, 4, false, false)]);
+		fill(fp, argv, &[(20, 5632, 8, false, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i11b5e170bd5a67ea(cx);
+		i1a236d727771d86d(cx);
 	}
 }

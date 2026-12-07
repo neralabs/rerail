@@ -27,6 +27,6 @@ pub unsafe fn cache_commit_commit_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i27f5d1e0175e2d8e(cx);
+		i918caefb1d720ed1(cx);
 	}
 }

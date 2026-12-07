@@ -359,8 +359,8 @@ impl<'t> Kf<'t> {
     /// Step `id`'s entry `i`: its argument `i`, but a function's call's last entry its result (argument −1).
     fn step_arg(&self, names: &[i64; NAMES], m: i64, rule: i64, id: RowId, i: usize) -> Option<i64> {
         let (k, j) = self.key(id);
-        let last = i + 1 == self.arity(m, rule, k, j);
-        self.arg_at(m, rule, k, j, if last && self.get(STEP, id, 4) == names[N_FN] { -1 } else { i as i64 })
+        let last = self.get(STEP, id, 4) == names[N_FN] && i + 1 == self.arity(m, rule, k, j);
+        self.arg_at(m, rule, k, j, if last { -1 } else { i as i64 })
     }
 
     fn arg_at(&self, m: i64, rule: i64, k: i64, j: i64, i: i64) -> Option<i64> {
@@ -613,6 +613,52 @@ fn key_steps(k: &Kf<'_>, m: i64, rule: i64) -> ([RowId; MAX_STEPS], usize) {
         n += 1;
     }
     (out, n)
+}
+
+/// A line's steps in key order into its memo entry `e` (`ME_KEYS`).
+fn set_keys(memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
+    for (q, id) in keys.iter().take(n.min(MAX_STEPS)).enumerate() {
+        set_word::<u32>(memo, e + ME_KEYS + 4 * q, id.get());
+    }
+}
+
+/// A line's steps' arguments into its memo entry `e` (`ME_AR`..`ME_VAL`): `Line::term`'s tag and value of each, in key
+/// order then argument order (`ARG_NONE`: no argument), a step past `ARG_CELLS` cells marked `ARGS_NONE`; then the
+/// head's.
+#[allow(clippy::too_many_arguments)]
+fn set_args(k: &Kf<'_>, names: &[i64; NAMES], m: i64, rule: i64, memo: &mut [u8], e: usize, keys: &[RowId; MAX_STEPS], n: usize) {
+    let mut at = 0;
+    for (y, &id) in keys.iter().enumerate().take(n.min(MAX_STEPS)) {
+        let (kk, j) = k.key(id);
+        let rel = k.get(STEP, id, 5);
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_KIND + 8 * y, k.get(STEP, id, 4));
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_REL + 8 * y, rel);
+        memo[e + ME_KEYS + KEPT_DER + y] = u8::from(derived(k, rel));
+        let ar = k.arity(m, rule, kk, j);
+        if at + ar > ARG_CELLS {
+            memo[e + ME_AR + y] = ARGS_NONE;
+            continue;
+        }
+        memo[e + ME_AR + y] = ar as u8;
+        memo[e + ME_AT + y] = at as u8;
+        for i in 0..ar {
+            let (tag, v) = k.step_arg(names, m, rule, id, i).map_or((ARG_NONE, 0), |t| { let (g, v) = k.term(m, t); (g as u8, v) });
+            memo[e + ME_TAG + at] = tag;
+            set_word::<i64>(memo, e + ME_VAL + 8 * at, v);
+            at += 1;
+        }
+    }
+    let ha = k.arity(m, rule, -1, -1);
+    if ha > MAX_ARITY {
+        memo[e + ME_KEYS + KEPT_HAR] = ARGS_NONE;
+        return;
+    }
+    memo[e + ME_KEYS + KEPT_HAR] = ha as u8;
+    for i in 0..ha {
+        let (tag, v) = k.arg(m, rule, -1, -1, i).map_or((ARG_NONE, 0), |t| { let (g, v) = k.term(m, t); (g as u8, v) });
+        memo[e + ME_KEYS + KEPT_HTAG + i] = tag;
+        set_word::<i64>(memo, e + ME_KEYS + KEPT_HVAL + 8 * i, v);
+    }
 }
 
 /// Whether step `id` of rule `rule` is a test where it would be written, at word `s` of the chain (its variables those
@@ -1721,7 +1767,35 @@ pub const ME_SEEN: usize = ME_FIRST + 4;
 pub const ME_FOUND: usize = ME_SEEN + 4 * MAX_STEPS;
 pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
 pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
-pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+/// Then the line's steps in key order (`key_steps`), a row id a word: written where the line is planned or folded, so
+/// a kernel's lane reads a step by its key place, not by walking the rule's steps again (O(x·n) a read).
+pub const ME_KEYS: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+/// Then the line's steps' arguments (`set_args`), read by a kernel's lane, not probed for each read: each key step's
+/// arity (a byte; `ARGS_NONE`: not held, past `ARG_CELLS` cells) and first cell, then each cell's term's tag (a byte)
+/// and value.
+/// Laid out as `chains_place` keeps a rule's steps (the UKL's `ch_keep`, from the keys' word): `KEPT_*`.
+pub const ARG_CELLS: usize = 128;
+pub const ARGS_NONE: u8 = 0xFF;
+/// A cell's tag where the step has no argument there.
+pub const ARG_NONE: u8 = 0xFE;
+pub const KEPT_AR: usize = 4 * MAX_STEPS;
+pub const KEPT_AT: usize = KEPT_AR + MAX_STEPS;
+pub const KEPT_TAG: usize = KEPT_AT + MAX_STEPS;
+pub const KEPT_VAL: usize = KEPT_TAG + ARG_CELLS;
+/// Then the head's arguments: its arity (a byte; `ARGS_NONE`: past `MAX_ARITY`), each one's tag and value.
+pub const KEPT_HAR: usize = KEPT_VAL + 8 * ARG_CELLS;
+pub const KEPT_HTAG: usize = KEPT_HAR + 8;
+pub const KEPT_HVAL: usize = KEPT_HTAG + MAX_ARITY;
+/// Then each step's kind and relation (words), and whether its relation is one the program derives (a byte, `derived`).
+pub const KEPT_KIND: usize = KEPT_HVAL + 8 * MAX_ARITY;
+pub const KEPT_REL: usize = KEPT_KIND + 8 * MAX_STEPS;
+pub const KEPT_DER: usize = KEPT_REL + 8 * MAX_STEPS;
+pub const KEPT_BYTES: usize = KEPT_DER + MAX_STEPS;
+pub const ME_AR: usize = ME_KEYS + KEPT_AR;
+pub const ME_AT: usize = ME_KEYS + KEPT_AT;
+pub const ME_TAG: usize = ME_KEYS + KEPT_TAG;
+pub const ME_VAL: usize = ME_KEYS + KEPT_VAL;
+pub const MEMO_ENTRY: usize = ME_KEYS + KEPT_BYTES;
 const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
 /// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
 /// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
@@ -2292,6 +2366,8 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         let (keys, n) = key_steps(&k, m, rule);
+        set_keys(memo, e, &keys, n);
+        set_args(&k, &names, m, rule, memo, e, &keys, n);
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
         let (state, order, kp, price, joins, basis, rows) = {
             let head = k.first2(RULE, m, rule).map_or(0, |id| k.get(RULE, id, 2));
@@ -2442,6 +2518,8 @@ fn plan_fold(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         let (keys, n) = key_steps(&k, m, rule);
+        set_keys(memo, e, &keys, n);
+        set_args(&k, &names, m, rule, memo, e, &keys, n);
         // The counts, folded: each run step's key place found by its key.
         let (mut ran, mut s) = (0u64, o + 4 * CHAIN_WORDS);
         // A step's matches are the bindings of the next (its head's past the last); its first step's rows (a term's

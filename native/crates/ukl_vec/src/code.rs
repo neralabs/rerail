@@ -260,10 +260,14 @@ pub enum I {
     LNot32,
     LNot64,
     Popcount32,
+    /// `[kind_s, desc_v64]`: Level-2 64×64 GEMM tile via `rerail_ukl_lanes::matrix::cpu_gemm_tile`.
+    MatrixGemm,
+    /// `[c_v64, a_v64, b_v64, kind_s]`: Level-1 16×16 subgroup MMA via `rerail_ukl_lanes::matrix::cpu_sg_mma`.
+    MatrixSgMma,
 }
 
 impl I {
-    pub const LAST: u8 = I::Popcount32 as u8;
+    pub const LAST: u8 = I::MatrixSgMma as u8;
 
     /// The opcode of an instruction's first word.
     ///
@@ -1364,6 +1368,32 @@ impl Gen<'_> {
                 let d = self.alloc(Class::S, m);
                 self.emit(I::SBuiltin, fields(b as u32, m.0, 0), [d.r, 0, 0, 0]);
                 d
+            }
+            Builtin::MatrixGemmTile => {
+                let kind = self.fit(args[0], M::U32);
+                let kind = self.scalar(kind);
+                let desc = self.fit(args[1], M::PTR);
+                let desc = self.vector(desc);
+                self.emit(I::MatrixGemm, 0, [kind.r, desc.r, 0, 0]);
+                self.free(kind);
+                self.free(desc);
+                return Ok(None);
+            }
+            Builtin::MatrixSgMma => {
+                let kind = self.fit(args[0], M::U32);
+                let kind = self.scalar(kind);
+                let cp = self.fit(args[1], M::PTR);
+                let cp = self.vector(cp);
+                let ap = self.fit(args[2], M::PTR);
+                let ap = self.vector(ap);
+                let bp = self.fit(args[3], M::PTR);
+                let bp = self.vector(bp);
+                self.emit(I::MatrixSgMma, 0, [cp.r, ap.r, bp.r, kind.r]);
+                self.free(kind);
+                self.free(cp);
+                self.free(ap);
+                self.free(bp);
+                return Ok(None);
             }
             Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups => {
                 let dim = self.scalar(args[0]);

@@ -4358,7 +4358,7 @@ impl Em<'_> {
             }
             Kind::Builtin => {
                 let b = Builtin::of(self.v.w(i, 0));
-                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || (b as u32 >= Builtin::Popcount as u32 && !matches!(b, Builtin::ClockNs | Builtin::Prefetch))
+                matches!(b, Builtin::LocalSize | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::MemFence) || (b as u32 >= Builtin::Popcount as u32 && !matches!(b, Builtin::ClockNs | Builtin::Prefetch | Builtin::MatrixGemmTile | Builtin::MatrixSgMma))
             }
             _ => true,
         })
@@ -8599,6 +8599,7 @@ impl Em<'_> {
                     V::S(format!("words{}({v})[first(&{k})]", self.p), M::U32)
                 }
             }
+            Builtin::MatrixGemmTile | Builtin::MatrixSgMma => return err("CPU matrix unit op"),
             // A group of one chunk: its threads in step.
             Builtin::Barrier | Builtin::SubGroupBarrier if self.one => V::None,
             // The thread's lane in its SIMD group of 32: its chunk's lanes from `lid0`'s (a chunk lies in one group).
