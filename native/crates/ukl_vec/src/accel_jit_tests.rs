@@ -641,12 +641,12 @@ UKL_DEFINE_KERNEL(test, sme_bounds_fma,
     let k_fma = crate::vector::vectorize(&prog_fma, prog_fma.kernel("sme_bounds_fma").unwrap()).unwrap();
     let ssa_fma = crate::rsa::jit_ssa(&prog_fma, &k_fma, crate::exec::kept_inline()).unwrap();
     let (compiled_fma, _) = crate::cl::compile_listed(&ssa_fma, "sme_bounds_fma", 0, &crate::exec::places()).unwrap();
-    let dis_fma = compiled_fma.listing.join("\n");
+    let _dis_fma = compiled_fma.listing.join("\n");
     #[cfg(target_arch = "aarch64")]
     if has_sme2() && host_svl_bytes() == 64 && std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_none() {
         assert_eq!(compiled_fma.width, 16, "SME2 bounds+FMA kernel should pick w=16");
         for tok in ["smstart sm", "ld1w", "fmla", "fmaxnm", "st1w", "smstop sm"] {
-            assert!(dis_fma.contains(tok), "missing `{tok}` in SME2 bounds+FMA listing:\n{dis_fma}");
+            assert!(_dis_fma.contains(tok), "missing `{tok}` in SME2 bounds+FMA listing:\n{_dis_fma}");
         }
         // Inside the full streaming function (last entry in listing), no NEON arithmetic/select/movi may appear
         // (`Inst::FpuMove128` prints `mov v.16b` in vcode but emits streaming-legal `mov z.d, z.d`).
@@ -727,12 +727,12 @@ UKL_DEFINE_KERNEL(test, sme_ops_mix,
     let k_mix = crate::vector::vectorize(&prog_mix, prog_mix.kernel("sme_ops_mix").unwrap()).unwrap();
     let ssa_mix = crate::rsa::jit_ssa(&prog_mix, &k_mix, crate::exec::kept_inline()).unwrap();
     let (compiled_mix, _) = crate::cl::compile_listed(&ssa_mix, "sme_ops_mix", 0, &crate::exec::places()).unwrap();
-    let dis_mix = compiled_mix.listing.join("\n");
+    let _dis_mix = compiled_mix.listing.join("\n");
     #[cfg(target_arch = "aarch64")]
     if has_sme2() && host_svl_bytes() == 64 && std::env::var_os("RERAIL_UKL_VEC_NO_SME2").is_none() {
         assert_eq!(compiled_mix.width, 16, "SME2 ops_mix kernel should pick w=16");
         for tok in ["smstart sm", "smin", "smax", "fminnm", "lsl", "asr", "not", "neg", "fneg", "sel", "smstop sm"] {
-            assert!(dis_mix.contains(tok), "missing `{tok}` in SME2 ops_mix listing:\n{dis_mix}");
+            assert!(_dis_mix.contains(tok), "missing `{tok}` in SME2 ops_mix listing:\n{_dis_mix}");
         }
         let full_dis = compiled_mix.listing.last().map(String::as_str).unwrap_or("");
         for bad in ["movi ", "bit ", "bsl ", "addp "] {
