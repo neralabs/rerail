@@ -868,10 +868,31 @@ pub unsafe fn addrs(lo: R<4>, hi: R<4>, k: R<4>) -> [usize; 16] {
 	}
 	a
 }
+/// Software L1 prefetch of a uniform pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_u(_p: *const u8) {}
+/// Software L1 prefetch of each active lane's 64-bit pointer `ukl_prefetch`.
+#[inline(always)]
+pub unsafe fn prefetch_w(_a: R<8>, _k: R<4>) {}
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
 pub unsafe fn addrs_w(a: R<8>, k: R<4>) -> [usize; 16] {
 	addrs(lo(a), hi(a), k)
+}
+/// Whether every active lane of `k` holds the same `u32` value in `v` (empty mask: `true`).
+#[inline(always)]
+pub unsafe fn all_eq_r(v: &R<4>, k: &R<4>) -> bool {
+	let b = bits(k);
+	if b == 0 {
+		return true;
+	}
+	let f = b.trailing_zeros() as usize % 16;
+	let v0 = vdupq_n_u32(words4(*v)[f]);
+	let mut diff = Z4;
+	for r in 0..4 {
+		diff[r] = vandq_u32(k[r], veorq_u32(v[r], v0));
+	}
+	!any(&diff)
 }
 #[inline(always)]
 pub unsafe fn bsl_w(k: R<4>, a: R<8>, b: R<8>) -> R<8> {
@@ -880,8 +901,13 @@ pub unsafe fn bsl_w(k: R<4>, a: R<8>, b: R<8>) -> R<8> {
 /// Each lane's 64-bit values' sum, difference, product, shifts, order and equality, of their halves.
 #[inline(always)]
 pub unsafe fn add64(a: R<8>, b: R<8>) -> R<8> {
-	let lo = { let mut _o = R([Z; 4]); let mut r = 0usize; while r < 4 { _o.0[r] = vaddq_u32(a[r], b[r]); r += 1; } _o };
-	{ let mut _o = R([Z; 8]); let mut r = 0usize; while r < 8 { _o.0[r] = if r < 4 { lo[r] } else { vadcq_u32(a[r], b[r], vcltq_u32(lo[r - 4], a[r - 4])) }; r += 1; } _o }
+	let mut out = Z8;
+	for r in 0..4 {
+		let lo = vaddq_u32(a[r], b[r]);
+		out[r] = lo;
+		out[r + 4] = vadcq_u32(a[r + 4], b[r + 4], vcltq_u32(lo, a[r]));
+	}
+	out
 }
 #[inline(always)]
 pub unsafe fn sub64(a: R<8>, b: R<8>) -> R<8> {

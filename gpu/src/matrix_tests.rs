@@ -433,7 +433,12 @@ fn native_types(c: &[u32]) -> Vec<Ty> {
 fn unit_instruction(ty: Ty) -> &'static str {
     let metal = crate::device::backend() == "Metal";
     let opencl = crate::device::backend() == "OpenCL";
+    let cpu = crate::device::backend() == "CPU";
     match ty {
+        Ty::F16 if cpu => "MatrixSgMma/0",
+        Ty::Bf16 if cpu => "MatrixSgMma/1",
+        Ty::I8 if cpu => "MatrixSgMma/2",
+        Ty::B1 if cpu => "MatrixSgMma/3",
         Ty::F16 if opencl => "intel_sub_group_f16_f16_matrix_mad_k16",
         Ty::Bf16 if opencl => "intel_sub_group_bf16_bf16_matrix_mad_k16",
         Ty::I8 if opencl => "intel_sub_group_i8_i8_matrix_mad_k32",
@@ -469,6 +474,7 @@ fn unit_marker() -> &'static [&'static str] {
     match crate::device::backend() {
         "Metal" => &["multiply_accumulate", "matmul2d_op_run"],
         "OpenCL" => &["matrix_mad"],
+        "CPU" => &["MatrixSgMma", "MatrixGemm"],
         _ => &["mma.sync"],
     }
 }

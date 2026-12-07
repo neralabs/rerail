@@ -6,6 +6,7 @@ publish = false
 description = "A join class's text parts (join class crates, step b): texts made, cut, compared and tested, functions, splits."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks"]
 
 [dependencies]

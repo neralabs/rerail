@@ -969,9 +969,13 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
         }
         Inst::SmeAddZ32 { zd, zn, zm }
         | Inst::SmeSubZ32 { zd, zn, zm }
+        | Inst::SmeMulZ32 { zd, zn, zm }
         | Inst::SmeAndZ { zd, zn, zm }
         | Inst::SmeOrrZ { zd, zn, zm }
-        | Inst::SmeEorZ { zd, zn, zm } => {
+        | Inst::SmeEorZ { zd, zn, zm }
+        | Inst::SmeFaddZ32 { zd, zn, zm }
+        | Inst::SmeFsubZ32 { zd, zn, zm }
+        | Inst::SmeFmulZ32 { zd, zn, zm } => {
             collector.reg_def(zd);
             collector.reg_use(zn);
             collector.reg_use(zm);
@@ -979,6 +983,10 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
         Inst::SmeCntZ32 { zd, zn } => {
             collector.reg_def(zd);
             collector.reg_use(zn);
+        }
+        Inst::SmeDupZ32 { zd, rn } => {
+            collector.reg_def(zd);
+            collector.reg_use(rn);
         }
     }
 }
@@ -3115,6 +3123,35 @@ impl Inst {
                 let zd = pretty_print_reg(zd.to_reg());
                 let zn = pretty_print_reg(zn);
                 format!("cnt {zd}.s, p0/m, {zn}.s")
+            }
+            &Inst::SmeMulZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("mul {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeFaddZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("fadd {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeFsubZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("fsub {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeFmulZ32 { zd, zn, zm } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("fmul {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeDupZ32 { zd, rn } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let rn = pretty_print_reg(rn);
+                format!("dup {zd}.s, {rn}")
             }
         }
     }

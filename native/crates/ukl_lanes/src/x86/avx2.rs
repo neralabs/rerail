@@ -294,6 +294,18 @@ pub unsafe fn gather_u32(base: *const u32, idx: Reg, mask: Reg) -> Reg {
         }
         let mut ixs = [0u32; 8];
         _mm256_storeu_si256(ixs.as_mut_ptr().cast(), idx);
+        if m == 0xFF {
+            return _mm256_setr_epi32(
+                *base.add(ixs[0] as usize) as i32,
+                *base.add(ixs[1] as usize) as i32,
+                *base.add(ixs[2] as usize) as i32,
+                *base.add(ixs[3] as usize) as i32,
+                *base.add(ixs[4] as usize) as i32,
+                *base.add(ixs[5] as usize) as i32,
+                *base.add(ixs[6] as usize) as i32,
+                *base.add(ixs[7] as usize) as i32,
+            );
+        }
         let mut out = [0u32; 8];
         while m != 0 {
             let j = m.trailing_zeros() as usize;
@@ -441,4 +453,58 @@ pub unsafe fn vshuf_up4_u32(prev: Reg, cur: Reg) -> Reg {
 #[inline(always)]
 pub unsafe fn vshuf_up4_first_u32(cur: Reg) -> Reg {
     unsafe { _mm256_permute2x128_si256::<0x00>(cur, cur) }
+}
+
+/// SIMD-zip 8 lanes of `(lo, hi)` 32-bit halves into 8 lane-ordered 64-bit addresses, substituting
+/// `fallback` (`NO_LANE`) for lanes where `k == 0`.
+#[inline(always)]
+pub unsafe fn vzip_addrs_u64(lo: Reg, hi: Reg, k: Reg, fallback: u64) -> [usize; 8] {
+    unsafe {
+        let u_lo = _mm256_unpacklo_epi32(lo, hi);
+        let u_hi = _mm256_unpackhi_epi32(lo, hi);
+        let a0 = _mm256_permute2x128_si256::<0x20>(u_lo, u_hi);
+        let a1 = _mm256_permute2x128_si256::<0x31>(u_lo, u_hi);
+        let k_lo = _mm256_unpacklo_epi32(k, k);
+        let k_hi = _mm256_unpackhi_epi32(k, k);
+        let m0 = _mm256_permute2x128_si256::<0x20>(k_lo, k_hi);
+        let m1 = _mm256_permute2x128_si256::<0x31>(k_lo, k_hi);
+        let z = _mm256_set1_epi64x(fallback as i64);
+        let v0 = _mm256_blendv_epi8(z, a0, m0);
+        let v1 = _mm256_blendv_epi8(z, a1, m1);
+        let mut out = [0usize; 8];
+        _mm256_storeu_si256(out.as_mut_ptr().cast(), v0);
+        _mm256_storeu_si256(out.as_mut_ptr().add(4).cast(), v1);
+        out
+    }
+}
+
+/// Returns `(true, addr0)` when all 8 lanes share the exact same 64-bit `(lo, hi)` value.
+#[inline(always)]
+pub unsafe fn vpair_all_eq(lo: Reg, hi: Reg) -> (bool, u64) {
+    unsafe {
+        let l0 = _mm_cvtsi128_si32(_mm256_castsi256_si128(lo));
+        let h0 = _mm_cvtsi128_si32(_mm256_castsi256_si128(hi));
+        let eq = _mm256_and_si256(
+            _mm256_cmpeq_epi32(lo, _mm256_set1_epi32(l0)),
+            _mm256_cmpeq_epi32(hi, _mm256_set1_epi32(h0)),
+        );
+        (_mm256_movemask_epi8(eq) == -1, ((h0 as u32 as u64) << 32) | (l0 as u32 as u64))
+    }
+}
+
+/// Pack 8 scalar `u32` values into a YMM register in-register (avoiding narrow-store STLF stalls).
+#[inline(always)]
+pub unsafe fn vpack8_u32(v: [u32; 8]) -> Reg {
+    unsafe {
+        _mm256_setr_epi32(
+            v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32,
+            v[4] as i32, v[5] as i32, v[6] as i32, v[7] as i32,
+        )
+    }
+}
+
+/// Software L1 prefetch hint (`prefetcht0`).
+#[inline(always)]
+pub unsafe fn vprefetch_t0(p: *const u8) {
+    unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast()) }
 }

@@ -1,22 +1,30 @@
-//! End-to-end Cranelift JIT hardware tests for ARM64 SME2 and Apple AMX opcodes.
+//! End-to-end Cranelift JIT hardware tests for ARM64 SME2, Apple AMX, and x86-64 AVX-512/AVX2
+//! accelerators.
 //!
-//! Each test compiles CLIF IR containing the vendored Cranelift `sme_*` / `amx_*` opcodes to
-//! native AArch64 machine code and executes it directly on host silicon (SME2 on Apple M4/M5,
-//! AMX on Apple M1–M3).
+//! Raw `sme_*` / `amx_*` opcode tests run on AArch64 silicon (SME2 on Apple M4/M5, AMX on Apple
+//! M1–M3); the unified `ukl_vec::cl` streaming-vector and `cl::tile` 16×16×K GEMM tests run across
+//! both AArch64 and x86-64 hosts.
 
+#[cfg(target_arch = "aarch64")]
 use cranelift_codegen::ir::types::{I32, I64};
+#[cfg(target_arch = "aarch64")]
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, UserFuncName};
+#[cfg(target_arch = "aarch64")]
 use cranelift_codegen::settings::Configurable;
+#[cfg(target_arch = "aarch64")]
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+#[cfg(target_arch = "aarch64")]
 use cranelift_module::{Linkage, Module};
 
 #[repr(align(64))]
 struct Aligned64<T>(T);
 
+#[cfg(target_arch = "aarch64")]
 fn has_sme2() -> bool {
     rerail_ukl_lanes::matrix::sme2_available()
 }
 
+#[cfg(target_arch = "aarch64")]
 fn host_svl_bytes() -> usize {
     let mut m = jit_module();
     let mut sig = Signature::new(m.isa().default_call_conv());
@@ -43,10 +51,19 @@ fn host_svl_bytes() -> usize {
     f() as usize
 }
 
+#[cfg(target_arch = "aarch64")]
 fn has_amx() -> bool {
-    rerail_ukl_lanes::matrix::amx::available()
+    #[cfg(target_os = "macos")]
+    {
+        rerail_ukl_lanes::matrix::amx::available()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
+#[cfg(target_arch = "aarch64")]
 fn jit_module() -> cranelift_jit::JITModule {
     let mut flags = cranelift_codegen::settings::builder();
     for (k, v) in [("opt_level", "speed"), ("enable_verifier", "true")] {
@@ -62,6 +79,7 @@ fn jit_module() -> cranelift_jit::JITModule {
 
 /// Compiles and executes `sme_rdsvl` via Cranelift JIT: verifies streaming vector length is a
 /// positive multiple of 16 bytes (64 bytes = 512 bits on Apple M4/M5).
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn sme2_jit_rdsvl_returns_streaming_vector_length() {
     if !has_sme2() {
@@ -95,6 +113,7 @@ fn sme2_jit_rdsvl_returns_streaming_vector_length() {
 
 /// Compiles and executes a 512-bit streaming SVE2 ALU kernel (`smstart` -> `ptrue` -> `ld1w` ->
 /// `add`/`eor`/`cnt` -> `st1w` -> `smstop`) via Cranelift JIT and checks every lane against scalar.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn sme2_jit_streaming_vector_alu_matches_scalar() {
     if !has_sme2() {
@@ -157,6 +176,7 @@ fn sme2_jit_streaming_vector_alu_matches_scalar() {
 
 /// Compiles and executes an SME2 ZA 16×16 `f32` outer-product matrix multiply (`fmopa za0.s` +
 /// `mova za0h.s[w12, #0]`) via Cranelift JIT directly on hardware.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn sme2_jit_fmopa_16x16_matmul_matches_scalar() {
     if !has_sme2() {
@@ -271,6 +291,7 @@ fn sme2_jit_fmopa_16x16_matmul_matches_scalar() {
 
 /// Compiles and executes an Apple Silicon AMX 16×16 `f32` outer-product (`amx_set` -> `LDX`/`LDY`/
 /// `FMA32`/`STZ` -> `amx_clr`) via Cranelift JIT on M1–M3 Apple Silicon.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn amx_jit_fma32_16x16_outer_product_matches_scalar() {
     if !has_amx() {
@@ -332,6 +353,205 @@ fn amx_jit_fma32_16x16_outer_product_matches_scalar() {
                 "AMX JIT fma32 mismatch at ({r},{c}): got {}, want {want}",
                 z.0[r * 16 + c]
             );
+        }
+    }
+}
+
+/// End-to-end test of `ukl_vec::cl`'s automatic 512-bit SME2 streaming-SVE2 lowering: compiles real
+/// UKL C kernels (32-bit integer ALU + popcount + `lid`, and 32-bit float loop) through
+/// `lower -> vector -> rsa::jit_ssa -> cl::compile_listed -> exec::run`, verifies bit-exact parity
+/// against scalar across both full 16-lane chunks and partial tail lanes (`n = 50`), and checks that
+/// Apple M4/M5 emits live `smstart` / `ld1w` / `mul` / `cnt` / `fadd` / `fmul` / `st1w` / `smstop`.
+#[test]
+fn ukl_cl_end_to_end_sme2_streaming_u32_and_f32_kernels() {
+    use crate::run::{Arg, Exec, Launch};
+
+    let ptr_arg = |p: *const u8| Arg::Bytes((p as u64).to_le_bytes().to_vec());
+
+    let src_u32 = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, sme_u32,
+                  ROBUFFER, uint32_t, a,   "[64]",
+                  ROBUFFER, uint32_t, b,   "[64]",
+                  RWBUFFER, uint32_t, out, "[64]",
+                  LID0,     uint32_t, lid, )
+{
+    uint32_t x = a[lid];
+    uint32_t y = b[lid];
+    uint32_t s = x + y;
+    uint32_t d = x - y;
+    uint32_t p = ukl_popcount32(x | y);
+    out[lid] = ((s * d) ^ p) + (lid & 7u) + 13u;
+}
+"#;
+    let s_u32 = crate::source("/<test>/sme_u32.uglykl", src_u32, &[]).unwrap();
+    let t_u32 = crate::c_tape(&s_u32).unwrap();
+    let prog_u32 = crate::lower::lower(&s_u32, &t_u32).unwrap();
+    let k_u32 = crate::vector::vectorize(&prog_u32, prog_u32.kernel("sme_u32").unwrap()).unwrap();
+    let ssa_u32 = crate::rsa::jit_ssa(&prog_u32, &k_u32, crate::exec::kept_inline()).unwrap();
+    let (compiled_u32, _) = crate::cl::compile_listed(&ssa_u32, "sme_u32", 0, &crate::exec::places()).unwrap();
+    let dis_u32 = compiled_u32.listing.join("\n");
+    #[cfg(target_arch = "aarch64")]
+    if has_sme2() && host_svl_bytes() == 64 {
+        assert_eq!(compiled_u32.width, 16, "SME2 streaming kernel should pick w=16");
+        for tok in ["smstart sm", "ld1w", "add", "sub", "mul", "cnt", "st1w", "smstop sm"] {
+            assert!(dis_u32.contains(tok), "missing `{tok}` in SME2 u32 listing:\n{dis_u32}");
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if rerail_ukl_lanes::x86::avx512() {
+        assert!(compiled_u32.width >= 16, "AVX-512 kernel should pick w>=16, got {}", compiled_u32.width);
+        assert!(
+            dis_u32.contains("vmovdqu64") || dis_u32.contains("zmm"),
+            "missing 512-bit EVEX op in AVX-512 u32 listing:\n{dis_u32}"
+        );
+    }
+    let _ = k_u32.cl_slot(32).set(Ok(compiled_u32));
+
+    // Launch with n = 50 threads: 3 full 16-lane chunks (48 lanes) + 2 partial-tail lanes.
+    let n = 50usize;
+    let a: Vec<u32> = (0..64u32).map(|i| 0x1020_0001u32.wrapping_mul(i + 1)).collect();
+    let b: Vec<u32> = (0..64u32).map(|i| 0x0003_0007u32 ^ (i.wrapping_mul(17))).collect();
+    let mut out = vec![0u32; 64];
+    let args = [
+        ptr_arg(a.as_ptr().cast()),
+        ptr_arg(b.as_ptr().cast()),
+        ptr_arg(out.as_mut_ptr().cast()),
+        Arg::Bytes(vec![0; 8]),
+        Arg::Bytes(vec![0; 4]),
+    ];
+    let launch = Launch { grid: [1, 1, 1], block: [n as u32, 1, 1], local: 0, resident: 1, exec: Exec::Ssa };
+    crate::exec::run(&prog_u32, &k_u32, &args, launch).unwrap();
+    for i in 0..n {
+        let (x, y) = (a[i], b[i]);
+        let want = (x.wrapping_add(y).wrapping_mul(x.wrapping_sub(y)) ^ (x | y).count_ones())
+            .wrapping_add((i as u32) & 7)
+            .wrapping_add(13);
+        assert_eq!(out[i], want, "sme_u32 mismatch at lane {i}");
+    }
+    for i in n..64 {
+        assert_eq!(out[i], 0, "sme_u32 wrote past active lane {i}");
+    }
+
+    // Kernel 2: 32-bit float arithmetic inside a uniform loop (`fadd`/`fsub`/`fmul` + `dup` + `ld1w`/`st1w`).
+    let src_f32 = r#"
+#include <ukl/memory.h>
+#include <ukl/group.h>
+UKL_DEFINE_KERNEL(test, sme_f32,
+                  ROBUFFER, float,    a,   "[256]",
+                  ROBUFFER, float,    b,   "[256]",
+                  RWBUFFER, float,    out, "[64]",
+                  LID0,     uint32_t, lid, )
+{
+    for (uint32_t k = 0u; k < 4u; k++) {
+        float prev = out[lid];
+        float prod = a[k * 64u + lid] * b[k * 64u + lid];
+        out[lid] = (prev + prod) - 0.5f;
+    }
+}
+"#;
+    let s_f32 = crate::source("/<test>/sme_f32.uglykl", src_f32, &[]).unwrap();
+    let t_f32 = crate::c_tape(&s_f32).unwrap();
+    let prog_f32 = crate::lower::lower(&s_f32, &t_f32).unwrap();
+    let k_f32 = crate::vector::vectorize(&prog_f32, prog_f32.kernel("sme_f32").unwrap()).unwrap();
+    let ssa_f32 = crate::rsa::jit_ssa(&prog_f32, &k_f32, crate::exec::kept_inline()).unwrap();
+    let (compiled_f32, _) = crate::cl::compile_listed(&ssa_f32, "sme_f32", 0, &crate::exec::places()).unwrap();
+    let dis_f32 = compiled_f32.listing.join("\n");
+    #[cfg(target_arch = "aarch64")]
+    if has_sme2() && host_svl_bytes() == 64 {
+        assert_eq!(compiled_f32.width, 16, "SME2 f32 kernel should pick w=16");
+        for tok in ["smstart sm", "ld1w", "fmul", "fadd", "fsub", "st1w", "smstop sm"] {
+            assert!(dis_f32.contains(tok), "missing `{tok}` in SME2 f32 listing:\n{dis_f32}");
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if rerail_ukl_lanes::x86::avx512() {
+        assert!(compiled_f32.width >= 16, "AVX-512 f32 kernel should pick w>=16, got {}", compiled_f32.width);
+        assert!(
+            dis_f32.contains("vmovdqu64") || dis_f32.contains("zmm"),
+            "missing 512-bit EVEX op in AVX-512 f32 listing:\n{dis_f32}"
+        );
+    }
+    let _ = k_f32.cl_slot(32).set(Ok(compiled_f32));
+
+    let af: Vec<f32> = (0..256).map(|i| ((i % 11) as f32) * 0.25 - 1.0).collect();
+    let bf: Vec<f32> = (0..256).map(|i| ((i % 7) as f32) * 0.5 + 0.5).collect();
+    let mut outf = vec![0.0f32; 64];
+    let fargs = [
+        ptr_arg(af.as_ptr().cast()),
+        ptr_arg(bf.as_ptr().cast()),
+        ptr_arg(outf.as_mut_ptr().cast()),
+        Arg::Bytes(vec![0; 8]),
+        Arg::Bytes(vec![0; 4]),
+    ];
+    crate::exec::run(&prog_f32, &k_f32, &fargs, launch).unwrap();
+    for i in 0..n {
+        let mut want = 0.0f32;
+        for k in 0..4 {
+            want = (want + af[k * 64 + i] * bf[k * 64 + i]) - 0.5;
+        }
+        assert!((outf[i] - want).abs() < 1e-5, "sme_f32 mismatch at lane {i}: got {}, want {want}", outf[i]);
+    }
+}
+
+/// End-to-end test of `ukl_vec::cl::tile::compile_tile_gemm_f32_listed`: verifies 16×16×K `f32`
+/// GEMM on every architecture's native accelerator (SME2 ZA on M4/M5, Apple AMX on M1–M3, AVX-512
+/// ZMM on EPYC/Zen4+, AVX2 YMM on x86-64, NEON/SSE2 fallback) for K = 1, 4, and 64.
+#[test]
+fn ukl_cl_tile_gemm_f32_runs_on_host_accelerator() {
+    use crate::cl::tile::{TileBackend, compile_tile_gemm_f32_listed};
+
+    let tile = compile_tile_gemm_f32_listed().expect("compile_tile_gemm_f32_listed");
+    let dis = tile.disasm().unwrap_or("");
+    match tile.backend() {
+        TileBackend::Sme2Za => {
+            assert!(dis.contains("fmopa") && dis.contains("smstart"), "expected SME2 fmopa in:\n{dis}");
+        }
+        TileBackend::AppleAmx => {
+            assert!(dis.contains("amx") || dis.contains("0x00201"), "expected AMX ops in:\n{dis}");
+        }
+        TileBackend::Avx512Zmm => {
+            assert!(
+                dis.contains("vmovdqu64") || dis.contains("zmm"),
+                "expected EVEX 512-bit ops in:\n{dis}"
+            );
+        }
+        TileBackend::Avx2Ymm => {
+            assert!(dis.contains("ymm"), "expected AVX2 ymm regs in:\n{dis}");
+        }
+        TileBackend::Simd128 => {}
+    }
+
+    for k_dim in [1usize, 4, 64] {
+        let mut a = vec![0.0f32; k_dim * 16 + 16];
+        let mut b = vec![0.0f32; k_dim * 16 + 16];
+        // Align slices to 64 bytes for AMX/SME2/AVX-512.
+        let a_off = ((64 - (a.as_ptr() as usize % 64)) % 64) / 4;
+        let b_off = ((64 - (b.as_ptr() as usize % 64)) % 64) / 4;
+        let a_slice = &mut a[a_off..a_off + k_dim * 16];
+        let b_slice = &mut b[b_off..b_off + k_dim * 16];
+        for i in 0..k_dim * 16 {
+            a_slice[i] = ((i % 7) as f32) * 0.25 - 0.75;
+            b_slice[i] = ((i % 5) as f32) * 0.5 + 0.25;
+        }
+        let mut c = Aligned64([0.0f32; 256]);
+        // SAFETY: aligned buffers hold k_dim * 16 and 256 f32 elements respectively.
+        unsafe { tile.run(a_slice.as_ptr(), b_slice.as_ptr(), c.0.as_mut_ptr(), k_dim) };
+
+        for r in 0..16 {
+            for col in 0..16 {
+                let mut want = 0.0f32;
+                for k in 0..k_dim {
+                    want += a_slice[k * 16 + r] * b_slice[k * 16 + col];
+                }
+                assert!(
+                    (c.0[r * 16 + col] - want).abs() < 1e-3,
+                    "{:?} K={k_dim} mismatch at ({r},{col}): got {}, want {want}",
+                    tile.backend(),
+                    c.0[r * 16 + col]
+                );
+            }
         }
     }
 }

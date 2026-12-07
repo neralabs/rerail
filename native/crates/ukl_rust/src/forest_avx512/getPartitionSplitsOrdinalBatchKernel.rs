@@ -197,14 +197,17 @@ unsafe fn zrowg(t: [u64; 16], k: &R<1>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..16 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -3964,7 +3967,7 @@ pub unsafe fn getPartitionSplitsOrdinalBatchKernel_w16(argv: *const *const u8, l
 	assert!(n == 16, "getPartitionSplitsOrdinalBatchKernel: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 37888);
+	let frames: *mut u8 = core::ptr::null_mut();
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;

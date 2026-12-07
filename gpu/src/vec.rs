@@ -45,12 +45,37 @@ pub fn library(name: &str, path: &str, text: &str, defines: &[(&str, &str)]) -> 
         let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.uglykl")), format!("{defs}{text}"));
     }
     let mut p = rerail_ukl_vec::preprocess().file(path, text);
+    if rerail_ukl_vec::has_cpu_matrix_unit() && !defines.iter().any(|(n, _)| *n == "UKL_CPU_MATRIX_UNIT") {
+        p = p.define("UKL_CPU_MATRIX_UNIT", Some("1"));
+    }
     for (n, v) in defines {
         p = p.define(n, Some(v));
     }
     let (program, text) = rerail_ukl_vec::program_and_text(&p, path).map_err(|e| format!("{name}: {e}"))?;
     let key = rerail_device::store::key(&[b"vec", rerail_ukl_vec::BUILD.as_bytes(), text.as_bytes()]);
     Ok(ComputeFunctionLibrary::Cpu(CpuComputeFunctionLibrary::interpreted(Arc::new(Interpreted { program, key, kernels: Mutex::default() }), name)))
+}
+
+/// Lowered SSA listing of every kernel in `text` for the CPU vector backend (R7 native unit inspection).
+pub fn native_code(name: &str, path: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<String>, String> {
+    let mut p = rerail_ukl_vec::preprocess().file(path, text);
+    if rerail_ukl_vec::has_cpu_matrix_unit() && !defines.iter().any(|(n, _)| *n == "UKL_CPU_MATRIX_UNIT") {
+        p = p.define("UKL_CPU_MATRIX_UNIT", Some("1"));
+    }
+    for (n, v) in defines {
+        p = p.define(n, Some(v));
+    }
+    let (program, _) = rerail_ukl_vec::program_and_text(&p, path).map_err(|e| format!("{name}: {e}"))?;
+    let mut out = String::new();
+    for (id, f) in program.funcs.iter().enumerate() {
+        if !f.kernel {
+            continue;
+        }
+        let vk = rerail_ukl_vec::vector::vectorize(&program, id as u32).map_err(|e| format!("{name}: {}: {}", f.name, e.0))?;
+        let ssa = rerail_ukl_vec::rsa::jit_ssa(&program, &vk, rerail_ukl_vec::exec::kept_inline()).map_err(|e| format!("{name}: {}: {}", f.name, e.0))?;
+        out.push_str(&ssa.listing());
+    }
+    Ok(Some(out))
 }
 
 struct PreparedKernel {

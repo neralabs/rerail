@@ -311,7 +311,7 @@ fn ready_program_in(m: CompileMode, name: &str, text: &str, defines: &[(&str, &s
 pub fn native_code(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<String>, String> {
     let Some(shared) = crate::shared::get() else { return Ok(None) };
     if crate::vec::on(&shared.device) {
-        return Ok(None);
+        return crate::vec::native_code(name, &format!("/<kernels>/{name}"), text, defines);
     }
     let source = preprocess_with(name, text, defines)?;
     ComputeFunctionLibrary::native_code(&shared.device, &source, name)

@@ -982,6 +982,20 @@ unsafe fn exec_in<const ONE: bool>(cx: &Cx, sg: &mut Sg) -> R<Stop> {
                         std::ptr::write_bytes(at[l] as usize as *mut u8, 0, b);
                     }
                 }
+                I::MatrixGemm => {
+                    let kind = s!(a) as u32;
+                    let ds = r64!(b);
+                    for l in lanes(cur) {
+                        rerail_ukl_lanes::matrix::cpu_gemm_tile(kind, ds[l] as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc);
+                    }
+                }
+                I::MatrixSgMma => {
+                    let kind = s!(d) as u32;
+                    let cp = *r64!(a);
+                    let ap = *r64!(b);
+                    let bp = *r64!(c);
+                    rerail_ukl_lanes::matrix::cpu_sg_mma(kind, W as u32, cp.as_ptr(), ap.as_ptr(), bp.as_ptr());
+                }
 
                 I::VLid | I::VGid => {
                     let dim = s!(b) as usize;
@@ -1168,6 +1182,14 @@ unsafe fn exec_in<const ONE: bool>(cx: &Cx, sg: &mut Sg) -> R<Stop> {
 
 /// A SIMD-group reduction (`b`) of type `m` over the running lanes' values `xs`.
 fn reduce(b: Builtin, m: M, xs: impl Iterator<Item = u64>) -> u64 {
+    if b == Builtin::LanesFirst {
+        return xs.into_iter().next().unwrap_or(0);
+    }
+    if b == Builtin::LanesAllEqual {
+        let mut it = xs.into_iter();
+        let Some(first) = it.next() else { return 1 };
+        return u64::from(it.all(|x| x == first));
+    }
     let mut out: Option<u64> = None;
     for x in xs {
         out = Some(match out {

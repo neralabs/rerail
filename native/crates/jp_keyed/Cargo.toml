@@ -6,6 +6,7 @@ publish = false
 description = "A join class's probes by key (join class crates, step b): a join's, a semi-join's and an anti-join's, through its site's probe."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks"]
 
 [dependencies]

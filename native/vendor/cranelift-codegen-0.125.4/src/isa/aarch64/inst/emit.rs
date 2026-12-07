@@ -3769,6 +3769,38 @@ impl MachInstEmit for Inst {
                 let enc = 0x049a_a000 | (machreg_to_vec(zn) << 5) | machreg_to_vec(zd.to_reg());
                 sink.put4(enc);
             }
+            &Inst::SmeMulZ32 { zd, zn, zm } => {
+                let enc = 0x04a0_6000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFaddZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0000
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFsubZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0400
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeFmulZ32 { zd, zn, zm } => {
+                let enc = 0x6580_0800
+                    | (machreg_to_vec(zm) << 16)
+                    | (machreg_to_vec(zn) << 5)
+                    | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
+            &Inst::SmeDupZ32 { zd, rn } => {
+                let enc = 0x05a0_3800 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(zd.to_reg());
+                sink.put4(enc);
+            }
         }
 
         let end_off = sink.cur_offset();

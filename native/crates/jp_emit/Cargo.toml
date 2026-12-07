@@ -6,6 +6,7 @@ publish = false
 description = "A join class's emit part (join class crates, step b): its rows' slots to its site's sink."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks"]
 
 [dependencies]

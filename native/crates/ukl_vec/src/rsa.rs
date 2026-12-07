@@ -307,6 +307,16 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
 /// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
 /// `library` does) and returning the built SSA directly instead of discarding it and rebuilding.
 pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
+    let mut ssa = jit_ssa_built(prog, k, budget)?;
+    // Its frame variables woven (`weave`), as the AOT's Rust has them, a woven 64-bit value's two words two loads or
+    // stores (`weave::split_wide`): a field of every lane one run of words, a vector's load or store.
+    crate::weave::weave(&mut ssa, &Default::default());
+    crate::weave::split_wide(&mut ssa);
+    Ok(ssa)
+}
+
+/// The JIT's SSA of kernel `k` as built, before its weaving.
+fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
     type Key = (String, usize);
     type Calls = HashMap<Key, usize>;
     let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
@@ -351,7 +361,27 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
             *sites.entry(c.clone()).or_default() += n;
         }
     }
-    fn size(key: &Key, funcs: &HashMap<Key, ((usize, usize), Calls)>, sites: &Calls, may: &HashSet<Key>, budget: usize, done: &mut HashMap<Key, (usize, usize, bool)>) -> (usize, usize, bool) {
+    // Candidates called with at least one compile-time constant argument (e.g. `ukl_ld_window(..., 4u)` or
+    // `clif_f16_column(..., 0u, ...)`): inlining lets constant folding collapse width/column dispatch to 1-3 ops.
+    let mut const_arg_calls: HashSet<Key> = HashSet::new();
+    for i in 0..v.len() {
+        if v.kind(i) == Kind::Call
+            && let Some(&cb) = body_by_id.get(&v.w(i, 3))
+            && v.children(i).any(|c| v.kind(c) == Kind::Const)
+        {
+            const_arg_calls.insert(key(prog, v.w(cb, 1)));
+        }
+    }
+    const CONST_FOLD_VALUES: usize = 96;
+    fn size(
+        key: &Key,
+        funcs: &HashMap<Key, ((usize, usize), Calls)>,
+        sites: &Calls,
+        const_arg_calls: &HashSet<Key>,
+        may: &HashSet<Key>,
+        budget: usize,
+        done: &mut HashMap<Key, (usize, usize, bool)>,
+    ) -> (usize, usize, bool) {
         if let Some(&r) = done.get(key) {
             return r;
         }
@@ -359,24 +389,32 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
         let Some(((own, made), calls)) = funcs.get(key) else { return (0, 0, false) };
         let (mut n, mut m) = (*own, *made);
         for (c, &cnt) in calls {
-            let (cn, cm, inlined) = size(c, funcs, sites, may, budget, done);
+            let (cn, cm, inlined) = size(c, funcs, sites, const_arg_calls, may, budget, done);
             if inlined {
                 n += cnt * cn;
                 m += cnt * cm;
             }
         }
-        let inlined = may.contains(key) && (n <= TINY_VALUES || n * sites.get(key).copied().unwrap_or(0) <= budget);
+        let s = sites.get(key).copied().unwrap_or(0);
+        // Single-callsite bodies (such as `UKL_DEFINE_KERNEL`'s `*_inner` wrappers) have zero duplication cost when
+        // inlined, and inlining them preserves `ssa.full` full-mask specialization and `Shape::Linear` stride info.
+        // Small helpers called with constant arguments (e.g. `ukl_ld_window`) collapse to a single op once inlined.
+        let inlined = may.contains(key)
+            && (n <= TINY_VALUES
+                || s == 1
+                || (*own <= CONST_FOLD_VALUES && const_arg_calls.contains(key))
+                || n * s <= budget);
         done.insert(key.clone(), (n, m, inlined));
         (n, m, inlined)
     }
     let mut done = HashMap::new();
-    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &const_arg_calls, &may, budget, &mut done).2).cloned().collect();
     if calls.len() == cands_all.len() {
         return Ok(first);
     }
     loop {
         done.clear();
-        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &const_arg_calls, &may, budget, &mut done).2).cloned().collect();
         // Development hooks, to find a call the JIT compiles wrong: the functions `RERAIL_JIT_KEEP_EXTRA` names kept
         // calls too, those `RERAIL_JIT_INLINE_EXTRA` names inlined (each a comma-separated list of names).
         if let Ok(extra) = std::env::var("RERAIL_JIT_KEEP_EXTRA") {
@@ -394,7 +432,7 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
                 let mut seen = HashSet::new();
                 let mut best: Option<(usize, Key)> = None;
                 while let Some(c) = stack.pop() {
-                    let (cn, _, yes) = size(&c, &funcs, &sites, &may, budget, &mut done);
+                    let (cn, _, yes) = size(&c, &funcs, &sites, &const_arg_calls, &may, budget, &mut done);
                     if !seen.insert(c.clone()) || !(yes || !may.contains(&c) && !calls.contains(&c)) {
                         continue;
                     }
@@ -617,7 +655,7 @@ fn barrier_where_lanes_part(f: &Func) -> Option<String> {
     let succs: Vec<Vec<usize>> = (0..n).map(|b| succs_of(f, b)).collect();
     // The blocks that only end the chunk: no effect from them to the function's end (a chunk whose lanes all ended,
     // which meets no barrier; the group's others do).
-    let effect = |b: usize| f.blocks[b].insts.iter().any(|&x| matches!(f.inst(x).op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield));
+    let effect = |b: usize| f.blocks[b].insts.iter().any(|&x| matches!(f.inst(x).op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield | O::MatrixGemm | O::MatrixSgMma));
     let mut ends: Vec<bool> = (0..n).map(|b| !effect(b)).collect();
     loop {
         let mut changed = false;
@@ -683,7 +721,7 @@ impl<'a> Mo<'a> {
             (0..f.insts.len() as V)
                 .find(|&x| {
                     let i = f.inst(x);
-                    matches!(i.op, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce) || (i.op == O::Atomic && i.shape == Shape::Uniform && crate::ssa::atomic_once(f, x))
+                    matches!(i.op, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::MatrixSgMma) || (i.op == O::Atomic && i.shape == Shape::Uniform && crate::ssa::atomic_once(f, x))
                 })
                 .map(|x| format!("{} in `{}`", if f.inst(x).op == O::Atomic { "an atomic once for the group".to_string() } else { format!("{:?}", f.inst(x).op) }, f.name))
         };
@@ -781,7 +819,7 @@ impl<'a> Mo<'a> {
         );
         let _ = writeln!(
             self.out,
-            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at\n/// its place and the lane times its bytes, else once, in the first lane's.\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {{\n\tfor &(j, off, n, each) in at {{\n\t\tlet s = argv.wrapping_add(j).read_unaligned();\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
+            "/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each\n/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`\n/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).\n#[inline(never)]\nunsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {{\n\tfor &(j, off, n, each, ptr) in at {{\n\t\tlet a = argv.wrapping_add(j).read_unaligned();\n\t\tlet wide = if ptr {{ (a as *const usize).read_unaligned() as u64 }} else {{ 0 }};\n\t\tlet s = if ptr {{ &wide as *const u64 as *const u8 }} else {{ a }};\n\t\tif each {{\n\t\t\tfor lane in 0..{w} {{\n\t\t\t\tcore::ptr::copy(s, fp.add(off + lane * n), n);\n\t\t\t}}\n\t\t}} else {{\n\t\t\tcore::ptr::copy(s, fp.add(off), n);\n\t\t}}\n\t}}\n}}"
         );
     }
 
@@ -830,15 +868,8 @@ impl<'a> Mo<'a> {
                 }
                 // Kept once for the lanes (`ssa::one_vars`): each address of it uniform, in the first lane's place.
                 let each = !at.iter().all(|&(a, uni)| uni && a < off * SG + bytes);
-                if m == M::PTR && self.t == Target::Wasm {
-                    if !each {
-                        let _ = write!(fill, "(fp.add({}) as *mut u64).write_unaligned((argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64); ", off * SG);
-                    } else {
-                        let _ = write!(fill, "{{ let p = (argv.wrapping_add({j}).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..{w} {{ (fp.add({} + lane * {bytes}) as *mut u64).write_unaligned(p); }} }} ", off * SG);
-                    }
-                } else {
-                    table.push(format!("({j}, {}, {bytes}, {each})", off * SG));
-                }
+                // A pointer is read as the host's `usize`, widened (`fill`): wasm32's are 4 bytes (`adcdd3c3d6`).
+                table.push(format!("({j}, {}, {bytes}, {each}, {})", off * SG, m == M::PTR));
             }
         }
         // One call of the module's `fill` with the places' table: a loop unrolled for each argument and lane was 7% of
@@ -1605,7 +1636,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                 }
                 for i in &self.m.ssa.funcs[c].insts {
                     match i.op {
-                        O::Store | O::Copy | O::Zero | O::Atomic => return true,
+                        O::Store | O::Copy | O::Zero | O::Atomic | O::MatrixGemm | O::MatrixSgMma => return true,
                         O::Call => todo.push(i.a as usize),
                         _ => {}
                     }
@@ -1617,6 +1648,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let own: Vec<&Inst> = self.nodes.iter().flat_map(|&(b, i)| f.blocks[b].insts[i..].iter().map(|&x| f.inst(x))).collect();
         own.into_iter().all(|i| match i.op {
             O::Store | O::Copy | O::Zero | O::Atomic => !d[i.a as usize],
+            O::MatrixGemm | O::MatrixSgMma => false,
             O::Call => !f.args_of(i).iter().any(|&y| d[y as usize]) || !writes(i.a as usize),
             _ => true,
         })
@@ -1687,7 +1719,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             return None;
         }
         let sn = self.node_of(me)?;
-        let writes = |i: &Inst| matches!(i.op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield);
+        let writes = |i: &Inst| matches!(i.op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield | O::MatrixGemm | O::MatrixSgMma);
         let at = self.form_text(st.a, st.m)?;
         // Back along the dominators: the store's node's code before it, then each dominator's whole code.
         let mut k = sn;
@@ -2316,6 +2348,45 @@ impl<'m, 'a> Fp<'m, 'a> {
             O::Bar | O::SgBar => {}
             O::Yield => return err("a poll"),
             O::Clock => return err("the device's clock"),
+            O::Prefetch => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    let p = self.n(i.a);
+                    self.line(format!("prefetch_u(({p}) as *const u8);"));
+                } else {
+                    let a = self.lanes(i.a, M::PTR);
+                    let k = self.mask(i.b);
+                    self.line(format!("prefetch_w({a}, {k});"));
+                }
+            }
+            O::LanesAllEqual => {
+                if self.inst(i.a).shape == Shape::Uniform {
+                    self.def(x, "true");
+                } else {
+                    let v = self.lanes(i.a, M::U32);
+                    let k = self.mask(i.b);
+                    self.def(x, format!("all_eq_r(&{v}, &{k})"));
+                }
+            }
+            O::MatrixGemm => {
+                let kind = self.n(i.a);
+                let k = self.mask(i.c);
+                if self.inst(i.b).shape == Shape::Uniform {
+                    let d = self.u64_of(i.b);
+                    let call = format!("rerail_ukl_lanes::matrix::cpu_gemm_tile({kind} as u32, {d} as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc);");
+                    self.line(if self.some(i.c) { call } else { format!("if any(&{k}) {{ {call} }}") });
+                } else {
+                    let ds = self.addrs(i.b);
+                    self.line(format!("{{ let _ds = {ds}; let mut _m = bits(&{k}); while _m != 0 {{ let _l = _m.trailing_zeros() as usize; _m &= _m - 1; rerail_ukl_lanes::matrix::cpu_gemm_tile({kind} as u32, _ds[_l] as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc); }} }}"));
+                }
+            }
+            O::MatrixSgMma => {
+                let cp = self.addrs(i.a);
+                let ap = self.addrs(i.b);
+                let bp = self.addrs(i.c);
+                let kind = i.sub;
+                let w = self.w;
+                self.line(format!("{{ let _cp = {cp}; let _ap = {ap}; let _bp = {bp}; rerail_ukl_lanes::matrix::cpu_sg_mma({kind}, {w}, _cp.as_ptr(), _ap.as_ptr(), _bp.as_ptr()); }}"));
+            }
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
@@ -2526,20 +2597,34 @@ impl<'m, 'a> Fp<'m, 'a> {
             (Op::Sub, true) => format!("sub64({a}, {b})"),
             (Op::Mul, true) => format!("mul64({a}, {b})"),
             (Op::Shl | Op::Shr, false) => {
-                let bits = om.bits().max(32);
                 let right = op == Op::Shr;
-                let c = if self.inst(i.b).shape == Shape::Uniform {
-                    let n = format!("((({} as u32) % {}) as i32)", self.n(i.b), om.bits().max(8));
-                    format!("vdupq_n_s32({}{n})", if right { "-" } else { "" })
+                let mask = om.bits().max(8) - 1;
+                let e = if self.m.t == Target::Scalar && p == 1 {
+                    let sh = if self.inst(i.b).shape == Shape::Uniform {
+                        format!("(({} as u32) & {mask})", self.n(i.b))
+                    } else {
+                        format!("({b}.0[0] & {mask})")
+                    };
+                    if right && signed {
+                        format!("R([({a}.0[0] as i32).wrapping_shr({sh}) as u32])")
+                    } else if right {
+                        format!("R([({a}.0[0]).wrapping_shr({sh})])")
+                    } else {
+                        format!("R([({a}.0[0]).wrapping_shl({sh})])")
+                    }
                 } else {
-                    let n = format!("vreinterpretq_s32_u32(vandq_u32({b}.0[r], vdupq_n_u32({})))", om.bits().max(8) - 1);
-                    if right { format!("vnegq_s32({n})") } else { n }
-                };
-                let _ = bits;
-                let e = if right && signed {
-                    map_r_expr(p, &format!("vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32({a}.0[r]), {c}))"))
-                } else {
-                    map_r_expr(p, &format!("vshlq_u32({a}.0[r], {c})"))
+                    let c = if self.inst(i.b).shape == Shape::Uniform {
+                        let n = format!("((({} as u32) % {}) as i32)", self.n(i.b), om.bits().max(8));
+                        format!("vdupq_n_s32({}{n})", if right { "-" } else { "" })
+                    } else {
+                        let n = format!("vreinterpretq_s32_u32(vandq_u32({b}.0[r], vdupq_n_u32({mask})))");
+                        if right { format!("vnegq_s32({n})") } else { n }
+                    };
+                    if right && signed {
+                        map_r_expr(p, &format!("vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32({a}.0[r]), {c}))"))
+                    } else {
+                        map_r_expr(p, &format!("vshlq_u32({a}.0[r], {c})"))
+                    }
                 };
                 if right { e } else { self.norm(om, e) }
             }

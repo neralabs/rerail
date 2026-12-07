@@ -6,6 +6,7 @@ publish = false
 description = "A join class's view parts (join class crates, step b): a view's rows found through its site's reader, witnesses, node texts."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks", "rerail-jp-text/test-hooks"]
 
 [dependencies]
