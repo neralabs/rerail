@@ -1044,7 +1044,8 @@
        (SmeFaddZ32 (zd WritableReg) (zn Reg) (zm Reg))
        (SmeFsubZ32 (zd WritableReg) (zn Reg) (zm Reg))
        (SmeFmulZ32 (zd WritableReg) (zn Reg) (zm Reg))
-       (SmeDupZ32 (zd WritableReg) (rn Reg))))
+       (SmeDupZ32 (zd WritableReg) (rn Reg))
+       (Prfm (rn Reg))))
 
 (model ALUOp (enum
       (Add #x00) ;; 0
@@ -5436,3 +5437,6 @@
       (let ((dst WritableReg (temp_writable_reg $I32X4))
             (_ Unit (emit (MInst.SmeDupZ32 dst rn))))
         dst))
+
+(decl a64_prfm (Reg) SideEffectNoResult)
+(rule (a64_prfm rn) (SideEffectNoResult.Inst (MInst.Prfm rn)))

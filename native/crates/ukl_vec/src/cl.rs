@@ -827,7 +827,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL006";
+const KEPT: &[u8; 8] = b"UKLCL007";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -6377,7 +6377,67 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let t = self.helper(H_CLOCK, 0, 1, &[])[0];
                 Rp::U(norm_u(&mut self.b, i.m, t))
             }
-            O::Prefetch => Rp::None,
+            O::Prefetch => {
+                // Non-faulting L1 read prefetch (`prefetcht0` on x64, `prfm pldl1keep` on AArch64):
+                // safe on inactive lanes without masking because hardware prefetches never trap.
+                match self.rp(i.a) {
+                    Rp::U(a) => {
+                        self.b.ins().prefetch(a);
+                    }
+                    _ if self.sme => {}
+                    _ => {
+                        if let Some((at, step)) = self.strided(i.a) {
+                            let step_abs = step.unsigned_abs();
+                            let stride_lanes = if step_abs == 0 {
+                                w
+                            } else {
+                                (64 / step_abs).clamp(1, u64::from(w)) as u32
+                            };
+                            let mut j = 0u32;
+                            while j < w {
+                                let a = if j == 0 { at } else { self.b.ins().iadd_imm(at, step * i64::from(j)) };
+                                self.b.ins().prefetch(a);
+                                j += stride_lanes;
+                            }
+                        } else if let Some(a) = self.based(i.a) {
+                            if a.iota {
+                                let stride_lanes = (64 / a.scale.max(1)).clamp(1, u64::from(w)) as u32;
+                                let mut j = 0u32;
+                                while j < w {
+                                    let p = if j == 0 { a.base } else { self.b.ins().iadd_imm(a.base, (u64::from(j) * a.scale) as i64) };
+                                    self.b.ins().prefetch(p);
+                                    j += stride_lanes;
+                                }
+                            } else {
+                                let idx128 = if self.r.bits > 128 { Some(self.narrow_parts(&a.idx)) } else { None };
+                                for j in 0..w {
+                                    let o = if let Some(ref p128) = idx128 {
+                                        self.b.ins().extractlane(p128[(j / 4) as usize], (j % 4) as u8)
+                                    } else {
+                                        self.extract(&a.idx, a.from, j)
+                                    };
+                                    let o = if a.from.signed() { self.b.ins().sextend(I64, o) } else { self.b.ins().uextend(I64, o) };
+                                    let o = self.times(o, a.scale);
+                                    let p = self.b.ins().iadd(a.base, o);
+                                    self.b.ins().prefetch(p);
+                                }
+                            }
+                        } else {
+                            let pa = self.lanes(i.a, M::PTR);
+                            if w == 1 {
+                                self.b.ins().prefetch(pa[0]);
+                            } else {
+                                let pa128 = if self.r.bits > 128 { self.narrow_parts(&pa) } else { pa };
+                                for j in 0..w {
+                                    let p = self.b.ins().extractlane(pa128[(j / 2) as usize], (j % 2) as u8);
+                                    self.b.ins().prefetch(p);
+                                }
+                            }
+                        }
+                    }
+                }
+                Rp::None
+            }
             O::LanesAllEqual => match self.rp(i.a) {
                 Rp::U(_) => Rp::U(self.b.ins().iconst(I64, 1)),
                 Rp::L(p) if w == 1 => {

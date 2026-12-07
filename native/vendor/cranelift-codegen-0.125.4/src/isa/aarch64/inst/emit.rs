@@ -3801,6 +3801,11 @@ impl MachInstEmit for Inst {
                 let enc = 0x05a0_3800 | (machreg_to_gpr(rn) << 5) | machreg_to_vec(zd.to_reg());
                 sink.put4(enc);
             }
+            &Inst::Prfm { rn } => {
+                // `prfm pldl1keep, [xn]` (Rt = 0 = PLDL1KEEP, imm12 = 0).
+                let enc = 0xf980_0000 | (machreg_to_gpr(rn) << 5);
+                sink.put4(enc);
+            }
         }
 
         let end_off = sink.cur_offset();

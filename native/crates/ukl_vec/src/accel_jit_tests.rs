@@ -555,3 +555,50 @@ fn ukl_cl_tile_gemm_f32_runs_on_host_accelerator() {
         }
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn aarch64_prefetch_emits_and_runs_prfm() {
+    use cranelift_codegen::ir::types::I64;
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_jit::{JITBuilder, JITModule};
+    use cranelift_module::Module;
+
+    let mut flags = cranelift_codegen::settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    let isa = cranelift_native::builder()
+        .unwrap()
+        .finish(cranelift_codegen::settings::Flags::new(flags))
+        .unwrap();
+    let mut module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(I64));
+    let id = module.declare_anonymous_function(&sig).unwrap();
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, id.as_u32());
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let p = b.block_params(e)[0];
+        b.ins().prefetch(p);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    ctx.set_disasm(true);
+    module.define_function(id, &mut ctx).unwrap();
+    let dis = ctx.compiled_code().unwrap().vcode.as_deref().unwrap_or("").to_owned();
+    assert!(dis.contains("prfm pldl1keep"), "expected `prfm pldl1keep` in:\n{dis}");
+    module.clear_context(&mut ctx);
+    module.finalize_definitions().unwrap();
+    let f: extern "C" fn(*const u8) = unsafe { std::mem::transmute(module.get_finalized_function(id)) };
+    let buf = [0u8; 64];
+    f(buf.as_ptr());
+    f(std::ptr::null()); // hardware prefetch must never fault on null
+}

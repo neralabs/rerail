@@ -988,6 +988,9 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_def(zd);
             collector.reg_use(rn);
         }
+        Inst::Prfm { rn } => {
+            collector.reg_use(rn);
+        }
     }
 }
 
@@ -3152,6 +3155,10 @@ impl Inst {
                 let zd = pretty_print_reg(zd.to_reg());
                 let rn = pretty_print_reg(rn);
                 format!("dup {zd}.s, {rn}")
+            }
+            &Inst::Prfm { rn } => {
+                let rn = pretty_print_reg(rn);
+                format!("prfm pldl1keep, [{rn}]")
             }
         }
     }

@@ -3446,3 +3446,6 @@
 (rule (lower (sme_dup_z32 rn))
       (if-let true (use_sme2))
       (a64_sme_dup_z32 rn))
+
+(rule (lower (prefetch addr))
+      (side_effect (a64_prfm addr)))

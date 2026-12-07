@@ -743,6 +743,15 @@ fn define_accel(
         .operands_out(vec![Operand::new("zd", I32x4)])
         .other_side_effects(),
     );
+    ig.push(
+        Inst::new(
+            "prefetch",
+            "Non-faulting L1 read prefetch (`prefetcht0 [addr]` on x64, `prfm pldl1keep, [addr]` on AArch64).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_)])
+        .other_side_effects(),
+    );
 }
 
 #[inline(never)]
