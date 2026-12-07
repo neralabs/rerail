@@ -91,7 +91,7 @@ function startRow(item) {
   };
   // One filter a column, in the menus' order; the two short ones, Source and State, share the last.
   const column = (...parts) => (parts.flat().length === 0 ? null : h("section.sstartcol", null, ...parts));
-  const recent = item.recent === "" ? [] : item.recent.split("|");
+  const recent = item.recent;
   return h("div.sstart", null,
     h("b", null, `Search ${fmt(item.total)} rules in ${repoName() || "this repo"}.`),
     // Recent searches; on a first visit there are none, and the line gives one plain example in their place.

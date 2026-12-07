@@ -39,17 +39,26 @@ function build() {
     h("div.crow", null, box),
     h("div.crow", null, filters, h("span.grow"), sortCtl, slot),
     appliedLine);
-  // One menu open at a time; a click outside, or Esc, closes it.
+  // One menu open at a time; a click outside, or Esc, closes it. Esc closes the open menu only, and gives the keyboard
+  // back to its name: it is heard before the page's own Esc (capture), which would close the sheet too.
   document.addEventListener("click", e => { for (const m of menus) if (m.d.open && !m.d.contains(e.target)) m.d.open = false; });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") for (const m of menus) m.d.open = false; });
+  document.addEventListener("keydown", e => {
+    const open = e.key === "Escape" ? menus.find(m => m.d.open && m.d.isConnected) : undefined;
+    if (open === undefined) return;
+    open.d.open = false;
+    open.d.querySelector("summary").focus();
+    e.stopPropagation();
+  }, { capture: true });
   built = { root, search, wordX, box, menus, filters, sort, sortCtl, slot, appliedLine };
 }
 
 /**
  * A filter's choices as tick boxes: `groups` of `[value, label, count]` under each group's label; a tick's `attr`
- * names `<key>:<value>`. A choice that would leave nothing is quieter, and can still be ticked.
+ * names `<key>:<value>`. A choice that would leave nothing is quieter, and can still be ticked. A tick draws the
+ * choices again, with new counts: the keyboard stays on the box that was ticked, so a second can be ticked.
  */
 export function paintChoices(list, key, groups, picked, attr = "data-f") {
+  const held = list.contains(document.activeElement) ? document.activeElement.getAttribute(attr) : null;
   setContent(list, JSON.stringify([groups, [...picked]]), () => groups.filter(([, options]) => options.length > 0).flatMap(([heading, options]) => [
     heading ? h("div.fpoph", null, heading) : null,
     ...options.map(([value, label, n]) => h(`label.fopt${n === 0 ? ".zero" : ""}`, null,
@@ -57,6 +66,7 @@ export function paintChoices(list, key, groups, picked, attr = "data-f") {
       h("span.t", null, ...(key === "risk" ? riskMark(value, label) : [label])), h("span.c", null, fmt(n)))),
   ]));
   for (const input of list.querySelectorAll("input")) input.checked = picked.has(input.getAttribute(attr).slice(key.length + 1));
+  if (held !== null && !list.contains(document.activeElement)) list.querySelector(`[${attr}="${CSS.escape(held)}"]`)?.focus();
 }
 
 /** The menus over `all`, the page's rules: each choice with its count, each menu with how many of its choices are ticked. */

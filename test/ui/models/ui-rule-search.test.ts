@@ -94,6 +94,18 @@ describe("what a rule answers to", () => {
     expect(languages("local:todo")).toEqual([]);
   });
 
+  it("reads a scope's language as the engine routes a file, for every language the registry has", () => {
+    const of = (include: string[] | undefined, language?: string) => languagesOf(rule("r", "acme", { ...(include ? { include } : {}), ...(language ? { language } : {}) }));
+    expect(of(["**/*.go"])).toEqual(["go"]);
+    expect(of(["src/**/*.cs", "**/*.cpp"])).toEqual(["csharp", "cpp"]);
+    // The longest suffix wins: a Blade view is no PHP file.
+    expect(of(["resources/**/*.blade.php"])).toEqual(["blade"]);
+    expect(of(["**/*.php"])).toEqual(["php"]);
+    // A rule that takes every file counts for every language its rules run on: a TypeScript rule runs on JavaScript too.
+    expect(of(["**/*"], "typescript")).toEqual(["typescript", "javascript"]);
+    expect(of(undefined, "rust")).toEqual(["rust"]);
+  });
+
   it("says where a rule comes from, never who wrote it: Rerail, the repo, or another publisher", () => {
     expect(Object.fromEntries(all().map(r => [r.rule.id, sourceOf(r)]))).toEqual({
       "py:bare-except": "rerail", "py:timeout": "rerail", "dj:n-plus-one": "rerail", "acme:logger": "by:@acme",
@@ -183,10 +195,16 @@ describe("a page's filters are its own", () => {
     expect([...criteria.state]).toEqual(["off"]);
 
     open("pack", "python");
+    // "See them" shows as many rules as its line counts: the page's word and ticks stay behind.
+    ui2.query = "bare";
+    tick("risk:correctness");
+    tick("state:steer");
     carryToSearch("python");
     open("search");
     expect([...criteria.pack]).toEqual(["l:python"]);
+    expect([...criteria.risk, ...criteria.tag, ...criteria.state]).toEqual([]);
     expect(ui2.query).toBe("");
+    expect(all().filter(matches).length).toBe(alsoRules({ id: "python", category: "language" }).length + 2);
   });
 });
 

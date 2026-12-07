@@ -15,6 +15,7 @@
 import { andList, fmt, plural } from "../format.js";
 import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "../derive.js";
 import { data, ui, attachedPackOf, dimensionsOf, isAttached, isCustomRule, onCustomRules, packById, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
+import { LANGUAGES } from "./languages.generated.js";
 
 /* ---------- what a rule answers to ---------- */
 
@@ -35,36 +36,37 @@ export function homeOf(stored) {
     kind: isCustomPack(pack) ? CUSTOM_PACK : isRerailPack(pack) ? categoryLabel(pack.category) : `${categoryLabel(pack.category)} · ${publisherLabel(pack)}` };
 }
 
-/** The languages, and the file endings that are theirs. */
-const LANGUAGES = [
-  ["python", "Python", [".py", ".pyi"]], ["javascript", "JavaScript", [".js", ".jsx", ".mjs", ".cjs"]], ["typescript", "TypeScript", [".ts", ".tsx", ".mts", ".cts"]],
-  ["php", "PHP", [".php"]], ["blade", "Blade", [".blade.php"]], ["rust", "Rust", [".rs"]], ["sql", "SQL", [".sql"]], ["vue", "Vue", [".vue"]], ["java", "Java", [".java"]],
-];
-const LANGUAGE_NAME = Object.fromEntries(LANGUAGES.map(([id, name]) => [id, name]));
-export const languageName = id => LANGUAGE_NAME[id];
+/* The languages, as the Language Registry gives them (`languages.generated.js`, from languages/*.json). */
+const LANGUAGE = new Map(LANGUAGES.map(language => [language.id, language]));
+export const languageName = id => LANGUAGE.get(id)?.name;
 /** A language's key in the Language or framework filter, apart from a pack's id. */
 export const LANGUAGE_KEY = "l:";
+
+/** Each file suffix and its language, longest first: a glob's language is the one of the longest suffix it ends with. */
+const SUFFIXES = LANGUAGES.flatMap(language => language.suffixes.map(suffix => [suffix, language.id])).sort((a, b) => b[0].length - a[0].length);
+/** The language whose files a scope glob takes, as the engine routes a file by its longest suffix (`.blade.php` is Blade, not PHP). */
+const languageOfGlob = glob => {
+  const lower = glob.toLowerCase();
+  return SUFFIXES.find(([suffix]) => lower.length > suffix.length && lower.endsWith(suffix))?.[1];
+};
 
 const affects = new WeakMap();
 /**
  * The languages a rule affects: the ones whose files its scope takes (`rule.scope.include`). A rule that takes every
- * file counts for the language its document names (`rule.language`, the grammar Rerail parses it with); the
- * JavaScript pack's rules parse as TypeScript and run on both, so they count for JavaScript too. So a React rule,
- * which takes .ts and .js files, affects TypeScript and JavaScript, and a Django rule affects Python.
+ * file counts for the languages its rules run on: those of the language its document names (`rule.language`, the
+ * grammar Rerail parses it with) and of the dialects that language runs on, so a TypeScript rule counts for
+ * JavaScript too. So a React rule, which takes .ts and .js files, affects TypeScript and JavaScript, and a Django rule
+ * affects Python.
  */
 export function languagesOf(stored) {
   const known = affects.get(stored);
   if (known !== undefined) return known;
   const found = new Set();
   for (const glob of stored.rule.scope?.include ?? []) {
-    if (glob.endsWith(".blade.php")) { found.add("blade"); continue; }
-    for (const [language, , endings] of LANGUAGES) if (language !== "blade" && endings.some(ending => glob.endsWith(ending))) found.add(language);
+    const language = languageOfGlob(glob);
+    if (language !== undefined) found.add(language);
   }
-  if (found.size === 0) {
-    const grammar = stored.rule.language;
-    if (LANGUAGE_NAME[grammar] !== undefined) found.add(grammar);
-    if (grammar === "typescript" && homePack(stored)?.id === "javascript") found.add("javascript");
-  }
+  if (found.size === 0) for (const language of LANGUAGE.get(stored.rule.language)?.runsOn ?? []) found.add(language);
   const languages = [...found];
   affects.set(stored, languages);
   return languages;
@@ -157,11 +159,11 @@ export function clearCriteria() {
 }
 /**
  * Take the page's filters to Search, which opens next: every pack again ("Search all packs"), or with `packId` every
- * rule that affects that language pack's language and nothing else ("See them").
+ * rule that affects that language pack's language and nothing else ("See them"), as many as the line that offers it
+ * counts: the page's word and ticks stay behind.
  */
 export function carryToSearch(packId = null) {
-  criteria.pack.clear();
-  criteria.source.clear();
+  for (const key of packId === null ? ["pack", "source"] : SETS) criteria[key].clear();
   clearDraft();
   cameFrom = packId;
   if (packId !== null) {
@@ -221,8 +223,8 @@ export function choices(base, sets = criteria) {
     for (const language of languagesOf(stored)) perHome.get(key).add(language);
   }
   const offered = new Set([...perHome.values()].filter(set => set.size < 3).flatMap(set => [...set]));
-  const languages = LANGUAGES.filter(([id]) => offered.has(id) || sets.pack.has(`${LANGUAGE_KEY}${id}`))
-    .map(([id, name]) => [`${LANGUAGE_KEY}${id}`, name, count("pack", stored => languagesOf(stored).includes(id))]).sort((a, b) => a[1].localeCompare(b[1]));
+  const languages = LANGUAGES.filter(({ id }) => offered.has(id) || sets.pack.has(`${LANGUAGE_KEY}${id}`))
+    .map(({ id, name }) => [`${LANGUAGE_KEY}${id}`, name, count("pack", stored => languagesOf(stored).includes(id))]).sort((a, b) => a[1].localeCompare(b[1]));
   // Frameworks and Repository: those packs added here, each its own rules. Custom: Custom rules, then the custom packs.
   const added = data.packs.filter(pack => isAttached(pack) && !isWorktreePack(pack));
   const packChoices = packs => packs.map(pack => [pack.id, pack.name, count("pack", stored => homePack(stored)?.id === pack.id)]).sort((a, b) => a[1].localeCompare(b[1]));
@@ -249,7 +251,7 @@ export function choices(base, sets = criteria) {
 
 /** What is applied on the page shown, in the filters' order, as `[what, label, risk?]`: the typed word, then each tick. */
 export function applied() {
-  const name = id => (id.startsWith(LANGUAGE_KEY) ? LANGUAGE_NAME[id.slice(LANGUAGE_KEY.length)] ?? id : id === "custom" ? CUSTOM_RULES : packById(id)?.name ?? id);
+  const name = id => (id.startsWith(LANGUAGE_KEY) ? languageName(id.slice(LANGUAGE_KEY.length)) ?? id : id === "custom" ? CUSTOM_RULES : packById(id)?.name ?? id);
   return [
     ...(ui.query === "" ? [] : [["word", `“${ui.query}”`]]),
     ...(onSearch() ? [...criteria.pack].map(id => [`pack:${id}`, name(id)]) : []),
@@ -327,7 +329,7 @@ function grouped(shown) {
  */
 export function tableRows(shown) {
   const asked = filtering();
-  if (onSearch()) return asked ? grouped(shown) : [extra("start", "search-start", { total: shown.length, draft: draftKey(), recent: recentSearches().join("|") })];
+  if (onSearch()) return asked ? grouped(shown) : [extra("start", "search-start", { total: shown.length, draft: draftKey(), recent: recentSearches() })];
   if (!asked) return shown;
   const here = onCustomRules() ? stored => homePack(stored) === undefined : stored => homePack(stored)?.id === ui.pack;
   const elsewhere = rulesArray().filter(stored => !here(stored) && keeps(stored));
@@ -340,7 +342,7 @@ export function tableRows(shown) {
 /* ---------- a language pack's page: the rules for its language that live elsewhere ---------- */
 
 /** The language a pack is for, when it is a language's own pack (Python, SQL, TypeScript…); null for any other pack. */
-export const packLanguage = pack => (pack.category === "language" && LANGUAGE_NAME[pack.id] !== undefined ? pack.id : null);
+export const packLanguage = pack => (pack.category === "language" && LANGUAGE.has(pack.id) ? pack.id : null);
 /** The repository's rules that affect `pack`'s language and live somewhere else: another pack, or Custom rules. */
 export const alsoRules = pack => (packLanguage(pack) === null ? []
   : rulesArray().filter(stored => homeOf(stored).key !== pack.id && languagesOf(stored).includes(packLanguage(pack))));
