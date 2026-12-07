@@ -342,6 +342,7 @@ async function loadActivity(since, target) {
   if (body === undefined) return false;
   data[target] = body.rules;
   data[`${target}Sessions`] = body.sessions;
+  if (target === "activity") data.activitySince = body.since;
   return true;
 }
 
@@ -1196,7 +1197,7 @@ export function changeScope(scope) {
   ui.mergeScanning = false;
   Object.assign(data, {
     repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
-    activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
+    activitySince: null, activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,
   });

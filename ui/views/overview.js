@@ -6,7 +6,7 @@
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
+import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, sinceFor, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
@@ -180,8 +180,8 @@ const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key
 
 /** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
 function setTile(el, hash, big, of, line) {
-  // The range's rule and session figures arrive together. Settings can load rules without reading either figure.
-  if (el.dataset.tile !== RULES_ON && data.activitySessions === null) {
+  // A reply for an older range can land while the selected range is still waiting.
+  if (el.dataset.tile !== RULES_ON && data.activitySince !== sinceFor()) {
     waitingTile(el);
     return;
   }

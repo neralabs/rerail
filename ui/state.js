@@ -43,9 +43,11 @@ export const data = {
    * write still waiting for the recommendations has a promise of its folder until they arrive or the poll reads it back.
    */
   attachedPacks: new Map(),
-  /** id → activity for the selected range, and for all time (`since=0`). */
+  /** id → activity for the last answered range, and for all time (`since=0`). */
   activity: {},
   activityAll: {},
+  /** The `since` of the answer in `activity` and `activitySessions`, or null before the first answer. */
+  activitySince: null,
   /** `{ started, withViolations }`: sessions in the range, and since install, from the activity answers. */
   activitySessions: null,
   activityAllSessions: null,
