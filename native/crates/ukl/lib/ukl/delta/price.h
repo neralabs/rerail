@@ -29,7 +29,7 @@ UKL_INLINE bool layer_serves(Layer l, uint64_t cols, uint32_t n) {
 // key, every row.
 UKL_INLINE uint64_t probe_price(DT t, uint32_t head, uint64_t cols, uint32_t n) {
     uint64_t total = 0u;
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         uint32_t c0 = (uint32_t)cols & (MAX_COLS - 1u);
         bool served = l.delta ? n > 0u && U64(l.rows, RUNS_KIX_AT + 8u * c0) != 0u : layer_serves(l, cols, n);
@@ -51,7 +51,7 @@ UKL_INLINE uint64_t probe_built(DT t, uint32_t head, uint64_t cols, uint32_t n, 
     *build = 0u;
     if (n == 0u) return probe_price(t, head, cols, n);
     uint64_t total = 0u;
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         total += 1u;
         if (!member_serves(l, cols, n)) *build += (uint64_t)(l.end - l.start);
@@ -63,7 +63,7 @@ UKL_INLINE uint64_t probe_built(DT t, uint32_t head, uint64_t cols, uint32_t n, 
 // Whether every member of the state at `head` answers a key on the `n` columns `cols` by an index (`State::serves`).
 UKL_INLINE bool state_serves(DT t, uint32_t head, uint64_t cols, uint32_t n) {
     if (n == 0u) return false;
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         if (!member_serves(l, cols, n)) return false;
         k = l.below;
@@ -94,7 +94,7 @@ UKL_INLINE bool layer_reading(Layer l, uint32_t c, UKL_PRIVATE SkReading* r) {
 // Value `v`'s rows in column `c` of the state at `head`, by its newest layer's sketch's exact counts (`State::count`):
 // false when it keeps none.
 UKL_INLINE bool state_count(DT t, uint32_t head, uint32_t c, int64_t v, UKL_PRIVATE uint64_t* out) {
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         if (!l.delta) {
             uint32_t at, end;
@@ -111,7 +111,7 @@ UKL_INLINE void state_reading(DT t, uint32_t head, uint32_t c, UKL_PRIVATE SkRea
     r->rows = 0u;
     r->ndv = 0u;
     r->sq = 0u;
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         if (!l.delta) {
             if (!layer_reading(l, c, r)) {

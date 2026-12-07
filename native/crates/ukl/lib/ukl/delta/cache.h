@@ -43,13 +43,24 @@ UKL_INLINE uint32_t cache_slots_at(CBlk c) { return (uint32_t)U64(c, CACHE_INDEX
 // The entry of key `(layer, cols)`: where it lies, by the index, or NONE.
 UKL_INLINE uint32_t cache_find(CBlk c, uint32_t layer, uint32_t ncols, UKL_PRIVATE const uint32_t* cols) {
     uint32_t n = cache_slots(c);
+#if !RERAIL_TRUST_MAPPED
+    if (n == 0u || (n & (n - 1u)) != 0u) return NONE;
+#else
     if (n == 0u) return NONE;
+#endif
     uint32_t s = cache_slots_at(c);
+#if !RERAIL_TRUST_MAPPED
+    for (uint32_t step = 0u, i = cache_hash(layer, ncols, cols) & (n - 1u); step < n; step++, i = (i + 1u) & (n - 1u)) {
+#else
     for (uint32_t i = cache_hash(layer, ncols, cols) & (n - 1u);; i = (i + 1u) & (n - 1u)) {
+#endif
         uint32_t at = U32(c, s + 4u * i);
         if (at == 0u) return NONE;
         if (cache_is_key(c, at, layer, ncols, cols)) return at;
     }
+#if !RERAIL_TRUST_MAPPED
+    return NONE;
+#endif
 }
 
 // Document `d`'s sizes entry: where it lies, or NONE.
@@ -70,9 +81,21 @@ UKL_INLINE uint32_t cache_index_room(CBlk c) {
 // The entry at `at` indexed by its key, in the index's first empty slot from its key's.
 UKL_INLINE void cache_index_one(Blk b, uint32_t at) {
     uint32_t n = cache_slots(b), s = cache_slots_at(b), ncols = U32(b, at + 4u), cols[4];
+#if !RERAIL_TRUST_MAPPED
+    if (n == 0u || (n & (n - 1u)) != 0u) return;
+#endif
     for (uint32_t k = 0u; k < 4u; k++) cols[k] = cache_col(b, at, k);
     uint32_t i = cache_hash(U32(b, at), ncols, cols) & (n - 1u);
+#if !RERAIL_TRUST_MAPPED
+    uint32_t step = 0u;
+    while (U32(b, s + 4u * i) != 0u) {
+        step++;
+        if (step >= n) return;
+        i = (i + 1u) & (n - 1u);
+    }
+#else
     while (U32(b, s + 4u * i) != 0u) i = (i + 1u) & (n - 1u);
+#endif
     U32(b, s + 4u * i) = at;
     U64(b, CACHE_FILLED_AT) = U64(b, CACHE_FILLED_AT) + 1u;
 }
@@ -94,6 +117,12 @@ UKL_INLINE void cache_reindex(Blk b) {
     U64(b, CACHE_USED_AT) = at + CACHE_ENTRY_BYTES + 4u * n - CACHE_ENTRIES_AT;
     U64(b, CACHE_INDEX_AT) = at;
     U64(b, CACHE_FILLED_AT) = 0u;
-    for (uint32_t e = CACHE_ENTRIES_AT; e < at; e = cache_next(b, e))
+    for (uint32_t e = CACHE_ENTRIES_AT; e < at;) {
         if (U32(b, e + 4u) <= 4u && U32(b, e) != CACHE_DEAD) cache_index_one(b, e);
+        uint32_t next = cache_next(b, e);
+#if !RERAIL_TRUST_MAPPED
+        if (next <= e) break;
+#endif
+        e = next;
+    }
 }

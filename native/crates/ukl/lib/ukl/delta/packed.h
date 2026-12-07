@@ -129,6 +129,9 @@ UKL_INLINE Span perm_span(CBlk ix, int64_t v) {
     if (k < ic_len(keys) && ic_get(keys, k) == v) {
         s.lo = (uint32_t)ic_get(starts, k);
         s.hi = (uint32_t)ic_get(starts, k + 1u);
+#if !RERAIL_TRUST_MAPPED
+        if (s.hi < s.lo) s.hi = s.lo;
+#endif
     }
     return s;
 }

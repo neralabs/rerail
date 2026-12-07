@@ -29,6 +29,6 @@ pub unsafe fn house_hash_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(3, 768, 24, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i5d1ad89505ce7ae4(cx);
+		i9398bbf92e456bae(cx);
 	}
 }

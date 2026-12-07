@@ -86,6 +86,32 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     UKL_GLOBAL uint32_t* keys = runs_keys(r);
     uint32_t mask = U32(r, RUNS_MASK_AT), s = (uint32_t)h & mask;
     bool first = false;
+#if !RERAIL_TRUST_MAPPED
+    uint64_t limit = (uint64_t)mask + 1ull;
+    uint32_t cas_tries = 0u;
+    for (uint64_t step = 0ull; step < limit;) {
+        uint32_t cur = ukl_atomic_load(keys + s);
+        if (cur == 0u) {
+            cur = ukl_atomic_cas(keys + s, 0u, k + 1u);
+            if (cur == 0u) {
+                first = true;
+                break;
+            }
+            // A weak exchange that failed spuriously throughout (`~0`): retry bounded times.
+            if (cur == 0xFFFFFFFFu && cas_tries < 64u) {
+                cas_tries++;
+                continue;
+            }
+        }
+#if UKL_SHARE
+        ukl_share_fence();
+#endif
+        if (cur != 0u && cur != 0xFFFFFFFFu && runs_same(r, cur - 1u, k)) break;
+        s = (s + 1u) & mask;
+        step++;
+        cas_tries = 0u;
+    }
+#else
     for (;;) {
         uint32_t cur = ukl_atomic_load(keys + s);
         if (cur == 0u) {
@@ -103,6 +129,7 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
         if (runs_same(r, cur - 1u, k)) break;
         s = (s + 1u) & mask;
     }
+#endif
     U32(r, U64(r, RUNS_SLOT_AT) + 4ul * (uint64_t)k) = s;
     // The value's first place, linked into its key's bucket on each key column (an exchange of the bucket's head).
     if (first)

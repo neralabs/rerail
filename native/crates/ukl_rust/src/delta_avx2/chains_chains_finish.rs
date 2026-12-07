@@ -27,8 +27,8 @@ pub unsafe fn chains_finish_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(3, 768, 24, true), (5, 1792, 8, false), (6, 2048, 8, false), (20, 5632, 8, true), (21, 5888, 8, true), (22, 6144, 8, true), (23, 6400, 8, false)]);
+		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (5, 1792, 8, false), (6, 2048, 8, false), (20, 5632, 8, true), (21, 5888, 8, true), (22, 6144, 8, true), (23, 6400, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia866e21ca49dcace(cx);
+		i61b36c79a7f82f17(cx);
 	}
 }

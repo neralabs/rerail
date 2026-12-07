@@ -29,6 +29,6 @@ pub unsafe fn consolidate_segments_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(26).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7168 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7424 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		iba3c7b328184ae84(cx);
+		i2638989d6ab69f58(cx);
 	}
 }

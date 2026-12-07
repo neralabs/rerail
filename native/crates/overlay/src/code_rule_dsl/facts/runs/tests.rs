@@ -45,3 +45,26 @@ fn runs_round_trip_through_their_flat_encoding() {
     bytes[0] = b'x';
     assert!(Run::decode(&mut bytes.as_slice()).is_err());
 }
+
+#[test]
+fn decode_rejects_oversized_and_unsorted_runs() {
+    // 1. Oversized run header (exceeding 256 MiB ceiling) fails before reading payload.
+    let mut big = Vec::new();
+    big.extend_from_slice(MAGIC);
+    for v in [1u32, 1, 16, 10_000_000] {
+        big.extend_from_slice(&v.to_le_bytes());
+    }
+    let err = Run::decode(&mut big.as_slice()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+    // 2. Unsorted key column (rows [5, 2] on key=1) must be rejected so binary search never misbehaves.
+    let mut unsorted = Vec::new();
+    unsorted.extend_from_slice(MAGIC);
+    for v in [1u32, 1, 1, 2] {
+        unsorted.extend_from_slice(&v.to_le_bytes());
+    }
+    unsorted.extend_from_slice(&5u32.to_le_bytes());
+    unsorted.extend_from_slice(&2u32.to_le_bytes());
+    let err = Run::decode(&mut unsorted.as_slice()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}

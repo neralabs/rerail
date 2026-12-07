@@ -29,6 +29,6 @@ pub unsafe fn merge_encsum_items_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(10, 3072, 8, false), (20, 5632, 8, false), (23, 6400, 8, false), (25, 6912, 8, true), (27, 7424, 8, false), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		iba1b4a444f5d8ff0(cx);
+		i724bc6fc1070aba6(cx);
 	}
 }

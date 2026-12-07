@@ -26,12 +26,12 @@ pub unsafe fn k0_pass_docs_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "k0_pass_docs: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 546]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 81920);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 82432);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (8, 2560, 8, true), (20, 5632, 8, false), (23, 6400, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6bb7f01ad9337699(cx);
+		i9f67db0bf1dee5fc(cx);
 	}
 }

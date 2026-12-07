@@ -192,6 +192,14 @@ pub fn write(dir: &Path, name: &str, r: &Record<'_>) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+fn is_safe_block_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', ':', '\0']) {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
 /// The capture in `path`, its blocks mapped from its directory's `blocks/`.
 pub fn read(path: &Path) -> io::Result<Capture> {
     let mut bytes = Vec::new();
@@ -202,42 +210,106 @@ pub fn read(path: &Path) -> io::Result<Capture> {
         return Err(bad("not a class capture"));
     }
     let rule = r.str()?;
-    let chain = (0..r.u32()?).map(|_| r.str()).collect::<io::Result<Vec<_>>>()?;
-    let head = (0..r.u32()?)
+    let chain_n = r.u32()? as usize;
+    if chain_n.saturating_mul(4) > r.0.len() {
+        return Err(bad("chain count exceeds capture size"));
+    }
+    let chain = (0..chain_n).map(|_| r.str()).collect::<io::Result<Vec<_>>>()?;
+    let head_n = r.u32()? as usize;
+    if head_n.saturating_mul(12) > r.0.len() {
+        return Err(bad("head count exceeds capture size"));
+    }
+    let head = (0..head_n)
         .map(|_| {
             let (k, v) = (r.u32()?, r.u64()? as i64);
             Ok(if k == 0 { HeadCol::Slot(v as usize) } else { HeadCol::Const(v) })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let made = (0..r.u32()?).map(|_| r.u32().map(|m| m as usize)).collect::<io::Result<Vec<_>>>()?;
+    let made_n = r.u32()? as usize;
+    if made_n.saturating_mul(4) > r.0.len() {
+        return Err(bad("made count exceeds capture size"));
+    }
+    let made = (0..made_n).map(|_| r.u32().map(|m| m as usize)).collect::<io::Result<Vec<_>>>()?;
     let (walk_ns, class_ns) = (r.u64()?, r.u64()?);
     let bdir = path.parent().unwrap_or(Path::new(".")).join("blocks");
-    let blocks = (0..r.u32()?)
+    let blocks_n = r.u32()? as usize;
+    if blocks_n.saturating_mul(8) > r.0.len() {
+        return Err(bad("block count exceeds capture size"));
+    }
+    let blocks = (0..blocks_n)
         .map(|_| {
             let (file, kind) = (r.str()?, r.u32()?);
-            Block::map_file(&bdir.join(file), kind, false)
+            if !is_safe_block_filename(&file) {
+                return Err(bad("unsafe block filename (path traversal refused)"));
+            }
+            Block::map_file(&bdir.join(&file), kind, false)
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut parts = Vec::new();
-    let mut part_block = Vec::new();
-    for _ in 0..r.u32()? {
+    let parts_n = r.u32()? as usize;
+    if parts_n.saturating_mul(4 + size_of::<ClassPart>()) > r.0.len() {
+        return Err(bad("part count exceeds capture size"));
+    }
+    let mut parts = Vec::with_capacity(parts_n);
+    let mut part_block = Vec::with_capacity(parts_n);
+    for _ in 0..parts_n {
         let b = r.u32()?;
         part_block.push(if b == NONE { None } else { Some(Some(b as usize).filter(|&b| b < blocks.len()).ok_or_else(|| bad("a part's block past the blocks"))?) });
         let raw = r.take(size_of::<ClassPart>())?;
         // SAFETY: integers only, every bit pattern a value; read unaligned from the file's bytes.
         parts.push(unsafe { std::ptr::read_unaligned(raw.as_ptr().cast::<ClassPart>()) });
     }
-    let mut runs = Vec::new();
-    for _ in 0..r.u32()? {
+    let runs_n = r.u32()? as usize;
+    if runs_n.saturating_mul(20 + 48) > r.0.len() {
+        return Err(bad("run count exceeds capture size"));
+    }
+    let mut runs = Vec::with_capacity(runs_n);
+    for _ in 0..runs_n {
         let b = blocks.get(r.u32()? as usize).ok_or_else(|| bad("a run's block past the blocks"))?;
         let (first, end, from, cap) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let (bytes_cap, slots, ends, strings, table, root) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?);
+        let reserved = b.reserved();
+        let check_span = |off: u64, bytes_len: u64, align: usize, label: &str| -> io::Result<usize> {
+            let off_usize = usize::try_from(off).map_err(|_| bad(label))?;
+            let len_usize = usize::try_from(bytes_len).map_err(|_| bad(label))?;
+            let span_end = off_usize.checked_add(len_usize).ok_or_else(|| bad(label))?;
+            if span_end > reserved || !off_usize.is_multiple_of(align) {
+                return Err(bad(label));
+            }
+            Ok(off_usize)
+        };
+        if end < first || first < from || end.saturating_sub(from) > cap {
+            return Err(bad("run id bounds invalid"));
+        }
+        if !slots.is_power_of_two() {
+            return Err(bad("run hash table slots not a power of two"));
+        }
+        let root_off = check_span(root, 1, 8, "run root offset out of block bounds")?;
+        let ends_bytes = (cap as u64).checked_mul(8).ok_or_else(|| bad("run ends byte length overflow"))?;
+        let ends_off = check_span(ends, ends_bytes, align_of::<u64>(), "run ends span out of block bounds")?;
+        let strings_off = check_span(strings, bytes_cap, 1, "run strings span out of block bounds")?;
+        let table_bytes = slots.checked_mul(8).ok_or_else(|| bad("run table byte length overflow"))?;
+        let table_off = check_span(table, table_bytes, align_of::<u64>(), "run table span out of block bounds")?;
         let base = b.base_ptr().cast_const();
-        // SAFETY: offsets the writer took from the same block, which `blocks` keeps mapped.
-        let at = |o: u64| unsafe { base.add(o as usize) };
-        runs.push(Run { root: at(root), first, end, from, ends: at(ends).cast(), strings: at(strings), cap, bytes_cap, table: at(table).cast(), slots });
+        // SAFETY: every offset + byte span and alignment was validated against `b.reserved()` above.
+        let at = |o: usize| unsafe { base.add(o) };
+        runs.push(Run {
+            root: at(root_off),
+            first,
+            end,
+            from,
+            ends: at(ends_off).cast(),
+            strings: at(strings_off),
+            cap,
+            bytes_cap,
+            table: at(table_off).cast(),
+            slots,
+        });
     }
-    let walked = (0..r.u64()?).map(|_| r.u64().map(|v| v as i64)).collect::<io::Result<Vec<_>>>()?;
+    let walked_n = usize::try_from(r.u64()?).map_err(|_| bad("walked count overflow"))?;
+    if walked_n.saturating_mul(8) > r.0.len() {
+        return Err(bad("walked count exceeds capture size"));
+    }
+    let walked = (0..walked_n).map(|_| r.u64().map(|v| v as i64)).collect::<io::Result<Vec<_>>>()?;
     let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     Ok(Capture { name, rule, chain, head, made, walk_ns, class_ns, blocks, parts, part_block, runs, walked })
 }
@@ -268,5 +340,77 @@ mod tests {
         assert_eq!(files.len(), 1, "{files:?}");
         assert_eq!(std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777, 0o400);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn capture_read_rejects_traversal_oob_runs_and_huge_counts() {
+        let dir = std::env::temp_dir().join(format!("rerail-capture-harden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Path traversal in block filename must be rejected with InvalidData.
+        let mut w = W(MAGIC.to_vec());
+        w.str("rule");
+        w.u32(0); // chain
+        w.u32(0); // head
+        w.u32(0); // made
+        w.u64(0); // walk_ns
+        w.u64(0); // class_ns
+        w.u32(1); // 1 block
+        w.str("../escape.blk");
+        w.u32(7);
+        let p = dir.join("trav.cls");
+        std::fs::write(&p, &w.0).unwrap();
+        let err = read(&p).err().expect("path traversal must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "path traversal must return InvalidData");
+
+        // 2. Huge count (0xFFFF_FFFF) must fail fast with InvalidData instead of OOM.
+        let mut w2 = W(MAGIC.to_vec());
+        w2.str("rule");
+        w2.u32(u32::MAX);
+        let p2 = dir.join("oom.cls");
+        std::fs::write(&p2, &w2.0).unwrap();
+        let err2 = read(&p2).err().expect("huge chain count must fail");
+        assert_eq!(err2.kind(), io::ErrorKind::InvalidData, "huge chain count must return InvalidData");
+
+        // 3. OOB Run offset against a real mapped block must return InvalidData instead of UB.
+        let b = Block::anon(7, 4096);
+        b.alloc(64, 8);
+        let part: ClassPart = unsafe { std::mem::zeroed() };
+        let r = Record {
+            rule: "r",
+            chain: &[],
+            head: &[],
+            made: &[],
+            walk_ns: 0,
+            class_ns: 0,
+            parts: &[part],
+            part_block: &[Some(&b)],
+            runs: &[],
+            walked: &[],
+        };
+        let valid_path = write(&dir, "base", &r).unwrap();
+        let mut bytes = std::fs::read(&valid_path).unwrap();
+        // Rewrite trailing runs=0, walked=0 (12 bytes) to runs=1 with OOB root offset.
+        let cut = bytes.len() - 12;
+        bytes.truncate(cut);
+        let mut tail = W(Vec::new());
+        tail.u32(1); // runs = 1
+        tail.u32(0); // block idx 0
+        for v in [0u32, 1, 0, 1] {
+            tail.u32(v);
+        }
+        // bytes_cap=16, slots=4, ends=0, strings=0, table=0, root=0xFFFF_0000 (OOB!)
+        for v in [16u64, 4, 0, 0, 0, 0xFFFF_0000] {
+            tail.u64(v);
+        }
+        tail.u64(0); // walked = 0
+        bytes.extend_from_slice(&tail.0);
+        let p3 = dir.join("oob_run.cls");
+        std::fs::write(&p3, &bytes).unwrap();
+        let err3 = read(&p3).err().expect("OOB run offset must fail");
+        assert_eq!(err3.kind(), io::ErrorKind::InvalidData, "OOB run offset must return InvalidData");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

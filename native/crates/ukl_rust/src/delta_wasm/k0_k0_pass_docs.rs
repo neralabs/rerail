@@ -26,12 +26,12 @@ pub unsafe fn k0_pass_docs_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "k0_pass_docs: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 81920);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 82432);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		{ let p = (argv.wrapping_add(4).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1536 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(7).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2304 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(8).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2560 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(3, 768, 24, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i822c25b9d3ef5f9e(cx);
+		i01426569fa5f7c1e(cx);
 	}
 }

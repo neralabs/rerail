@@ -373,7 +373,11 @@ where
 pub unsafe fn root<T: Archive>(bytes: &[u8]) -> &T::Archived {
     let n = bytes.len();
     assert!(n >= 8, "a section shorter than its root offset");
-    let at = u64::from_le_bytes(bytes[n - 8..].try_into().expect("a section's root")) as usize;
+    if !TRUST_MAPPED {
+        assert!(n <= MAX_BLOCK_BYTES, "section length {n} exceeds MAX_BLOCK_BYTES ({MAX_BLOCK_BYTES})");
+    }
+    let at = usize::try_from(u64::from_le_bytes(bytes[n - 8..].try_into().expect("a section's root")))
+        .expect("section root offset overflow");
     if !TRUST_MAPPED {
         let end = at.checked_add(size_of::<T::Archived>()).expect("section root offset overflow");
         assert!(end <= n - 8, "section root {at}..{end} past {} payload bytes", n - 8);
@@ -1259,5 +1263,21 @@ mod tests {
         let raw_bytes: &[u8] = unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u8, 16) };
         let rel_str: &RelStr = unsafe { &*(raw_bytes.as_ptr() as *const RelStr) };
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rel_str.as_str_in(raw_bytes))).is_err());
+
+        // RelList::as_slice_in rejects OOB offset, misaligned target, and length overflow.
+        let rel_list: &RelList<u64> = unsafe { &*(raw_bytes.as_ptr() as *const RelList<u64>) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rel_list.as_slice_in(raw_bytes))).is_err());
+        let mut mis = [0u32; 4];
+        mis[0] = 1; // off = +1 byte -> misaligned for u64
+        mis[1] = 1; // len = 1
+        let mis_bytes: &[u8] = unsafe { std::slice::from_raw_parts(mis.as_ptr() as *const u8, 16) };
+        let mis_list: &RelList<u64> = unsafe { &*(mis_bytes.as_ptr() as *const RelList<u64>) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mis_list.as_slice_in(mis_bytes))).is_err());
+
+        // RelBox::get_in rejects OOB and misaligned targets.
+        let rel_box: &RelBox<u64> = unsafe { &*(raw_bytes.as_ptr() as *const RelBox<u64>) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rel_box.get_in(raw_bytes))).is_err());
+        let mis_box: &RelBox<u64> = unsafe { &*(mis_bytes.as_ptr() as *const RelBox<u64>) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mis_box.get_in(mis_bytes))).is_err());
     }
 }

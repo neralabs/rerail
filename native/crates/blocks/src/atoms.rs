@@ -1388,4 +1388,177 @@ mod tests {
         }));
         assert!(r.is_err(), "OOB atom end must panic cleanly");
     }
+
+    #[cfg(all(not(feature = "trust-mapped"), any(target_os = "macos", target_os = "linux", windows)))]
+    #[test]
+    fn device_delta_ukl_hardening_survives_full_tables() {
+        if rerail_gpu::shared::get().is_none() {
+            eprintln!("no GPU device: skipping device_delta_ukl_hardening_survives_full_tables");
+            return;
+        }
+        use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
+
+        const DELTA_GPU_PRELUDE: &str = r#"
+typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uint32_t ps; uint32_t pad; } PhaseP;
+UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
+typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
+UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
+typedef struct GuardP { uint32_t ctl; uint32_t n; uint32_t negated; uint32_t w; uint32_t w0; uint32_t w1; uint32_t w2; uint32_t w3; uint32_t w4; uint32_t w5; uint32_t w6; uint32_t w7; } GuardP;
+UKL_REFLECT_STRUCT(GuardP, ctl, n, negated, w, w0, w1, w2, w3, w4, w5, w6, w7)
+"#;
+
+        const DELTA_GPU_HARDEN_KERNEL: &str = r#"
+#include <ukl/delta/atoms.h>
+#include <ukl/delta/cache.h>
+#include <ukl/delta/runs.h>
+#include <ukl/delta/trace.h>
+
+typedef struct DeltaHardenArgs {
+    uint32_t n;
+} DeltaHardenArgs;
+UKL_REFLECT_STRUCT(DeltaHardenArgs, n)
+
+UKL_DEFINE_KERNEL(hardening_tests, delta_harden_tables,
+                  ARGS,     DeltaHardenArgs, args, ,
+                  RWBUFFER, uint8_t,  atoms_blk, "[atoms_bytes]",
+                  RWBUFFER, uint8_t,  cache_blk, "[cache_bytes]",
+                  RWBUFFER, uint8_t,  runs_blk,  "[runs_bytes]",
+                  RWBUFFER, uint32_t, out,       "[n * 4]",
+                  GID0,     uint32_t, i,         )
+{
+    if (i >= args.n)
+        return;
+    Atoms a = atoms_of(atoms_blk);
+    Text empty_txt;
+    empty_txt.s = atoms_blk;
+    empty_txt.at = 0u;
+    empty_txt.end = 0u;
+    empty_txt.esc = false;
+    // 1. Full atoms hash table: `atoms_find` and `atoms_place` must terminate in <= mask+1 steps (no GPU hang).
+    uint32_t aid = atoms_find(a, empty_txt, 0x123456789abcdef0ull + (uint64_t)i);
+    atoms_place(a, i, 0xfeedfacecafebeefull + (uint64_t)i);
+
+    // 2. Full cache hash table: `cache_find` must terminate in <= slots steps (no GPU hang).
+    uint32_t cols[4] = {0u, 1u, 2u, 3u};
+    uint32_t cid = cache_find(cache_blk, i + 1u, 1u, cols);
+
+    // 3. Full runs hash table: `runs_index` and `delta_net_of` must terminate in <= mask+1 steps (no GPU hang).
+    if (i == 0u) {
+        runs_index(runs_blk, 0u, 1);
+    }
+    Layer dl;
+    dl.rows = runs_blk;
+    dl.parts = runs_blk;
+    dl.gone = runs_blk;
+    dl.order = runs_blk;
+    dl.enc = (CBlk)0;
+    dl.encoding = ENC_OPEN;
+    dl.start = 0u;
+    dl.end = 2u;
+    dl.below = NONE;
+    dl.arity = 1u;
+    dl.pcol = NONE;
+    dl.delta = true;
+    dl.work = (CLIF_BLOCK_SPACE uint32_t*)0;
+    int32_t net = delta_net_of(dl, dl, 0u);
+
+    out[4u * i + 0u] = aid;
+    out[4u * i + 1u] = cid;
+    out[4u * i + 2u] = (uint32_t)net;
+    out[4u * i + 3u] = 1u;
+}
+"#;
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct DeltaHardenArgs {
+            n: u32,
+        }
+        rerail_gpu::pod_struct!(DeltaHardenArgs { n });
+
+        let shared = rerail_gpu::shared::get().expect("a GPU device");
+        let full_src = format!(
+            "#include <ukl/backend.h>\n{}{DELTA_GPU_PRELUDE}{DELTA_GPU_HARDEN_KERNEL}",
+            crate::gens::DESC_READS
+        );
+        let program = rerail_gpu::kernels::program("delta_harden_tables.uglykl", Box::leak(full_src.into_boxed_str()))
+            .unwrap_or_else(|e| panic!("compile DELTA_GPU_HARDEN_KERNEL: {e}"));
+
+        // 1. Build valid Atoms block, then fill EVERY slot in its hash table with a non-zero dummy entry.
+        let mut aw = AtomsW::anon(0, 16, 1024);
+        aw.append("alpha", h("alpha")).unwrap();
+        let slots = (aw.raw.mask + 1) as usize;
+        for s in 0..slots {
+            unsafe { (*aw.raw.table.add(s)).store(0xdead_beef_0000_9999, Release) };
+        }
+        let atoms_bytes = aw.block.extent_bytes()[..aw.block.used()].to_vec();
+
+        // 2. Build a Cache block whose index (`CACHE_INDEX_AT = 360`) at offset 512 has 16 slots,
+        //    ALL filled with non-zero offsets pointing to a non-matching entry at offset 64.
+        let mut cache_bytes = vec![0u8; 4096];
+        let ix_at = 512usize;
+        cache_bytes[360..368].copy_from_slice(&(ix_at as u64).to_le_bytes()); // CACHE_INDEX_AT
+        cache_bytes[ix_at..ix_at + 4].copy_from_slice(&0u32.to_le_bytes()); // layer
+        cache_bytes[ix_at + 4..ix_at + 8].copy_from_slice(&5u32.to_le_bytes()); // CACHE_INDEX_COLS
+        cache_bytes[ix_at + 24..ix_at + 28].copy_from_slice(&16u32.to_le_bytes()); // n = 16 slots
+        for k in 0..16usize {
+            let slot_at = ix_at + 32 + 4 * k;
+            cache_bytes[slot_at..slot_at + 4].copy_from_slice(&64u32.to_le_bytes());
+        }
+        cache_bytes[64..68].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes()); // non-matching layer at entry 64
+
+        // 3. Build a valid Runs block, then fill EVERY slot of `keys_at` with `1` (full hash table).
+        let mut runs_bytes = vec![0u8; 4096];
+        let mut types = [0u8; crate::layer::MAX_COLS];
+        types[0] = 1;
+        let shape = crate::layer::ShapeW {
+            arity: 1,
+            partition: crate::layer::NONE,
+            levels: 0,
+            encoding: 0,
+            placement: 0,
+            retention: 0,
+            nidx: 0,
+            pad: 0,
+            types,
+            order: [0; crate::layer::MAX_COLS],
+            indexes: [crate::layer::IndexW { kind: 0, ncols: 0, cols: [0; crate::layer::MAX_KEY] }; crate::layer::MAX_IX],
+        };
+        crate::layer::init_runs(&mut runs_bytes, &shape, 4);
+        let first = crate::layer::runs_claim_in(&mut runs_bytes, 2).unwrap();
+        crate::layer::runs_set_in(&mut runs_bytes, first, &[100], 1);
+        crate::layer::runs_set_in(&mut runs_bytes, first + 1, &[200], 1);
+        let head: crate::layer::RunsHead = crate::gens::word(&runs_bytes, crate::gens::BODY_AT);
+        let rslots = (head.mask + 1) as usize;
+        let keys_at = head.keys_at as usize;
+        for s in 0..rslots {
+            // Point every slot at row 1 (`200`), while GPU thread 0 tries to index row 0 (`100`) -> never matches!
+            runs_bytes[keys_at + 4 * s..keys_at + 4 * s + 4].copy_from_slice(&2u32.to_le_bytes());
+        }
+
+        let n = 32u32;
+        let atoms_buf = buffer_of(&atoms_bytes).unwrap();
+        let cache_buf = buffer_of(&cache_bytes).unwrap();
+        let runs_buf = buffer_of(&runs_bytes).unwrap();
+        let out_buf = alloc::<u32>(n as usize * 4).unwrap();
+        let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+        let started = std::time::Instant::now();
+        launch(&q, program.function("delta_harden_tables").unwrap())
+            .value("args", &DeltaHardenArgs { n })
+            .buffer("atoms_blk", &atoms_buf)
+            .buffer("cache_blk", &cache_buf)
+            .buffer("runs_blk", &runs_buf)
+            .buffer("out", &out_buf)
+            .run(&[1], &[32])
+            .unwrap_or_else(|e| panic!("delta_harden_tables GPU launch failed: {e}"));
+        q.flush().await_().unwrap_or_else(|e| panic!("delta_harden_tables GPU await failed: {e}"));
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs_f64() < 2.0, "delta_harden_tables took {elapsed:?} (GPU hang!)");
+        let out: Vec<u32> = read(&out_buf, n as usize * 4);
+        for i in 0..n as usize {
+            assert_eq!(out[4 * i], u32::MAX, "full atoms table must return NONE");
+            assert_eq!(out[4 * i + 1], u32::MAX, "full cache table must return NONE");
+            assert_eq!(out[4 * i + 2], 0, "full runs table delta_net_of must return 0");
+            assert_eq!(out[4 * i + 3], 1, "GPU thread {i} must complete");
+        }
+    }
 }

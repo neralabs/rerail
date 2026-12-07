@@ -24,12 +24,12 @@ pub unsafe fn consolidate_count_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "consolidate_count: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 103936);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 104448);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		icc5df0ed57a1518d(cx);
+		i5b2f8ed32c22f22d(cx);
 	}
 }

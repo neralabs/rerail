@@ -23,12 +23,12 @@ pub unsafe fn intern_hash_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "intern_hash: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 84480);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 84992);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
 		{ let p = (argv.wrapping_add(4).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1536 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(7).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2304 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(8).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2560 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(12).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3584 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(14).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4096 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(15).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4352 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(16).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4608 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(18).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5120 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(22).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6144 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(26).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7168 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(3, 768, 24, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ic2b0282ed810d7d7(cx);
+		i245b0c5338eb55cb(cx);
 	}
 }

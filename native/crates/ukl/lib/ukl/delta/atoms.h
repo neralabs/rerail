@@ -3,6 +3,9 @@
 // of its table is a hash's high half, then the id plus one (0: empty), probed linearly. One writer appends; a reader
 // trusts only the count it reads.
 #pragma once
+#ifndef RERAIL_TRUST_MAPPED
+#define RERAIL_TRUST_MAPPED 0
+#endif
 #include <ukl/delta/text.h>
 #include <ukl/reads/relation.h>
 
@@ -46,6 +49,9 @@ UKL_INLINE uint32_t atoms_end(Atoms a, uint32_t i) { return U32(a.b, atoms_span(
 // Whether atom `i` (from its first) is the text's value.
 UKL_INLINE bool atom_is(Atoms a, uint32_t i, Text x) {
     uint32_t s = atoms_span(a, ATOMS_STRINGS_AT, 1u), k = i == 0u ? 0u : atoms_end(a, i - 1u), end = atoms_end(a, i);
+#if !RERAIL_TRUST_MAPPED
+    if (end < k) return false;
+#endif
     uint32_t at = x.at, u, n;
     while ((n = text_next(x, &at, &u)) != 0u && n != TEXT_BAD)
         for (uint32_t j = 0u; j < n; j++, k++)
@@ -57,18 +63,36 @@ UKL_INLINE bool atom_is(Atoms a, uint32_t i, Text x) {
 UKL_INLINE uint32_t atoms_find(Atoms a, Text x, uint64_t h) {
     uint32_t first = atoms_word(a, ATOMS_FIRST_AT), end = first + atoms_word(a, ATOMS_COUNT_AT), mask = atoms_word(a, ATOMS_MASK_AT);
     uint32_t table = atoms_span(a, ATOMS_TABLE_AT, 8u), tag = (uint32_t)(h >> 32);
+#if !RERAIL_TRUST_MAPPED
+    uint64_t limit = (uint64_t)mask + 1ull;
+    for (uint64_t step = 0ull, i = (uint32_t)h & mask; step < limit; step++, i = (i + 1u) & mask) {
+#else
     for (uint32_t i = (uint32_t)h & mask;; i = (i + 1u) & mask) {
-        uint32_t v = U32(a.b, table + 8u * i);
+#endif
+        uint32_t v = U32(a.b, table + 8u * (uint32_t)i);
         if (v == 0u) return NONE;
         uint32_t id = v - 1u;
-        if (U32(a.b, table + 8u * i + 4u) == tag && id >= first && id < end && atom_is(a, id - first, x)) return id;
+        if (U32(a.b, table + 8u * (uint32_t)i + 4u) == tag && id >= first && id < end && atom_is(a, id - first, x)) return id;
     }
+#if !RERAIL_TRUST_MAPPED
+    return NONE;
+#endif
 }
 
 // Atom `n`'s hash `h` placed in the table (`h & mask` probed on), id `id`.
 UKL_INLINE void atoms_place(Atoms a, uint32_t id, uint64_t h) {
     uint32_t table = atoms_span(a, ATOMS_TABLE_AT, 8u), mask = atoms_word(a, ATOMS_MASK_AT), i = (uint32_t)h & mask;
+#if !RERAIL_TRUST_MAPPED
+    uint64_t limit = (uint64_t)mask + 1ull;
+    uint64_t step = 0ull;
+    while (U32(a.b, table + 8u * i) != 0u) {
+        step++;
+        if (step >= limit) return;
+        i = (i + 1u) & mask;
+    }
+#else
     while (U32(a.b, table + 8u * i) != 0u) i = (i + 1u) & mask;
+#endif
     U32(a.b, table + 8u * i + 4u) = (uint32_t)(h >> 32);
     U32(a.b, table + 8u * i) = id + 1u;
 }

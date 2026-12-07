@@ -122,13 +122,21 @@ UKL_INLINE int32_t delta_net_of(Layer d, Layer own, uint32_t id) {
     h = clif_rel_key_mix((CLIF_BLOCK_SPACE const uint8_t*)0, 0u, h, 0x5eedu);
     UKL_GLOBAL uint32_t* keys = runs_keys(d.rows);
     uint32_t mask = U32(d.rows, RUNS_MASK_AT);
+#if !RERAIL_TRUST_MAPPED
+    uint64_t limit = (uint64_t)mask + 1ull;
+    for (uint64_t step = 0ull, s = (uint32_t)h & mask; step < limit; step++, s = (s + 1u) & mask) {
+#else
     for (uint32_t s = (uint32_t)h & mask;; s = (s + 1u) & mask) {
-        uint32_t key = ukl_atomic_load(keys + s);
+#endif
+        uint32_t key = ukl_atomic_load(keys + (uint32_t)s);
         if (key == 0u) return 0;
         bool same = true;
         for (uint32_t c = 0u; c < own.arity && same; c++) same = runs_get(d.rows, key - 1u, c) == layer_get(own, id, c);
-        if (same) return runs_net_at(d.rows, s);
+        if (same) return runs_net_at(d.rows, (uint32_t)s);
     }
+#if !RERAIL_TRUST_MAPPED
+    return 0;
+#endif
 }
 
 // Partition `p`'s entry in the layer's `parts`, or NONE when the layer did not change it.
@@ -148,8 +156,14 @@ UKL_INLINE Span layer_part_rows(Layer l, int64_t p) {
     if (l.pcol == NONE || l.delta) return s;
     uint32_t e = layer_part(l, p);
     if (e == NONE) { s.hi = s.lo; return s; }
-    s.lo = l.start + (uint32_t)rel_get(l.parts, e, 4u);
-    s.hi = s.lo + (uint32_t)rel_get(l.parts, e, 2u);
+    uint64_t lo64 = (uint64_t)l.start + (uint64_t)(uint32_t)rel_get(l.parts, e, 4u);
+    uint64_t hi64 = lo64 + (uint64_t)(uint32_t)rel_get(l.parts, e, 2u);
+#if !RERAIL_TRUST_MAPPED
+    if (lo64 > (uint64_t)l.end) lo64 = (uint64_t)l.end;
+    if (hi64 > (uint64_t)l.end) hi64 = (uint64_t)l.end;
+#endif
+    s.lo = (uint32_t)lo64;
+    s.hi = (uint32_t)hi64;
     return s;
 }
 
@@ -157,14 +171,19 @@ UKL_INLINE Span layer_part_rows(Layer l, int64_t p) {
 UKL_INLINE bool layer_kills(Layer l, int64_t p, uint32_t id) {
     uint32_t e = layer_part(l, p);
     if (e == NONE) return false;
-    uint32_t at = rel_start(l.gone) + (uint32_t)rel_get(l.parts, e, 5u), n = (uint32_t)rel_get(l.parts, e, 3u);
-    uint32_t lo = at, hi = at + n;
+    uint32_t g_start = rel_start(l.gone), g_end = rel_end(l.gone);
+    uint64_t at64 = (uint64_t)g_start + (uint64_t)(uint32_t)rel_get(l.parts, e, 5u);
+    uint64_t hi64 = at64 + (uint64_t)(uint32_t)rel_get(l.parts, e, 3u);
+#if !RERAIL_TRUST_MAPPED
+    if (at64 > (uint64_t)g_end || hi64 > (uint64_t)g_end) return false;
+#endif
+    uint32_t lo = (uint32_t)at64, hi = (uint32_t)hi64, end = hi;
     while (lo < hi) {
         uint32_t m = lo + ((hi - lo) >> 1);
         delta_touch(l.work, 1u);
         if ((uint32_t)rel_get(l.gone, m, 1u) < id) lo = m + 1u; else hi = m;
     }
-    return lo < at + n && (uint32_t)rel_get(l.gone, lo, 1u) == id;
+    return lo < end && (uint32_t)rel_get(l.gone, lo, 1u) == id;
 }
 
 // Whether member `a`, above `own`, kills `own`'s row `id` of partition `p`: a layer by its kills, a delta by its
@@ -208,7 +227,7 @@ UKL_INLINE uint32_t state_end(DT t, uint32_t head) { return head == NONE ? 0u : 
 
 // The layer that holds own row `id`: its block, or NONE.
 UKL_INLINE uint32_t state_owner(DT t, uint32_t head, uint32_t id) {
-    for (uint32_t k = head; k != NONE;) {
+    for (uint32_t k = head, step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         Layer l = layer_of(t, k);
         if (id >= l.start) return id < l.end ? k : NONE;
         k = l.below;
@@ -229,7 +248,7 @@ UKL_SHARED int64_t state_get(DT t, uint32_t head, uint32_t id, uint32_t c) {
 UKL_INLINE bool own_live(DT t, uint32_t head, uint32_t own, Layer l, uint32_t id) {
     if (!own_alive(l, id)) return false;
     int64_t p = layer_part_of(l, id);
-    for (uint32_t k = head; k != own;) {
+    for (uint32_t k = head, step = 0u; k != own && k != NONE && step < MAX_LAYERS; step++) {
         Layer a = layer_of(t, k);
         if (member_kills(a, l, p, id)) return false;
         k = a.below;
@@ -279,7 +298,7 @@ typedef struct Probe {
     // `ranged`: the key's columns a `PROBE_RANGE` lies in (past them, the range ends); `ids`: a `PROBE_LISTED`'s
     // order's ids, in its layer's rows, or a `PROBE_PERM`'s positions (`PIndex::perm`), in its encoded form; `x`: a
     // bucket's entry.
-    uint32_t n, head, own, next, kind, x, i, end, ranged, ids;
+    uint32_t n, head, own, next, kind, x, i, end, ranged, ids, depth;
     // A delta's key index: where its places' nexts lie (`PROBE_KEYED`: `i` its next place plus one).
     uint64_t kn;
     // A column and an inclusive range a layer's run is narrowed to (`probe_within`; NONE: none).
@@ -300,6 +319,7 @@ UKL_INLINE Probe probe_none(DT t, uint32_t head) {
     p.end = 0u;
     p.ranged = 0u;
     p.ids = 0u;
+    p.depth = MAX_LAYERS;
     p.kn = 0u;
     p.lc = NONE;
     p.lo = 0;
@@ -403,7 +423,7 @@ UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
         hi = hi64 < (uint64_t)n ? (uint32_t)hi64 : n;
     }
     uint32_t printed = U32(ix, INDEX_NCOLS_AT), np = span_len(r, base + INDEX_PRINTS_AT);
-    if (np != 0u && p->n >= printed) {
+    if (np != 0u && hi <= np && p->n >= printed) {
         uint64_t h = ORDER_PRINT_SEED;
         for (uint32_t t = 0u; t < printed; t++) h = (h ^ (uint64_t)probe_val(p, t)) * ORDER_PRINT_MUL;
         uint32_t pa = span_at(r, base + INDEX_PRINTS_AT, 1u), pr = (uint32_t)(h >> 56), s = hi;
@@ -523,7 +543,11 @@ UKL_LARGE bool probe_open_within(UKL_PRIVATE Probe* p, Layer l) {
 // key's columns rules it out (`blocks::bloom`: the key's value, or its digest for several, hashed).
 UKL_INLINE bool probe_may(UKL_PRIVATE const Probe* p, uint32_t k) {
     CBlk b = blk(p->t, k), sh = b + LAYER_SHAPE_AT;
-    for (uint32_t x = 0u, nx = U32(sh, SHAPE_NIDX_AT); x < nx; x++) {
+    uint32_t nx = U32(sh, SHAPE_NIDX_AT);
+#if !RERAIL_TRUST_MAPPED
+    if (nx > MAX_IX) nx = MAX_IX;
+#endif
+    for (uint32_t x = 0u; x < nx; x++) {
         uint32_t at = SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES, nk = U32(sh, at + 4u);
         uint64_t desc = U64(b, LAYER_BLOOMS_AT + 8u * x);
         bool same = (U32(sh, at) & IX_BLOOM) != 0u && nk == p->n && desc != 0u;
@@ -559,7 +583,8 @@ UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
         p->kind = PROBE_KEYED;
         p->kn = delta_key_next_at(kix, mask);
         p->i = U32(l.rows, kix + 4ul * (uint64_t)delta_key_slot(probe_val(p, 0u), mask));
-        p->end = 0u;
+        // Bound `key_next` chain traversal to `cap` steps so a cyclic chain cannot hang a GPU thread.
+        p->end = U32(l.rows, RUNS_CAP_AT);
         return;
     }
     if (p->n != 0u && !probe_may(p, k)) {
@@ -621,6 +646,10 @@ UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
 UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
     for (;;) {
         while (p->kind == PROBE_KEYED && p->i != 0u) {
+#if !RERAIL_TRUST_MAPPED
+            if (p->end == 0u) { p->i = 0u; break; }
+            p->end--;
+#endif
             uint32_t k = p->i - 1u, id = p->l.start + k;
             p->i = U32(p->l.rows, p->kn + 4ul * (uint64_t)k);
             // Walked: each live row of the key (`Probe`'s twin: a version killed above is read, not walked). A key
@@ -647,6 +676,10 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             delta_unfold(p->l.work, 1u);
         }
         if (p->next == NONE) return NONE;
+#if !RERAIL_TRUST_MAPPED
+        if (p->depth == 0u) { p->next = NONE; return NONE; }
+        p->depth--;
+#endif
         probe_open(p, p->next);
     }
 }
@@ -659,7 +692,7 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
 // its pairs. Candidates not live are the bound's slack.
 UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
     uint32_t total = 0u;
-    for (uint32_t k = p->head; k != NONE;) {
+    for (uint32_t k = p->head, lstep = 0u; k != NONE && lstep < MAX_LAYERS; lstep++) {
         Layer l = layer_of(p->t, k);
         uint32_t id = k, len = l.end - l.start;
         k = l.below;
@@ -668,9 +701,11 @@ UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
         if (l.delta) {
             uint64_t kix = p->n != 0u ? U64(l.rows, RUNS_KIX_AT + 8u * probe_col(p, 0u)) : 0u;
             if (kix == 0u) { total += len; continue; }
-            uint32_t mask = U32(l.rows, RUNS_MASK_AT);
+            uint32_t mask = U32(l.rows, RUNS_MASK_AT), cap = U32(l.rows, RUNS_CAP_AT);
             uint64_t kn = delta_key_next_at(kix, mask);
-            for (uint32_t y = U32(l.rows, kix + 4ul * (uint64_t)delta_key_slot(probe_val(p, 0u), mask)); y != 0u; y = U32(l.rows, kn + 4ul * (uint64_t)(y - 1u)))
+            for (uint32_t y = U32(l.rows, kix + 4ul * (uint64_t)delta_key_slot(probe_val(p, 0u), mask)), ystep = 0u;
+                 y != 0u && ystep < cap;
+                 y = U32(l.rows, kn + 4ul * (uint64_t)(y - 1u)), ystep++)
                 if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0 && !probe_outside(p, l, l.start + y - 1u)) total++;
             continue;
         }
