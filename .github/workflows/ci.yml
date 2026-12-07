@@ -76,7 +76,8 @@ concurrency:
 #
 # The Release pull request (changeset-release/main, from release-pr.yml) changes versions (the packs', and core's in
 # package.json), changelogs and package-lock.json, and is rewritten on every push to main. CI skips ordinary test
-# selection and the package build but runs the Linux pack tests that cover the private pack and fixture packs.
+# selection and the package build but runs the Linux tests that check pack core ranges, including the private pack
+# and fixture packs. The job selects tests by the checks they import.
 # release-packs.yml validates and packs the published packs, and release.yml builds and smokes core again on its tag.
 # The changes job identifies the Release pull request once (`release-pr`); jobs use that output.
 
@@ -1370,8 +1371,10 @@ jobs:
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
         run: |
-          shopt -s failglob
-          npm test -- test/engine/catalog/{packs-rerail,rerail-rules}/*.test.ts
+          selected=$(node scripts/check/ci/release-pack-tests.mjs)
+          mapfile -t tests <<< "$selected"
+          printf '%s\n' "${tests[@]}"
+          npm test -- "${tests[@]}"
 
   # Every shard reads every pack's test data (packs.test.ts, complexity-rules.test.ts and the native tests share them),
   # restored from what the test-data job saved. Runs the test files select-tests chose (all of them, or `unit-tests`),

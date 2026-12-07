@@ -1069,8 +1069,11 @@ Core's `v*` release (`release.yml`) is separate.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
-- CI skips ordinary unit test selection but runs the Linux pack tests that cover the private Rerail pack and the
-  fixture packs. `release-packs.yml` validates and packs the published packs, and `main` runs the full suite after merge.
+- CI skips ordinary unit test selection but runs the Linux tests that check pack core ranges, including the private
+  Rerail pack and the fixture packs. A new test under `test/` joins the check when it uses a named import of
+  `validatePack`, a `*RangeFailure` check, `admitsRefusingCore`, or the shared `describePacks` helper from the modules
+  named in `scripts/check/ci/release-pack-tests.mjs`. `release-packs.yml` validates and packs the published packs,
+  and `main` runs the full suite after merge.
 
 </details>
 
