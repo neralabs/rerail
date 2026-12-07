@@ -257,22 +257,32 @@ function pathNamer(ts, root) {
   };
 }
 
+/**
+ * The most entry points one esbuild build takes. A build holds every entry's bundled output in memory until it ends
+ * (`write: false`): the repository's 647 test files in one build took 8.2 GB in esbuild's process. On a Windows runner
+ * (16 GB) with its unit tests running beside it, esbuild's process ended without a word, "The service was stopped",
+ * as esbuild's process does when memory runs out (esbuild#320). In builds of 64 it took 1.6 GB, the selection 1 s more.
+ */
+const ENTRIES_PER_BUILD = 64;
+
 /** Bundles `pending` and records each one's import closure in `imports`: esbuild's inputs for it, or itself alone. */
 async function bundle(build, root, pending, imports) {
-  const { metafile } = await build({
-    absWorkingDir: root,
-    entryPoints: pending,
-    bundle: true,
-    packages: "external",
-    platform: "node",
-    format: "esm",
-    metafile: true,
-    write: false,
-    outdir: "out",
-    logLevel: "silent",
-  });
-  for (const output of Object.values(metafile.outputs)) {
-    if (output.entryPoint !== undefined) imports.set(output.entryPoint, new Set(Object.keys(output.inputs)));
+  for (let at = 0; at < pending.length; at += ENTRIES_PER_BUILD) {
+    const { metafile } = await build({
+      absWorkingDir: root,
+      entryPoints: pending.slice(at, at + ENTRIES_PER_BUILD),
+      bundle: true,
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      metafile: true,
+      write: false,
+      outdir: "out",
+      logLevel: "silent",
+    });
+    for (const output of Object.values(metafile.outputs)) {
+      if (output.entryPoint !== undefined) imports.set(output.entryPoint, new Set(Object.keys(output.inputs)));
+    }
   }
   for (const file of pending) if (!imports.has(file)) imports.set(file, new Set([file]));
 }
