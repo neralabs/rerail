@@ -777,6 +777,55 @@ impl Directory {
         BlockId(self.entries.len() as u32 - 1)
     }
 
+    /// Adopts an existing open block (e.g., a main-engine `PlanBlock`, `LocalRel`, or `LocalOrderBlock`) into the
+    /// directory with zero copies and without modifying its bytes, returning its `BlockId`.
+    ///
+    /// Unlike `make`, an adopted block does not reserve a `REFS_AT` table; `Directory::reach` follows only explicit
+    /// `refer` edges, so operations may read and write the block's full layout in place through the descriptor table.
+    pub fn adopt_open(&mut self, b: Arc<Block>) -> BlockId {
+        self.sweep();
+        let body = b.used().saturating_sub(BODY_AT);
+        let weak = Arc::downgrade(&b);
+        self.entries.push(Entry {
+            own: Own::Open(b),
+            placed: RefCell::new(None),
+            whole: RefCell::new(None),
+            held: Vec::new(),
+            sealed: Cell::new(0),
+            used: Cell::new(None),
+            begun: Cell::new(false),
+            weak,
+            body,
+            file: None,
+            cap: Cell::new(0),
+            noted: Cell::new(0),
+        });
+        BlockId(self.entries.len() as u32 - 1)
+    }
+
+    /// Adopts an existing frozen block (e.g., a main-engine `HeldRel` or `Slab`) into the directory with zero copies,
+    /// returning its `BlockId`.
+    pub fn adopt_frozen(&mut self, f: Frozen) -> BlockId {
+        self.sweep();
+        let body = f.arc().used().saturating_sub(BODY_AT);
+        let weak = Arc::downgrade(f.arc());
+        self.entries.push(Entry {
+            own: Own::Frozen(f),
+            placed: RefCell::new(None),
+            whole: RefCell::new(None),
+            held: Vec::new(),
+            sealed: Cell::new(0),
+            used: Cell::new(None),
+            begun: Cell::new(false),
+            weak,
+            body,
+            file: None,
+            cap: Cell::new(0),
+            noted: Cell::new(0),
+        });
+        BlockId(self.entries.len() as u32 - 1)
+    }
+
     /// Block `id`'s body grown to `body` bytes, within its reservation, handed over as it lies: a runs block's,
     /// whose writer lays its arrays over the room the reservation gives (`runs_cap`), so that its freeze keeps them.
     pub fn grow_body(&mut self, id: BlockId, body: usize) -> Result<(), String> {

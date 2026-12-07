@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rerail_exec::cones::{ConeGraph, FusedCone, StratumNode};
 use rerail_exec::gpu_plan::{
     ATOM_FLAG_NEG, COL_NO_VAR, GPU_PLAN_MAX_ATOMS, JoinAtomDesc, LIT_FILTER, LIT_NEG, LIT_POS, NO_VAR,
-    PlanBatchBlock, PlanBlock, PlanColStat, PlanLitDesc, PlanRelStat, RelPlanStats, plan_batch_dp, plan_block_cpu,
+    PlanBatchBlock, PlanBlock, PlanColStat, PlanLitDesc, PlanRelStat, RelPlanStats,
 };
 use rerail_exec::pipeline::{JitRegistry, NoJit, PlanOpDesc};
 
@@ -469,12 +469,12 @@ pub(super) fn build_body_plan_block(
     Some((pb, atom_lits, filter_lits))
 }
 
-/// Plans join order for rule [`Body`] directly on GPU via [`rerail_class_exec::gpu_plan::plan_block_gpu`] over a
-/// shared [`PlanBlock`] (falling back to bit-exact [`plan_block_cpu`] when no GPU is present), eagerly interleaving
-/// pure filter literals as soon as their variables become bound!
+/// Plans join order for rule [`Body`] via the unified [`rerail_class_exec::gpu_plan::plan_block`] operation over a
+/// shared [`PlanBlock`] (CPU vs. GPU abstracted by `OpsRuntime`), eagerly interleaving pure filter literals as soon as
+/// their variables become bound.
 pub(super) fn plan_body_gpu(model: &Model, b: &Body<'_>, first: Option<usize>) -> Option<Vec<Step>> {
     let (pb, atom_lits, filter_lits) = build_body_plan_block(model, b, first)?;
-    let res = rerail_class_exec::gpu_plan::plan_block_gpu(&pb).unwrap_or_else(|_| plan_block_cpu(&pb));
+    let res = rerail_class_exec::gpu_plan::plan_block(&pb).ok()?;
     let n = res.n_order as usize;
     if n != atom_lits.len() {
         return None;
@@ -765,34 +765,8 @@ pub(super) fn plan_stratum_gpu(
         && !gpu_disabled()
         && (dp_work >= 65_536 || (!flat_nodes.is_empty() && dp_work >= 4_096)))
         || gpu_plan_force();
-    let planned = if use_gpu {
-        rerail_class_exec::gpu_plan::plan_batch_gpu(&batch, &flat_nodes, flat_roots).unwrap_or_else(|_| {
-            let mut memo = rerail_exec::gpu_plan::StepMemo::new();
-            plan_batch_dp(&batch, Some(&mut memo), |f| {
-                if flat_nodes.is_empty() {
-                    0.0
-                } else {
-                    let k = rerail_exec::gpu_plan::StepKey::from_features(
-                        f,
-                        rerail_exec::gpu_plan::StepSharedBuckets { seed: f.seed, steps: f.steps },
-                    );
-                    rerail_exec::gpu_plan::eval_flat_forest(&flat_nodes, flat_roots, &k.0)
-                }
-            })
-        })
-    } else {
-        let mut memo = rerail_exec::gpu_plan::StepMemo::new();
-        plan_batch_dp(&batch, Some(&mut memo), |f| {
-            if flat_nodes.is_empty() {
-                0.0
-            } else {
-                let k = rerail_exec::gpu_plan::StepKey::from_features(
-                    f,
-                    rerail_exec::gpu_plan::StepSharedBuckets { seed: f.seed, steps: f.steps },
-                );
-                rerail_exec::gpu_plan::eval_flat_forest(&flat_nodes, flat_roots, &k.0)
-            }
-        })
+    let Ok(planned) = rerail_class_exec::gpu_plan::plan_batch(&batch, &flat_nodes, flat_roots, use_gpu) else {
+        return out;
     };
     for ((line_idx, lit_map), res) in encoded.into_iter().zip(planned) {
         let m = res.lit_count as usize;
