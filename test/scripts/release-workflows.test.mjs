@@ -176,6 +176,15 @@ describe("release.yml", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
+
+  it("builds every engine fresh: package.yml reuses ci.yml's engines only when its caller asks, and release.yml never does", () => {
+    const input = workflow("package.yml").on.workflow_call.inputs["reuse-engines"];
+    expect(input).toMatchObject({ type: "boolean", default: false });
+    const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
+    expect(calls.length).toBeGreaterThan(0);
+    // Only an absent input or a literal false: an expression could turn true on some run.
+    for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
+  });
 });
 
 describe("release-packs.yml", () => {

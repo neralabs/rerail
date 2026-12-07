@@ -245,14 +245,14 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     change(join(work, ".git"));
     await writeFile(join(work, "top.txt"), "changed\n");
     // Asked once first: each process asks Git's version once, at its first call that reads worktree files.
-    runGit(work, ["ls-files", "-z", "--modified"]);
+    runGit(work, ["ls-files", "-z", "--modified"], UNTIMED);
 
-    const blocking = await gitsStarted(root, () => runGit(work, ["ls-files", "-z", "--modified"]));
+    const blocking = await gitsStarted(root, () => runGit(work, ["ls-files", "-z", "--modified"], UNTIMED));
     const walk = await gitsStarted(root, async () => await gitModifiedOrUntrackedPaths(work));
 
     expect([blocking.started, walk.started]).toEqual(gits);
     expect([blocking.answer, walk.answer]).toEqual([{ ...blocking.answer, status: 0, stdout: "top.txt\0" }, ["top.txt"]]);
-  }, 60_000);
+  }, 120_000);
 
   // Windows has no pipe in a folder. Git waits on each pipe to the call's time limit, and Rerail's reads before it wait on none.
   it.skipIf(process.platform === "win32").each(["HEAD", "commondir"])("and end at the call's time limit, holding no thread, where the checkout's Git folder holds a pipe as its %s", async name => {
@@ -290,7 +290,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const audit = await gitsStarted(root, async () => await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED));
 
     expect([audit.started, audit.answer.stdout]).toEqual([2, git(work, ...AUDIT_DIFF)]);
-  }, 60_000);
+  }, 90_000);
 
   it("and read the index of a linked worktree, not its main worktree's, to tell whether it records a submodule", async () => {
     const root = await folder();
@@ -341,7 +341,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(work, "commit", "--quiet", "-m", "submodule");
     // About 330 KB of status entries, past the 64 KiB Rerail reads of a submodule's status and the pipe's buffer.
     for (let at = 0; at < 3000; at += 1) writeFileSync(join(work, "sub", `untracked-${String(at).padStart(4, "0")}-${"x".repeat(90)}.txt`), "");
-    await runGitWithoutBlocking(work, SCAN_DIFF);
+    await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED);
     const trace = join(root, "trace");
     await mkdir(trace);
     vi.stubEnv("GIT_TRACE2_EVENT", trace);

@@ -725,9 +725,8 @@ jobs:
   # marker named by the hash of the engine's inputs (scripts/check/ci/engine-inputs.mjs), and a run whose inputs a
   # trusted earlier run passed (main's, or this branch's last push: scripts/check/ci/trusted-artifact.mjs) skips every
   # step after the lookup: a change that leaves the hash as it was, such as data under packs/ or fixtures/ the engine
-  # does not embed, finishes in seconds. The hash leaves out this job's own steps (the wasi-sdk and the cargo
-  # commands): a change to them must bump the marker's version (`rust-wasm-checked-v1-`), or a later run skips on a
-  # check the old steps passed.
+  # does not embed, finishes in seconds. The marker's name also hashes this job's own lines, comments and blank lines
+  # aside (the wasi-sdk, the target and the cargo commands among them), so any change to its steps checks again.
   rust-wasm:
     name: Rust engine (browser build)
     needs: changes
@@ -765,7 +764,11 @@ jobs:
           REF: ${{ env.WARM_REF }}
           OWN: ${{ github.head_ref || github.ref_name }}
         run: |
-          name="rust-wasm-checked-v1-$(node scripts/check/ci/engine-inputs.mjs)"
+          block="$(awk '/^  rust-wasm:/ { f = 1; print; next } f && /^  [A-Za-z0-9_-]+:/ { exit } f' \
+            .github/workflows/ci.yml | grep -Ev '^[[:space:]]*(#|$)')" || true
+          if [ -z "$block" ]; then echo "::error::No rust-wasm job in .github/workflows/ci.yml to hash"; exit 1; fi
+          job="$(printf '%s\n' "$block" | sha256sum | cut -c1-16)"
+          name="rust-wasm-checked-$job-$(node scripts/check/ci/engine-inputs.mjs)"
           read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$name" "$REF" "$OWN")" || true
           if [ -n "$run_id" ]; then echo "$name from run $run_id: skipping the check"
           else echo "No $name on $REF or $OWN: checking"; fi
