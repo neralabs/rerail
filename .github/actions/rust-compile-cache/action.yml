@@ -14,6 +14,10 @@ description: >-
   (the engine's cdylib with its thin LTO, proc macros, build scripts, test harnesses, binaries) compiles every time,
   and a build script runs every time. Incremental compiles are never cached, so CARGO_INCREMENTAL is 0.
 
+  The save step keeps only the objects the job read or wrote (`./.github/actions/rust-compile-cache/save`): a store
+  carried from run to run otherwise keeps every object any earlier run made until it reaches `size`, and each job
+  then downloads that whole store (4.3 GB) to read the fraction it needs.
+
 inputs:
   name:
     description: >-
@@ -73,7 +77,11 @@ runs:
 
     # The newest unexpired artifact of that name from a push, schedule or dispatch on `ref` in this repository
     # (scripts/check/ci/trusted-artifact.mjs): a pull request whose head branch is named main is never read, so what
-    # its workflow uploads never reaches a release. Any failure leaves the store empty.
+    # its workflow uploads never reaches a release. The download gets 5 minutes: GitHub's artifact downloads ran 15 to 25
+    # minutes at times (main's Windows engine job in 741e8e5d2c, aed154016a and 4a3ad89f22), and a job that waits that
+    # long has no time left to compile. Any failure leaves the store empty. Then `<dir>.since` is touched: every object
+    # restored is no newer than it, and sccache sets an object's time when it reads or writes it, so the save step knows
+    # which objects this job used.
     - name: Start from the branch's store
       if: inputs.warm == 'true'
       shell: bash
@@ -85,11 +93,15 @@ runs:
       run: |
         read -r id _ <<< "$(node scripts/check/ci/trusted-artifact.mjs "$ARTIFACT" "$REF")" || true
         if [ -z "$id" ]; then echo "No store from $REF: compiling cold."; exit 0; fi
-        if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/sccache.zip" \
+        # curl sends the token to the API alone, not to the storage host the API redirects to.
+        started=$SECONDS
+        if curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/sccache.zip" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
           && { unzip -q -o "$RUNNER_TEMP/sccache.zip" -d "$DIR" || 7z x -y -o"$DIR" "$RUNNER_TEMP/sccache.zip" > /dev/null; }; then
-          echo "Store from $REF's artifact $id: $(du -sh "$DIR" | cut -f1)."
+          echo "Store from $REF's artifact $id: $(du -sh "$DIR" | cut -f1), in $((SECONDS - started)) s."
         else
-          echo "::warning::rust-compile-cache: $REF's store $id did not download; compiling cold."
+          echo "::warning::rust-compile-cache: $REF's store $id did not download in $((SECONDS - started)) s; compiling cold."
           rm -rf "$DIR" && mkdir -p "$DIR"
         fi
         rm -f "$RUNNER_TEMP/sccache.zip"
+        touch "$DIR.since"
