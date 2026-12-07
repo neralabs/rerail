@@ -88,19 +88,25 @@ describe("WorkerPool's request limit", () => {
       vi.unstubAllEnvs();
       removeFolderSync(directory);
     });
-    const pool = new WorkerPool({ size: 1, requestLimitMs: 300, worker: SILENT_WORKER });
+    // Well above a worker's start on a loaded runner, so close() comes before the limit would: the limit starts with
+    // the request, and close() only once the worker has started and said its pid.
+    const limitMs = 8_000;
+    const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
+    const askedAt = performance.now();
     let settled = false;
     void pool.own(join(tmpdir(), "some-pack")).then(() => { settled = true; }, () => { settled = true; });
     const pid = await vi.waitFor(() => {
       const written = Number(readFileSync(pidFile, "utf8"));
       if (!(written > 0)) throw new Error(`no pid in ${pidFile} yet`);
       return written;
-    }, { timeout: 20_000 });
+    }, { timeout: limitMs });
     onTestFinished(() => { if (alive(pid)) process.kill(pid); });
 
+    expect(settled, "the worker started after the limit ended the request").toBe(false);
     pool.close();
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 });
-    await sleep(600);
+    // Past the moment the limit would have ended the request.
+    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
     expect(settled).toBe(false);
   }, 40_000);
 });
