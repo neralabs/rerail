@@ -32,7 +32,7 @@ import { countsLine, summarizeRun } from "./journeys-record.mjs";
 
 export const TITLE = "Nightly release journeys fail on main";
 
-/** The name of journeys-nightly.yml's job that runs this script; a run whose job of that name succeeded has reported its night. */
+/** The name of journeys-nightly.yml's job that runs this script; a run whose job of that name succeeded has reported. */
 export const TRACK_JOB = "Tracking issue";
 
 /** What marks the tracking issue's body, so the next night finds it whatever its title was edited to. */
@@ -119,18 +119,34 @@ export function nightOutcome(build, journeys) {
   return journeys === "success" ? "passed" : "failed";
 }
 
-/** A function that calls the repository's GitHub API and answers the response's JSON; any answer but a 2xx throws. */
+/** The answers a read is tried again after: GitHub gives them now and then, to the list of a run's jobs above all. */
+const TRANSIENT = new Set([502, 503, 504]);
+/** How many times a read is tried, and the first wait between two tries; each later wait is that much longer. */
+const READ_ATTEMPTS = 3;
+const RETRY_AFTER_MS = 2000;
+
+/**
+ * The JSON of the answer to one request; any answer but a 2xx throws. A read that gets a transient answer is tried
+ * again. A write never is: one that answered 502 may have been made.
+ */
+async function answer(io, method, url, init) {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await io.fetch(url, init);
+    if (response.ok) return response.json();
+    const again = method === "GET" && TRANSIENT.has(response.status) && attempt < READ_ATTEMPTS;
+    if (!again) throw new Error(`${method} ${url} answered ${response.status} ${await response.text()}`);
+    await io.wait(RETRY_AFTER_MS * attempt);
+  }
+}
+
+/** A function that calls the repository's GitHub API and answers the response's JSON, as `answer` does. */
 function github(io) {
   const repository = io.env.GITHUB_REPOSITORY;
   const token = io.env.GH_TOKEN || io.env.GITHUB_TOKEN;
   if (!repository || !token) throw new Error("GITHUB_REPOSITORY and GH_TOKEN (or GITHUB_TOKEN) must name the repository and a token that may write its issues");
   const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", authorization: `Bearer ${token}`, "content-type": "application/json" };
-  return async (method, path, body) => {
-    const url = `${io.env.GITHUB_API_URL || "https://api.github.com"}/repos/${repository}/${path}`;
-    const response = await io.fetch(url, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    if (!response.ok) throw new Error(`${method} ${url} answered ${response.status} ${await response.text()}`);
-    return response.json();
-  };
+  const api = `${io.env.GITHUB_API_URL || "https://api.github.com"}/repos/${repository}`;
+  return (method, path, body) => answer(io, method, `${api}/${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
 
 /** The open tracking issue, or undefined: the newest open issue the workflow's token opened whose body holds MARKER. */
@@ -141,24 +157,27 @@ async function openIssue(request) {
   return issues.find((issue) => issue.pull_request === undefined && issue.user?.login === BOT && String(issue.body ?? "").includes(MARKER));
 }
 
+/** How many of a run's jobs are read at once: GitHub answers 502 to this list now and then, mostly on a larger page. */
+const JOBS_PER_PAGE = 30;
+
+/**
+ * Whether the tracking job of run `id` succeeded, in any attempt of the run (`filter=all`; GitHub lists the latest
+ * attempt's jobs otherwise): a night that reported stays reported when a later attempt's tracking job fails.
+ */
+async function reported(request, id) {
+  for (let page = 1; ; page += 1) {
+    const { jobs } = await request("GET", `actions/runs/${id}/jobs?filter=all&per_page=${JOBS_PER_PAGE}&page=${page}`);
+    if (jobs.some((job) => job.name === TRACK_JOB && job.conclusion === "success")) return true;
+    if (jobs.length < JOBS_PER_PAGE) return false;
+  }
+}
+
 /**
  * The newer run of this run's workflow on its branch that has reported its night, or undefined. A re-run keeps its
  * run's number, so a newer number is a later night's (or a later run someone started by hand). A run has reported when
  * its tracking job succeeded: one that was cancelled, never started a job, or failed in that job said nothing of its
  * night, and one still running will report when it ends.
  */
-/** How many of a run's jobs are read at once: GitHub answers 502 to a larger page of a run with many jobs. */
-const JOBS_PER_PAGE = 30;
-
-/** Whether the tracking job of run `id` succeeded. */
-async function reported(request, id) {
-  for (let page = 1; ; page += 1) {
-    const { jobs } = await request("GET", `actions/runs/${id}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`);
-    if (jobs.some((job) => job.name === TRACK_JOB && job.conclusion === "success")) return true;
-    if (jobs.length < JOBS_PER_PAGE) return false;
-  }
-}
-
 async function newerReportedRun(request, runId) {
   const run = await request("GET", `actions/runs/${runId}`);
   const { workflow_runs: finished } = await request("GET", `actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&per_page=100`);
@@ -206,10 +225,10 @@ function trackOptions(argv) {
 
 /**
  * Runs `argv` and answers the exit code. `io` stands in for the GitHub API (`fetch`), the environment, the working
- * folder and the output, so the tests reach no network.
+ * folder, the output and the wait between two tries of a read, so the tests reach no network and wait for nothing.
  */
 export async function main(argv, io = {}) {
-  const resolved = { fetch: io.fetch ?? globalThis.fetch, env: io.env ?? process.env, cwd: io.cwd ?? process.cwd(), print: io.print ?? ((line) => console.log(line)) };
+  const resolved = { fetch: io.fetch ?? globalThis.fetch, env: io.env ?? process.env, cwd: io.cwd ?? process.cwd(), print: io.print ?? ((line) => console.log(line)), wait: io.wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))) };
   const [command, ...rest] = argv;
   try {
     if (command !== "track") throw new UsageError(command === undefined ? "a command is required" : `unknown command ${command}`);
