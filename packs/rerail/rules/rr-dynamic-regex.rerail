@@ -1,0 +1,60 @@
+.policy "rr-dynamic-regex" revision 1
+.description "Avoid building regex patterns dynamically with cat() or @concat() from runtime variables because each row recompiles the regex."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Compiling a regex per row via `match(cat("^", name, "$"), s)` or `@rx_matches(s, @concat(...))` defeats the
+// engine's compiled DFA/ByteNfa cache and makes matching orders of magnitude slower (or panics on unescaped
+// metacharacters). Use literal prefix/suffix/contains/cat decompositions, or capture the token with a constant regex
+// and join on the captured string.
+
+.violation dynamic_regex_pattern(at: node, fn: symbol) code "RR513"
+    "{fn} builds a regex pattern dynamically with cat/@concat from a variable: use a constant regex with a capture group or literal prefix/suffix/cat matching instead"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl clause_node(c: node)
+clause_node(c) :- kind(c, "clause"), !in_test(c).
+
+// concat_expr(e): expression e is `cat(...)` or `@concat(...)` containing at least one variable.
+.decl concat_expr(e: node)
+concat_expr(e) :- (kind(e, "call") ; kind(e, "functor_call")), !in_test(e), field(e, "function", f),
+    (text(f, "cat") ; text(f, "concat")), field(e, "arguments", al), kind(v, "variable"), within(v, al).
+
+// dyn_pat_var(c, p): in clause c, variable p is assigned from a dynamic `cat`/`@concat` expression.
+.decl dyn_pat_var(c: node, p: symbol)
+dyn_pat_var(c, p) :- clause_node(c), field(c, "body", b), kind(q, "comparison"), within(q, b), op(q, "="),
+    ((field(q, "left", v), field(q, "right", e)) ; (field(q, "right", v), field(q, "left", e))),
+    kind(v, "variable"), text(v, p), concat_expr(e).
+
+// Regex atom `match` / `match_all` / `match_group`: pattern is argument 0.
+.decl rx_atom_pat(c: node, a: node, fn: symbol, pat: node)
+rx_atom_pat(c, a, fn, pat) :- clause_node(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, fn), (fn = "match" ; fn = "match_all" ; fn = "match_group"),
+    field(a, "arguments", al), child(al, pat, 0).
+
+// Regex functor `@rx_matches` / `@rx_replace` / `@rx_extract` / `@rx_find`: pattern is argument 1.
+.decl rx_fn_pat(c: node, k: node, fn: symbol, pat: node)
+rx_fn_pat(c, k, fn, pat) :- clause_node(c), field(c, "body", b), kind(k, "functor_call"), within(k, b),
+    field(k, "function", f), text(f, fn), match("rx_[a-z_]+", fn),
+    field(k, "arguments", al), child(al, pat, 1).
+
+dynamic_regex_pattern(a, fn) :- rx_atom_pat(_, a, fn, pat), concat_expr(pat).
+dynamic_regex_pattern(a, fn) :- rx_atom_pat(c, a, fn, pat), kind(pat, "variable"), text(pat, p), dyn_pat_var(c, p).
+dynamic_regex_pattern(k, fn) :- rx_fn_pat(_, k, fn, pat), concat_expr(pat).
+dynamic_regex_pattern(k, fn) :- rx_fn_pat(c, k, fn, pat), kind(pat, "variable"), text(pat, p), dyn_pat_var(c, p).
+
+.test dynamic_regex_is_reported exactly
+    .fixture "dynrx.rerail" ```
+        .decl bad1(n: node, name: symbol)
+        bad1(n, name) :- kind(n, "comment"), target(name), match(cat(".*\\b", name, "\\b.*"), n).
+        .decl bad2(n: node, name: symbol)
+        bad2(n, name) :- kind(n, "comment"), text(n, t), target(name), p = @concat("^", name), @rx_matches(t, p) = 1.
+        .decl ok1(n: node, name: symbol)
+        ok1(n, name) :- kind(n, "comment"), match(".*\\b(?<w>[A-Za-z_]+)\\b.*", n), text(w, name), target(name).
+        ```
+    .expect RR513 at "dynrx.rerail":2
+    .expect RR513 at "dynrx.rerail":4
+.end

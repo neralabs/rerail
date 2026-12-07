@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/agg.rerail",
+      "content": ".decl item(k: node, name: symbol, pos: number)\n.decl bad_min(k: node, m: symbol)\nbad_min(k, m) :- item(k, _, _), m = min s : { item(k, s, _) }.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/agg-ok.rerail",
+      "content": ".decl item(k: node, name: symbol, pos: number)\n.decl ok_min(k: node, m: number)\nok_min(k, m) :- item(k, _, _), m = min p : { item(k, _, p) }.\n"
+    }
+  ]
+}

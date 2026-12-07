@@ -1,0 +1,143 @@
+.policy "rr-no-inline-projection" revision 1
+.description "Mark shared projection helpers no_inline, avoid wide multi-wildcard probes on staged or cross-file relations, and factor repeated doc-to-path lookups."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Three shapes that multiply join work across files:
+// RR506: a single-clause projection/dedup helper (dropping columns or projecting a functor from a wider relation)
+// read by multiple rules without `no_inline` gets inlined back into every caller, re-scanning the wide relation.
+// RR507: probing or negating a staged/cross_file relation with >=2 wildcards (`!rel(x, _, _)`) scans wide tuples when
+// a narrow `no_inline` projection relation would answer the probe in one lookup.
+// RR508: a node-level clause joining `docof(n, d), doc(d, p, _)` with >=2 staged/cross_file relations keyed on `p`
+// repeats the path joins per node instead of factoring a `no_inline` `doc`-keyed helper.
+
+.violation missing_no_inline_projection(at: node, rel: symbol) code "RR506"
+    "{rel} is a shared projection helper missing `no_inline`: add `no_inline` to its .decl so callers probe the deduplicated projection instead of re-scanning the wider relation"
+.violation wide_wildcard_probe(at: node, rel: symbol) code "RR507"
+    "Probing staged/cross_file relation {rel} with multiple wildcards scans wide tuples: project the queried columns into a `no_inline` helper first"
+.violation repeated_doc_path_join(at: node, p: symbol) code "RR508"
+    "This node-level clause joins docof/doc path variable {p} with multiple staged/cross_file relations: factor a `no_inline` doc-keyed helper"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl decl_node(d: doc, r: symbol, dc: node)
+decl_node(d, r, dc) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, r), docof(dc, d).
+
+.decl decl_mod(d: doc, r: symbol, m: symbol)
+decl_mod(d, r, m) :- decl_node(d, r, dc), field(dc, "modifier", mn), text(mn, m).
+
+.decl decl_arity(d: doc, r: symbol, n: number)
+decl_arity(d, r, n) :- decl_node(d, r, dc), field(dc, "columns", cl), n = count : { child(cl, _, _) }.
+
+.decl is_violation(d: doc, r: symbol)
+is_violation(d, r) :- kind(v, "violation_declaration"), !in_test(v), field(v, "name", n), text(n, r), docof(v, d).
+
+.decl is_output(d: doc, r: symbol)
+is_output(d, r) :- kind(io, "io_directive"), !in_test(io), field(io, "relation", ir), field(ir, "name", n), text(n, r), docof(io, d).
+
+.decl clause_head(c: node, r: symbol, hd: node)
+clause_head(c, r, hd) :- kind(c, "clause"), !in_test(c), field(c, "head", hd), field(hd, "relation", rn), text(rn, r).
+
+.decl unbound(a: node)
+unbound(a) :- kind(a, "atom"), (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
+
+.decl pos_atom(c: node, a: node, r: symbol)
+pos_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
+    field(a, "relation", rn), text(rn, r).
+
+.decl any_atom(c: node, a: node, r: symbol)
+any_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+// ---- RR506: single-clause projection helper missing no_inline --------------------------------------------------
+
+.decl multi_clause_rel(d: doc, r: symbol)
+multi_clause_rel(d, r) :- clause_head(c1, r, _), clause_head(c2, r, _), docof(c1, d), docof(c2, d), c1 != c2.
+
+.decl body_atom_count(c: node, n: number)
+body_atom_count(c, n) :- clause_head(c, _, _), n = count : { any_atom(c, _, _) }.
+
+.decl has_wild(a: node)
+has_wild(a) :- kind(a, "atom"), field(a, "arguments", al), child(al, w, _), kind(w, "wildcard").
+
+.decl atom_arity(a: node, n: number)
+atom_arity(a, n) :- kind(a, "atom"), field(a, "arguments", al), n = count : { child(al, _, _) }.
+
+.decl head_arity(hd: node, n: number)
+head_arity(hd, n) :- kind(hd, "head"), field(hd, "arguments", al), n = count : { child(al, _, _) }.
+
+.decl single_proj_rel(d: doc, r: symbol, dc: node, src: symbol, an: number)
+single_proj_rel(d, r, dc, src, an) :- decl_node(d, r, dc), !decl_mod(d, r, "no_inline"), !is_violation(d, r), !is_output(d, r),
+    !multi_clause_rel(d, r), clause_head(c, r, hd), docof(c, d), body_atom_count(c, 1),
+    pos_atom(c, a, src), src != r, src != "kind", src != "field", src != "child", src != "text",
+    head_arity(hd, hn), atom_arity(a, an), (an > hn ; has_wild(a)).
+
+.decl reader_clause(d: doc, r: symbol, c: node)
+reader_clause(d, r, c) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c, d).
+
+.decl read_twice(d: doc, r: symbol)
+read_twice(d, r) :- reader_clause(d, r, c1), reader_clause(d, r, c2), c1 != c2.
+
+missing_no_inline_projection(dc, r) :- single_proj_rel(d, r, dc, src, an),
+    (an >= 3 ; wide_rel(d, src) ; wide_rel(d, r)),
+    (read_twice(d, r) ; wide_rel(d, r)).
+
+// ---- RR507: multi-wildcard probe on staged/cross_file relation -------------------------------------------------
+
+.decl wide_rel(d: doc, r: symbol)
+wide_rel(d, r) :- decl_mod(d, r, "staged").
+wide_rel(d, r) :- decl_mod(d, r, "cross_file").
+
+.decl wild_count(a: node, n: number)
+wild_count(a, n) :- kind(a, "atom"), field(a, "arguments", al), n = count : { child(al, w, _), kind(w, "wildcard") }.
+
+// Do not flag the projection helper itself (single-atom projection clause).
+wide_wildcard_probe(a, r) :- any_atom(c, a, r), docof(c, d), wide_rel(d, r),
+    wild_count(a, nw), nw >= 2, !single_proj_rel(d, h, _, _, _), clause_head(c, h, _),
+    !body_atom_count(c, 1).
+
+// ---- RR508: repeated docof + doc(d, p, _) joined with >=2 staged/cross_file relations on p ---------------------
+
+.decl path_var(c: node, p: symbol)
+path_var(c, p) :- pos_atom(c, da, "docof"), atom_var(da, 1, dv),
+    pos_atom(c, pa, r), (r = "doc" ; r = "document_path"), atom_var(pa, 0, dv), atom_var(pa, 1, p).
+
+.decl path_wide_join(c: node, p: symbol, a: node, r: symbol)
+path_wide_join(c, p, a, r) :- path_var(c, p), docof(c, d), pos_atom(c, a, r), wide_rel(d, r), atom_var(a, _, p).
+
+repeated_doc_path_join(c, p) :- path_wide_join(c, p, a1, r1), path_wide_join(c, p, a2, r2), a1 != a2, r1 != r2,
+    node(_, a1, _, s1, _), node(_, a2, _, s2, _), s1 < s2,
+    !earlier_pair(c, p, a1, a2).
+
+.decl earlier_pair(c: node, p: symbol, a1: node, a2: node)
+earlier_pair(c, p, a1, a2) :- path_wide_join(c, p, a1, _), path_wide_join(c, p, a2, _),
+    path_wide_join(c, p, a0, _), node(_, a0, _, s0, _), node(_, a1, _, s1, _), node(_, a2, _, s2, _),
+    s0 < s1, s1 < s2.
+
+.test projection_and_wide_probe_are_reported exactly
+    .fixture "proj.rerail" ```
+        .decl big_export(p: symbol, m: symbol, k: symbol, v: symbol) staged
+        .decl has_mod(m: symbol)
+        has_mod(m) :- big_export(_, m, _, _).
+        .decl use1(m: symbol)
+        use1(m) :- need(m), has_mod(m).
+        .decl use2(m: symbol)
+        use2(m) :- other(m), has_mod(m).
+        .decl bad_probe(p: symbol)
+        bad_probe(p) :- need(p), !big_export(p, _, _, _).
+        .decl ok_proj(m: symbol) no_inline
+        ok_proj(m) :- big_export(_, m, _, _).
+        .decl big2(p: symbol, x: symbol) staged
+        .decl node_join(n: node, m: symbol, x: symbol)
+        node_join(n, m, x) :- kind(n, "identifier"), docof(n, d), doc(d, p, _), big_export(p, m, _, _), big2(p, x).
+        ```
+    .expect RR506 at "proj.rerail":2
+    .expect RR507 at "proj.rerail":9
+    .expect RR507 at "proj.rerail":14
+    .expect RR508 at "proj.rerail":14
+.end

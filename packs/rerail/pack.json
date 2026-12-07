@@ -1471,6 +1471,237 @@
           "text": "#include <ukl/backend.h>\nUKL_BUILD(sweep, \"SWEEP\")\nUKL_INLINE void run_task(uint32_t node) { }\n#ifdef SWEEP\nUKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, \"[2]\", GID0, uint32_t, tid, )\n{\n    bool reverse = words[0] != 0u;\n    for (uint32_t step = 0u; step < words[1]; step++) run_task(reverse ? words[1] - 1u - step : step);\n}\n#endif\n"
         }
       }
+    },
+    {
+      "id": "rr-loop-invariant-in-recursion",
+      "document": "rules/rr-loop-invariant-in-recursion.rerail",
+      "title": "Precompute loop-invariant tree walks and filters outside recursive rules",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/walk.rerail",
+          "text": ".decl reach(s: node, x: symbol)\nreach(f, x) :- reach(s, x), nearest(f, s, fscope), kind(f, \"function_definition\").\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/walk-ok.rerail",
+          "text": ".decl enclosing_fn(s: node, f: node)\nenclosing_fn(s, f) :- nearest(f, s, fscope), kind(f, \"function_definition\").\n.decl reach(s: node, x: symbol)\nreach(f, x) :- reach(s, x), enclosing_fn(s, f).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-nearest-in-field",
+      "document": "rules/rr-nearest-in-field.rerail",
+      "title": "Combine nearest() with field() or child() and within() into nearest_in_field() or four-argument nearest()",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/nif.rerail",
+          "text": ".decl in_body(n: node, f: node)\nin_body(n, f) :- kind(n, \"return_statement\"), nearest(n, f, fn_k), field(f, \"body\", b), within(n, b).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/nif-ok.rerail",
+          "text": ".decl in_body(n: node, f: node)\nin_body(n, f) :- kind(n, \"return_statement\"), nearest_in_field(n, f, fn_k, \"body\").\n"
+        }
+      }
+    },
+    {
+      "id": "rr-unscoped-ast-helper",
+      "document": "rules/rr-unscoped-ast-helper.rerail",
+      "title": "Scope broad AST text helpers to caller demand and bind the target of nearest()",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/unscoped.rerail",
+          "text": ".decl scan_sub(a: node, t: node)\nscan_sub(a, t) :- kind(a, \"function_definition\"), nearest(t, a, fn_k).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/scoped.rerail",
+          "text": ".decl walk_up(a: node, t: node)\nwalk_up(a, t) :- kind(t, \"identifier\"), nearest(t, a, fn_k).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-no-inline-projection",
+      "document": "rules/rr-no-inline-projection.rerail",
+      "title": "Mark shared projection helpers no_inline and avoid wide wildcard probes or repeated doc-path joins",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/proj.rerail",
+          "text": ".decl big_export(p: symbol, m: symbol, k: symbol, v: symbol) staged\n.decl has_mod(m: symbol)\nhas_mod(m) :- big_export(_, m, _, _).\n.decl use1(m: symbol)\nuse1(m) :- need(m), has_mod(m).\n.decl use2(m: symbol)\nuse2(m) :- other(m), has_mod(m).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/proj-ok.rerail",
+          "text": ".decl big_export(p: symbol, m: symbol, k: symbol, v: symbol) staged\n.decl has_mod(m: symbol) no_inline\nhas_mod(m) :- big_export(_, m, _, _).\n.decl use1(m: symbol)\nuse1(m) :- need(m), has_mod(m).\n.decl use2(m: symbol)\nuse2(m) :- other(m), has_mod(m).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-quadratic-self-join",
+      "document": "rules/rr-quadratic-self-join.rerail",
+      "title": "Replace quadratic self-joins for argmin, universal negation, duplicates, and gaps with aggregates or lattices",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/quad.rerail",
+          "text": ".decl elem(k: node, i: number, x: symbol)\n.decl has_dup(k: node)\nhas_dup(k) :- elem(k, i, x), elem(k, j, x), i < j.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/linear.rerail",
+          "text": ".decl elem(k: node, i: number, x: symbol)\n.decl elem_val(k: node, x: symbol)\nelem_val(k, x) :- elem(k, _, x).\n.decl has_dup(k: node)\nhas_dup(k) :- elem(k, _, _), n_all = count : { elem(k, _, _) }, n_uniq = count : { elem_val(k, _) }, n_uniq < n_all.\n"
+        }
+      }
+    },
+    {
+      "id": "rr-dynamic-regex",
+      "document": "rules/rr-dynamic-regex.rerail",
+      "title": "Avoid building regex patterns dynamically from runtime variables with cat() or @concat()",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/dynrx.rerail",
+          "text": ".decl bad(n: node, name: symbol)\nbad(n, name) :- kind(n, \"comment\"), target(name), match(cat(\".*\\\\b\", name, \"\\\\b.*\"), n).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/staticrx.rerail",
+          "text": ".decl ok(n: node, name: symbol)\nok(n, name) :- kind(n, \"comment\"), match(\".*\\\\b(?<w>[A-Za-z_]+)\\\\b.*\", n), text(w, name), target(name).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-kind-disjunction-explosion",
+      "document": "rules/rr-kind-disjunction-explosion.rerail",
+      "title": "Replace multi-branch kind() disjunctions with a constant fact table",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/kdisj.rerail",
+          "text": ".decl bad(n: node, f: node)\nbad(n, f) :- field(f, \"body\", b), within(n, b), (kind(n, \"for_statement\") ; kind(n, \"while_statement\") ; kind(n, \"with_statement\")).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/ktable.rerail",
+          "text": ".decl loop_k(k: symbol)\nloop_k(\"for_statement\"). loop_k(\"while_statement\"). loop_k(\"with_statement\").\n.decl ok(n: node, f: node)\nok(n, f) :- field(f, \"body\", b), within(n, b), kind(n, k), loop_k(k).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-stage-and-cross-hygiene",
+      "document": "rules/rr-stage-and-cross-hygiene.rerail",
+      "title": "Keep staged and cross-file boundaries clean without redundant staging, dual reads, unused doc columns, or wide tagged unions",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/hygiene.rerail",
+          "text": ".decl cf_doc(d: doc, x: symbol) cross_file\ncf_doc(d, x) :- doc(d, _, x).\n.decl cf_use(x: symbol) cross_file\ncf_use(x) :- cf_doc(_, x).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/hygiene-ok.rerail",
+          "text": ".decl cf_sym(x: symbol) cross_file\ncf_sym(x) :- doc(_, _, x).\n.decl cf_use(x: symbol) cross_file\ncf_use(x) :- cf_sym(x).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-value-type-by-text",
+      "document": "rules/rr-value-type-by-text.rerail",
+      "title": "Use value_type_of() or static_value_type_of() instead of value_type() keyed by value text",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/vtype.rerail",
+          "text": ".decl bad_int(n: node)\nbad_int(n) :- value(n, v), value_type(v, \"int\").\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/vtype-ok.rerail",
+          "text": ".decl ok_int(n: node)\nok_int(n) :- value_type_of(n, \"int\").\n"
+        }
+      }
+    },
+    {
+      "id": "rr-violation-template-and-guest-place",
+      "document": "rules/rr-violation-template-and-guest-place.rerail",
+      "title": "Check violation message placeholders against declared columns and avoid reporting guest parsed() nodes directly",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/vtmpl.rerail",
+          "text": ".violation bad_braces(at: node) \"Use Point { x } instead of Point { x: x }.\"\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/vtmpl-ok.rerail",
+          "text": ".violation ok_escaped(at: node, name: symbol) \"Use Point {{ x }} for {name} at line {at.line}.\"\n"
+        }
+      }
+    },
+    {
+      "id": "rr-aggregate-pitfalls",
+      "document": "rules/rr-aggregate-pitfalls.rerail",
+      "title": "Avoid min/max aggregates over symbol columns and avoid assigning two aggregates to one variable",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/agg.rerail",
+          "text": ".decl item(k: node, name: symbol, pos: number)\n.decl bad_min(k: node, m: symbol)\nbad_min(k, m) :- item(k, _, _), m = min s : { item(k, s, _) }.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/agg-ok.rerail",
+          "text": ".decl item(k: node, name: symbol, pos: number)\n.decl ok_min(k: node, m: number)\nok_min(k, m) :- item(k, _, _), m = min p : { item(k, _, p) }.\n"
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/proj.rerail",
+      "content": ".decl big_export(p: symbol, m: symbol, k: symbol, v: symbol) staged\n.decl has_mod(m: symbol)\nhas_mod(m) :- big_export(_, m, _, _).\n.decl use1(m: symbol)\nuse1(m) :- need(m), has_mod(m).\n.decl use2(m: symbol)\nuse2(m) :- other(m), has_mod(m).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/proj-ok.rerail",
+      "content": ".decl big_export(p: symbol, m: symbol, k: symbol, v: symbol) staged\n.decl has_mod(m: symbol) no_inline\nhas_mod(m) :- big_export(_, m, _, _).\n.decl use1(m: symbol)\nuse1(m) :- need(m), has_mod(m).\n.decl use2(m: symbol)\nuse2(m) :- other(m), has_mod(m).\n"
+    }
+  ]
+}

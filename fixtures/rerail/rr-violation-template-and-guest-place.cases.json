@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/vtmpl.rerail",
+      "content": ".violation bad_braces(at: node) \"Use Point { x } instead of Point { x: x }.\"\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/vtmpl-ok.rerail",
+      "content": ".violation ok_escaped(at: node, name: symbol) \"Use Point {{ x }} for {name} at line {at.line}.\"\n"
+    }
+  ]
+}

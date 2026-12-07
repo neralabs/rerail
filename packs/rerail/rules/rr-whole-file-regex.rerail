@@ -1,5 +1,5 @@
 .policy "rr-whole-file-regex" revision 1
-.description "Avoid interning a file root node text for a regex or running a capturing regex over the whole file instead of matching syntax nodes."
+.description "Avoid interning whole-file text for regex or substring scans and avoid materializing node text just to run a non-capturing regex."
 .language rr
 .mode steer
 .scope include "**/*.rerail"
@@ -18,8 +18,12 @@
 // Dead code's dynamic imports were RR106's shape: their module, attribute and call read from the text by named groups,
 // 22.5 G of the wave, and two of its 44 finds inside a test's string (949f5759ca).
 
-.violation whole_file_regex(at: node) code "RR105" "a regex over a file's whole text made a string: test the module's text in a matcher (its kind module, its regex beside it), or find the construct with the syntax relations"
+.violation whole_file_regex(at: node) code "RR105" "a regex or substring scan over a file's whole text made a string: test the module's text in a matcher (its kind module, its regex beside it), or find the construct with the syntax relations"
 .violation whole_file_matcher_regex(at: node) code "RR106" "a capturing regex over the file's root node reads structure from text: match the construct's node (by kind, and a regex on its own short text) instead"
+.violation text_materialized_for_match(at: node) code "RR108" "text(n, s) materializes and interns a string only to test a non-capturing regex: match directly on the node or span with match(re, n) instead"
+
+.decl wf_in_test(x: node)
+wf_in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
 
 // The kinds of a file's root node, in the grammars that have rules.
 .decl wf_root_kind(k: symbol)
@@ -31,7 +35,7 @@ wf_root_kind("compilation_unit"). wf_root_kind("document"). wf_root_kind("styles
 wf_negated(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
 // wf_arg(c, a, r, i, s): atom a of clause c's body reads relation r, its argument i the variable s.
 .decl wf_arg(c: node, a: node, r: symbol, i: number, s: symbol)
-wf_arg(c, a, r, i, s) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b), !wf_negated(a),
+wf_arg(c, a, r, i, s) :- kind(c, "clause"), !wf_in_test(c), field(c, "body", b), kind(a, "atom"), within(a, b), !wf_negated(a),
     field(a, "relation", an), text(an, r), field(a, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
 // wf_const(a, i, k): argument i of atom a is a string whose text, unquoted, is k.
 .decl wf_const(a: node, i: number, k: symbol)
@@ -39,7 +43,7 @@ wf_const(a, i, k) :- kind(a, "atom"), field(a, "arguments", l), child(l, v, i), 
     match("\"?(?<k>[^\"]*)\"?", t).
 // wf_head_var(r, i, c, s): clause c's head is r, its argument i the variable s.
 .decl wf_head_var(r: symbol, i: number, c: node, s: symbol)
-wf_head_var(r, i, c, s) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r),
+wf_head_var(r, i, c, s) :- kind(c, "clause"), !wf_in_test(c), field(c, "head", hd), field(hd, "relation", hn), text(hn, r),
     field(hd, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
 
 // wf_below(c, s): clause c places the node in s below a root: a kind no root has, a field's or a child's node, or one
@@ -68,21 +72,44 @@ wf_text(c, s) :- docof(c, d), wf_text_rel(d, r, i), wf_arg(c, _, r, i, s).
 .decl wf_text_rel(d: doc, r: symbol, i: number)
 wf_text_rel(d, r, i) :- wf_head_var(r, i, c, s), wf_text(c, s), docof(c, d).
 
-// wf_regexed(c, k, s): k, in clause c, runs a regex over the variable s: `@rx_…(s, …)`, or `match`/`match_all`'s
-// subject.
+// wf_regexed(c, k, s): k, in clause c, runs a regex or substring scan over the variable s: `@rx_…(s, …)`,
+// `@instr(s, …)`, `@index_of(s, …)`, `contains(…, s)`, or `match`/`match_all`'s subject.
 .decl wf_regexed(c: node, k: node, s: symbol)
-wf_regexed(c, k, s) :- kind(c, "clause"), kind(k, "functor_call"), within(k, c), field(k, "function", f), text(f, fname),
-    match("rx_[a-z_]+", fname), field(k, "arguments", l), child(l, v, 0), kind(v, "variable"), text(v, s).
-wf_regexed(c, k, s) :- wf_arg(c, k, r, 1, s), (r = "match" ; r = "match_all" ; r = "match_group").
+wf_regexed(c, k, s) :- kind(c, "clause"), !wf_in_test(c), kind(k, "functor_call"), within(k, c), field(k, "function", f), text(f, fname),
+    (match("rx_[a-z_]+", fname) ; fname = "instr" ; fname = "index_of"),
+    field(k, "arguments", l), child(l, v, 0), kind(v, "variable"), text(v, s).
+wf_regexed(c, k, s) :- wf_arg(c, k, r, 1, s), (r = "match" ; r = "match_all" ; r = "match_group" ; r = "contains").
 
 whole_file_regex(k) :- wf_regexed(c, k, s), wf_text(c, s).
 
 // A matcher whose node is the root (`wf_root_kind`'s kinds) with a capturing `regex` (a named group) beside its kind:
 // in one object, or the next of an `all`.
-whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), text(j, t),
     match("(?s).*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\".*", t).
-whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), text(j, t),
     match("(?s).*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\".*", t).
+
+// ---- RR108: text(sp, s) materialized solely to test a non-capturing regex --------------------------------------
+
+// wf_text_bind(c, ta, sp, s): clause c binds string s from node/span sp via `text(sp, s)`.
+.decl wf_text_bind(c: node, ta: node, sp: symbol, s: symbol)
+wf_text_bind(c, ta, sp, s) :- wf_arg(c, ta, "text", 0, sp), wf_arg(c, ta, "text", 1, s), !wf_root(c, sp).
+
+// wf_plain_match(c, ma, s): ma in clause c runs a non-capturing `match(re, s)` or `@rx_matches(s, re)` on s.
+.decl wf_plain_match(c: node, ma: node, s: symbol)
+wf_plain_match(c, ma, s) :- wf_arg(c, ma, "match", 1, s), field(ma, "arguments", al), child(al, re, 0),
+    kind(re, "string"), !match("(?s).*\\(\\?P?<.*", re).
+wf_plain_match(c, ma, s) :- kind(c, "clause"), !wf_in_test(c), field(c, "body", b), kind(ma, "functor_call"),
+    within(ma, b), field(ma, "function", f), text(f, "rx_matches"),
+    field(ma, "arguments", al), child(al, v, 0), kind(v, "variable"), text(v, s).
+
+// wf_var_other_use(c, ta, ma, s): variable s appears somewhere in clause c outside both `text(sp, s)` and `ma`.
+.decl wf_var_other_use(c: node, ta: node, ma: node, s: symbol)
+wf_var_other_use(c, ta, ma, s) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, ma, s),
+    kind(v, "variable"), within(v, c), text(v, s), !within(v, ta), !within(v, ma).
+
+text_materialized_for_match(ta) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, ma, s),
+    !wf_var_other_use(c, ta, ma, s).
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/whole-file-bad.rerail" ```
@@ -97,4 +124,19 @@ whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
         .decl uses_imp(d: doc)
         uses_imp(d) :- kind(n, "identifier"), text(n, "import_module"), docof(n, d).
         ```
+.end
+
+.test whole_file_instr_and_materialized_text exactly
+    .fixture "packs/example/rules/scans.rerail" ```
+        .decl has_foo(d: doc)
+        has_foo(d) :- node(d, n, "module", _, _), text(n, t), @instr(t, "foo") >= 0.
+        has_bar(d) :- kind(n, "source_file"), text(n, t), contains("bar", t), docof(n, d).
+        bad_id(n) :- kind(n, "identifier"), text(n, s), match("^_[a-z]+$", s).
+        ok_id(n, s) :- kind(n, "identifier"), text(n, s), match("^_[a-z]+$", s).
+        ok_cap(n, x) :- kind(n, "identifier"), text(n, s), match("^_(?<x>[a-z]+)$", s).
+        ok_direct(n) :- kind(n, "identifier"), match("^_[a-z]+$", n).
+        ```
+    .expect RR105 at "packs/example/rules/scans.rerail":2
+    .expect RR105 at "packs/example/rules/scans.rerail":3
+    .expect RR108 at "packs/example/rules/scans.rerail":4
 .end

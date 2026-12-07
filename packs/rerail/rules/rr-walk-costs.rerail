@@ -1,5 +1,5 @@
 .policy "rr-walk-costs" revision 1
-.description "A rule that walks the tree, or a recursion, from the wide side when the narrow side is known: say which side to start from."
+.description "Walk trees and recursions from the narrow side, avoid catch-all kind seeds, and constrain rare-within-common subtree walks."
 .language rr
 .mode log
 .scope include "**/*.rerail"
@@ -43,21 +43,29 @@
     "within({d}, {a}) is walked from {a}'s subtree when {ar} gives {a} with {x} and {dr} gives {d} with {x}: start from {d}'s ancestors. After the rule: `.shape within bound {d}` and `.shape {ar} bound {a}, {x}`"
 .violation walked_from_seed(at: node, rel: symbol, s: symbol) code "RR302"
     "{rel} is walked from every {s} (nodes of some kinds, a share of the whole tree), and each of its readers gives the start by a narrower atom: walk it from the readers' starts instead, a relation of the start and each step, seeded as the readers are"
+.violation rare_within_common(at: node, d: symbol, a: symbol, rk: symbol, ck: symbol) code "RR305"
+    "within({d}, {a}) walks every {ck} subtree looking for rare {rk} nodes: add `.shape within bound {d}` or walk up with `nearest({d}, {a}, ...)` instead"
 
 // ---- clauses and their atoms -----------------------------------------------------------------------------------
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
 
 .decl unbound(a: node)  // an atom that binds nothing: under a negation, or an aggregate's own body
 unbound(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
 unbound(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
 .decl pos_atom(c: node, a: node, rel: symbol)  // clause c's body has the binding atom a of rel
-pos_atom(c, a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
+pos_atom(c, a, rel) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
     field(a, "relation", r), text(r, rel).
 .decl atom_var(a: node, x: symbol, i: number)  // atom a has variable x at column i
 atom_var(a, x, i) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x).
+.decl atom_str(a: node, s: symbol, i: number)  // atom a has string literal s (unquoted) at column i
+atom_str(a, s, i) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "string"), text(v, raw),
+    match("\"(?<s>[^\"]*)\"", raw).
 .decl rel_clause(c: node, rel: symbol)  // clause c is a rule of rel (its first head)
-rel_clause(c, rel) :- kind(c, "clause"), field(c, "head", h), field(h, "relation", r), text(r, rel).
+rel_clause(c, rel) :- kind(c, "clause"), !in_test(c), field(c, "head", h), field(h, "relation", r), text(r, rel).
 .decl head_var(c: node, x: symbol, i: number)
-head_var(c, x, i) :- kind(c, "clause"), field(c, "head", h), field(h, "arguments", al), child(al, v, i),
+head_var(c, x, i) :- kind(c, "clause"), !in_test(c), field(c, "head", h), field(h, "arguments", al), child(al, v, i),
     kind(v, "variable"), text(v, x).
 
 // ---- `.shape` directives: each applies to the rules of the relation of the clause just above it (decision 0137) --
@@ -89,21 +97,46 @@ subtree_walk(w, d, a, ar, x, dr) :- pos_atom(c, w, "within"), atom_var(w, d, 0),
 name_var(c, x) :- pos_atom(c, a, "text"), atom_var(a, x, 1).
 name_var(c, x) :- pos_atom(c, a, r), atom_var(a, x, i), docof(c, d), declared(d, r, i, "symbol").
 .decl declared(d: doc, rel: symbol, i: number, t: symbol)
-declared(d, rel, i, t) :- kind(dc, "declaration"), field(dc, "name", n), text(n, rel), field(dc, "columns", cl),
+declared(d, rel, i, t) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, rel), field(dc, "columns", cl),
     child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t), docof(dc, d).
+
+// ---- RR305: rare container within common container without bound direction ------------------------------------
+
+.decl rare_kind(k: symbol)
+rare_kind("class_definition"). rare_kind("class_declaration"). rare_kind("struct_item").
+rare_kind("enum_item"). rare_kind("impl_item"). rare_kind("interface_declaration"). rare_kind("trait_item").
+.decl common_container_kind(k: symbol)
+common_container_kind("function_definition"). common_container_kind("function_declaration").
+common_container_kind("function_item"). common_container_kind("method_definition").
+common_container_kind("method_declaration"). common_container_kind("arrow_function").
+common_container_kind("lambda"). common_container_kind("block"). common_container_kind("statement_block").
+
+rare_within_common(w, d, a, rk, ck) :- pos_atom(c, w, "within"), atom_var(w, d, 0), atom_var(w, a, 1), d != a,
+    pos_atom(c, kd, "kind"), atom_var(kd, d, 0), atom_str(kd, rk, 1), rare_kind(rk),
+    pos_atom(c, ka, "kind"), atom_var(ka, a, 0), atom_str(ka, ck, 1), common_container_kind(ck),
+    !shaped(c, "within", d).
 
 // ---- RR302 -----------------------------------------------------------------------------------------------------
 
 // Keyed by the file (`d`): this rule reads one file at a time, and a relation of symbols alone is cross-file (0677).
 .decl recursive(d: doc, rel: symbol)
 recursive(d, rel) :- rel_clause(c, rel), pos_atom(c, _, rel), docof(c, d).
+// k_pos_bound(c, k): variable k from `kind(x, k)` is positively narrowed by another atom or `k = ...`.
+.decl k_pos_bound(c: node, k: symbol)
+k_pos_bound(c, k) :- pos_atom(c, a, r), r != "kind", atom_var(a, k, _).
+k_pos_bound(c, k) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(q, "comparison"), within(q, b),
+    op(q, "="), (field(q, "left", v) ; field(q, "right", v)),
+    kind(v, "variable"), text(v, k).
+
 // seeded(rel, s): a rule of rel takes its first column from a one-column relation s (`attr_or_comment(x)`), or from
-// every node (`kind(x, _)`).
+// every node (`kind(x, _)` or catch-all `kind(x, k)` with only `!=` exclusions).
 .decl seeded(d: doc, rel: symbol, s: symbol)
 seeded(d, rel, s) :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, s), s != rel, atom_var(a, x, 0),
     !two_columns(a), docof(c, d), kind_set(d, s).
 seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
     field(a, "arguments", al), child(al, w, 1), kind(w, "wildcard"), docof(c, d).
+seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
+    atom_var(a, k, 1), !k_pos_bound(c, k), docof(c, d).
 // kind_set(d, s): s is nodes of some kinds, a share of the whole tree: each of its rules in file d gives its node by
 // `kind` alone (`attr_or_comment(n) :- kind(n, k), comment_kind(k).`). A seed derived from anything narrower is a
 // demand already, and a seed defined in another file is not judged.
@@ -165,4 +198,17 @@ later_step(d, rel, rc) :- rel_clause(rc, rel), pos_atom(rc, _, rel), docof(rc, d
     .expect RR301 at "names.rerail":4
     .expect RR302 at "syntax.rerail":3
     .expect RR302 at "syntax.rerail":15
+.end
+
+.test catchall_kind_seed_and_rare_within_common exactly
+    .fixture "catchall.rerail" ```
+        skip_non_comment(x, n) :- kind(x, k), k != "comment", next_sibling(x, n).
+        skip_non_comment(x, n) :- kind(x, k), k != "comment", next_sibling(x, y), skip_non_comment(y, n).
+        asks(a, n) :- kind(a, "attribute_item"), next_sibling(a, x), skip_non_comment(x, n).
+        cls_in_fn(c, f) :- kind(c, "class_definition"), within(c, f), kind(f, "function_definition").
+        cls_in_fn_ok(c, f) :- kind(c, "class_definition"), within(c, f), kind(f, "function_definition").
+        .shape within bound c
+        ```
+    .expect RR302 at "catchall.rerail":2
+    .expect RR305 at "catchall.rerail":4
 .end

@@ -1,0 +1,95 @@
+.policy "rr-violation-template-and-guest-place" revision 1
+.description "Check violation message placeholders against declared columns and avoid reporting embedded guest nodes directly as violation places."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// Two correctness bugs in `.violation` declarations and rules:
+// RR521: an unescaped `{...}` inside a `.violation` message that is neither a declared column `{col}` nor a valid
+// place accessor `{col.line}`/`{col.end_line}`/`{col.file}`/`{col.col}`/`{col.text}`. Literal braces in code snippets
+// (e.g. `Point { x }`) must be escaped as `{{ x }}`.
+// RR522: reporting a node from a guest `parsed(...)` tree directly as a `.violation`'s `at` place without checking
+// `!guest_of(at, _)` or mapping back to a host node via `guest_of`.
+
+.violation bad_violation_template(at: node, ph: symbol) code "RR521"
+    "Unescaped {{{ph}}} in .violation message is not a declared column or valid accessor: escape literal braces as double braces or declare the column"
+.violation guest_node_as_violation_place(at: node, vrel: symbol, v: symbol) code "RR522"
+    "Violation {vrel} reports node {v} from an embedded parsed() guest tree directly: map {v} back to its host node via guest_of(...) instead"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+// ---- RR521: unescaped `{...}` placeholders in .violation messages ----------------------------------------------
+
+.decl viol_decl(vd: node, name: symbol, msg: node)
+viol_decl(vd, name, msg) :- kind(vd, "violation_declaration"), !in_test(vd),
+    field(vd, "name", n), text(n, name), field(vd, "message", msg).
+
+.decl viol_col(vd: node, col: symbol)
+viol_col(vd, col) :- viol_decl(vd, _, _), field(vd, "columns", cl), child(cl, c, _),
+    field(c, "name", cn), text(cn, col).
+
+.decl valid_accessor(a: symbol)
+valid_accessor("line"). valid_accessor("file"). valid_accessor("name").
+
+.decl msg_placeholder(vd: node, msg: node, ph: symbol)
+msg_placeholder(vd, msg, ph) :- viol_decl(vd, _, msg), text(msg, raw),
+    s1 = @replace_all(raw, "\\{\\{", ""), stripped = @replace_all(s1, "\\}\\}", ""),
+    match_all("\\{(?<ph>[^{}]*)\\}", stripped).
+
+.decl valid_placeholder(vd: node, ph: symbol)
+valid_placeholder(vd, ph) :- msg_placeholder(vd, _, ph), viol_col(vd, ph).
+valid_placeholder(vd, ph) :- msg_placeholder(vd, _, ph), split_dot(ph, col, acc),
+    viol_col(vd, col), valid_accessor(acc).
+valid_placeholder(vd, ph) :- msg_placeholder(vd, _, ph),
+    match("[A-Za-z_][A-Za-z0-9_]*\\((?<col>[A-Za-z_][A-Za-z0-9_]*)\\)", ph),
+    viol_col(vd, col).
+
+bad_violation_template(msg, ph) :- msg_placeholder(vd, msg, ph), !valid_placeholder(vd, ph).
+
+// ---- RR522: guest node from parsed(...) reported directly as a violation place ---------------------------------
+
+.decl viol_rel_in_doc(d: doc, name: symbol)
+viol_rel_in_doc(d, name) :- viol_decl(vd, name, _), docof(vd, d).
+
+.decl unbound(a: node)
+unbound(a) :- kind(a, "atom"), (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
+
+.decl pos_atom(c: node, a: node, r: symbol)
+pos_atom(c, a, r) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    !unbound(a), field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+// guest_var(c, x): in clause c, variable x is a root or descendant of a `parsed(..., r)` guest tree.
+.decl guest_var(c: node, x: symbol)
+guest_var(c, x) :- pos_atom(c, pa, "parsed"), atom_var(pa, 2, x).
+guest_var(c, x) :- guest_var(c, p), pos_atom(c, a, "within"), atom_var(a, 0, x), atom_var(a, 1, p).
+guest_var(c, x) :- guest_var(c, p), pos_atom(c, a, "field"), atom_var(a, 0, p), atom_var(a, 2, x).
+guest_var(c, x) :- guest_var(c, p), pos_atom(c, a, "child"), atom_var(a, 0, p), atom_var(a, 1, x).
+
+// clause_handles_guest(c, x): clause c explicitly maps or filters x with `guest_of`.
+.decl clause_handles_guest(c: node, x: symbol)
+clause_handles_guest(c, x) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", rn), text(rn, "guest_of"), atom_var(a, _, x).
+
+guest_node_as_violation_place(vnode, vrel, x) :- kind(c, "clause"), !in_test(c), docof(c, d),
+    field(c, "head", hd), field(hd, "relation", rn), text(rn, vrel), viol_rel_in_doc(d, vrel),
+    field(hd, "arguments", al), child(al, vnode, 0), kind(vnode, "variable"), text(vnode, x),
+    guest_var(c, x), !clause_handles_guest(c, x).
+
+.test violation_template_and_guest_place_are_reported exactly
+    .fixture "vtmpl.rerail" ```
+        .violation bad_braces(at: node) "Use Point { x } instead of Point { x: x }."
+        .violation bad_col(at: node, name: symbol) "Unknown {missing} here."
+        .violation ok_escaped(at: node, name: symbol) "Use Point {{ x }} for {name} at line {at.line}."
+        .violation bad_guest(at: node) "Bad annotation."
+        bad_guest(n) :- kind(s, "string"), parsed(s, "annotation", r), within(n, r), kind(n, "identifier").
+        .violation ok_host(at: node) "Bad annotation on host."
+        ok_host(s) :- kind(s, "string"), parsed(s, "annotation", r), within(n, r), kind(n, "identifier").
+        ```
+    .expect RR521 at "vtmpl.rerail":1
+    .expect RR521 at "vtmpl.rerail":2
+    .expect RR522 at "vtmpl.rerail":5
+.end

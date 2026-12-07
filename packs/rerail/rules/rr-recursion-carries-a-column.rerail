@@ -1,5 +1,5 @@
 .policy "rr-recursion-carries-a-column" revision 1
-.description "Carry the mapped value in a recursion instead of a key whose step only maps it to that value and repeats the walk."
+.description "Avoid carrying a redundantly mapped key or an unread hop counter column across recursive steps."
 .language rr
 .mode steer
 .scope include "**/*.rerail"
@@ -21,10 +21,11 @@
 // for one value y read by nothing but comparisons.
 
 .violation carried_for_one_value(at: node) code "RR105" "this recursion carries a column its step reads only through this atom, for one value: every value of the column that maps to the same one walks the same rows again; carry that value instead"
+.violation recursive_hop_counter(at: node, rel: symbol, i: number) code "RR110" "{rel} carries a bounded hop counter in column {i} across recursive steps without reading it: factor the hop gate into a single demand relation and drop the counter from intermediate relations"
 
-// rc_tested(x): a `.test` block's clause or atom: a test's program, not the file's.
+// rc_tested(x): a `.test` or `.fixtures` block's clause, declaration, or atom: not the file's program.
 .decl rc_tested(x: node)
-rc_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "clause") ; kind(x, "atom")).
+rc_tested(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
 
 // rc_head(c, h, hd): clause c derives relation h, its head atom hd.
 .decl rc_head(c: node, h: symbol, hd: node)
@@ -84,6 +85,74 @@ rc_y_compared(c, y) :- rc_through(c, _, _, _, y), field(c, "body", b), kind(q, "
 
 carried_for_one_value(g) :- rc_through(c, r, g, x, y), !rc_x_else(c, r, g, x), !rc_y_read(c, g, y), rc_y_compared(c, y).
 
+// ---- RR110: hop/depth counter carried across a multi-relation recursive cycle -----------------------------------
+
+// rc_calls(d, caller, callee): in file d, a clause of caller positively reads callee.
+.decl rc_calls(d: doc, caller: symbol, callee: symbol)
+rc_calls(d, caller, callee) :- rc_head(c, caller, _), rc_atom(c, _, callee), docof(c, d).
+.decl rc_reach(d: doc, a: symbol, b: symbol)
+rc_reach(d, a, b) :- rc_calls(d, a, b).
+rc_reach(d, a, c) :- rc_reach(d, a, b), rc_calls(d, b, c).
+// rc_cycle_edge(d, a, b): a calls b and both belong to the same recursive component (SCC).
+.decl rc_cycle_edge(d: doc, a: symbol, b: symbol)
+rc_cycle_edge(d, a, b) :- rc_calls(d, a, b), rc_reach(d, b, a).
+
+// rc_inc_expr(e, x): expression e is `x + 1` or `1 + x`.
+.decl rc_inc_expr(e: node, x: symbol)
+rc_inc_expr(e, x) :- kind(e, "binary_expression"), op(e, "+"),
+    field(e, "left", l), kind(l, "variable"), text(l, x),
+    field(e, "right", r), kind(r, "number"), text(r, "1").
+rc_inc_expr(e, x) :- kind(e, "binary_expression"), op(e, "+"),
+    field(e, "right", r), kind(r, "variable"), text(r, x),
+    field(e, "left", l), kind(l, "number"), text(l, "1").
+
+// rc_inc_var(c, x, x1): clause c binds `x1 = x + 1`.
+.decl rc_inc_var(c: node, x: symbol, x1: symbol)
+rc_inc_var(c, x, x1) :- rc_head(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b),
+    op(q, "="),
+    ((field(q, "left", v), field(q, "right", e)) ; (field(q, "right", v), field(q, "left", e))),
+    kind(v, "variable"), text(v, x1), rc_inc_expr(e, x).
+
+// rc_hop_advance(d, r, i): in a cycle clause of r, column i advances a counter from a cycle peer's column j via `+ 1`.
+.decl rc_hop_advance(d: doc, r: symbol, i: number)
+rc_hop_advance(d, r, i) :- rc_head(c, r, hd), docof(c, d), rc_atom(c, a, p), rc_cycle_edge(d, r, p),
+    field(hd, "arguments", hal), child(hal, e, i), rc_inc_expr(e, x), rc_arg(a, _, x).
+rc_hop_advance(d, r, i) :- rc_head(c, r, hd), docof(c, d), rc_atom(c, a, p), rc_cycle_edge(d, r, p),
+    rc_arg(hd, i, x1), rc_inc_var(c, x, x1), rc_arg(a, _, x).
+
+// rc_pass_col(d, r, i, p, j, c, hd): cycle clause c of r forwards column j of cycle peer p verbatim into column i of r.
+.decl rc_pass_col(d: doc, r: symbol, i: number, p: symbol, j: number, c: node, hd: node)
+rc_pass_col(d, r, i, p, j, c, hd) :- rc_head(c, r, hd), docof(c, d), rc_atom(c, a, p), rc_cycle_edge(d, r, p),
+    r != p, rc_arg(hd, i, x), rc_arg(a, j, x).
+
+// rc_hop_col(d, r, i): column i of cycle relation r is a hop counter (either advanced directly or forwarded from one).
+.decl rc_hop_col(d: doc, r: symbol, i: number)
+rc_hop_col(d, r, i) :- rc_hop_advance(d, r, i).
+rc_hop_col(d, r, i) :- rc_pass_col(d, r, i, p, j, _, _), rc_hop_col(d, p, j).
+rc_hop_col(d, p, j) :- rc_pass_col(d, r, i, p, j, _, _), rc_hop_col(d, r, i).
+
+// rc_inspects_hop(c, x): clause c inspects variable x in a comparison or another atom beyond forwarding.
+.decl rc_inspects_hop(c: node, x: symbol)
+rc_inspects_hop(c, x) :- rc_head(c, _, _), field(c, "body", b), kind(q, "comparison"), within(q, b),
+    kind(v, "variable"), within(v, q), text(v, x).
+
+// rc_fwd_only_rel(d, r, i): r is in a multi-relation cycle, carries a hop counter at i, never advances or compares it.
+.decl rc_rel_inspects(d: doc, r: symbol, i: number)
+rc_rel_inspects(d, r, i) :- rc_head(c, r, hd), docof(c, d), rc_arg(hd, i, x), rc_inspects_hop(c, x).
+rc_rel_inspects(d, r, i) :- rc_hop_advance(d, r, i).
+
+// rc_ext_reads_col(d, r, i): a non-cycle reader in file d actually binds/reads column i of r (not `_`).
+.decl rc_ext_reads_col(d: doc, r: symbol, i: number)
+rc_ext_reads_col(d, r, i) :- rc_head(c, h, _), docof(c, d), !rc_cycle_edge(d, h, r),
+    rc_atom(c, a, r), field(a, "arguments", al), child(al, arg, i), !kind(arg, "wildcard").
+
+.decl rc_earlier_pass(d: doc, r: symbol, i: number, c: node)
+rc_earlier_pass(d, r, i, c) :- rc_pass_col(d, r, i, _, _, c, _), rc_pass_col(d, r, i, _, _, c0, _),
+    node(_, c0, _, s0, _), node(_, c, _, s1, _), s0 < s1.
+
+recursive_hop_counter(hd, r, i) :- rc_hop_col(d, r, i), rc_pass_col(d, r, i, _, _, c, hd),
+    !rc_rel_inspects(d, r, i), !rc_ext_reads_col(d, r, i), !rc_earlier_pass(d, r, i, c).
+
 .test a_carried_method_read_for_its_class_is_reported exactly
     .fixture "flow.rerail" ```
         .decl base_edges(o: symbol, b: symbol, k: number)
@@ -126,4 +195,16 @@ carried_for_one_value(g) :- rc_through(c, r, g, x, y), !rc_x_else(c, r, g, x), !
         f(n, q) :- f_case(q, s), child(n, c, _), f(c, q).
         ```
     .expect no RR105
+.end
+
+.test multi_relation_hop_counter_is_reported exactly
+    .fixture "hops.rerail" ```
+        .decl edge(a: symbol, b: symbol)
+        .decl step(a: symbol, b: symbol, h: number)
+        .decl via(a: symbol, b: symbol, h: number)
+        step(a, b, 0) :- seed(a), edge(a, b).
+        via(a, c, h) :- step(a, b, h), edge(b, c).
+        step(a, c, h + 1) :- via(a, c, h), h < 16.
+        ```
+    .expect RR110 at "hops.rerail":5
 .end

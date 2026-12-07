@@ -1,5 +1,5 @@
 .policy "rr-join-by-part-of-a-name" revision 1
-.description "Key a relation by its prefix instead of joining into it inside a recursion through a split or prefix test that scans every row."
+.description "Key a relation by its prefix or suffix instead of joining through a part test, and avoid duplicate split_dot calls on one name."
 .language rr
 .mode steer
 .scope include "**/*.rerail"
@@ -16,9 +16,13 @@
 // once and `m` looked up; `ask(m), alias(i, q), prefix(cat(m, "."), q)`: a few asks, each pairing once), both parts of
 // a split read by atoms (`q` is made from them), and a part joined to the relation by a variable too.
 
-.violation joined_by_part(at: node) code "RR107" "this relation is reached only through part of a name: each binding of the part scans all of it; split it once into a relation keyed by the part"
+.violation joined_by_part(at: node) code "RR107" "this relation is reached only through part of a name: each binding of the part scans all of it; split or index it once into a relation keyed by the part"
+.violation duplicate_split_dot(at: node) code "RR109" "this clause calls split_dot on the same variable twice: combine them into one split_dot(q, parent, leaf) call"
 
 // ---- a clause's joins -------------------------------------------------------------------------------------------
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
 
 // held(a): atom or test a is read under a negation or an aggregate: not one of its clause's joins.
 .decl held(a: node)
@@ -28,23 +32,23 @@ held(a) :- (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
 alt(a) :- kind(g, "disjunction"), within(a, g).
 // atom_in(c, a, r): a is a positive atom of clause c's body (an alternative's too), its relation r.
 .decl atom_in(c: node, a: node, r: symbol)
-atom_in(c, a, r) :- kind(c, "clause"), field(c, "body", b), within(a, b), kind(a, "atom"), !held(a),
-    field(a, "relation", x), name(x, r).
+atom_in(c, a, r) :- kind(c, "clause"), !in_test(c), field(c, "body", b), within(a, b), kind(a, "atom"), !held(a),
+    field(a, "relation", x), text(x, r).
 // part_test(r): a relation that tests or splits a name by its parts: it joins no row by a whole value.
 .decl part_test(r: symbol)
 part_test("split_dot"). part_test("prefix"). part_test("suffix"). part_test("contains").
 // arg_var(c, a, i, s): atom a of c holds the variable s at its argument i, or inside it (`cat(m, ".")`).
 .decl arg_var(c: node, a: node, i: number, s: symbol)
 arg_var(c, a, i, s) :- atom_in(c, a, _), field(a, "arguments", l), child(l, t, i), (v = t ; within(v, t)),
-    kind(v, "variable"), name(v, s).
+    kind(v, "variable"), text(v, s).
 // reads(c, a, s): a relation atom of c, not under a disjunction and no part test, reads s.
 .decl reads(c: node, a: node, s: symbol)
 reads(c, a, s) :- arg_var(c, a, _, s), atom_in(c, a, r), !part_test(r), !alt(a).
 // joined(c, a, b): atoms a and b of c share a variable (or two equal ones, `x = y` outside a disjunction).
 .decl same(c: node, s: symbol, t: symbol)
-same(c, s, t) :- kind(c, "clause"), field(c, "body", b), within(e, b), kind(e, "comparison"), !held(e), !alt(e),
-    text(e, x), match("(?s)[^=!<>\"]*=[^=].*", x), field(e, "left", l), kind(l, "variable"), name(l, s),
-    field(e, "right", r), kind(r, "variable"), name(r, t).
+same(c, s, t) :- kind(c, "clause"), !in_test(c), field(c, "body", b), within(e, b), kind(e, "comparison"), !held(e), !alt(e),
+    op(e, "="), field(e, "left", l), kind(l, "variable"), text(l, s),
+    field(e, "right", r), kind(r, "variable"), text(r, t).
 .decl joined(c: node, a: node, b: node)
 joined(c, a, b) :- reads(c, a, s), reads(c, b, s), a != b.
 joined(c, a, b) :- reads(c, a, s), same(c, s, t), reads(c, b, t), a != b.
@@ -55,21 +59,40 @@ joined(c, a, b) :- joined(c, a, m), joined(c, m, b), a != b.
 
 // head_rel(c, r): clause c derives relation r.
 .decl head_rel(c: node, r: symbol)
-head_rel(c, r) :- kind(c, "clause"), field(c, "head", h), (a = h ; within(a, h)),
-    field(a, "relation", x), name(x, r).
+head_rel(c, r) :- kind(c, "clause"), !in_test(c), field(c, "head", h), (a = h ; within(a, h)),
+    field(a, "relation", x), text(x, r).
+// fact_only_rel(d, r): relation r in file d is defined solely by bodyless facts (a tiny constant table).
+.decl has_rule_body(d: doc, r: symbol)
+has_rule_body(d, r) :- head_rel(c, r), field(c, "body", _), docof(c, d).
+.decl fact_only_rel(d: doc, r: symbol)
+fact_only_rel(d, r) :- head_rel(c, r), !field(c, "body", _), docof(c, d), !has_rule_body(d, r).
 // recurs(c, s): s is read by an atom of c's own relation: a recursion, whose new rows drive each wave's join.
 .decl recurs(c: node, s: symbol)
 recurs(c, s) :- reads(c, b, s), atom_in(c, b, r), head_rel(c, r).
-// by_part(c, q, m): c reaches q, a whole name, by m, a part of it the clause's recursion binds: `split_dot(q, m, x)`
-// with x read by no atom (q is not made from its parts), or `prefix(cat(m, …), q)`. Each wave's new rows then drive the
-// join, and each scans the relation of q. A part from a relation the rules list (`jsx_library`, options, a module
-// list) is a few rows, each pairing once with the relation: no worse than a relation keyed by the part.
+// by_part(c, q, m): c reaches q, a whole name, by m, a part of it the clause's recursion binds (`split_dot`,
+// `prefix`, `suffix`), or a non-fact Cartesian join bridged solely by `suffix(m, q)`.
 .decl by_part(c: node, q: symbol, m: symbol)
 by_part(c, q, m) :- atom_in(c, s, "split_dot"), arg_var(c, s, 0, q), arg_var(c, s, 1, m), arg_var(c, s, 2, x),
     !reads(c, _, x), recurs(c, m).
 by_part(c, q, m) :- atom_in(c, s, "prefix"), field(s, "arguments", l), child(l, p, 0), (kind(p, "call") ; kind(p, "functor_call")),
-    within(v, p), kind(v, "variable"), name(v, m), arg_var(c, s, 1, q), recurs(c, m).
-joined_by_part(a) :- by_part(c, q, m), reads(c, a, q), reads(c, b, m), a != b, !joined(c, a, b).
+    within(v, p), kind(v, "variable"), text(v, m), arg_var(c, s, 1, q), recurs(c, m).
+by_part(c, q, m) :- atom_in(c, s, "suffix"), field(s, "arguments", l), child(l, p, 0), (kind(p, "call") ; kind(p, "functor_call")),
+    within(v, p), kind(v, "variable"), text(v, m), arg_var(c, s, 1, q), recurs(c, m).
+by_part(c, q, m) :- atom_in(c, s, "suffix"), arg_var(c, s, 0, m), arg_var(c, s, 1, q), m != q,
+    recurs(c, m).
+by_part(c, q, m) :- atom_in(c, s, "suffix"), !alt(s), arg_var(c, s, 0, m), arg_var(c, s, 1, q), m != q,
+    reads(c, b, m), atom_in(c, b, rb), docof(c, d), !fact_only_rel(d, rb).
+// split_linked(c, a, m): m is decomposed by split_dot(m, head, leaf) and atom a already joins on head or leaf
+// (so suffix(cat(".", m), q) is just a cheap post-filter after an indexed lookup on the leaf).
+.decl split_linked(c: node, a: node, m: symbol)
+split_linked(c, a, m) :- atom_in(c, sd, "split_dot"), !alt(sd), arg_var(c, sd, 0, m),
+    (arg_var(c, sd, 1, p) ; arg_var(c, sd, 2, p)), reads(c, a, p).
+
+joined_by_part(a) :- by_part(c, q, m), reads(c, a, q), reads(c, b, m), a != b, !joined(c, a, b), !split_linked(c, a, m).
+
+// RR109: two distinct non-alternative `split_dot(q, ...)` atoms on the same variable q in one clause.
+duplicate_split_dot(a2) :- atom_in(c, a1, "split_dot"), atom_in(c, a2, "split_dot"), !alt(a1), !alt(a2),
+    arg_var(c, a1, 0, q), arg_var(c, a2, 0, q), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s2 > s1.
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/slow-join.rerail" ```
@@ -88,4 +111,20 @@ joined_by_part(a) :- by_part(c, q, m), reads(c, a, q), reads(c, b, m), a != b, !
         .decl up(q: symbol, p: symbol)
         up(q, p) :- up(q, c), names_by_parent(c, p).
         ```
+.end
+
+.test suffix_join_and_duplicate_split_dot exactly
+    .fixture "packs/example/rules/suffix-and-split.rerail" ```
+        .decl lang_suffix(s: symbol, l: symbol)
+        lang_suffix(s, l) :- reg(s, l).
+        .decl file_path(p: symbol)
+        .decl sl_match(p: symbol, l: symbol)
+        sl_match(p, l) :- file_path(p), lang_suffix(s, l), suffix(s, p).
+        .decl dup(q: symbol, p: symbol, l: symbol)
+        dup(q, p, l) :- names(q), split_dot(q, p, _), split_dot(q, _, l).
+        .decl ok_split(q: symbol, p: symbol, l: symbol)
+        ok_split(q, p, l) :- names(q), split_dot(q, p, l).
+        ```
+    .expect RR107 at "packs/example/rules/suffix-and-split.rerail":5
+    .expect RR109 at "packs/example/rules/suffix-and-split.rerail":7
 .end

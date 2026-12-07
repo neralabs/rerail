@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with `.rerail` rule files or `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 68 rules: 41 in Steer mode, which steer the coding agent in the session, and 27 in Log mode, which only
+The pack ships 79 rules: 44 in Steer mode, which steer the coding agent in the session, and 35 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -64,14 +64,25 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Rule authoring | `rr-cross-part-reads-a-base-relation` | A `cross_file` relation's rule reading a base relation directly instead of a per-file derived relation (decision 0727) | Steer |
 | Rule authoring | `rr-document-columns` | Missing `doc` column, place column in `cross_file`, unstaged cross-file read from per-file rule, or multi-document per-file rule (decision 0729) | Steer |
 | Rule authoring | `rr-input-outside-repository` | An `.input` directive reading an absolute path or a path climbing out of the repository | Steer |
-| Rule authoring | `rr-join-by-part-of-a-name` | A recursive rule reaching a relation only through `split_dot`/`prefix`/`suffix`/`contains`, scanning the whole relation per step | Steer |
+| Rule authoring | `rr-join-by-part-of-a-name` | Joining into a relation through `split_dot`/`prefix`/`suffix`/`contains` without indexing by the part, or calling `split_dot` twice on one variable | Steer |
 | Rule authoring | `rr-no-node-crosses-files` | A node, line, match, or token reaching a `cross_file` relation or a cross-file recursion (decision 0727) | Steer |
-| Rule authoring | `rr-node-span-columns` | A relation column populated with a node in one clause and a line, token, end point, or match in another | Steer |
-| Rule authoring | `rr-recursion-carries-a-column` | A recursive relation carrying a column whose step only maps it to another value | Steer |
+| Rule authoring | `rr-node-span-columns` | A relation column mixing nodes with spans (`RR201`), or placing a node or regex match directly into a `symbol` column without `text(...)` (`RR202`) | Steer |
+| Rule authoring | `rr-recursion-carries-a-column` | A recursive relation carrying a redundantly mapped key (`RR105`) or an unread hop counter across a multi-relation cycle (`RR110`) | Steer |
 | Rule authoring | `rr-strlen-of-a-text` | `text(n, t)` called only to measure `strlen(t)` instead of `@text_len(n)` | Steer |
-| Rule authoring | `rr-substr-sql-numbering` | `@substr` called with SQL's 1-based start, `@length(h) + 1`, or only two arguments | Steer |
-| Rule authoring | `rr-walk-costs` | A `within` walk joined on a name or an unseeded recursion that walks from the wide side without a `.shape` hint | Log |
-| Rule authoring | `rr-whole-file-regex` | A regex run over a root node's interned `text(n, t)` or a capturing regex over the root node | Steer |
+| Rule authoring | `rr-substr-sql-numbering` | `@substr` called with SQL's 1-based start, `@length(h) + 1`, two arguments, or `@strlen(h)` prefix cuts instead of `cat(h, rest)` | Steer |
+| Rule authoring | `rr-walk-costs` | A `within` walk joined on a name (`RR301`), an unseeded or catch-all `kind` recursion (`RR302`), or a rare-within-common subtree walk without `.shape` (`RR305`) | Log |
+| Rule authoring | `rr-whole-file-regex` | A regex or substring scan over root `text(n, t)` (`RR105`), a capturing root regex (`RR106`), or `text(n, s)` materialized solely for a non-capturing `match` (`RR108`) | Steer |
+| Rule authoring | `rr-loop-invariant-in-recursion` | A recursive rule repeating a loop-invariant `nearest`/`nearest_in_field`/`within` walk and filter every wave (`RR501`) | Log |
+| Rule authoring | `rr-nearest-in-field` | `nearest` paired with `field`+`within` or `child`+`within` instead of `nearest_in_field` or four-argument `nearest` (`RR502`, `RR503`) | Log |
+| Rule authoring | `rr-unscoped-ast-helper` | A broad AST text/regex helper unscoped to caller demand (`RR504`), or `nearest(t, a, ...)` with unbound `t` forcing `NearestFromAnc` (`RR505`) | Log |
+| Rule authoring | `rr-no-inline-projection` | Shared projection helpers missing `no_inline` (`RR506`), wide multi-wildcard probes on staged/cross-file relations (`RR507`), or repeated `docof`/`doc` path joins (`RR508`) | Log |
+| Rule authoring | `rr-quadratic-self-join` | Quadratic self-joins for argmin (`RR509`), universal negation (`RR510`), duplicate detection (`RR511`), and range-emptiness gap checks (`RR512`) | Log |
+| Rule authoring | `rr-dynamic-regex` | Regex patterns built dynamically with `cat()` or `@concat()` from runtime variables (`RR513`) | Log |
+| Rule authoring | `rr-kind-disjunction-explosion` | Multi-branch `kind()` or kind-name disjunctions multiplying surrounding joins instead of a small constant fact table (`RR514`) | Log |
+| Rule authoring | `rr-stage-and-cross-hygiene` | Redundant `staged` (`RR515`), dual staged/unstaged reads (`RR516`), unused `doc` in `cross_file` (`RR517`), and wide padded tagged unions (`RR518`) | Log |
+| Rule authoring | `rr-value-type-by-text` | `value(n, v), value_type(v, t)` instead of `value_type_of(n, t)` / `static_value_type_of(n, t)` (`RR520`) | Steer |
+| Rule authoring | `rr-violation-template-and-guest-place` | Unescaped/unknown `{...}` placeholders in `.violation` messages (`RR521`), or reporting embedded `parsed()` guest nodes directly (`RR522`) | Steer |
+| Rule authoring | `rr-aggregate-pitfalls` | `min`/`max` over `symbol` columns comparing opaque intern IDs (`RR523`), or two aggregates assigned to the same variable (`RR524`) | Steer |
 | Native engine | `engine-device-addresses` | A GPU/device address stored into a struct field or written to memory instead of a block reference (decision 0740) | Steer |
 | Native engine | `engine-block-copies-kept` | Block rows or projected nodes copied into host `Vec`s or maps instead of read in place | Log |
 | Native engine | `engine-block-layout-fields` | A `Pod` struct in the block/delta crates carrying a `usize`, `isize`, pointer, or reference field | Steer |
@@ -698,7 +709,7 @@ Flags `.input` directives whose `filename=` parameter is an absolute path (`/…
 
 ### `rr-join-by-part-of-a-name`
 
-Flags recursive rules that join into another relation only via a part test (`split_dot`, `prefix`, `suffix`, `contains`), forcing each recursive step to scan the entire relation. Pre-split the relation once into a helper keyed by the prefix or part and join directly on that key.
+Flags rules that join into another relation only via a part test (`split_dot`, `prefix`, `suffix`, `contains`) without an indexed key (`RR107`), forcing full-relation scans, and clauses that call `split_dot` twice on the same variable (`RR109`). Pre-split the relation once into a helper keyed by the prefix or suffix, and combine duplicate `split_dot` calls.
 
 ### `rr-no-node-crosses-files`
 
@@ -706,11 +717,11 @@ Flags `.rerail` declarations and clauses that pass a node, line, match, or token
 
 ### `rr-node-span-columns`
 
-Flags `.rerail` rules where one clause writes a node into a relation column and another clause writes a line, token, end point, or regex match into the same column. Give each column a single place type and convert explicitly when needed.
+Flags `.rerail` rules where one clause writes a node into a relation column and another clause writes a line, token, end point, or regex match into the same column (`RR201`), or where a node or match span is written directly into a `symbol`-typed column without `text(...)` (`RR202`). Give each column a single place type and convert explicitly when needed.
 
 ### `rr-recursion-carries-a-column`
 
-Flags recursive rules that carry a column whose only use inside the recursive step is looking up a coarser value (for example, carrying each method id when the walk only reads its class id), repeating the same walk for every key that maps to the same value. Carry the mapped value directly.
+Flags recursive rules that carry a column whose only use inside the recursive step is looking up a coarser value (`RR105`), and multi-relation recursive cycles carrying an unread bounded hop counter column (`RR110`). Carry the mapped value directly or factor the hop gate into a single demand relation.
 
 ### `rr-strlen-of-a-text`
 
@@ -718,15 +729,59 @@ Flags clauses that bind `text(n, t)` and use `t` solely as the argument to `strl
 
 ### `rr-substr-sql-numbering`
 
-Flags `@substr` calls written with SQLite numbering: starting at `1` (`RR102`), starting at `@length(h) + 1` instead of `cat(h, x)` (`RR103`), or omitting the third length argument (`RR104`). In `.rerail`, `@substr(s, start, len)` is 0-based and always takes three arguments.
+Flags `@substr` calls written with SQLite numbering: starting at `1` (`RR102`), starting at `@length(h) + 1` (`RR103`), omitting the third length argument (`RR104`), or slicing past a prefix with `@substr(t, @strlen(h), ...)` instead of `t = cat(h, rest)` (`RR111`). In `.rerail`, `@substr(s, start, len)` is 0-based and always takes three arguments.
 
 ### `rr-walk-costs`
 
-Flags rules that join a `within(u, s)` subtree walk on a symbol name without a `.shape` directive telling the planner to walk upward from the inner node (`RR301`), or recursive walks seeded from every row when readers only query a narrow subset (`RR302`).
+Flags rules that join a `within(u, s)` subtree walk on a symbol name without a `.shape` directive (`RR301`), recursive walks seeded from every row or a catch-all `kind(x, k)` with only `!=` exclusions when readers query a narrow subset (`RR302`), and rare-within-common `within(c, s)` subtree walks (such as `class_definition` inside `function_definition`) without `.shape within bound c` (`RR305`).
 
 ### `rr-whole-file-regex`
 
-Flags rules that pull a file's root node (`module`, `program`, `source_file`, etc.) into `text(n, t)` and run a regex over `t` (`RR105`, interning every file's whole source), or run a capturing regex over the root node (`RR106`, matching inside comments and strings). Match the specific AST construct or use `document_source` / `line_regex_match`.
+Flags rules that pull a file's root node (`module`, `program`, `source_file`, etc.) into `text(n, t)` and run a regex or substring scan (`@instr`, `contains`) over `t` (`RR105`), run a capturing regex over the root node (`RR106`), or materialize `text(n, s)` solely to test a non-capturing regex instead of matching the node in place (`RR108`).
+
+### `rr-loop-invariant-in-recursion`
+
+Flags recursive rules that link a wave variable to a non-recursive node through `nearest`, `nearest_in_field`, or `within` and filter that node with non-recursive predicates inside the recursive clause (`RR501`). Precompute the invariant edge relation outside the recursion so the tree walk runs once instead of on every wave.
+
+### `rr-nearest-in-field`
+
+Flags `nearest(n, a, S)` paired with `field(a, "F", p)` and direct `within(n, p)` (or `nearest(n, a, S, p)` with `field(a, "F", p)`) (`RR502`), and `nearest(n, a, S)` paired with `child(a, p, _)` and direct `within(n, p)` (`RR503`). Use `nearest_in_field(n, a, S, "F")` or four-argument `nearest(n, a, S, p)` to avoid redundant subtree checks.
+
+### `rr-unscoped-ast-helper`
+
+Flags non-recursive internal helpers that scan every `identifier`, `attribute`, `type_parameter`, `string`, or `call` with text/regex work when every caller already narrows the node (`RR504`), and `nearest(t, a, ...)` clauses with `t` unbound (`RR505`), which force full `NearestFromAnc` subtree walks instead of O(1) upward climbs.
+
+### `rr-no-inline-projection`
+
+Flags single-clause projection helpers over wide or staged/cross-file relations that are read by multiple clauses without `no_inline` (`RR506`), multi-wildcard probes (`>= 2` wildcards) on `staged`/`cross_file` relations (`RR507`), and node-level clauses joining `docof`/`doc` paths with multiple `staged`/`cross_file` relations (`RR508`).
+
+### `rr-quadratic-self-join`
+
+Flags four O(n^2) self-join idioms that can be rewritten in linear time: negated argmin/shortlex self-joins (`RR509`, use `min` or `.lattice`), universal-negation self-joins (`RR510`, compare `count`s), duplicate-existence self-joins (`RR511`, compare distinct count vs total count), and range-emptiness `count : { ..., m > a, m < j } = 0` checks inside pair loops (`RR512`, precompute `min m > a`).
+
+### `rr-dynamic-regex`
+
+Flags `match`, `match_all`, `match_group`, and `@rx_*` calls whose regex pattern is built dynamically from runtime variables with `cat()` or `@concat()` (`RR513`), defeating the compiled regex cache and risking unescaped metacharacters.
+
+### `rr-kind-disjunction-explosion`
+
+Flags `kind(n, "a") ; kind(n, "b") ; ...` or `kind(n, k), (k = "a" ; k = "b" ; ...)` disjunctions with 3 or more branches inside clauses with surrounding joins (`RR514`), which duplicate every join once per branch. Replace them with a constant fact table and `kind(n, k), table(k)`.
+
+### `rr-stage-and-cross-hygiene`
+
+Flags four staging and cross-file boundary issues: redundant `staged` qualifiers in policy files with no per-file reader (`RR515`), unstaged non-place relations read by both `staged`/`cross_file` and per-file rules (`RR516`), non-staged `cross_file` relations with a `doc` column discarded with `_` by every reader (`RR517`), and wide (`>= 4` column) tagged-union relations padded with `""` (`RR518`).
+
+### `rr-value-type-by-text`
+
+Flags clauses that join `value(n, v)` or `static_value(n, v)` with `value_type(v, t)` (`RR520`). Because `value_type` keys on decoded text, `"12"` and `12` collide and containers have no row; use `value_type_of(n, t)` or `static_value_type_of(n, t)` instead.
+
+### `rr-violation-template-and-guest-place`
+
+Flags unescaped `{...}` placeholders in `.violation` message strings that do not match a declared column, valid accessor (`.line`, `.file`, `.name`), or `{rel(col)}` call (`RR521`), and clauses that report a node from a `parsed(...)` guest tree directly as a `.violation`'s place without mapping back via `guest_of` (`RR522`).
+
+### `rr-aggregate-pitfalls`
+
+Flags `min` and `max` aggregates over `symbol`-typed variables (`RR523`), which compare opaque symbol-table intern IDs instead of lexicographic string order, and clauses that bind two distinct aggregates to the same variable (`RR524`), which should bind two distinct variables and compare them explicitly.
 
 ### `engine-device-addresses`
 

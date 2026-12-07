@@ -1,0 +1,119 @@
+.policy "rr-unscoped-ast-helper" revision 1
+.description "Scope broad AST text helpers to their callers' nodes and always bind the first argument of nearest() to avoid full subtree walks."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Two shapes that materialize millions of AST rows unnecessarily:
+// RR504: a non-recursive helper relation runs `kind(v, "identifier"|"attribute"|...)` + `text`/`@replace_all`/`match`
+// across every matching node in the file when every caller in the file already narrows `v` by a field, child, or
+// specific relation. Pass a demand relation or guard the helper so it only computes rows for needed nodes.
+// RR505: `nearest(t, a, S)` with `t` unbound by any other positive atom in the clause forces the engine to run
+// `NearestFromAnc` (walking `a`'s whole subtree) instead of an O(1) upward walk from `t`.
+
+.violation unscoped_broad_helper(at: node, rel: symbol, k: symbol) code "RR504"
+    "{rel} scans every {k} in the file with text/regex work, though every caller narrows its input node: gate {rel} by a demand relation or inline the check"
+.violation unbound_nearest_target(at: node, v: symbol) code "RR505"
+    "nearest({v}, ...) leaves {v} unbound by any other positive atom, forcing a full subtree walk from the ancestor: bind {v} by kind or a narrower relation first"
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl unbound(a: node)
+unbound(a) :- kind(a, "atom"), (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
+
+.decl clause_head(c: node, r: symbol, hd: node)
+clause_head(c, r, hd) :- kind(c, "clause"), !in_test(c), field(c, "head", hd), field(hd, "relation", rn), text(rn, r).
+
+.decl pos_atom(c: node, a: node, r: symbol)
+pos_atom(c, a, r) :- clause_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
+    field(a, "relation", rn), text(rn, r).
+
+.decl atom_var(a: node, i: number, x: symbol)
+atom_var(a, i, x) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+.decl head_var(c: node, i: number, x: symbol)
+head_var(c, i, x) :- clause_head(c, _, hd), field(hd, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+.decl atom_str(a: node, i: number, s: symbol)
+atom_str(a, i, s) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "string"), text(v, raw),
+    match("\"(?<s>[^\"]*)\"", raw).
+
+// ---- RR504: unscoped broad AST text helper ---------------------------------------------------------------------
+
+.decl broad_ast_kind(k: symbol)
+broad_ast_kind("identifier"). broad_ast_kind("attribute"). broad_ast_kind("type_parameter").
+broad_ast_kind("string"). broad_ast_kind("call").
+
+// Public/exported/violation relations may be read by other files, so never flag them as internal helpers.
+.decl exported_rel(d: doc, r: symbol)
+exported_rel(d, r) :- kind(v, "violation_declaration"), !in_test(v), field(v, "name", n), text(n, r), docof(v, d).
+exported_rel(d, r) :- kind(io, "io_directive"), !in_test(io), field(io, "relation", ir), field(ir, "name", n), text(n, r), docof(io, d).
+exported_rel(d, r) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, r),
+    field(dc, "modifier", m), (text(m, "cross_file") ; text(m, "staged")), docof(dc, d).
+
+// text_or_rx_on(c, v): clause c runs text(v, ...) + functor/match work, or match(..., v).
+.decl text_work(c: node, v: symbol)
+text_work(c, v) :- pos_atom(c, ta, "text"), atom_var(ta, 0, v), atom_var(ta, 1, s),
+    field(c, "body", b), kind(fc, "functor_call"), within(fc, b), kind(uv, "variable"), within(uv, fc), text(uv, s).
+text_work(c, v) :- pos_atom(c, ta, "text"), atom_var(ta, 0, v), atom_var(ta, 1, s),
+    pos_atom(c, ma, r), (r = "match" ; r = "match_all" ; r = "match_group"), atom_var(ma, 1, s).
+text_work(c, v) :- pos_atom(c, ma, r), (r = "match" ; r = "match_all" ; r = "match_group"), atom_var(ma, 1, v).
+
+// v_narrowed_in(c, v): clause c narrows node v by something other than kind/text/match/docof.
+.decl v_narrowed_in(c: node, v: symbol)
+v_narrowed_in(c, v) :- pos_atom(c, a, r), r != "kind", r != "text", r != "match", r != "match_all", r != "match_group",
+    r != "docof", atom_var(a, _, v).
+
+.decl broad_helper_clause(d: doc, r: symbol, c: node, hd: node, k: symbol)
+broad_helper_clause(d, r, c, hd, k) :- clause_head(c, r, hd), docof(c, d), !exported_rel(d, r),
+    head_var(c, 0, v), pos_atom(c, ka, "kind"), atom_var(ka, 0, v), atom_str(ka, 1, k), broad_ast_kind(k),
+    text_work(c, v), !v_narrowed_in(c, v).
+
+// Recursive relations are covered by rr-walk-costs; skip them here.
+.decl self_rec(d: doc, r: symbol)
+self_rec(d, r) :- clause_head(c, r, _), pos_atom(c, _, r), docof(c, d).
+
+// Caller of r at column 0 in file d.
+.decl helper_caller(d: doc, r: symbol, c: node, a: node, x: symbol)
+helper_caller(d, r, c, a, x) :- pos_atom(c, a, r), clause_head(c, h, _), h != r, atom_var(a, 0, x), docof(c, d).
+
+// Caller narrows x with another atom (e.g. field/child/relation).
+.decl caller_narrows(d: doc, r: symbol, c: node, a: node)
+caller_narrows(d, r, c, a) :- helper_caller(d, r, c, a, x), pos_atom(c, b, rb), b != a, rb != "kind",
+    rb != "text", rb != "docof", atom_var(b, _, x).
+
+.decl caller_unscoped(d: doc, r: symbol)
+caller_unscoped(d, r) :- helper_caller(d, r, c, a, _), !caller_narrows(d, r, c, a).
+
+.decl earlier_broad(d: doc, r: symbol, c: node)
+earlier_broad(d, r, c) :- broad_helper_clause(d, r, c, _, _), broad_helper_clause(d, r, c0, _, _),
+    node(_, c0, _, s0, _), node(_, c, _, s1, _), s0 < s1.
+
+unscoped_broad_helper(hd, r, k) :- broad_helper_clause(d, r, c, hd, k), !self_rec(d, r),
+    helper_caller(d, r, _, _, _), !caller_unscoped(d, r), !earlier_broad(d, r, c).
+
+// ---- RR505: nearest(t, a, S) with unbound target t -------------------------------------------------------------
+
+.decl nearest_atom(c: node, nr: node, t: symbol)
+nearest_atom(c, nr, t) :- pos_atom(c, nr, r), (r = "nearest" ; r = "nearest_in_field"), atom_var(nr, 0, t).
+
+.decl target_bound_elsewhere(c: node, nr: node, t: symbol)
+target_bound_elsewhere(c, nr, t) :- nearest_atom(c, nr, t), pos_atom(c, other, _), other != nr, atom_var(other, _, t).
+
+unbound_nearest_target(nr, t) :- nearest_atom(c, nr, t), !target_bound_elsewhere(c, nr, t).
+
+.test broad_helper_and_unbound_nearest_are_reported exactly
+    .fixture "unscoped.rerail" ```
+        .decl clean_id(n: node, s: symbol)
+        clean_id(n, s) :- kind(n, "identifier"), text(n, raw), s = @replace_all(raw, "_", "").
+        .decl bad_fn(f: node, s: symbol)
+        bad_fn(f, s) :- kind(f, "function_definition"), field(f, "name", nm), clean_id(nm, s).
+        .decl scan_sub(a: node, t: node)
+        scan_sub(a, t) :- kind(a, "function_definition"), nearest(t, a, fn_k).
+        .decl walk_up(a: node, t: node)
+        walk_up(a, t) :- kind(t, "identifier"), nearest(t, a, fn_k).
+        ```
+    .expect RR504 at "unscoped.rerail":2
+    .expect RR505 at "unscoped.rerail":6
+.end
