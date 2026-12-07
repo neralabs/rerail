@@ -476,6 +476,17 @@ holds` comes from the read of a clone id kept in Git's config (`rerail.repositor
 new id is made in its place. The daemon writes each line to `daemon.log` once for each folder and reason. When it keeps
 coming, run `git -C <folder> rev-parse --show-toplevel` in a terminal: Git's own error says what to mend.
 
+When `stderr:` shows a Git that is not yours, such as a stand-in a tool puts first on its coding agents' `PATH`
+(`runner: refused: …`), the daemon was started with that `PATH`. The one daemon runs Git for every session, so it runs
+with the `PATH` of the last daemon start you made yourself: `rerail daemon start`, or `rerail setup` or `rerail update`
+where they start the daemon, run in a terminal of yours, not by a coding agent (Rerail tells by the variable each agent
+sets for its commands, such as `CLAUDECODE`). That start records the `PATH` entries Rerail may run a program from in
+`~/.rerail/daemon-path.json`, readable by you alone and holding nothing else, and a daemon a session's hook starts gets
+that `PATH` in place of the session's. Until such a start has run once, a daemon a session starts gets that session's
+`PATH`. Run `rerail daemon stop`, then `rerail daemon start` in a terminal of yours: the daemon then runs the Git your
+terminal finds, and so does every daemon a session starts later. Do the same after you move Git. A Git the daemon kept
+that is deleted or loses its execute bit is looked for again at the next ask.
+
 ### Node was upgraded or removed after set-up
 
 If the Node that ran set-up is gone and the next `node` on `PATH` is older than 24, `rerail` stops with

@@ -1153,13 +1153,19 @@ should not widen it.
 - Git calls inherit `GIT_*`, and an absolute `PATH` entry outside the repository decides which `git` runs. "The
   repository" is only the nearest one above the process's working folder, so entries in an outer checkout around a
   nested worktree or submodule are not skipped, nor is any repository's when the process started outside it. The
-  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. The daemon alone looks again, from the
-  same folder, `PATH` and repository and by the same checks, only when a start of the Git it kept finds no program
-  there. That call waits for the look only within its time limit and until it is stopped: then it fails as its start
-  did, and the look goes on for the calls after it. A hook or a command never looks again: such a start fails that
-  call, and the next process looks for Git afresh at its first call. The daemon alone also asks whether the home share
-  `HOMEDRIVE` and `HOMEPATH` name is a folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a
-  hook's or a command's Git gets both homes' `bin`, the share's first.
+  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. A daemon a coding agent's session
+  launches (a hook's autostart, OMP's and Pi's attach) starts with the `PATH` the person's own last daemon start
+  recorded (`~/.rerail/daemon-path.json`: that start's trusted entries alone, owner-only), not the session's; a start
+  counts as the person's only without a coding agent's variable (`CLAUDECODE`, …) and without the mark a session's
+  launch passes on to the daemon and all it starts (`RERAIL_SESSION_LAUNCH`). Both are no boundary: an agent can unset
+  them, and so record its own `PATH`, as it can run any command the person can. With no record, the session's `PATH`
+  decides. The daemon alone looks again, from the same folder, `PATH` and repository and by the same checks, only when
+  a start of the Git it kept finds no program there it may run (`ENOENT`, `EACCES`). That call waits for the look
+  only within its time limit and until it is stopped: then it fails as its start did, and the look goes on for the
+  calls after it. A hook or a command never looks again: such a start fails that call, and the next process looks for
+  Git afresh at its first call. The daemon alone also asks whether the home share `HOMEDRIVE` and `HOMEPATH` name is a
+  folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a hook's or a command's Git gets both
+  homes' `bin`, the share's first.
 - A Git call that reads worktree files reads or lists the repository's config, then runs as a Git process that reads
   the config again: a writer that changes the config, or a file it includes, between the two can have its filter
   driver started, as the person's own `git status` would start it (`src/engine/git.ts`). The person's own Git LFS

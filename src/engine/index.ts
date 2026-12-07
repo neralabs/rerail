@@ -28,7 +28,8 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
-export { trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { findGit, trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { LOCATE_ARGS } from "./catalog/checkouts/git-locate.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";

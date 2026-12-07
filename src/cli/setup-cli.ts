@@ -32,6 +32,7 @@ import { contentStoreFiles, contentStoreOverride, legacyWindowsContentStoreDirec
 import {
   accessTokenKept,
   AUTOSTART_CLAIM_FILE,
+  DAEMON_PATH_FILE,
   autostartOff,
   AutostartOffError,
   autostartOffLine,
@@ -542,6 +543,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   LOCKS_DIR,
   START_LOCK_DIR,
   AUTOSTART_CLAIM_FILE,
+  DAEMON_PATH_FILE,
   RULES_DUMP_FILE,
   PROFILES_DIR,
   ACTIVE_PROFILE_FILE,

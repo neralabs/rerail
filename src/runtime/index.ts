@@ -24,6 +24,7 @@ export {
   openDashboardThroughDaemon,
   probeDaemon,
   readDaemonState,
+  SESSION_LAUNCH_VARIABLE,
   START_LOCK_DIR,
   startDaemon,
   stopDaemon,
