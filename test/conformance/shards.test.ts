@@ -1,7 +1,8 @@
 /**
  * The conformance check spread over shards (conformance/languages/shards.ts): every job runs in exactly one shard, and a
  * report is made only from a result for every job, each from one shard of the same plan. A worker that does not answer
- * a request within the pool's time limit fails the pool, naming the request; a closed pool stops a worker still on one.
+ * a request within the pool's time limit fails the pool, naming the request; a closed pool stops a worker still on one,
+ * sends no request waiting, sets no limit, and refuses a request asked after.
  */
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,6 +110,22 @@ describe("WorkerPool's request limit", () => {
     await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
     expect(settled).toBe(false);
   }, 40_000);
+
+  it("sends no request waiting and sets no limit once closed, and refuses a request asked after", async () => {
+    // close() comes right after the requests, before the limit, which starts with the first of them.
+    const limitMs = 1_000;
+    const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
+    const askedAt = performance.now();
+    const settled: string[] = [];
+    for (const pack of ["some-pack", "other-pack"]) {
+      void pool.own(join(tmpdir(), pack)).then(() => { settled.push(pack); }, () => { settled.push(pack); });
+    }
+    pool.close();
+    await expect(pool.own(join(tmpdir(), "late-pack"))).rejects.toThrow(/^the conformance worker pool is closed$/u);
+    // Past the moment the limit would have ended the first request.
+    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
+    expect(settled).toEqual([]);
+  }, 10_000);
 });
 
 /** Whether a process with `pid` runs. */

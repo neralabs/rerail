@@ -169,6 +169,7 @@ export class WorkerPool {
   readonly #waiting: Pending[] = [];
   readonly #requestLimitMs: number | undefined;
   #failure: Error | undefined;
+  #closed = false;
   readonly size: number;
 
   constructor({ size = Math.max(1, Math.min(availableParallelism(), Math.floor(totalmem() / WORKER_MEMORY))), requestLimitMs, worker = WORKER }: WorkerPoolOptions = {}) {
@@ -178,6 +179,7 @@ export class WorkerPool {
       // `--expose-gc`: a worker collects after each request (worker.ts).
       const child = fork(worker, { execArgv: [...process.execArgv, "--expose-gc"], serialization: "advanced" });
       child.on("message", (response: WorkerResponse) => {
+        if (this.#closed) return;
         clearTimeout(this.#limits.get(child));
         this.#limits.delete(child);
         const pending = this.#busy.get(child);
@@ -240,15 +242,21 @@ export class WorkerPool {
 
   /**
    * Lets the idle workers exit, and stops a worker still on a request: one that never answers may never end either, and
-   * its time limit, which would have stopped it, is cleared with the rest. A request still out gets no answer.
+   * its time limit, which would have stopped it, is cleared with the rest. A request still out or still waiting gets no
+   * answer; after close() no request goes to a worker and no time limit is set, and a request asked fails.
    */
   close(): void {
+    this.#closed = true;
     this.#clearLimits();
     for (const child of this.#children) {
       child.removeAllListeners("exit");
+      child.removeAllListeners("message");
       if (this.#busy.has(child)) child.kill();
       else if (child.connected) child.disconnect();
     }
+    this.#waiting.length = 0;
+    this.#idle.length = 0;
+    this.#busy.clear();
   }
 
   /** Stops every request's time limit: a limit left set keeps the process alive until it ends. */
@@ -259,7 +267,8 @@ export class WorkerPool {
 
   #run(request: WorkerRequest): Promise<WorkerResponse> {
     const { promise, resolve, reject } = Promise.withResolvers<WorkerResponse>();
-    if (this.#failure !== undefined) reject(this.#failure);
+    if (this.#closed) reject(new Error("the conformance worker pool is closed"));
+    else if (this.#failure !== undefined) reject(this.#failure);
     else {
       this.#waiting.push({ request, resolve, reject });
       this.#next();
@@ -272,7 +281,7 @@ export class WorkerPool {
    * planned; else the first.
    */
   #next(): void {
-    while (this.#failure === undefined && this.#idle.length > 0 && this.#waiting.length > 0) {
+    while (!this.#closed && this.#failure === undefined && this.#idle.length > 0 && this.#waiting.length > 0) {
       const child = this.#idle.pop()!;
       const planned = this.#planned.get(child)!;
       const plan = this.#waiting.findIndex(({ request }) => request.kind === "jobs");
