@@ -846,6 +846,7 @@ impl WorkspaceIndexTask {
                     removed: Vec::new(),
                     defer_global: true,
                     quiet: false,
+                    carry_replaced: false,
                 }),
             };
             let mut output: Value =
