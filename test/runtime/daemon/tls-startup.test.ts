@@ -53,12 +53,13 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     await removeFolder(root);
   });
 
-  it("refuses a pipe with no writer at once, by name, and says it settled", async () => {
+  // A refusal says no more to the start: the daemon's exit, which follows it, is what the start waits for.
+  it("refuses a pipe with no writer at once, by name, and never says its reads settled", async () => {
     const limits = bounds(60_000);
     const notices: TlsStartupNotice[] = [];
     const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits));
     expectFacts(failure, [`TLS certificate ${pipe}`, "pipe with no writer"]);
-    expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }, TLS_SETTLED_NOTICE]);
+    expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }]);
     expect(limits.end).not.toHaveBeenCalled();
   });
 
@@ -70,7 +71,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(limits.end).not.toHaveBeenCalled();
   });
 
-  it("reads a pipe to its end once its writer closes it", async () => {
+  it("reads a pipe to its end once its writer closes it, and says its reads settled", async () => {
     writer = await open(pipe, constants.O_RDWR);
     await writer.write("piped certificate");
     const held = writer;
@@ -81,7 +82,10 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
       return fd;
     });
     writer = undefined;
-    await expect(within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], undefined, limits))).resolves.toEqual(["piped certificate", "key text"]);
+    const notices: TlsStartupNotice[] = [];
+    const read = readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits);
+    await expect(within(2_000, read)).resolves.toEqual(["piped certificate", "key text"]);
+    expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }, TLS_SETTLED_NOTICE]);
   });
 
   it("refuses at once, with the other input's error, while a pipe's writer stays silent", async () => {

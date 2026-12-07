@@ -93,7 +93,10 @@ export async function readTlsPem(inputs: readonly [TlsInput, TlsInput], report?:
   report?.(tlsReadingNotice(reads.until));
   const both = [readInput(inputs[0], reads), readInput(inputs[1], reads)] as const;
   try {
-    return await Promise.all(both);
+    const pems = await Promise.all(both);
+    // Only reads that succeeded settle: on a refusal the start waits for this process's exit, which comes after.
+    report?.(TLS_SETTLED_NOTICE);
+    return pems;
   } catch (error) {
     // No start is left to finish: stop the other pipe now, and let process.exit come only once no read is in a worker.
     reads.cancel(error);
@@ -101,7 +104,6 @@ export async function readTlsPem(inputs: readonly [TlsInput, TlsInput], report?:
     throw error;
   } finally {
     reads.stop();
-    report?.(TLS_SETTLED_NOTICE);
   }
 }
 
