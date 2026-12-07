@@ -139,6 +139,6 @@ runs:
         include-hidden-files: true
         if-no-files-found: error
         overwrite: true
-        retention-days: 3
+        retention-days: 4
         # The archives are zstd already.
         compression-level: 0
