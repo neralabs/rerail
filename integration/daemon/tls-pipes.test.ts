@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 import { selfSignedCertificate } from "../../test/support/self-signed-certificate.js";
@@ -89,7 +90,45 @@ async function writerOnceWaiting(started: Promise<unknown>, pipe: string): Promi
   }
 }
 
+// Report a different file type on the opened handle without ever opening a real pipe.
+const CHANGED_CERT = `
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
+  const open = fs.open;
+  fs.open = async (path, ...args) => {
+    const handle = await open(path, ...args);
+    if (path === process.env.RERAIL_TEST_CHANGED_CERT) {
+      const stat = handle.stat.bind(handle);
+      handle.stat = async () => Object.assign(await stat(), { isFIFO: () => true });
+    }
+    return handle;
+  };
+  syncBuiltinESMExports();
+}
+`;
+
 describe.skipIf(process.platform === "win32")("TLS material delivered through a FIFO", () => {
+  test("names a TLS certificate whose opened type differs from its path check and lets the next start proceed", async () => {
+    const place = await tlsHome();
+    try {
+      const preload = join(place.home, "changed-cert.mjs");
+      await writeFile(preload, CHANGED_CERT);
+      const env = {
+        ...place.env,
+        NODE_OPTIONS: `${place.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`.trim(),
+        RERAIL_TEST_CHANGED_CERT: place.cert,
+      };
+      await expect(tlsStart({ ...place, env }, place.cert, place.key)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining(place.cert),
+      });
+      expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
+    } finally {
+      await cleanup(place);
+    }
+  }, 45_000);
   test.each([
     { input: "certificate", mode: "0600" },
     { input: "private key", mode: "0600" },
