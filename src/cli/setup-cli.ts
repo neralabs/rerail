@@ -86,7 +86,7 @@ import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPa
 import { TerminalInput } from "./setup-menu.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
-import { workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
+import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
 import { isStatusFileEntry } from "../presentation/claude-status-files.js";
@@ -1531,8 +1531,9 @@ type SetupOrigin = "setup" | "start";
  * version. An answer (`--answer`, `--repo`), or a step `rerail start --json` began, installs only while nothing is
  * installed yet: OMP's and Pi's `/rerail-start` runs those steps from the session's own package, fixed when the
  * session loaded it, and adopting that one after a `/rerail-update` would undo the update. The coding agent's answer
- * commands run the launcher, which is the active version already. T2's line belongs to a first run that installed
- * something, in a repo not on already.
+ * commands run the launcher, which is the active version already. T2's line belongs to a run that installed
+ * something, in a repo not on already; it names the repos Rerail is on in already, so an install over an earlier
+ * version run from the home folder does not say nothing is on.
  */
 async function install(context: SetupContext, parsed: SetupArguments, cwd: string, lane: SetupLane, origin: SetupOrigin): Promise<string | undefined> {
   // `active` is undefined before the first install.
@@ -1546,7 +1547,7 @@ async function install(context: SetupContext, parsed: SetupArguments, cwd: strin
   // A line per install step, never redrawn in place: set-up's questions share the terminal.
   await context.updater.install(undefined, streamProgress({ write: text => process.stderr.write(text) }));
   if (answering || workspaceStartState(cwd, parsed.databasePath) === "started") return undefined;
-  return renderInstalled(lane).replace(/\n$/u, "");
+  return renderInstalled(lane, startedRepositories(parsed.databasePath)).replace(/\n$/u, "");
 }
 
 /** Whether a run leaves the active install as it is: an answer, or a step `rerail start --json` began, once one is in. */
