@@ -28,6 +28,7 @@ pub mod rs;
 pub mod rsa;
 pub mod sig;
 pub mod simplify;
+pub mod sme2_c;
 pub mod run;
 pub mod ssa;
 pub mod ty;
@@ -101,6 +102,13 @@ impl Source {
 pub fn clock_ns() -> u64 {
     static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     BASE.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+/// Whether this CPU host has a hardware matrix unit (`Apple SME2` on M4/M5 or `Apple AMX` on M1–M3)
+/// enabled for `ukl/matrix.h` (`UKL_CPU_MATRIX_UNIT`).
+pub fn has_cpu_matrix_unit() -> bool {
+    !std::env::var("RERAIL_CPU_MATRIX_UNIT").is_ok_and(|v| v == "0")
+        && rerail_ukl_lanes::matrix::backend() != rerail_ukl_lanes::matrix::Backend::Scalar
 }
 
 pub fn preprocess() -> rerail_ukl::Preprocess {

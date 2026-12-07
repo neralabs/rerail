@@ -655,7 +655,7 @@ fn barrier_where_lanes_part(f: &Func) -> Option<String> {
     let succs: Vec<Vec<usize>> = (0..n).map(|b| succs_of(f, b)).collect();
     // The blocks that only end the chunk: no effect from them to the function's end (a chunk whose lanes all ended,
     // which meets no barrier; the group's others do).
-    let effect = |b: usize| f.blocks[b].insts.iter().any(|&x| matches!(f.inst(x).op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield));
+    let effect = |b: usize| f.blocks[b].insts.iter().any(|&x| matches!(f.inst(x).op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield | O::MatrixGemm | O::MatrixSgMma));
     let mut ends: Vec<bool> = (0..n).map(|b| !effect(b)).collect();
     loop {
         let mut changed = false;
@@ -721,7 +721,7 @@ impl<'a> Mo<'a> {
             (0..f.insts.len() as V)
                 .find(|&x| {
                     let i = f.inst(x);
-                    matches!(i.op, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce) || (i.op == O::Atomic && i.shape == Shape::Uniform && crate::ssa::atomic_once(f, x))
+                    matches!(i.op, O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::MatrixSgMma) || (i.op == O::Atomic && i.shape == Shape::Uniform && crate::ssa::atomic_once(f, x))
                 })
                 .map(|x| format!("{} in `{}`", if f.inst(x).op == O::Atomic { "an atomic once for the group".to_string() } else { format!("{:?}", f.inst(x).op) }, f.name))
         };
@@ -1636,7 +1636,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                 }
                 for i in &self.m.ssa.funcs[c].insts {
                     match i.op {
-                        O::Store | O::Copy | O::Zero | O::Atomic => return true,
+                        O::Store | O::Copy | O::Zero | O::Atomic | O::MatrixGemm | O::MatrixSgMma => return true,
                         O::Call => todo.push(i.a as usize),
                         _ => {}
                     }
@@ -1648,6 +1648,7 @@ impl<'m, 'a> Fp<'m, 'a> {
         let own: Vec<&Inst> = self.nodes.iter().flat_map(|&(b, i)| f.blocks[b].insts[i..].iter().map(|&x| f.inst(x))).collect();
         own.into_iter().all(|i| match i.op {
             O::Store | O::Copy | O::Zero | O::Atomic => !d[i.a as usize],
+            O::MatrixGemm | O::MatrixSgMma => false,
             O::Call => !f.args_of(i).iter().any(|&y| d[y as usize]) || !writes(i.a as usize),
             _ => true,
         })
@@ -1718,7 +1719,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             return None;
         }
         let sn = self.node_of(me)?;
-        let writes = |i: &Inst| matches!(i.op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield);
+        let writes = |i: &Inst| matches!(i.op, O::Store | O::Copy | O::Zero | O::Atomic | O::Call | O::Bar | O::SgBar | O::Yield | O::MatrixGemm | O::MatrixSgMma);
         let at = self.form_text(st.a, st.m)?;
         // Back along the dominators: the store's node's code before it, then each dominator's whole code.
         let mut k = sn;
@@ -2366,6 +2367,26 @@ impl<'m, 'a> Fp<'m, 'a> {
                     self.def(x, format!("all_eq_r(&{v}, &{k})"));
                 }
             }
+            O::MatrixGemm => {
+                let kind = self.n(i.a);
+                let k = self.mask(i.c);
+                if self.inst(i.b).shape == Shape::Uniform {
+                    let d = self.u64_of(i.b);
+                    let call = format!("rerail_ukl_lanes::matrix::cpu_gemm_tile({kind} as u32, {d} as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc);");
+                    self.line(if self.some(i.c) { call } else { format!("if any(&{k}) {{ {call} }}") });
+                } else {
+                    let ds = self.addrs(i.b);
+                    self.line(format!("{{ let _ds = {ds}; let mut _m = bits(&{k}); while _m != 0 {{ let _l = _m.trailing_zeros() as usize; _m &= _m - 1; rerail_ukl_lanes::matrix::cpu_gemm_tile({kind} as u32, _ds[_l] as usize as *const rerail_ukl_lanes::matrix::UklGemmDesc); }} }}"));
+                }
+            }
+            O::MatrixSgMma => {
+                let cp = self.addrs(i.a);
+                let ap = self.addrs(i.b);
+                let bp = self.addrs(i.c);
+                let kind = i.sub;
+                let w = self.w;
+                self.line(format!("{{ let _cp = {cp}; let _ap = {ap}; let _bp = {bp}; rerail_ukl_lanes::matrix::cpu_sg_mma({kind}, {w}, _cp.as_ptr(), _ap.as_ptr(), _bp.as_ptr()); }}"));
+            }
             O::Call => {
                 let callee = &self.m.ssa.funcs[i.a as usize];
                 let region = self.f.extra[(i.b + i.c) as usize];
@@ -2576,20 +2597,34 @@ impl<'m, 'a> Fp<'m, 'a> {
             (Op::Sub, true) => format!("sub64({a}, {b})"),
             (Op::Mul, true) => format!("mul64({a}, {b})"),
             (Op::Shl | Op::Shr, false) => {
-                let bits = om.bits().max(32);
                 let right = op == Op::Shr;
-                let c = if self.inst(i.b).shape == Shape::Uniform {
-                    let n = format!("((({} as u32) % {}) as i32)", self.n(i.b), om.bits().max(8));
-                    format!("vdupq_n_s32({}{n})", if right { "-" } else { "" })
+                let mask = om.bits().max(8) - 1;
+                let e = if self.m.t == Target::Scalar && p == 1 {
+                    let sh = if self.inst(i.b).shape == Shape::Uniform {
+                        format!("(({} as u32) & {mask})", self.n(i.b))
+                    } else {
+                        format!("({b}.0[0] & {mask})")
+                    };
+                    if right && signed {
+                        format!("R([({a}.0[0] as i32).wrapping_shr({sh}) as u32])")
+                    } else if right {
+                        format!("R([({a}.0[0]).wrapping_shr({sh})])")
+                    } else {
+                        format!("R([({a}.0[0]).wrapping_shl({sh})])")
+                    }
                 } else {
-                    let n = format!("vreinterpretq_s32_u32(vandq_u32({b}.0[r], vdupq_n_u32({})))", om.bits().max(8) - 1);
-                    if right { format!("vnegq_s32({n})") } else { n }
-                };
-                let _ = bits;
-                let e = if right && signed {
-                    map_r_expr(p, &format!("vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32({a}.0[r]), {c}))"))
-                } else {
-                    map_r_expr(p, &format!("vshlq_u32({a}.0[r], {c})"))
+                    let c = if self.inst(i.b).shape == Shape::Uniform {
+                        let n = format!("((({} as u32) % {}) as i32)", self.n(i.b), om.bits().max(8));
+                        format!("vdupq_n_s32({}{n})", if right { "-" } else { "" })
+                    } else {
+                        let n = format!("vreinterpretq_s32_u32(vandq_u32({b}.0[r], vdupq_n_u32({mask})))");
+                        if right { format!("vnegq_s32({n})") } else { n }
+                    };
+                    if right && signed {
+                        map_r_expr(p, &format!("vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32({a}.0[r]), {c}))"))
+                    } else {
+                        map_r_expr(p, &format!("vshlq_u32({a}.0[r], {c})"))
+                    }
                 };
                 if right { e } else { self.norm(om, e) }
             }

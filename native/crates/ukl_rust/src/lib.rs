@@ -19,6 +19,14 @@ pub mod label_leaves_sve2_w8;
 pub mod delta;
 #[cfg(target_arch = "aarch64")]
 pub mod forest;
+/// 512-bit per-core NEON (`w = 16`, 4 x 128-bit NEON pipes) random-forest kernels for aarch64.
+#[cfg(target_arch = "aarch64")]
+pub mod forest_neon_w16;
+/// 512-bit Streaming SVE2 (`w = 16`) random-forest kernels for Apple M4/M5 (and ARMv9 SME2),
+/// compiled by `build.rs` with `-march=armv8.6-a+sme2 -O3` and runtime-dispatched via
+/// `rerail_ukl_lanes::matrix::sme2_available()`.
+#[cfg(ukl_sme2_aot)]
+pub mod forest_sme2;
 /// Hardware SVE2 random-forest kernels (8 lanes), compiled on Linux aarch64 and runtime-dispatched via
 /// `rerail_ukl_lanes::sve2::available()`.
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -83,6 +91,20 @@ pub struct Launch {
 /// A kernel's Rust: one group's threads. `argv` holds the address of each argument's bytes (a buffer's: of its
 /// address), then the shim's two past them: the groups' counts (none: null) and their first's position.
 pub type Kernel = unsafe fn(*const *const u8, &Launch);
+
+/// Optional workgroup-range launcher for Streaming SVE2 kernels: runs workgroups `start..end` of
+/// `grid` inside a single `smstart sm` / `smstop sm` region and single TLS scratch acquisition.
+pub type RangeKernel = unsafe fn(*const *const u8, [u32; 3], [u32; 3], usize, usize);
+
+/// Returns the range launcher for `k` when `k` is a Streaming SVE2 kernel (`forest_sme2`), else `None`.
+pub fn range_for(k: Kernel) -> Option<RangeKernel> {
+    #[cfg(ukl_sme2_aot)]
+    if let Some(rk) = forest_sme2::range_for(k) {
+        return Some(rk);
+    }
+    let _ = k;
+    None
+}
 
 /// Kernel `k` over `groups` groups of `block` threads (1-D), `argv` its arguments (each the address of its bytes).
 ///
@@ -168,6 +190,42 @@ pub fn cpu_group() -> u32 {
     8
 }
 
+/// The CPU SIMD group width for random-forest kernels:
+/// - **16 lanes (512-bit)** on **x86-64 AVX-512** (`forest_avx512`, 1.07-1.15x faster than AVX2
+///   on AMD EPYC 9R45) and on **aarch64** (`forest_neon_w16`, 4x128-bit per-core NEON matching
+///   wide 4-pipe ARM64 cores; measured 1.04-1.12x faster across all 3 training benchmarks on
+///   16-core Apple M3 Max, 1.06-1.11x on 18-core Apple M5 Max, and 1.02-1.10x faster than
+///   `forest_sve2` (w=8) on 20-core Linux ARM64 Cortex-X925+A725).
+/// - **8 lanes** on x86-64 AVX2 (`forest_avx2`).
+///
+/// On Apple M4/M5, Streaming SVE2 (`forest_sme2`, `w=16`) is also compiled and opt-in via
+/// `RERAIL_FOREST_SME2=1`: Streaming SVE2 forbids hardware gather/scatter instructions and
+/// crosses a ~125-300 cycle off-core SME FIFO on every gather/scatter/ptest (`gather16`: 188 ns vs
+/// 4.41 ns on 4x128-bit per-core NEON), whereas SME2 ZA matrix outer products (`ukl_lanes::matrix`)
+/// keep data in ZA tiles and stay enabled by default at 9.5-36.4x speedup. Set
+/// `RERAIL_FOREST_SIMD_W=8` or `16` to override width for A/B benchmarking.
+pub fn forest_cpu_group() -> u32 {
+    if let Ok(v) = std::env::var("RERAIL_FOREST_SIMD_W") {
+        if v == "8" {
+            return 8;
+        }
+        if v == "16" {
+            #[cfg(target_arch = "aarch64")]
+            return 16;
+            #[cfg(target_arch = "x86_64")]
+            if x86::avx512() {
+                return 16;
+            }
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return 16;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    cpu_group()
+}
+
 /// The delta programs' Rust this processor runs: their digests and their kernels by digest, of the set of its
 /// features (`cpu_group`'s), or none.
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
@@ -214,6 +272,16 @@ fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str
 
 #[cfg(target_arch = "aarch64")]
 fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    #[cfg(ukl_sme2_aot)]
+    if std::env::var_os("RERAIL_FOREST_SME2").is_some()
+        && rerail_ukl_lanes::matrix::sme2_available()
+        && d == forest_sme2::DIGEST
+    {
+        return with_scalar_predict(forest_sme2::kernels(d));
+    }
+    if d == forest_neon_w16::DIGEST {
+        return with_scalar_predict(forest_neon_w16::kernels(d));
+    }
     #[cfg(target_os = "linux")]
     if rerail_ukl_lanes::sve2::available() {
         return with_scalar_predict(forest_sve2::kernels(d));
@@ -266,8 +334,10 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     }
     #[cfg(target_arch = "x86_64")]
     if d == LABEL_PASSES_16 {
-        // Post-E11 live EPYC 9R45 measurement: AVX-512 w16 jumped 3.56x (55.5 -> 197.2 Mnodes/s on
-        // records), beating AVX2 w8 (158.6 Mnodes/s), so AVX-512 w16 is preferred again on AVX-512 CPUs.
+        // Real-silicon AMD EPYC 9R45 measurement (after replacing microcoded vpgatherdd/vpscatterdd
+        // with vptestmd + unrolled MLP in avx512.rs): `label_parents_avx512_w16` beats `avx2_w8` by
+        // 1.20-1.50x across all 3 workloads (records: 222.6 vs 165.8 Mnodes/s, 1.22x host;
+        // numbers: 203.9 vs 136.3 Mnodes/s, 5.76x host; random: 159.2 vs 133.3 Mnodes/s, 1.43x host).
         if x86::avx512() {
             out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
             out.push(("label_leaves", label_leaves_avx512_w16::label_leaves_w16));
