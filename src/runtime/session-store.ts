@@ -215,7 +215,7 @@ const CLAIMED_TIES = sql`(
  * Placing a receipt or a note reads every tie its session claimed, as it happened; this decides only what it counts.
  */
 type Scope = string | readonly string[] | undefined;
-const counted = (violation: string, scope: Scope) => (scope === undefined ? sql`1 = 1`
+const counted = (violation: "declined" | "violation" | "delivered" | "overlap", scope: Scope) => (scope === undefined ? sql`1 = 1`
   : sql`(${sql.raw(violation)}.session_id IS NOT NULL OR ${ownedByRepository(sql.raw(`${violation}.session_id`), sql.raw(`${violation}.repository_id`), scope)})`);
 
 /** How many violations of the ties `session` claimed (`CLAIMED_TIES`) in `scope` (`counted`) `where` holds. */

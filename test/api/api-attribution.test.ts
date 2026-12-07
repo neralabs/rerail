@@ -254,7 +254,11 @@ describe("attribution over the API", () => {
     expect(other.rows.map(row => row.auditId)).toEqual([own]);
     // Every repository: the shared check in both sessions, delivered and declined in the one its steer reached.
     const every = await figures("");
-    expect(every.lists).toMatchObject({ there: { violations: 2, steered: 2, delivered: 2, declined: 1, shared: 1 } });
+    // The file's other sessions, which have none, list too.
+    expect({ here: every.lists.here, there: every.lists.there }).toEqual({
+      here: { violations: 1, steered: 1, delivered: 0, declined: 0, shared: 1 },
+      there: { violations: 2, steered: 2, delivered: 2, declined: 1, shared: 1 },
+    });
   });
 
   it("lists a rule whose only violations in range are unattributed, for its history", async () => {
