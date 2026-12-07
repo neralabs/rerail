@@ -418,29 +418,50 @@ pub fn archive(dir: &Path) -> std::io::Result<Vec<u8>> {
     Ok(v)
 }
 
-/// Writes an archive's files under `dir` (replacing it).
+/// Writes an archive's files under `dir` (replacing it only after validating the entire archive).
 pub fn unarchive(bytes: &[u8], dir: &Path) -> Result<(), String> {
+    const MAX_ARCHIVE_FILES: usize = 65_536;
     let bad = || "a compiled model's archive is malformed".to_string();
     if bytes.len() < 12 || &bytes[..8] != ARCHIVE_MAGIC {
         return Err(bad());
     }
-    let mut at = 8;
+    let mut at = 8usize;
     let mut take = |n: usize| -> Result<&[u8], String> {
-        let s = bytes.get(at..at + n).ok_or_else(bad)?;
-        at += n;
+        let end = at.checked_add(n).ok_or_else(bad)?;
+        let s = bytes.get(at..end).ok_or_else(bad)?;
+        at = end;
         Ok(s)
     };
-    let count = u32::from_le_bytes(take(4)?.try_into().unwrap());
-    let _ = std::fs::remove_dir_all(dir);
+    let count = u32::from_le_bytes(take(4)?.try_into().unwrap()) as usize;
+    if count > MAX_ARCHIVE_FILES || count > bytes.len() / 12 {
+        return Err(bad());
+    }
+    // Validate every entry (bounds, UTF-8, path safety, no trailing bytes) before touching `dir`.
+    let mut entries: Vec<(&str, &[u8])> = Vec::with_capacity(count);
     for _ in 0..count {
         let n = u32::from_le_bytes(take(4)?.try_into().unwrap()) as usize;
-        let path = std::str::from_utf8(take(n)?).map_err(|_| bad())?.to_string();
-        if path.split('/').any(|c| c == ".." || c.is_empty()) {
+        let path = std::str::from_utf8(take(n)?).map_err(|_| bad())?;
+        if path.is_empty()
+            || path.contains('\\')
+            || path.contains(':')
+            || path.contains('\0')
+            || path.starts_with('/')
+            || path.ends_with('/')
+            || path.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+            || !Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
             return Err(bad());
         }
-        let len = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
+        let len = usize::try_from(u64::from_le_bytes(take(8)?.try_into().unwrap())).map_err(|_| bad())?;
         let data = take(len)?;
-        let p = dir.join(&path);
+        entries.push((path, data));
+    }
+    if at != bytes.len() {
+        return Err(bad());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    for (path, data) in entries {
+        let p = dir.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&p, data).map_err(|e| e.to_string())?;
     }
@@ -477,4 +498,55 @@ pub fn write_constant(rows: usize, words: usize, data: &[u64]) -> Vec<u8> {
         v.extend_from_slice(&w.to_le_bytes());
     }
     v
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    fn make_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut v = ARCHIVE_MAGIC.to_vec();
+        v.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for &(p, b) in entries {
+            v.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            v.extend_from_slice(p.as_bytes());
+            v.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            v.extend_from_slice(b);
+        }
+        v
+    }
+
+    #[test]
+    fn unarchive_rejects_traversal_overflow_and_preserves_dir() {
+        let dir = std::env::temp_dir().join(format!("rerail-ane-unarchive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sentinel = dir.join("keep.txt");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+
+        for bad_path in ["../escape", "a\\..\\b", "C:evil", "/abs/path", "./dot", "a//b", "a/\0b"] {
+            let arch = make_archive(&[(bad_path, b"x")]);
+            assert!(unarchive(&arch, &dir).is_err(), "bad path {bad_path:?} must be rejected");
+            assert!(sentinel.exists(), "dir must not be wiped when archive is rejected ({bad_path:?})");
+        }
+
+        // Trailing bytes rejected without deleting `dir`.
+        let mut trailing = make_archive(&[("ok.bin", b"hi")]);
+        trailing.push(0);
+        assert!(unarchive(&trailing, &dir).is_err());
+        assert!(sentinel.exists());
+
+        // Overflowing entry length rejected without panic or wiping `dir`.
+        let mut overflow = ARCHIVE_MAGIC.to_vec();
+        overflow.extend_from_slice(&1u32.to_le_bytes());
+        overflow.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unarchive(&overflow, &dir).is_err());
+        assert!(sentinel.exists());
+
+        // Valid archive succeeds.
+        let good = make_archive(&[("sub/ok.bin", b"payload")]);
+        unarchive(&good, &dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("sub/ok.bin")).unwrap(), b"payload");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

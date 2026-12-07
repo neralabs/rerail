@@ -550,16 +550,75 @@ impl CostModel {
     }
 }
 
-/// Every index a forest's walk follows is within its arrays, and its features within the rules.
+/// Every index a forest's walk follows is within its arrays, every tree is acyclic, and its features lie within the rules.
 fn check(f: &FlatForest, rules: &BucketRules) -> Result<(), String> {
     let leaves = f.leaf_preds.len() / 2;
-    let child = |c: i32| if c >= 0 { (c as usize) < f.nodes.len() } else { ((-(c + 1)) as usize) < leaves };
+    let child = |c: i32| if c >= 0 { (c as usize) < f.nodes.len() } else { ((-1i64 - i64::from(c)) as usize) < leaves };
     let ok = f.roots.iter().all(|&r| child(r))
         && f.roots.len() == f.weights.len()
         && f.num_features == rules.columns.len()
-        && f.nodes.iter().all(|n| child(n.child_true) && child(n.child_false) && (n.feature as usize) < f.num_features && (n.ordinal != 2 || (n.split_bucket as usize + 1) * 16 <= f.subsets.len()))
-        && rules.columns.iter().all(|c| (c.split_start + c.num_splits) as usize <= rules.split_keys.len());
-    if ok { Ok(()) } else { Err("a damaged cost model".into()) }
+        && f.nodes.iter().all(|n| {
+            child(n.child_true)
+                && child(n.child_false)
+                && (n.feature as usize) < f.num_features
+                && (n.ordinal != 2
+                    || (n.split_bucket as usize)
+                        .checked_add(1)
+                        .and_then(|x| x.checked_mul(16))
+                        .is_some_and(|e| e <= f.subsets.len()))
+        })
+        && rules.columns.iter().all(|c| {
+            (c.split_start as usize)
+                .checked_add(c.num_splits as usize)
+                .is_some_and(|e| e <= rules.split_keys.len())
+        });
+    if !ok {
+        return Err("a damaged cost model".into());
+    }
+    // Verify every reachable internal node graph is acyclic via iterative 3-color DFS (no recursion, O(V) time).
+    // 0 = unvisited, 1 = on current DFS path, 2 = verified acyclic.
+    let mut state = vec![0u8; f.nodes.len()];
+    let mut stack: Vec<(usize, u8)> = Vec::new();
+    for &r in &f.roots {
+        if r < 0 {
+            continue;
+        }
+        let r = r as usize;
+        if state[r] == 2 {
+            continue;
+        }
+        stack.push((r, 0));
+        while let Some((u, phase)) = stack.pop() {
+            match phase {
+                0 => {
+                    if state[u] == 2 {
+                        continue;
+                    }
+                    if state[u] == 1 {
+                        return Err("a cyclic cost model".into());
+                    }
+                    state[u] = 1;
+                    stack.push((u, 1));
+                    let node = &f.nodes[u];
+                    for c in [node.child_false, node.child_true] {
+                        if c >= 0 {
+                            let v = c as usize;
+                            if state[v] == 1 {
+                                return Err("a cyclic cost model".into());
+                            }
+                            if state[v] == 0 {
+                                stack.push((v, 0));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    state[u] = 2;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 const MAGIC: &[u8] = b"rerail-cost-model";
@@ -609,7 +668,7 @@ impl<'a> Reader<'a> {
         String::from_utf8(self.take(n)?.to_vec()).map_err(|e| e.to_string())
     }
     fn pods<T: Pod + Default + Clone>(&mut self) -> Result<Vec<T>, String> {
-        let n = self.u64()? as usize;
+        let n = usize::try_from(self.u64()?).map_err(|_| "a cost model's length overflows".to_string())?;
         let size = std::mem::size_of::<T>();
         let bytes = self.take(n.checked_mul(size).ok_or("a cost model's length overflows")?)?;
         let mut v = vec![T::default(); n];
@@ -891,5 +950,63 @@ mod tests {
             seen = memo.len();
         }
         assert!(model.job("ane", "closure").is_none());
+    }
+
+    #[test]
+    fn check_rejects_cycles_and_split_overflow() {
+        use crate::randomforest_predict::{BucketizerColumn, PredictNode};
+
+        let base_rules = BucketRules {
+            columns: vec![BucketizerColumn { split_start: 0, num_splits: 1, ..Default::default() }],
+            split_keys: vec![0],
+        };
+        let node = |t: i32, f: i32| PredictNode {
+            feature: 0,
+            bucket_bits: 1,
+            ordinal: 1,
+            split_bucket: 0,
+            child_true: t,
+            child_false: f,
+        };
+
+        // 1. Self-loop on node 0 must be rejected.
+        let self_loop = FlatForest {
+            nodes: vec![node(0, -1)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&self_loop, &base_rules).is_err(), "self-loop must be rejected");
+
+        // 2. 2-cycle (0 -> 1 -> 0) must be rejected.
+        let two_cycle = FlatForest {
+            nodes: vec![node(1, -1), node(-1, 0)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&two_cycle, &base_rules).is_err(), "2-cycle must be rejected");
+
+        // 3. Valid acyclic tree accepted.
+        let acyclic = FlatForest {
+            nodes: vec![node(1, -1), node(-1, -1)],
+            leaf_preds: vec![0.0, 1.0],
+            roots: vec![0],
+            weights: vec![1.0],
+            num_features: 1,
+            ..Default::default()
+        };
+        assert!(check(&acyclic, &base_rules).is_ok());
+
+        // 4. u32 wrapping split_start + num_splits must be rejected.
+        let wrapping_rules = BucketRules {
+            columns: vec![BucketizerColumn { split_start: u32::MAX, num_splits: 2, ..Default::default() }],
+            split_keys: vec![0, 1],
+        };
+        assert!(check(&acyclic, &wrapping_rules).is_err(), "wrapping u32 split range must be rejected");
     }
 }

@@ -990,6 +990,12 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
                     }));
                 }
             }
+            // 10. SQLite container segment (`segment_positions`) and ANE constant (`RRBITS01` on macOS)
+            let _ = crate::content_store::segment_positions(bytes);
+            #[cfg(target_os = "macos")]
+            {
+                let _ = rerail_accel::ane::package::read_constant::<Vec<u64>>(bytes);
+            }
             if started.elapsed().as_millis() > 250 {
                 return Err(format!("mapped-blocks: superlinear read time ({:?})", started.elapsed()));
             }
