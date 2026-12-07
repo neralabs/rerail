@@ -17,7 +17,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditClaimants, audits, auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, ownedByRepository, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -198,8 +198,8 @@ const TIED = sql`(
 
 /**
  * Every violation of a tie (`TIED`) with each session that claimed it (`sessionId`), as a FROM clause naming each
- * `tied`: once per session, however many of its agents claimed it. Read once for a whole read and looked up by session,
- * so a page of sessions, or the receipts of many, do not each read every tie again.
+ * `tied`: once per session, however many of its agents claimed it. Read once for each use in a statement and looked
+ * up by session, not once for each row, so a page of sessions, or the receipts of many, do not each read every tie again.
  */
 const CLAIMED_TIES = sql`(
   SELECT DISTINCT claim.session_id AS sessionId, tied.seq AS seq, tied.auditId AS auditId, tied.ruleId AS ruleId,
@@ -277,9 +277,8 @@ const declinedSteers = (notes: SQL) => sql`
  * another one recorded, and its receipts and notes would otherwise count a violation the repository's figures hold not.
  */
 const violationsOfSteers = (steers: string, since: number, scope: string | readonly string[] | undefined) => {
-  const ids = scope === undefined ? [] : typeof scope === "string" ? [scope] : [...scope];
   const owned = scope === undefined ? sql`1 = 1`
-    : sql`(violation.session_id IS NOT NULL OR violation.repository_id IN (${ids.length === 0 ? sql`NULL` : sql.join(ids.map(id => sql`${id}`), sql`, `)}))`;
+    : sql`(violation.session_id IS NOT NULL OR ${ownedByRepository(sql`violation.session_id`, sql`violation.repository_id`, scope)})`;
   return sql`
   ${sql.raw(steers)} steer
   CROSS JOIN ${auditViolations} violation ON violation.audit_id = steer.auditId AND violation.rule_id = steer.ruleId

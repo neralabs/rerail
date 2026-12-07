@@ -1,5 +1,5 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
-import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { ADAPTER_CAPABILITIES, type RerailHost, type SteerStrategy } from "../adapter-contract.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import {
@@ -786,6 +786,19 @@ export const schemaMigrations = sqliteTable("schema_migrations", {
   id: text("id").primaryKey(),
   appliedAt: integer("applied_at").notNull(),
 });
+
+/**
+ * Whether a row with an owning session (`session`) and repository (`repository`) is the repository's own, one no
+ * session owns (an unattributed or shared check and the history derived from it), and that repository is one of
+ * `repositoryIds`. The repository-scoped readers of the audit history (`scopedOwner` in `audit-store.ts`, and
+ * `violationsOfSteers` in `session-store.ts`) share it, so a repository's delivered and declined figures count its
+ * own rows exactly as its violations do. An empty list matches nothing.
+ */
+export function ownedByRepository(session: SQL | SQLiteColumn, repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
+  const matches = ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
+  return sql`(${session} IS NULL AND ${matches})`;
+}
 
 /**
  * The ids of the sessions recorded under any of `repositoryIds` (a repository key, its aliases and the

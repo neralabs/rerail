@@ -40,6 +40,7 @@ import {
   checkouts,
   ruleViolationRollup,
   sessions,
+  ownedByRepository,
   sessionsOfRepository,
   type AuditRow,
 } from "../storage/schema.js";
@@ -411,9 +412,7 @@ function scopedSessions(column: SQLiteColumn | SQL, repositoryId: Repository): S
 /** `scopedSessions` for a table whose rows a session or the repository owns (`audits` and the history derived from it). */
 function scopedOwner(session: SQLiteColumn | SQL, repository: SQLiteColumn | SQL, repositoryId: Repository): SQL {
   if (repositoryId === undefined) return sql`1 = 1`;
-  const ids = typeof repositoryId === "string" ? [repositoryId] : [...repositoryId];
-  const owned = ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
-  return sql`(${scopedSessions(session, repositoryId)} OR (${session} IS NULL AND ${owned}))`;
+  return sql`(${scopedSessions(session, repositoryId)} OR ${ownedByRepository(session, repository, repositoryId)})`;
 }
 
 /** The column each `AuditQuery` filter matches exactly. */
