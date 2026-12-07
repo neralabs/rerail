@@ -2,17 +2,17 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./dashboard-test.js";
 
 /**
- * `shared-check`: two sessions, each with one violation of its own, and a check of a change both made (attribution
- * `tie`) whose steer reached the newer session only.
+ * `shared-violation`: two sessions, each with one violation of its own, and one found in a change both made
+ * (attribution `tie`) whose steer reached the newer session only.
  */
 const RULE = "typescript-eslint-no-unused-expressions";
 const content = (page: Page) => page.locator("#content");
 const sharedPath = "src/cart/shared.ts";
 
-test.describe("A check two sessions share", () => {
+test.describe("A violation two sessions share", () => {
   test("counts in each session's row, which says how many are shared, and the caption says why they add up to more", async ({ page, rerail }) => {
-    const { manifest } = await rerail.scenario("shared-check");
-    await page.goto(await rerail.dashboard("shared-check", { hash: "overview" }));
+    const { manifest } = await rerail.scenario("shared-violation");
+    await page.goto(await rerail.dashboard("shared-violation", { hash: "overview" }));
 
     const rows = content(page).locator(".ovrecent .sesrow");
     await expect(rows).toHaveCount(2);
@@ -25,8 +25,8 @@ test.describe("A check two sessions share", () => {
   });
 
   test("History by rule names both sessions under the shared row, and keeps them through a redraw", async ({ page, rerail }) => {
-    const { manifest } = await rerail.scenario("shared-check");
-    await page.goto(await rerail.dashboard("shared-check", { hash: `history?rule=${RULE}` }));
+    const { manifest } = await rerail.scenario("shared-violation");
+    await page.goto(await rerail.dashboard("shared-violation", { hash: `history?rule=${RULE}` }));
 
     const shared = content(page).locator(".hist .ev").filter({ hasText: sharedPath });
     const agents = shared.locator(".hclaim .open");
@@ -43,9 +43,9 @@ test.describe("A check two sessions share", () => {
   });
 
   test("the session its steer never reached reads Not sent and Rerail found, with Shared by and a shared count", async ({ page, rerail }) => {
-    const { manifest } = await rerail.scenario("shared-check");
+    const { manifest } = await rerail.scenario("shared-violation");
     const older = manifest.sessionIds[0]!;
-    const url = new URL(await rerail.dashboard("shared-check", { hash: "sessions" }));
+    const url = new URL(await rerail.dashboard("shared-violation", { hash: "sessions" }));
     url.searchParams.set("sessionId", older);
     await page.goto(url.href);
 

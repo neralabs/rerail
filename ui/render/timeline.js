@@ -187,7 +187,7 @@ function updateEvent(node, ev, who = null) {
 
 /**
  * A violation's card: its rule's title, which opens the rule, the rule id, then its badges, over what Rerail said (or,
- * for one that never reached the agent, found), the agent's reasons, where, and a shared check's agents.
+ * for one that never reached the agent, found), the agent's reasons, where, and a shared violation's agents.
  */
 function createCorr(item) {
   return h("div.corr", { id: `c-${item.key}`, "data-key": item.key },
@@ -213,8 +213,8 @@ function updateDeclined(node, reasons) {
 }
 
 /**
- * A violation of a shared check (attribution `tie`): its Shared badge, saying what that means on hover, and a button
- * for each agent whose edits were in it, each opening that agent's session.
+ * A shared violation (attribution `tie`): its Shared badge, saying what that means on hover, and a button for each
+ * agent whose edits were in it, each opening that agent's session.
  */
 function updateShared(node, f) {
   const shared = f.attribution === "tie", claimants = shared ? violationOwner(f).claimants : [];

@@ -14,7 +14,7 @@ describe("who a violation is credited to", () => {
     expect(UNATTRIBUTED_TITLE).toBe("No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It is counted apart from the rule’s figures.");
   });
 
-  it("reads Shared for a check of more than one agent's edits, naming each by its coding agent, each opening its own session", () => {
+  it("reads Shared for a violation in more than one agent's edits, naming each by its coding agent, each opening its own session", () => {
     const owner = violationOwner({
       sessionId: null, host: null, attribution: "tie",
       claimants: [{ sessionId: "aaaa-11111111", host: "claude-code" }, { sessionId: "bbbb-22222222", agentId: "agent-3f9c0d1e7", host: "codex" }],
@@ -30,7 +30,7 @@ describe("who a violation is credited to", () => {
     ]);
   });
 
-  it("says how many sessions of other repositories shared a check, which one repository's history leaves unnamed", () => {
+  it("says how many sessions of other repositories shared a violation, which one repository's history leaves unnamed", () => {
     const shared = { sessionId: null, host: null, attribution: "tie" as const, claimants: [{ sessionId: "aaaa-11111111", host: "claude-code" }] };
 
     expect(violationOwner({ ...shared, claimantsElsewhere: 1 }).title)

@@ -6,7 +6,7 @@
  * steer of it reached the agent), or Declined (a steer the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
  * Steered) rank the list by one outcome's count; each row shows its outcome, and a declined one the agent's reasons.
  * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
- * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A shared check's
+ * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A shared violation's
  * row names each agent whose edits were in it. Each row names the checkout or worktree its check ran in.
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
@@ -204,7 +204,7 @@ function updateViolation(node, item, told) {
   const differs = Boolean(x.message) && x.message !== told;
   setAttr(diff, "hidden", !differs);
   setText(diff, differs ? x.message : "");
-  // The row's own button, not a shared check's agent buttons under its location.
+  // The row's own button, not a shared violation's agent buttons under its location.
   const open = node.querySelector(":scope > .open");
   const owner = violationOwner(x);
   setAttr(open, "data-i", owner.session);
@@ -214,7 +214,7 @@ function updateViolation(node, item, told) {
   updateClaimants(node.querySelector(".hclaim"), owner.claimants);
 }
 
-/** Under a shared check, a button for each agent whose edits were in it, each opening that agent's session. */
+/** Under a shared violation, a button for each agent whose edits were in it, each opening that agent's session. */
 function updateClaimants(claim, claimants) {
   setAttr(claim, "hidden", claimants.length === 0);
   setContent(claim.lastChild, JSON.stringify(claimants), () => claimants.map(c =>

@@ -148,13 +148,13 @@ describe("attribution over the API", () => {
   });
 
   it("counts a tie's violations in each session that claimed it, its steer where it reached each, and once in its rule's figures", async () => {
-    // The writer's own check, a tie it shares with the other session's subagent, and a tie of the other session's two
+    // The writer's own violation, a shared one with the other session's subagent, and a tie of the other session's two
     // agents alone, which that session claims twice.
     const own = seedAudit({ at: 2_000, finishedAt: 2_050, path: "src/a.ts", attribution: "writer" });
     const shared = seedAudit({ at: 2_100, finishedAt: 2_150, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] });
     const subagents = seedAudit({ at: 2_200, finishedAt: 2_250, path: "src/c.ts", attribution: "tie", claimants: [{ sessionId: OTHER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] });
-    // The writer's steer went out before the shared check finished; the other session's after both its checks did, and
-    // its agent declined it: the note answers the latest of them.
+    // The writer's steer went out before the shared violation's audit finished; the other session's after both its
+    // audits did, and its agent declined it: the note answers the latest of them.
     sessionStore.append({ sessionId: WRITER.sessionId, kind: "steering-delivered", observedAt: 2_120, payload: { ruleIds: [RULE] } });
     sessionStore.append({ sessionId: OTHER.sessionId, kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
     database.insert(steerFeedback).values({ id: "note", ruleId: RULE, sessionId: OTHER.sessionId, repositoryId: "repo", reason: "kept on purpose", rerailVersion: "0", recordedAt: 2_310 }).run();
@@ -162,7 +162,7 @@ describe("attribution over the API", () => {
     type Counts = { sessionId: string; violationCount: number; steeredViolations: number; deliveredViolations: number; declinedViolations: number; declinedDeliveredViolations: number; sharedViolations: number };
     const { sessions: rows } = await getJson<{ sessions: Counts[] }>("/api/sessions");
     const row = (sessionId: string) => rows.find(candidate => candidate.sessionId === sessionId);
-    // Each session shares the one check with the other; the other session's two agents' check is its own.
+    // Each session shares the one violation with the other; the other session's two agents' tie is its own.
     expect(row(WRITER.sessionId)).toMatchObject({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 0, sharedViolations: 1 });
     expect(row(OTHER.sessionId)).toMatchObject({ violationCount: 2, steeredViolations: 2, deliveredViolations: 2, declinedViolations: 1, declinedDeliveredViolations: 1, sharedViolations: 1 });
 
@@ -190,7 +190,7 @@ describe("attribution over the API", () => {
 
   // A session of another repository can claim a check this one recorded: its agent edited this repository's checkout
   // too. In one repository's figures, both the check and the session are that repository's.
-  it("counts a check two repositories' sessions shared only in the repository that recorded it, and for its sessions alone", async () => {
+  it("counts a violation two repositories' sessions shared only in the repository that recorded it, and for its sessions alone", async () => {
     const elsewhere = join(root, "elsewhere");
     database.insert(repositories).values({ repositoryKey: "other", displayName: "other", configuredAt: null, started: null, createdAt: 1, updatedAt: 1 }).run();
     database.insert(checkouts).values({ checkoutPath: elsewhere, repositoryKey: "other", cloneId: "other-clone", started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
@@ -198,8 +198,8 @@ describe("attribution over the API", () => {
     const there = { host: "claude-code" as const, sessionId: "there", cwd: elsewhere };
     sessionStore.openSession(here, 1_000, "repo");
     sessionStore.openSession(there, 1_000, "other");
-    // The other repository's session's own check, then the check both sessions' agents made here; its steer reached
-    // the other session after both finished, and its agent declined it: the note answers the shared check.
+    // The other repository's session's own violation, then a shared one both sessions' agents made here; its steer
+    // reached the other session after both audits finished, and its agent declined it: the note answers the shared one.
     const own = auditStore.start({
       sessionId: there.sessionId, workspaceRoot: elsewhere, scope: "touched-files", mode: "steer", revision: 1, catalogRevision: null,
       ruleRevisions: [{ ruleId: RULE, revision: 1 }], paths: ["src/own.ts"], attribution: "writer", claimants: [{ sessionId: there.sessionId }],
@@ -241,18 +241,18 @@ describe("attribution over the API", () => {
       return { lists, rows };
     };
 
-    // Here: the shared check, for this repository's session alone, which no steer of reached.
+    // Here: the shared violation, for this repository's session alone, which no steer of reached.
     const repo = await figures("repo");
     expect(repo.lists).toEqual({ here: { violations: 1, steered: 1, delivered: 0, declined: 0, shared: 1 } });
     expect(repo.rows.map(row => [row.auditId, row.claimants.map(claimant => claimant.sessionId), row.claimantsElsewhere])).toEqual([[shared, ["here"], 1]]);
     // The other repository's session, named in this repository's history, marks nothing here either.
     const named = await getJson<{ violations: Row[] }>(`/api/violations?since=0&repository=repo&sessionId=${there.sessionId}`);
     expect(named.violations.map(row => [row.auditId, row.delivered, row.declinedReasons])).toEqual([[shared, false, []]]);
-    // There: the other session's own check alone, delivered.
+    // There: the other session's own violation alone, delivered.
     const other = await figures("other");
     expect(other.lists).toEqual({ there: { violations: 1, steered: 1, delivered: 1, declined: 0, shared: 0 } });
     expect(other.rows.map(row => row.auditId)).toEqual([own]);
-    // Every repository: the shared check in both sessions, delivered and declined in the one its steer reached.
+    // Every repository: the shared violation in both sessions, delivered and declined in the one its steer reached.
     const every = await figures("");
     // The file's other sessions, which have none, list too.
     expect({ here: every.lists.here, there: every.lists.there }).toEqual({

@@ -251,13 +251,13 @@ declare module "*/ui/api.js" {
 declare module "*/ui/format.js" {
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a shared check or the repository; a shared check's agents in `claimants`. */
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */
   export interface ViolationOwner { session: string | null; label: string; title: string }
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
     claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number;
   }): ViolationOwner & { claimants: ViolationOwner[] };
-  /** What a shared check is, naming whose edits were in it. */
+  /** What a shared violation is, naming whose edits were in it. */
   export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number }): string;
   /** Why an unattributed violation was told to no one. */
   export const UNATTRIBUTED_TITLE: string;

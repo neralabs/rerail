@@ -191,7 +191,7 @@ function agentSeesEdit(stored, message) {
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
-/** The violation's session button; for a shared check, one per agent whose edits were in it. */
+/** The violation's session button; for a shared violation, one per agent whose edits were in it. */
 function ownerButton(owner) {
   const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
   return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));

@@ -80,7 +80,7 @@ export const shortSessionId = (id, host) => {
   return `${HOST_PREFIX[host] ?? "session"}-${tail}`;
 };
 
-/** A shared check's agent, for its open-session button: its session, and a subagent's id where one made the claim. */
+/** A shared violation's agent, for its open-session button: its session, and a subagent's id where one made the claim. */
 const claimantOwner = c => ({
   session: c.sessionId,
   label: c.agentId === undefined ? shortSessionId(c.sessionId, c.host) : `${shortSessionId(c.sessionId, c.host)} · ${c.agentId.slice(0, 8)}`,
@@ -88,9 +88,9 @@ const claimantOwner = c => ({
 });
 
 /**
- * What a shared check (attribution `tie`) is, naming its agents (`claimants`): edits from more than one agent were in
- * the change it checked, so its violations count in each one's session and once in the rule's figures. Whether its
- * steer reached an agent is the violation's outcome, not this.
+ * What a shared violation (attribution `tie`) is, naming its agents (`claimants`): edits from more than one agent were in
+ * the change it was found in, so it counts in each one's session and once in the rule's figures. Whether its
+ * steer reached an agent is its outcome, not this.
  */
 export function sharedTitle(x) {
   const names = (x.claimants ?? []).map(c => claimantOwner(c).label);
@@ -108,17 +108,17 @@ function listed(names) {
 }
 
 /**
- * What a session's shared count is (`sharedViolations`): violations of a check another session's changes were in too,
+ * What a session's shared count is (`sharedViolations`): violations found in a change another session's edits were in too,
  * which count in each such session, so sessions' counts can add up to more than the repository's.
  */
-export const SHARED_COUNT_TITLE = "From a check that another session’s changes were in too: they count in that session as well, and once in the repository’s totals.";
+export const SHARED_COUNT_TITLE = "Found in a change that another session’s edits were in too: they count in that session as well, and once in the repository’s totals.";
 
 /** Why an unattributed violation was told to no one: no coding agent's edit explains its change. */
 export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It is counted apart from the rule’s figures.";
 
 /**
- * Who a violation is credited to, for its open-session button: its session; no session for an unattributed change
- * (no agent made it, so no one was steered); a shared check's agents (`claimants`, each its own button, the session
+ * Who a violation is credited to, for its open-session button: its session; no session for an unattributed violation
+ * (no agent made its change, so no one was steered); a shared violation's agents (`claimants`, each its own button, the session
  * named by its coding agent where the record gives `host`); or, from before attribution, the repository, whose own
  * audit recorded a change in another worktree that no session made. `session` null: nothing to open.
  */

@@ -789,8 +789,8 @@ export const schemaMigrations = sqliteTable("schema_migrations", {
 
 /**
  * Whether a row with an owning session (`session`) and repository (`repository`) is the repository's own, one no
- * session owns (an unattributed or shared check and the history derived from it), and that repository is one of
- * `repositoryIds`. The repository-scoped readers of the audit history (`scopedOwner` in `audit-store.ts`, and
+ * session owns (the audit of an unattributed or shared violation, and the history derived from it), and that
+ * repository is one of `repositoryIds`. The repository-scoped readers of the audit history (`scopedOwner` in `audit-store.ts`, and
  * `violationsOfSteers` in `session-store.ts`) share it, so a repository's delivered and declined figures count its
  * own rows exactly as its violations do. An empty list matches nothing.
  */

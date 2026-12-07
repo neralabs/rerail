@@ -936,7 +936,7 @@ export const operations: readonly Operation[] = [
         deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks them `delivered`: the rest were dropped or are yet to be sent."),
         declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
         declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
-        sharedViolations: z.number().int().nonnegative().describe("Of violationCount, those of a check another session's changes were in too (attribution tie): they count in each such session, so sessions' counts can add up to more than the repository's, which counts them once."),
+        sharedViolations: z.number().int().nonnegative().describe("Of violationCount, the shared ones: found in a change another session's edits were in too (attribution tie), they count in each such session, so sessions' counts can add up to more than the repository's, which counts them once."),
         lastEventAt: z.number().int().nullable().describe("Epoch milliseconds the session's newest event was observed; null when it has none."),
       })),
       total: z.number().int().nonnegative(),
@@ -973,7 +973,7 @@ export const operations: readonly Operation[] = [
         })).max(DISCOVERY_GAP_PLACES).optional().describe(`The first ${DISCOVERY_GAP_PLACES} places \`discoveryGaps\` counts, in the order the session met them. A person's only: a coding agent gets none, as it gets no \`source-discovery-gap\` payload.`),
       }).describe("Over the whole transcript, however much of it a reader has loaded."),
       declined: z.object({
-        violations: z.number().int().nonnegative().describe("Steered violations of a declined steer: its audit's violations of the rule, each counted once. With `repository`, a check of a change several sessions made (attribution tie) counts only when that repository recorded it, as `sessions_list` counts it."),
+        violations: z.number().int().nonnegative().describe("Steered violations of a declined steer: its audit's violations of the rule, each counted once. With `repository`, a shared violation (attribution tie) counts only when that repository recorded it, as `sessions_list` counts it."),
         notes: z.array(z.object({
           ruleId: z.string(),
           reason: z.string().describe("The one line the coding agent gave the person for not following the steer."),
