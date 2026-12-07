@@ -966,6 +966,33 @@ rule you add runs at once.
 Rerail 0.2.4 instead failed the checks of that second with `policy rule … is skipped: Rerail is still reading this rule
 file`, and its `daemon.log` said such a pack was `left out`. Update Rerail (`rerail update`).
 
+### The status line says `N rules over budget in this checkout`, or a `.rerail` check says `Not checked: …`
+
+A checkout's `.rerail` rules (a pack's, or the repository's own) run in a process the daemon keeps per checkout. Its
+first run reads the whole checkout. Where that run, or a later check, passes its deadline (10 minutes for a first run,
+5 for a check) or its memory (half the machine's), those rules do not run in that checkout again until they change or
+the daemon starts again: each check of them is recorded as not checked, a coverage gap that fails no audit, and the
+status line counts them. A first run that passed a budget stops the same rules' first run in every other worktree of
+the repository too, and `daemon.log` says so once, with the checkout and the figures. The audit's failures say which:
+
+- `Not checked: a run of these .rerail rules over this checkout passed its deadline of … ms` (or `its memory cap of …
+  MiB`): this checkout's run did.
+- `Not checked: the first run of these .rerail rules over <checkout>, another checkout of this repository, passed …`:
+  another worktree's did.
+- `Not checked: the .rerail run waited … s for its turn behind … other .rerail runs and did not start`: the daemon runs
+  one `.rerail` process at a time, and other checkouts' runs held it for the whole wait, which is the run's own
+  deadline.
+
+To check those rules, raise the budget the message names (`RERAIL_RR_DEADLINE_MS` in milliseconds, or
+`RERAIL_RR_MEMORY_MB`) in the daemon's environment and restart the daemon (`rerail daemon stop`, then `rerail daemon
+start`), or turn off the packs your repository does not need in the dashboard, so fewer rules read the whole checkout.
+[The reference](reference.md) gives every budget.
+
+Rerail 0.2.4 instead left such checks `running` for half an hour or more, then failed every rule with `ran past its
+deadline of 600000 ms` (even checks that never ran) or `the .rerail session was ended: the .rerail children of this
+process passed their memory budget together`, and the status line said only `audit failed (N failures)`. Update
+Rerail (`rerail update`).
+
 ### `Another main Rerail instance is running`
 
 A second daemon, from another `RERAIL_HOME` or left behind, holds Rerail's machine-wide lock. Stop it

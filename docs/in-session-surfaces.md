@@ -368,8 +368,9 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 - ` · worktree` after the rule count, while the checkout runs its own rules from `.rerail/rules` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Links to their pack page: `R E R A I L ● 27 rules · worktree · steered 3×`.
 - ` · indexing` in OMP, not Pi, during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
-- `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20.
-- For a completed audit with gaps: `N files not checked`, `N rules ran out of work`, `N rules stopped by file work`.
+- `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20. An audit with one failure says it instead: `audit failed: <file>: <reason>`, or `audit failed: <reason>` when it names no file, its reason cut to 120 characters.
+- For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, or never got its turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-over-budget-in-this-checkout-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.
+- `N hook events not recorded` last, where the session's coding agent could not hand Rerail some of its hook events since its newest recorded one.
 - ` · ◐ <summary>` after the steering count where Merge Assist is on, while any in-flight conflict in the session's checkout is open and not quiet. Links to that conflict's card on the Merge Assist page. It is the newest such conflict's line, cut to 90 characters, with ` (+N)` when N more are open: the conflict hook command's `status` when it gave one ([the conflict hook](merge-assist-v1-build.md#the-conflict-hook)), else the conflict's summary, `<their label> (<author>) is changing <symbol or file>` (without the author when none is known).
 
 The footer never animates. Full audits and rule lists are on the dashboard.

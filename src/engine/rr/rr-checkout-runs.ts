@@ -11,7 +11,7 @@ import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.j
 import { RrAuditRun, type RrAuditResults } from "./rr-audit-run.js";
 import { type CheckoutRrSession, holdCheckoutRrSession } from "./rr-checkout-session.js";
 import { RerailEditChecks } from "./rr-edit-checks.js";
-import { editRunTiming, RerailEditRuns } from "./rr-edit-runs.js";
+import { editRunTiming, type Gathered, RerailEditRuns } from "./rr-edit-runs.js";
 import { type RrRunTiming, RrRunQueue, rrRunQueue } from "./rr-run-queue.js";
 import { RrRunSlots } from "./rr-run-slots.js";
 
@@ -84,7 +84,16 @@ export class CheckoutRerailRuns {
     const catalogRevision = (): string => host.catalog.status.version;
     this.#edits = new RerailEditRuns({ ...host, rules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules, catalogRevision, session: this.#session, fallBack: files => this.#edits.fallBack(files) });
+    this.#checks = new RerailEditChecks({ ...host, rules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+  }
+
+  /**
+   * Hands `files` an edit check could not report to the runs after edits, unless the rules asked for now passed a
+   * budget over a whole checkout (`CheckoutRrSession.overBudget`): such a run reads the whole checkout cold with them
+   * too, under a shorter deadline. Their checks record why each rule is not checked.
+   */
+  #fallBack(files: readonly Gathered[]): void {
+    if (!this.#session.overBudget) this.#edits.fallBack(files);
   }
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
@@ -112,13 +121,14 @@ export class CheckoutRerailRuns {
    * ends one within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where none is taken; where the session
    * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer and the session is
    * ready (`settleUnwaited`: before its first run ends, the check waits behind a cold run of the whole checkout, which
-   * no turn's end waits out); where it is lost, a session's edits wait for the next run after edits, and a change no
-   * session made (`owner` `repository`) runs none.
+   * no turn's end waits out). Where the session takes no check (`CheckoutRrSession.takesChecks`: it was lost for a
+   * reason no start lifts, and not for its rules' budget), a session's edits wait for the next run after edits, and a
+   * change no session made (`owner` `repository`) runs none.
    */
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
     const taken = edits.filter(edit => this.#edits.takes(edit.path));
     if (taken.length === 0) return undefined;
-    if (this.#session.lost !== undefined) {
+    if (!this.#session.takesChecks) {
       if (owner === "session") this.#edits.gather(taken, revision, scope, mode);
       return undefined;
     }

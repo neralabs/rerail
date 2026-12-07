@@ -163,14 +163,14 @@ describe("a session's .rerail runs after its edits", () => {
     expect(finished[0]!.violations?.map(violation => violation.span?.startLine)).toEqual([1, 2]);
   });
 
-  it("records a run killed past its deadline as a failure of each rule it carried, saying how to raise the deadline, and steers nothing", async () => {
+  it("records a run killed past its deadline as a coverage gap of each rule it carried, which fails no audit, saying how to raise the deadline, and steers nothing", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, finished, steers, write } = session([assert]);
     write(1, written("a.py"));
     await vi.waitFor(() => expect(runs).toHaveLength(1));
     runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS });
     await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]).toMatchObject({ status: "failed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded" }] });
+    expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate" }] });
     expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
     expect(steers).toEqual([]);
   });

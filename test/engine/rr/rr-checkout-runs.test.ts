@@ -4,6 +4,8 @@ import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.
 import type { CodeRuleDslCatalog } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
+import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -35,6 +37,27 @@ describe("a session's .rerail runs of one checkout", () => {
       runs.rulesChanged();
       expect(warm).toHaveBeenCalledTimes(2);
       expect(runs.takeRulesWarming()).toBeDefined();
+    } finally {
+      await runs.close();
+    }
+  });
+
+  it("gathers no run after edits for rules over budget in the checkout: the check records why they were not checked", async () => {
+    vi.spyOn(RerailEditRuns.prototype, "takes").mockReturnValue(true);
+    const afterEdits = vi.spyOn(RerailEditRuns.prototype, "gather").mockReturnValue(undefined);
+    const checked = vi.spyOn(RerailEditChecks.prototype, "check").mockResolvedValue(undefined);
+    // The session's first run passed its deadline: it is lost, but takes the checks of its rules, to record them.
+    vi.spyOn(CheckoutRrSession.prototype, "lost", "get").mockReturnValue("the .rerail session's first run passed its deadline of 600000 ms");
+    const takesChecks = vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
+    const runs = checkoutRuns();
+    const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
+    try {
+      void runs.gather([edit], 1, "touched-files", "steer", "session");
+      expect([checked.mock.calls.length, afterEdits.mock.calls.length]).toEqual([1, 0]);
+      // A session lost for another reason (its process ended) hands its edits to the runs after edits.
+      takesChecks.mockReturnValue(false);
+      expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
+      expect([checked.mock.calls.length, afterEdits.mock.calls.length]).toEqual([1, 1]);
     } finally {
       await runs.close();
     }

@@ -20,9 +20,10 @@ export type RrSessionRun = Omit<RrRunRequest, "root" | "out">;
 /** The most of the child's stderr kept for why it ended. */
 const STDERR_TAIL = 4096;
 
-/** A run sent to the child and not answered yet. */
+/** A run sent to the child and not answered yet, and the deadline it was given. */
 interface Asked {
   readonly startedAt: number;
+  readonly deadlineMs: number;
   readonly resolve: (outcome: RrRunOutcome) => void;
   readonly deadline: NodeJS.Timeout;
 }
@@ -91,7 +92,8 @@ export class RrSession {
 
   /**
    * `run` as a run of the session, once the runs asked for before it have ended, within `deadlineMs` of its start:
-   * past it the child is killed and the session lost. A lost session fails the run at once.
+   * past it the child is killed and the session lost. A lost session runs nothing more: a run asked of it fails at once,
+   * saying it did not run, or ends `killed` (`aborted`) where the session was closed.
    */
   async run(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
     const taken = this.#tail.then(() => this.#send(run, deadlineMs));
@@ -111,12 +113,12 @@ export class RrSession {
 
   /** `run` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
   #send(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
-    if (this.#lost !== undefined) return Promise.resolve(this.#lostOutcome(performance.now()));
+    if (this.#lost !== undefined) return Promise.resolve(this.#unsent(deadlineMs));
     const id = this.#next++;
     const request: RrSessionRequest = { id, run: { ...run, root: this.#root, out: this.#outputsFor(run) } };
     const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
     const deadline = setTimeout(() => this.#kill("deadline"), deadlineMs);
-    this.#asked.set(id, { startedAt: performance.now(), resolve, deadline });
+    this.#asked.set(id, { startedAt: performance.now(), deadlineMs, resolve, deadline });
     this.#started.child.send(request, error => {
       if (error !== null && error !== undefined) this.#end(`the .rerail session process took no request: ${error.message}`);
     });
@@ -177,15 +179,28 @@ export class RrSession {
     this.#lost ??= why;
     for (const asked of this.#asked.values()) {
       clearTimeout(asked.deadline);
-      asked.resolve(this.#lostOutcome(asked.startedAt));
+      asked.resolve(this.#lostOutcome(asked));
     }
     this.#asked.clear();
   }
 
-  /** The outcome of a run asked at `startedAt` that the lost session gives none: `killed` where it was killed, else `failed`. */
-  #lostOutcome(startedAt: number): RrRunOutcome {
-    const wallMs = Math.round(performance.now() - startedAt);
+  /**
+   * The outcome of `asked`, a run the lost session gives none: `killed` where it was killed, with the budgets it was
+   * given (its own deadline), else `failed`.
+   */
+  #lostOutcome(asked: Asked): RrRunOutcome {
+    const wallMs = Math.round(performance.now() - asked.startedAt);
     if (this.#killed === undefined) return { status: "failed", message: this.#lost! };
-    return { status: "killed", reason: this.#killed, wallMs, peakRssBytes: this.#peakRssBytes, budgets: this.#budgets };
+    return { status: "killed", reason: this.#killed, wallMs, peakRssBytes: this.#peakRssBytes, budgets: { ...this.#budgets, deadlineMs: asked.deadlineMs } };
+  }
+
+  /**
+   * The outcome of a run of `deadlineMs` asked of the session once lost: none of its rules ran. A session closed on
+   * purpose ends it `killed` (`aborted`), as it ends the runs it was given; any other says it did not run and why,
+   * rather than passing on a budget an earlier run passed.
+   */
+  #unsent(deadlineMs: number): RrRunOutcome {
+    if (this.#killed === "aborted") return { status: "killed", reason: "aborted", wallMs: 0, peakRssBytes: this.#peakRssBytes, budgets: { ...this.#budgets, deadlineMs } };
+    return { status: "failed", message: `the run did not start: ${this.#lost!}` };
   }
 }

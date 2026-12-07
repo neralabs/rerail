@@ -1,13 +1,27 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { NOTHING_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+
+const MIB = 1024 ** 2;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+/** What the daemon's log is told from now on: its `.rerail` lines. */
+function daemonLog(): () => string[] {
+  const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  return () => write.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail: .rerail: "));
+}
 
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 const RULES = { policies: ["/packs/a.rerail"], options: {} };
@@ -20,9 +34,14 @@ afterAll(async () => {
   await removeFolder(folders);
 });
 
-/** The checkout folder `name`, made where it is not there yet. */
+let made = 0;
+
+/**
+ * A checkout folder named for `name`, made now, its own: a first run past a budget is kept for the checkout's
+ * repository for the process's life (`rr-over-budget.ts`), so no two tests share one.
+ */
 function folder(name: string): string {
-  const path = join(folders, name);
+  const path = join(folders, `${name}-${made++}`);
   mkdirSync(path, { recursive: true });
   return path;
 }
@@ -84,16 +103,17 @@ function checkout(fake: FakeSession, slots = new RrRunSlots(), root = folder("ch
 }
 
 /**
- * Each checkout warmed with `RULES` in their shared pool: each cold run completed in its turn, then each check with
- * nothing changed that its end asked for, queued behind the cold runs asked for before it.
+ * Each checkout warmed with `RULES` in their shared pool: each run completed as its turn comes, its cold run and then
+ * the check with nothing changed that its end asked for, until every checkout has had both.
  */
 async function warmedInTurn(checkouts: readonly { readonly shared: CheckoutRrSession }[], fakes: readonly FakeSession[]): Promise<void> {
   for (const { shared } of checkouts) shared.warm(RULES);
-  for (const run of [0, 1]) {
-    for (const fake of fakes) {
-      await settle();
-      fake.runs[run]!.end(completed([]));
-    }
+  const ended = fakes.map(() => 0);
+  while (ended.some(count => count < 2)) {
+    await settle();
+    fakes.forEach((fake, index) => {
+      while (ended[index]! < Math.min(fake.runs.length, 2)) fake.runs[ended[index]!++]!.end(completed([]));
+    });
   }
   await settle();
 }
@@ -313,16 +333,26 @@ describe("a checkout's resident .rerail session", () => {
     expect(fake.runs.map(entry => entry.deadlineMs)).toEqual([10 * 60_000, 5 * 60_000, 10 * 60_000]);
   });
 
-  it("says why it is lost, and fails its checks once lost", async () => {
+  it("is lost for its rules when its first run passes its memory cap, says so, and ends their later checks at once, run by none", async () => {
     const fake = fakeSession();
-    const { shared } = checkout(fake);
+    const { shared, starts } = checkout(fake);
     shared.warm(RULES);
     await settle();
     fake.lose("the .rerail session process was stopped (memory)");
     fake.runs[0]!.end({ status: "killed", reason: "memory", wallMs: 1, peakRssBytes: 2, budgets: BUDGETS });
     await settle();
-    expect(shared.lost).toBe("the .rerail session process was stopped (memory)");
-    expect(shared.ready).toBe(false);
+    expect(shared.lost).toBe("the .rerail session's first run passed its memory cap of 1024 MiB");
+    expect([shared.ready, shared.overBudget, shared.takesChecks, shared.startsAgain]).toEqual([false, true, true, false]);
+    const checked = await shared.check(RULES);
+    expect(checked.outcome).toEqual({
+      status: "unrun", overBudget: true,
+      message: "Not checked: a run of these .rerail rules over this checkout passed its memory cap of 1024 MiB, so they do not run here again until the rules change or the Rerail daemon starts again. Set RERAIL_RR_MEMORY_MB in the daemon's environment to raise it.",
+    });
+    expect([starts(), fake.runs.length]).toEqual([1, 1]);
+    // Other rules are another program: they start again.
+    expect(shared.warm(OTHER_RULES)).toBeDefined();
+    await settle();
+    expect([starts(), fake.runs.map(entry => entry.run.policies)]).toEqual([2, [RULES.policies, OTHER_RULES.policies]]);
   });
 
   it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path", async () => {
@@ -410,8 +440,10 @@ describe("a checkout's resident .rerail session", () => {
     expect(a!.shared.lost).toBeUndefined();
     fakes[0]!.runs[2]!.end(completed([]));
     expect((await checked).outcome.status).toBe("completed");
-    // The checkout ended goes to the runs after edits, its checks failing at once.
-    expect((await b!.shared.check(RULES)).outcome).toMatchObject({ status: "failed", message: b!.shared.lost });
+    // `b`'s check starts it again at its turn only where what it held fits: beside `a`'s 20 it does not, so the check
+    // ends at its turn, run by none, and the checkout's edits go to the runs after edits.
+    expect((await b!.shared.check(RULES)).outcome).toEqual({ status: "unrun", overBudget: false, message: b!.shared.lost });
+    expect(b!.starts()).toBe(1);
   });
 
   it("starts a session the memory budget ended again at a rules load where what it held fits", async () => {
@@ -433,6 +465,197 @@ describe("a checkout's resident .rerail session", () => {
     a!.shared.warm(RULES);
     await settle();
     expect([a!.starts(), a!.shared.lost, fakes[0]!.runs.length]).toEqual([2, undefined, 3]);
+  });
+
+  it("ends a session no check waits for before one whose check waits for its turn, older though that one is", async () => {
+    const slots = new RrRunSlots(undefined, new PoolMemory(() => 10 * MIB));
+    const fakes = [fakeSession(), fakeSession(), fakeSession()];
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, folder(`checkout-${index}`)));
+    const [a, b, c] = checkouts;
+    await warmedInTurn(checkouts, fakes);
+    const told = daemonLog();
+    // `a` checks an edit, holding the turn; `b`, the least recently used, has a check waiting behind it; `c` is idle.
+    const first = a!.shared.check(RULES);
+    const waiting = b!.shared.check(RULES);
+    await settle();
+    b!.report(4 * MIB);
+    c!.report(4 * MIB);
+    a!.report(4 * MIB);
+    expect(fakes.map(fake => fake.closed())).toEqual([false, false, true]);
+    expect(told()).toEqual([expect.stringMatching(/the session was ended for memory: the \.rerail children of this process held 12 MiB together \(3 children\), past their budget of 10 MiB, and it had no check waiting/u)]);
+    fakes[0]!.runs[2]!.end(completed([]));
+    expect((await first).outcome.status).toBe("completed");
+    await settle();
+    fakes[1]!.runs[2]!.end(completed([]));
+    expect((await waiting).outcome.status).toBe("completed");
+  });
+
+  it("starts a session the memory budget ended again at its check's turn where the most it held fits, once for its rules", async () => {
+    const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
+    const fakes = [fakeSession(), fakeSession()];
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, folder(`checkout-${index}`)));
+    const [a, b] = checkouts;
+    await warmedInTurn(checkouts, fakes);
+    // `a` held 8 at most and 2 last: what it takes again is its most.
+    a!.report(8);
+    a!.report(2);
+    b!.report(9);
+    expect(fakes.map(fake => fake.closed())).toEqual([true, false]);
+    b!.report(3);
+    expect(a!.shared.startsAgain).toBe(false);
+    b!.report(2);
+    expect([a!.shared.startsAgain, a!.shared.takesChecks]).toEqual([true, true]);
+    // The check starts it again at its turn, cold, rather than failing.
+    const checked = a!.shared.check(RULES);
+    await settle();
+    expect([a!.starts(), fakes[0]!.runs.at(-1)!.deadlineMs]).toEqual([2, 10 * 60_000]);
+    fakes[0]!.runs.at(-1)!.end(completed([]));
+    expect((await checked).outcome.status).toBe("completed");
+    await settle();
+    fakes[0]!.runs.at(-1)!.end(completed([]));
+    await settle();
+    // `b` checks: `a`, ended again for the same rules, does not start again for them, and its checks go elsewhere.
+    const other = b!.shared.check(RULES);
+    await settle();
+    a!.report(9);
+    expect(fakes[0]!.closed()).toBe(true);
+    expect([a!.shared.startsAgain, a!.shared.takesChecks]).toEqual([false, false]);
+    expect((await a!.shared.check(RULES)).outcome).toMatchObject({ status: "unrun", overBudget: false });
+    expect(a!.starts()).toBe(2);
+    fakes[1]!.runs.at(-1)!.end(completed([]));
+    await other;
+  });
+
+  it("gives a check of a ready session its turn before other checkouts' cold runs asked for before it", async () => {
+    const { promise: held, resolve: endHeld } = Promise.withResolvers<RrRunOutcome>();
+    const slots = new RrRunSlots(() => held);
+    const ready = fakeSession();
+    const a = checkout(ready, slots, folder("ready"));
+    a.shared.warm(RULES);
+    await settle();
+    ready.runs[0]!.end(completed([]));
+    await settle();
+    ready.runs[1]!.end(completed([], 300));
+    await settle();
+    const audited = slots.run({ start: () => ({ root: "/audited", policies: ["/packs/a.rerail"] }) });
+    const cold = fakeSession();
+    const b = checkout(cold, slots, folder("cold"));
+    b.shared.warm(RULES);
+    await settle();
+    expect(a.shared.quickWithin(1_000)).toBe(false);
+    endHeld(NOTHING_RUN);
+    await audited;
+    await settle();
+    expect(cold.runs).toHaveLength(1);
+    const checked = a.shared.check(RULES);
+    const coldAgain = fakeSession();
+    const c = checkout(coldAgain, slots, folder("cold-again"));
+    c.shared.warm(RULES);
+    cold.runs[0]!.end(completed([]));
+    await settle();
+    // `a`'s check goes before `c`'s cold run, asked for before it.
+    expect([ready.runs.length, cold.runs.length, coldAgain.runs.length]).toEqual([3, 1, 0]);
+    ready.runs[2]!.end(completed([]));
+    await checked;
+    await settle();
+    // Then `b`'s own measuring check, a check too, and only then `c`'s cold run.
+    expect([cold.runs.length, coldAgain.runs.length]).toEqual([2, 0]);
+  });
+
+  it("ends a check whose turn has not come within its wait, its run's deadline, as waited, starting no run for it", async () => {
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    const told = daemonLog();
+    // The cold run goes on past the check's wait.
+    const checked = await shared.check(RULES);
+    expect(checked.outcome).toMatchObject({ status: "waited", waitMs: 50, behind: 1 });
+    expect(told()).toEqual([expect.stringMatching(/: a check waited \d+ s behind 1 \.rerail runs, its whole wait of 50 ms \(its run's deadline\): it was not run\n$/u)]);
+    fake.runs[0]!.end(completed([]));
+    await settle();
+    // Only the cold run's own measuring check follows it.
+    expect(fake.runs).toHaveLength(2);
+  });
+
+  it("ends a check waiting for its turn at once when the last session in the checkout lets it go, leaving the pool's queue", async () => {
+    const { promise: held, resolve: endHeld } = Promise.withResolvers<RrRunOutcome>();
+    const slots = new RrRunSlots(() => held);
+    void slots.run({ start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) });
+    const fake = fakeSession();
+    const { shared, starts } = checkout(fake, slots);
+    const checked = shared.check(RULES);
+    await settle();
+    expect(slots.pending).toBe(2);
+    void shared.release();
+    expect((await checked).outcome).toEqual({ status: "unrun", overBudget: false, message: "the sessions that worked in the checkout ended" });
+    expect(slots.pending).toBe(1);
+    endHeld(NOTHING_RUN);
+    await settle();
+    expect(starts()).toBe(0);
+  });
+
+  it("lets a removed checkout's resident child go when the pool next takes a turn", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-removed-")));
+    const slots = new RrRunSlots(async () => NOTHING_RUN);
+    const fake = fakeSession();
+    const { shared, report } = checkout(fake, slots, root);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    await settle();
+    fake.runs[1]!.end(completed([]));
+    await settle();
+    report(4 * MIB);
+    await removeFolder(root);
+    expect(fake.closed()).toBe(false);
+    const told = daemonLog();
+    await slots.run({ start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) });
+    expect([fake.closed(), shared.live]).toEqual([true, false]);
+    expect(told()).toEqual([`rerail: .rerail: ${root}: the checkout was removed: its session's child, which held 4 MiB at most, is let go\n`]);
+  });
+
+  it("skips the first run of rules whose first run over another checkout of the repository passed its deadline, queued or asked later, telling the daemon's log once", async () => {
+    const repository = folder("repository");
+    const git = (...args: string[]) => execFileSync("git", ["-C", repository, "-c", "user.name=rerail", "-c", "user.email=rerail@example.com", ...args]);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    const worktrees = folder("worktrees");
+    const [queued, later] = [join(worktrees, "agent-a"), join(worktrees, "agent-b")];
+    git("worktree", "add", "-q", queued);
+    git("worktree", "add", "-q", "-b", "agent-b", later);
+    const slots = new RrRunSlots();
+    const told = daemonLog();
+    const main = fakeSession();
+    const first = checkout(main, slots, repository);
+    first.shared.warm(RULES);
+    await settle();
+    // A worktree's first run waits behind the main checkout's when that one passes its deadline: it starts no child.
+    const waiting = fakeSession();
+    const second = checkout(waiting, slots, queued);
+    void second.shared.warm(RULES);
+    const waited = second.shared.check(RULES);
+    main.lose("the .rerail session process was stopped (deadline)");
+    main.runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 600_000, peakRssBytes: 2048 * MIB, budgets: { ...BUDGETS, deadlineMs: 600_000 } });
+    expect((await waited).outcome).toMatchObject({ status: "unrun", overBudget: true });
+    expect(second.starts()).toBe(0);
+    const added = fakeSession();
+    const third = checkout(added, slots, later);
+    void third.shared.warm(RULES);
+    const checked = await third.shared.check(RULES);
+    expect(third.starts()).toBe(0);
+    expect(checked.outcome).toEqual({
+      status: "unrun", overBudget: true,
+      message: `Not checked: the first run of these .rerail rules over ${repository}, another checkout of this repository, passed its deadline of 600000 ms, so they do not run here either until the rules change or the Rerail daemon starts again. Set RERAIL_RR_DEADLINE_MS (milliseconds) in the daemon's environment to raise it.`,
+    });
+    expect(third.shared.overBudget).toBe(true);
+    await third.shared.check(RULES);
+    expect(told()).toEqual([
+      expect.stringMatching(/^rerail: \.rerail: .*: the session's first run of 1 rule files was stopped after 600 s: it passed its deadline of 600000 ms, holding 2048 MiB at most; .*, and the other checkouts of the repository at .* skip their first run of them/u),
+      expect.stringMatching(/^rerail: \.rerail: .*agent-a: the first run of 1 rule files is not made here, and their checks are recorded as not checked: Not checked: the first run/u),
+      expect.stringMatching(/^rerail: \.rerail: .*agent-b: the first run of 1 rule files is not made here/u),
+    ]);
   });
 
   it("takes its turn in the pool's queue: its runs wait for the runs asked for before them, and the runs asked for after wait for its own", async () => {

@@ -11,6 +11,7 @@ import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import { scrubSecrets, scrubValue } from "../secret-scrub.js";
 import {
   blindFilePaths,
+  RERAIL_RUN_CLAUSE,
   type AuditAttribution,
   type AuditFailure,
   type AuditRecorder,
@@ -552,6 +553,11 @@ const COVERAGE_GAP = sql.raw(`(json_extract(value, '$.blind') = 'budget' OR (jso
 /** A rule the file's work stopped (`file-budget-exceeded`), over one failure of `json_each`, in SQL. */
 const FILE_WORK_STOPPED = sql.raw(`(json_extract(value, '$.blind') IS NULL AND json_extract(value, '$.code') = 'file-budget-exceeded'
   AND json_extract(value, '$.ruleId') IS NOT NULL AND coalesce(json_extract(value, '$.stage'), '') NOT IN ('read', 'scan'))`);
+/**
+ * Of `OUT_OF_WORK`, a whole `.rerail` rule a budget kept from the checkout (`RERAIL_RUN_CLAUSE`, no path), over one
+ * failure of `json_each`, in SQL.
+ */
+const OUT_OF_BUDGET = sql`(${OUT_OF_WORK} AND json_extract(value, '$.clauseId') = ${RERAIL_RUN_CLAUSE} AND json_extract(value, '$.path') IS NULL)`;
 
 /**
  * How many items `text` holds when it is a JSON array whose items are each of JSON type `item`, as `parsedList` reads
@@ -597,12 +603,14 @@ function heldIn(alias: string): Record<StoredList, SQL> {
  * The session's latest audit's counts, each the audit record's: violations or failures that are no JSON array of
  * objects count as none, and each stored list that reads as none counts the failure its record lists, rather than
  * failing the session's page. It is read at every presentation request, so each list is tested once (`listLength`), in
- * a row SQLite makes once (`MATERIALIZED`) and the counts read.
+ * a row SQLite makes once (`MATERIALIZED`) and the counts read; the one failure of an audit that lists exactly one is
+ * read from that row's list too.
  */
 function latestAuditSummary(database: RerailDatabase, sessionId: string): AuditSummary | undefined {
   const held = heldIn("latest");
   const failures = sql`(CASE WHEN failures IS NULL THEN '[]' ELSE failures_json END)`;
-  return database.get<AuditSummary | undefined>(sql`WITH latest AS MATERIALIZED (
+  const onlyOne = sql`failures = 1 AND ${unreadableLists(held)} + unlisted = 0`;
+  const row = database.get<(Omit<AuditSummary, "onlyFailure"> & { onlyFailurePath: string | null; onlyFailureMessage: string | null }) | undefined>(sql`WITH latest AS MATERIALIZED (
       SELECT ${audits.workspaceRoot} AS workspaceRoot, ${audits.scope} AS scope, ${audits.mode} AS mode, ${audits.status} AS status,
         ${audits.failures} AS failures_json, ${unlistedFailures(database)} AS unlisted, ${listLengths()}
       FROM ${audits} WHERE ${audits.sessionId} = ${sessionId} ORDER BY ${audits.startedAt} DESC, ${audits.auditId} DESC LIMIT 1)
@@ -611,9 +619,16 @@ function latestAuditSummary(database: RerailDatabase, sessionId: string): AuditS
       (SELECT count(*) FROM json_each(${failures}) WHERE json_extract(value, '$.blind') IS NOT NULL) AS blindFileCount,
       (SELECT count(*) FROM json_each(${failures}) WHERE ${COVERAGE_GAP}) AS gapCount,
       (SELECT count(DISTINCT json_extract(value, '$.ruleId')) FROM json_each(${failures}) WHERE ${OUT_OF_WORK}) AS outOfWorkRuleCount,
+      (SELECT count(DISTINCT json_extract(value, '$.ruleId')) FROM json_each(${failures}) WHERE ${OUT_OF_BUDGET}) AS outOfBudgetRuleCount,
       (SELECT count(DISTINCT json_extract(value, '$.ruleId')) FROM json_each(${failures}) WHERE ${FILE_WORK_STOPPED})
-        AS fileWorkStoppedRuleCount
+        AS fileWorkStoppedRuleCount,
+      CASE WHEN ${onlyOne} AND json_type(${failures}, '$[0].path') = 'text' THEN json_extract(${failures}, '$[0].path') END AS onlyFailurePath,
+      CASE WHEN ${onlyOne} AND json_type(${failures}, '$[0].message') = 'text' THEN json_extract(${failures}, '$[0].message') END
+        AS onlyFailureMessage
     FROM latest`);
+  if (row === undefined) return undefined;
+  const { onlyFailurePath, onlyFailureMessage, ...summary } = row;
+  return { ...summary, onlyFailure: onlyFailureMessage === null ? null : { path: onlyFailurePath, message: onlyFailureMessage } };
 }
 
 function listRepositoryAudits(

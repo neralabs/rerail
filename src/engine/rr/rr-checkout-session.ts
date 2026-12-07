@@ -9,18 +9,26 @@
  * under the program it ran, so a run of other rules would compute again what the last one kept.
  *
  * The session is part of the process's `.rerail` pool (`rr-run-slots.ts`): each of its runs takes a turn in the pool's
- * queue, behind the runs after edits, audits and other checkouts' checks asked for before it, and its child counts in
- * the pool's memory budget. Past that budget, the least recently used session not holding the turn is ended, and its
- * checkout's edits go to the runs after edits until a rules load finds room for it again.
+ * queue, a check after a completed run of its rules ahead of every run that reads a checkout cold, and its child counts
+ * in the pool's memory budget. Past that budget, the least recently used session that neither holds the turn nor has a
+ * check waiting is ended first; a check waiting for an ended session starts it again at its turn where what it held
+ * fits, else the checkout's edits go to the runs after edits until a rules load finds room for it again.
+ *
+ * Every check ends within a bound (decision 0781): one whose run has not started within its wait (that run's own
+ * deadline) ends `waited`, and one asked of a session that cannot run ends at once, saying why. A run killed at its
+ * deadline or its memory cap loses the session for its rules, which then run here no more until they change, and a
+ * first run that did so tells every other checkout of the repository to skip that run (`rr-over-budget.ts`).
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
-import { rrBudgets } from "./rr-budgets.js";
-import { type PoolMember, type PoolMemory, PROCESS_SLOTS, type RrRunSlots } from "./rr-run-slots.js";
+import { rrBudgets, turnWaitMs } from "./rr-budgets.js";
+import { knownOverBudget, rememberOverBudget, repositoryOf } from "./rr-over-budget.js";
+import { type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
 import { checkoutRemoved } from "./rr-removed-checkout.js";
 import { RrSession, type RrSessionRun } from "./rr-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
+import { overBudgetMessage } from "./rr-violations.js";
 
 /** What the checkout's runs need of its resident session (`RrSession`): a test gives a fake. */
 export interface ResidentRrSession {
@@ -54,11 +62,24 @@ export interface RrSessionFindings {
 }
 
 /**
+ * A check the session ran nothing for, and why (`message`): its rules passed a budget before (`overBudget`: a run of
+ * them here did, or their first run over another checkout of the repository did), or the session was lost or let go.
+ */
+export interface RrUnrun {
+  readonly status: "unrun";
+  readonly overBudget: boolean;
+  readonly message: string;
+}
+
+/** How a check's run ended: the runner's outcome, a turn not begun within its wait (`RrWaited`), or no run (`RrUnrun`). */
+export type RrCheckOutcome = RrRunOutcome | RrWaited | RrUnrun;
+
+/**
  * A check's run: how it ended, and the completed run before it of the same rules (none for the first, and none after
  * the rules changed), which its changes are against.
  */
 export interface RrSessionCheck {
-  readonly outcome: RrRunOutcome;
+  readonly outcome: RrCheckOutcome;
   readonly before: RrSessionFindings | undefined;
 }
 
@@ -69,7 +90,7 @@ interface LastRun extends RrSessionFindings {
 
 /**
  * How long a check's run may take: 5 minutes, as a run after edits may (`rr-edit-runs.ts`). Past it the session is
- * lost and the checkout's edits go back to runs with nothing kept. `RERAIL_RR_DEADLINE_MS` replaces it.
+ * lost for its rules, as past any budget. `RERAIL_RR_DEADLINE_MS` replaces it.
  */
 const CHECK_DEADLINE_MS = 5 * 60_000;
 
@@ -81,19 +102,39 @@ const CHECK_DEADLINE_MS = 5 * 60_000;
  */
 const QUICK_MARGIN_MS = 150;
 
-/** A run asked for and not started yet: the rules it will carry (the newest asked), and its end. */
+/**
+ * A run asked for and not started yet: the rules it will carry (the newest asked), when it was asked and how long it
+ * waits at most (`turnWaitMs` of its run's deadline), and its end, which `settle` gives once.
+ */
 interface Waiting {
   rules: RrRuleSet;
+  readonly askedAt: number;
+  readonly waitMs: number;
   readonly done: Promise<RrSessionCheck>;
+  readonly settle: (check: RrSessionCheck) => void;
+  /** Aborted once the check stops waiting: its wait passed, or the last session in the checkout let it go. */
+  readonly controller: AbortController;
+  timer: NodeJS.Timeout | undefined;
+  /** Set once its turn has come: its run goes on, and its wait is over. */
+  started: boolean;
+}
+
+/** Why no session runs here, and, where its rules passed a budget, what a check of them records (`overBudgetMessage`). */
+interface Lost {
+  readonly why: string;
+  readonly overBudget: string | undefined;
 }
 
 /**
- * Where no session runs here for a reason a later rules load may lift (`warm`): a run that failed lost it, or the
- * pool's memory budget ended it. A session started again for the rule set `except` whose run failed again is not
- * started again for those rules: an error the engine meets at every run would make each rules load a cold run.
+ * Where no session runs here for a reason a later start may lift (`warm`, or a check's turn): a run that failed lost
+ * it, a run passed a budget, or the pool's memory budget ended it (`evicted`). A session is not started again for the
+ * rule set `except`: the rules whose run passed a budget here, the rules a session started again for failed with
+ * again (an error the engine meets at every run would make each rules load a cold run), and the rules a session
+ * started again for after an eviction was ended for again.
  */
 interface Retry {
   readonly except: string | undefined;
+  readonly evicted: boolean;
 }
 
 /** What identifies a rule set: a run of another set is a run of another program. */
@@ -114,6 +155,16 @@ function folderIdentity(root: string): string | undefined {
   }
 }
 
+/** `bytes` in whole MiB. */
+function mib(bytes: number): number {
+  return Math.round(bytes / 1024 ** 2);
+}
+
+/** Writes `line` to the daemon's log (its standard error): each kill, eviction and check left unchecked, once. */
+function told(line: string): void {
+  process.stderr.write(`rerail: .rerail: ${line}\n`);
+}
+
 export class CheckoutRrSession implements PoolMember {
   readonly #root: string;
   readonly #open: StartResidentSession;
@@ -123,7 +174,7 @@ export class CheckoutRrSession implements PoolMember {
   /** The checkout's folder as the session's child started (`folderIdentity`). */
   #folder: string | undefined;
   /** Why no session runs here: it could not start, or it was lost. */
-  #lost: string | undefined;
+  #lost: Lost | undefined;
   #holders = 0;
   /** The last completed run. */
   #last: LastRun | undefined;
@@ -135,15 +186,22 @@ export class CheckoutRrSession implements PoolMember {
   #lastWallMs = Infinity;
   /** Whether a run of the session holds the pool's turn now. */
   #running = false;
-  /** What the checkout's session child last reported holding: what it takes again when it starts again. */
+  /** The most the checkout's session children reported holding: what one takes again when it starts again. */
   #size = 0;
-  /** Where the next rules load may start the session again (`warm`). */
+  /** Where a later start may start the session again (`warm`, or a check's turn). */
   #retry: Retry | undefined;
   /** The rule set the session last started again for (`#startAgain`), until one of its runs completes. */
   #startedAgainFor: string | undefined;
-  /** The rule set the newest run asked for carries. */
+  /** The rule set the session last started again for after the memory budget ended it: ended again, not again for it. */
+  #startedAfterEviction: string | undefined;
+  /** The rule set the newest run asked for carries, and that set. */
   #asked: string | undefined;
+  #askedRules: RrRuleSet | undefined;
   #waiting: Waiting | undefined;
+  /** Aborts the run waiting for the pool's turn, which is asked for and has not begun. */
+  #queued: AbortController | undefined;
+  /** The rule set whose first run this checkout skipped as one known over budget (`knownOverBudget`), told once. */
+  #toldSkipped: string | undefined;
   /** The last run asked for, settled once it has ended. */
   #tail: Promise<unknown> = Promise.resolve();
 
@@ -156,7 +214,7 @@ export class CheckoutRrSession implements PoolMember {
 
   /** Why the checkout's edits are not checked in the session: it could not start or was lost. Undefined while it can run. */
   get lost(): string | undefined {
-    return this.#lost ?? this.#session?.lost;
+    return this.#lost?.why ?? this.#session?.lost;
   }
 
   /** Whether the session's child lives: the pool's memory budget counts what it holds. */
@@ -169,6 +227,11 @@ export class CheckoutRrSession implements PoolMember {
     return this.#running;
   }
 
+  /** Whether a check waits for the session's next run: the memory budget ends it only after the sessions none waits for. */
+  get wanted(): boolean {
+    return this.#waiting !== undefined || this.#queued !== undefined;
+  }
+
   /**
    * Whether the session has completed a run of the rules asked for now and is not lost: a check now reruns only what
    * changed since. While a run of rules it has not completed one of goes on (its first, or the first after the rules
@@ -179,25 +242,44 @@ export class CheckoutRrSession implements PoolMember {
   }
 
   /**
-   * Whether the next load of the rules asked for now starts the session again (`warm`): a run that failed lost it, or
-   * the pool's memory budget ended it, and what its child last held fits in that budget now.
+   * Whether the next load of the rules asked for now starts the session again (`warm`): a run that failed lost it, a
+   * run of other rules passed a budget, or the pool's memory budget ended it, and what its child held fits in that
+   * budget now.
    */
   get startsAgain(): boolean {
     return this.#startsAgainFor(this.#asked);
   }
 
   /**
+   * Whether a check asked now is the session's to end: it can run, its rules passed a budget (it is recorded as not
+   * checked), or its turn may start the session again (`Retry`). Else the checkout's edits go to the runs after edits.
+   */
+  get takesChecks(): boolean {
+    return this.lost === undefined || this.#lost?.overBudget !== undefined || this.#retry !== undefined && this.#retry.except !== this.#asked;
+  }
+
+  /**
+   * Whether the rules asked for now passed a budget over a whole checkout: a run of them here did, or their first run
+   * over another checkout of the repository did while none here completed. No run after edits carries them either: it
+   * reads the whole checkout cold too.
+   */
+  get overBudget(): boolean {
+    if (this.#lost?.overBudget !== undefined) return true;
+    return this.#askedRules !== undefined && this.#last?.rules !== this.#asked && knownOverBudget(this.#root, this.#askedRules) !== undefined;
+  }
+
+  /**
    * Whether a boundary that waits `waitMs` for an edit's checks (the host's cap) may wait for a check here: the session
-   * is ready, no other run holds or waits for the pool's turn, and its last run after an earlier one of the same rules
-   * ended within that wait, `QUICK_MARGIN_MS` to spare. After a cold run (the first, or the first of rules just
-   * changed) that is unknown, and unknown is not quick, until the check with nothing changed it starts (`#measure`)
-   * has ended. A check that cannot end within it (one queued behind another checkout's run, an audit's or a run after
-   * edits, which may hold the turn for minutes) would cost the boundary its whole wait for nothing, and one left going
-   * past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON ones
-   * included, until it ends.
+   * is ready, no other run holds the pool's turn or waits for it ahead of a check, and its last run after an earlier
+   * one of the same rules ended within that wait, `QUICK_MARGIN_MS` to spare. After a cold run (the first, or the
+   * first of rules just changed) that is unknown, and unknown is not quick, until the check with nothing changed it
+   * starts (`#measure`) has ended. A check that cannot end within it (one behind another checkout's run, an audit's or
+   * a run after edits that holds the turn, for up to minutes) would cost the boundary its whole wait for nothing, and
+   * one left going past a boundary's wait makes the session's later boundaries answer without waiting for any edit's
+   * check, JSON ones included, until it ends.
    */
   quickWithin(waitMs: number): boolean {
-    return this.ready && this.#slots.pending <= (this.#running ? 1 : 0) && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
+    return this.ready && this.#slots.ahead("check") <= (this.#running ? 1 : 0) && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
   }
 
   /** One more session of this process works in the checkout. */
@@ -207,7 +289,8 @@ export class CheckoutRrSession implements PoolMember {
 
   /**
    * A session that worked in the checkout ended; with the last, the session's child is killed and its state dropped,
-   * and no run starts here again (a run asked for before ends failed). Resolves once that child has exited.
+   * a check waiting for its run ends at once, run by none, and no run starts here again. Resolves once that child has
+   * exited.
    */
   async release(): Promise<void> {
     this.#holders -= 1;
@@ -216,69 +299,120 @@ export class CheckoutRrSession implements PoolMember {
     this.#session = undefined;
     this.#last = undefined;
     this.#retry = undefined;
-    this.#lost = "the sessions that worked in the checkout ended";
+    this.#lost = { why: "the sessions that worked in the checkout ended", overBudget: undefined };
+    const waiting = this.#waiting;
+    this.#waiting = undefined;
+    if (waiting !== undefined) this.#letGo(waiting);
+    this.#queued?.abort();
     this.#memory.left(this);
     sessions.delete(this.#root);
     await session?.close();
   }
 
   /**
-   * The pool's memory budget ends this session, which does not hold the pool's turn: its child is killed, the
-   * checkout's edits go to the runs after edits, and a rules load where it fits again starts another (`warm`). A check
-   * waiting for its turn then ends failed.
+   * The pool's memory budget ends this session, which does not hold the pool's turn: its child is killed, and a check
+   * waiting for its turn, or a rules load, starts another where what it held fits again. A session started again
+   * after an eviction and ended again is not started again for the same rules (`Retry`).
    */
-  evict(): void {
+  evict(pressure: PoolPressure): void {
     const session = this.#session;
     if (session === undefined) return;
     this.#session = undefined;
     this.#last = undefined;
-    this.#lost = "the .rerail session was ended: the .rerail children of this process passed their memory budget together, and no check had used it for longest";
-    this.#retry = { except: undefined };
+    this.#lost = { why: "the .rerail session was ended: the .rerail children of this process passed their memory budget together, and no check had used it for longest", overBudget: undefined };
+    const again = this.#asked !== undefined && this.#startedAfterEviction === this.#asked;
+    this.#retry = { except: again ? this.#asked : undefined, evicted: true };
+    told(`${this.#root}: the session was ended for memory: the .rerail children of this process held ${mib(pressure.heldBytes)} MiB together (${pressure.children} children), past their budget of ${mib(pressure.budgetBytes)} MiB, and it ${this.wanted ? "had a check waiting, but every session with none had been ended" : "had no check waiting and was the least recently used"}${again ? "; it had been started again after an eviction already, so it does not start again until the rules change" : ""}`);
+    void session.close();
+  }
+
+  /** A turn starts: where the checkout was removed, the session's child is let go; a later run there starts none. */
+  sweep(): void {
+    const session = this.#session;
+    if (session === undefined || this.#running || !checkoutRemoved(this.#root)) return;
+    this.#session = undefined;
+    this.#last = undefined;
+    this.#memory.left(this);
+    told(`${this.#root}: the checkout was removed: its session's child, which held ${mib(this.#size)} MiB at most, is let go`);
     void session.close();
   }
 
   /**
    * The checkout's rules are `rules` now: where the session's runs carry another set (or none yet), a run of them
    * starts in the background, so the next check finds them warm, and once it ends a check with nothing changed, which
-   * measures what a check costs (`#measure`). Their findings go to no one. A session lost to a run that failed, or
-   * ended by the memory budget, starts again here (`startsAgain`). Resolves once the newest run asked for, and the
-   * check it started, have ended, however they ended.
+   * measures what a check costs (`#measure`). Their findings go to no one. A session lost for a reason a start may
+   * lift starts again here (`startsAgain`). Resolves once the newest run asked for, and the check it started, have
+   * ended, however they ended.
    */
   warm(rules: RrRuleSet): Promise<void> {
     if (rules.policies.length === 0) return Promise.resolve();
     const key = ruleSetKey(rules);
-    if (this.#startsAgainFor(key)) this.#startAgain(key);
-    if (this.#asked !== key) void this.check(rules).catch(() => undefined);
+    const again = this.#startsAgainFor(key);
+    if (again) this.#startAgain(key);
+    if (again || this.#asked !== key) void this.check(rules).catch(() => undefined);
     // A cold run that ends asks for its measuring check before it settles: the tail then is that check's.
     return this.#tail.then(() => this.#tail).then(() => undefined);
   }
 
   /**
    * A run of `rules` that starts once the run going on (if any) ends: the run every check asked for meanwhile shares,
-   * carrying the newest rules asked. Its outcome, with the completed run before it.
+   * carrying the newest rules asked. Its outcome, with the completed run before it, within its wait and its deadline:
+   * a run not begun within its wait ends `waited`.
    */
   check(rules: RrRuleSet): Promise<RrSessionCheck> {
     this.#asked = ruleSetKey(rules);
+    this.#askedRules = rules;
     if (this.#waiting !== undefined) {
       this.#waiting.rules = rules;
       return this.#waiting.done;
     }
-    const waiting: Waiting = { rules, done: this.#tail.then(() => this.#start(waiting)) };
+    const { promise: done, resolve: settle, reject } = Promise.withResolvers<RrSessionCheck>();
+    const waitMs = turnWaitMs(this.#last?.rules === this.#asked ? CHECK_DEADLINE_MS : undefined);
+    const waiting: Waiting = { rules, askedAt: performance.now(), waitMs, done, settle, controller: new AbortController(), timer: undefined, started: false };
+    waiting.timer = setTimeout(() => this.#waitedOut(waiting), waitMs);
+    waiting.timer.unref();
     this.#waiting = waiting;
-    this.#tail = waiting.done.catch(() => undefined);
-    return waiting.done;
+    const ran = this.#tail.then(() => this.#start(waiting));
+    this.#tail = ran.catch(() => undefined);
+    ran.then(settle, reject);
+    return done;
   }
 
-  /** `waiting`'s run, its turn come: no later check joins it. */
+  /** `waiting`'s wait passed before its turn came: it stops waiting, ends `waited`, and no run starts for it. */
+  #waitedOut(waiting: Waiting): void {
+    if (waiting.started || waiting.controller.signal.aborted) return;
+    waiting.controller.abort();
+    if (this.#waiting === waiting) this.#waiting = undefined;
+    const waitedMs = Math.round(performance.now() - waiting.askedAt);
+    const behind = this.#slots.pending;
+    told(`${this.#root}: a check waited ${Math.round(waitedMs / 1000)} s behind ${behind} .rerail runs, its whole wait of ${waiting.waitMs} ms (its run's deadline): it was not run`);
+    waiting.settle({ outcome: { status: "waited", waitedMs, waitMs: waiting.waitMs, behind }, before: undefined });
+  }
+
+  /** `waiting` ends now, run by none: the last session in the checkout let it go. */
+  #letGo(waiting: Waiting): void {
+    waiting.controller.abort();
+    clearTimeout(waiting.timer);
+    waiting.settle({ outcome: { status: "unrun", overBudget: false, message: this.#lost!.why }, before: undefined });
+  }
+
+  /** `waiting`'s run, its session's run before it ended: no later check joins it. */
   async #start(waiting: Waiting): Promise<RrSessionCheck> {
     if (this.#waiting === waiting) this.#waiting = undefined;
+    if (waiting.controller.signal.aborted) return { outcome: this.#stoppedWaiting(), before: undefined };
     this.#leaveReplaced();
     const rules = ruleSetKey(waiting.rules);
     // A run of another rule set is a run of another program: a finding the last run's rules did not have is no change
     // an edit made.
     const before = this.#last?.rules === rules ? this.#last : undefined;
+    const unrun = this.#unrun(waiting.rules, rules, before);
+    if (unrun !== undefined) {
+      clearTimeout(waiting.timer);
+      return { outcome: unrun, before };
+    }
     const startedAt = Date.now();
-    const outcome = await this.#run(waiting.rules, before);
+    const outcome = await this.#run(waiting, before);
+    if (outcome.status === "left") return { outcome: this.#stoppedWaiting(), before };
     if (outcome.status === "failed") this.#runFailed(outcome.message, rules);
     if (outcome.status !== "completed") return { outcome, before };
     this.#last = { findings: outcome.findings, failures: outcome.failures, paths: new Set(outcome.paths ?? []), startedAt, rules };
@@ -286,6 +420,39 @@ export class CheckoutRrSession implements PoolMember {
     this.#startedAgainFor = undefined;
     if (before === undefined) this.#measure(waiting.rules);
     return { outcome, before };
+  }
+
+  /** The end of a check that stopped waiting before its turn (its wait passed, or it was let go), which ended it then. */
+  #stoppedWaiting(): RrUnrun {
+    return { status: "unrun", overBudget: false, message: this.lost ?? "the check stopped waiting for its turn" };
+  }
+
+  /**
+   * Why a check of the rule set `rules` (`ruleSet`) runs nothing, ending at once without a turn; undefined where it
+   * takes one. Its rules passed a budget here; the session was lost for a reason no start lifts for them; or it would
+   * be the first run of its rules here, which another checkout of the repository passed a budget with
+   * (`#skippedFirstRun`).
+   */
+  #unrun(ruleSet: RrRuleSet, rules: string, before: LastRun | undefined): RrUnrun | undefined {
+    const lost = this.lost;
+    if (lost !== undefined && (this.#retry === undefined || this.#retry.except === rules))
+      return { status: "unrun", overBudget: this.#lost?.overBudget !== undefined, message: this.#lost?.overBudget ?? lost };
+    return before === undefined ? this.#skippedFirstRun(ruleSet, rules) : undefined;
+  }
+
+  /**
+   * Where the first run of the rule set `rules` (`ruleSet`) over another checkout of the repository passed a budget
+   * (`knownOverBudget`), the first run here is not made either: asked for, and again at its turn, since a run ahead of
+   * it may have learned that meanwhile. The daemon's log is told once for the rule set.
+   */
+  #skippedFirstRun(ruleSet: RrRuleSet, rules: string): RrUnrun | undefined {
+    const known = knownOverBudget(this.#root, ruleSet);
+    if (known === undefined) return undefined;
+    if (this.#toldSkipped !== rules) {
+      this.#toldSkipped = rules;
+      told(`${this.#root}: the first run of ${ruleSet.policies.length} rule files is not made here, and their checks are recorded as not checked: ${known}`);
+    }
+    return { status: "unrun", overBudget: true, message: known };
   }
 
   /**
@@ -299,59 +466,104 @@ export class CheckoutRrSession implements PoolMember {
   }
 
   /**
-   * A run in the session, once the pool's turn comes; the session starts then on the first; a failed run when none
-   * can start. A run with no run of its rules `before` it reads the whole checkout cold for them: it takes a scan's
-   * deadline; a run after one an edit's. A checkout removed by then (`checkoutRemoved`) starts no child, and the
-   * session's child, if any, is let go: the run fails with nothing read.
+   * `waiting`'s run in the session, once the pool's turn comes: a check after a completed run of its rules (`before`)
+   * goes before the runs that read a checkout cold. Left where `waiting` stops waiting before its turn.
    */
-  #run(rules: RrRuleSet, before: LastRun | undefined): Promise<RrRunOutcome> {
-    return this.#slots.take(async () => {
-      if (checkoutRemoved(this.#root)) {
-        this.#leaveReplaced();
-        return { status: "failed", message: `${this.#root} was removed` };
-      }
-      const session = this.#opened();
-      if (session === undefined) return { status: "failed", message: this.#lost! };
-      const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
-      this.#memory.used(this);
-      this.#running = true;
-      try {
-        return await session.run({ policies: [...rules.policies], options: { ...rules.options } }, deadlineMs);
-      } finally {
-        this.#running = false;
-      }
-    });
+  async #run(waiting: Waiting, before: LastRun | undefined): Promise<RrCheckOutcome | LeftRunEnd> {
+    this.#queued = waiting.controller;
+    try {
+      return await this.#slots.take(() => this.#turn(waiting, before), { signal: waiting.controller.signal, priority: before === undefined ? "run" : "check" });
+    } finally {
+      if (this.#queued === waiting.controller) this.#queued = undefined;
+    }
+  }
+
+  /**
+   * `waiting`'s run, its turn come; the session starts then on the first, or starts again where it was lost for a
+   * reason a start lifts (`Retry`) and what it held fits; else the check runs nothing. A run with no run of its rules
+   * `before` it reads the whole checkout cold for them: it takes a scan's deadline; a run after one an edit's. A
+   * checkout removed by then (`checkoutRemoved`) starts no child, and the session's child, if any, is let go: the run
+   * fails with nothing read.
+   */
+  async #turn(waiting: Waiting, before: LastRun | undefined): Promise<RrCheckOutcome> {
+    waiting.started = true;
+    clearTimeout(waiting.timer);
+    if (checkoutRemoved(this.#root)) {
+      this.#leaveReplaced();
+      return { status: "failed", message: `${this.#root} was removed` };
+    }
+    const rules = ruleSetKey(waiting.rules);
+    if (this.lost !== undefined) {
+      if (!this.#startsAgainFor(rules)) return { status: "unrun", overBudget: false, message: this.lost };
+      this.#startAgain(rules);
+    }
+    const skipped = before === undefined ? this.#skippedFirstRun(waiting.rules, rules) : undefined;
+    if (skipped !== undefined) return skipped;
+    const session = this.#opened();
+    if (session === undefined) return { status: "failed", message: this.lost! };
+    const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
+    this.#memory.used(this);
+    this.#running = true;
+    let outcome: RrRunOutcome;
+    try {
+      outcome = await session.run({ policies: [...waiting.rules.policies], options: { ...waiting.rules.options } }, deadlineMs);
+    } finally {
+      this.#running = false;
+    }
+    // Within the turn, so the run the pool starts next already knows these rules passed a budget.
+    if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(waiting.rules, rules, outcome.reason, outcome, before === undefined);
+    return outcome;
   }
 
   /**
    * A run of the rule set `rules` ended `failed`. Where the session's child answered it (the engine's error, or a
    * panic it contained), the session's store may hold part of that run: the session is lost and its child killed, so
-   * the checkout's edits go to the runs after edits, and the next rules load starts another (`warm`), unless this was
-   * a session started again for the same rules (`Retry`). A session lost already, or none started, has nothing more
-   * to lose.
+   * the checkout's edits go to the runs after edits, and the next start (a rules load, or a check's turn) starts
+   * another, unless this was a session started again for the same rules (`Retry`). A session lost already, or none
+   * started, has nothing more to lose.
    */
   #runFailed(message: string, rules: string): void {
     const session = this.#session;
     if (session === undefined || session.lost !== undefined) return;
     this.#session = undefined;
     this.#last = undefined;
-    this.#lost = `a run of the .rerail session failed: ${message}`;
-    this.#retry = { except: this.#startedAgainFor === rules ? rules : undefined };
+    this.#lost = { why: `a run of the .rerail session failed: ${message}`, overBudget: undefined };
+    this.#retry = { except: this.#startedAgainFor === rules ? rules : undefined, evicted: false };
     this.#memory.left(this);
     void session.close();
   }
 
-  /** Whether a load of the rule set `rules` starts the session again (`startsAgain`). */
+  /**
+   * A run of the rule set `rules` (`ruleSet`) was killed at its deadline or its memory cap, as `outcome` says: those
+   * rules do not fit this checkout, so the session is lost for them until they change (its child already killed), and
+   * each later check of them is recorded as not checked, saying why, with no run after edits. A first run (`cold`)
+   * tells the other checkouts of the repository to skip theirs (`rememberOverBudget`). The daemon's log is told once.
+   */
+  #overBudget(ruleSet: RrRuleSet, rules: string, reason: "deadline" | "memory", outcome: Extract<RrRunOutcome, { status: "killed" }>, cold: boolean): void {
+    const session = this.#session;
+    this.#session = undefined;
+    this.#last = undefined;
+    const passed = reason === "deadline" ? `passed its deadline of ${outcome.budgets.deadlineMs} ms` : `passed its memory cap of ${mib(outcome.budgets.memoryBytes)} MiB`;
+    const run = cold ? "first run" : "check";
+    this.#lost = { why: `the .rerail session's ${run} ${passed}`, overBudget: overBudgetMessage(reason, outcome.budgets, undefined) };
+    this.#retry = { except: rules, evicted: false };
+    this.#memory.left(this);
+    void session?.close();
+    const shared = cold && rememberOverBudget(this.#root, ruleSet, overBudgetMessage(reason, outcome.budgets, this.#root));
+    told(`${this.#root}: the session's ${run} of ${ruleSet.policies.length} rule files was stopped after ${Math.round(outcome.wallMs / 1000)} s: it ${passed}, holding ${mib(outcome.peakRssBytes)} MiB at most; its checks of these rules here are recorded as not checked until the rules change${shared ? `, and the other checkouts of the repository at ${repositoryOf(this.#root)} skip their first run of them until then or until the daemon starts again` : ""}`);
+  }
+
+  /** Whether a start of the rule set `rules` starts the session again (`startsAgain`): where it was lost, it may and fits. */
   #startsAgainFor(rules: string | undefined): boolean {
     return this.#retry !== undefined && this.#retry.except !== rules && this.#memory.fits(this.#size);
   }
 
   /** The session starts again for the rule set `rules`: its next run starts a new child, which reads cold. */
   #startAgain(rules: string): void {
+    if (this.#retry?.evicted === true) this.#startedAfterEviction = rules;
     this.#retry = undefined;
     this.#startedAgainFor = rules;
     this.#lost = undefined;
-    this.#asked = undefined;
   }
 
   /**
@@ -378,7 +590,7 @@ export class CheckoutRrSession implements PoolMember {
       const session = this.#open(this.#root, bytes => this.#measured(session, bytes));
       this.#session = session;
     } catch (error) {
-      this.#lost = `the .rerail session could not start: ${error instanceof Error ? error.message : String(error)}`;
+      this.#lost = { why: `the .rerail session could not start: ${error instanceof Error ? error.message : String(error)}`, overBudget: undefined };
     }
     return this.#session;
   }
@@ -386,7 +598,7 @@ export class CheckoutRrSession implements PoolMember {
   /** `session`'s child reported holding `bytes`: the memory budget reads it while that child is the checkout's. */
   #measured(session: ResidentRrSession, bytes: number): void {
     if (session !== this.#session) return;
-    this.#size = bytes;
+    this.#size = Math.max(this.#size, bytes);
     this.#memory.measured(this, bytes);
   }
 }

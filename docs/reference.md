@@ -876,27 +876,43 @@ own that each checkout keeps while a session works in it.
   in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
-  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it
-  failed, or ended by the sessions' shared memory budget), for as long as a session works in the checkout. Such a
-  run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
-  next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
-  memory budget ended starts again at a tool call where what it held fits.
+  do every write's files when the checkout's session is lost (its process ended, a run of it failed, or ended by the
+  sessions' shared memory budget where what it held does not fit again), for as long as a session works in the
+  checkout. Such a run's findings steer at the session's next boundary. A session lost to a failed run starts again at
+  the session's next tool call, whether or not the rules changed, once for the same rules until one of its runs
+  completes. One the memory budget ended starts again at its next check's turn, or at a tool call, where the most it
+  ever held fits, once for the same rules until they change.
+- **Rules too large for the checkout.** A session's run stopped at its deadline or its memory loses the session for
+  those rules until they change or the daemon starts again: each later check of them there ends at once as not
+  checked, a `budget-exceeded` coverage gap of each rule that says which budget its run passed and how to raise it, and
+  no run over the whole checkout is made for them either, since it would read the checkout cold with them too. Where
+  that was the session's first run, every other checkout of the same repository (each worktree) skips its first run
+  of those rules the same way, saying which checkout's run passed the budget; `daemon.log` says so once.
 - **A checkout removed.** A check or run of a checkout whose folder is gone by its turn in the queue below (a coding
   agent's worktree removed once its work was done, as Claude Code removes a finished subagent's) starts no process
   and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and a
-  check's turn there ends the checkout's session process. A run the removal cut short ends the same way.
+  check's turn there ends the checkout's session process. A run the removal cut short ends the same way. A checkout's
+  session process idle in a removed folder ends when the queue next starts a turn.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time, and
-  their memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the machine's by default, which also bounds each child
-  on its own; past it, the session no check used for longest and none is using now is ended). Each child's engine has
-  `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
-  a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
-  results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
-  whole checkout: faster on a small project, slower and heavier on a large one.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time.
+  A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
+  a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
+  on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
+  and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
+  ends within its wait and its deadline. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
+  none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
+  has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.
+  A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise, a
+  coverage gap that fails no audit by itself, and the status line counts such rules (`N rules over budget in this
+  checkout`); the other rules' results stand. Each stop, each session ended for memory and each run that waited past
+  its deadline is written once to `daemon.log`, with the checkout and the figures. `RERAIL_RR_STORE=checkout` keeps the
+  engine's on-disk store of the checkout between runs over the whole checkout: faster on a small project, slower and
+  heavier on a large one.
 - **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
   (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
   `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that

@@ -818,7 +818,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * say, a path Git ignores is refused while the lane follows `.gitignore`. `look`: a walk's questions (`ignoresPath`).
    */
   acceptsPath(path: string, look?: GitIgnoreLook): boolean {
-    return (this.#readsPath(path) || (this.#rerailRuns()?.takes(path) ?? false)) && !this.ignoresPath(path, false, look);
+    return this.readsPath(path) && !this.ignoresPath(path, false, look);
   }
 
   /**
@@ -847,12 +847,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return (this.#replacement ?? this.#workspace)?.version;
   }
 
-  /** `acceptsPath` apart from Git's ignore rules: what another checkout at `rulesVersion` reads (the router asks it). */
+  /**
+   * `acceptsPath` apart from Git's ignore rules: what another checkout at `rulesVersion` reads (the router asks it). A
+   * file only a `.rerail` rule takes counts too, so a worktree another lane answers for hands such an edit on.
+   */
   readsPath(path: string): boolean {
-    return this.#readsPath(path);
+    return this.#readsPath(path) || (this.#rerailRuns()?.takes(path) ?? false);
   }
 
-  /** `acceptsPath` apart from Git's ignore rules. */
+  /** What the native workspace's code rules read: `readsPath` apart from the `.rerail` rules. */
   #readsPath(path: string): boolean {
     const language = languageFor(path);
     const workspace = (this.#replacement ?? this.#workspace)?.workspace;

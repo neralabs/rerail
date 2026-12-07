@@ -278,18 +278,90 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers).toEqual([]);
   });
 
-  it("hands its files to the runs after edits when the session is lost, recording why its rules gave nothing", async () => {
+  it("hands its files to the runs after edits when the session's process ends on its own, recording that its rules did not run", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);
     await warmed(fake);
     onDisk("a.py", "x = 1\n");
     const checked = fake.check(1, written("a.py", "x = 1\n"));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    fake.lose("the .rerail session process was stopped (memory)");
-    fake.runs[1]!({ status: "killed", reason: "memory", wallMs: 1, peakRssBytes: 2, budgets: BUDGETS });
+    fake.lose("the .rerail session process exited (SIGSEGV)");
+    fake.runs[1]!({ status: "failed", message: "the .rerail session process exited (SIGSEGV)" });
     await checked;
     expect(fake.handedOver.map(file => file.edit.path)).toEqual(["a.py"]);
-    expect(fake.finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "assert", code: "budget-exceeded" }] }]);
+    expect(fake.finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "assert", code: "adapter-error" }] }]);
+  });
+
+  it("records a check killed at its deadline as not checked, a coverage gap of each rule with the run's own deadline, hands nothing to the runs after edits, and ends later checks at once", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.lose("the .rerail session process was stopped (deadline)");
+    fake.runs[1]!({ status: "killed", reason: "deadline", wallMs: 300_000, peakRssBytes: 2, budgets: { ...BUDGETS, deadlineMs: 300_000 } });
+    await checked;
+    expect(fake.handedOver).toEqual([]);
+    expect(fake.finished).toMatchObject([{
+      status: "completed", violations: [],
+      failures: [{ ruleId: "assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate", message: expect.stringContaining("ran past its deadline of 300000 ms") }],
+    }]);
+    onDisk("b.py", "y = 1\n");
+    await fake.check(2, written("b.py", "y = 1\n"));
+    expect([fake.runs.length, fake.handedOver]).toEqual([2, []]);
+    expect(fake.finished[1]).toMatchObject({
+      status: "completed",
+      failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: a run of these \.rerail rules over this checkout passed its deadline of 300000 ms, so they do not run here again until the rules change/u) }],
+    });
+  });
+
+  it("records a check whose turn did not come within its wait as not checked, and reports its lines at the file's next check", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    // Another checkout's cold run holds the pool's turn past the check's wait, its run's deadline.
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "x = 1\nassert y\n");
+      await fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+      expect(fake.runs).toHaveLength(1);
+      expect(fake.finished).toMatchObject([{
+        status: "completed", violations: [],
+        failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: the \.rerail run waited \d+ s for its turn behind 1 other \.rerail run and did not start: a run waits no longer than its deadline of 50 ms\.$/u) }],
+      }]);
+      endOtherRun();
+      onDisk("a.py", "x = 1\nassert y\nassert z\n");
+      const next = fake.check(2, written("a.py", "x = 1\nassert y\nassert z\n", "x = 1\nassert y\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 23)]));
+      await next;
+      expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1, 2]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("records a check still waiting for its turn interrupted as the session's checks end, and nothing more once its turn comes", async () => {
+    const slots = new RrRunSlots();
+    const fake = checks([rule("assert")], "touched-files", root, slots);
+    await warmed(fake);
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    onDisk("a.py", "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.started).toHaveLength(1));
+    // The daemon closes the audit store once the sessions' checks end: a record made after would fail.
+    fake.edits.close();
+    expect(fake.finished).toEqual([{ status: "interrupted" }]);
+    endOtherRun();
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([]));
+    await checked;
+    expect(fake.finished).toEqual([{ status: "interrupted" }]);
   });
 
   it("records a change no session made as the repository's, steers no one, and hands nothing to the runs after edits", async () => {

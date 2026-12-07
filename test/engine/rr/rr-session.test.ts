@@ -126,11 +126,14 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("is lost when a run passes its deadline", async () => {
+  it("is lost when a run passes its deadline, reporting that run's own deadline, and says a run asked after did not start", async () => {
     const session = new RrSession(root, rrBudgets());
     try {
-      expect(await session.run({ policies: [policy] }, 1)).toMatchObject({ status: "killed", reason: "deadline" });
+      expect(await session.run({ policies: [policy] }, 1)).toMatchObject({ status: "killed", reason: "deadline", budgets: { deadlineMs: 1 } });
       expect(session.lost).toBe("the .rerail session process was stopped (deadline)");
+      expect(await session.run({ policies: [policy] }, 120_000)).toEqual({
+        status: "failed", message: "the run did not start: the .rerail session process was stopped (deadline)",
+      });
     } finally {
       await session.close();
     }

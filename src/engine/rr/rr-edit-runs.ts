@@ -13,14 +13,14 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { AuditFailure, AuditMode, AuditRecorder, AuditResult, AuditScope } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
-import { leftRun, type RrRunEnd } from "./rr-run-slots.js";
+import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
@@ -194,6 +194,19 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   /**
+   * The run this session waited for did not start within its wait (decision 0781): the files gathered by now are
+   * recorded as not checked, as an audit of their own whose rules each record the wait, and dropped; the session's next
+   * write of one gathers it again.
+   */
+  missed(waited: RrWaited): void {
+    const files = [...this.#gathered.values()];
+    this.#gathered.clear();
+    const taken = this.#takenBy(files);
+    if (this.#closed || taken.length === 0) return;
+    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+  }
+
+  /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
    * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
    * None where the checkout was removed by then (`#removed`).
@@ -270,10 +283,15 @@ export class RerailEditRuns implements RrRunOwner {
     if (!this.#closed) void this.#steer(flight, reported, result.violations);
   }
 
-  /** The violations each of `files`' edits reports (`editViolations`), and the rules' failures. */
-  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
-    if (outcome.status !== "completed")
-      return { status: "failed", violations: [], failures: [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)] };
+  /**
+   * The violations each of `files`' edits reports (`editViolations`), and the rules' failures. A run that passed a
+   * budget, or did not start within its wait, leaves each rule a coverage gap, which fails no audit by itself.
+   */
+  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome | RrWaited): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
+    if (outcome.status !== "completed") {
+      const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
+      return { status: failures.every(isCoverageGap) ? "completed" : "failed", violations: [], failures };
+    }
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
