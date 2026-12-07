@@ -252,7 +252,10 @@ pub fn compiled_kept_sg<'k>(p: &Program, k: &'k Kernel, sg_lanes: u32, kept: imp
     let sg_lanes = sg_lanes.clamp(1, 32).next_power_of_two();
     k.cl_slot(sg_lanes)
         .get_or_init(|| {
-            if let Some(c) = kept().and_then(|b| cl::load(&b)) {
+            // Counting gathers (`gather_stats`), its code is neither the kept code nor kept.
+            if !gather_stats()
+                && let Some(c) = kept().and_then(|b| cl::load(&b))
+            {
                 return Ok(c);
             }
             let t = std::time::Instant::now();
@@ -270,9 +273,11 @@ pub fn compiled_kept_sg<'k>(p: &Program, k: &'k Kernel, sg_lanes: u32, kept: imp
             if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
                 let values = ssa.funcs.iter().map(|f| f.insts.len()).sum::<usize>();
                 let made = ssa.funcs.iter().map(|f| f.made).max().unwrap_or(0);
-                eprintln!("COMPILE {} (sg={sg_lanes}): SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st);
+                eprintln!("COMPILE {} (sg={sg_lanes}): SSA {st:.3} s ({} functions, {values} values, at most {made} made in one), Cranelift {:.3} s, {} bytes kept", k.name, ssa.funcs.len(), t.elapsed().as_secs_f64() - st, bytes.as_ref().map_or(0, Vec::len));
             }
-            if let Some(b) = bytes {
+            if let Some(b) = bytes
+                && !gather_stats()
+            {
                 keep(&b);
             }
             Ok(c)
@@ -533,6 +538,7 @@ pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: L
                 h_sg_mma as *const () as u64,
                 h_sg_mma_put as *const () as u64,
                 h_sg_mma_run as *const () as u64,
+                h_gstat as *const () as u64,
             ],
             // SAFETY: `cx` lives until this call returns.
             cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
@@ -676,6 +682,7 @@ pub fn run_with_pool_ref(p: &Program, k: &Kernel, args: &[ArgRef<'_>], launch: L
             h_sg_mma as *const () as u64,
             h_sg_mma_put as *const () as u64,
             h_sg_mma_run as *const () as u64,
+            h_gstat as *const () as u64,
         ],
         // SAFETY: the launch's state outlives every call of the compiled code, all within this function.
         cx: unsafe { std::mem::transmute::<*const Cx<'_>, *const Cx<'static>>(&cx) },
@@ -847,6 +854,85 @@ unsafe extern "C" fn h_bar(sg: u64, site: u64) {
         (*sg).wait = Wait::Bar(site as u32);
         back(sg);
     }
+}
+
+/// A development hook: where `RERAIL_UKL_VEC_GATHER_STATS` names a file, the JIT's code counts each gather's lanes'
+/// addresses (`cl::H_GSTAT`), by its site, and the counts are written there as the process exits: each site's
+/// `G name, runs, lanes, of one lane, one address, consecutive, evenly apart, other, 64-byte lines, addresses`.
+pub fn gather_stats() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RERAIL_UKL_VEC_GATHER_STATS").is_some())
+}
+
+const GSTAT_SITES: usize = 1 << 15;
+const GSTAT_COUNTS: usize = 9;
+static GSTAT: [[std::sync::atomic::AtomicU64; GSTAT_COUNTS]; GSTAT_SITES] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; GSTAT_COUNTS] }; GSTAT_SITES];
+static GSTAT_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A gather site's number (`gather_stats`), its name kept for the counts' file.
+pub fn gather_site(name: String) -> u32 {
+    let mut names = GSTAT_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if names.is_empty() {
+        unsafe extern "C" {
+            fn atexit(f: extern "C" fn()) -> i32;
+        }
+        // SAFETY: registers a function of no arguments, run once as the process exits.
+        unsafe { atexit(gstat_write) };
+    }
+    names.push(name);
+    ((names.len() - 1) % GSTAT_SITES) as u32
+}
+
+extern "C" fn gstat_write() {
+    let Some(path) = std::env::var_os("RERAIL_UKL_VEC_GATHER_STATS") else { return };
+    let names = GSTAT_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut out = String::new();
+    for (site, name) in names.iter().enumerate().take(GSTAT_SITES) {
+        let c: Vec<String> = GSTAT[site].iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect();
+        if c[0] != "0" {
+            out.push_str(&format!("G {name} {}\n", c.join(" ")));
+        }
+    }
+    let _ = std::fs::write(path, out);
+}
+
+/// A gather's count (`cl::H_GSTAT`): `w` (low byte of `wsz`) lanes' addresses at `at`, those of `bits` running, each
+/// value `wsz >> 8` bytes.
+extern "C" fn h_gstat(site: u64, at: u64, wsz: u64, bits: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (w, size) = ((wsz & 0xff) as usize, wsz >> 8);
+    // SAFETY: the code's stack slot of `w` addresses.
+    let a = unsafe { std::slice::from_raw_parts(at as *const u64, w) };
+    let bits = if w >= 64 { bits } else { bits & ((1u64 << w) - 1) };
+    let on: Vec<(usize, u64)> = (0..w).filter(|&j| bits >> j & 1 != 0).map(|j| (j, a[j])).collect();
+    let c = &GSTAT[site as usize];
+    c[0].fetch_add(1, Relaxed);
+    c[1].fetch_add(on.len() as u64, Relaxed);
+    if on.len() <= 1 {
+        c[2].fetch_add(1, Relaxed);
+        return;
+    }
+    let (j0, a0) = on[0];
+    let apart = |d: i64| on.iter().all(|&(j, x)| x.wrapping_sub(a0) as i64 == d.wrapping_mul((j - j0) as i64));
+    let d = (on[1].1.wrapping_sub(a0) as i64) / (on[1].0 - j0) as i64;
+    let class = if on.iter().all(|&(_, x)| x == a0) {
+        3
+    } else if apart(size as i64) {
+        4
+    } else if apart(d) {
+        5
+    } else {
+        6
+    };
+    c[class].fetch_add(1, Relaxed);
+    let mut lines: Vec<u64> = on.iter().map(|&(_, x)| x >> 6).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    c[7].fetch_add(lines.len() as u64, Relaxed);
+    let mut xs: Vec<u64> = on.iter().map(|&(_, x)| x).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    c[8].fetch_add(xs.len() as u64, Relaxed);
 }
 
 /// The device's clock (`cl::H_CLOCK`, `O::Clock`).

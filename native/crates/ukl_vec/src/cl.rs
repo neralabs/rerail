@@ -88,7 +88,9 @@ pub const H_GEMM_TILE: i32 = 7;
 pub const H_SG_MMA: i32 = 8;
 pub const H_SG_MMA_PUT: i32 = 9;
 pub const H_SG_MMA_RUN: i32 = 10;
-pub const HELPERS: usize = 11;
+/// A development hook's (`exec::gather_stats`): a gather's lanes' addresses counted.
+pub const H_GSTAT: i32 = 11;
+pub const HELPERS: usize = 12;
 
 /// An exchange area's half: the lanes' values (8 bytes a lane), then their bits at `XWORD`.
 pub const XHALF: i32 = 512;
@@ -1346,6 +1348,10 @@ struct Cg<'a, 'b> {
     group_dec: Vec<bool>,
     /// A masked load of lanes evenly apart being made for a chunk not all of whose lanes run (`load_lanes`).
     strided_off: bool,
+    /// A development hook (`exec::gather_stats`): each gather's lanes' addresses counted (`gstat`), and the value
+    /// being made, its site's name.
+    gstat: bool,
+    at_x: V,
     cur_block: usize,
     /// The kernel's function for a chunk whose lanes all run: its entry's mask all lanes, a constant.
     full: bool,
@@ -1442,6 +1448,8 @@ impl<'a, 'b> Cg<'a, 'b> {
             chunked: false,
             group_dec: Vec::new(),
             strided_off: false,
+            gstat: crate::exec::gather_stats(),
+            at_x: 0,
             cur_block: 0,
             full: false,
             sme: false,
@@ -4708,7 +4716,7 @@ impl<'a, 'b> Cg<'a, 'b> {
             let scale = a.scale;
             let iota = a.iota;
             let signed = from.signed();
-            return self.gather(m, &mut |g, j| {
+            let mut at = |g: &mut Self, j: u32| {
                 if iota {
                     return g.b.ins().iadd_imm(base, u64::from(j).wrapping_mul(scale) as i64);
                 }
@@ -4720,13 +4728,23 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let o = if signed { g.b.ins().sextend(I64, o) } else { g.b.ins().uextend(I64, o) };
                 let o = g.times(o, scale);
                 g.b.ins().iadd(base, o)
-            });
+            };
+            if self.gstat {
+                let k = (!full).then(|| k.clone());
+                self.gstat(m, if iota { "based-iota" } else { "based" }, k.as_deref(), &mut at);
+            }
+            return self.gather(m, &mut at);
         }
         let pa = self.lanes(addr, M::PTR);
         // Runtime uniform-address fast path for indirect pointer vectors (mirrors AOT's `all_eq_w`):
         // when all lanes hold the same pointer, issue one scalar load and splat instead of W gathers.
         if w >= 4 && !m.is_agg() {
             let pa128 = if self.r.bits > 128 { self.narrow_parts(&pa) } else { pa.clone() };
+            if self.gstat {
+                let k = (!full).then(|| k.clone());
+                let lanes = pa128.clone();
+                self.gstat(m, "ptrs", k.as_deref(), &mut |g, j| g.b.ins().extractlane(lanes[(j / 2) as usize], (j % 2) as u8));
+            }
             let p0 = self.b.ins().extractlane(pa128[0], 0);
             let sp = self.b.ins().splat(self.r.i64s(), p0);
             let mut diff = self.b.ins().bxor(pa[0], sp);
@@ -4831,6 +4849,29 @@ impl<'a, 'b> Cg<'a, 'b> {
     /// On x86-64 (256-/512-bit or 128-bit), issues independent scalar loads per 128-bit sub-vector, packs 32-bit
     /// integer pairs into 64-bit GPRs (`vmovq` + `vpinsrq`, half the GPR->XMM transfers), and joins sub-vectors via
     /// `widen_parts` (avoiding `split_wide`'s per-lane `vlow`/`vhigh`/`vconcat` churn and serial `load_lane` chains).
+    /// A development hook (`exec::gather_stats`): a gather's lanes' addresses (`addr`'s for lane `j`) and the lanes
+    /// that run (`k`'s, else every lane) to `exec`'s count of its site (`path` the way `load_lanes` made it).
+    fn gstat(&mut self, m: M, path: &str, k: Option<&[Value]>, addr: &mut dyn FnMut(&mut Self, u32) -> Value) {
+        let w = self.w;
+        let site = crate::exec::gather_site(format!("{}:v{}:{m:?}:{path}", self.f.name, self.at_x));
+        let sl = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8 * w, 3));
+        for j in 0..w {
+            let a = addr(self, j);
+            self.b.ins().stack_store(a, sl, (8 * j) as i32);
+        }
+        let at = self.b.ins().stack_addr(I64, sl, 0);
+        let bits = match k {
+            Some(k) => {
+                let b = self.mask_bits(k);
+                self.b.ins().uextend(I64, b)
+            }
+            None => self.b.ins().iconst(I64, ((1u64 << w) - 1) as i64),
+        };
+        let site = self.b.ins().iconst(I64, i64::from(site));
+        let wsz = self.b.ins().iconst(I64, i64::from(w) | i64::from(m.bytes()) << 8);
+        self.helper(H_GSTAT, 4, 0, &[site, at, wsz, bits]);
+    }
+
     fn gather(&mut self, m: M, addr: &mut dyn FnMut(&mut Self, u32) -> Value) -> Vec<Value> {
         if self.w == 1 {
             let a = addr(self, 0);
@@ -5724,6 +5765,7 @@ impl<'a, 'b> Cg<'a, 'b> {
     fn inst(&mut self, x: V, i: &Inst) -> R<Rp> {
         let w = self.w;
         let m = i.m;
+        self.at_x = x;
         Ok(match i.op {
             O::Const => Rp::U(self.konst_u(m, u64::from(i.a) | u64::from(i.b) << 32)),
             O::Arg => {

@@ -1104,6 +1104,10 @@ pub fn build_with(
 ) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
+    // A development hook (`RERAIL_UKL_VEC_TIMES`): the build's steps, its versions' builds counted and timed.
+    let t_all = std::time::Instant::now();
+    let (n_builds, t_builds, n_passes, n_reused) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0f64), std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
+    let (n_versions, n_refuted) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
     let mut exits = vec![false; n];
     for i in (0..n).rev() {
         exits[i] = match v.kind(i) {
@@ -1244,6 +1248,7 @@ pub fn build_with(
         }
     }
     let funcs = 'built: loop {
+    n_passes.set(n_passes.get() + 1);
     let aliased = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let mut funcs: Vec<Option<Func>> = vec![None; versions.len()];
     this = vec![None; versions.len()];
@@ -1259,8 +1264,10 @@ pub fn build_with(
             funcs[at] = Some(old.clone());
             aliased.borrow_mut().clone_from(after);
             this[at] = last[at].clone();
+            n_reused.set(n_reused.get() + 1);
             continue;
         }
+        n_versions.set(n_versions.get() + 1);
         let aliased_before = aliased.borrow().clone();
         let f = kids[k];
         let (root, region, args, ret, body_id) = if k == 0 {
@@ -1294,6 +1301,9 @@ pub fn build_with(
         let name = if k == 0 { names(u32::MAX) } else { names(v.w(f, 1)) };
         let lost_wants = std::cell::RefCell::new(Vec::new());
         let one_build = |ones: &HashSet<(u32, u32)>, refuted: &HashSet<usize>| {
+            let t = std::time::Instant::now();
+            n_builds.set(n_builds.get() + 1);
+            let r = (|| {
             let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
             b.ver = at;
             b.one_of = Some(&one_of);
@@ -1310,6 +1320,9 @@ pub fn build_with(
             b.lost_wants = Some(&lost_wants);
             b.promote(root, &args);
             b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
+            })();
+            t_builds.set(t_builds.get() + t.elapsed().as_secs_f64());
+            r
         };
         // Built with no variable one, then with every one, then with those of them that can be (`one_vars`), until
         // each it keeps one still can: a variable's writes may be under masks of values read from others (each one
@@ -1325,6 +1338,7 @@ pub fn build_with(
             let func = match one_build(&ones, if tries == 0 { &refuted_none } else { &refuted }) {
                 Err(e) if e.0.starts_with(NOT_AGREED) => {
                     // Its conditions found to differ in lanes: built again with them so.
+                    n_refuted.set(n_refuted.get() + 1);
                     let r = if tries == 0 { &mut refuted_none } else { &mut refuted };
                     let before = r.len();
                     r.extend(e.0[NOT_AGREED.len()..].trim().split(',').filter_map(|n| n.parse::<usize>().ok()));
@@ -1523,11 +1537,34 @@ pub fn build_with(
     }
     let versions = new_versions;
     let plan: Vec<(usize, usize)> = plan.into_iter().filter_map(|(k, at)| (new_idx[at] != u32::MAX).then_some((k, new_idx[at] as usize))).collect();
+    let t_rounds = t_all.elapsed().as_secs_f64();
+    let (mut t_simplify, mut t_copies) = (0f64, 0f64);
     for f in &mut funcs {
+        let t = std::time::Instant::now();
         crate::simplify::simplify(f);
+        t_simplify += t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
         // Copies through a temporary forwarded (`copies`): every backend's (the JIT's, the Rust's, wasm's), before
         // `weave` reads the frame's variables.
         crate::copies::forward(f);
+        t_copies += t.elapsed().as_secs_f64();
+    }
+    if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
+        let made: usize = funcs.iter().map(|f| f.made).sum();
+        let kept: usize = funcs.iter().map(|f| f.insts.len()).sum();
+        eprintln!(
+            "SSABUILD {}: rounds {} s ({} rounds, {} passes, {} versions built in {:.3} s, {} reused, {} versions, {} refuted), simplify {t_simplify:.3} s, copies {t_copies:.3} s, {} functions, {made} values made, {kept} kept",
+            names(u32::MAX),
+            t_rounds,
+            rounds + 1,
+            n_passes.get(),
+            n_builds.get(),
+            t_builds.get(),
+            n_reused.get(),
+            n_versions.get(),
+            n_refuted.get(),
+            funcs.len()
+        );
     }
     let p = v.p(0);
     let params = (0..p[4] as usize).map(|a| (p[5 + 2 * a], M(p[6 + 2 * a]))).collect();

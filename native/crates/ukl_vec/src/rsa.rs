@@ -307,24 +307,40 @@ pub fn library(kernels: &[(&crate::lower::Program, &crate::vector::Kernel)], bud
 /// One kernel's SSA for the CPU's JIT (`exec::compiled_kept`), choosing which functions are calls by `budget` (as
 /// `library` does) and returning the built SSA directly instead of discarding it and rebuilding.
 pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
-    let mut ssa = jit_ssa_built(prog, k, budget)?;
+    let mut times = Vec::new();
+    let mut ssa = jit_ssa_built(prog, k, budget, &mut times)?;
+    let t = std::time::Instant::now();
     // Its frame variables woven (`weave`), as the AOT's Rust has them, a woven 64-bit value's two words two loads or
     // stores (`weave::split_wide`): a field of every lane one run of words, a vector's load or store.
     crate::weave::weave(&mut ssa, &Default::default());
+    times.push(("weave", t.elapsed().as_secs_f64()));
+    let t = std::time::Instant::now();
     crate::weave::split_wide(&mut ssa);
+    times.push(("split", t.elapsed().as_secs_f64()));
+    // A development hook: the SSA build's steps' times (as `exec`'s COMPILE line, `RERAIL_UKL_VEC_TIMES`).
+    if std::env::var("RERAIL_UKL_VEC_TIMES").is_ok() {
+        let steps: Vec<String> = times.iter().map(|(n, s)| format!("{n} {s:.3}")).collect();
+        eprintln!("SSASTEPS {}: {}", k.name, steps.join(", "));
+    }
     Ok(ssa)
 }
 
 /// The JIT's SSA of kernel `k` as built, before its weaving.
-fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize) -> R<crate::ssa::Ssa> {
+fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: usize, times: &mut Vec<(&'static str, f64)>) -> R<crate::ssa::Ssa> {
     type Key = (String, usize);
     type Calls = HashMap<Key, usize>;
     let names = |id: u32| if id == u32::MAX { k.name.clone() } else { prog.funcs[id as usize].name.clone() };
     let cands = lib_candidates(&k.tape, &|id| prog.funcs[id as usize].called, false);
     if cands.is_empty() {
-        return crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
+        let t = std::time::Instant::now();
+        let r = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called);
+        times.push(("build", t.elapsed().as_secs_f64()));
+        return r;
     }
+    let t = std::time::Instant::now();
     let first = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || cands.contains_key(&id))?;
+    times.push(("sizing build", t.elapsed().as_secs_f64()));
+    let t = std::time::Instant::now();
     let mut may: HashSet<Key> = cands.keys().map(|&id| key(prog, id)).collect();
     let cands_all = may.clone();
     let arity: HashMap<&str, usize> = prog.funcs.iter().map(|f| (f.name.as_str(), f.params.len())).collect();
@@ -409,6 +425,7 @@ fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget
     }
     let mut done = HashMap::new();
     let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &const_arg_calls, &may, budget, &mut done).2).cloned().collect();
+    times.push(("choose", t.elapsed().as_secs_f64()));
     if calls.len() == cands_all.len() {
         return Ok(first);
     }
@@ -423,7 +440,10 @@ fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget
         if let Ok(fewer) = std::env::var("RERAIL_JIT_INLINE_EXTRA") {
             calls.retain(|k| !fewer.split(',').any(|e| e == k.0));
         }
-        match crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id))) {
+        let t = std::time::Instant::now();
+        let built = crate::ssa::build(&k.tape, prog.data(), &names, &|id| prog.funcs[id as usize].called || calls.contains(&key(prog, id)));
+        times.push(("build", t.elapsed().as_secs_f64()));
+        match built {
             Ok(ssa) => return Ok(ssa),
             Err(e) if e.0.contains("too large to compile") => {
                 let at = e.0.split(": ").next().unwrap_or_default().to_string();
