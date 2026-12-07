@@ -1,7 +1,15 @@
 #!/usr/bin/python3
-"""Provisions a Linux farm host, the same on every one (farm 75; README, "Provisioning a Linux host"):
+"""Provisions a farm host, the same on every one of its system (farm 75; README, "Provisioning a
+Linux host"; Macs from farm 77):
 
-    scripts/build/farm/provision.py [HOST...]   (default: every enabled Linux host that runs now)
+    scripts/build/farm/provision.py [HOST...]   (default: every enabled Linux host that runs now, and every Mac)
+
+A Mac (`mac_script`): rustup, the toolchain, cargo-nextest at this Mac's version, git-lfs (by
+Homebrew), and Xcode's Metal Toolchain, a component Xcode downloads apart from itself
+(`xcodebuild -downloadComponent MetalToolchain`), without which `xcrun metal` fails and every Metal
+build and test with it. Xcode itself is installed by a person: a Mac without it is reported.
+
+A Linux host:
 
 - the build packages (`PACKAGES`) and docker, with the host user in its group, where the user has
   sudo, else through docker (apt in the host's root, from a container) where the user is in its
@@ -126,6 +134,39 @@ echo "= $(uname -m) $(cat $f/bin/sccache.stamp 2>/dev/null || echo none)"
 """
 
 
+def mac_script(toolchain, nextest):
+    """A Mac's side, as `script`'s: one line per change or lack, and last `= mac`."""
+    tc = shlex.quote(toolchain)
+    return f"""set -u
+r=$HOME/.cargo/bin/rustup
+PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+if [ ! -x $r ]; then
+  curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal >/dev/null 2>&1 && echo "installed rustup" || echo "FAILED: rustup"
+fi
+if ! $r toolchain list 2>/dev/null | grep -q '^'{tc}; then
+  $r toolchain install {tc} --profile minimal >/dev/null 2>&1 && echo "installed toolchain {toolchain}" || echo "FAILED: toolchain {toolchain}"
+fi
+v=$($HOME/.cargo/bin/cargo-nextest nextest --version 2>/dev/null | head -1 | cut -d' ' -f2)
+if [ "$v" != {shlex.quote(nextest)} ]; then
+  curl -LsSf https://get.nexte.st/{shlex.quote(nextest)}/mac | tar zxf - -C $HOME/.cargo/bin && echo "cargo-nextest {nextest} (was ${{v:-none}})" || echo "FAILED: cargo-nextest {nextest}"
+fi
+if ! command -v git-lfs >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install -q git-lfs >/dev/null 2>&1 && echo "installed git-lfs" || echo "FAILED: git-lfs (brew install git-lfs)"
+  else
+    echo "MISSING: git-lfs (no Homebrew)"
+  fi
+fi
+if ! xcode-select -p 2>/dev/null | grep -q '[.]app/'; then
+  echo "MISSING: Xcode (installed by a person; then sudo xcode-select -s /Applications/Xcode.app)"
+elif ! xcrun metal --version >/dev/null 2>&1; then
+  xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 && xcrun metal --version >/dev/null 2>&1 \\
+    && echo "installed the Metal Toolchain" || echo "FAILED: the Metal Toolchain (xcodebuild -downloadComponent MetalToolchain)"
+fi
+echo "= mac"
+"""
+
+
 def send_sccache(host, arch, have):
     """The architecture's built sccache, sent when the host's stamp differs: a line, or None."""
     binary = os.path.join(farm.SHARE, "host-sccache", f"linux-{arch}", "sccache")
@@ -144,19 +185,24 @@ def send_sccache(host, arch, have):
 
 
 def provision(host):
-    """Provisions Linux host `host`: (ok, [what changed or is missing])."""
+    """Provisions host `host` (Linux or a Mac): (ok, [what changed or is missing])."""
     p = pins()
     if p is None:
         return False, ["no provision.json here: run scripts/build/farm/setup"]
+    mac = farm.host_os(farm.entry(host)) == "macos"
     try:
-        out = subprocess.run(farm.ssh(host, "sh -s", "health"), input=script(p["toolchain"], p["nextest"]),
+        out = subprocess.run(farm.ssh(host, "sh -s", "health"),
+                             input=(mac_script if mac else script)(p["toolchain"], p["nextest"]),
                              capture_output=True, text=True, timeout=1800)
     except subprocess.TimeoutExpired:
         return False, ["timed out"]
     lines = out.stdout.strip().splitlines()
     if not lines or not lines[-1].startswith("= "):
         return False, [f"not reached: {out.stderr.strip()[-200:]}"]
-    _, arch, have = lines.pop().split()
+    last = lines.pop().split()
+    if mac:  # (its compile cache is `host-sccache`'s, run by setup)
+        return not any(x.startswith(("FAILED", "MISSING")) for x in lines), lines
+    _, arch, have = last
     try:
         s = send_sccache(host, arch, have)
     except subprocess.TimeoutExpired:
@@ -171,7 +217,7 @@ def main(argv):
         names = argv
     else:
         import guest
-        names = [h["name"] for h in farm.hosts() if h.get("enabled", True) and farm.host_os(h) == "linux"
+        names = [h["name"] for h in farm.hosts() if h.get("enabled", True) and farm.host_os(h) in ("linux", "macos")
                  and (h.get("tests", True) or h.get("mirror", True))
                  and not (guest.spec(h)[1] and guest.record(guest.spec(h)[0]["name"]).get("state") != "running")]
     bad = 0

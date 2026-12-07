@@ -66,7 +66,7 @@ instead, and only that run's output is shown.
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
 | `idle`, `idle.py` | idle work: a registered command run on every host it fits, at the lowest priority, frozen or stopped by the host's own rules ("Idle work") |
-| `provision.py` | provisions a Linux host the same as every other: packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache; `setup` runs it on the running hosts and the farm on each guest it starts ("Provisioning a Linux host") |
+| `provision.py` | provisions a host the same as every other of its system: on Linux packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache; on a Mac rustup, the toolchain, cargo-nextest, git-lfs, Xcode's Metal Toolchain; `setup` runs it on the running hosts and the farm on each guest it starts ("Provisioning a Linux host") |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -325,6 +325,13 @@ before the guest takes a command. Until farm 75 `setup` skipped a stopped guest 
 runs") and nothing else did, so a cloud host made after the last `setup`, or stopped at it, ran
 commands without the compile cache or the Mac target's std; a new host was set up by a script of
 its own, which left out what `setup` would have added.
+
+A Mac host is provisioned by the same script (farm 77), with what a Mac lacks: rustup, the toolchain,
+`cargo-nextest` at this Mac's version, git-lfs (by Homebrew), and Xcode's Metal Toolchain, which
+Xcode downloads apart from itself (`xcodebuild -downloadComponent MetalToolchain`): without it
+`xcrun metal` fails, and every build and test that compiles Metal shaders with it. Xcode itself is
+installed by a person; a Mac without it is reported as missing. Until farm 77 `setup` installed only
+the toolchain on a Mac, so a new or rebuilt Mac had no Metal Toolchain until someone noticed.
 
 An x86_64 Linux host takes test commands, but not this Mac's compiles (`"mac_compiles": false`):
 its rustc, compiling for `aarch64-apple-darwin`, gave 12 of `test-mac-compiles`' 42 outputs other
