@@ -167,10 +167,11 @@ export const npmView = createNpmView(run);
 
 /**
  * What npm has of a package, with every stable version it published and no dist-tags: `createNpmView` reads only the
- * versions the dist-tags name. One `npm view <name>@x version peerDependencies --json`: the range `x` is every stable
- * version (npm reads `*` as `latest` alone, and a range written with `>` or `^` would not survive the shell npm needs
- * on Windows), and npm prints one object for one version and a list for several. Undefined when npm has no such
- * package, or no stable version of it (E404 both); any other failure throws.
+ * versions the dist-tags name. One `npm view <name>@x --json`: the range `x` is every stable version (npm reads `*` as
+ * `latest` alone, and a range written with `>` or `^` would not survive the shell npm needs on Windows), and npm
+ * prints one manifest for one version and a list for several. The whole manifests are read, not the two fields: asked
+ * for `version peerDependencies`, npm prints bare version strings when no version has a peer range. Undefined when
+ * npm has no such package, or no stable version of it (E404 both); any other failure throws.
  * @param {(file: string, args: string[], options: object) => Promise<{ stdout: string }>} exec execFile, promisified
  * @returns {NpmView}
  */
@@ -178,7 +179,7 @@ export function createNpmVersionsView(exec) {
   return async (name) => {
     let stdout;
     try {
-      ({ stdout } = await exec("npm", ["view", `${name}@x`, "version", "peerDependencies", "--json"], { shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 }));
+      ({ stdout } = await exec("npm", ["view", `${name}@x`, "--json"], { shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 }));
     } catch (error) {
       if (npmErrorCode(error?.stdout) === "E404") return undefined;
       throw error;

@@ -136,17 +136,20 @@ describe("resolving the set an older core runs", () => {
     expect(set.leftOut).toEqual({ "@neralabs/rerail-pack-celery": `0.2.1 needs ${CORE} >=0.2.4-0, which leaves out 0.2.1`, "@neralabs/rerail-pack-fastapi": NOT_ON_NPM });
   });
 
-  it("reads every stable version from one npm view, whether npm prints a list or, for one version, an object", async () => {
+  it("reads every stable version's manifest from one npm view, whether npm prints a list or, for one version, an object", async () => {
     const calls: string[][] = [];
     const printing = (stdout: string) => async (_file: string, args: string[]): Promise<{ stdout: string }> => (calls.push(args), { stdout });
-    const several = `[{ "version": "0.1.9", "peerDependencies": { "${CORE}": ">=0.1.0-0" } }, { "version": "0.2.0" }]`;
+    // Manifests as npm prints them, with the fields this reads among others; a version with no peer range has no such key.
+    const manifest = (version: string, range?: string): object => ({ name: "@neralabs/rerail-pack-react", version, dist: { shasum: "0" }, ...(range === undefined ? {} : { peerDependencies: { [CORE]: range } }) });
+    const several = JSON.stringify([manifest("0.1.9", ">=0.1.0-0"), manifest("0.2.0")]);
     expect(await createNpmVersionsView(printing(several))("@neralabs/rerail-pack-react")).toEqual({
       "dist-tags": {},
       versions: { "0.1.9": { peerDependencies: { [CORE]: ">=0.1.0-0" } }, "0.2.0": {} },
     });
-    expect((await createNpmVersionsView(printing('{ "version": "0.2.0" }'))("@neralabs/rerail-pack-celery"))?.versions).toEqual({ "0.2.0": {} });
-    // The range `x`: npm reads `*` as `latest` alone.
-    expect(calls[0]).toEqual(["view", "@neralabs/rerail-pack-react@x", "version", "peerDependencies", "--json"]);
+    expect((await createNpmVersionsView(printing(JSON.stringify(manifest("0.2.0"))))("@neralabs/rerail-pack-react"))?.versions).toEqual({ "0.2.0": {} });
+    // The range `x`, since npm reads `*` as `latest` alone; and no field names, since npm then prints bare version
+    // strings when no version has a peer range.
+    expect(calls[0]).toEqual(["view", "@neralabs/rerail-pack-react@x", "--json"]);
   });
 
   it("answers no package for npm's E404, and throws on any other failure", async () => {

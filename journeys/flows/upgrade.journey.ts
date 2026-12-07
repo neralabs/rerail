@@ -8,6 +8,9 @@
  *   as set-up does, with this machine's engine package alone. Its packs are older versions than today's `latest`,
  *   the newest that release loads, and its database predates upgrade steps a later release runs on it. An update from
  *   a release before it is not tested: that updater installs every system's engine package (#1483, a known issue).
+ *   So no journey replaces a daemon of 0.1.4 or earlier, which offers no proof of who it is and is found and replaced
+ *   another way (PR #975, docs/windows.md). The unit tests cover that path against a stand-in for such a daemon
+ *   (`test/runtime/daemon-control.test.ts`, `test/cli/setup-cli.test.ts`), not against the published releases.
  *
  * A person sets Rerail up in a React and TypeScript repository, adds a rule (approving it where that release still
  * asks for approval), and a scripted session breaks it once and is steered. The dashboard's API is read, and then,
