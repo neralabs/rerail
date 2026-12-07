@@ -1,0 +1,1 @@
+A committed file over 1 MB, such as a generated `openapi.json`, no longer fails every rule's check in each new worktree or after a command regenerates it. Rerail leaves it out, lists it once on the session page as a place rules could not check, and checks the other files.
