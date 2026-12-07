@@ -4045,9 +4045,6 @@ fn exec_probe_join<R: RunAt + ?Sized>(
                     ctx.put_i64(out_binds);
                     res?;
                     observe_probe(ctx, src, key_cols, probes, found_total, false);
-                    ctx.put_view_plan(pi, op_idx, plan);
-                    ctx.put_u32(hash_hits);
-                    ctx.put_i64(out_binds);
                     if out_lane > 0 {
                         run_steps(ctx, pi, op_idx + 1, child.as_chunk_mut(), jit)?;
                     }
@@ -4919,7 +4916,6 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
             }
         }
         let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
-        ctx.put_view_plan(pi as usize, op_idx as usize, plan);
         observe_probe(ctx, src, key_cols, probes, found_total, false);
         return 0;
     }
