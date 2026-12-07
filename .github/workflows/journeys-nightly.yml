@@ -87,7 +87,8 @@ jobs:
 
   # The one job that may write issues. It runs whatever the build and the journeys came to, but not for a run someone
   # cancelled, and only for main: a run by hand on another branch says nothing about main. It reads the workflow's runs
-  # (`actions: read`) to leave the issue alone when a newer night has finished: a re-run of an older night is no news.
+  # and their jobs (`actions: read`) to leave the issue alone when a newer night has reported: a re-run of an older
+  # night is no news. nightly-issue.mjs finds such a run by this job's name.
   track:
     name: Tracking issue
     needs: [version, package, journeys]

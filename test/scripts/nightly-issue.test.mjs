@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
-import { MARKER, TITLE, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "rerail-nightly-issue-"));
@@ -39,15 +39,23 @@ const PASSED = () => results("scripted-macos", "journeys/flows/upgrade.journey.t
 /** This run of the nightly workflow, as the API describes it: the twelfth, on main. */
 const RUN = { workflow_id: 9, run_number: 12, head_branch: "main" };
 
+/** A finished run of the workflow, with the jobs it ran; its id is its number, hundredfold. */
+const finishedRun = (number, jobs) => ({ id: number * 100, run_number: number, jobs });
+/** The jobs of a night whose tracking job wrote on the issue, or found nothing to write. */
+const REPORTED = [{ name: "Scripted journeys (linux)", conclusion: "failure" }, { name: TRACK_JOB, conclusion: "success" }];
+
 /**
  * A stand-in for the GitHub API that lists `open` as the open issues and `finished` as the workflow's finished runs on
  * main, and records every request that is no read.
  */
-function api(open, finished = [{ run_number: 12, conclusion: "failure" }, { run_number: 11, conclusion: "success" }]) {
+function api(open, finished = [finishedRun(12, []), finishedRun(11, REPORTED)]) {
   const requests = [];
   const read = (path) => {
     if (path === "actions/runs/5") return RUN;
-    if (path === "actions/workflows/9/runs?branch=main&status=completed&per_page=100") return { workflow_runs: finished };
+    if (path === "actions/workflows/9/runs?branch=main&status=completed&per_page=100") return { workflow_runs: finished.map(({ id, run_number }) => ({ id, run_number })) };
+    // Thirty jobs to a page, as the script asks: GitHub fails a larger page of a run with many jobs.
+    const jobsOf = /^actions\/runs\/(\d+)\/jobs\?per_page=30&page=(\d+)$/u.exec(path);
+    if (jobsOf !== null) return { jobs: finished.find((run) => String(run.id) === jobsOf[1]).jobs.slice((Number(jobsOf[2]) - 1) * 30, Number(jobsOf[2]) * 30) };
     if (path.startsWith("issues?")) return open;
     throw new Error(`the stand-in has no answer to GET ${path}`);
   };
@@ -133,21 +141,39 @@ describe("nightly-issue track", () => {
   });
 
   // "Re-run failed jobs" on an older night tests that night's commit again, under the night's own run number.
-  it("leaves the issue as it is when a newer night has finished since: an older night's re-run is no news", async () => {
+  it("leaves the issue as it is when a newer night has reported since: an older night's re-run is no news", async () => {
+    const left = "run 13 of this workflow has reported since this one (run 12) started, so its night is the newer one: the tracking issue is left as it is";
     // Night 12 failed on a flaky journey, night 13 failed on a broken main and commented. Night 12's re-run passes.
-    const newer = [{ run_number: 13, conclusion: "failure" }, { run_number: 12, conclusion: "failure" }];
-    const kept = api([tracking(41)], newer);
+    const kept = api([tracking(41)], [finishedRun(13, REPORTED), finishedRun(12, [])]);
     const passed = await track(kept, { folder: PASSED(), journeys: "success" });
     assert.equal(passed.code, 0);
-    assert.equal(passed.output, "run 13 of this workflow has finished since this one (run 12) started, so its night is the newer one: the tracking issue is left as it is");
+    assert.equal(passed.output, left);
     assert.deepEqual(kept.requests, []);
     // Night 13 passed and closed the issue; night 12's re-run fails again, on a commit main has moved past.
-    const closed = api([], [{ run_number: 13, conclusion: "success" }]);
-    await track(closed, { folder: FAILED(), journeys: "failure" });
+    const closed = api([], [finishedRun(13, REPORTED)]);
+    assert.equal((await track(closed, { folder: FAILED(), journeys: "failure" })).output, left);
     assert.deepEqual(closed.requests, []);
-    // A newer run someone cancelled reported nothing, so this one still does.
-    const cancelled = api([tracking(41)], [{ run_number: 13, conclusion: "cancelled" }, { run_number: 12, conclusion: "failure" }]);
-    assert.equal((await track(cancelled, { folder: PASSED(), journeys: "success" })).output, "the journeys passed: closed #41");
+  });
+
+  it("still writes when no newer run's tracking job succeeded: such a run said nothing of its night", async () => {
+    const silent = {
+      "cancelled before its tracking job ran": [{ name: "Scripted journeys (linux)", conclusion: "cancelled" }, { name: TRACK_JOB, conclusion: "skipped" }],
+      "whose tracking job failed": [{ name: TRACK_JOB, conclusion: "failure" }],
+      "that never started a job": [],
+    };
+    for (const [what, jobs] of Object.entries(silent)) {
+      const github = api([tracking(41)], [finishedRun(13, jobs), finishedRun(12, [])]);
+      assert.equal((await track(github, { folder: PASSED(), journeys: "success" })).output, "the journeys passed: closed #41", `after a newer run ${what}`);
+    }
+    // A run of exactly thirty jobs, none the tracking job's: the page after its last is empty.
+    const thirty = api([tracking(41)], [finishedRun(13, Array.from({ length: 30 }, (_, index) => ({ name: `Job ${index}`, conclusion: "success" })))]);
+    assert.equal((await track(thirty, { folder: PASSED(), journeys: "success" })).output, "the journeys passed: closed #41");
+    // The tracking job is past the first page of a newer run's jobs.
+    const paged = api([tracking(41)], [finishedRun(13, [...Array.from({ length: 30 }, (_, index) => ({ name: `Job ${index}`, conclusion: "success" })), ...REPORTED])]);
+    assert.match((await track(paged, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
+    // The newest of several newer runs said nothing; the one before it did.
+    const earlier = api([tracking(41)], [finishedRun(14, []), finishedRun(13, REPORTED), finishedRun(12, [])]);
+    assert.match((await track(earlier, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported since this one \(run 12\) started/u);
   });
 
   it("says the build failed, whatever the journeys' folder holds", async () => {

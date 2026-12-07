@@ -9,8 +9,9 @@
 // assignee and no label: triage decides who takes it.
 //
 // Only the newest night writes. "Re-run failed jobs" on an older night tests that night's commit again, so once a
-// later run of the workflow has finished on the branch, an older run leaves the issue as it is: its pass would close
-// an issue the later failure keeps open, and its failure would report a commit main has moved past.
+// later run of the workflow has reported on the branch (its job TRACK_JOB succeeded), an older run leaves the issue
+// as it is: its pass would close an issue the later failure keeps open, and its failure would report a commit main
+// has moved past.
 //
 //   track --build <version> --commit <sha> --run-url <url> --package <result> --journeys <result>
 //         --results <folder> --jobs <job,...>
@@ -30,6 +31,9 @@ import { parseArgs } from "node:util";
 import { countsLine, summarizeRun } from "./journeys-record.mjs";
 
 export const TITLE = "Nightly release journeys fail on main";
+
+/** The name of journeys-nightly.yml's job that runs this script; a run whose job of that name succeeded has reported its night. */
+export const TRACK_JOB = "Tracking issue";
 
 /** What marks the tracking issue's body, so the next night finds it whatever its title was edited to. */
 export const MARKER = "<!-- nightly-release-journeys -->";
@@ -138,21 +142,36 @@ async function openIssue(request) {
 }
 
 /**
- * A run of this run's workflow on its branch that is newer than it and has finished, or undefined. A re-run keeps its
- * run's number, so a newer number is a later night's (or a later run someone started by hand). A newer run that was
- * cancelled wrote nothing on the issue, and one still running will write when it ends.
+ * The newer run of this run's workflow on its branch that has reported its night, or undefined. A re-run keeps its
+ * run's number, so a newer number is a later night's (or a later run someone started by hand). A run has reported when
+ * its tracking job succeeded: one that was cancelled, never started a job, or failed in that job said nothing of its
+ * night, and one still running will report when it ends.
  */
-async function newerFinishedRun(request, runId) {
+/** How many of a run's jobs are read at once: GitHub answers 502 to a larger page of a run with many jobs. */
+const JOBS_PER_PAGE = 30;
+
+/** Whether the tracking job of run `id` succeeded. */
+async function reported(request, id) {
+  for (let page = 1; ; page += 1) {
+    const { jobs } = await request("GET", `actions/runs/${id}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`);
+    if (jobs.some((job) => job.name === TRACK_JOB && job.conclusion === "success")) return true;
+    if (jobs.length < JOBS_PER_PAGE) return false;
+  }
+}
+
+async function newerReportedRun(request, runId) {
   const run = await request("GET", `actions/runs/${runId}`);
   const { workflow_runs: finished } = await request("GET", `actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch)}&status=completed&per_page=100`);
-  const newer = finished.find((other) => other.run_number > run.run_number && other.conclusion !== "cancelled" && other.conclusion !== "skipped");
-  return newer === undefined ? undefined : { newer: newer.run_number, own: run.run_number };
+  for (const other of finished.filter((each) => each.run_number > run.run_number)) {
+    if (await reported(request, other.id)) return { newer: other.run_number, own: run.run_number };
+  }
+  return undefined;
 }
 
 /** Opens, comments on or closes the tracking issue for `night`, and answers what it did. */
 export async function track(night, request) {
-  const later = await newerFinishedRun(request, night.runId);
-  if (later !== undefined) return `run ${later.newer} of this workflow has finished since this one (run ${later.own}) started, so its night is the newer one: the tracking issue is left as it is`;
+  const later = await newerReportedRun(request, night.runId);
+  if (later !== undefined) return `run ${later.newer} of this workflow has reported since this one (run ${later.own}) started, so its night is the newer one: the tracking issue is left as it is`;
   const issue = await openIssue(request);
   if (night.outcome === "passed") {
     if (issue === undefined) return "the journeys passed, and no tracking issue is open";
