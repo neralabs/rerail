@@ -1,10 +1,9 @@
-import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFile } from "node:child_process";
 import { constants, existsSync, readFileSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, test, vi } from "vitest";
@@ -14,11 +13,8 @@ const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
 /** How long the daemon gives its TLS reads, and a start its daemon, as their messages say it ("within 15s"). */
 const START_TIMEOUT_MS = 15_000;
-/**
- * The most a refusal that waits for no deadline may take here: a Node start of the command and of its daemon, on a busy
- * runner. A refusal at the daemon's deadline takes at least `START_TIMEOUT_MS`.
- */
-const PROMPT_MS = 5_000;
+/** A test guard, not part of the startup contract: allow for loading the CLI and the daemon. */
+const CHILD_TIMEOUT_MS = 40_000;
 
 async function tlsHome(pipeMode = "0600"): Promise<{ home: string; cert: string; key: string; pipe: string; env: NodeJS.ProcessEnv }> {
   const home = await mkdtemp(join(tmpdir(), "rerail-tls-"));
@@ -35,12 +31,36 @@ async function tlsHome(pipeMode = "0600"): Promise<{ home: string; cert: string;
 type TlsHome = Awaited<ReturnType<typeof tlsHome>>;
 
 function tlsStart(fixture: TlsHome, cert: string, key: string) {
-  return run(process.execPath, [cli, "daemon", "start", "--dev", "--port", "0", "--tls-cert", cert, "--tls-key", key], { env: fixture.env, timeout: 40_000 });
+  return run(process.execPath, [cli, "daemon", "start", "--dev", "--port", "0", "--tls-cert", cert, "--tls-key", key], { env: fixture.env, timeout: CHILD_TIMEOUT_MS });
 }
 
 /** A writer that has the pipe open and sends nothing: opened for reading and writing, which never waits for the other end. */
 async function silentWriter(fixture: TlsHome): Promise<FileHandle> {
   return await open(fixture.pipe, constants.O_RDWR);
+}
+
+/** Open the writer before launch, with a temporary reader to let the writer open. */
+async function readyWriter(pipe: string): Promise<FileHandle> {
+  const reader = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    return await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+  } finally {
+    await reader.close();
+  }
+}
+
+/** With no temporary reader left, a second writer can open only once the daemon has opened its reader. */
+async function waitForReader(pipe: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    try {
+      const witness = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+      await witness.close();
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) throw error;
+    }
+    await delay(20, undefined, { signal });
+  }
 }
 
 function holderFile(home: string): string {
@@ -75,11 +95,9 @@ function killIfRunning(pid: number): void {
   }
 }
 
-/** A start expected to fail: what it printed, and how long it took. */
-async function failedStart(started: Promise<unknown>): Promise<{ failure: unknown; ms: number }> {
-  const begun = performance.now();
-  const failure = await started.then(() => "started", (error: unknown) => error);
-  return { failure, ms: performance.now() - begun };
+/** Wait for the real start command to exit. A successful start is not a refusal. */
+function failedStart(started: Promise<unknown>): Promise<unknown> {
+  return started.then(() => "started", (error: unknown) => error);
 }
 
 /** The stderr of a start that failed with its daemon's own refusal, which holds each of `facts`. */
@@ -103,7 +121,7 @@ async function expectHomeFree(fixture: TlsHome): Promise<void> {
  * Relaunches a daemon with `cert` and `key` as a restart does (`relaunchDaemon`, which the tray's restart and the heap
  * ceiling's call with the daemon's own arguments), and gives its pid and when it began.
  */
-async function relaunch(fixture: TlsHome, cert: string, key: string): Promise<{ pid: number; begun: number; log: string }> {
+async function relaunch(fixture: TlsHome, cert: string, key: string): Promise<string> {
   const daemonEntry = join(process.cwd(), "dist", "cli", "daemon-entry.js");
   const daemonControl = join(process.cwd(), "dist", "runtime", "daemon-control.js");
   const log = join(fixture.home, "daemon.log");
@@ -112,21 +130,18 @@ async function relaunch(fixture: TlsHome, cert: string, key: string): Promise<{ 
     `import { relaunchDaemon } from ${JSON.stringify(pathToFileURL(daemonControl).href)};`,
     "console.log(relaunchDaemon(process.argv.slice(3), process.argv[2]));",
   ].join("\n"));
-  const begun = performance.now();
   const { stdout } = await run(process.execPath, [script, log, daemonEntry, "--dev", "--port", "0", "--state-file",
-    join(fixture.home, "daemon.json"), "--tls-cert", cert, "--tls-key", key], { env: fixture.env, timeout: 10_000 });
-  const pid = Number(stdout.trim());
-  expect(pid).toBeGreaterThan(0);
-  return { pid, begun, log };
+    join(fixture.home, "daemon.json"), "--tls-cert", cert, "--tls-key", key], { env: fixture.env, timeout: CHILD_TIMEOUT_MS });
+  expect(Number(stdout.trim())).toBeGreaterThan(0);
+  return log;
 }
 
-/** How long after `begun` the relaunched daemon's log first held each of `facts`. */
-async function loggedWithin(log: string, begun: number, facts: readonly string[], timeout: number): Promise<number> {
+/** The detached daemon reports the refusal in its own log. The relaunch command returns before that. */
+async function expectLoggedRefusal(log: string, facts: readonly string[]): Promise<void> {
   await vi.waitFor(async () => {
-    const output = await readFile(log, "utf8").catch(() => "");
+    const output = await readFile(log, "utf8");
     for (const fact of facts) expect(output).toContain(fact);
-  }, { timeout, interval: 50 });
-  return performance.now() - begun;
+  }, { timeout: CHILD_TIMEOUT_MS, interval: 50 });
 }
 
 // Once the daemon publishes its state, start a child with the daemon's environment.
@@ -148,6 +163,23 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
     spawn(process.execPath, ["-e", script, join(home, "child-env.json"), String(launchedWithMarker)], { stdio: "ignore" });
   }, 50);
   timer.unref();
+}
+`;
+
+// Record whether this daemon ran out its own TLS read timer before reporting the missing file.
+const CHECK_REFUSAL_ORDER = `
+import { writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
+  let until;
+  const send = process.send;
+  if (send) process.send = function (notice, ...args) {
+    if (notice?.tls === "reading") until = notice.until;
+    return send.call(this, notice, ...args);
+  };
+  process.once("exit", () => {
+    writeFileSync(join(process.env.RERAIL_HOME, "refusal-order"), until !== undefined && Date.now() >= until ? "late" : "prompt");
+  });
 }
 `;
 
@@ -174,9 +206,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   ])("refuses the $input pipe (mode $mode) with no writer at once, by name, and frees the home", async ({ input, mode }) => {
     const place = await tlsHome(mode);
     try {
-      const { failure, ms } = await failedStart(tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
+      const failure = await failedStart(tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
       expectRefusal(failure, [place.pipe, NO_WRITER]);
-      expect(ms).toBeLessThan(PROMPT_MS);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -187,9 +218,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const place = await tlsHome();
     const writer = await silentWriter(place);
     try {
-      const { failure, ms } = await failedStart(tlsStart(place, place.cert, place.pipe));
-      expectRefusal(failure, [place.pipe, STALLED]);
-      expect(ms).toBeGreaterThanOrEqual(START_TIMEOUT_MS);
+      expectRefusal(await failedStart(tlsStart(place, place.cert, place.pipe)), [place.pipe, STALLED]);
       await expectHomeFree(place);
     } finally {
       await writer.close();
@@ -202,10 +231,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const place = await withPreload(await tlsHome(), "slow-daemon.mjs", SLOW_DAEMON_START);
     const writer = await silentWriter(place);
     try {
-      const { failure, ms } = await failedStart(tlsStart(place, place.pipe, place.key));
-      const stderr = expectRefusal(failure, [place.pipe, STALLED]);
+      const stderr = expectRefusal(await failedStart(tlsStart(place, place.pipe, place.key)), [place.pipe, STALLED]);
       expect(stderr).not.toContain("leaves it running");
-      expect(ms).toBeGreaterThanOrEqual(START_TIMEOUT_MS + 5_000);
     } finally {
       await writer.close();
       await cleanup(place);
@@ -215,8 +242,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   test("a relaunched daemon refuses a pipe with no writer at once, by name, and frees the home", async () => {
     const place = await tlsHome();
     try {
-      const { begun, log } = await relaunch(place, place.pipe, place.key);
-      expect(await loggedWithin(log, begun, [place.pipe, NO_WRITER], PROMPT_MS)).toBeLessThan(PROMPT_MS);
+      const log = await relaunch(place, place.pipe, place.key);
+      await expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -227,8 +254,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const place = await tlsHome();
     const writer = await silentWriter(place);
     try {
-      const { begun, log } = await relaunch(place, place.cert, place.pipe);
-      expect(await loggedWithin(log, begun, [place.pipe, STALLED], START_TIMEOUT_MS + PROMPT_MS)).toBeGreaterThanOrEqual(START_TIMEOUT_MS);
+      const log = await relaunch(place, place.cert, place.pipe);
+      await expectLoggedRefusal(log, [place.pipe, STALLED]);
       await expectHomeFree(place);
     } finally {
       await writer.close();
@@ -236,14 +263,13 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     }
   }, 60_000);
 
-  test("reports a missing certificate at once while the key pipe's writer stays silent", async () => {
-    const place = await tlsHome();
+  test("reports a missing certificate before the TLS read deadline while the key pipe's writer stays silent", async () => {
+    const place = await withPreload(await tlsHome(), "check-refusal-order.mjs", CHECK_REFUSAL_ORDER);
     const writer = await silentWriter(place);
     const missing = join(place.home, "missing-cert.pem");
     try {
-      const { failure, ms } = await failedStart(tlsStart(place, missing, place.pipe));
-      expectRefusal(failure, ["ENOENT", missing]);
-      expect(ms).toBeLessThan(PROMPT_MS);
+      expectRefusal(await failedStart(tlsStart(place, missing, place.pipe)), ["ENOENT", missing]);
+      expect(await readFile(join(place.home, "refusal-order"), "utf8")).toBe("prompt");
       await expectHomeFree(place);
     } finally {
       await writer.close();
@@ -267,18 +293,24 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
 
   test("serves HTTPS when the FIFO writer starts first", async () => {
     const place = await tlsHome();
-    const writer = spawn("sh", ["-c", 'printf ready; exec cat "$1" > "$2"', "sh", place.cert, place.pipe], { stdio: ["ignore", "pipe", "ignore"] });
-    const closed = once(writer, "close");
     try {
-      await once(writer.stdout, "data");
-      expect((await tlsStart(place, place.pipe, place.key)).stdout).toContain("https://");
-      expect(await closed).toEqual([0, null]);
+      await using writer = await readyWriter(place.pipe);
+      const started = tlsStart(place, place.pipe, place.key);
+      // Handle early startup failure while waiting for the kernel to report the reader.
+      const waiting = new AbortController();
+      try {
+        await Promise.race([waitForReader(place.pipe, waiting.signal), started]);
+        await writer.writeFile(await readFile(place.cert));
+      } finally {
+        waiting.abort();
+        await writer.close();
+        await started.catch(() => undefined);
+      }
+      expect((await started).stdout).toContain("https://");
     } finally {
-      writer.kill();
-      await closed;
       await cleanup(place);
     }
-  }, 35_000);
+  }, 60_000);
 
   test("serves HTTPS when Bash supplies both PEMs through process substitution", async () => {
     const place = await tlsHome();

@@ -91,6 +91,13 @@ vi.mock("../../src/runtime/daemon/daemon-waits.js", async importOriginal => {
   return { ...actual, get START_TIMEOUT_MS() { return waits.startMs ?? actual.START_TIMEOUT_MS; } };
 });
 
+let tlsPoll: (() => Promise<void>) | undefined;
+vi.mock("node:timers/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return { ...actual, setTimeout: (ms?: number, value?: unknown, options?: Parameters<typeof actual.setTimeout>[2]) =>
+    tlsPoll && value === undefined && options === undefined ? tlsPoll() : actual.setTimeout(ms, value, options) };
+});
+
 const originalRerailHome = process.env.RERAIL_HOME;
 
 /** The home lock's holder record naming `pid`, as a daemon that took the lock of `home` writes it. */
@@ -153,6 +160,8 @@ describe("Rerail daemon control", () => {
 
   afterEach(async () => {
     waits.startMs = undefined;
+    tlsPoll = undefined;
+    vi.useRealTimers();
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = originalRerailHome;
     await removeFolder(home);
@@ -430,19 +439,39 @@ describe("Rerail daemon control", () => {
 
   const noSqliteRepair = async (root: string): Promise<{ prefix: string; rebuilt: boolean }> => ({ prefix: root, rebuilt: false });
 
-  /**
-   * A TLS start whose fake daemon sends `notices` as its first messages, once the start has it back, and holds the home
-   * recorded as starting when `recorded`. The start's own wait is 100 ms.
-   */
+  /** Pause each launcher poll until the test delivers an event or advances the clock. */
+  function stepTlsPolls() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let next = Promise.withResolvers<() => void>();
+    tlsPoll = () => {
+      const poll = Promise.withResolvers<void>();
+      next.resolve(poll.resolve);
+      return poll.promise;
+    };
+    return async (finished: Promise<unknown>, act: () => void): Promise<boolean> => {
+      const resume = await Promise.race([next.promise, finished.then(() => undefined)]);
+      if (resume === undefined) return false;
+      next = Promise.withResolvers<() => void>();
+      try {
+        act();
+      } finally {
+        resume();
+      }
+      return true;
+    };
+  }
+
   function launchReadingTls(certFile: string, recorded: boolean, notices: readonly TlsStartupNotice[]) {
     waits.startMs = 100;
+    const step = stepTlsPolls();
     const signal = vi.fn();
     const child = Object.assign(new EventEmitter(), { pid: 4242, unref() {}, kill: signal });
     let holdsHome = false;
     const spawn = (): StartedChild => {
       if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: child.pid, starting: true }));
       holdsHome = recorded;
-      setImmediate(() => notices.forEach(notice => child.emit("message", notice)));
+      // The launcher installs its listeners synchronously after spawn returns.
+      queueMicrotask(() => notices.forEach(notice => child.emit("message", notice)));
       return child;
     };
     const kill: DaemonMachine["kill"] = (_pid, asked) => {
@@ -453,40 +482,46 @@ describe("Rerail daemon control", () => {
     const control = { home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair };
     const startup = startDaemon(control, { dev: true, tls: { certFile, keyFile: join(home, "key.pem") } }, machine);
     const result = startup.then(() => "started", (error: unknown) => error);
-    return { child, result, signal };
+    return { child, result, signal, atPoll: (act: () => void) => step(result, act) };
   }
 
-  // The daemon's TLS deadline starts at its first open, which a slow machine reaches late in the start's own wait.
   it.each([true, false])("waits for the TLS deadline its daemon gave, past the start's, and reports its exit (holder recorded: %s)", async recorded => {
     const cert = join(home, "cert.fifo");
-    const { child, result, signal } = launchReadingTls(cert, recorded, [tlsReadingNotice(Date.now() + 1_500)]);
-    // Seven times the start's wait, and before the daemon's deadline: a start that stopped at its own reports no exit.
-    await delay(700);
-    appendFileSync(join(home, DAEMON_LOG_FILE), `The TLS certificate ${cert} did not arrive within 15s\n`);
-    child.emit("exit", null, "SIGKILL");
-    const failure = await Promise.race([result, delay(3_000, "still waiting")]);
-    expect(failure).toBeInstanceOf(Error);
-    expect(failure).not.toBeInstanceOf(DaemonStillStartingError);
-    expect(failure).toMatchObject({ message: expect.stringContaining("was ended by SIGKILL") });
-    expect(failure).toMatchObject({ message: expect.stringContaining(cert) });
+    const until = Date.now() + 15_000;
+    const { child, result, signal, atPoll } = launchReadingTls(cert, recorded, [tlsReadingNotice(until)]);
+    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
+    // The ordinary wait has expired. Deliver the exit only if the launcher is still waiting.
+    const reported = await atPoll(() => {
+      appendFileSync(join(home, DAEMON_LOG_FILE), `The TLS certificate ${cert} was refused\n`);
+      child.emit("exit", null, "SIGKILL");
+    });
+    expect(reported).toBe(true);
+    expect(await result).toMatchObject({ message: expect.stringContaining("SIGKILL") });
+    expect(await result).toMatchObject({ message: expect.stringContaining(cert) });
     expect(signal).not.toHaveBeenCalled();
   });
 
-  it("stops waiting for a TLS daemon that stays alive soon after the deadline it gave, and leaves it running", async () => {
-    const { child, result, signal } = launchReadingTls(join(home, "cert.fifo"), false, [tlsReadingNotice(Date.now() + 200)]);
-    // A fixed wait of its own, past the daemon's deadline, would still be waiting.
-    const failure = await Promise.race([result, delay(4_000, "still waiting")]);
-    expect(failure).toBeInstanceOf(DaemonStillStartingError);
-    expect(failure).toMatchObject({ pid: child.pid });
+  it("stops waiting for a TLS daemon that stays alive past the deadline it gave, and leaves it running", async () => {
+    const until = Date.now() + 500;
+    const { child, result, signal, atPoll } = launchReadingTls(join(home, "cert.fifo"), false, [tlsReadingNotice(until)]);
+    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
+    expect(await atPoll(() => vi.setSystemTime(until + 3_000))).toBe(true);
+    const waiting = await atPoll(() => child.emit("exit", 1, null));
+    expect(waiting).toBe(false);
+    expect(await result).toBeInstanceOf(DaemonStillStartingError);
+    expect(await result).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
   });
 
   it("does not wait for a TLS deadline once the daemon said its reads settled", async () => {
-    const notices = [tlsReadingNotice(Date.now() + 60_000), TLS_SETTLED_NOTICE];
-    const { child, result, signal } = launchReadingTls(join(home, "cert.pem"), false, notices);
-    const failure = await Promise.race([result, delay(1_500, "still waiting")]);
-    expect(failure).toBeInstanceOf(DaemonStillStartingError);
-    expect(failure).toMatchObject({ pid: child.pid });
+    const until = Date.now() + 15_000;
+    const { child, result, signal, atPoll } = launchReadingTls(join(home, "cert.pem"), false, [tlsReadingNotice(until)]);
+    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
+    expect(await atPoll(() => child.emit("message", TLS_SETTLED_NOTICE))).toBe(true);
+    const waiting = await atPoll(() => child.emit("exit", 1, null));
+    expect(waiting).toBe(false);
+    expect(await result).toBeInstanceOf(DaemonStillStartingError);
+    expect(await result).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
   });
 
