@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import {
   close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
-  readdirSync, readFileSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
+  readdirSync, readFileSync, rename as renameCallback, renameSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
 } from "node:fs";
 import { type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -143,12 +143,43 @@ function watchWriteThroughOpens(
   });
 }
 
-/**
- * The bytes each file in `folder` had on the disk while it was not at `published`, by file id, whichever way Node put
- * them there: a sync of the file (`watchFileSyncs`, `watchHandleSyncs`), or writes through a descriptor opened to
- * write through (`watchWriteThroughOpens`). A file already at `published` gets no credit: a crash before its bytes
- * reached the disk leaves a partial file at that path.
- */
+/** A sync that completes while a rename is in flight did not make publication safe. */
+function watchMarkRenames(
+  actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
+  published: string,
+  durable: Map<string, string>,
+): void {
+  const beforeRename = (from: PathLike, to: PathLike): (() => void) | undefined => {
+    if (to !== published) return undefined;
+    const stats = statSync(from, { bigint: true, throwIfNoEntry: false });
+    if (stats === undefined) return undefined;
+    const id = fileId(stats);
+    const bytes = durable.get(id);
+    return () => {
+      if (bytes === undefined) durable.delete(id);
+      else durable.set(id, bytes);
+    };
+  };
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    const commit = beforeRename(from, to);
+    await actual.promises.rename(from, to);
+    commit?.();
+  });
+  vi.mocked(renameCallback).mockImplementation((from, to, done) => {
+    const commit = beforeRename(from, to);
+    actual.fs.rename(from, to, error => {
+      if (!error) commit?.();
+      done(error);
+    });
+  });
+  vi.mocked(renameSync).mockImplementation((from, to) => {
+    const commit = beforeRename(from, to);
+    actual.fs.renameSync(from, to);
+    commit?.();
+  });
+}
+
+/** The bytes a sync or write-through open put on disk before the file was published, by file id. */
 async function watchDurableBytes(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, string>> {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -163,12 +194,13 @@ async function watchDurableBytes(probe: string, folder: string, published: strin
   watchFileSyncs(fs, folder, credit);
   watchHandleSyncs(prototype, folder, credit);
   watchWriteThroughOpens(folder, credit, { fs, promises });
+  watchMarkRenames({ fs, promises }, published, durable);
   return durable;
 }
 
 const roots: string[] = [];
 afterEach(async () => {
-  for (const mocked of [rename, open]) vi.mocked(mocked).mockReset();
+  for (const mocked of [rename, renameCallback, renameSync, open]) vi.mocked(mocked).mockReset();
   for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();

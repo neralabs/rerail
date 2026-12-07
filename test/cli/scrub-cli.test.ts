@@ -1504,41 +1504,37 @@ describe("rerail scrub over each store of a session's records", () => {
   const asGiven = (value: unknown): unknown => value;
   const notes = { folder: "held" as const, file: ".json.notes", noun: "notes file" };
   const heldNotes = join("cursor-pending", `${sessionDigest}.json.notes`);
-  const unlisted: Array<[string, string, (file: string, token: string) => Promise<void>]> = [
-    ["a whole store built by Object.assign from a listed one", heldNotes, async (file, token) =>
-      await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, { note: `key ${token}` })],
-    ["a whole store built by a cast", heldNotes, async (file, token) =>
-      await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, { note: `key ${token}` })],
-    ["a line store built by Object.assign from the ledger", join(sessionDigest, "notes.jsonl"), async (file, token) =>
+  const lineNotes = "notes.jsonl";
+  const value = { note: "new notes" };
+  const unlisted: Array<[string, string, string, (file: string) => Promise<void>]> = [
+    ["a whole store built by Object.assign from a listed one", heldNotes, notes.file, async file =>
+      await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, value)],
+    ["a whole store built by a cast", heldNotes, notes.file, async file =>
+      await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, value)],
+    ["a line store built by Object.assign from the ledger", join(sessionDigest, lineNotes), lineNotes, async file =>
       await sessionRecords.appendRecordLine(
-        Object.assign({}, sessionRecords.SESSION_LEDGER, { file: "notes.jsonl", noun: "notes file", form: asGiven }), file, { note: `key ${token}` },
-        { prefix: "", truncateTo: null },
+        Object.assign({}, sessionRecords.SESSION_LEDGER, { file: lineNotes, noun: "notes file", form: asGiven }), file, value,
+        { prefix: "", truncateTo: 0 },
       )],
-    ["a fixed store built by a cast", heldNotes, async (file, token) =>
-      await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: `key ${token}` } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
+    ["a fixed store built by a cast", heldNotes, notes.file, async file =>
+      await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: "new notes" } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
   ];
 
-  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, write) => {
-    const { sessions, token, live } = await scrubFixture();
-    try {
-      const file = join(sessions, relative);
-      const storeFile = relative.endsWith(notes.file) ? notes.file : "notes.jsonl";
-      const attempt = () => write(file, token).then(() => undefined, (error: unknown) => error);
-      const refusedCreate = await attempt();
-      expect(existsSync(file), "refusal must not create a file").toBe(false);
-      expect(refusedCreate).toBeInstanceOf(Error);
-      expect(String(refusedCreate)).toContain(storeFile);
+  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, storeFile, write) => {
+    const file = join(await temporaryRoot(), relative);
+    const attempt = () => write(file).then(() => undefined, (error: unknown) => error);
+    const refusedCreate = await attempt();
+    expect(existsSync(file), "refusal must not create a file").toBe(false);
+    expect(refusedCreate).toBeInstanceOf(Error);
+    expect(String(refusedCreate)).toContain(storeFile);
 
-      mkdirSync(join(file, ".."), { recursive: true });
-      const sentinel = Buffer.from("pre-existing notes\n");
-      writeFileSync(file, sentinel);
-      const refusedOverwrite = await attempt();
-      expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
-      expect(refusedOverwrite).toBeInstanceOf(Error);
-      expect(String(refusedOverwrite)).toContain(storeFile);
-    } finally {
-      live.$client.close();
-    }
+    mkdirSync(join(file, ".."), { recursive: true });
+    const sentinel = Buffer.from("pre-existing notes\n");
+    writeFileSync(file, sentinel);
+    const refusedOverwrite = await attempt();
+    expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
+    expect(refusedOverwrite).toBeInstanceOf(Error);
+    expect(String(refusedOverwrite)).toContain(storeFile);
   });
 });
 
@@ -1702,7 +1698,6 @@ describe("rerail scrub under the first of two equal keys", () => {
         .toEqual([["text", false, call, null], ["beside-v8", false, call, call], ["edited-beside-v8", false, call, call], ["no-json-beside-v8", false, call, call]]);
       const storedAudit = live.$client.prepare<[], { violations: string; failures: string }>("SELECT violations_json AS violations, failures_json AS failures FROM audits");
       const audit = storedAudit.get();
-      expect(audit).toBeDefined();
       if (audit === undefined) throw new Error("missing audit");
       expect(JSON.parse(audit.violations)).toEqual([violation]);
       expect(audit.violations).not.toContain(token);
