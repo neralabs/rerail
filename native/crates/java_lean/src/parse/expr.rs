@@ -358,7 +358,7 @@ impl<'a> P<'a> {
 
     /// `cast_expression`: `(` types `)` and its operand, a primary (or a lambda) in the
     /// intersection's form, which tree-sitter takes for one type too.
-    fn cast(&mut self, s: Slot, _intersection: bool) -> R<N> {
+    fn cast(&mut self, s: Slot, intersection: bool) -> R<N> {
         let n = self.open_in(K::CastExpression, s);
         self.tk(K::CastExpression, K::TLParen)?;
         loop {
@@ -380,6 +380,9 @@ impl<'a> P<'a> {
             v = self.wrap(v, K::UpdateExpression, slot(f::VALUE, Ctx::Expr), EXPR);
             self.leaf(op, f::NONE, C_NONE)?;
             self.close(v);
+        }
+        if intersection && !is_primary(v.kind) && v.kind != K::LambdaExpression {
+            return self.refuse();
         }
         if is_primary(v.kind) {
             self.rekey(v.at, slot(f::VALUE, Ctx::Primary));

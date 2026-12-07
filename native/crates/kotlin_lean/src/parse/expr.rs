@@ -75,6 +75,7 @@ impl<'a> P<'a> {
     }
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
+        let is_prefix = matches!(self.peek(), T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang);
         self.unary(m, min)?;
         let mut wrapped = false;
         loop {
@@ -85,6 +86,9 @@ impl<'a> P<'a> {
             // A generic call or navigation over what is read since `m` (an operand's, deferred to
             // here: see `postfix`).
             if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m, min == prec::COMPARISON)? {
+                if self.stmt_expr && (wrapped || is_prefix) {
+                    return self.refuse();
+                }
                 self.postfix(m, usize::MAX, true, min == prec::COMPARISON)?;
                 if wrapped && {
                     let t = self.tok();
@@ -136,6 +140,9 @@ impl<'a> P<'a> {
                         }
                         if self.split_type(m, n)? {
                             continue;
+                        }
+                        if self.is_ident_at(0) && self.kind_at(1) == T::Dot {
+                            return self.refuse();
                         }
                         self.ty()?;
                     }
@@ -734,7 +741,9 @@ impl<'a> P<'a> {
                     let starts = match at(j) {
                         b'{' | b'_' => true,
                         c if c.is_ascii_alphabetic() => true,
-                        c if c >= 0x80 => crate::lex::decode(src, j).is_some_and(|(ch, _)| ch.is_alphabetic()),
+                        // `tree-sitter-kotlin-sg`'s C scanner uses locale-dependent `iswalpha`;
+                        // refuse non-ASCII bytes after `$` in strings to avoid C-locale drift.
+                        c if c >= 0x80 => return self.refuse(),
                         _ => false,
                     };
                     if total >= prefix && starts {

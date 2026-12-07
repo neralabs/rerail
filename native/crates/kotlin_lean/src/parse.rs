@@ -58,6 +58,7 @@ pub(crate) struct P<'a> {
     budget: &'a dyn Fn() -> bool,
     ticks: u32,
     prefix_depth: u16,
+    stmt_expr: bool,
     split_memo: std::collections::HashMap<usize, bool>,
 }
 
@@ -99,6 +100,7 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
                 budget: &budget,
                 ticks: 0,
                 prefix_depth: 0,
+                stmt_expr: false,
                 split_memo: std::collections::HashMap::new(),
             };
             if let Err(r) = p.source_file() {
@@ -799,7 +801,10 @@ impl<'a> P<'a> {
         if let Some(op) = self.assignment_ahead() {
             return self.assignment(op);
         }
-        self.expression()?;
+        let saved_se = std::mem::replace(&mut self.stmt_expr, true);
+        let r = self.expression();
+        self.stmt_expr = saved_se;
+        r?;
         Ok(())
     }
 

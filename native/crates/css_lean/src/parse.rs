@@ -1085,6 +1085,11 @@ impl<'a> P<'a> {
                     return self.refuse();
                 }
                 if next == b',' {
+                    if values && kind == K::PseudoElementArguments {
+                        // Keeping vs dropping `,` after a value in `pseudo_element_arguments`
+                        // depends on whether the following argument is a value or a selector.
+                        return self.refuse();
+                    }
                     if values && kind == K::PseudoClassArguments {
                         // Kept after a value in pseudo_class_arguments: the gap's state decides (just as in `call`).
                         self.stored(K::TComma, 1)?;

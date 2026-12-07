@@ -706,6 +706,9 @@ impl<'a> P<'a> {
 
     fn property_rest(&mut self) -> R<()> {
         self.binding_pattern_kind()?;
+        if self.tok().nl {
+            return self.refuse();
+        }
         if self.peek() == T::Lt {
             self.type_parameters()?;
         }
