@@ -661,23 +661,39 @@ test("Back across repositories restores the selected session, not the newest", a
   const billing = seeded(manifest, "acme/billing");
   await page.goto(await rerail.dashboard("multi-repo", { hash: "sessions" }));
   const sessions = content(page).locator(".sess aside button.srow");
-  const newest = await sessions.first().getAttribute("data-i");
+  const selected = content(page).locator(".shead");
+  const chip = content(page).getByRole("button", { name: "With violations", exact: true });
+  await chip.click();
   const older = sessions.nth(1);
   const id = await older.getAttribute("data-i");
-  expect(id).toBeTruthy();
-  expect(id).not.toBe(newest);
-  const selected = content(page).locator(".shead");
+  if (!id) throw new Error("Expected an older session in the list");
+  await expect(selected).toHaveAttribute("data-session", (await sessions.first().getAttribute("data-i"))!);
   const sessionUrl = (url: URL) => url.searchParams.get("repository") === primary
-    && url.searchParams.get("sessionId") === id && url.hash === "#sessions";
+    && url.searchParams.get("sessionId") === id && url.hash === "#sessions?filter=violations";
   await older.click();
   await expect(page).toHaveURL(sessionUrl);
-  await expect(selected).toHaveAttribute("data-session", id!);
+  await expect(selected).toHaveAttribute("data-session", id);
 
   await page.locator("#repopick").getByRole("button").click();
   await page.locator(`#repolayer [role="option"][data-i="${billing.repositoryKey}"]`).click();
   await expect(page).toHaveURL(url => url.searchParams.get("repository") === billing.repositoryKey && url.hash === "#overview");
-  await page.goBack();
-  await expect(selected).toHaveAttribute("data-session", id!);
+  const returning = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/sessions" && url.searchParams.get("repository") === primary, async route => {
+    returning.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  try {
+    await page.goBack();
+    await returning.promise;
+    await expect(content(page)).toHaveAttribute("data-view", "sessions");
+    await expect(page).toHaveURL(sessionUrl);
+  } finally {
+    reply.resolve();
+  }
+  await expect(selected).toHaveAttribute("data-session", id);
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
   await expect(page).toHaveURL(sessionUrl);
 });
 
