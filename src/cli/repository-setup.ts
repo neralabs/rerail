@@ -3,20 +3,21 @@ import { readRemoteConfig } from "../runtime/remote-config.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { and, eq } from "drizzle-orm";
-import { physicalPath } from "../engine/catalog/checkout-control.js";
+import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import type { RulesDashboardScope } from "../api/session-contracts.js";
 import { CODING_AGENT_NAMES, type ConnectResult } from "../setup/coding-agents.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { HARNESSES, type Harness } from "../setup/harness-registration.js";
 import type { CheckoutContext, RepositoryKey, RepositoryStartState, RuleSetting } from "../engine/catalog/repository-model.js";
 import { readCloneIdOrThrow, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { cliRecordedBy, listRepositories, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
+import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent, startedRepositoryNames } from "../engine/catalog/repository-registry.js";
 import {
   checkoutName,
   checkoutStatus,
   onRuleCount,
   checkoutRulesNotRun,
   setStarted,
+  startedRepositories,
   startSetUpRepository,
   stateOf,
   workspaceStartState,
@@ -149,6 +150,13 @@ export type DashboardPage = "rules";
  */
 export type DashboardDaemon = "active" | "running";
 
+/**
+ * How set-up shows a dashboard page. `link`: the link alone. `open`: the daemon also opens it, with a code it mints and
+ * hands its own opener, so the code reaches neither set-up's output (which a coding agent may read) nor an opener its
+ * environment chose, the link set-up prints carries none, and the browser it connects is remembered.
+ */
+export type DashboardOpen = "link" | "open";
+
 /** What set-up needs from the machine; the CLI builds it (`setupEnvironment`), tests fake it. */
 export interface SetupEnvironment {
   /** Coding agents installed on this computer. */
@@ -168,11 +176,11 @@ export interface SetupEnvironment {
   /** Record their answer: yes is kept, no takes back an earlier yes. */
   setSessionsApproved(approved: boolean): Promise<void>;
   /**
-   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: try a
-   * browser (E6 says why none opened). False when an earlier run already opened it, so a re-run shows the link alone,
-   * and whenever a coding agent runs set-up (the agent lane and `--json`). `daemon`: which running daemon it keeps.
+   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: how to show it
+   * ({@link DashboardOpen}); where a browser was tried and none opened, E6 says why. `daemon`: which running daemon it
+   * keeps.
    */
-  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: boolean, daemon: DashboardDaemon): Promise<DashboardLink>;
+  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
 }
@@ -396,14 +404,6 @@ function repositoryAt(folder: string): Repository | undefined {
 
 const HOME_FOLDER_REFUSED = "Start Rerail inside a repository, not your home folder.";
 
-/**
- * Whether `root` is the home folder, by any path that leads to it: compared as stored, since Windows paths ignore case
- * and a home spelled `c:\users\me` is still the home folder, and through links.
- */
-export function isHomeFolder(root: string, home: string = homedir()): boolean {
-  return physicalPath(root) === physicalPath(home);
-}
-
 /** The Git repository set-up ran in, if any. A plain folder, or the home folder, is no repository to offer. */
 function repositoryHere(cwd: string): Repository | undefined {
   const location = repositoryIdentityLocation(cwd);
@@ -524,14 +524,6 @@ function listedPacks(home: string, root: string): RulePack[] {
   return [...listedPackCatalog(loadRuleCatalog(home), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
-/** Names of the other set-up repositories Rerail is on in: as a whole, or in one of their checkouts. */
-function otherStartedRepositories(database: RerailDatabase, repositoryKey: RepositoryKey): string[] {
-  return listRepositories(database)
-    .filter(known => known.repositoryKey !== repositoryKey && known.configuredAt !== null
-      && (known.started || known.checkouts.some(checkout => checkout.started === true)))
-    .map(known => known.displayName);
-}
-
 /**
  * Where set-up finds the repository at `root`, read-only, like `workspaceStartState`. `review-offered`: an earlier
  * version's set-up offered the dashboard's review and the person has changed nothing there; set-up goes on to its
@@ -559,11 +551,10 @@ function dashboardScope(run: Run, repository: Repository): RulesDashboardScope {
 
 /**
  * Step 6: what is on, how to try it, the link to manage rules, and the other started repos. `firstStart`: this run
- * started the repository, so a person at a terminal gets the dashboard in their browser. A coding agent's run (the
- * agent lane and `--json`) gets the link alone, since it may run where no one watches the screen, or in a sandbox.
+ * started the repository, so the person gets the dashboard in their browser, which the daemon opens in every lane.
  */
 async function summary(run: Run, repository: Repository, firstStart: boolean, agents: AgentsConnection): Promise<SetupOutcome> {
-  const open = firstStart && run.io.lane === "terminal";
+  const open: DashboardOpen = firstStart ? "open" : "link";
   const scope = dashboardScope(run, repository);
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);
@@ -571,7 +562,7 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
       // The packs the repository's `.rerail/packs.json` keeps in it run without an attachment row (`checkout-packs.ts`).
       packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(packsHome(run), repository.root)),
       ruleCount: checkout === undefined ? 0 : onRuleCount(database, checkout),
-      others: otherStartedRepositories(database, scope.repositoryKey),
+      others: startedRepositoryNames(database, scope.repositoryKey),
       // Set-up keeps a pack at the version installed, so it says which rules on here those versions have that this
       // Rerail does not run. Neither these nor `ruleCount` count a rule whose options do not apply, or a conversation
       // rule while conversation rules are off.
@@ -754,9 +745,10 @@ function notNow(run: Run): SetupOutcome {
   return { status: "not-now" };
 }
 
-/** E5: installed and connected, on in no repo. */
+/** E5: installed and connected, on in no repo here; where it is on already, if anywhere. */
 async function skip(run: Run): Promise<SetupOutcome> {
-  say(run.io, renderSkipped(await connect(run, undefined), run.io.lane));
+  const agents = await connect(run, undefined);
+  say(run.io, renderSkipped(agents, run.io.lane, startedRepositories(run.databasePath)));
   return { status: "skipped" };
 }
 
@@ -1187,7 +1179,7 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   io.say(previous === "started"
     ? `● Rerail is already on in ${name}. ${rulesNoun(ruleCount)}.`
     : `● Rerail is on in ${name}. ${rulesNoun(ruleCount)}, as you left them.`);
-  const link = await options.environment.dashboard(scope, "rules", false, "running");
+  const link = await options.environment.dashboard(scope, "rules", "link", "running");
   for (const line of dashboardLines(link)) io.say(line);
   return { previous, setUpRan: false, repositoryName: name, ruleCount, cancelled: false, status: "started" };
 }

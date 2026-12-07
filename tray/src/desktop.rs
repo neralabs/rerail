@@ -14,13 +14,17 @@ use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 use crate::art::{self, Rgba};
 use crate::protocol::{self, Action, Incoming, MenuState, Repositories};
 
-/// The base icon: the Rerail mark alone as a template on macOS, which the system tints for the menu bar; the full-colour
+/// The base icon: the Rerail R alone as a template on macOS, which the system tints for the menu bar; the full-colour
 /// square on Windows.
 #[cfg(target_os = "macos")]
 const ICON: &[u8] = include_bytes!("../assets/icon-template.png");
 #[cfg(windows)]
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const TEMPLATE: bool = cfg!(target_os = "macos");
+/// The base icon's pixels per point: macOS draws the 240 x 352 px template at 15 x 22 pt, in the menu bar as sharply as
+/// a 2x image, with 8 times a 2x image's pixels each way for wherever it draws the item's image larger, as its prompt
+/// to allow the item in the menu bar does. Windows ignores the scale.
+const ICON_SCALE: f64 = if TEMPLATE { 16.0 } else { 1.0 };
 
 /// The status line's circle, in pixels. macOS draws a menu item's image at most 18 pt tall (muda scales a taller one
 /// down to that), so 36 px is 2x there, crisp on a Retina display. muda draws it into 16 x 16 px on Windows.
@@ -260,7 +264,12 @@ impl Tray {
     }
 
     fn set_icon(&self, image: Rgba) {
-        let icon = match tray_icon::Icon::from_rgba(image.pixels, image.width, image.height) {
+        let icon = match tray_icon::Icon::from_rgba_with_scale(
+            image.pixels,
+            image.width,
+            image.height,
+            ICON_SCALE,
+        ) {
             Ok(icon) => icon,
             Err(error) => return eprintln!("rerail-tray: could not make the icon: {error}"),
         };

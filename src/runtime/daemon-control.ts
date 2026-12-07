@@ -52,6 +52,7 @@ import {
 } from "../engine/process-liveness.js";
 import {
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   defaultRerailHome,
@@ -140,6 +141,17 @@ export const DAEMON_ACCESS_CODE_PATH = "/access/code";
  * `{ accessToken }` once for each code it issued, within {@link DASHBOARD_CODE_TTL_MS}, and refuses (401) every other.
  */
 export const DAEMON_ACCESS_EXCHANGE_PATH = "/access/token";
+/**
+ * `POST` from a page of the dashboard's own origin, without the capability: the daemon answers `{ challenge }`, for a
+ * browser it remembers to sign ({@link DAEMON_ACCESS_RESUME_PATH}).
+ */
+export const DAEMON_ACCESS_CHALLENGE_PATH = "/access/challenge";
+/**
+ * `POST` from a page of the dashboard's own origin, without the capability, with `{ key, challenge, signature }`: the
+ * daemon answers `{ accessToken }` when a browser it remembers, given on this origin, signed that challenge, and
+ * refuses (401) otherwise (`RememberedBrowsers`).
+ */
+export const DAEMON_ACCESS_RESUME_PATH = "/access/resume";
 /** How long a dashboard link's one-time code can be exchanged for the capability. */
 export const DASHBOARD_CODE_TTL_MS = 5 * 60_000;
 
@@ -545,7 +557,7 @@ export function nodeExecutable(platform: NodeJS.Platform = process.platform): st
   throw new Error("Rerail runs its CLI under Node.js, and no node.exe is on PATH");
 }
 
-export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
+export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
 /** The lock a daemon start holds, `locks/start.lock` in the Rerail home. */
 const START_LOCK = "start";
 /**
@@ -2956,20 +2968,6 @@ export async function dashboardAccessLink(url: string, home: string, platform: N
 }
 
 /**
- * Opens a page of the home daemon's dashboard, with a one-time access code when it needs one, as {@link openLink}
- * opens it. Under `BROWSER=none` it opens nothing, asks for no code and answers `not-opened`, and the caller shows the
- * link.
- */
-export async function openDashboard(
-  page: string,
-  machine: DaemonMachine = THIS_MACHINE,
-  candidates: readonly string[] = ORCA_EXECUTABLES,
-): Promise<PageOpening> {
-  if (browserOff(machine.env)) return "not-opened";
-  return (await openLink(await dashboardAccessLink(page, defaultRerailHome(machine.env), machine.platform), machine, candidates)).opening;
-}
-
-/**
  * Opens `url`, a link ready to open, as a tab in the current Orca window when running under Orca (`ORCA_TAB_ID` set in
  * `machine`'s environment, which the Orca CLI is given, and an Orca CLI installed at one of its fixed locations),
  * otherwise in the desktop browser; `not-opened` under `BROWSER=none`, and `none`, with why, when the desktop browser's
@@ -3035,9 +3033,10 @@ export async function openLinkForCommand(link: string, orcaTabId: string | undef
 const PAGE_OPENINGS: ReadonlySet<unknown> = new Set<PageOpening>(["orca-tab", "system-browser", "not-opened", "none"]);
 
 /**
- * Has the daemon `home` records open `page` of its dashboard ({@link DAEMON_OPEN_PATH}), for a command whose output a
- * coding agent reads: the daemon mints the link's one-time code and opens the link itself, so the code never reaches
- * this process, and no opener this process's environment chose runs. Under this process's `BROWSER=none` it asks
+ * Has the daemon `home` records open `page` of its dashboard ({@link DAEMON_OPEN_PATH}), for every Rerail command that
+ * opens it: the daemon mints the link's one-time code and opens the link itself, so the code never reaches this process
+ * or its output, and no opener this process's environment chose runs. No caller sees that code, so the browser it
+ * connects is remembered across daemon starts (`RememberedBrowsers`). Under this process's `BROWSER=none` it asks
  * nothing and answers `not-opened`; `unanswered` when no daemon is recorded or it did not answer where the page went.
  */
 export async function openDashboardThroughDaemon(page: string, home: string, machine: DaemonMachine = THIS_MACHINE): Promise<CommandOpening> {
@@ -3065,7 +3064,8 @@ export async function openDashboardThroughDaemon(page: string, home: string, mac
 
 /**
  * Where {@link openDashboardFromCommand} left a page: as {@link LinkOpening} says, or `unanswered` by the daemon; at a
- * terminal where no browser opened, with `link`, the page's one-time link, for the person to open.
+ * terminal where no browser opened, with `link`, a one-time link for the person to open, which connects a browser until
+ * the daemon stops.
  */
 export interface CommandOpening {
   readonly opening: PageOpening | "unanswered";
@@ -3078,37 +3078,30 @@ export const DAEMON_DID_NOT_OPEN_NOTE = "The Rerail daemon did not open the dash
 
 /**
  * What a command says once it asked for `page` to open: where it opened (the Orca window or the desktop browser), that
- * `BROWSER=none` kept any browser from opening, that the daemon, asked to open it for piped output, did not answer, or
- * that no browser opener could start, and why. Then a terminal is shown the page's one-time link (`link`); piped output
- * gets the plain page and how to sign in, never a code.
+ * `BROWSER=none` kept any browser from opening, that the daemon did not answer, or that no browser opener could start,
+ * and why. Then a terminal is shown a one-time link (`link`); piped output gets the plain page and how to sign in,
+ * never a code.
  */
 export function commandOpeningLine({ opening, reason, link }: CommandOpening, page: string): string {
   if (opening === "orca-tab") return "Opened in the Orca window.";
   if (opening === "system-browser") return "Opened the dashboard in the desktop browser.";
   if (opening === "not-opened") return `${BROWSER_OFF_NOTE} Open ${page}`;
-  if (opening === "unanswered") return DAEMON_DID_NOT_OPEN_NOTE;
+  const opens = `Open this link in a browser; it works once, within ${DASHBOARD_CODE_TTL_MS / 60_000} minutes: ${link}`;
+  if (opening === "unanswered") return link === undefined ? DAEMON_DID_NOT_OPEN_NOTE : `The Rerail daemon did not open the dashboard. ${opens}`;
   const why = `Rerail could not open a browser${reason === undefined ? "" : ` (${reason})`}.`;
-  return link === undefined
-    ? `${why} The dashboard is at ${page}; to sign in, run \`rerail manage\` in a terminal of your own.`
-    : `${why} Open this link in a browser; it works once, within ${DASHBOARD_CODE_TTL_MS / 60_000} minutes: ${link}`;
+  return link === undefined ? `${why} The dashboard is at ${page}; to sign in, run \`rerail manage\` in a terminal of your own.` : `${why} ${opens}`;
 }
 
 /**
- * Opens a dashboard page for a command whose output is `stdout`. At a terminal it opens it here, and when no browser
- * opener can start answers the page's one-time link to print. Piped, as a coding agent's shell runs a command, the
- * daemon opens it ({@link openDashboardThroughDaemon}): the link that admits a browser never lands in output the agent
- * reads, and no program that environment chose receives it.
+ * Opens a dashboard page for a command whose output is `stdout`: the daemon opens it ({@link openDashboardThroughDaemon}),
+ * so the browser it connects is remembered and no link that admits a browser lands in output a coding agent may read.
+ * Where no browser opened, a terminal also gets a one-time link to print, which the daemon issued for this process and
+ * so connects a browser only until the daemon stops; piped output gets none.
  */
-export async function openDashboardFromCommand(
-  page: string,
-  stdout: { readonly isTTY?: boolean },
-  machine: DaemonMachine = THIS_MACHINE,
-  candidates: readonly string[] = ORCA_EXECUTABLES,
-): Promise<CommandOpening> {
+export async function openDashboardFromCommand(page: string, stdout: { readonly isTTY?: boolean }, machine: DaemonMachine = THIS_MACHINE): Promise<CommandOpening> {
   const home = defaultRerailHome(machine.env);
-  if (stdout.isTTY !== true) return await openDashboardThroughDaemon(page, home, machine);
-  if (browserOff(machine.env)) return { opening: "not-opened" };
+  const opened = await openDashboardThroughDaemon(page, home, machine);
+  if (stdout.isTTY !== true || (opened.opening !== "none" && opened.opening !== "unanswered")) return opened;
   const link = await dashboardAccessLink(page, home, machine.platform);
-  const opened = await openLink(link, machine, candidates);
-  return opened.opening === "none" ? { ...opened, link } : opened;
+  return link === page ? opened : { ...opened, link };
 }

@@ -108,9 +108,9 @@ describe("rerail scan and settings CLI", () => {
       confirm: async () => false,
     };
 
-    // Stopping a repository Rerail never recorded changes nothing, so a later start still sets it up.
+    // Stopping a repository Rerail never started records the stop, which quiets the session-start note; a later start still sets it up.
     await commands.get("rerail-stop")!.handler("", { ui });
-    expect(notices.at(-1)).toBe(`○ Rerail has not been started in ${name}, so there is nothing to stop. Start it with /rerail-start.`);
+    expect(notices.at(-1)).toBe(`○ Rerail stays off in ${name} and won't mention it again. Start it with /rerail-start.`);
     expect(workspaceStartState(root)).toBe("stopped");
 
     // Where the repository is not set up, start runs the set-up, which asks before reading; closing the question changes nothing.
