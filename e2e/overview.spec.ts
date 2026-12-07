@@ -482,7 +482,7 @@ test("Back and Forward between repositories without hashchange still let links u
   const primary = manifest.primary.repositoryKey;
   const billing = manifest.repositories.find(repo => repo.repositoryKey.endsWith("acme/billing"))!;
   const sidenav = page.locator("#sidenav");
-  const history = sidenav.getByRole("button", { name: "History", exact: true });
+  const history = sidenav.getByRole("button", { name: "By rule", exact: true });
   const overview = sidenav.getByRole("button", { name: "Overview", exact: true });
   const at = (key: string, view: string) => (url: URL) => url.searchParams.get("repository") === key && url.hash === `#${view}`;
 
