@@ -496,8 +496,7 @@ impl Signature {
         Signature::parts(interface.name, interface.slots, interface.refers, interface.runs, params, shape, independent, facts)
     }
 
-    /// A signature not declared in UKL: a test's own operation, never the engine's.
-    #[cfg(any(test, feature = "test-hooks"))]
+    /// A signature not declared in UKL: a test's own operation, or a host-built operation such as `UKL_CONE`.
     pub const fn new(
         name: &'static str,
         slots: &'static [SlotSpec],

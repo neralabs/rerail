@@ -7,7 +7,6 @@ use crate::op::{Across, Found, Independence, Inside, Output, ParamsLayout, Phase
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::Table;
 use rerail_blocks::layer::Runs;
-#[cfg(any(test, feature = "test-hooks"))]
 use rerail_blocks::region::pin_block;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::drop::{self as twin, DropP};
@@ -48,7 +47,6 @@ pub struct Parts {
 }
 
 impl Parts {
-    #[cfg(any(test, feature = "test-hooks"))]
     /// A parts block with room for `cap` partitions, each `fill` puts written in place, then sealed (tests' and
     /// registry cases' inputs, AD-003 B5).
     pub fn write(dir: &mut Directory, cap: usize, fill: impl FnOnce(&mut dyn FnMut(i64))) -> Result<Parts, String> {

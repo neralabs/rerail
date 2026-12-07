@@ -29,7 +29,6 @@
 //! edits.
 
 use crate::cache::{CacheKey, OpCache};
-#[cfg(any(test, feature = "test-hooks"))]
 use std::marker::PhantomData;
 use crate::dir::{BlockId, Directory};
 use crate::files::BlobRows;
@@ -40,7 +39,6 @@ use rerail_blocks::layer::{ColType, Runs, RunsW, Shape, ShapeW};
 use rerail_blocks::region::BlockPin;
 use rerail_blocks::relation::View;
 use rerail_delta_twins::cache as cache_twin;
-#[cfg(any(test, feature = "test-hooks"))]
 use std::collections::BTreeSet;
 
 /// P1's counters: the rows an operator's run read, the probes it made and the rows it wrote, and each excess, named
@@ -973,7 +971,6 @@ impl Instance {
 
 /// The oracle's rows of a port (F1, by meaning): its trace's state at `head`, read where it lies, gathered as a set to
 /// compare with the plain function's. Tests and the law harness only: no product build has it.
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn oracle_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
     // A recursive relation's rows by their keys: its level (0364) is the run's own, a derivation from below, which a
     // delta and a cold run may give differently. `levelled_rows` reads them whole.
@@ -997,23 +994,19 @@ pub struct Change {
     pub gone: BTreeSet<Vec<i64>>,
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 /// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, pushed, read (a
 /// recursive relation's by key: `oracle_rows`).
 pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     apply_read(op, cx, ins, globals, oracle_rows)
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 /// `apply`, its outputs read whole (`levelled_rows`: a recursive relation's levels among its columns).
 pub fn apply_whole<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     apply_read(op, cx, ins, globals, levelled_rows)
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 type ReadRows = fn(&Directory, &Trace, Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String>;
 
-#[cfg(any(test, feature = "test-hooks"))]
 fn apply_read<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global], read: ReadRows) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     let ports = ports_of(op)?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
@@ -1565,7 +1558,6 @@ impl<'c> Feed<'c> {
     }
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 /// Trace `t`'s next layer, of the `(row, ±1)` pairs `pairs`: its new head (tests' and the harness's inputs, AD-003 B5).
 pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Trace, pairs: &[(R, i32)]) -> Result<BlockId, String> {
     push_with(ops, dir, t, pairs.len(), |_, _, w| {
@@ -1579,7 +1571,6 @@ pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Tr
 /// A layer of at most `n` pairs on `t`, committed: `fill` pushes them into its runs block, reading what it needs where
 /// it lies (a state of `t` itself among them: its layers are other blocks), so no pair is gathered first. The runs
 /// block is let go when `fill` fails. Tests' and the harness's (AD-003 B5).
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fill: impl FnOnce(&Directory, &Trace, &RunsW<'_>) -> Result<(), String>) -> Result<BlockId, String> {
     let id = t.open(dir, n.max(1));
     let filled = {

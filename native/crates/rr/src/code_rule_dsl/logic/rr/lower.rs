@@ -4606,10 +4606,10 @@ impl Lowerer {
     /// `tape(n, par, size, depth)`, read by the tree's ranges and climbs.
     fn need_tape(&mut self) {
         self.uses.insert("tape".to_owned());
-        if !self.declares("tape") {
+        if !self.prog_declares("tape") {
             self.prog.declare_cols("tape", ["n", "par", "size", "depth"].map(|c| (c, "int")));
         }
-        if !self.has_input("tape") {
+        if !self.prog_has_input("tape") {
             self.prog.fields().add_input("tape");
         }
     }
@@ -5115,7 +5115,7 @@ impl Lowerer {
     /// `rx_span` as an input of the program (`facts::vtab::syntax`'s `Extra` makes it).
     fn rx_span_input(&mut self) {
         self.uses.insert("rx_span".to_owned());
-        if !self.has_input("rx_span") {
+        if !self.prog_has_input("rx_span") {
             self.prog.fields().add_input("rx_span");
             let cols = [("p", "sym"), ("c", "node"), ("j", "int"), ("g", "sym"), ("m", "node")];
             self.prog.declare_cols("rx_span", cols.iter().copied());

@@ -316,7 +316,6 @@ impl DocsIn {
     }
 
     /// A run's documents `docs`, written in turn (the tests' documents in hand), the blocks they lie in named.
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(_: &Runner, dir: &mut Directory, docs: &[K0Doc]) -> Result<DocsIn, String> {
         DocsIn::written(dir, docs)
     }
