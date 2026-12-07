@@ -3,15 +3,8 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import ts from "typescript";
 
-// Use named imports from these modules in tests of the release range. Other exports from the
-// same modules, such as the version writer and suppression checks, do not check the range.
-const rangeImports = new Map([
-  ["conformance/pack-validation.js", /^(?:validatePack|\w+RangeFailure)$/u],
-  ["conformance/pack-validation.ts", /^(?:validatePack|\w+RangeFailure)$/u],
-  ["scripts/release/core.mjs", /^admitsRefusingCore$/u],
-  ["test/engine/support/pack-suite.js", /^describePacks$/u],
-  ["test/engine/support/pack-suite.ts", /^describePacks$/u],
-]);
+// Full pack validation uses archives. Only tests of the standalone core-range check join Release CI.
+const rangeModule = /^conformance\/pack-validation\.[jt]s$/u;
 
 function namedValues(clause) {
   const bindings = clause?.namedBindings;
@@ -23,8 +16,8 @@ function checksRange(file, declaration) {
   if (!ts.isImportDeclaration(declaration) || !ts.isStringLiteral(declaration.moduleSpecifier)) return false;
   const specifier = declaration.moduleSpecifier.text;
   if (!specifier.startsWith(".")) return false;
-  const names = rangeImports.get(posix.join(posix.dirname(file), specifier));
-  return names !== undefined && namedValues(declaration.importClause).some(name => names.test(name));
+  return rangeModule.test(posix.join(posix.dirname(file), specifier)) &&
+    namedValues(declaration.importClause).includes("validatePackCoreRange");
 }
 
 function isRangeTest(file) {
@@ -35,5 +28,9 @@ function isRangeTest(file) {
 
 const files = execFileSync("git", ["ls-files", "-z", "--", "test/"], { encoding: "utf8" }).split("\0");
 const tests = files.filter(isRangeTest);
-if (tests.length === 0) throw new Error("No release pack range tests found");
-process.stdout.write(`${tests.join("\n")}\n`);
+if (tests.length === 0) {
+  process.stderr.write("ERR_NO_RELEASE_PACK_TESTS: No release pack range tests found\n");
+  process.exitCode = 1;
+} else {
+  process.stdout.write(`${tests.join("\n")}\n`);
+}

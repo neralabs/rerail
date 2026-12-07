@@ -1330,7 +1330,8 @@ jobs:
           if-no-files-found: error
           retention-days: 4
 
-  # The release publish gate does not validate the private pack or the fixture packs. These tests run from source.
+  # The publish gate misses the private pack and fixtures. The Release PR skips test-data, so use the core-range
+  # checks that read only the checked-in manifests and rules, not the full pack validation suites.
   release-pack-validation:
     name: Release pack validation
     needs: changes
@@ -1384,10 +1385,8 @@ jobs:
           target: x86_64-unknown-linux-gnu
           mode: upload
 
-      - name: Pack validation tests
+      - name: Pack core-range tests
         shell: bash
-        env:
-          RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
         run: |
           selected=$(node scripts/check/ci/release-pack-tests.mjs)
           mapfile -t tests <<< "$selected"

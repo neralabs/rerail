@@ -21,31 +21,24 @@ function select(files, cleanup) {
   return spawnSync(process.execPath, [selector], { cwd, encoding: "utf8" });
 }
 
-it("finds new tests by the pack checks they import, not their directories", ({ onTestFinished }) => {
+it("finds the standalone core-range tests by import, not directory", ({ onTestFinished }) => {
   const result = select({
     "conformance/pack-validation.ts": `
+      export function validatePackCoreRange() {}
       export function validatePack() {}
-      export function statedCoreRangeFailure() {}
-      export function rerailSuppressionGaps() {}
     `,
-    "scripts/release/core.mjs": "export function admitsRefusingCore() {}",
-    "test/engine/support/pack-suite.ts": "export function describePacks() {}",
-    "test/new/pack-validation.ts": "export function validatePack() {}",
-    "test/new/place/manifest.test.ts": 'import { validatePack as validate } from "../../../conformance/pack-validation.js";',
-    "test/new/shipped.spec.ts": 'import { describePacks } from "../engine/support/pack-suite.js";',
-    "test/new/predicate.test.mjs": 'import { admitsRefusingCore } from "../../scripts/release/core.mjs";',
-    "test/new/floor.test.ts": 'import { statedCoreRangeFailure } from "../../conformance/pack-validation.js";',
-    "test/new/unrelated.test.ts": 'import { rerailSuppressionGaps } from "../../conformance/pack-validation.js";',
-    "test/new/same-name.test.ts": 'import { validatePack } from "./pack-validation.js";',
-    "test/new/comment.test.ts": '// import { validatePack } from "../../conformance/pack-validation.js";',
-    "test/new/types.test.ts": 'import type { validatePack } from "../../conformance/pack-validation.js";',
-    "test/new/support.ts": 'import { validatePack } from "../../conformance/pack-validation.js";',
+    "test/new/pack-validation.ts": "export function validatePackCoreRange() {}",
+    "test/new/place/manifest.test.ts": 'import { validatePackCoreRange as validate } from "../../../conformance/pack-validation.js";',
+    "test/new/shipped.spec.ts": 'import { validatePackCoreRange } from "../../conformance/pack-validation.ts";',
+    "test/engine/catalog/packs-rerail/licences.test.ts": 'import { validatePack } from "../../../../conformance/pack-validation.js";',
+    "test/new/same-name.test.ts": 'import { validatePackCoreRange } from "./pack-validation.js";',
+    "test/new/comment.test.ts": '// import { validatePackCoreRange } from "../../conformance/pack-validation.js";',
+    "test/new/types.test.ts": 'import type { validatePackCoreRange } from "../../conformance/pack-validation.js";',
+    "test/new/support.ts": 'import { validatePackCoreRange } from "../../conformance/pack-validation.js";',
   }, onTestFinished);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trimEnd().split(/\r?\n/u).sort()).toEqual([
-    "test/new/floor.test.ts",
     "test/new/place/manifest.test.ts",
-    "test/new/predicate.test.mjs",
     "test/new/shipped.spec.ts",
   ]);
 });
@@ -55,7 +48,8 @@ it("fails rather than supplying an empty filter that would run every unit test",
     "scripts/release/core.mjs": "export function nextCoreVersion() {}",
     "test/version.test.mjs": 'import { nextCoreVersion } from "../scripts/release/core.mjs";',
   }, onTestFinished);
-  expect(result.status).toBe(1);
+  expect(result.status, result.stderr).not.toBeNull();
+  expect(result.status, result.stderr).not.toBe(0);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toMatch(/(?=.*\bpack range tests?\b)(?=.*\b(?:no|none|zero|0|empty)\b)/iu);
+  expect(result.stderr).toMatch(/^ERR_NO_RELEASE_PACK_TESTS\b/u);
 });
