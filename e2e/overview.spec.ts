@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { DAY, expect, SEED_NOW, test, type RerailScenarios } from "./dashboard-test.js";
+import { DAY, expect, MINUTE, SEED_NOW, test, type RerailScenarios } from "./dashboard-test.js";
 
 const content = (page: Page) => page.locator("#content");
 const tileValue = (page: Page, key: string) => content(page).locator(`[data-tile="${key}"] .v`);
@@ -24,6 +24,29 @@ async function api<T>(rerail: RerailScenarios, url: string, path: string): Promi
   const response = await rerail.get(new URL(path, url).href);
   expect(response.ok()).toBe(true);
   return await response.json() as T;
+}
+
+async function watchActivityReply(page: Page, since: number) {
+  await page.addInitScript(since => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function (this: Response) {
+      const body: unknown = await json.call(this);
+      const url = new URL(this.url, location.href);
+      if (url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since) {
+        // Mark the next task, after the page has had the parsed reply and its promise continuations have run.
+        setTimeout(() => { document.documentElement.dataset.activityRead = since; }, 0);
+      }
+      return body;
+    };
+  }, String(since));
+  return () => expect(page.locator("html")).toHaveAttribute("data-activity-read", String(since));
+}
+
+async function redrawRange(page: Page, days: number) {
+  await rangeButton(page, days).evaluate(button => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected a range button");
+    button.click();
+  });
 }
 
 test.describe("mature", () => {
@@ -233,6 +256,64 @@ test("Overview lists wait for the selected range before showing counts", async (
   expect((await topRows(page).locator(".count b").allTextContents()).map(Number)).toEqual(counts.slice(0, 10));
 });
 
+test("the rolling range remains usable when its next window is still out", async ({ page, rerail }) => {
+  const nextSince = String(sinceOf(7) + 10 * MINUTE);
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === nextSince, async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+
+  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  try {
+    await page.goto(await rerail.dashboard("mature"));
+    await expect(steered).toContainText("30 of 53", { useInnerText: true });
+    await steered.focus();
+    await page.clock.setFixedTime(SEED_NOW + 10 * MINUTE);
+    await redrawRange(page, 7);
+    await requested.promise;
+    await expect(steered).toBeEnabled();
+    await expect(steered).toBeFocused();
+    await expect(steered).toContainText("30 of 53", { useInnerText: true });
+    await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
+    await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
+  } finally {
+    reply.resolve();
+  }
+});
+
+test("Recent sessions waits for its selected range even after the ranking answers", async ({ page, rerail }) => {
+  const since = String(sinceOf(30));
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const activityRead = await watchActivityReply(page, sinceOf(30));
+  await page.route(url => url.pathname === "/api/sessions" && url.searchParams.get("since") === since, async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+
+  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const recent = content(page).getByRole("heading", { name: "Recent sessions" });
+  try {
+    await page.goto(await rerail.dashboard("mature"));
+    await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
+    await rangeButton(page, 30).click();
+    await requested.promise;
+    await activityRead();
+    await redrawRange(page, 30);
+    await expect(steered).toContainText("41 of 97", { useInnerText: true });
+    await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
+    await expect(recent).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(recent).toBeVisible();
+  await expect(content(page).getByRole("button", { name: "View all 27" })).toBeVisible();
+});
+
 test("activity tiles wait for the selected range when its reply follows an older one", async ({ page, rerail }) => {
   const activityRead = (days: number) => ({
     since: String(sinceOf(days)),
@@ -388,4 +469,38 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   await expect(content(page)).toHaveAttribute("data-view", "overview");
   await history.click();
   await expect(page).toHaveURL(url => url.searchParams.get("repository") === repositoryKey && url.hash === "#history");
+});
+
+test("Back and Forward between repositories without hashchange still let links update the address", async ({ page, rerail }) => {
+  await page.addInitScript(() => {
+    // Exercise popstate on its own. Chromium normally also delivers hashchange when the two hashes differ.
+    window.addEventListener("hashchange", event => {
+      if (new URL(event.oldURL).search !== new URL(event.newURL).search) event.stopImmediatePropagation();
+    }, { capture: true });
+  });
+  const { manifest } = await rerail.scenario("multi-repo");
+  const primary = manifest.primary.repositoryKey;
+  const billing = manifest.repositories.find(repo => repo.repositoryKey.endsWith("acme/billing"))!;
+  const sidenav = page.locator("#sidenav");
+  const history = sidenav.getByRole("button", { name: "History", exact: true });
+  const overview = sidenav.getByRole("button", { name: "Overview", exact: true });
+  const at = (key: string, view: string) => (url: URL) => url.searchParams.get("repository") === key && url.hash === `#${view}`;
+
+  await page.goto(await rerail.dashboard("multi-repo"));
+  await history.click();
+  await expect(page).toHaveURL(at(primary, "history"));
+  await page.locator("#repopick .repopill").click();
+  await page.locator(`#repolayer [role="option"][data-i="${billing.repositoryKey}"]`).click();
+  await expect(page).toHaveURL(at(billing.repositoryKey, "overview"));
+  await page.goBack();
+  await expect(content(page)).toHaveAttribute("data-view", "history");
+  await overview.click();
+  await expect(page).toHaveURL(at(primary, "overview"));
+
+  await history.click();
+  await expect(page).toHaveURL(at(primary, "history"));
+  await page.goForward();
+  await expect(content(page)).toHaveAttribute("data-view", "overview");
+  await history.click();
+  await expect(page).toHaveURL(at(billing.repositoryKey, "history"));
 });
