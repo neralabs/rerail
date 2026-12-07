@@ -284,6 +284,15 @@ export class CheckoutRrSession implements RepositoryRrUser {
     return this.ready && this.#slots.ahead("check") <= (this.#running ? 1 : 0) && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
   }
 
+  /**
+   * Whether a run asked for now would take the pool's turn at once: no run holds it or waits for it. A checkout's
+   * rules wait to open for their first run only then (decision 0792): behind another run, it could not end within
+   * that wait.
+   */
+  get turnFree(): boolean {
+    return this.#slots.pending === 0;
+  }
+
   /** One more session of this process works in the checkout. */
   hold(): void {
     this.#holders += 1;

@@ -60,8 +60,10 @@ function editQueue(root: string): RrRunQueue {
  * this (the complexity pack over a 600-file checkout: 1.2 s on 2 threads, then 0.2 s), so an edit made once the rules
  * are open is checked warm and steered at its own answer. On a larger one (a TypeScript pack over the same checkout:
  * about 40 s) the opening waits no longer than this, and the edits made before the run ends are checked once it has,
- * their steers late. A reopened session's boundary already waits up to 20 s for its rules to open, inside the hook's
- * 30 s (`REOPENED_RULES_WAIT_MS`).
+ * their steers late. The opening waits only where the pool can start that run at once (decision 0792): behind another
+ * run it could not end within this, as a check behind one could not end within a boundary's wait (`quickWithin`). A
+ * reopened session's boundary already waits up to 20 s for its rules to open, inside the hook's 30 s
+ * (`REOPENED_RULES_WAIT_MS`).
  */
 const OPEN_WAIT_MS = 5_000;
 
@@ -104,15 +106,20 @@ export class CheckoutRerailRuns {
   /**
    * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, and
    * then a check with nothing changed that measures what a check costs, so the first edit's check finds it warm and is
-   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Resolves once both have ended, or after
-   * `OPEN_WAIT_MS`, whichever comes first: the runs go on either way. A session whose edits no boundary waits for opens
-   * none.
+   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Where the pool's turn is free (`turnFree`: no run
+   * holds it or waits for it), resolves once both have ended, or after `OPEN_WAIT_MS`, whichever comes first; else at
+   * once, as that run waits behind the others (decision 0792). The runs go on either way. A session whose edits no
+   * boundary waits for opens none.
    */
   async open(): Promise<void> {
+    // Read before the first run is asked for, which then takes the turn itself.
+    const startsNow = this.#session.turnFree;
+    const warming = this.#warm();
+    if (warming === undefined || !startsNow) return;
     const { promise: waited, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, OPEN_WAIT_MS);
     timer.unref();
-    await Promise.race([this.#warm() ?? Promise.resolve(), waited]);
+    await Promise.race([warming, waited]);
     clearTimeout(timer);
   }
 

@@ -1,0 +1,1 @@
+A coding agent's first edit in a new worktree, such as a Claude Code subagent's, waits less for its answer: the checkout's `.rerail` rules no longer wait for their first run while another `.rerail` run goes on, and the wait they still make runs beside the checkout's first Git read instead of after it.

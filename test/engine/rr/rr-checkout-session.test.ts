@@ -715,6 +715,20 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.quickWithin(1_000)).toBe(true);
   });
 
+  it("finds the pool's turn free only while no run holds it or waits for it", async () => {
+    const { promise: audit, resolve: endAudit } = Promise.withResolvers<RrRunOutcome>();
+    const slots = new RrRunSlots(() => audit);
+    const { shared } = checkout(fakeSession(), slots);
+    expect(shared.turnFree).toBe(true);
+    const audited = slots.run({ start: () => ({ root: "/checkout", policies: ["/packs/a.rerail"] }) });
+    expect(shared.turnFree).toBe(false);
+    const waiting = slots.run({ start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) });
+    expect(shared.turnFree).toBe(false);
+    endAudit(NOTHING_RUN);
+    await Promise.all([audited, waiting]);
+    expect(shared.turnFree).toBe(true);
+  });
+
   it("is ended when the turn's run after edits passes the pool's memory budget beside it, which that run's child is then held within", async () => {
     const slots = new RrRunSlots(async run => {
       run.reported?.(8);

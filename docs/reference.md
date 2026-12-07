@@ -870,8 +870,10 @@ one and each worktree) share.
   together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule
   in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
-  at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
-  ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
+  at most 5 seconds, and only where no other `.rerail` run is going on or waiting (another worktree's, an audit's);
+  that wait runs beside the checkout's first Git read rather than after it. On a larger checkout, or behind another
+  run, the first run goes on after the rules open, and edits made meanwhile are checked once it ends, their steers
+  late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
   the session runs the new rules in the background, and the user prompt that read them waits for that run and its
   measuring check for at most 5 seconds, so the next edit is checked warm; the first check of them reports no finding
   in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.

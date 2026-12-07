@@ -6,8 +6,10 @@ import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
+import { PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -38,6 +40,43 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(warm).toHaveBeenCalledTimes(2);
       expect(runs.takeRulesWarming()).toBeDefined();
     } finally {
+      await runs.close();
+    }
+  });
+
+  it("waits to open for its first run, 5 s at most, while the pool can start that run at once", async () => {
+    vi.useFakeTimers();
+    // The first run and the check that measures it go on past the wait.
+    const warm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockReturnValue(new Promise<void>(() => undefined));
+    const runs = checkoutRuns();
+    let opened = false;
+    const opening = runs.open().then(() => {
+      opened = true;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect([warm.mock.calls.length, opened]).toEqual([1, false]);
+      await vi.advanceTimersByTimeAsync(1);
+      await opening;
+      expect(opened).toBe(true);
+    } finally {
+      await runs.close();
+    }
+  });
+
+  it("opens at once while another run holds the pool's turn, its first run going on behind it", async () => {
+    vi.useFakeTimers();
+    const warm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockReturnValue(new Promise<void>(() => undefined));
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const other = PROCESS_SLOTS.take(() => held);
+    const runs = checkoutRuns();
+    try {
+      // Settles with no time passing: no wait was begun.
+      await runs.open();
+      expect(warm).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await other;
       await runs.close();
     }
   });
