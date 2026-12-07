@@ -1,29 +1,128 @@
-//! GPU-native planning kernel (`cone_plan_ukl`) operating directly over shared `rerail_blocks` `PlanBlock` memory
-//! (`Block::device_buffer`), aligned with `abstraction-design` P1–P9 (`ukl/delta/price.h`, `chains.uglykl`).
+//! Unified join-order & placement planning operations (`cone_plan` and `plan_batch`) built on the abstraction-design
+//! kernel & UglyCL execution seed ([`crate::ops::OpsRuntime`]).
 //!
-//! Runs join-order search (exact bitmask DP over up to 8 positive atoms + greedy fallback + eager deferred
-//! neg/semi/agg interleaving + `$node -> $doc` FD selectivity + `SkReading` skew/NDV pricing + PostHog disconnected
-//! cross-product penalties) AND CPU/GPU/Hybrid placement directly on Metal GPU / CUDA / OpenCL / `ukl_vec` CPU SIMD,
-//! writing `GpuPlanResult` in-place into the shared `PlanBlock` with zero host round-trips!
+//! Both operations declare one [`Signature`], register a hardcoded Rust reference (`Impl::Host`, calling
+//! `rerail_exec::gpu_plan::{plan_block_bytes, plan_batch_dp_slices}` directly in-place over pinned blocks), register a
+//! portable UKL version (`Impl::Ukl` over `<ukl/delta/op.h>` and unified descriptor tables `SLOT(k)`), verify semantic
+//! equivalence via `Registry::check_on`, and compose via UglyCL programs (`PLAN_ONE_UGLYCL` / `PLAN_BATCH_UGLYCL`).
+//!
+//! CPU vs. GPU execution (Metal / CUDA / HIP / OpenCL / `RERAIL_GPU=cpu` via `ukl_vec` SSA / CPU reference twins) is
+//! completely abstracted behind [`OpsRuntime`] — callers never touch `ComputeQueue`, `device_buffer`, or manual
+//! fallback branches.
 
+use rerail_blocks::Pod;
+use rerail_blocks::block::kind;
+use rerail_blocks::gens::{BODY_AT, Table};
+use rerail_delta_exec::dir::{BlockId, Directory};
+use rerail_delta_exec::op::{
+    Across, Case, Found, Independence, Interface, Mode, Output, ParamsLayout, Phase, Signature, SlotSpec,
+};
+use rerail_delta_twins::{TwinPhase, params};
 use rerail_exec::gpu_plan::{
-    FlatPredictNode, GpuPlanResult, MAX_EXACT_DP_LITS, PlanBatchBlock, PlanBlock, PlanOrderOut,
+    FlatPredictNode, GpuPlanResult, JoinAtomDesc, MAX_EXACT_DP_LITS, PlanBatchBlock, PlanBlock, PlanColStat,
+    PlanLitDesc, PlanOrderOut, PlanRelStat, PlanRuleDesc, RelPlanStats, StepKey, StepSharedBuckets, eval_flat_forest,
+    plan_batch_dp_slices, plan_block_bytes,
 };
 
-/// Portable UKL C source for the shared-block GPU join-order & placement planner (`cone_plan_ukl`).
-/// Valid OpenCL C 1.2, Metal MSL, CUDA, WebGPU WGSL, and `ukl_vec` SSA!
-pub const CONE_PLAN_UKL_SOURCE: &str = r#"
-#include <ukl/backend.h>
+use crate::ops::{MainOp, OpsRuntime};
 
-typedef struct ConePlanArgs {
-    uint32_t hdr_off;
-    uint32_t _pad;
-} ConePlanArgs;
-UKL_REFLECT_STRUCT(ConePlanArgs, hdr_off, _pad)
+// ============================================================================
+// Operation 1: `cone_plan` (single-rule / cone join-order DP + placement)
+// ============================================================================
+
+// Parameters for `cone_plan`: byte offset of `GpuPlanHeader` inside `SLOT(0)` (`plan`).
+params!(pub struct ConePlanP {
+    pub hdr_off: u32,
+    pub _pad: u32,
+});
+
+fn params_bytes<T>(p: &T) -> Vec<u8> {
+    // SAFETY: `params!` structs are `#[repr(C)]` plain integers with no padding.
+    unsafe { core::slice::from_raw_parts((p as *const T).cast::<u8>(), core::mem::size_of::<T>()) }.to_vec()
+}
+
+/// Scratch bytes required for `cone_plan`'s 256-state exact DP table (`dp_cost`, `dp_rows`, `dp_vars`, `dp_prev`,
+/// `dp_pick` stored as aligned 32/64-bit words in `SLOT(1)`).
+const CONE_PLAN_SCRATCH_BYTES: usize = 8192;
+
+static CONE_PLAN_SLOTS: &[SlotSpec] = &[
+    SlotSpec { name: "plan", mode: Mode::ReadWrite, kind: kind::SCRATCH },
+    SlotSpec { name: "scratch", mode: Mode::Scratch, kind: kind::SCRATCH },
+];
+
+static CONE_PLAN_INTERFACE: &Interface = &Interface {
+    name: "cone_plan",
+    slots: CONE_PLAN_SLOTS,
+    refers: &[],
+    runs: &[],
+    params: "ConePlanP",
+};
+
+static CONE_PLAN_PHASES: &[Phase] = &[Phase::lanes("run", Found::Fixed, Across::Nothing, Output::InPlace, &[])];
+
+/// Semantic fact reader for `cone_plan`: extracts every field of the 64-byte `GpuPlanResult` written in-place so
+/// `Registry::check_on` verifies 100% bit-exact equivalence between Rust and UKL.
+fn cone_plan_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    if slot != 0 || bytes.len() < 64 {
+        return Vec::new();
+    }
+    // `PlanBlock::build` records `hdr_off` in `BlockHeader::root` (offset 16).
+    let hdr_off = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+    if hdr_off + 64 > bytes.len() {
+        return Vec::new();
+    }
+    let res_off = u32::from_le_bytes(bytes[hdr_off + 36..hdr_off + 40].try_into().unwrap()) as usize;
+    if res_off + core::mem::size_of::<GpuPlanResult>() > bytes.len() {
+        return Vec::new();
+    }
+    // SAFETY: `GpuPlanResult` is `#[repr(C)]` plain integers, bounds checked above.
+    let r: GpuPlanResult = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(res_off).cast::<GpuPlanResult>()) };
+    let mut row = Vec::with_capacity(24);
+    for b in r.order {
+        row.push(i64::from(b));
+    }
+    row.push(i64::from(r.n_order));
+    row.push(i64::from(r.planner_mode));
+    row.push(r.est_rows as i64);
+    row.push(r.est_join_cost as i64);
+    row.push(i64::from(r.placement.target));
+    row.push(i64::from(r.placement.split));
+    row.push(r.placement.est_cpu_cost as i64);
+    row.push(r.placement.est_gpu_cost as i64);
+    vec![row]
+}
+
+/// Operation signature for `cone_plan`.
+pub static CONE_PLAN: &Signature = &Signature::of(
+    CONE_PLAN_INTERFACE,
+    ParamsLayout::of::<ConePlanP>(),
+    CONE_PLAN_PHASES,
+    Independence::Not("one item: single cone plan"),
+    cone_plan_facts,
+);
+
+/// Hardcoded Rust reference version of `cone_plan` (zero copies: mutates the pinned `PlanBlock` bytes in place).
+static CONE_PLAN_HOST: &[TwinPhase] = &[TwinPhase {
+    name: "run",
+    items: |_| 1,
+    run: |c, t| {
+        if t.lo == 0 && t.hi > 0 {
+            let hdr_off = u32::from_le_bytes(c.params[0..4].try_into().unwrap()) as usize;
+            if let Some(bytes) = c.slots[0].bytes_mut() {
+                plan_block_bytes(bytes, hdr_off);
+            }
+        }
+    },
+    again: None,
+}];
+
+/// Portable UKL C source for `cone_plan` over `<ukl/delta/op.h>` (`DELTA_ONE(cone_plan_run)`).
+/// Valid Metal MSL, CUDA, HIP, OpenCL C 1.2, WebGPU WGSL, and `ukl_vec` CPU SIMD SSA.
+pub const CONE_PLAN_UKL_SOURCE: &str = r#"
+#include <ukl/delta/op.h>
 
 #define GP_MAX_ATOMS 16u
 #define GP_DP_MAX 8u
-#define GP_DP_STATES 256u
 #define GP_FLAG_NEG 1u
 #define GP_FLAG_SEMI 2u
 #define GP_FLAG_AGG 4u
@@ -35,6 +134,18 @@ UKL_REFLECT_STRUCT(ConePlanArgs, hdr_off, _pad)
 #define GP_PLACE_GPU 1u
 #define GP_PLACE_HYBRID 2u
 #define GP_U64_MAX 0xFFFFFFFFFFFFFFFFull
+
+// Scratch layout inside SLOT(1) starting at BODY_AT (8192 bytes):
+//   +0    : dp_cost[256] (u64, 2048 B)
+//   +2048 : dp_rows[256] (u64, 2048 B)
+//   +4096 : dp_vars[256] (u64, 2048 B)
+//   +6144 : dp_prev[256] (u32, 1024 B)
+//   +7168 : dp_pick[256] (u32, 1024 B)
+#define GP_SCR_COST 0u
+#define GP_SCR_ROWS 2048u
+#define GP_SCR_VARS 4096u
+#define GP_SCR_PREV 6144u
+#define GP_SCR_PICK 7168u
 
 UKL_INLINE uint64_t gp_sat_add(uint64_t a, uint64_t b)
 {
@@ -57,7 +168,7 @@ UKL_INLINE uint64_t gp_sat_mul(uint64_t a, uint64_t b)
     return sum < lo ? GP_U64_MAX : sum;
 }
 
-UKL_INLINE uint32_t gp_ld_u32(UKL_GLOBAL uint8_t* blk, uint32_t off)
+UKL_INLINE uint32_t gp_ld_u32(CBlk blk, uint32_t off)
 {
     return (uint32_t)blk[off]
          | ((uint32_t)blk[off + 1u] << 8u)
@@ -65,12 +176,12 @@ UKL_INLINE uint32_t gp_ld_u32(UKL_GLOBAL uint8_t* blk, uint32_t off)
          | ((uint32_t)blk[off + 3u] << 24u);
 }
 
-UKL_INLINE uint64_t gp_ld_u64(UKL_GLOBAL uint8_t* blk, uint32_t off)
+UKL_INLINE uint64_t gp_ld_u64(CBlk blk, uint32_t off)
 {
     return (uint64_t)gp_ld_u32(blk, off) | ((uint64_t)gp_ld_u32(blk, off + 4u) << 32u);
 }
 
-UKL_INLINE void gp_st_u32(UKL_GLOBAL uint8_t* blk, uint32_t off, uint32_t v)
+UKL_INLINE void gp_st_u32(Blk blk, uint32_t off, uint32_t v)
 {
     blk[off]      = (uint8_t)(v & 0xFFu);
     blk[off + 1u] = (uint8_t)((v >> 8u) & 0xFFu);
@@ -78,7 +189,7 @@ UKL_INLINE void gp_st_u32(UKL_GLOBAL uint8_t* blk, uint32_t off, uint32_t v)
     blk[off + 3u] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
-UKL_INLINE void gp_st_u64(UKL_GLOBAL uint8_t* blk, uint32_t off, uint64_t v)
+UKL_INLINE void gp_st_u64(Blk blk, uint32_t off, uint64_t v)
 {
     gp_st_u32(blk, off, (uint32_t)(v & 0xFFFFFFFFull));
     gp_st_u32(blk, off + 4u, (uint32_t)(v >> 32u));
@@ -86,7 +197,7 @@ UKL_INLINE void gp_st_u64(UKL_GLOBAL uint8_t* blk, uint32_t off, uint64_t v)
 
 // Bit-exact mirror of `rerail_exec::gpu_plan::price_atom_step`.
 UKL_INLINE void gp_price_atom(
-    UKL_GLOBAL uint8_t* blk, uint32_t rels_off, uint32_t n_rels, uint32_t atom_off,
+    CBlk blk, uint32_t rels_off, uint32_t n_rels, uint32_t atom_off,
     uint64_t cur_rows, uint64_t bound_vars, bool first_step,
     UKL_PRIVATE uint64_t* out_cost, UKL_PRIVATE uint64_t* out_rows)
 {
@@ -200,29 +311,23 @@ UKL_INLINE void gp_price_atom(
     *out_rows = orows;
 }
 
-UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
-                  ARGS,     ConePlanArgs, args,    ,
-                  RWBUFFER, uint8_t,      blk,     "[*]",
-                  SHARED,   uint64_t,     dp_cost, 256,
-                  SHARED,   uint64_t,     dp_rows, 256,
-                  SHARED,   uint64_t,     dp_vars, 256,
-                  SHARED,   uint16_t,     dp_prev, 256,
-                  SHARED,   uint8_t,      dp_pick, 256,
-                  GID0,     uint32_t,     gid,     )
+DELTA_ONE(cone_plan_run)
 {
-    if (gid != 0u) return;
-    uint32_t h = args.hdr_off;
-    uint32_t n_rels       = gp_ld_u32(blk, h + 0u);
-    uint32_t n_atoms      = gp_ld_u32(blk, h + 4u);
-    uint32_t n_ops        = gp_ld_u32(blk, h + 8u);
-    uint32_t total_rows   = gp_ld_u32(blk, h + 12u);
-    uint32_t gpu_avail    = gp_ld_u32(blk, h + 16u);
-    uint32_t gpu_frac_ppm = gp_ld_u32(blk, h + 20u);
-    uint32_t rels_off     = gp_ld_u32(blk, h + 24u);
-    uint32_t atoms_off    = gp_ld_u32(blk, h + 28u);
-    uint32_t ops_off      = gp_ld_u32(blk, h + 32u);
-    uint32_t res_off      = gp_ld_u32(blk, h + 36u);
-    uint64_t start_vars   = gp_ld_u64(blk, h + 48u);
+    DELTA_ONE_ITEM(one);
+    Blk plan = SLOT(0);
+    Blk scr = SLOT(1) + BODY_AT;
+    uint32_t h = U32(p, 0u);
+    uint32_t n_rels       = gp_ld_u32(plan, h + 0u);
+    uint32_t n_atoms      = gp_ld_u32(plan, h + 4u);
+    uint32_t n_ops        = gp_ld_u32(plan, h + 8u);
+    uint32_t total_rows   = gp_ld_u32(plan, h + 12u);
+    uint32_t gpu_avail    = gp_ld_u32(plan, h + 16u);
+    uint32_t gpu_frac_ppm = gp_ld_u32(plan, h + 20u);
+    uint32_t rels_off     = gp_ld_u32(plan, h + 24u);
+    uint32_t atoms_off    = gp_ld_u32(plan, h + 28u);
+    uint32_t ops_off      = gp_ld_u32(plan, h + 32u);
+    uint32_t res_off      = gp_ld_u32(plan, h + 36u);
+    uint64_t start_vars   = gp_ld_u64(plan, h + 48u);
 
     if (n_atoms > GP_MAX_ATOMS) n_atoms = GP_MAX_ATOMS;
 
@@ -230,7 +335,7 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
     uint32_t def_idx[GP_MAX_ATOMS];
     uint32_t n_pos = 0u, n_def = 0u;
     for (uint32_t i = 0u; i < n_atoms; i++) {
-        uint32_t fl = gp_ld_u32(blk, atoms_off + i * 48u + 8u);
+        uint32_t fl = gp_ld_u32(plan, atoms_off + i * 48u + 8u);
         if ((fl & (GP_FLAG_NEG | GP_FLAG_SEMI | GP_FLAG_AGG)) != 0u) {
             def_idx[n_def++] = i;
         } else {
@@ -249,34 +354,36 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         planner_mode = GP_MODE_DP;
         uint32_t states = 1u << n_pos;
         for (uint32_t s = 0u; s < states; s++) {
-            dp_cost[s] = GP_U64_MAX;
-            dp_rows[s] = 1ull;
-            dp_vars[s] = 0ull;
-            dp_prev[s] = 0u;
-            dp_pick[s] = 0u;
+            U64(scr, GP_SCR_COST + 8u * s) = GP_U64_MAX;
+            U64(scr, GP_SCR_ROWS + 8u * s) = 1ull;
+            U64(scr, GP_SCR_VARS + 8u * s) = 0ull;
+            U32(scr, GP_SCR_PREV + 4u * s) = 0u;
+            U32(scr, GP_SCR_PICK + 4u * s) = 0u;
         }
-        dp_cost[0] = 0ull;
-        dp_rows[0] = 1ull;
-        dp_vars[0] = start_vars;
+        U64(scr, GP_SCR_COST) = 0ull;
+        U64(scr, GP_SCR_ROWS) = 1ull;
+        U64(scr, GP_SCR_VARS) = start_vars;
         for (uint32_t mask = 0u; mask < states; mask++) {
-            uint64_t bc = dp_cost[mask];
+            uint64_t bc = U64(scr, GP_SCR_COST + 8u * mask);
             if (bc == GP_U64_MAX) continue;
-            uint64_t br = dp_rows[mask];
-            uint64_t bv = dp_vars[mask];
+            uint64_t br = U64(scr, GP_SCR_ROWS + 8u * mask);
+            uint64_t bv = U64(scr, GP_SCR_VARS + 8u * mask);
             bool first = (mask == 0u);
             for (uint32_t j = 0u; j < n_pos; j++) {
                 if (((mask >> j) & 1u) != 0u) continue;
                 uint32_t ai = pos_idx[j];
                 uint64_t sc = 0ull, nr = 0ull;
-                gp_price_atom(blk, rels_off, n_rels, atoms_off + ai * 48u, br, bv, first, &sc, &nr);
+                gp_price_atom(plan, rels_off, n_rels, atoms_off + ai * 48u, br, bv, first, &sc, &nr);
                 uint64_t cand = gp_sat_add(bc, sc);
                 uint32_t nxt = mask | (1u << j);
-                if (cand < dp_cost[nxt] || (cand == dp_cost[nxt] && nr < dp_rows[nxt])) {
-                    dp_cost[nxt] = cand;
-                    dp_rows[nxt] = nr;
-                    dp_vars[nxt] = bv | gp_ld_u64(blk, atoms_off + ai * 48u + 32u);
-                    dp_prev[nxt] = (uint16_t)mask;
-                    dp_pick[nxt] = (uint8_t)j;
+                uint64_t old_c = U64(scr, GP_SCR_COST + 8u * nxt);
+                uint64_t old_r = U64(scr, GP_SCR_ROWS + 8u * nxt);
+                if (cand < old_c || (cand == old_c && nr < old_r)) {
+                    U64(scr, GP_SCR_COST + 8u * nxt) = cand;
+                    U64(scr, GP_SCR_ROWS + 8u * nxt) = nr;
+                    U64(scr, GP_SCR_VARS + 8u * nxt) = bv | gp_ld_u64(plan, atoms_off + ai * 48u + 32u);
+                    U32(scr, GP_SCR_PREV + 4u * nxt) = mask;
+                    U32(scr, GP_SCR_PICK + 4u * nxt) = j;
                 }
             }
         }
@@ -285,13 +392,13 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         uint32_t k = n_pos;
         while (s != 0u) {
             k--;
-            uint32_t j = (uint32_t)dp_pick[s];
+            uint32_t j = U32(scr, GP_SCR_PICK + 4u * s);
             pos_order[k] = (uint8_t)pos_idx[j];
-            s = (uint32_t)dp_prev[s];
+            s = U32(scr, GP_SCR_PREV + 4u * s);
         }
-        total_cost = dp_cost[full];
-        cur_rows = dp_rows[full];
-        cur_vars = dp_vars[full];
+        total_cost = U64(scr, GP_SCR_COST + 8u * full);
+        cur_rows = U64(scr, GP_SCR_ROWS + 8u * full);
+        cur_vars = U64(scr, GP_SCR_VARS + 8u * full);
     } else {
         uint32_t used = 0u;
         for (uint32_t step = 0u; step < n_pos; step++) {
@@ -302,7 +409,7 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
                 if (((used >> j) & 1u) != 0u) continue;
                 uint32_t ai = pos_idx[j];
                 uint64_t sc = 0ull, nr = 0ull;
-                gp_price_atom(blk, rels_off, n_rels, atoms_off + ai * 48u, cur_rows, cur_vars, step == 0u, &sc, &nr);
+                gp_price_atom(plan, rels_off, n_rels, atoms_off + ai * 48u, cur_rows, cur_vars, step == 0u, &sc, &nr);
                 if (sc < best_cost || (sc == best_cost && nr < best_rows)) {
                     best_cost = sc;
                     best_rows = nr;
@@ -314,7 +421,7 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
             pos_order[step] = (uint8_t)ai;
             total_cost = gp_sat_add(total_cost, best_cost);
             cur_rows = best_rows;
-            cur_vars |= gp_ld_u64(blk, atoms_off + ai * 48u + 32u);
+            cur_vars |= gp_ld_u64(plan, atoms_off + ai * 48u + 32u);
         }
     }
 
@@ -330,18 +437,18 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
     for (uint32_t pi = 0u; pi < n_pos; pi++) {
         uint32_t ai = (uint32_t)pos_order[pi];
         uint64_t sc = 0ull, nr = 0ull;
-        gp_price_atom(blk, rels_off, n_rels, atoms_off + ai * 48u, sim_rows, bound, pi == 0u, &sc, &nr);
+        gp_price_atom(plan, rels_off, n_rels, atoms_off + ai * 48u, sim_rows, bound, pi == 0u, &sc, &nr);
         sim_cost = gp_sat_add(sim_cost, sc);
         sim_rows = nr;
-        bound |= gp_ld_u64(blk, atoms_off + ai * 48u + 32u);
+        bound |= gp_ld_u64(plan, atoms_off + ai * 48u + 32u);
         order[n_order++] = (uint8_t)ai;
         for (uint32_t di = 0u; di < n_def; di++) {
             if (((def_used >> di) & 1u) != 0u) continue;
             uint32_t dai = def_idx[di];
-            uint64_t vm = gp_ld_u64(blk, atoms_off + dai * 48u + 32u);
+            uint64_t vm = gp_ld_u64(plan, atoms_off + dai * 48u + 32u);
             if ((vm & (~bound)) == 0ull) {
                 uint64_t dsc = 0ull, dnr = 0ull;
-                gp_price_atom(blk, rels_off, n_rels, atoms_off + dai * 48u, sim_rows, bound, false, &dsc, &dnr);
+                gp_price_atom(plan, rels_off, n_rels, atoms_off + dai * 48u, sim_rows, bound, false, &dsc, &dnr);
                 sim_cost = gp_sat_add(sim_cost, dsc);
                 sim_rows = dnr;
                 def_used |= (1u << di);
@@ -353,10 +460,10 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         if (((def_used >> di) & 1u) == 0u) {
             uint32_t dai = def_idx[di];
             uint64_t dsc = 0ull, dnr = 0ull;
-            gp_price_atom(blk, rels_off, n_rels, atoms_off + dai * 48u, sim_rows, bound, n_order == 0u, &dsc, &dnr);
+            gp_price_atom(plan, rels_off, n_rels, atoms_off + dai * 48u, sim_rows, bound, n_order == 0u, &dsc, &dnr);
             sim_cost = gp_sat_add(sim_cost, dsc);
             sim_rows = dnr;
-            bound |= gp_ld_u64(blk, atoms_off + dai * 48u + 32u);
+            bound |= gp_ld_u64(plan, atoms_off + dai * 48u + 32u);
             order[n_order++] = (uint8_t)dai;
         }
     }
@@ -365,24 +472,20 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         sim_cost = total_cost;
     }
 
-    // Placement decision (`choose_placement` / `PlacementModel::default()` mirror over PlanOpDesc[n_ops], 32 bytes each).
     uint64_t op_rows = (uint64_t)total_rows;
     uint64_t work_units = 0ull;
     bool all_gpu = (n_ops > 0u);
     for (uint32_t i = 0u; i < n_ops; i++) {
         uint32_t oo = ops_off + i * 32u;
-        uint32_t sel = gp_ld_u32(blk, oo + 8u);
-        uint32_t gcap = gp_ld_u32(blk, oo + 16u);
-        uint64_t cw = gp_ld_u64(blk, oo + 24u);
+        uint32_t sel = gp_ld_u32(plan, oo + 8u);
+        uint32_t gcap = gp_ld_u32(plan, oo + 16u);
+        uint64_t cw = gp_ld_u64(plan, oo + 24u);
         if (gcap == 0u) all_gpu = false;
         if (cw < 1ull) cw = 1ull;
         work_units = gp_sat_add(work_units, gp_sat_mul(op_rows, cw));
         op_rows = gp_sat_mul(op_rows, (uint64_t)sel) / 1000000ull;
         if (op_rows == 0ull && total_rows > 0u) op_rows = 1ull;
     }
-    // Calibrated Metal `PlacementModel::default()` in integer nanoseconds:
-    //   cpu_cost = work_units * 12.0 * (1.0 + 0.25) = work_units * 15
-    //   gpu_cost = 200_000 + 85_000 * 0.25 + work_units * 1.5 = 221_250 + round(work_units * 1.5)
     uint64_t cpu_cost = gp_sat_mul(work_units, 15ull);
     uint64_t gpu_work_ns = (gp_sat_mul(work_units, 3ull) + 1ull) / 2ull;
     uint64_t gpu_cost = gp_sat_add(221250ull, gpu_work_ns);
@@ -408,133 +511,300 @@ UKL_DEFINE_KERNEL(cone_plan, cone_plan_ukl,
         }
     }
 
-    // Write `GpuPlanResult` in-place into `blk[res_off..res_off + 64]`!
-    for (uint32_t i = 0u; i < GP_MAX_ATOMS; i++) blk[res_off + i] = order[i];
-    gp_st_u32(blk, res_off + 16u, n_order);
-    gp_st_u32(blk, res_off + 20u, planner_mode);
-    gp_st_u64(blk, res_off + 24u, sim_rows);
-    gp_st_u64(blk, res_off + 32u, sim_cost);
-    gp_st_u32(blk, res_off + 40u, target);
-    gp_st_u32(blk, res_off + 44u, split);
-    gp_st_u64(blk, res_off + 48u, cpu_cost);
-    gp_st_u64(blk, res_off + 56u, gpu_cost);
+    for (uint32_t i = 0u; i < GP_MAX_ATOMS; i++) plan[res_off + i] = order[i];
+    gp_st_u32(plan, res_off + 16u, n_order);
+    gp_st_u32(plan, res_off + 20u, planner_mode);
+    gp_st_u64(plan, res_off + 24u, sim_rows);
+    gp_st_u64(plan, res_off + 32u, sim_cost);
+    gp_st_u32(plan, res_off + 40u, target);
+    gp_st_u32(plan, res_off + 44u, split);
+    gp_st_u64(plan, res_off + 48u, cpu_cost);
+    gp_st_u64(plan, res_off + 56u, gpu_cost);
 }
 "#;
 
-#[cfg(feature = "device")]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ConePlanArgs {
-    hdr_off: u32,
-    _pad: u32,
+/// UglyCL program executing a single `cone_plan` operation.
+pub const PLAN_ONE_UGLYCL: &str = r#"
+(define (plan-one plan scratch hdr-off)
+  (cone_plan #:plan plan #:scratch scratch #:hdr_off hdr-off #:_pad 0))
+"#;
+
+/// Equivalence test cases for `cone_plan` (DP + deferred negation + placement, and Greedy > 8 atoms).
+fn cone_plan_dp_case(dir: &mut Directory) -> Case {
+    let rels = [
+        RelPlanStats { rows: 10_000, ndv: [10_000, 1_000, 100, 10], sq: [0; 4], fd_mask: 0, indexed_col_mask: 1, ..Default::default() },
+        RelPlanStats { rows: 200, ndv: [200, 50, 0, 0], sq: [0; 4], fd_mask: 0, indexed_col_mask: 3, ..Default::default() },
+        RelPlanStats { rows: 5_000, ndv: [500, 500, 0, 0], sq: [0; 4], fd_mask: 0, indexed_col_mask: 1, ..Default::default() },
+    ];
+    let atoms = [
+        JoinAtomDesc { rel_idx: 0, arity: 2, flags: 0, cost_weight: 1, sel_ppm: 1_000_000, const_col_mask: 0, col_var: [0, 1, 255, 255, 255, 255, 255, 255], var_mask: 0b11, fd_col_mask: 0, _pad: 0 },
+        JoinAtomDesc { rel_idx: 1, arity: 2, flags: 0, cost_weight: 1, sel_ppm: 1_000_000, const_col_mask: 0, col_var: [1, 2, 255, 255, 255, 255, 255, 255], var_mask: 0b110, fd_col_mask: 0, _pad: 0 },
+        JoinAtomDesc { rel_idx: 2, arity: 2, flags: 1, cost_weight: 1, sel_ppm: 1_000_000, const_col_mask: 0, col_var: [0, 2, 255, 255, 255, 255, 255, 255], var_mask: 0b101, fd_col_mask: 0, _pad: 0 },
+    ];
+    let ops = [rerail_exec::pipeline::PlanOpDesc {
+        op_tag: 0,
+        src_rows: 5_000,
+        sel_ppm: 500_000,
+        arity: 2,
+        gpu_capable: 1,
+        cost_weight: 4,
+        _pad: 0,
+    }];
+    let pb = PlanBlock::build(&rels, &atoms, &ops, 0, 5_000, true, 0.5);
+    let plan_id = dir.adopt_open(std::sync::Arc::clone(pb.block()));
+    let scr_id = dir.make(kind::SCRATCH, CONE_PLAN_SCRATCH_BYTES);
+    let params = params_bytes(&ConePlanP { hdr_off: pb.header_off() as u32, _pad: 0 });
+    Case { slots: vec![plan_id, scr_id], params }
 }
 
-#[cfg(feature = "device")]
-rerail_gpu::pod_struct!(ConePlanArgs { hdr_off, _pad });
+fn cone_plan_greedy_case(dir: &mut Directory) -> Case {
+    let rels = [
+        RelPlanStats { rows: 1_000, ndv: [1_000, 500, 0, 0], sq: [0; 4], fd_mask: 0, indexed_col_mask: 3, ..Default::default() },
+        RelPlanStats { rows: 50, ndv: [50, 50, 0, 0], sq: [0; 4], fd_mask: 0, indexed_col_mask: 3, ..Default::default() },
+    ];
+    let atoms: Vec<JoinAtomDesc> = (0..9u8)
+        .map(|i| JoinAtomDesc {
+            rel_idx: if i == 4 { 1 } else { 0 },
+            arity: 2,
+            flags: 0,
+            cost_weight: 1,
+            sel_ppm: 1_000_000,
+            const_col_mask: 0,
+            col_var: [i, i + 1, 255, 255, 255, 255, 255, 255],
+            var_mask: (1u64 << i) | (1u64 << (i + 1)),
+            fd_col_mask: 0,
+            _pad: 0,
+        })
+        .collect();
+    let pb = PlanBlock::build(&rels, &atoms, &[], 0, 1_000, false, 0.0);
+    let plan_id = dir.adopt_open(std::sync::Arc::clone(pb.block()));
+    let scr_id = dir.make(kind::SCRATCH, CONE_PLAN_SCRATCH_BYTES);
+    let params = params_bytes(&ConePlanP { hdr_off: pb.header_off() as u32, _pad: 0 });
+    Case { slots: vec![plan_id, scr_id], params }
+}
 
-/// Compiles `CONE_PLAN_UKL_SOURCE` directly through `rerail_ukl_vec` SSA (and WebGPU WGSL) to verify multi-target
-/// UKL compilation of the GPU planner itself.
+/// Registration descriptor for `cone_plan` in [`crate::ops::OpsRuntime`].
+pub const CONE_PLAN_OP: MainOp = MainOp {
+    sig: CONE_PLAN,
+    ref_name: "cone_plan rust",
+    host_phases: CONE_PLAN_HOST,
+    ukl_name: "cone_plan ukl",
+    ukl_source: CONE_PLAN_UKL_SOURCE,
+    ukl_entry: "cone_plan",
+    ukl_cases: &[cone_plan_dp_case, cone_plan_greedy_case],
+};
+
+/// Runs `cone_plan` over `pb` through `rt` (UglyCL program over registered `cone_plan` operation), adopting `pb`'s
+/// `rerail_blocks::Block` with zero copies and reading back only the 64-byte `GpuPlanResult` range.
+pub fn plan_block_on(rt: &mut OpsRuntime, pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
+    let prog = crate::ops::program(PLAN_ONE_UGLYCL, "plan-one").map_err(|e| anyhow::anyhow!("plan-one uglycl: {e}"))?;
+    let plan_id = rt.adopt_open(std::sync::Arc::clone(pb.block()));
+    let scr_id = rt.dir_mut().make(kind::SCRATCH, CONE_PLAN_SCRATCH_BYTES);
+    let run_res = rt.run_program(
+        &prog,
+        &[("plan", plan_id), ("scratch", scr_id)],
+        &[("hdr-off", pb.header_off() as i64)],
+    );
+    let out = run_res.and_then(|_| {
+        let res_off = pb.header().result_off as usize;
+        let pin = rt.read_range("cone_plan result", plan_id, res_off, core::mem::size_of::<GpuPlanResult>())?;
+        // SAFETY: `GpuPlanResult` is `#[repr(C)]` plain integers, pin length matches exactly.
+        let r: GpuPlanResult = unsafe { core::ptr::read_unaligned(pin.bytes().as_ptr().cast::<GpuPlanResult>()) };
+        Ok(r)
+    });
+    rt.release(scr_id);
+    rt.release(plan_id);
+    let res = out.map_err(|e| anyhow::anyhow!("cone_plan: {e}"))?;
+    // Keep `pb.result()` coherent on discrete-GPU runs where only the 64-byte result range was downloaded.
+    pb.write_result(res);
+    Ok(res)
+}
+
+/// Plans `pb` through the unified [`OpsRuntime`] (transparently running UKL on the active compute device or the
+/// registered Rust reference when CPU-only).
+pub fn plan_block(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
+    let mut rt = OpsRuntime::new().map_err(|e| anyhow::anyhow!("OpsRuntime: {e}"))?;
+    plan_block_on(&mut rt, pb)
+}
+
+/// Backwards-compatible alias for [`plan_block`]: routes through the unified operations + UglyCL runtime.
+pub fn plan_block_gpu(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
+    plan_block(pb)
+}
+
+/// Compiles `CONE_PLAN_UKL_SOURCE` (`cone_plan_run`) through `rerail_ukl_vec` SSA + verifier + WGSL.
 #[cfg(feature = "device")]
 pub fn compile_gpu_plan_ssa() -> anyhow::Result<crate::ukl_cone::UklSsaArtifact> {
-    let path = "/<cone>/cone_plan.uglykl";
-    let p = rerail_ukl_vec::preprocess().file(path, CONE_PLAN_UKL_SOURCE);
-    let program = rerail_ukl_vec::program(&p, path).map_err(|e| anyhow::anyhow!("ukl_vec cone_plan: {e}"))?;
-    let k_idx = program
-        .funcs
-        .iter()
-        .position(|f| f.kernel && f.name == "cone_plan_ukl")
-        .ok_or_else(|| anyhow::anyhow!("cone_plan_ukl kernel not found"))?;
-    let vk = rerail_ukl_vec::vector::vectorize(&program, k_idx as u32)
-        .map_err(|e| anyhow::anyhow!("ukl_vec vectorize cone_plan_ukl: {e}"))?;
-    let names = |id: u32| {
-        if id == u32::MAX {
-            "cone_plan_ukl".to_string()
-        } else {
-            program.funcs[id as usize].name.clone()
-        }
-    };
-    let ssa = rerail_ukl_vec::ssa::build(&vk.tape, program.data(), &names, &|id| {
-        program.funcs[id as usize].called
-    })
-    .map_err(|e| anyhow::anyhow!("ukl_vec ssa cone_plan_ukl: {e}"))?;
-    for f in &ssa.funcs {
-        rerail_ukl_vec::ssa::verify(f)
-            .map_err(|e| anyhow::anyhow!("ukl_vec ssa verify {}: {e}", f.name))?;
+    compile_delta_op_ssa("cone_plan.uglykl", CONE_PLAN_UKL_SOURCE, "cone_plan_run")
+}
+
+// ============================================================================
+// Operation 2: `plan_batch` (stratum-batched join-order DP + FlatForest residuals)
+// ============================================================================
+
+// Parameters for `plan_batch`: table lengths and `BODY_AT` base offset inside each input/output block.
+params!(pub struct PlanBatchP {
+    pub n_rels: u32,
+    pub n_cols: u32,
+    pub n_lits: u32,
+    pub n_rules: u32,
+    pub n_nodes: u32,
+    pub n_trees: u32,
+    pub body_at: u32,
+    pub _pad: u32,
+});
+
+/// Per-rule DP scratch bytes in `SLOT(6)`: 1024 states × (f32 cost + f32 rows + u64 vars + u32 prev + u32 last).
+const PLAN_BATCH_SCRATCH_PER_RULE: usize = 24_576;
+
+/// Output record size per rule in `SLOT(7)`: `[rule_id, lit_count, order[0..12] as u32, total_cost_f32, est_out_f32]`.
+const PLAN_BATCH_OUT_STRIDE: usize = 64;
+
+static PLAN_BATCH_SLOTS: &[SlotSpec] = &[
+    SlotSpec { name: "rels", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "cols", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "lits", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "rules", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "nodes", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "roots", mode: Mode::Read, kind: kind::SCRATCH },
+    SlotSpec { name: "scratch", mode: Mode::Scratch, kind: kind::SCRATCH },
+    SlotSpec { name: "out", mode: Mode::Write, kind: kind::SCRATCH },
+];
+
+static PLAN_BATCH_INTERFACE: &Interface = &Interface {
+    name: "plan_batch",
+    slots: PLAN_BATCH_SLOTS,
+    refers: &[],
+    runs: &[],
+    params: "PlanBatchP",
+};
+
+static PLAN_BATCH_PHASES: &[Phase] = &[Phase::lanes("run", Found::Fixed, Across::Nothing, Output::ByIndex, &[])];
+
+fn read_pod_slice<T: Pod>(bytes: &[u8], off: usize, n: usize) -> Vec<T> {
+    if n == 0 {
+        return Vec::new();
     }
-    let ssa_blocks: usize = ssa.funcs.iter().map(|f| f.blocks.len()).sum();
-    let ssa_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum();
-    let wp = rerail_ukl_vec::wgsl::preprocess(32).file(path, CONE_PLAN_UKL_SOURCE);
-    let wgsl_bytes = rerail_ukl_vec::wgsl::kernels(&wp, path, rerail_ukl_vec::wgsl::Options::default())
-        .map(|ks| ks.iter().map(|k| k.wgsl.len()).sum())
-        .unwrap_or(0);
-    Ok(crate::ukl_cone::UklSsaArtifact {
-        kernel_name: "cone_plan_ukl".into(),
-        funcs: ssa.funcs.len(),
-        ssa_blocks,
-        ssa_insts,
-        wgsl_bytes,
-    })
+    let sz = core::mem::size_of::<T>();
+    assert!(off + n * sz <= bytes.len(), "pod slice past block end");
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        // SAFETY: `T: Pod`, bounds checked above.
+        out.push(unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(off + i * sz).cast::<T>()) });
+    }
+    out
 }
 
-/// Runs the UKL GPU planner (`cone_plan_ukl`) directly on the active compute device (Metal GPU / CUDA / OpenCL /
-/// `RERAIL_GPU=cpu` via `ukl_vec` SSA) over `pb`'s shared `rerail_blocks::Block` (`Block::device_buffer`) in-place,
-/// returning the `GpuPlanResult` written into `pb` with zero host-side copies!
-#[cfg(feature = "device")]
-pub fn plan_block_gpu(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
-    use rerail_gpu::device::ComputeQueue;
-    use rerail_gpu::kernels::{launch, program};
-
-    let shared = rerail_gpu::shared::get().ok_or_else(|| anyhow::anyhow!("no compute device available"))?;
-    let prog = program("cone_plan.uglykl", CONE_PLAN_UKL_SOURCE)
-        .map_err(|e| anyhow::anyhow!("compile cone_plan.uglykl: {e}"))?;
-    let func = prog
-        .function("cone_plan_ukl")
-        .map_err(|e| anyhow::anyhow!("function cone_plan_ukl: {e}"))?;
-    let buf = pb
-        .block()
-        .device_buffer(&shared.device)
-        .map_err(|e| anyhow::anyhow!("PlanBlock device_buffer: {e}"))?;
-    let args = ConePlanArgs { hdr_off: pb.header_off() as u32, _pad: 0 };
-    let mut q = ComputeQueue::new(&shared.queue);
-    launch(&q, func)
-        .value("args", &args)
-        .buffer("blk", &buf)
-        .run(&[1], &[1])
-        .map_err(|e| anyhow::anyhow!("launch cone_plan_ukl: {e}"))?;
-    q.flush()
-        .await_()
-        .map_err(|e| anyhow::anyhow!("await cone_plan_ukl: {e}"))?;
-    Ok(pb.result())
+fn pod_as_bytes<T: Pod>(slice: &[T]) -> &[u8] {
+    if slice.is_empty() {
+        &[]
+    } else {
+        // SAFETY: `T: Pod` is `#[repr(C)]` with no padding.
+        unsafe { core::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), core::mem::size_of_val(slice)) }
+    }
 }
 
-#[cfg(not(feature = "device"))]
-pub fn plan_block_gpu(pb: &PlanBlock) -> anyhow::Result<GpuPlanResult> {
-    Ok(rerail_exec::gpu_plan::plan_block_cpu(pb))
+/// Semantic fact reader for `plan_batch`: extracts `(rule_id, lit_count, order[0..lit_count])` for every rule written
+/// into `SLOT(7)`, comparing exact chosen join orders across Rust and UKL (tolerant to 1-ULP f32/f64 rounding in
+/// costs).
+fn plan_batch_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    if slot != 7 || bytes.len() < BODY_AT + 4 {
+        return Vec::new();
+    }
+    // `out` header word at `BODY_AT - 8` isn't used; read `n_rules` from the first 4 bytes at `BODY_AT`? No: each
+    // rule record starts at `BODY_AT + r * 64`, and we store `n_rules` in `out` at `BODY_AT + 0`? Instead, `out`
+    // starts with an 8-byte header `[n_rules: u32, _pad: u32]` followed by `n_rules * 64`-byte records!
+    let n_rules = u32::from_le_bytes(bytes[BODY_AT..BODY_AT + 4].try_into().unwrap()) as usize;
+    let mut rows = Vec::with_capacity(n_rules);
+    for r in 0..n_rules {
+        let base = BODY_AT + 8 + r * PLAN_BATCH_OUT_STRIDE;
+        if base + PLAN_BATCH_OUT_STRIDE > bytes.len() {
+            break;
+        }
+        let rule_id = u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap());
+        let lit_count = u32::from_le_bytes(bytes[base + 4..base + 8].try_into().unwrap());
+        let mut row = Vec::with_capacity(2 + MAX_EXACT_DP_LITS);
+        row.push(i64::from(rule_id));
+        row.push(i64::from(lit_count));
+        for i in 0..MAX_EXACT_DP_LITS {
+            let v = u32::from_le_bytes(bytes[base + 8 + 4 * i..base + 12 + 4 * i].try_into().unwrap());
+            row.push(if i < lit_count as usize { i64::from(v) } else { 0 });
+        }
+        rows.push(row);
+    }
+    rows
 }
 
-// ============================================================================
-// Batched Stratum GPU Join-Order DP + FlatForest Residual Kernel (`plan_batch_ukl`)
-// Runs 1 threadgroup per rule over `PlanBatchBlock` + `FlatPredictNode[]` in one dispatch!
-// ============================================================================
+/// Operation signature for `plan_batch`.
+pub static PLAN_BATCH: &Signature = &Signature::of(
+    PLAN_BATCH_INTERFACE,
+    ParamsLayout::of::<PlanBatchP>(),
+    PLAN_BATCH_PHASES,
+    Independence::Along("each rule is planned independently into its own output record"),
+    plan_batch_facts,
+);
 
-/// Portable UKL C source for stratum-batched GPU join-order DP + fused `FlatPredictNode` forest residual inference.
-/// Valid Metal MSL, CUDA, OpenCL C 1.2, WebGPU WGSL, and `ukl_vec` CPU SIMD SSA!
-/// Uses 32-bit `float` + pure-C IEEE math helpers (`pb_sqrt`/`pb_log2`/`pb_exp`) and `SHARED` threadgroup scratch
-/// (`1024` exact DP states = 20 KB, fitting well inside Metal's 32 KB threadgroup limit, with greedy fallback > 10).
+/// Hardcoded Rust reference version of `plan_batch` (tileable per rule over `t.lo..t.hi`).
+static PLAN_BATCH_HOST: &[TwinPhase] = &[TwinPhase {
+    name: "run",
+    items: |c| u32::from_le_bytes(c.params[12..16].try_into().unwrap()),
+    run: |c, t| {
+        let u32_at = |off: usize| u32::from_le_bytes(c.params[off..off + 4].try_into().unwrap()) as usize;
+        let n_rels = u32_at(0);
+        let n_cols = u32_at(4);
+        let n_lits = u32_at(8);
+        let n_rules = u32_at(12);
+        let n_nodes = u32_at(16);
+        let n_trees = u32_at(20);
+        let body_at = u32_at(24);
+
+        let rels: Vec<PlanRelStat> = read_pod_slice(c.slots[0].bytes(), body_at, n_rels);
+        let cols: Vec<PlanColStat> = read_pod_slice(c.slots[1].bytes(), body_at, n_cols);
+        let lits: Vec<PlanLitDesc> = read_pod_slice(c.slots[2].bytes(), body_at, n_lits);
+        let rules: Vec<PlanRuleDesc> = read_pod_slice(c.slots[3].bytes(), body_at, n_rules);
+        let nodes: Vec<FlatPredictNode> = read_pod_slice(c.slots[4].bytes(), body_at, n_nodes);
+        let roots: Vec<u32> = read_pod_slice(c.slots[5].bytes(), body_at, n_trees);
+
+        let lo = (t.lo as usize).min(n_rules);
+        let hi = (t.hi as usize).min(n_rules);
+        let mut memo = rerail_exec::gpu_plan::StepMemo::new();
+        let planned = plan_batch_dp_slices(&rels, &cols, &lits, &rules[lo..hi], Some(&mut memo), |f| {
+            if nodes.is_empty() || roots.is_empty() {
+                0.0
+            } else {
+                let k = StepKey::from_features(f, StepSharedBuckets { seed: f.seed, steps: f.steps });
+                eval_flat_forest(&nodes, &roots, &k.0)
+            }
+        });
+
+        let Some(out) = c.slots[7].bytes_mut() else { return };
+        if lo == 0 && hi > 0 {
+            out[body_at..body_at + 4].copy_from_slice(&(n_rules as u32).to_le_bytes());
+            out[body_at + 4..body_at + 8].copy_from_slice(&0u32.to_le_bytes());
+        }
+        for (i, po) in planned.iter().enumerate() {
+            let base = body_at + 8 + (lo + i) * PLAN_BATCH_OUT_STRIDE;
+            out[base..base + 4].copy_from_slice(&po.rule_id.to_le_bytes());
+            out[base + 4..base + 8].copy_from_slice(&po.lit_count.to_le_bytes());
+            for j in 0..MAX_EXACT_DP_LITS {
+                out[base + 8 + 4 * j..base + 12 + 4 * j].copy_from_slice(&(u32::from(po.order[j])).to_le_bytes());
+            }
+            let tc = if po.total_cost.is_finite() { po.total_cost as f32 } else { 1.0e38f32 };
+            out[base + 56..base + 60].copy_from_slice(&tc.to_bits().to_le_bytes());
+            out[base + 60..base + 64].copy_from_slice(&(po.est_out as f32).to_bits().to_le_bytes());
+        }
+    },
+    again: None,
+}];
+
+/// Portable UKL C source for `plan_batch` over `<ukl/delta/op.h>` (`DELTA_LANES(plan_batch_run)`).
+/// Runs 1 lane per rule over unified descriptor-table blocks (`SLOT(0..7)`), using `SLOT(6)` for per-rule 1024-state
+/// DP scratch (zero `SHARED` memory limit, zero redundant `node_vals` buffer).
+/// Valid Metal MSL, CUDA, HIP, OpenCL C 1.2, WebGPU WGSL, and `ukl_vec` CPU SIMD SSA.
 pub const PLAN_BATCH_UKL_SOURCE: &str = r#"
-#include <ukl/backend.h>
+#include <ukl/delta/op.h>
 
-typedef struct PlanBatchArgs {
-    uint32_t n_rels;
-    uint32_t n_cols;
-    uint32_t n_lits;
-    uint32_t n_rules;
-    uint32_t n_nodes;
-    uint32_t n_trees;
-    uint32_t _pad0;
-    uint32_t _pad1;
-} PlanBatchArgs;
-UKL_REFLECT_STRUCT(PlanBatchArgs, n_rels, n_cols, n_lits, n_rules, n_nodes, n_trees, _pad0, _pad1)
+#define F32(b, at) (*(CLIF_BLOCK_SPACE float*)((b) + (at)))
 
 #define PB_LIT_POS 0u
 #define PB_LIT_NEG 1u
@@ -551,10 +821,23 @@ UKL_REFLECT_STRUCT(PlanBatchArgs, n_rels, n_cols, n_lits, n_rules, n_nodes, n_tr
 #define PB_NO_ANCHOR 0xFFFFFFFFu
 #define PB_MAX_EXACT_LITS 10u
 #define PB_MAX_OUT_LITS 12u
-#define PB_DP_STATES 1024u
 #define PB_INF 1.0e38f
 
-UKL_INLINE uint32_t pb_u32(UKL_GLOBAL const uint8_t* p, uint32_t off)
+// Per-rule scratch layout in SLOT(6) (24576 bytes/rule):
+//   +0     : dp_cost[1024] (f32, 4096 B)
+//   +4096  : dp_rows[1024] (f32, 4096 B)
+//   +8192  : dp_vars[1024] (u64, 8192 B)
+//   +16384 : dp_prev[1024] (u32, 4096 B)
+//   +20480 : dp_last[1024] (u32, 4096 B)
+#define PB_SCR_STRIDE 24576u
+#define PB_SCR_COST 0u
+#define PB_SCR_ROWS 4096u
+#define PB_SCR_VARS 8192u
+#define PB_SCR_PREV 16384u
+#define PB_SCR_LAST 20480u
+#define PB_OUT_STRIDE 64u
+
+UKL_INLINE uint32_t pb_u32(CBlk p, uint32_t off)
 {
     return (uint32_t)p[off]
          | ((uint32_t)p[off + 1u] << 8u)
@@ -562,12 +845,12 @@ UKL_INLINE uint32_t pb_u32(UKL_GLOBAL const uint8_t* p, uint32_t off)
          | ((uint32_t)p[off + 3u] << 24u);
 }
 
-UKL_INLINE uint16_t pb_u16(UKL_GLOBAL const uint8_t* p, uint32_t off)
+UKL_INLINE uint16_t pb_u16(CBlk p, uint32_t off)
 {
     return (uint16_t)((uint32_t)p[off] | ((uint32_t)p[off + 1u] << 8u));
 }
 
-UKL_INLINE uint64_t pb_u64(UKL_GLOBAL const uint8_t* p, uint32_t off)
+UKL_INLINE uint64_t pb_u64(CBlk p, uint32_t off)
 {
     return (uint64_t)pb_u32(p, off) | ((uint64_t)pb_u32(p, off + 4u) << 32u);
 }
@@ -592,7 +875,7 @@ UKL_INLINE uint32_t pb_popcnt32(uint32_t x)
     return c;
 }
 
-// Pure portable `sqrt(x)` via binary range reduction + 5 Newton steps (~24-bit accurate).
+// Pure portable `sqrt(x)` via power-of-4 reduction + 5 Newton-Raphson iterations (< 1e-6 error).
 UKL_INLINE float pb_sqrt(float x)
 {
     if (x <= 0.0f) return 0.0f;
@@ -648,9 +931,8 @@ UKL_INLINE uint32_t pb_quantize_log2(float x)
 }
 
 UKL_INLINE float pb_eval_forest(
-    UKL_GLOBAL const uint8_t* nodes_raw,
-    UKL_GLOBAL const uint32_t* roots,
-    UKL_GLOBAL const float* node_vals,
+    CBlk nodes_raw,
+    CBlk roots_raw,
     uint32_t n_nodes,
     uint32_t n_trees,
     UKL_PRIVATE const uint32_t* buckets)
@@ -658,12 +940,12 @@ UKL_INLINE float pb_eval_forest(
     if (n_trees == 0u || n_nodes == 0u) return 0.0f;
     float sum = 0.0f;
     for (uint32_t t = 0u; t < n_trees; t++) {
-        uint32_t idx = roots[t];
+        uint32_t idx = U32(roots_raw, 4u * t);
         for (uint32_t d = 0u; d < 64u && idx < n_nodes; d++) {
             uint32_t no = idx * 16u;
             int32_t fl = (int32_t)pb_u32(nodes_raw, no + 0u);
             if (fl < 0) {
-                sum += node_vals[idx];
+                sum += F32(nodes_raw, no + 12u);
                 break;
             }
             uint32_t split_b = pb_u32(nodes_raw, no + 4u);
@@ -680,12 +962,11 @@ UKL_INLINE float pb_eval_forest(
     return avg;
 }
 
-// Mirror of `rerail_exec::gpu_plan::price_flat_step` + `StepKey::from_features` + `eval_flat_forest`.
 UKL_INLINE void pb_price_step(
-    UKL_GLOBAL const uint8_t* rels_raw, uint32_t n_rels,
-    UKL_GLOBAL const uint8_t* cols_raw, uint32_t n_cols,
-    UKL_GLOBAL const uint8_t* lits_raw, uint32_t lit_idx,
-    UKL_GLOBAL const uint8_t* nodes_raw, UKL_GLOBAL const uint32_t* roots, UKL_GLOBAL const float* node_vals,
+    CBlk rels_raw, uint32_t n_rels,
+    CBlk cols_raw, uint32_t n_cols,
+    CBlk lits_raw, uint32_t lit_idx,
+    CBlk nodes_raw, CBlk roots_raw,
     uint32_t n_nodes, uint32_t n_trees,
     uint64_t bound_vars, float in_rows, uint32_t step_idx, uint32_t total_steps, uint32_t seed,
     bool apply_forest,
@@ -703,10 +984,10 @@ UKL_INLINE void pb_price_step(
     uint32_t solving = 0u;
     if (rel_id < n_rels) {
         uint32_t ro = rel_id * 32u;
-        uint64_t rc = pb_u64(rels_raw, ro + 8u);
-        card = rc > 1ull ? (float)rc : 1.0f;
+        uint64_t c64 = pb_u64(rels_raw, ro + 8u);
+        card = c64 > 1ull ? (float)c64 : 1.0f;
         index_mask = pb_u64(rels_raw, ro + 16u);
-        solving = pb_u32(rels_raw, ro + 24u);
+        solving    = pb_u32(rels_raw, ro + 24u);
     }
 
     float const_sel = (float)const_sel_ppm / 1000000.0f;
@@ -717,12 +998,11 @@ UKL_INLINE void pb_price_step(
     uint32_t bound_count = pb_popcnt64(const_mask);
     float max_var_ndv = 1.0f;
     float prod_var_ndv = 1.0f;
-    float card_sq = card * card;
     uint32_t lim = arity < 8u ? arity : 8u;
     for (uint32_t c = 0u; c < lim; c++) {
         uint32_t v = (uint32_t)pb_u16(lits_raw, lo + 32u + 2u * c);
         bool is_const = (((const_mask >> c) & 1ull) != 0ull);
-        bool is_var_bound = !is_const && v != PB_NO_VAR && v < 64u && ((bound_vars >> v) & 1ull) != 0ull;
+        bool is_var_bound = (!is_const && v != PB_NO_VAR && v < 64u && (((bound_vars >> v) & 1ull) != 0ull));
         if (is_var_bound) {
             if (((bound_cols_mask >> c) & 1ull) == 0ull) {
                 bound_cols_mask |= (1ull << c);
@@ -733,14 +1013,15 @@ UKL_INLINE void pb_price_step(
             for (uint32_t ci = 0u; ci < n_cols; ci++) {
                 uint32_t co = ci * 32u;
                 if (pb_u32(cols_raw, co + 0u) == rel_id && pb_u32(cols_raw, co + 4u) == c) {
-                    uint64_t n = pb_u64(cols_raw, co + 8u);
-                    cndv = n > 1ull ? (float)n : 1.0f;
+                    uint64_t n64 = pb_u64(cols_raw, co + 8u);
+                    cndv = n64 > 1ull ? (float)n64 : 1.0f;
                     break;
                 }
             }
             if (cndv > max_var_ndv) max_var_ndv = cndv;
             prod_var_ndv *= cndv;
-            if (prod_var_ndv > card_sq) prod_var_ndv = card_sq;
+            float c2 = card * card;
+            if (prod_var_ndv > c2) prod_var_ndv = c2;
         }
     }
     float key_ndv = max_var_ndv * pb_sqrt(prod_var_ndv / max_var_ndv);
@@ -826,7 +1107,7 @@ UKL_INLINE void pb_price_step(
         buckets[5] = pb_quantize_log2(key_ndv);
         buckets[6] = pb_quantize_log2(prior_fan);
         buckets[7] = pb_quantize_log2(rpk_feat);
-        float resid = pb_eval_forest(nodes_raw, roots, node_vals, n_nodes, n_trees, buckets);
+        float resid = pb_eval_forest(nodes_raw, roots_raw, n_nodes, n_trees, buckets);
         float corr = pb_exp(resid);
         float next_rows = (est_out + 1.0f) * corr - 1.0f;
         if (next_rows < 0.0f) next_rows = 0.0f;
@@ -838,27 +1119,35 @@ UKL_INLINE void pb_price_step(
     }
 }
 
-// 1 threadgroup per rule (`grid = [n_rules]`, `block = [1]`): exact bitmask DP up to 10 literals in SHARED memory
-// (20 KB per threadgroup) + greedy fallback for larger rules, fusing `FlatPredictNode` forest inference in-kernel!
-UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
-                  ARGS,     PlanBatchArgs, args,      ,
-                  ROBUFFER, uint8_t,       rels_raw,  "[*]",
-                  ROBUFFER, uint8_t,       cols_raw,  "[*]",
-                  ROBUFFER, uint8_t,       lits_raw,  "[*]",
-                  ROBUFFER, uint8_t,       rules_raw, "[*]",
-                  ROBUFFER, uint8_t,       nodes_raw, "[*]",
-                  ROBUFFER, uint32_t,      roots,     "[*]",
-                  ROBUFFER, float,         node_vals, "[*]",
-                  RWBUFFER, uint32_t,      out_u32,   "[*]",
-                  RWBUFFER, float,         out_f32,   "[*]",
-                  SHARED,   float,         dp_cost,   1024,
-                  SHARED,   float,         dp_rows,   1024,
-                  SHARED,   uint64_t,      dp_vars,   1024,
-                  SHARED,   uint16_t,      dp_prev,   1024,
-                  SHARED,   uint16_t,      dp_last,   1024,
-                  GID0,     uint32_t,      gid,       )
+DELTA_COUNT(plan_batch_run_items)
 {
-    if (gid >= args.n_rules) return;
+    return U32(p, 12u);
+}
+
+DELTA_LANES(plan_batch_run)
+{
+    DELTA_ITEM(gid);
+    uint32_t n_rels  = U32(p, 0u);
+    uint32_t n_cols  = U32(p, 4u);
+    uint32_t n_rules = U32(p, 12u);
+    uint32_t n_nodes = U32(p, 16u);
+    uint32_t n_trees = U32(p, 20u);
+    uint32_t body_at = U32(p, 24u);
+
+    CBlk rels_raw  = SLOT(0) + body_at;
+    CBlk cols_raw  = SLOT(1) + body_at;
+    CBlk lits_raw  = SLOT(2) + body_at;
+    CBlk rules_raw = SLOT(3) + body_at;
+    CBlk nodes_raw = SLOT(4) + body_at;
+    CBlk roots_raw = SLOT(5) + body_at;
+    Blk  scr       = SLOT(6) + body_at + gid * PB_SCR_STRIDE;
+    Blk  out_blk   = SLOT(7) + body_at;
+
+    if (gid == 0u) {
+        U32(out_blk, 0u) = n_rules;
+        U32(out_blk, 4u) = 0u;
+    }
+
     uint32_t ro = gid * 32u;
     uint32_t rule_id    = pb_u32(rules_raw, ro + 0u);
     uint32_t lit_start  = pb_u32(rules_raw, ro + 4u);
@@ -866,46 +1155,44 @@ UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
     uint32_t seed       = pb_u32(rules_raw, ro + 16u);
     uint32_t anchor_lit = pb_u32(rules_raw, ro + 20u);
 
-    uint32_t out_u_base = gid * 16u;
-    uint32_t out_f_base = gid * 2u;
-    out_u32[out_u_base + 0u] = rule_id;
-    out_u32[out_u_base + 1u] = m;
-    for (uint32_t i = 0u; i < PB_MAX_OUT_LITS; i++) out_u32[out_u_base + 2u + i] = 0u;
-    out_f32[out_f_base + 0u] = 0.0f;
-    out_f32[out_f_base + 1u] = 0.0f;
+    uint32_t ob = 8u + gid * PB_OUT_STRIDE;
+    U32(out_blk, ob + 0u) = rule_id;
+    U32(out_blk, ob + 4u) = m;
+    for (uint32_t i = 0u; i < PB_MAX_OUT_LITS; i++) U32(out_blk, ob + 8u + 4u * i) = 0u;
+    F32(out_blk, ob + 56u) = 0.0f;
+    F32(out_blk, ob + 60u) = 0.0f;
     if (m == 0u) return;
 
     if (m <= PB_MAX_EXACT_LITS) {
         uint32_t states = 1u << m;
         for (uint32_t s = 0u; s < states; s++) {
-            dp_cost[s] = PB_INF;
-            dp_rows[s] = 0.0f;
-            dp_vars[s] = 0ull;
-            dp_prev[s] = 0u;
-            dp_last[s] = 0u;
+            F32(scr, PB_SCR_COST + 4u * s) = PB_INF;
+            F32(scr, PB_SCR_ROWS + 4u * s) = 0.0f;
+            U64(scr, PB_SCR_VARS + 8u * s) = 0ull;
+            U32(scr, PB_SCR_PREV + 4u * s) = 0u;
+            U32(scr, PB_SCR_LAST + 4u * s) = 0u;
         }
-        // Step 0 seed
         for (uint32_t i = 0u; i < m; i++) {
             if (anchor_lit != PB_NO_ANCHOR && anchor_lit != i) continue;
             uint32_t lidx = lit_start + i;
             uint32_t kind = pb_u32(lits_raw, lidx * 48u + 4u);
             if (kind != PB_LIT_POS && anchor_lit == PB_NO_ANCHOR) continue;
             float bc = 0.0f, orows = 0.0f;
-            pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
-                          nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+            pb_price_step(rels_raw, n_rels, cols_raw, n_cols, lits_raw, lidx,
+                          nodes_raw, roots_raw, n_nodes, n_trees,
                           0ull, 1.0f, 0u, m, seed, false, &bc, &orows);
             uint32_t mask = 1u << i;
-            dp_cost[mask] = bc;
-            dp_rows[mask] = orows;
-            dp_vars[mask] = pb_u64(lits_raw, lidx * 48u + 16u);
-            dp_prev[mask] = 0u;
-            dp_last[mask] = (uint16_t)i;
+            F32(scr, PB_SCR_COST + 4u * mask) = bc;
+            F32(scr, PB_SCR_ROWS + 4u * mask) = orows;
+            U64(scr, PB_SCR_VARS + 8u * mask) = pb_u64(lits_raw, lidx * 48u + 16u);
+            U32(scr, PB_SCR_PREV + 4u * mask) = 0u;
+            U32(scr, PB_SCR_LAST + 4u * mask) = i;
         }
         for (uint32_t mask = 1u; mask < states; mask++) {
-            float cur_cost = dp_cost[mask];
+            float cur_cost = F32(scr, PB_SCR_COST + 4u * mask);
             if (cur_cost >= PB_INF * 0.5f) continue;
-            float cur_rows = dp_rows[mask];
-            uint64_t cur_vars = dp_vars[mask];
+            float cur_rows = F32(scr, PB_SCR_ROWS + 4u * mask);
+            uint64_t cur_vars = U64(scr, PB_SCR_VARS + 8u * mask);
             uint32_t step_idx = pb_popcnt32(mask);
             for (uint32_t j = 0u; j < m; j++) {
                 if ((mask & (1u << j)) != 0u) continue;
@@ -914,33 +1201,33 @@ UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
                 uint64_t vmask = pb_u64(lits_raw, lidx * 48u + 16u);
                 if ((kind == PB_LIT_NEG || kind == PB_LIT_FILTER) && (vmask & (~cur_vars)) != 0ull) continue;
                 float sc = 0.0f, nr = 0.0f;
-                pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
-                              nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+                pb_price_step(rels_raw, n_rels, cols_raw, n_cols, lits_raw, lidx,
+                              nodes_raw, roots_raw, n_nodes, n_trees,
                               cur_vars, cur_rows, step_idx, m, seed, true, &sc, &nr);
                 float next_cost = cur_cost + sc;
                 uint32_t next_mask = mask | (1u << j);
-                if (next_cost < dp_cost[next_mask]) {
-                    dp_cost[next_mask] = next_cost;
-                    dp_rows[next_mask] = nr;
-                    dp_vars[next_mask] = cur_vars | ((kind == PB_LIT_POS || kind == PB_LIT_AGG) ? vmask : 0ull);
-                    dp_prev[next_mask] = (uint16_t)mask;
-                    dp_last[next_mask] = (uint16_t)j;
+                if (next_cost < F32(scr, PB_SCR_COST + 4u * next_mask)) {
+                    F32(scr, PB_SCR_COST + 4u * next_mask) = next_cost;
+                    F32(scr, PB_SCR_ROWS + 4u * next_mask) = nr;
+                    U64(scr, PB_SCR_VARS + 8u * next_mask) = cur_vars | ((kind == PB_LIT_POS || kind == PB_LIT_AGG) ? vmask : 0ull);
+                    U32(scr, PB_SCR_PREV + 4u * next_mask) = mask;
+                    U32(scr, PB_SCR_LAST + 4u * next_mask) = j;
                 }
             }
         }
         uint32_t full = states - 1u;
-        if (dp_cost[full] < PB_INF * 0.5f) {
+        if (F32(scr, PB_SCR_COST + 4u * full) < PB_INF * 0.5f) {
             uint32_t cur = full;
-            for (uint32_t p = m; p > 0u; p--) {
-                out_u32[out_u_base + 2u + (p - 1u)] = (uint32_t)dp_last[cur];
-                cur = (uint32_t)dp_prev[cur];
+            for (uint32_t pos = m; pos > 0u; pos--) {
+                U32(out_blk, ob + 8u + 4u * (pos - 1u)) = U32(scr, PB_SCR_LAST + 4u * cur);
+                cur = U32(scr, PB_SCR_PREV + 4u * cur);
             }
-            out_f32[out_f_base + 0u] = dp_cost[full];
-            out_f32[out_f_base + 1u] = dp_rows[full];
+            F32(out_blk, ob + 56u) = F32(scr, PB_SCR_COST + 4u * full);
+            F32(out_blk, ob + 60u) = F32(scr, PB_SCR_ROWS + 4u * full);
         } else {
-            for (uint32_t p = 0u; p < m; p++) out_u32[out_u_base + 2u + p] = p;
-            out_f32[out_f_base + 0u] = PB_INF;
-            out_f32[out_f_base + 1u] = 0.0f;
+            for (uint32_t pos = 0u; pos < m; pos++) U32(out_blk, ob + 8u + 4u * pos) = pos;
+            F32(out_blk, ob + 56u) = PB_INF;
+            F32(out_blk, ob + 60u) = 0.0f;
         }
     } else {
         uint64_t used = 0ull;
@@ -959,8 +1246,8 @@ UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
                 uint64_t vmask = pb_u64(lits_raw, lidx * 48u + 16u);
                 if ((kind == PB_LIT_NEG || kind == PB_LIT_FILTER) && (vmask & (~cur_vars)) != 0ull) continue;
                 float sc = 0.0f, nr = 0.0f;
-                pb_price_step(rels_raw, args.n_rels, cols_raw, args.n_cols, lits_raw, lidx,
-                              nodes_raw, roots, node_vals, args.n_nodes, args.n_trees,
+                pb_price_step(rels_raw, n_rels, cols_raw, n_cols, lits_raw, lidx,
+                              nodes_raw, roots_raw, n_nodes, n_trees,
                               cur_vars, cur_rows, step_idx, m, seed, step_idx > 0u, &sc, &nr);
                 if (sc < best_cost) {
                     best_cost = sc;
@@ -981,48 +1268,221 @@ UKL_DEFINE_KERNEL(plan_batch, plan_batch_ukl,
             }
             cur_rows = best_rows;
             total_cost += best_cost;
-            if (step_idx < PB_MAX_OUT_LITS) out_u32[out_u_base + 2u + step_idx] = best_j;
+            if (step_idx < PB_MAX_OUT_LITS) U32(out_blk, ob + 8u + 4u * step_idx) = best_j;
         }
-        out_u32[out_u_base + 1u] = m < PB_MAX_OUT_LITS ? m : PB_MAX_OUT_LITS;
-        out_f32[out_f_base + 0u] = total_cost;
-        out_f32[out_f_base + 1u] = cur_rows;
+        U32(out_blk, ob + 4u) = m < PB_MAX_OUT_LITS ? m : PB_MAX_OUT_LITS;
+        F32(out_blk, ob + 56u) = total_cost;
+        F32(out_blk, ob + 60u) = cur_rows;
     }
 }
 "#;
 
-#[cfg(feature = "device")]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct PlanBatchArgs {
-    n_rels: u32,
-    n_cols: u32,
-    n_lits: u32,
-    n_rules: u32,
-    n_nodes: u32,
-    n_trees: u32,
-    _pad0: u32,
-    _pad1: u32,
+/// UglyCL program executing `plan_batch` over its 8 block slots.
+pub const PLAN_BATCH_UGLYCL: &str = r#"
+(define (plan-batch rels cols lits rules nodes roots scratch out
+                    n-rels n-cols n-lits n-rules n-nodes n-trees body-at)
+  (plan_batch #:rels rels #:cols cols #:lits lits #:rules rules
+              #:nodes nodes #:roots roots #:scratch scratch #:out out
+              #:n_rels n-rels #:n_cols n-cols #:n_lits n-lits #:n_rules n-rules
+              #:n_nodes n-nodes #:n_trees n-trees #:body_at body-at #:_pad 0))
+"#;
+
+fn make_pod_block<T: Pod>(dir: &mut Directory, slice: &[T]) -> BlockId {
+    let raw = pod_as_bytes(slice);
+    let id = dir.make(kind::SCRATCH, raw.len().max(8));
+    if !raw.is_empty() {
+        let b = dir.block(id).expect("just made");
+        let mut pin = rerail_blocks::region::pin_block(&b, "plan_batch input", true).expect("unused block");
+        let dst = pin.bytes_mut().expect("write pin");
+        dst[BODY_AT..BODY_AT + raw.len()].copy_from_slice(raw);
+    }
+    id
 }
 
-#[cfg(feature = "device")]
-rerail_gpu::pod_struct!(PlanBatchArgs { n_rels, n_cols, n_lits, n_rules, n_nodes, n_trees, _pad0, _pad1 });
+fn plan_batch_case(dir: &mut Directory) -> Case {
+    let mut batch = PlanBatchBlock::new();
+    let r0 = batch.push_rel(PlanRelStat { rel_id: 0, arity: 2, card: 50_000, index_mask: 0b01, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r0, col: 0, ndv: 50_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    batch.push_col(PlanColStat { rel_id: r0, col: 1, ndv: 1_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r1 = batch.push_rel(PlanRelStat { rel_id: 1, arity: 2, card: 50, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r1, col: 0, ndv: 50, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    batch.push_col(PlanColStat { rel_id: r1, col: 1, ndv: 50, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r2 = batch.push_rel(PlanRelStat { rel_id: 2, arity: 2, card: 5_000, index_mask: 0b01, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r2, col: 0, ndv: 500, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    batch.push_col(PlanColStat { rel_id: r2, col: 1, ndv: 500, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let lits = [
+        PlanLitDesc { rel_id: r0, kind: 0, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, 65535, 65535, 65535, 65535, 65535, 65535] },
+        PlanLitDesc { rel_id: r1, kind: 0, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b110, const_mask: 0, arg_vars: [1, 2, 65535, 65535, 65535, 65535, 65535, 65535] },
+        PlanLitDesc { rel_id: r2, kind: 1, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, 65535, 65535, 65535, 65535, 65535, 65535] },
+    ];
+    batch.push_rule(0, true, None, 0, &lits);
+    batch.push_rule(1, false, Some(0), 1, &lits[..2]);
+    let nodes = [FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 0.25 }];
+    let roots = [0u32];
+    let n_rules = batch.rules.len();
+    let slots = vec![
+        make_pod_block(dir, &batch.rels),
+        make_pod_block(dir, &batch.cols),
+        make_pod_block(dir, &batch.lits),
+        make_pod_block(dir, &batch.rules),
+        make_pod_block(dir, &nodes),
+        make_pod_block(dir, &roots),
+        dir.make(kind::SCRATCH, n_rules * PLAN_BATCH_SCRATCH_PER_RULE),
+        dir.make(kind::SCRATCH, 8 + n_rules * PLAN_BATCH_OUT_STRIDE),
+    ];
+    let params = params_bytes(&PlanBatchP {
+        n_rels: batch.rels.len() as u32,
+        n_cols: batch.cols.len() as u32,
+        n_lits: batch.lits.len() as u32,
+        n_rules: n_rules as u32,
+        n_nodes: nodes.len() as u32,
+        n_trees: roots.len() as u32,
+        body_at: BODY_AT as u32,
+        _pad: 0,
+    });
+    Case { slots, params }
+}
 
-/// Compiles `PLAN_BATCH_UKL_SOURCE` (`plan_batch_ukl`) through `rerail_ukl_vec` SSA + verifier + WGSL.
+/// Registration descriptor for `plan_batch` in [`crate::ops::OpsRuntime`].
+pub const PLAN_BATCH_OP: MainOp = MainOp {
+    sig: PLAN_BATCH,
+    ref_name: "plan_batch rust",
+    host_phases: PLAN_BATCH_HOST,
+    ukl_name: "plan_batch ukl",
+    ukl_source: PLAN_BATCH_UKL_SOURCE,
+    ukl_entry: "plan_batch",
+    ukl_cases: &[plan_batch_case],
+};
+
+/// Runs `plan_batch` over `batch` + optional `FlatPredictNode` forest through `rt` (UglyCL program over registered
+/// `plan_batch` operation), reading back only the compact `out` range via `Directory::read_range`.
+pub fn plan_batch_on(
+    rt: &mut OpsRuntime,
+    batch: &PlanBatchBlock,
+    nodes: &[FlatPredictNode],
+    tree_roots: &[u32],
+) -> anyhow::Result<Vec<PlanOrderOut>> {
+    let n_rules = batch.rules.len();
+    if n_rules == 0 {
+        return Ok(Vec::new());
+    }
+    let prog = crate::ops::program(PLAN_BATCH_UGLYCL, "plan-batch")
+        .map_err(|e| anyhow::anyhow!("plan-batch uglycl: {e}"))?;
+
+    let rels_id = make_pod_block(rt.dir_mut(), &batch.rels);
+    let cols_id = make_pod_block(rt.dir_mut(), &batch.cols);
+    let lits_id = make_pod_block(rt.dir_mut(), &batch.lits);
+    let rules_id = make_pod_block(rt.dir_mut(), &batch.rules);
+    let nodes_id = make_pod_block(rt.dir_mut(), nodes);
+    let roots_id = make_pod_block(rt.dir_mut(), tree_roots);
+    let scr_id = rt.dir_mut().make(kind::SCRATCH, n_rules * PLAN_BATCH_SCRATCH_PER_RULE);
+    let out_bytes = 8 + n_rules * PLAN_BATCH_OUT_STRIDE;
+    let out_id = rt.dir_mut().make(kind::SCRATCH, out_bytes);
+
+    let run_res = rt.run_program(
+        &prog,
+        &[
+            ("rels", rels_id),
+            ("cols", cols_id),
+            ("lits", lits_id),
+            ("rules", rules_id),
+            ("nodes", nodes_id),
+            ("roots", roots_id),
+            ("scratch", scr_id),
+            ("out", out_id),
+        ],
+        &[
+            ("n-rels", batch.rels.len() as i64),
+            ("n-cols", batch.cols.len() as i64),
+            ("n-lits", batch.lits.len() as i64),
+            ("n-rules", n_rules as i64),
+            ("n-nodes", nodes.len() as i64),
+            ("n-trees", tree_roots.len() as i64),
+            ("body-at", BODY_AT as i64),
+        ],
+    );
+
+    let decoded = run_res.and_then(|_| {
+        let pin = rt.read_range("plan_batch output", out_id, BODY_AT, out_bytes)?;
+        let raw = pin.bytes();
+        let mut outs = Vec::with_capacity(n_rules);
+        for r in 0..n_rules {
+            let b = 8 + r * PLAN_BATCH_OUT_STRIDE;
+            let rule_id = u32::from_le_bytes(raw[b..b + 4].try_into().unwrap());
+            let lit_count = u32::from_le_bytes(raw[b + 4..b + 8].try_into().unwrap());
+            let mut order = [0u16; MAX_EXACT_DP_LITS];
+            for i in 0..MAX_EXACT_DP_LITS {
+                order[i] = u32::from_le_bytes(raw[b + 8 + 4 * i..b + 12 + 4 * i].try_into().unwrap()) as u16;
+            }
+            let tc = f32::from_bits(u32::from_le_bytes(raw[b + 56..b + 60].try_into().unwrap()));
+            let eo = f32::from_bits(u32::from_le_bytes(raw[b + 60..b + 64].try_into().unwrap()));
+            outs.push(PlanOrderOut {
+                rule_id,
+                lit_count,
+                total_cost: if tc >= 5.0e37f32 { f64::INFINITY } else { f64::from(tc) },
+                est_out: f64::from(eo),
+                order,
+            });
+        }
+        Ok(outs)
+    });
+
+    for id in [out_id, scr_id, roots_id, nodes_id, rules_id, lits_id, cols_id, rels_id] {
+        rt.release(id);
+    }
+    decoded.map_err(|e| anyhow::anyhow!("plan_batch: {e}"))
+}
+
+/// Plans an entire stratum/phase [`PlanBatchBlock`] through the unified [`OpsRuntime`], picking device vs. CPU
+/// execution based on `prefer_device` (when `true`, runs UKL on the active compute device if present, else CPU
+/// reference transparently).
+pub fn plan_batch(
+    batch: &PlanBatchBlock,
+    nodes: &[FlatPredictNode],
+    tree_roots: &[u32],
+    prefer_device: bool,
+) -> anyhow::Result<Vec<PlanOrderOut>> {
+    let mut rt = if prefer_device { OpsRuntime::new() } else { OpsRuntime::cpu() }
+        .map_err(|e| anyhow::anyhow!("OpsRuntime: {e}"))?;
+    plan_batch_on(&mut rt, batch, nodes, tree_roots)
+}
+
+/// Backwards-compatible alias for [`plan_batch`] preferring the active compute device.
+pub fn plan_batch_gpu(
+    batch: &PlanBatchBlock,
+    nodes: &[FlatPredictNode],
+    tree_roots: &[u32],
+) -> anyhow::Result<Vec<PlanOrderOut>> {
+    plan_batch(batch, nodes, tree_roots, true)
+}
+
+/// Compiles `PLAN_BATCH_UKL_SOURCE` (`plan_batch_run`) through `rerail_ukl_vec` SSA + verifier + WGSL.
 #[cfg(feature = "device")]
 pub fn compile_gpu_batch_plan_ssa() -> anyhow::Result<crate::ukl_cone::UklSsaArtifact> {
-    let path = "/<cone>/plan_batch.uglykl";
-    let p = rerail_ukl_vec::preprocess().file(path, PLAN_BATCH_UKL_SOURCE);
-    let program = rerail_ukl_vec::program(&p, path).map_err(|e| anyhow::anyhow!("ukl_vec plan_batch: {e}"))?;
+    compile_delta_op_ssa("plan_batch.uglykl", PLAN_BATCH_UKL_SOURCE, "plan_batch_run")
+}
+
+/// Shared multi-target `ukl_vec` SSA + verifier + WGSL compile helper for `<ukl/delta/op.h>` operations.
+#[cfg(feature = "device")]
+pub(crate) fn compile_delta_op_ssa(
+    filename: &str,
+    source: &str,
+    kernel_name: &str,
+) -> anyhow::Result<crate::ukl_cone::UklSsaArtifact> {
+    let path = format!("/<ops>/{filename}");
+    let full = rerail_delta_exec::ukl::program_text(source, rerail_delta_exec::ukl::GPU_GROUP);
+    let p = rerail_ukl_vec::preprocess().file(&path, full.as_str());
+    let program = rerail_ukl_vec::program(&p, &path).map_err(|e| anyhow::anyhow!("ukl_vec {kernel_name}: {e}"))?;
     let k_idx = program
         .funcs
         .iter()
-        .position(|f| f.kernel && f.name == "plan_batch_ukl")
-        .ok_or_else(|| anyhow::anyhow!("plan_batch_ukl kernel not found"))?;
+        .position(|f| f.kernel && f.name == kernel_name)
+        .ok_or_else(|| anyhow::anyhow!("{kernel_name} kernel not found"))?;
     let vk = rerail_ukl_vec::vector::vectorize(&program, k_idx as u32)
-        .map_err(|e| anyhow::anyhow!("ukl_vec vectorize plan_batch_ukl: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("ukl_vec vectorize {kernel_name}: {e}"))?;
     let names = |id: u32| {
         if id == u32::MAX {
-            "plan_batch_ukl".to_string()
+            kernel_name.to_string()
         } else {
             program.funcs[id as usize].name.clone()
         }
@@ -1030,133 +1490,22 @@ pub fn compile_gpu_batch_plan_ssa() -> anyhow::Result<crate::ukl_cone::UklSsaArt
     let ssa = rerail_ukl_vec::ssa::build(&vk.tape, program.data(), &names, &|id| {
         program.funcs[id as usize].called
     })
-    .map_err(|e| anyhow::anyhow!("ukl_vec ssa plan_batch_ukl: {e}"))?;
+    .map_err(|e| anyhow::anyhow!("ukl_vec ssa {kernel_name}: {e}"))?;
     for f in &ssa.funcs {
         rerail_ukl_vec::ssa::verify(f)
             .map_err(|e| anyhow::anyhow!("ukl_vec ssa verify {}: {e}", f.name))?;
     }
     let ssa_blocks: usize = ssa.funcs.iter().map(|f| f.blocks.len()).sum();
     let ssa_insts: usize = ssa.funcs.iter().map(|f| f.insts.len()).sum();
-    let wp = rerail_ukl_vec::wgsl::preprocess(32).file(path, PLAN_BATCH_UKL_SOURCE);
-    let wgsl_bytes = rerail_ukl_vec::wgsl::kernels(&wp, path, rerail_ukl_vec::wgsl::Options::default())
+    let wp = rerail_ukl_vec::wgsl::preprocess(32).file(&path, full.as_str());
+    let wgsl_bytes = rerail_ukl_vec::wgsl::kernels(&wp, &path, rerail_ukl_vec::wgsl::Options::default())
         .map(|ks| ks.iter().map(|k| k.wgsl.len()).sum())
         .unwrap_or(0);
     Ok(crate::ukl_cone::UklSsaArtifact {
-        kernel_name: "plan_batch_ukl".into(),
+        kernel_name: kernel_name.into(),
         funcs: ssa.funcs.len(),
         ssa_blocks,
         ssa_insts,
         wgsl_bytes,
     })
-}
-
-/// Plans an entire stratum/phase [`PlanBatchBlock`] (with optional trained [`FlatPredictNode`] forest residuals)
-/// in ONE single GPU dispatch (`plan_batch_ukl`, 1 threadgroup per rule) on Metal / CUDA / OpenCL / `RERAIL_GPU=cpu`!
-#[cfg(feature = "device")]
-pub fn plan_batch_gpu(
-    batch: &PlanBatchBlock,
-    nodes: &[FlatPredictNode],
-    tree_roots: &[u32],
-) -> anyhow::Result<Vec<PlanOrderOut>> {
-    use rerail_gpu::device::ComputeQueue;
-    use rerail_gpu::kernels::{alloc, buffer_of, launch, program, read};
-
-    let n_rules = batch.rules.len();
-    if n_rules == 0 {
-        return Ok(Vec::new());
-    }
-    let shared = rerail_gpu::shared::get().ok_or_else(|| anyhow::anyhow!("no compute device available"))?;
-    let prog = program("plan_batch.uglykl", PLAN_BATCH_UKL_SOURCE)
-        .map_err(|e| anyhow::anyhow!("compile plan_batch.uglykl: {e}"))?;
-    let func = prog
-        .function("plan_batch_ukl")
-        .map_err(|e| anyhow::anyhow!("function plan_batch_ukl: {e}"))?;
-
-    fn pod_bytes<T: rerail_blocks::Pod>(slice: &[T]) -> &[u8] {
-        if slice.is_empty() {
-            &[0u8; 4]
-        } else {
-            // SAFETY: `T: Pod` is `#[repr(C)]` with no padding.
-            unsafe { core::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), core::mem::size_of_val(slice)) }
-        }
-    }
-
-    let rels_buf = buffer_of(pod_bytes(&batch.rels)).map_err(|e| anyhow::anyhow!("upload rels: {e}"))?;
-    let cols_buf = buffer_of(pod_bytes(&batch.cols)).map_err(|e| anyhow::anyhow!("upload cols: {e}"))?;
-    let lits_buf = buffer_of(pod_bytes(&batch.lits)).map_err(|e| anyhow::anyhow!("upload lits: {e}"))?;
-    let rules_buf = buffer_of(pod_bytes(&batch.rules)).map_err(|e| anyhow::anyhow!("upload rules: {e}"))?;
-    let nodes_buf = buffer_of(pod_bytes(nodes)).map_err(|e| anyhow::anyhow!("upload nodes: {e}"))?;
-    let roots_slice: &[u32] = if tree_roots.is_empty() { &[0u32] } else { tree_roots };
-    let roots_buf = buffer_of(roots_slice).map_err(|e| anyhow::anyhow!("upload roots: {e}"))?;
-    let node_vals: Vec<f32> = if nodes.is_empty() {
-        vec![0.0f32]
-    } else {
-        nodes.iter().map(|n| n.leaf_value).collect()
-    };
-    let vals_buf = buffer_of(&node_vals).map_err(|e| anyhow::anyhow!("upload node_vals: {e}"))?;
-    let out_u_buf = alloc::<u32>(n_rules * 16).map_err(|e| anyhow::anyhow!("alloc out_u32: {e}"))?;
-    let out_f_buf = alloc::<f32>(n_rules * 2).map_err(|e| anyhow::anyhow!("alloc out_f32: {e}"))?;
-
-    let args = PlanBatchArgs {
-        n_rels: batch.rels.len() as u32,
-        n_cols: batch.cols.len() as u32,
-        n_lits: batch.lits.len() as u32,
-        n_rules: n_rules as u32,
-        n_nodes: nodes.len() as u32,
-        n_trees: tree_roots.len() as u32,
-        _pad0: 0,
-        _pad1: 0,
-    };
-
-    let mut q = ComputeQueue::new(&shared.queue);
-    launch(&q, func)
-        .value("args", &args)
-        .buffer("rels_raw", &rels_buf)
-        .buffer("cols_raw", &cols_buf)
-        .buffer("lits_raw", &lits_buf)
-        .buffer("rules_raw", &rules_buf)
-        .buffer("nodes_raw", &nodes_buf)
-        .buffer("roots", &roots_buf)
-        .buffer("node_vals", &vals_buf)
-        .buffer("out_u32", &out_u_buf)
-        .buffer("out_f32", &out_f_buf)
-        .run(&[n_rules as u64], &[1])
-        .map_err(|e| anyhow::anyhow!("launch plan_batch_ukl: {e}"))?;
-    q.flush()
-        .await_()
-        .map_err(|e| anyhow::anyhow!("await plan_batch_ukl: {e}"))?;
-
-    let raw_u = read::<u32>(&out_u_buf, n_rules * 16);
-    let raw_f = read::<f32>(&out_f_buf, n_rules * 2);
-    let mut outs = Vec::with_capacity(n_rules);
-    for r in 0..n_rules {
-        let ub = r * 16;
-        let fb = r * 2;
-        let mut order = [0u16; MAX_EXACT_DP_LITS];
-        for i in 0..MAX_EXACT_DP_LITS {
-            order[i] = raw_u[ub + 2 + i] as u16;
-        }
-        let tc = raw_f[fb];
-        outs.push(PlanOrderOut {
-            rule_id: raw_u[ub],
-            lit_count: raw_u[ub + 1],
-            total_cost: if tc >= 5.0e37f32 { f64::INFINITY } else { f64::from(tc) },
-            est_out: f64::from(raw_f[fb + 1]),
-            order,
-        });
-    }
-    Ok(outs)
-}
-
-#[cfg(not(feature = "device"))]
-pub fn plan_batch_gpu(
-    batch: &PlanBatchBlock,
-    nodes: &[FlatPredictNode],
-    tree_roots: &[u32],
-) -> anyhow::Result<Vec<PlanOrderOut>> {
-    use rerail_exec::gpu_plan::{StepKey, StepSharedBuckets, eval_flat_forest};
-    Ok(plan_batch_dp(batch, None, |f| {
-        let k = StepKey::from_features(f, StepSharedBuckets { seed: f.seed, steps: f.steps });
-        eval_flat_forest(nodes, tree_roots, &k.0)
-    }))
 }

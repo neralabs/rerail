@@ -441,11 +441,58 @@ pub fn price_atom_step(
 ///    falling back to greedy selection for larger rules.
 /// 3. Places deferred negative/semi/agg atoms as soon as all their variables are bound.
 /// 4. Computes CPU/GPU/Hybrid `PlacementDecision` over the embedded `PlanOpDesc[]` and writes `GpuPlanResult` in-place.
+/// Computes the join-order & placement plan directly in-place over a raw `PlanBlock` byte slice (used by both
+/// `plan_block_cpu` and the unified `cone_plan` operation's Rust reference version).
+pub fn plan_block_bytes(bytes: &mut [u8], hdr_off: usize) -> GpuPlanResult {
+    // SAFETY: `PlanBlock::build` allocates every section 8/64-byte aligned inside the block; bounds are checked
+    // against `bytes.len()`.
+    let hdr_size = core::mem::size_of::<GpuPlanHeader>();
+    assert!(hdr_off + hdr_size <= bytes.len(), "PlanBlock header past block end");
+    let hdr: GpuPlanHeader = unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(hdr_off).cast::<GpuPlanHeader>()) };
+    let rels: &[RelPlanStats] = if hdr.n_rels == 0 {
+        &[]
+    } else {
+        let off = hdr.rels_off as usize;
+        let len = hdr.n_rels as usize;
+        assert!(off + len * core::mem::size_of::<RelPlanStats>() <= bytes.len(), "PlanBlock rels past block end");
+        unsafe { core::slice::from_raw_parts(bytes.as_ptr().add(off).cast::<RelPlanStats>(), len) }
+    };
+    let atoms: &[JoinAtomDesc] = if hdr.n_atoms == 0 {
+        &[]
+    } else {
+        let off = hdr.atoms_off as usize;
+        let len = hdr.n_atoms as usize;
+        assert!(off + len * core::mem::size_of::<JoinAtomDesc>() <= bytes.len(), "PlanBlock atoms past block end");
+        unsafe { core::slice::from_raw_parts(bytes.as_ptr().add(off).cast::<JoinAtomDesc>(), len) }
+    };
+    let ops: &[PlanOpDesc] = if hdr.n_ops == 0 {
+        &[]
+    } else {
+        let off = hdr.ops_off as usize;
+        let len = hdr.n_ops as usize;
+        assert!(off + len * core::mem::size_of::<PlanOpDesc>() <= bytes.len(), "PlanBlock ops past block end");
+        unsafe { core::slice::from_raw_parts(bytes.as_ptr().add(off).cast::<PlanOpDesc>(), len) }
+    };
+    let res = plan_block_parts(hdr, rels, atoms, ops);
+    let res_off = hdr.result_off as usize;
+    assert!(res_off + core::mem::size_of::<GpuPlanResult>() <= bytes.len(), "PlanBlock result past block end");
+    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().add(res_off).cast::<GpuPlanResult>(), res) };
+    res
+}
+
+/// Plans join order + CPU/GPU/Hybrid placement for `pb` on CPU, writing `GpuPlanResult` into `pb` in-place.
 pub fn plan_block_cpu(pb: &PlanBlock) -> GpuPlanResult {
-    let hdr = pb.header();
-    let rels = pb.rels();
-    let atoms = pb.atoms();
-    let ops = pb.ops();
+    let res = plan_block_parts(pb.header(), pb.rels(), pb.atoms(), pb.ops());
+    pb.write_result(res);
+    res
+}
+
+fn plan_block_parts(
+    hdr: GpuPlanHeader,
+    rels: &[RelPlanStats],
+    atoms: &[JoinAtomDesc],
+    ops: &[PlanOpDesc],
+) -> GpuPlanResult {
     let n = atoms.len().min(GPU_PLAN_MAX_ATOMS);
 
     let mut pos_idx = [0usize; GPU_PLAN_MAX_ATOMS];
@@ -599,16 +646,14 @@ pub fn plan_block_cpu(pb: &PlanBlock) -> GpuPlanResult {
         hdr.gpu_available != 0,
         (hdr.gpu_frac_ppm as f32) / 1_000_000.0,
     );
-    let res = GpuPlanResult {
+    GpuPlanResult {
         order,
         n_order: n_order as u32,
         planner_mode,
         est_rows: sim_rows,
         est_join_cost: sim_cost,
         placement,
-    };
-    pb.write_result(res);
-    res
+    }
 }
 
 
@@ -1014,11 +1059,11 @@ pub struct DpScratch {
     last: Vec<u16>,
 }
 
-/// Evaluates step fanout & cost of placing literal `lit` given currently bound variables `bound_vars` and incoming
-/// cardinality `in_rows`. Returns `(step_cost, step_out_rows, features)`.
+/// Evaluates step fanout & cost of placing literal `lit` over raw `rels` and `cols` slices.
 #[inline]
-pub fn price_flat_step(
-    batch: &PlanBatchBlock,
+pub fn price_flat_step_slices(
+    rels: &[PlanRelStat],
+    cols: &[PlanColStat],
     lit: &PlanLitDesc,
     bound_vars: u64,
     in_rows: f64,
@@ -1026,7 +1071,7 @@ pub fn price_flat_step(
     total_steps: u32,
     seed: u32,
 ) -> (f64, f64, StepFeaturesPod) {
-    let rel = batch.rels.get(lit.rel_id as usize).copied().unwrap_or_default();
+    let rel = rels.get(lit.rel_id as usize).copied().unwrap_or_default();
     let card = (rel.card as f64).max(1.0);
     let const_sel = (f64::from(lit.const_sel_ppm) / 1_000_000.0).clamp(1e-6, 1.0);
 
@@ -1048,8 +1093,9 @@ pub fn price_flat_step(
                 bound_cols_mask |= 1u64 << c;
                 bound_count += 1;
             }
-            let cndv = batch
-                .col_stat(lit.rel_id, c as u32)
+            let cndv = cols
+                .iter()
+                .find(|cs| cs.rel_id == lit.rel_id && cs.col == c as u32)
                 .map_or((card.sqrt()).max(1.0), |cs| (cs.ndv as f64).max(1.0));
             if cndv > max_var_ndv {
                 max_var_ndv = cndv;
@@ -1119,24 +1165,52 @@ pub fn price_flat_step(
     (base_cost.max(0.0), out_rows, feat)
 }
 
+/// Evaluates step fanout & cost of placing literal `lit` given currently bound variables `bound_vars` and incoming
+/// cardinality `in_rows`. Returns `(step_cost, step_out_rows, features)`.
+#[inline]
+pub fn price_flat_step(
+    batch: &PlanBatchBlock,
+    lit: &PlanLitDesc,
+    bound_vars: u64,
+    in_rows: f64,
+    step_idx: u32,
+    total_steps: u32,
+    seed: u32,
+) -> (f64, f64, StepFeaturesPod) {
+    price_flat_step_slices(&batch.rels, &batch.cols, lit, bound_vars, in_rows, step_idx, total_steps, seed)
+}
+
 /// Stratum/phase-batched flat-state join-order DP over `PlanBatchBlock` (B2) with optional `StepMemo`-cached residual
 /// fanout correction (C1/C2). Zero `String`s, zero `HashMap`s, zero SQLite, zero per-rule heap churn!
 pub fn plan_batch_dp(
     batch: &PlanBatchBlock,
     memo: Option<&mut StepMemo>,
+    residual_fn: impl FnMut(&StepFeaturesPod) -> f64,
+) -> Vec<PlanOrderOut> {
+    plan_batch_dp_slices(&batch.rels, &batch.cols, &batch.lits, &batch.rules, memo, residual_fn)
+}
+
+/// Flat-state join-order DP directly over raw Pod slices (shared by `plan_batch_dp` and the unified `plan_batch`
+/// operation's Rust reference version).
+pub fn plan_batch_dp_slices(
+    rels: &[PlanRelStat],
+    cols: &[PlanColStat],
+    all_lits: &[PlanLitDesc],
+    rules: &[PlanRuleDesc],
+    memo: Option<&mut StepMemo>,
     mut residual_fn: impl FnMut(&StepFeaturesPod) -> f64,
 ) -> Vec<PlanOrderOut> {
-    let mut out = Vec::with_capacity(batch.rules.len());
+    let mut out = Vec::with_capacity(rules.len());
     let mut scratch = DpScratch::default();
     let mut memo = memo;
 
-    for rule in batch.rules.iter() {
+    for rule in rules.iter() {
         let m = rule.lit_count as usize;
         if m == 0 {
             out.push(PlanOrderOut { rule_id: rule.rule_id, ..Default::default() });
             continue;
         }
-        let lits = &batch.lits[rule.lit_start as usize..(rule.lit_start as usize + m)];
+        let lits = &all_lits[rule.lit_start as usize..(rule.lit_start as usize + m)];
         let shared = StepSharedBuckets { seed: rule.seed, steps: rule.lit_count };
 
         // Helper applying optional bounded log-residual correction through `StepMemo`.
@@ -1170,7 +1244,8 @@ pub fn plan_batch_dp(
                 if lits[i].kind != LIT_POS && rule.anchor_lit == NO_ANCHOR {
                     continue;
                 }
-                let (base_cost, out_rows, _feat) = price_flat_step(batch, &lits[i], 0, 1.0, 0, rule.lit_count, rule.seed);
+                let (base_cost, out_rows, _feat) =
+                    price_flat_step_slices(rels, cols, &lits[i], 0, 1.0, 0, rule.lit_count, rule.seed);
                 let mask = 1usize << i;
                 scratch.cost[mask] = base_cost;
                 scratch.rows[mask] = out_rows;
@@ -1198,7 +1273,7 @@ pub fn plan_batch_dp(
                         continue;
                     }
                     let (base_cost, est_out, feat) =
-                        price_flat_step(batch, lit, cur_vars, cur_rows, step_idx, rule.lit_count, rule.seed);
+                        price_flat_step_slices(rels, cols, lit, cur_vars, cur_rows, step_idx, rule.lit_count, rule.seed);
                     let resid = eval_residual(&feat);
                     let corr_mult = resid.exp();
                     let next_rows = ((est_out + 1.0) * corr_mult - 1.0).max(0.0);
@@ -1266,7 +1341,7 @@ pub fn plan_batch_dp(
                         continue;
                     }
                     let (base_cost, est_out, feat) =
-                        price_flat_step(batch, lit, cur_vars, cur_rows, step_idx as u32, rule.lit_count, rule.seed);
+                        price_flat_step_slices(rels, cols, lit, cur_vars, cur_rows, step_idx as u32, rule.lit_count, rule.seed);
                     let resid = if step_idx == 0 { 0.0 } else { eval_residual(&feat) };
                     let next_rows = ((est_out + 1.0) * resid.exp() - 1.0).max(0.0);
                     let sc = base_cost + next_rows * 0.5;

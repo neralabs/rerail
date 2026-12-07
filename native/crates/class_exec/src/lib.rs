@@ -13,6 +13,7 @@ pub mod aot;
 pub mod gpu;
 pub mod gpu_plan;
 pub mod jit;
+pub mod ops;
 pub mod runner;
 pub mod tape;
 pub mod ukl_cone;

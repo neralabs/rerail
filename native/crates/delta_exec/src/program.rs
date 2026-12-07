@@ -23,7 +23,8 @@ use crate::op::{Across, Found, Independence, Mode, Output, ParamsLayout, Phase, 
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::{BODY_AT, Table};
 use rerail_delta_twins::uglycl::{self as twin, GateP};
-use rerail_uglycl::{Arg, Checked, Launch, Launcher, Layout, Report};
+use rerail_uglycl::{Arg, Checked, Launch, Launcher, Layout};
+pub use rerail_uglycl::Report;
 use rerail_ukl_rows::{Declared, DeclaredRow, DeclaredStruct};
 use std::collections::HashMap;
 
