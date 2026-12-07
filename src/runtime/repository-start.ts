@@ -4,6 +4,7 @@ import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import {
   checkoutAcceptance,
   checkoutStatus,
@@ -17,6 +18,8 @@ import {
   refuseUnacceptedForAgent,
   shownCheckoutStatus,
   spelledCheckout,
+  startEverRecorded,
+  startedRepositoryNames,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -83,6 +86,26 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
   } finally {
     database.$client.close();
   }
+}
+
+/**
+ * Whether nobody ever turned Rerail on or off in the Git checkout at `location`, nor set up its repository
+ * ({@link startEverRecorded}), read without side effects: true where there is no database, or no tables in it, yet.
+ * False outside Git, and where the database cannot be read, so a doubt leaves the person told nothing.
+ */
+export function workspaceNeverStarted(location: RepositoryIdentityLocation, databasePath = defaultRerailDatabasePath()): boolean {
+  if (!location.git) return false;
+  if (!existsSync(databasePath)) return true;
+  return readOnly(databasePath, database => !hasStartTables(database) || !startEverRecorded(database, lookupCheckoutAt(database, location))) ?? false;
+}
+
+/**
+ * Names of the set-up repositories Rerail is on in ({@link startedRepositoryNames}), read like
+ * {@link workspaceStartState}: without side effects, and none before the database or its tables exist.
+ */
+export function startedRepositories(databasePath = defaultRerailDatabasePath()): string[] {
+  if (!existsSync(databasePath)) return [];
+  return readOnly(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []) ?? [];
 }
 
 /** Whether Rerail has recorded a checkout, and the ids of the packs added to its repository, in any folder. */
@@ -416,6 +439,11 @@ function turnOffOneRuleLines(steered: readonly string[]): string[] {
 /**
  * Stop Rerail in the checkout `workspace` is in and the worktrees inside it, or with `repository` in every
  * checkout of its repository. Rules and history are kept. Returns the state before.
+ *
+ * In a Git checkout nobody ever started, stopped or set up Rerail in, the stop is recorded all the same: that is how the
+ * person answers the session-start note saying Rerail is off there, which goes quiet once a stop is on record
+ * ({@link workspaceNeverStarted}). A folder outside Git and the home folder are no repository Rerail would start in, so
+ * there is nothing to stop and nothing is recorded.
  */
 export function stopRerail(workspace: string, io: RepositorySetupIo, options: RepositoryStopOptions = {}): RepositoryStartState {
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
@@ -426,22 +454,29 @@ export function stopRerail(workspace: string, io: RepositorySetupIo, options: Re
   const startCommand = io.lane === "terminal" ? "rerail start" : `${sigil}rerail-start`;
   const database = openRerailDatabase(databasePath);
   let previous: RepositoryStartState;
+  let neverStarted: boolean;
   let steered: readonly string[];
   try {
     const known = lookupCheckout(database, workspace);
     previous = stateOf(checkoutStatus(database, known));
-    if (known === undefined) {
+    if (known === undefined && !stopRecordable(workspace)) {
       io.say(`○ Rerail has not been started in ${name}, so there is nothing to stop. Start it with ${startCommand}.`);
       return previous;
     }
+    neverStarted = !startEverRecorded(database, known);
     const by = cliRecordedBy();
     const checkout = recordCheckout(database, workspace, by);
     refuseUnacceptedForAgent(database, checkout, by);
     setStarted(database, checkout, false, wholeRepository);
     const session = options.session;
-    steered = session?.sessionId === undefined ? [] : sessionSteeredRules({ database, log: options.log ?? process.stderr }, session.host, session.sessionId);
+    steered = neverStarted || session?.sessionId === undefined ? [] : sessionSteeredRules({ database, log: options.log ?? process.stderr }, session.host, session.sessionId);
   } finally {
     database.$client.close();
+  }
+  if (neverStarted) {
+    // Nothing ran here, so there is no daemon or steered rule to speak of: only that the note is answered.
+    io.say(`○ Rerail stays off in ${name} and won't mention it again. Start it with ${startCommand}.`);
+    return previous;
   }
   io.say([
     `○ Rerail is stopped in ${name}. No rules run here, and nothing is logged.`,
@@ -452,4 +487,14 @@ export function stopRerail(workspace: string, io: RepositorySetupIo, options: Re
     ...(io.lane === "agent" ? ["", ...turnOffOneRuleLines(steered)] : []),
   ].join("\n"));
   return previous;
+}
+
+/**
+ * Whether a stop in `workspace`, which Rerail knows no repository of, is recorded: in a Git checkout, yes, but not in
+ * the home folder, which set-up refuses as a repository, nor in a folder outside Git, where the session-start note never
+ * shows either.
+ */
+function stopRecordable(workspace: string): boolean {
+  const location = repositoryIdentityLocation(workspace);
+  return location.git && !isHomeFolder(location.workspaceRoot);
 }
