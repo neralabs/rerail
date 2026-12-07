@@ -2,7 +2,7 @@
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `findingsRuleId` to fetch that rule's violations in range.
  */
-import { data, ui, rangeActivity, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { data, ui, rangeActivity, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
 
 /**
@@ -21,11 +21,6 @@ export const outcomesOf = id => outcomesIn(rangeActivity()[id]);
 /** One activity entry's outcomes (`outcomesOf`), zeros for none or one not measured. */
 function outcomesIn(a) {
   return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 } : violationOutcomes(a);
-}
-
-/** Rule `id`'s distinct violations in the range that `outcome` counts (`outcomesOf`); every one for "all". */
-export function inRange(id, outcome = "all") {
-  return outcomesOf(id)[outcome];
 }
 
 /**
@@ -108,7 +103,7 @@ const sessionsSinceInstall = () => data.activityAllSessions;
 export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
   const everLogged = (sessionsSinceInstall()?.withViolations ?? 0) > 0
-    || Object.values(data.activityAll)
+    || Object.values(sinceFor() === 0 ? data.activity : data.activityAll)
       .some(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0));
   if (everLogged) return { kind: "nothingInRange" };
   if (![...data.rules.values()].some(stored => stored.enabled)) return { kind: "noRules" };

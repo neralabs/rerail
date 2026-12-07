@@ -357,7 +357,6 @@ declare module "*/ui/history-model.js" {
   export function historyOrigin(id: string): string;
   export function rankedRules(outcome?: Outcome, activity?: Record<string, unknown>): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
-  export function inRange(id: string, outcome?: Outcome): number;
   export function unattributedOf(id: string): number;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
