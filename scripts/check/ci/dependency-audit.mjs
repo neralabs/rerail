@@ -8,7 +8,8 @@
 // base does not have: one the pull request's own lockfile change brings. A finding the base has too, an advisory
 // published against what main already holds, is printed as a warning on every pull request and fails main's own run,
 // where its fix belongs; it does not fail pull requests that did not cause it. A finding is a package and an advisory,
-// whatever the version: a pull request that moves a package between two versions an advisory covers adds nothing new.
+// whatever the version or the path to it: a pull request that moves a package between two versions an advisory covers,
+// or reaches it through another dependent, adds nothing new.
 // An audit that cannot run (the registry or the advisory database unreachable, a lockfile it cannot read) fails, base
 // or head: then nothing says what is new.
 //
@@ -26,17 +27,20 @@ import { fileURLToPath } from "node:url";
 const NPM_SEVERITIES = new Set(["moderate", "high", "critical"]);
 
 /**
- * The findings of `npm audit --json` (`{ key, text }`, `key` naming the package and the advisory): each package at a
- * failing severity, once for each advisory against it, or for each dependency of it that brings one.
+ * The findings of `npm audit --json` (`{ key, text }`, `key` naming the package and the advisory): each advisory at a
+ * failing severity, against the package it is reported on. A package's own severity is its worst advisory's, so each
+ * advisory is judged by its own. The packages npm lists as depending on a vulnerable one are paths to its advisory, not
+ * findings: the vulnerable package carries the advisory itself.
  */
 export function npmFindings(report) {
   if (report.error !== undefined) throw new Error(`npm audit did not run: ${report.error.summary ?? JSON.stringify(report.error)}`);
   const findings = [];
   for (const [name, entry] of Object.entries(report.vulnerabilities ?? {})) {
-    if (!NPM_SEVERITIES.has(entry.severity)) continue;
     for (const via of entry.via ?? []) {
-      if (typeof via === "string") findings.push({ key: `npm ${name} via ${via}`, text: `npm: ${name} (${entry.severity}) through ${via}` });
-      else findings.push({ key: `npm ${name} ${via.url ?? via.source}`, text: `npm: ${name} (${via.severity ?? entry.severity}) ${via.title ?? ""} ${via.url ?? ""}`.trim() });
+      if (typeof via === "string") continue;
+      const severity = via.severity ?? entry.severity;
+      if (!NPM_SEVERITIES.has(severity)) continue;
+      findings.push({ key: `npm ${name} ${via.url ?? via.source}`, text: `npm: ${name} (${severity}) ${via.title ?? ""} ${via.url ?? ""}`.trim() });
     }
   }
   return findings;
@@ -68,11 +72,14 @@ function report(command, args, cwd) {
   }
 }
 
-/** Every finding of the lockfiles in `dir` (package.json, package-lock.json and Cargo.lock there). */
-function audit(dir) {
+/**
+ * Every finding of the lockfiles in `dir` (package.json, package-lock.json and Cargo.lock there). Without `fetch`,
+ * cargo-audit reads the advisory database an earlier audit fetched rather than fetching it again.
+ */
+function audit(dir, { fetch = true } = {}) {
   return [
     ...npmFindings(report("npm", ["audit", "--json", "--omit=dev", "--audit-level=moderate"], dir)),
-    ...cargoFindings(report("cargo-audit", ["audit", "--json", "--file", join(dir, "Cargo.lock")], dir)),
+    ...cargoFindings(report("cargo-audit", ["audit", "--json", ...(fetch ? [] : ["--no-fetch"]), "--file", join(dir, "Cargo.lock")], dir)),
   ];
 }
 
@@ -95,7 +102,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   if (base !== undefined) {
     const dir = checkedOut(root, base);
     try {
-      failing = newFindings(head, audit(dir));
+      // The base reads the advisory database head's audit just fetched: both lockfiles against the same revision of it.
+      failing = newFindings(head, audit(dir, { fetch: false }));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

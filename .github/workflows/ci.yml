@@ -174,7 +174,8 @@ jobs:
   # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
   # installs the pinned toolchain here. A pull request fails only on a finding its base does not have: an advisory
   # published against what main already holds is a warning on each pull request and fails main's own run, where its
-  # fix belongs, not every open branch until it lands (#1480). A push to main or a manual run fails on every finding.
+  # fix belongs, not every open branch until it lands (#1480). A Dependabot branch's dispatched run is compared with
+  # main, as its pull request's; a push to main or another manual run fails on every finding.
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04
@@ -197,10 +198,24 @@ jobs:
         with:
           tool: cargo-audit
 
+      # A pull request's base is its merge commit's first parent. A Dependabot branch's dispatched run
+      # (dependabot-automerge.yml) is its pull request's too, so it is compared with main; any other run, a push to main
+      # or a manual one, fails on every finding.
       - name: npm audit and cargo audit
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: node scripts/check/ci/dependency-audit.mjs ${BASE:+"$BASE"}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          TOKEN: ${{ github.token }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          elif [ "$EVENT" = workflow_dispatch ] && [[ "$REF" == refs/heads/dependabot/* ]]; then
+            auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+            git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin main
+            base=FETCH_HEAD
+          fi
+          node scripts/check/ci/dependency-audit.mjs ${base:+"$base"}
 
   # Which inputs a pull request changes, so it skips the jobs that read none of them (the note at the top). Each output
   # is a filter's answer on a pull request, and 'true' for every other event, for a pull request of 3000 files or more
@@ -1998,7 +2013,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # build.rs refuses the Unicode names table's LFS pointer.
+      # build.rs refuses the Unicode names table's LFS pointer, and the check loads the embedding model
+      # (model/model.safetensors) on a binary hit too.
       - uses: ./.github/actions/lfs
 
       - id: engine
@@ -2025,6 +2041,7 @@ jobs:
         uses: ./.github/actions/rust-compile-cache
         with:
           name: translations-engine
+          ref: ${{ env.WARM_REF }}
 
       - uses: ./.github/actions/node-deps
         with:
@@ -2044,7 +2061,7 @@ jobs:
 
       # Straight after the build, so a later step's failure keeps it.
       - name: Save the compile cache for later runs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'
+        if: env.SAVE_WARM == 'true' && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}

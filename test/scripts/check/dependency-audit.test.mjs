@@ -29,13 +29,33 @@ describe("the dependency audit", () => {
     expect(newFindings(added, []).length).toBe(2);
   });
 
-  it("reads npm's findings at moderate and up, each advisory and each dependency that brings one, and no lower", () => {
+  it("reads npm's findings as the advisories at moderate and up, on the packages they are reported against", () => {
     const findings = npmFindings(npmReport({
       minimatch: { severity: "high", via: [{ source: 1, url: "https://github.com/advisories/GHSA-1", title: "ReDoS", severity: "high" }] },
       "@scope/agent": { severity: "high", via: ["minimatch"] },
       "quiet-lib": { severity: "low", via: [{ source: 2, url: "https://github.com/advisories/GHSA-2", title: "minor", severity: "low" }] },
     }));
-    expect(findings.map(finding => finding.key)).toEqual(["npm minimatch https://github.com/advisories/GHSA-1", "npm @scope/agent via minimatch"]);
+    expect(findings.map(finding => finding.key)).toEqual(["npm minimatch https://github.com/advisories/GHSA-1"]);
+  });
+
+  it("judges each npm advisory by its own severity, not by its package's worst one", () => {
+    const findings = npmFindings(npmReport({
+      tar: {
+        severity: "high",
+        via: [
+          { source: 3, url: "https://github.com/advisories/GHSA-3", title: "path traversal", severity: "high" },
+          { source: 4, url: "https://github.com/advisories/GHSA-4", title: "minor", severity: "low" },
+        ],
+      },
+    }));
+    expect(findings.map(finding => finding.key)).toEqual(["npm tar https://github.com/advisories/GHSA-3"]);
+  });
+
+  it("does not fail a pull request that only reaches a vulnerable npm package its base holds through another dependent", () => {
+    const advisory = { source: 1, url: "https://github.com/advisories/GHSA-1", title: "ReDoS", severity: "high" };
+    const head = npmFindings(npmReport({ minimatch: { severity: "high", via: [advisory] }, newparent: { severity: "high", via: ["minimatch"] } }));
+    const base = npmFindings(npmReport({ minimatch: { severity: "high", via: [advisory] }, oldparent: { severity: "high", via: ["minimatch"] } }));
+    expect(newFindings(head, base)).toEqual([]);
   });
 
   it("refuses a report that says the audit did not run, which would otherwise read as no findings", () => {
