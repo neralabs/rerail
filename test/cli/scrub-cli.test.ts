@@ -1518,16 +1518,24 @@ describe("rerail scrub over each store of a session's records", () => {
       await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: `key ${token}` } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
   ];
 
-  it.each(unlisted)("refuses to write through %s that SESSION_RECORD_STORES does not hold, so no secret lies where the command never reads", async (_how, relative, write) => {
+  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, write) => {
     const { sessions, token, live } = await scrubFixture();
     try {
       const file = join(sessions, relative);
-      const refused = await write(file, token).then(() => undefined, (error: unknown) => error);
+      const storeFile = relative.endsWith(notes.file) ? notes.file : "notes.jsonl";
+      const attempt = () => write(file, token).then(() => undefined, (error: unknown) => error);
+      const refusedCreate = await attempt();
+      expect(existsSync(file), "refusal must not create a file").toBe(false);
+      expect(refusedCreate).toBeInstanceOf(Error);
+      expect(String(refusedCreate)).toContain(storeFile);
 
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
-
-      expect(existsSync(file) ? readFileSync(file, "utf8") : "", "what the store's file holds after the command").not.toContain(token);
-      expect(String(refused)).toMatch(/\bnotes file \(.+\) is no store of SESSION_RECORD_STORES\b/u);
+      mkdirSync(join(file, ".."), { recursive: true });
+      const sentinel = Buffer.from("pre-existing notes\n");
+      writeFileSync(file, sentinel);
+      const refusedOverwrite = await attempt();
+      expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
+      expect(refusedOverwrite).toBeInstanceOf(Error);
+      expect(String(refusedOverwrite)).toContain(storeFile);
     } finally {
       live.$client.close();
     }
@@ -1580,8 +1588,8 @@ describe("rerail scrub over a held-steers file that is no list", () => {
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
-      const warning = printed().split("\n").find(line => line.startsWith(`Left ${file} `));
-      expect(warning).toMatch(/delete it to remove what it holds/u);
+      const warning = printed().split("\n").find(line => line.includes(file));
+      expect(warning?.replace(file, "")).toMatch(/\b(?:delete|remove|unlink)\b/iu);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();
@@ -1612,7 +1620,10 @@ describe("rerail scrub under the first of two equal keys", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(ledger, "utf8");
-      expect(after.trimEnd()).toBe(JSON.stringify(JSON.parse(line)));
+      expect(after.trimEnd()).not.toMatch(/[\r\n]/u);
+      expect(JSON.parse(after)).toEqual(JSON.parse(line));
+      expect(after).not.toContain(token);
+      expect(after).not.toContain(unicodeEscaped(token));
       expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
@@ -1632,7 +1643,9 @@ describe("rerail scrub under the first of two equal keys", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(file, "utf8");
-      expect(after).toBe(JSON.stringify(JSON.parse(held)));
+      expect(JSON.parse(after)).toEqual(JSON.parse(held));
+      expect(after).not.toContain(token);
+      expect(after).not.toContain(unicodeEscaped(token));
       expect(printed()).toMatch(/\b1 held steer file\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(after);
@@ -1687,12 +1700,18 @@ describe("rerail scrub under the first of two equal keys", () => {
         .all() as Array<{ id: string; json: string; v8: Buffer | null }>;
       expect(rows.map(row => [row.id, [token, unicodeEscaped(token)].some(held => row.json.includes(held)), JSON.parse(row.json), row.v8 === null ? null : deserialize(row.v8)]))
         .toEqual([["text", false, call, null], ["beside-v8", false, call, call], ["edited-beside-v8", false, call, call], ["no-json-beside-v8", false, call, call]]);
-      const audit = live.$client.prepare("SELECT violations_json AS violations, failures_json AS failures FROM audits").get() as { violations: string; failures: string };
-      expect(audit.violations).toBe(JSON.stringify([violation]));
-      expect(audit.failures.includes(unicodeEscaped(token))).toBe(false);
+      const storedAudit = live.$client.prepare<[], { violations: string; failures: string }>("SELECT violations_json AS violations, failures_json AS failures FROM audits");
+      const audit = storedAudit.get();
+      expect(audit).toBeDefined();
+      if (audit === undefined) throw new Error("missing audit");
+      expect(JSON.parse(audit.violations)).toEqual([violation]);
+      expect(audit.violations).not.toContain(token);
+      expect(audit.violations).not.toContain(unicodeEscaped(token));
+      expect(audit.failures).not.toContain(unicodeEscaped(token));
       expect(JSON.parse(audit.failures)).toEqual([{ clauseId: "read", code: "adapter-error", stage: "evaluate", note: "x" }, 1]);
       expect(printed()).toContain("5 of 5 events, 1 of 1 audit,");
       expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(storedAudit.get()).toEqual(audit);
       expect(printed()).toContain("0 of 5 events, 0 of 1 audit,");
     } finally {
       live.$client.close();

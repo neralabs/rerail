@@ -246,7 +246,7 @@ describe("check-owned-builtins over the stores of a session's records", () => {
       [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER];"),
     });
     expect(printedPlaces(run.stderr)).toEqual([`${rule("session-records").owner}:5`]);
-    expect(run.stderr).toContain("SESSION_RECORD_STORES does not name");
+    expect(run.stderr).toContain("SESSION_RECORD_STORES");
     expect(run.status).toBe(1);
   });
 

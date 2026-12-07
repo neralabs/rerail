@@ -623,24 +623,25 @@ describe("hook host durable state", () => {
     const titled: AdapterDelivery = { ...delivery("plain"), rules: [{ ...rule, [added]: `key ${secret}` }], conflict, [added]: `key ${secret}` };
     const marker = `[redacted:gitlab-token:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`;
     const stored = JSON.parse(JSON.stringify(titled).replaceAll(secret, marker)) as AdapterDelivery;
-    const asTheScrubWrites = async () => {
+    const asTheScrubWrites = async (expected: readonly AdapterDelivery[]) => {
       const text = await readFile(path, "utf8");
       expect(text).not.toContain(secret);
-      // Each text is written, scrubbed: none is dropped.
-      expect(JSON.parse(text)).toContainEqual(expect.objectContaining(stored));
       const held: unknown = JSON.parse(text);
+      expect(held).toEqual(expected);
       expect(HELD_STEERS.form(held)).toBe(held);
     };
+    const late = { ...stored, late: true };
+    const plain = delivery("plain");
 
     await holdStopSteers(path, [titled]);
-    await asTheScrubWrites();
+    await asTheScrubWrites([late]);
     await persistPending(path, [titled]);
-    await asTheScrubWrites();
-    await replacePending(path, [titled, delivery("plain")]);
-    await asTheScrubWrites();
-    // An event that carries no steer holds them all again.
-    await routeDeliveries(path, "PostToolUse", [titled], {});
-    await asTheScrubWrites();
+    await asTheScrubWrites([late, stored]);
+    await replacePending(path, [titled, plain]);
+    await asTheScrubWrites([stored, plain]);
+    const next = { ...titled, content: "from PostToolUse" };
+    expect(await routeDeliveries(path, "PostToolUse", [next], {})).toEqual([]);
+    await asTheScrubWrites([stored, plain, { ...stored, content: next.content }]);
   });
 
   // A file a hand edit left holding no list, or no JSON, is the scrub's to name or walk (test/cli/scrub-cli.test.ts).

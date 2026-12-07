@@ -3,7 +3,8 @@
 // node:fs/promises is spied on so the test can make the rename fail.
 import { createHash } from "node:crypto";
 import {
-  close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, openSync, readdirSync, readFileSync, statSync, type BigIntStats,
+  close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
+  readdirSync, readFileSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
 } from "node:fs";
 import { type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,31 +35,17 @@ function fileSnapshot(fd: number, folder: string): readonly [id: string, text: s
   return path === undefined ? undefined : [id, readFileSync(path, "utf8")];
 }
 
-/** Resolves once no file operation of this process is in flight: a step a writer took meanwhile has landed. */
-async function fileOperationsSettled(): Promise<void> {
-  for (let turn = 0; process.getActiveResourcesInfo().some(name => name.startsWith("FSReq")); turn += 1) {
-    if (turn === 100_000) throw new Error("a file operation stayed in flight");
-    await new Promise(resolve => setImmediate(resolve));
-  }
-}
-
 /** Takes the bytes a snapshot read as on the disk, unless its file is at the published path by then. */
 type Credit = (snapshot: ReturnType<typeof fileSnapshot>) => void;
 
-/**
- * `fsync`, `fdatasync` and their synchronous forms: each covers the bytes its file held when it was asked for, and is
- * credited once it has completed and no other file operation is in flight, so a writer that put the file at its
- * path without waiting for the sync has it there by then.
- */
+/** Credit the bytes each sync covers when that operation completes. Unrelated file operations do not matter. */
 function watchFileSyncs(actual: typeof import("node:fs"), folder: string, credit: Credit): void {
   for (const [mocked, real] of [[fsync, actual.fsync], [fdatasync, actual.fdatasync]] as const) {
     vi.mocked(mocked).mockImplementation((fd, done) => {
       const snapshot = fileSnapshot(fd, folder);
       real(fd, error => {
-        void fileOperationsSettled().then(() => {
-          if (!error) credit(snapshot);
-          done(error);
-        }, (stuck: Error) => done(stuck));
+        if (!error) credit(snapshot);
+        done(error);
       });
     });
   }
@@ -78,7 +65,6 @@ function watchHandleSyncs(prototype: Pick<FileHandle, "sync" | "datasync">, fold
     vi.spyOn(prototype, method).mockImplementation(async function (this: FileHandle) {
       const snapshot = fileSnapshot(this.fd, folder);
       await real.call(this);
-      await fileOperationsSettled();
       credit(snapshot);
     });
   }
@@ -93,16 +79,34 @@ function writesThrough(flags: unknown): boolean {
   return typeof flags === "number" && (flags & (O_SYNC | O_DSYNC)) !== 0;
 }
 
-/**
- * Files opened with O_SYNC or O_DSYNC (`open` of node:fs/promises, `openSync`): every write through such a descriptor
- * is on the disk once it completes, so the bytes its file holds as it closes are credited once it has closed.
- */
+type OpenDone = (error: NodeJS.ErrnoException | null, fd: number) => void;
+
+function watchCallbackOpens(realOpen: typeof openCallback, through: Set<number>): void {
+  vi.mocked(openCallback).mockImplementation((...args:
+    | [PathLike, OpenDone]
+    | [PathLike, OpenMode | undefined, OpenDone]
+    | [PathLike, OpenMode | undefined, Mode | undefined | null, OpenDone]
+  ) => {
+    if (args.length === 2) return realOpen(...args);
+    const [path, flags] = args;
+    const done = args.length === 3 ? args[2] : args[3];
+    const opened: OpenDone = (error, fd) => {
+      if (error === null && writesThrough(flags)) through.add(fd);
+      done(error, fd);
+    };
+    if (args.length === 3) realOpen(path, flags, opened);
+    else realOpen(path, flags, args[2], opened);
+  });
+}
+
+/** Credit a write-through descriptor's bytes when it closes. Its completed writes are already on disk. */
 function watchWriteThroughOpens(
   folder: string,
   credit: Credit,
   actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
 ): void {
   const through = new Set<number>();
+  watchCallbackOpens(actual.fs.open, through);
   const closing = (fd: number): (() => void) => {
     const snapshot = through.delete(fd) ? fileSnapshot(fd, folder) : undefined;
     return () => credit(snapshot);
@@ -165,7 +169,7 @@ async function watchDurableBytes(probe: string, folder: string, published: strin
 const roots: string[] = [];
 afterEach(async () => {
   for (const mocked of [rename, open]) vi.mocked(mocked).mockReset();
-  for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
+  for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
