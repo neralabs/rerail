@@ -266,7 +266,7 @@ fn reserve_prot_none_aligned(lead: usize, interior: usize, trail: usize, align: 
     Ok(base_addr as *mut u8)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn compute_guards(mapped_len: usize, opts: VmOptions) -> io::Result<(usize, usize, usize)> {
     let gpage = guard_page_size();
     let want_huge = opts.huge_pages != HugePages::Off && mapped_len >= HUGE_PAGE;
@@ -325,10 +325,10 @@ pub fn reserve_guarded(len: usize, opts: VmOptions) -> io::Result<VmMapping> {
     }
     #[cfg(windows)]
     {
-        let _ = opts;
-        let base = crate::windows::anon(mapped_len)?;
+        let (lead, trail, _align) = compute_guards(mapped_len, opts)?;
+        let base = crate::windows::anon_guarded(mapped_len, lead, trail)?;
         RESERVED.fetch_add(mapped_len, Relaxed);
-        Ok(VmMapping { base, len: mapped_len, mapped_len, guard_before: 0, guard_after: 0, is_file: false })
+        Ok(VmMapping { base, len: mapped_len, mapped_len, guard_before: lead, guard_after: trail, is_file: false })
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -431,7 +431,7 @@ pub unsafe fn release_guarded(m: VmMapping) {
         if m.is_file {
             crate::windows::unmap_view(m.base);
         } else {
-            crate::windows::release(m.base);
+            crate::windows::release_guarded(m.base, m.guard_before);
         }
     }
     #[cfg(not(any(unix, windows)))]

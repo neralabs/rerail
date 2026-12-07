@@ -1017,6 +1017,119 @@ fn device_reads_survive_post_load_tape_mutation() {
     }
 }
 
+/// Deterministic GPU pseudo-fuzzer across all 5 tape formats (`17p`, `17l`, `17lp`, `16`, `16z`) plus
+/// adversarial `TapeView` field mutations (stride mismatch, 32-bit/64-bit wraparound offsets).
+/// Runs tightly bounded dispatches on real Metal / CUDA GPUs to verify zero hangs, faults, or OOB reads.
+#[test]
+fn device_gpu_fuzz_mutated_tapes_and_corrupt_views() {
+    if rerail_gpu::shared::get().is_none() {
+        eprintln!("no GPU device: skipping device_gpu_fuzz_mutated_tapes_and_corrupt_views");
+        return;
+    }
+    use rerail_clif::view::cache;
+    use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
+
+    let shared = rerail_gpu::shared::get().expect("a GPU device");
+    let program = rerail_gpu::kernels::program("tape_harden_reads.uglykl", GPU_HARDENING_KERNEL)
+        .unwrap_or_else(|e| panic!("compile GPU_HARDENING_KERNEL: {e}"));
+    let fix = make_fixture(96);
+
+    let mut rng = 0x517cc1b727220a95u64;
+    let mut next_u64 = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+
+    let formats: [(&str, &[u8], &TapeView); 5] = [
+        ("f17p", &fix.f17p_bytes, &fix.f17p_view),
+        ("f17l", &fix.f17l_bytes, &fix.f17l_view),
+        ("f17lp", &fix.f17_bytes, &fix.f17_view),
+        ("f16", &fix.f16_bytes, &fix.f16_view),
+        ("f16z", &fix.f16z_bytes, &fix.f16z_view),
+    ];
+
+    for (fmt, base_bytes, base_view) in formats {
+        for round in 0..8usize {
+            let mut bytes = base_bytes.to_vec();
+            let mut view = *base_view;
+            // Apply deterministic post-load mutations to the mapped tape bytes.
+            for _ in 0..24 {
+                let len = bytes.len();
+                let at = (next_u64() as usize) % len;
+                match (next_u64() & 3) as u8 {
+                    0 => bytes[at] ^= (next_u64() as u8) | 1,
+                    1 => {
+                        let span = ((next_u64() as usize) & 15).min(len - at);
+                        bytes[at..at + span].fill(0xff);
+                    }
+                    2 => {
+                        let span = ((next_u64() as usize) & 15).min(len - at);
+                        bytes[at..at + span].fill(0x00);
+                    }
+                    _ => {
+                        if at + 4 <= len {
+                            let extremes = [0u32, 1, 255, 0x7fff_ffff, 0x8000_0000, 0xffff_fff8, u32::MAX];
+                            let w = extremes[(next_u64() as usize) % extremes.len()];
+                            bytes[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            // On rounds 6..8, also fuzz `TapeView` fields (stride mismatch, overflowing side/columns).
+            if round == 6 && view.format == 17 {
+                view.stride = 19; // > GROUP_NO_PLACES (15)
+                view.columns[1] = 0xFFFF_FFF8; // pre-check u32 wrap vector
+            } else if round == 7 {
+                view.side[0] = u32::MAX;
+                view.lines = u32::MAX - 8;
+            }
+
+            let cache_at = if view.format == rerail_clif::view::F16Z_FORMAT {
+                let blocks = view.nodes.div_ceil(rerail_clif::view::F16Z_BLOCK).max(1);
+                let spec = cache::Spec::new(3, blocks + 2, view.columns[3].max(4096) as usize);
+                let at = bytes.len().next_multiple_of(64);
+                bytes.resize(at + spec.bytes(), 0);
+                spec.init(&mut bytes[at..]).unwrap();
+                view.columns[3] = spec.entry_bytes() as u32;
+                view.columns[4] = 1;
+                at as u32
+            } else {
+                bytes.resize(bytes.len().next_multiple_of(8) + 8, 0);
+                0u32
+            };
+
+            let n = view.nodes;
+            let view_words: [u32; 35] = unsafe { std::mem::transmute(view) };
+            let tape_buf = buffer_of(&bytes).unwrap();
+            let view_buf = buffer_of(&view_words).unwrap();
+            let out_buf = alloc::<u32>(n as usize * 14).unwrap();
+            let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+            let started = Instant::now();
+            launch(&q, program.function("t_harden_reads").unwrap())
+                .value("args", &HardenArgs { n, cache: cache_at })
+                .buffer("tape", &tape_buf)
+                .buffer("view", &view_buf)
+                .buffer("out", &out_buf)
+                .run(&[(n as usize).div_ceil(64) as u64], &[64])
+                .unwrap_or_else(|e| panic!("{fmt}/round-{round}: GPU launch failed: {e}"));
+            q.flush().await_().unwrap_or_else(|e| panic!("{fmt}/round-{round}: GPU await failed: {e}"));
+            let elapsed = started.elapsed();
+            assert!(elapsed.as_secs_f64() < 2.0, "{fmt}/round-{round}: GPU launch took {elapsed:?} (hang/quadratic)");
+            let out: Vec<u32> = read(&out_buf, n as usize * 14);
+            for i in 0..n {
+                let o = &out[i as usize * 14..][..14];
+                let (eo, s, e, p, fc) = (o[1], o[3], o[4], o[5], o[7]);
+                assert!(eo > i && eo <= n, "{fmt}/round-{round}: GPU end_of({i}) = {eo} (nodes={n})");
+                assert!(s <= e && e <= view.source_len, "{fmt}/round-{round}: GPU span({i}) = {s}..{e} > {}", view.source_len);
+                assert!(p == NONE || p < n, "{fmt}/round-{round}: GPU parent({i}) = {p} >= {n}");
+                assert!(fc == NONE || fc < n, "{fmt}/round-{round}: GPU first_child({i}) = {fc} >= {n}");
+            }
+        }
+    }
+}
+
 /// White-box regression tests for concrete address-generation integer overflow / wraparound vectors
 /// across Rust `rerail-reads`, CLIF JIT, and generated vectorized `lanes.rs`, wrapped in `PROT_NONE` guard pages.
 #[test]

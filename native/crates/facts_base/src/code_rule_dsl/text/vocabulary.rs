@@ -136,8 +136,14 @@ fn kept_groups() -> std::sync::Arc<Vocabularies> {
     crate::code_rule_dsl::logic::profile::shared::<Vocabularies>()
 }
 
+/// Maximum cached serialized DFA byte size we will copy into aligned words (64 MiB).
+const MAX_CACHED_DFA_BYTES: usize = 64 << 20;
+
 /// A DFA read back from the bytes `to_bytes_native_endian` made; `None` when they no longer read.
 fn read_dfa(bytes: &[u8]) -> Option<Dfa> {
+    if bytes.is_empty() || bytes.len() > MAX_CACHED_DFA_BYTES {
+        return None;
+    }
     // `from_bytes` wants the words aligned: copied into a word buffer first.
     let mut words = vec![0u32; bytes.len().div_ceil(4)];
     let view: &mut [u8] = bytemuck_bytes(&mut words);
@@ -478,4 +484,18 @@ pub fn fill(store: &dyn FactStore, lang: u32, lowered: &[Arc<Lowered>]) -> Store
         out.insert(lowered.key.clone(), terms);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_dfa_rejects_empty_corrupt_and_oversized_buffers() {
+        assert!(read_dfa(&[]).is_none());
+        assert!(read_dfa(&[0xff; 64]).is_none());
+        // Oversized slice beyond MAX_CACHED_DFA_BYTES must return None without allocating a huge word buffer.
+        let big = vec![0u8; MAX_CACHED_DFA_BYTES + 4];
+        assert!(read_dfa(&big).is_none());
+    }
 }

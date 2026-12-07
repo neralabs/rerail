@@ -20,10 +20,13 @@ const SHARED_WRITE: u32 = 0o022;
 #[cfg(unix)]
 const SHARED_FOLDER: u32 = 0o033;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn refused(path: &Path, what: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: {what} (a mapped file and its folder are the user's alone: decision 0574)", path.display()))
 }
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 #[cfg(unix)]
 fn euid() -> u32 {
@@ -48,7 +51,19 @@ pub fn check_folder(dir: &Path) -> io::Result<()> {
             return Err(refused(dir, format!("a folder of mode {:o}: group or world may write or search it (chmod 700)", m.mode() & 0o7777)));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let m = std::fs::symlink_metadata(dir)?;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused(dir, "a reparse point / junction is not allowed".into()));
+        }
+        if !m.is_dir() {
+            return Err(refused(dir, "not a folder".into()));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = dir;
     Ok(())
 }
@@ -90,19 +105,44 @@ pub fn check_file(f: &File, path: &Path, frozen: bool) -> io::Result<()> {
             f.set_permissions(std::fs::Permissions::from_mode(mode & !0o222))?;
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let sm = std::fs::symlink_metadata(path)?;
+        if sm.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused(path, "a symlink or reparse point is not allowed".into()));
+        }
+        let m = f.metadata()?;
+        if !m.is_file() {
+            return Err(refused(path, "not a regular file".into()));
+        }
+        if frozen && !m.permissions().readonly() {
+            let mut perms = m.permissions();
+            perms.set_readonly(true);
+            f.set_permissions(perms)?;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = (f, path, frozen);
     Ok(())
 }
 
-/// Marks the file `f` frozen: read-only (`0400`).
+/// Marks the file `f` frozen: read-only (`0400` on Unix; read-only attribute on Windows).
 pub fn mark_frozen(f: &File) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         f.set_permissions(std::fs::Permissions::from_mode(0o400))?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let mut perms = f.metadata()?.permissions();
+        if !perms.readonly() {
+            perms.set_readonly(true);
+            f.set_permissions(perms)?;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = f;
     Ok(())
 }
@@ -135,6 +175,20 @@ pub fn open_write(path: &Path, create: bool, truncate: bool) -> io::Result<File>
             && m.mode() & SHARED_WRITE == 0
         {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Ok(m) = std::fs::symlink_metadata(path) {
+            if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(refused(path, "a symlink or reparse point is not allowed".into()));
+            }
+            if m.is_file() && m.permissions().readonly() {
+                let mut perms = m.permissions();
+                perms.set_readonly(false);
+                std::fs::set_permissions(path, perms)?;
+            }
         }
     }
     let mut o = OpenOptions::new();

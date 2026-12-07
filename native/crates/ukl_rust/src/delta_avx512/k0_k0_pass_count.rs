@@ -23,12 +23,12 @@ pub unsafe fn k0_pass_count_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "k0_pass_count: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 100352);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 101888);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (11, 3328, 8, true), (12, 3584, 8, true), (13, 3840, 8, true), (14, 4096, 8, true), (15, 4352, 8, true), (16, 4608, 8, true), (17, 4864, 8, true), (18, 5120, 8, true), (20, 5632, 8, true), (23, 6400, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		idaa3c93594c7b869(cx);
+		i43de16c1b8766d18(cx);
 	}
 }

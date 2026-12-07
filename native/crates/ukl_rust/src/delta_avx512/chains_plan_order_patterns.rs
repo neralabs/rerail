@@ -27,8 +27,8 @@ pub unsafe fn plan_order_patterns_w16(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(3, 768, 24, true), (4, 1536, 8, false), (10, 3072, 8, false), (11, 3328, 8, false), (12, 3584, 8, false), (20, 5632, 8, false), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true), (3, 768, 24, true), (5, 1792, 8, false), (20, 5632, 8, true), (21, 5888, 8, true), (22, 6144, 8, true), (25, 6912, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i77614c95656b4190(cx);
+		i1e94c44d7fbea13d(cx);
 	}
 }

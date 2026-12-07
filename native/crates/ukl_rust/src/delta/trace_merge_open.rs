@@ -24,12 +24,12 @@ pub unsafe fn merge_open_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "merge_open: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 139264);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 169984);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (7, 2304, 8, false), (8, 2560, 8, true), (9, 2816, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, false), (24, 6656, 8, true), (26, 7168, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true), (1, 256, 8, true), (5, 1792, 8, true), (6, 2048, 8, true), (8, 2560, 8, true), (9, 2816, 8, true), (10, 3072, 8, true), (20, 5632, 8, false), (23, 6400, 8, false), (24, 6656, 8, true), (25, 6912, 8, true), (26, 7168, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i8399fe5acdf62828(cx);
+		i31c320fd3a41e9d6(cx);
 	}
 }

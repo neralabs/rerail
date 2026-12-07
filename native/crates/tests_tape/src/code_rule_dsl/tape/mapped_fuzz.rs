@@ -990,8 +990,9 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
                     }));
                 }
             }
-            // 10. SQLite container segment (`segment_positions`) and ANE constant (`RRBITS01` on macOS)
+            // 10. SQLite container segment (`segment_positions`), `RERAILB1` binary request, and ANE constant (`RRBITS01` on macOS)
             let _ = crate::content_store::segment_positions(bytes);
+            let _ = rerail_workspace::code_rule_dsl::workspace::ingest::decode_buffer_request(bytes);
             #[cfg(target_os = "macos")]
             {
                 let _ = rerail_accel::ane::package::read_constant::<Vec<u64>>(bytes);

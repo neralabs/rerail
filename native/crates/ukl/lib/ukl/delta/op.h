@@ -2,6 +2,9 @@
 // blocks, and a block's words, read and written where they lie. The layouts are the twins' (`<ukl/delta/layout.h>`,
 // generated from them). Included first by every `delta_exec/ukl/*.uglykl`.
 #pragma once
+#ifndef RERAIL_TRUST_MAPPED
+#define RERAIL_TRUST_MAPPED 0
+#endif
 #include <ukl/clif.h>
 #include <ukl/blocks.h>
 #include <ukl/group.h>

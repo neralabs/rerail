@@ -120,21 +120,35 @@ fn runs(base: *mut u8, len: usize, mut f: impl FnMut(usize, usize, bool)) {
 
 /// `len` bytes of address space reading zero, committed as they are touched (module doc).
 pub fn anon(len: usize) -> io::Result<*mut u8> {
+    anon_guarded(len, 0, 0)
+}
+
+/// `len` bytes of address space reading zero, surrounded by `lead` leading and `trail` trailing
+/// uncommitted `PAGE_NOACCESS` guard bytes. Because only `[base, base + len)` is registered with
+/// the vectored exception handler (`REGIONS`), any read or write into the leading or trailing guard
+/// bands raises an unhandled access violation instead of committing pages.
+pub fn anon_guarded(len: usize, lead: usize, trail: usize) -> io::Result<*mut u8> {
     HANDLER.call_once(|| {
         // SAFETY: a handler for the process's life, first in the chain: a reservation's fault is ours alone.
         let h = unsafe { AddVectoredExceptionHandler(1, on_fault) };
         assert!(!h.is_null(), "AddVectoredExceptionHandler");
     });
+    let total = lead
+        .checked_add(len)
+        .and_then(|n| n.checked_add(trail))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Windows guarded reservation size overflow"))?;
     // SAFETY: a new region the system chooses; nothing is passed in.
-    let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS) };
-    if p.is_null() {
+    let outer = unsafe { VirtualAlloc(std::ptr::null(), total, MEM_RESERVE, PAGE_NOACCESS) };
+    if outer.is_null() {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `lead` lies inside the freshly reserved `[outer, outer + total)` span.
+    let base = unsafe { (outer as *mut u8).add(lead) };
     let mut regions = REGIONS.write().unwrap_or_else(|e| e.into_inner());
-    let start = p as usize;
+    let start = base as usize;
     let k = regions.partition_point(|r| r.start < start);
     regions.insert(k, Region { start, end: start + len, frozen: AtomicBool::new(false) });
-    Ok(p.cast())
+    Ok(base)
 }
 
 /// Commits every page of `[base, base + len)` (of a reservation `anon` made) not yet committed, as the region's
@@ -225,14 +239,19 @@ pub fn read_only(base: *mut u8, len: usize) -> io::Result<()> {
 
 /// Gives back a region `anon` made.
 pub fn release(base: *mut u8) {
+    release_guarded(base, 0);
+}
+
+/// Gives back a region `anon_guarded` made (with `lead` bytes of leading guard).
+pub fn release_guarded(base: *mut u8, lead: usize) {
     {
         let mut regions = REGIONS.write().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = regions.iter().position(|r| r.start == base as usize) {
             regions.remove(k);
         }
     }
-    // SAFETY: the caller's own region, which nothing reads after.
-    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+    // SAFETY: `base - lead` is the allocation base returned by `VirtualAlloc(..., MEM_RESERVE, ...)`.
+    unsafe { VirtualFree(base.sub(lead).cast(), 0, MEM_RELEASE) };
 }
 
 /// Unmaps a view `map_file` made.

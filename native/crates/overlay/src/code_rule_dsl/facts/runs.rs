@@ -152,7 +152,12 @@ impl Run {
         if key == 0 || key > arity || arity > 1024 {
             return Err(invalid("bad key or arity"));
         }
+        const MAX_RUN_BYTES: usize = 256 << 20;
         let total_bytes = rows.checked_mul(4).ok_or_else(|| invalid("rows overflow"))?;
+        let all_bytes = total_bytes.checked_mul(arity).ok_or_else(|| invalid("run byte size overflow"))?;
+        if all_bytes > MAX_RUN_BYTES {
+            return Err(invalid("run byte size exceeds 256 MiB ceiling"));
+        }
         let mut columns = Vec::with_capacity(arity);
         let mut chunk = [0u8; 4096];
         for _ in 0..arity {
@@ -167,6 +172,18 @@ impl Run {
                 rem -= take;
             }
             columns.push(col);
+        }
+        for r in 1..rows {
+            let mut ordered = std::cmp::Ordering::Equal;
+            for c in 0..key {
+                ordered = columns[c][r - 1].cmp(&columns[c][r]);
+                if ordered != std::cmp::Ordering::Equal {
+                    break;
+                }
+            }
+            if ordered == std::cmp::Ordering::Greater {
+                return Err(invalid("rows not sorted on key columns"));
+            }
         }
         Ok(Run { relation, key, rows, columns: columns.into() })
     }

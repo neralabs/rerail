@@ -23,12 +23,12 @@ pub unsafe fn order_seal_items_w16(argv: *const *const u8, l: &Launch) {
 	assert!(n == 16, "order_seal_items: a group of one SIMD group (16 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 92672);
+	let frames: *mut u8 = scratch(n.div_ceil(16) as usize * 0 + 93184);
 	for c in 0..n.div_ceil(16) as usize {
 		let lid0 = (c * 16) as u32;
 		let fp = frames;
 		fill(fp, argv, &[(20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true), (28, 7680, 4, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i943a58d48a242b87(cx);
+		i6d1d584add9ba241(cx);
 	}
 }
