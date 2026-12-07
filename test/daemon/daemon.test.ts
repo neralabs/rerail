@@ -592,7 +592,8 @@ describe("Rerail daemon", () => {
     expect(declined).toEqual({ violations: 0, notes: [] });
     expect(compact.context?.session?.audit).toEqual({
       workspaceRoot: root, scope: "repository", mode: "log", status: "failed", violationCount: 1, failureCount: 148,
-      unlistedFailureCount: 140, blindFileCount: 2, gapCount: 5, outOfWorkRuleCount: 1, fileWorkStoppedRuleCount: 1,
+      unlistedFailureCount: 140, blindFileCount: 2, gapCount: 5, outOfWorkRuleCount: 1, fileWorkStoppedRuleCount: 1, outOfBudgetRuleCount: 0,
+      onlyFailure: null,
     });
     for (const mismatch of [{ host: "claude-code" }, { repository: tmpdir() }, { sessionId: "missing" }]) {
       const wrong = new URLSearchParams({ repository: root, host: "omp", sessionId: "large-run", ...mismatch });
