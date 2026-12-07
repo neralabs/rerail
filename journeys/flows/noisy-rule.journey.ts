@@ -5,9 +5,9 @@
  *
  * - its switch turns it off: the session's very next write that breaks it records nothing, and turned on again, the
  *   next write that breaks it steers;
- * - known bug #731: set-up's tips say to change a rule's mode in the dashboard, and the sheet offers no control that
- *   does, so a person cannot set the rule to Log there (and back to Steer). The sheet shows the mode read-only and hands
- *   the change to the coding agent ("Edit with coding agent").
+ * - its Steer · Log only choice, which set-up's tips send a person to, sets it to Log only: the session's next write
+ *   that breaks it is recorded as logged and steers nothing, and set to Steer again, the next write steers (#731; from
+ *   `FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD`, where an older sheet shows the mode read-only).
  *
  * The dashboard offers no control that limits a rule to a folder either, and nothing documents one: a rule's scope
  * is changed by the coding agent (`/rerail-create`, "Scope"). That step of the noisy-rule situation is left to the
@@ -16,17 +16,16 @@
  * Every write that breaks the first rule also breaks the second, which stays on: its steer and finding show that the
  * write was checked, so a missing finding of the first rule means it was off, not that the check had not run.
  */
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
@@ -67,12 +66,14 @@ describe("turning a noisy rule down from the dashboard", () => {
 
   /**
    * The session's next write: a new file that breaks both rules. Answers the steer for it in the write's turn, what
-   * the turn's hooks said, and the rules of the findings it recorded, logged or steered.
+   * the turn's hooks said, and the rules of the findings it recorded, logged or steered. Recorded as `step`'s tool call
+   * when given: the Log only test is not a step of the review.
    */
-  const breakBoth = async (step: StepContext): Promise<{ steer: Steer | undefined; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
+  const breakBoth = async (step?: StepContext): Promise<{ steer: Steer | undefined; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
     const before = new Set((await findings()).map((each) => each.id));
     const file = `src/noisy${++writes}.ts`;
-    const turn = await step.agentCall(open(), () => open().write(file, `${NOISY.marker}();\n${STEADY.marker}();\n`));
+    const write = () => open().write(file, `${NOISY.marker}();\n${STEADY.marker}();\n`);
+    const turn = await (step === undefined ? write() : step.agentCall(open(), write));
     await auditSettled(api(), SESSION_ID);
     const recorded = (await findings()).filter((each) => !before.has(each.id)).map(({ ruleId, logged }) => ({ ruleId, logged })).sort((a, b) => a.ruleId.localeCompare(b.ruleId));
     return { steer: steerFor(file, turn), output: turn.output, recorded };
@@ -163,18 +164,22 @@ describe("turning a noisy rule down from the dashboard", () => {
     }
   }, STEP_TIMEOUT_MS);
 
-  knownBug(731, "set-up's tips say to change a rule's mode in the dashboard, and its sheet offers no control that sets it to Log", async (bug) => {
-    const tips = setupDoneScreen(installed());
+  it("set to Log only with its Steer · Log only choice, only logs at the next write; set to Steer again, steers at the next (#731)", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD)) context.skip(`${core}'s rule sheet shows a rule's mode read-only; its Steer · Log only choice is from ${FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD}`);
     const dashboard = await openSheet(true);
     try {
-      const sheet = dashboard.page.locator("#panel");
-      // The sheet has drawn the rule's mode: it runs in Steer.
-      await expectPage(sheet.locator(".enf .enftag")).toHaveText("Steer", { timeout: DRAW_TIMEOUT_MS });
-      const tipSendsToDashboard = /Change a rule.s mode in the dashboard/u.test(tips);
-      const logControls = await enabledControlsNamed(dashboard.page, /^\s*Log\b/u);
-      bug.expectFixed(() => {
-        if (tipSendsToDashboard) expect(logControls, "controls in the rule's sheet that set it to Log, as set-up's tips promise").toBeGreaterThan(0);
-      });
+      const { page } = dashboard;
+      await chooseMode(page, "Log only", /is Log only: Rerail records its violations/u);
+      const logged = await breakBoth();
+      expect(logged.recorded, "the findings of the write after the rule was set to Log only").toEqual([{ ruleId: NOISY.id, logged: true }, { ruleId: STEADY.id, logged: false }]);
+      expect(logged.output, "the steer of the write after the rule was set to Log only").not.toContain(NOISY.id);
+
+      await chooseMode(page, "Steer", /steers: Rerail tells your coding agent/u);
+      const steered = await breakBoth();
+      expect(steered.steer, steered.output).toBeDefined();
+      expect(steered.output, "the steer of the write after the rule was set to Steer again").toContain(NOISY.id);
+      expect(steered.recorded, "the findings of the write after the rule was set to Steer again").toEqual([{ ruleId: NOISY.id, logged: false }, { ruleId: STEADY.id, logged: false }]);
     } finally {
       await dashboard.close();
     }
@@ -193,23 +198,13 @@ async function flipSwitch(page: Page, to: "true" | "false", toast: RegExp): Prom
   await expectPage(page.locator("#toast")).toContainText(toast);
 }
 
-/** How many enabled buttons, radios or options in the rule's sheet have an accessible name matching `name`. */
-async function enabledControlsNamed(page: Page, name: RegExp): Promise<number> {
-  const sheet = page.locator("#panel");
-  let count = 0;
-  for (const role of ["button", "radio", "option", "menuitemradio", "tab"] as const) {
-    for (const control of await sheet.getByRole(role, { name }).all()) {
-      if ((await control.isEnabled()) && (await control.getAttribute("aria-disabled")) !== "true") count++;
-    }
-  }
-  return count;
-}
-
-/** The screen set-up's last step printed, with its tips, as `setUpRerail` kept it under `<root>/artifacts`. */
-function setupDoneScreen(sandbox: Sandbox): string {
-  const artifacts = join(sandbox.root, "artifacts");
-  const steps = readdirSync(artifacts).filter((name) => /^setup-\d+\.json$/u.test(name)).map((name) => JSON.parse(readFileSync(join(artifacts, name), "utf8")) as { step: string; screen: string });
-  const done = steps.find((step) => step.step === "done");
-  if (done === undefined) throw new Error(`set-up's steps under ${artifacts} hold no done step`);
-  return done.screen;
+/** Presses the sheet's `label` mode choice and waits for the dashboard's write to be answered, the choice to read pressed and the toast. */
+async function chooseMode(page: Page, label: "Steer" | "Log only", toast: RegExp): Promise<void> {
+  const choice = page.locator("#panel .modechoice").getByRole("button", { name: label, exact: true });
+  const saved = page.waitForResponse((response) => response.url().includes("/api/repository/settings") && response.request().method() === "PUT");
+  await choice.click();
+  const response = await saved;
+  expect(response.ok(), `the dashboard's write answered ${response.status()}: ${await response.text()}`).toBe(true);
+  await expectPage(choice).toHaveAttribute("aria-pressed", "true");
+  await expectPage(page.locator("#toast")).toContainText(toast);
 }

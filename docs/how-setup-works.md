@@ -147,8 +147,9 @@ agents already connected, to bring the new version's commands and skills.
 
 </details>
 
-**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. In a
-terminal it then opens the browser; run by a coding agent (`--relay`, `--json`), it shows the link alone.
+**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. The run
+that starts the repository then has Rerail's daemon open the dashboard, in a terminal and when a coding agent runs it
+(`--relay`, `--json`); the link set-up shows is the plain one.
 
 <details>
 <summary>What the summary shows</summary>
@@ -161,8 +162,11 @@ terminal it then opens the browser; run by a coding agent (`--relay`, `--json`),
 - With no agent found, it says so, names the supported ones, and says to rerun `rerail setup` once one is installed.
 - The daemon is the active install's and serves every repository; one from another version or port is replaced
   (`--port` picks the port).
-- In a terminal the browser opens unless `BROWSER=none`, the session is over SSH, or Linux has no display. A coding
-  agent's run opens none: it may run where no one watches the screen, or in a sandbox.
+- The daemon mints the link's one-time code and hands the link to its own opener, so it reaches neither set-up's
+  output nor a program set-up's environment chose, and the browser it connects is remembered across daemon restarts;
+  in Orca it opens as a tab in the Orca window, as `/rerail-manage` does. Set-up asks it to open nothing over SSH or
+  under `BROWSER=none`; whether a display or an opener is there is the daemon's to say. Where no browser opened, the
+  summary says to run `rerail manage` in a terminal.
 
 </details>
 
@@ -494,11 +498,12 @@ rerail install --remove --delete-data  # the same, deleting the database, backup
 In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
 running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
 that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
-port the old one had first, so the link still points at it unless another program took that port; each start has a
-new access capability, so a browser that opens it after that restart is asked to run `rerail manage` first. Where no
-daemon runs, `rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says,
-in place of the link, that the daemon is not running and how to start it, as a session's start does. Where no daemon
-could be had for another reason, it shows the link with the reason after it.
+port the old one had first, so the link still points at it unless another program took that port. Each start has a
+new access capability; a browser the daemon opened the dashboard in on that port before gets it by itself, and any
+other is asked to run `rerail manage` first. Where no daemon runs, `rerail start` starts the active version's, unless
+`RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the link, that the daemon is not running and how to
+start it, as a session's start does. Where no daemon could be had for another reason, it shows the link with the
+reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.
@@ -508,9 +513,8 @@ installing or rebuilding to load them.
 
 The commands are `/rerail`, `/rerail-manage`, `/rerail-create`, `/rerail-start`, `/rerail-stop`, `/rerail-update`,
 `/rerail-uninstall`, `/rerail-help`, `/rerail-show-me` and `/rerail-bug-report` (`$rerail`, `$rerail-manage`, and so
-on in Codex). In Claude Code, Cursor and Codex, `/rerail-manage` has the daemon open the dashboard; in OMP and
-Pi, Rerail's extension opens it itself. Either opens it as a tab in the Orca window when running under Orca, else in the
-system browser.
+on in Codex). In every coding agent `/rerail-manage` has the daemon open the dashboard (in OMP and Pi, Rerail's
+extension asks it): as a tab in the Orca window when running under Orca, else in the system browser.
 
 After activating a version, `rerail update` runs that version's `rerail install --refresh`: each connected agent gets
 its commands, skills and hooks and loses retired ones; an agent never connected is left alone. Generated command

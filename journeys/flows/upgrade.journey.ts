@@ -32,7 +32,7 @@ import { FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS, FIRST_CORE_WITH_ENGINE_PACKA
 import { CORE_PACKAGE, resolveCandidateSet, resolveLatestSet, type CandidateSet } from "../support/candidate-set.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, enginePackagesHeld, setUpRerail } from "../support/install.js";
-import { unfiledBug } from "../support/known-bugs.js";
+import { knownBug } from "../support/known-bugs.js";
 import { listenerPids } from "../support/port-listeners.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -356,11 +356,11 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     await assertNothingAsksForApproval(installed(), "upgrade-after", context);
   }, UPDATE_TIMEOUT_MS);
 
-  // TODO: knownBug(<issue>) once filed. 0.1.4's updater runs `npm install @neralabs/rerail@<candidate>` with optional
-  // dependencies, and npm 11 installs every engine package core's shrinkwrap lists, nested under core, whatever their
-  // `os` and `cpu`; a plain `npm install` of 0.2.2 does the same.
+  // 0.1.4's updater runs `npm install @neralabs/rerail@<candidate>` with optional dependencies, and npm 11 installs
+  // every engine package core's shrinkwrap lists, nested under core, whatever their `os` and `cpu`; a plain
+  // `npm install` of 0.2.2 does the same.
   if (start.core !== undefined && updaterPredatesEnginePackages(start.core)) {
-    unfiledBug(`the update from ${start.core} installs only this machine's engine package, not every system's (about 750 MB)`, async (bug) => {
+    knownBug(1483, `the update from ${start.core} installs only this machine's engine package, not every system's (about 750 MB)`, async (bug) => {
       const engines = enginePackagesHeld(installed(), candidate.core);
       // The update installed the candidate with this machine's engine package, which the test above ran on.
       expect(engines.own, "this machine's engine package").toHaveLength(1);

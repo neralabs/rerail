@@ -341,24 +341,31 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       return attachRetry.attach(ctx);
     };
 
-    // The sessions that showed the person Rerail is off where they started (`noteOffHere`), so each shows it once.
+    // The sessions whose start already asked whether Rerail is off there (`noteOffHere`), so each asks, and shows it, once.
     const offHereNoted = new Set<string>();
     /**
      * Tells the person, once per session, that Rerail is off in the repository the session started in and how to turn
      * it on, where Rerail was never started there (`offHereNoteFor`). Without it a session there shows no sign of
      * Rerail, which records nothing, though the person installed it to run there. It is a notification rather than the
-     * footer, which a repository Rerail is off in leaves empty (#298); a later turn or a re-initialisation of the same
-     * session does not repeat it. Nothing waits for the check, which on Bun runs the CLI: a failed one says nothing, and
-     * one that answers after OMP moved on to another session leaves it to that session's own start.
+     * footer, which a repository Rerail is off in leaves empty (#298). An answer holds for the session, note or not, a
+     * database that could not be read included (it answers no note), so a later turn or a re-initialisation of it (a
+     * branch, a tree move, a switch back) neither repeats the note nor checks again, which on Bun would run the CLI each
+     * time. Nothing waits for the check: only one whose run failed, or that answered after OMP moved on to another
+     * session, is asked again at that session's next start.
      */
     const noteOffHere = (ctx: ExtensionContext, databasePath: string | undefined): void => {
       const sessionId = ctx.sessionManager.getSessionId();
       if (offHereNoted.has(sessionId)) return;
       offHereNoted.add(sessionId);
-      void offHereNoteFor(ctx.cwd, databasePath).catch(() => undefined).then(note => {
+      void offHereNoteFor(ctx.cwd, databasePath).then(note => {
         const current = currentContext;
-        if (note !== undefined && current?.sessionManager.getSessionId() === sessionId && current.cwd === ctx.cwd) current.ui.notify(note, "info");
-        else offHereNoted.delete(sessionId);
+        if (current?.sessionManager.getSessionId() !== sessionId || current.cwd !== ctx.cwd) {
+          offHereNoted.delete(sessionId);
+          return;
+        }
+        if (note !== undefined) current.ui.notify(note, "info");
+      }).catch(() => {
+        offHereNoted.delete(sessionId);
       });
     };
 

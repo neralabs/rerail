@@ -337,7 +337,8 @@ const KNOWN_BUG_TITLE = /^known bug(?: #(\d+)|, not filed yet): (.*)$/u;
 /** A colour or style sequence of a terminal; GitHub's runners get vitest's coloured output in the log. */
 const TERMINAL_STYLE = /\u001b\[[0-9;]*m/gu;
 
-const firstLine = (text) => String(text).split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
+/** The first line of `text` that is not blank; a lone carriage return ends a line too, as it does for GitHub's Markdown. */
+const firstLine = (text) => String(text).split(/\r\n|\r|\n/u).find((line) => line.trim() !== "")?.trim() ?? "";
 /** A table cell's text: one line, with no pipe to end the cell early. */
 const cell = (text) => text.replaceAll("|", "\\|");
 /** A failure's row of the summary's table; a failure of no one journey or test leaves those cells empty. */

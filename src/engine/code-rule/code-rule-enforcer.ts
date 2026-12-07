@@ -208,8 +208,11 @@ const storedEditSchema = z.object({
 type Evaluation = z.infer<typeof evaluationSchema>;
 type WorkspaceResult = z.infer<typeof workspaceResultSchema>;
 type WorkspaceFile = { language: CodeRuleSourceLanguage; path: string; source: string } & SourceFileFacts;
-/** What `#applyRequest` sends the engine: the files to apply and the paths removed. */
-type ApplyRequest = { files: WorkspaceFile[]; removed: string[]; deferGlobal?: boolean; quiet?: boolean };
+/**
+ * What `#applyRequest` sends the engine: the files to apply and the paths removed. `carryReplaced`, with `deferGlobal`,
+ * has the next request that does not defer answer for this one's paths too (`#applyRequest`).
+ */
+type ApplyRequest = { files: WorkspaceFile[]; removed: string[]; deferGlobal?: boolean; quiet?: boolean; carryReplaced?: boolean };
 type StoredEdit = {
   edit?: CodeRuleEdit;
   spool?: string;
@@ -518,6 +521,24 @@ function withReplacedPaths(previous: Evaluation, applied: Evaluation, replaced: 
       ...applied.failures,
     ],
   };
+}
+/**
+ * `files` in the order they came, cut after `AUDIT_BATCH_FILES` files or once a request holds `AUDIT_CHUNK_BYTES` (so a
+ * request holds under 1 MiB and one more file), as an audit's walk cuts its batches; one empty request where there is
+ * no file.
+ */
+function boundedChunks(files: readonly WorkspaceFile[]): WorkspaceFile[][] {
+  const chunks: WorkspaceFile[][] = [[]];
+  let bytes = 0;
+  for (const file of files) {
+    if (chunks.at(-1)!.length >= AUDIT_BATCH_FILES || bytes >= AUDIT_CHUNK_BYTES) {
+      chunks.push([]);
+      bytes = 0;
+    }
+    chunks.at(-1)!.push(file);
+    bytes += Buffer.byteLength(file.source);
+  }
+  return chunks;
 }
 function failure(
   clauseId: string,
@@ -1588,7 +1609,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /**
    * What of `entry` and the `log` edits `ahead` of it is checked next. Where no rule of the lane reads other files,
    * `entry` alone, before them: its findings do not depend on theirs. Where one does (`crossFile`), all of them in one
-   * engine call (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
+   * apply (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
    * one apply, not one per edit.
    */
   #takenWith(entry: [string, StoredEdit], ahead: [string, StoredEdit][]): [string, StoredEdit][] {
@@ -1596,7 +1617,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
-   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one engine call. What throws for
+   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one apply. What throws for
    * one edit (its text's load, reading or publishing its findings) fails that edit alone (`#failEdit`), as `#check`
    * fails its one edit, and the others go on; what throws for all (their apply, a workspace gone) fails each edit not
    * finished yet.
@@ -1648,7 +1669,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await this.#finishAllTogether(prepared.workspace, loaded);
   }
 
-  /** Applies `loaded` in one engine call, then reads each edit's findings: the last, the one that may steer, first. */
+  /** Applies `loaded` in one apply, then reads each edit's findings: the last, the one that may steer, first. */
   async #finishAllTogether(workspace: NativeCodeRuleDslWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
     for (const [path] of loaded) this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
@@ -2474,7 +2495,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
-   * One apply of what `#apply` sends for each of `edits`, in one engine call: each text with its facts, the deletions
+   * One apply (`#applyRequest`) of what `#apply` sends for each of `edits`: each text with its facts, the deletions
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
@@ -2586,12 +2607,39 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return enclosing?.dependencies.includes("next") ? enclosing.folder : folder;
   }
 
+  /**
+   * Applies `request` in requests of at most `AUDIT_BATCH_FILES` files, cut once a request holds `AUDIT_CHUNK_BYTES`
+   * (so under 1 MiB and one more file), as an audit's walk cuts its batches: no request nears the engine's 40 MiB
+   * limit, however many sources an edit check sends. The earlier requests defer the global rules and answer nothing
+   * (`quiet`); the engine carries the paths they replaced (`carryReplaced`) to the next request that does not defer,
+   * here the last, `request`'s own, so its answer covers every source of the apply, global findings included. A
+   * request that fails after an earlier one applied leaves the workspace part-applied: it is given up and rebuilt
+   * from the applied edits (`#giveUpOn`).
+   */
   async #applyRequest(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest): Promise<Evaluation> {
+    const chunks = boundedChunks(request.files);
+    const last = chunks.pop()!;
+    let applied = 0;
+    try {
+      for (const [index, files] of chunks.entries()) {
+        await this.#applyRetried(workspace, { files, removed: index === 0 ? request.removed : [], deferGlobal: true, quiet: true, carryReplaced: true });
+        applied += 1;
+      }
+      const final: ApplyRequest = { ...request, files: last, removed: applied === 0 ? request.removed : [] };
+      return this.#recordApplied(workspace, final, await this.#applyRetried(workspace, final));
+    } catch (error) {
+      if (applied > 0) this.#giveUpOn(workspace);
+      throw error;
+    }
+  }
+
+  /** One apply of `request` at the workspace's next revision, retried while another apply holds the engine's slot. */
+  async #applyRetried(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest): Promise<WorkspaceResult> {
     const revision = await this.#nextRevision(workspace);
     let backoff = 2;
     while (!this.#closing) {
       try {
-        return this.#recordApplied(workspace, request, await this.#applyOnce(workspace, revision, request));
+        return await this.#applyOnce(workspace, revision, request);
       } catch (error) {
         if (!isWorkspaceBusy(error)) throw error;
         await pause(backoff);

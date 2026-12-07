@@ -29,6 +29,6 @@ export {
   SHOW_ME_VIOLATING,
   runShowMeCommand,
 } from "./show-me.js";
-export { type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest, startRerail } from "./repository-setup.js";
+export { type DashboardDaemon, type DashboardOpen, type DashboardPage, type SetupEnvironment, type SetupRequest, startRerail } from "./repository-setup.js";
 export { CARRIED_FLAG_NAMES, type SetupContext, runSetupCommand, runSetupStepArgs, setupAnswerCommand } from "./setup-cli.js";
 export { usage, usageLines } from "./usage/usage.js";

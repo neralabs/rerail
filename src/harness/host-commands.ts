@@ -5,7 +5,8 @@ import { commandLine } from "../engine/command-line.js";
 import { ENTRY_POINTS } from "../engine/package-root.js";
 import { readRerailSummary, readRulesDashboard } from "../presentation/session-presentation.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
-import { BROWSER_OFF_NOTE, nodeExecutable, openDashboard, type PageOpening } from "../runtime/daemon-control.js";
+import { BROWSER_OFF_NOTE, DAEMON_DID_NOT_OPEN_NOTE, nodeExecutable, openDashboardThroughDaemon, type CommandOpening } from "../runtime/daemon-control.js";
+import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { bugReportInstructions, createRuleInstructions, RERAIL_COMMANDS, showMeInstructions, type RerailCommandName } from "./rerail-commands.js";
 import { renderRerailSummary } from "./rerail-summary.js";
 import { repositoryName } from "../engine/catalog/repository-identity.js";
@@ -100,12 +101,13 @@ function notifyResult(ctx: HostCommandContext, name: string, result: LauncherRes
 }
 
 /**
- * The notice for a page that was just opened; an Orca tab says so, the desktop browser needs no qualifier, and under
- * `BROWSER=none` the notice gives the link to open by hand. An opened page's URL is left out: it carries no access
+ * The notice for a page the daemon was asked to open; an Orca tab says so, the desktop browser needs no qualifier, and
+ * under `BROWSER=none` the notice gives the link to open by hand. An opened page's URL is left out: it carries no access
  * capability, so copied into another browser it would show the page that asks to connect that browser.
  */
-function openingNotice(url: string, opening: PageOpening): string {
+function openingNotice(url: string, { opening }: CommandOpening): string {
   if (opening === "not-opened") return `${BROWSER_OFF_NOTE} Open ${url}`;
+  if (opening === "unanswered") return DAEMON_DID_NOT_OPEN_NOTE;
   if (opening === "none") return `Rerail could not open a browser. The dashboard is at ${url}; to sign in, run \`rerail manage\` in a terminal of your own.`;
   return opening === "orca-tab" ? "Opening the dashboard in the Orca window" : "Opening the dashboard in your browser";
 }
@@ -197,7 +199,7 @@ export function registerHostCommands(pi: HostCommandHost, options: HostCommandOp
     const page = await readRulesDashboard({ cwd: options.cwd() });
     // The page needs a reachable daemon; the reason says why there is none.
     if (page.url === null) throw new Error(`no dashboard to open: ${page.reason}`);
-    ctx.ui.notify(openingNotice(page.url, await openDashboard(page.url)), "info");
+    ctx.ui.notify(openingNotice(page.url, await openDashboardThroughDaemon(page.url, defaultRerailHome())), "info");
   });
 
   // The launcher, as the coding agent runs it from `/rerail-create`, `/rerail-show-me` and `/rerail-bug-report`, in a

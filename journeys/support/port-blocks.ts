@@ -76,24 +76,37 @@ function stale(lock: string): boolean {
 }
 
 /**
- * Removes `lock` if it is still a dead holder's. Breaking a lock is exclusive: only the worker holding `lock.break` judges
- * the lock again and removes it, and nothing else removes a dead holder's lock, so the lock it removes is the one it
- * judged, never one another worker took meanwhile. A `.break` whose holder is gone (it died while breaking) is cleared.
+ * Removes `file` if it is a dead holder's, as the one worker holding the exclusive file `guard`, and answers whether
+ * this worker held the guard. Only the guard's holder judges `file` and removes it, so what it removes is what it
+ * judged, never a file another worker wrote meanwhile.
+ */
+function removeIfStale(file: string, guard: string): boolean {
+  try {
+    writeFileSync(guard, String(process.pid), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+  try {
+    if (stale(file)) rmSync(file, { force: true });
+  } finally {
+    rmSync(guard, { force: true });
+  }
+  return true;
+}
+
+/**
+ * Removes `lock` if it is still a dead holder's. Breaking a lock is exclusive: only the worker holding `lock.break`
+ * judges the lock again and removes it, and nothing else removes a dead holder's lock. A `.break` whose holder is gone
+ * (it died while breaking) is cleared the same way, by the one worker holding `lock.break.clear`: two workers that
+ * both judged it a dead breaker's could otherwise remove, one after the other, the dead breaker's and then a live
+ * breaker's. A `.clear` whose holder died is left. Nothing clears it, so nothing clears it wrongly; from then on a
+ * dead breaker's `.break` stays, and a lock whose holder dies after that is waited for until `withLock` gives up.
  */
 export function removeStale(lock: string): void {
   const breaking = `${lock}.break`;
-  try {
-    writeFileSync(breaking, String(process.pid), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    if (stale(breaking)) rmSync(breaking, { force: true });
-    return;
-  }
-  try {
-    if (stale(lock)) rmSync(lock, { force: true });
-  } finally {
-    rmSync(breaking, { force: true });
-  }
+  if (removeIfStale(lock, breaking)) return;
+  if (stale(breaking)) removeIfStale(breaking, `${breaking}.clear`);
 }
 
 /** Takes the lock, or false when a live process holds it; a dead holder's lock is removed first. */
@@ -112,7 +125,7 @@ async function withLock<T>(folder: string, action: () => T): Promise<T> {
   const lock = join(folder, "lock");
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   while (!tryLock(lock)) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for the port block lock ${lock}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for the port block lock ${lock}; when no journey is running, the lock files beside it are left over and can be removed`);
     await sleep(20);
   }
   try {

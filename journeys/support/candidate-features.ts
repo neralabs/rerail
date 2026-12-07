@@ -99,6 +99,13 @@ export const FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS = "0.2.4";
  */
 export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
 
+/**
+ * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log only choice), as
+ * set-up's tips say it does; an older one's sheet shows the mode read-only and hands the change to the coding agent
+ * (PR #1428, 47e8f97d0e, #731, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /**
  * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,

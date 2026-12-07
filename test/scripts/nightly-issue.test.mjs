@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
-import { MARKER, TITLE, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "rerail-nightly-issue-"));
@@ -36,22 +36,44 @@ const FAILED = () => results("scripted-macos", "journeys/flows/upgrade.journey.t
 ]);
 const PASSED = () => results("scripted-macos", "journeys/flows/upgrade.journey.ts", [test("upgrade keeps the created rule", "passed")]);
 
-/** A stand-in for the GitHub API that lists `open` as the open issues and records every other request. */
-function api(open) {
+/** This run of the nightly workflow, as the API describes it: the twelfth, on main. */
+const RUN = { workflow_id: 9, run_number: 12, head_branch: "main" };
+
+/** A finished run of the workflow, with the jobs it ran; its id is its number, hundredfold. */
+const finishedRun = (number, jobs) => ({ id: number * 100, run_number: number, jobs });
+/** The jobs of a night whose tracking job wrote on the issue, or found nothing to write. */
+const REPORTED = [{ name: "Scripted journeys (linux)", conclusion: "failure" }, { name: TRACK_JOB, conclusion: "success" }];
+
+/**
+ * A stand-in for the GitHub API that lists `open` as the open issues and `finished` as the workflow's finished runs on
+ * main, and records every request that is no read.
+ */
+function api(open, finished = [finishedRun(12, []), finishedRun(11, REPORTED)]) {
   const requests = [];
+  const reads = [];
+  const read = (path) => {
+    reads.push(path);
+    if (path === "actions/runs/5") return RUN;
+    if (path === "actions/workflows/9/runs?branch=main&status=completed&per_page=100") return { workflow_runs: finished.map(({ id, run_number }) => ({ id, run_number })) };
+    // Every attempt's jobs, thirty to a page, as the script asks: GitHub fails this list more often the larger the page.
+    const jobsOf = /^actions\/runs\/(\d+)\/jobs\?filter=all&per_page=30&page=(\d+)$/u.exec(path);
+    if (jobsOf !== null) return { jobs: finished.find((run) => String(run.id) === jobsOf[1]).jobs.slice((Number(jobsOf[2]) - 1) * 30, Number(jobsOf[2]) * 30) };
+    if (path.startsWith("issues?")) return open;
+    throw new Error(`the stand-in has no answer to GET ${path}`);
+  };
   const fetch = async (url, { method, body }) => {
     const path = url.replace("https://api.github.test/repos/neralabs/rerail/", "");
     if (method !== "GET") requests.push({ method, path, body: JSON.parse(body) });
-    return { ok: true, status: 200, json: async () => (method === "GET" ? open : { number: 77 }), text: async () => "" };
+    return { ok: true, status: 200, json: async () => (method === "GET" ? read(path) : { number: 77 }), text: async () => "" };
   };
-  return { requests, fetch };
+  return { requests, reads, fetch };
 }
 
 async function track(github, { folder, packageResult = "success", journeys }) {
   const lines = [];
-  const env = { GITHUB_REPOSITORY: "neralabs/rerail", GITHUB_TOKEN: "token", GITHUB_API_URL: "https://api.github.test" };
+  const env = { GITHUB_REPOSITORY: "neralabs/rerail", GITHUB_TOKEN: "token", GITHUB_API_URL: "https://api.github.test", GITHUB_RUN_ID: "5" };
   const argv = ["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", packageResult, "--journeys", journeys, "--results", folder, "--jobs", "scripted-macos"];
-  const code = await main(argv, { fetch: github.fetch, env, print: (line) => lines.push(line) });
+  const code = await main(argv, { fetch: github.fetch, env, print: (line) => lines.push(line), wait: async (ms) => void github.waits?.push(ms) });
   return { code, output: lines.join("\n") };
 }
 
@@ -120,6 +142,83 @@ describe("nightly-issue track", () => {
     assert.deepEqual(none.requests, []);
   });
 
+  // "Re-run failed jobs" on an older night tests that night's commit again, under the night's own run number.
+  it("leaves the issue as it is when a newer night has reported since: an older night's re-run is no news", async () => {
+    const left = "run 13 of this workflow has reported since this one (run 12) started, so its night is the newer one: the tracking issue is left as it is";
+    // Night 12 failed on a flaky journey, night 13 failed on a broken main and commented. Night 12's re-run passes.
+    const kept = api([tracking(41)], [finishedRun(13, REPORTED), finishedRun(12, [])]);
+    const passed = await track(kept, { folder: PASSED(), journeys: "success" });
+    assert.equal(passed.code, 0);
+    assert.equal(passed.output, left);
+    assert.deepEqual(kept.requests, []);
+    // Night 13 passed and closed the issue; night 12's re-run fails again, on a commit main has moved past.
+    const closed = api([], [finishedRun(13, REPORTED)]);
+    assert.equal((await track(closed, { folder: FAILED(), journeys: "failure" })).output, left);
+    assert.deepEqual(closed.requests, []);
+  });
+
+  it("still writes when no newer run's tracking job succeeded: such a run said nothing of its night", async () => {
+    const silent = {
+      "cancelled before its tracking job ran": [{ name: "Scripted journeys (linux)", conclusion: "cancelled" }, { name: TRACK_JOB, conclusion: "skipped" }],
+      "whose tracking job failed": [{ name: TRACK_JOB, conclusion: "failure" }],
+      "that never started a job": [],
+    };
+    for (const [what, jobs] of Object.entries(silent)) {
+      const github = api([tracking(41)], [finishedRun(13, jobs), finishedRun(12, [])]);
+      assert.equal((await track(github, { folder: PASSED(), journeys: "success" })).output, "the journeys passed: closed #41", `after a newer run ${what}`);
+    }
+    // A run of exactly thirty jobs, none the tracking job's: the page after its last is empty.
+    const thirty = api([tracking(41)], [finishedRun(13, Array.from({ length: 30 }, (_, index) => ({ name: `Job ${index}`, conclusion: "success" })))]);
+    assert.equal((await track(thirty, { folder: PASSED(), journeys: "success" })).output, "the journeys passed: closed #41");
+    assert.deepEqual(thirty.reads.filter((path) => path.includes("/jobs?")), ["actions/runs/1300/jobs?filter=all&per_page=30&page=1", "actions/runs/1300/jobs?filter=all&per_page=30&page=2"]);
+    // The tracking job is past the first page of a newer run's jobs.
+    const paged = api([tracking(41)], [finishedRun(13, [...Array.from({ length: 30 }, (_, index) => ({ name: `Job ${index}`, conclusion: "success" })), ...REPORTED])]);
+    assert.match((await track(paged, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
+    // Night 13 reported, then its failed jobs were run again and that attempt's tracking job failed: it still reported.
+    const rerun = api([tracking(41)], [finishedRun(13, [{ name: TRACK_JOB, conclusion: "failure" }, { name: TRACK_JOB, conclusion: "success" }]), finishedRun(12, [])]);
+    assert.match((await track(rerun, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
+    assert.deepEqual(rerun.requests, []);
+    // The newest of several newer runs said nothing; the one before it did.
+    const earlier = api([tracking(41)], [finishedRun(14, []), finishedRun(13, REPORTED), finishedRun(12, [])]);
+    assert.match((await track(earlier, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported since this one \(run 12\) started/u);
+  });
+
+  // GitHub answers 502 now and then, to the list of a run's jobs above all.
+  it("reads again after a 502, 503 or 504, and never repeats a write", async () => {
+    /** The stand-in `github`, answering `status` to the first `times` requests that `matches` picks. */
+    const failing = (github, matches, status, times) => {
+      let left = times;
+      const failed = { ok: false, status, text: async () => ((stand.bodiesRead += 1), "Server Error"), json: async () => ({}) };
+      const stand = { ...github, waits: [], bodiesRead: 0, fetch: async (url, options) => (matches(url, options) && left-- > 0 ? failed : github.fetch(url, options)) };
+      return stand;
+    };
+    const jobs = (url) => url.includes("/jobs?");
+    const newer = () => api([tracking(41)], [finishedRun(13, REPORTED), finishedRun(12, [])]);
+    for (const status of [502, 503, 504]) {
+      const twice = failing(newer(), jobs, status, 2);
+      assert.match((await track(twice, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u, String(status));
+      assert.deepEqual(twice.waits, [2000, 4000], String(status));
+      // Each failed answer's body was read before the next try, so none keeps its connection open.
+      assert.equal(twice.bodiesRead, 2, String(status));
+    }
+    // A failed answer whose body cannot be read is tried again all the same, and reported by its status once tries run out.
+    const unreadable = (times) => {
+      const stand = failing(newer(), jobs, 502, times);
+      const fetch = async (url, options) => {
+        const response = await stand.fetch(url, options);
+        return response.ok ? response : { ...response, text: async () => Promise.reject(new Error("terminated")) };
+      };
+      return { ...stand, fetch };
+    };
+    assert.match((await track(unreadable(2), { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
+    await assert.rejects(track(unreadable(3), { folder: PASSED(), journeys: "success" }), /page=1 answered 502 \(its body could not be read: terminated\)/u);
+    await assert.rejects(track(failing(newer(), jobs, 504, 3), { folder: PASSED(), journeys: "success" }), /GET https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/actions\/runs\/1300\/jobs\?filter=all&per_page=30&page=1 answered 504 Server Error/u);
+    // A write that answered 502 may have been made, so it is not sent again.
+    const written = failing(api([tracking(41)]), (_url, { method }) => method === "POST", 502, 1);
+    await assert.rejects(track(written, { folder: FAILED(), journeys: "failure" }), /POST https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/issues\/41\/comments answered 502/u);
+    assert.deepEqual(written.waits, []);
+  });
+
   it("says the build failed, whatever the journeys' folder holds", async () => {
     const github = api([]);
     await track(github, { folder: PASSED(), packageResult: "failure", journeys: "skipped" });
@@ -149,9 +248,26 @@ describe("nightly-issue track", () => {
     assert.equal(passedComment({ build: BUILD, commit: COMMIT, runUrl: RUN_URL, run: unread }), `Passed on \`${BUILD}\` (${COMMIT}). [Run](${RUN_URL}). Closing.`);
   });
 
+  // GitHub reads a lone carriage return as a line ending, and two as the end of the paragraph and of its code span.
+  it("keeps an error and a test's name in their code spans, whatever line endings they hold", async () => {
+    const github = api([]);
+    const folder = results("scripted-macos", "journeys/flows/upgrade.journey.ts", [test("upgrade keeps\r\rthe @neralabs/everyone rule", "failed", "Error: boom\r\r@neralabs/everyone see this")]);
+    await track(github, { folder, journeys: "failure" });
+    const lines = github.requests[0].body.body.split(/\r\n|\r|\n/u);
+    assert.deepEqual(lines.slice(4, 6), ["- scripted-macos: `journeys/flows/upgrade.journey.ts › upgrade keeps  the @neralabs/everyone rule`", "  `Error: boom`"]);
+    assert.deepEqual(lines.filter((line) => line.includes("@neralabs/everyone") && !/^- scripted-macos: `[^`]*`$/u.test(line)), []);
+  });
+
   it("fails on an answer of the API's that is no success, and refuses a call that leaves an option out", async () => {
     const refusing = { fetch: async () => ({ ok: false, status: 403, text: async () => "Resource not accessible by integration", json: async () => ({}) }) };
-    await assert.rejects(track(refusing, { folder: FAILED(), journeys: "failure" }), /GET https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/issues\?state=open&creator=github-actions%5Bbot%5D&per_page=100 answered 403/u);
+    await assert.rejects(track(refusing, { folder: FAILED(), journeys: "failure" }), /GET https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/actions\/runs\/5 answered 403/u);
+    // The issues are listed with the filter GitHub applies; the script checks the author and the marker again.
+    const listed = [];
+    const listing = api([]);
+    await track({ fetch: (url, options) => (listed.push(url), listing.fetch(url, options)) }, { folder: PASSED(), journeys: "success" });
+    assert.ok(listed.includes("https://api.github.test/repos/neralabs/rerail/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"), listed.join("\n"));
+    const noRun = [];
+    await assert.rejects(main(["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", "success", "--journeys", "success", "--results", PASSED(), "--jobs", "scripted-macos"], { fetch: listing.fetch, print: (line) => noRun.push(line), env: { GITHUB_REPOSITORY: "neralabs/rerail", GITHUB_TOKEN: "token" } }), /GITHUB_RUN_ID must name this workflow run/u);
     const lines = [];
     assert.equal(await main(["track", "--build", BUILD], { print: (line) => lines.push(line), env: {} }), 2);
     assert.match(lines.join("\n"), /--commit, --run-url, --package, --journeys, --results, --jobs required\nusage: /u);

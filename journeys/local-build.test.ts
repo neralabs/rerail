@@ -68,6 +68,17 @@ describe("a local build's index", () => {
     expect(engine.manifest).not.toHaveProperty("_hasShrinkwrap");
   });
 
+  // A failure of tar's read as "no such file" would leave a version without its shrinkwrap mark, and npm would then
+  // install it unlike a published one, with no error.
+  it("refuses a tarball tar cannot read, and one that packs no package.json", () => {
+    const unreadable = packedBuild();
+    writeFileSync(join(unreadable, "neralabs-rerail-engine-darwin-arm64-0.2.5-main.g7c883c3.tgz"), "not a tarball");
+    expect(() => indexBuild(unreadable)).toThrow(/neralabs-rerail-engine-darwin-arm64-0\.2\.5-main\.g7c883c3\.tgz could not be read as a tarball: /u);
+    const other = packedBuild();
+    pack(other, "other-1.0.0.tgz", { "README.md": "no package.json here" });
+    expect(() => indexBuild(other)).toThrow(/other-1\.0\.0\.tgz holds no package\/package\.json: it is not a tarball npm pack wrote/u);
+  });
+
   it("signs each version with its key, as npm audit signatures verifies a registry's signature", () => {
     const key = createPublicKey({ key: Buffer.from(build.key.key, "base64"), format: "der", type: "spki" });
     for (const each of build.packages) {

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
+import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".github", "workflows");
 const workflow = (name) => parse(readFileSync(join(WORKFLOWS, name), "utf8"));
@@ -466,7 +467,10 @@ describe("journeys-nightly.yml", () => {
     expect(permissions).toEqual({ contents: "read" });
     for (const [id, job] of Object.entries(jobs)) if (id !== "track") expect(JSON.stringify(job.permissions ?? {}), id).not.toContain("write");
     const { track } = jobs;
-    expect(track.permissions).toEqual({ contents: "read", issues: "write" });
+    // `actions: read` lists the workflow's runs and their jobs: an older night's re-run leaves the issue to a newer
+    // night that reported, which the script tells by this job's name.
+    expect(track.permissions).toEqual({ contents: "read", actions: "read", issues: "write" });
+    expect(track.name).toBe(TRACK_JOB);
     expect(track.needs).toEqual(["version", "package", "journeys"]);
     expect(track.if).toBe("${{ !cancelled() && github.repository_owner == 'neralabs' && github.ref == 'refs/heads/main' }}");
     const step = track.steps.at(-1);

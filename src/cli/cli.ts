@@ -56,7 +56,6 @@ import {
   NOT_HOME_DAEMON_NOTE,
   olderDaemonMessage,
   olderDaemonReplacedMessage,
-  openDashboard,
   openDashboardFromCommand,
   startDaemon,
   startingDaemonNoticeTo,
@@ -445,7 +444,7 @@ function neverRecordedLines(home: string, install: ManagedInstall, agents: reado
   const recorded = hostsWithSessions(databasePath, connected.map(agent => agent.id));
   if (recorded === undefined) return [];
   const missing = connected.filter(agent => !recorded.has(agent.id));
-  if (missing.length === 0 || startedRepositories(databasePath).length === 0) return [];
+  if (missing.length === 0 || (startedRepositories(databasePath)?.length ?? 0) === 0) return [];
   return [
     `Rerail has recorded no session yet from ${andList(missing.map(agent => agent.name))}, though Rerail is on in a repo. `
       + `To have ${missing.length === 1 ? "it" : "each"} run Rerail:`,
@@ -706,7 +705,7 @@ function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd
 async function openSessionPage({ presentation, rulesUrl }: RerailSummaryRead, cwd: string): Promise<number> {
   const page = presentation?.url ?? rulesUrl ?? (await readRulesDashboard({ cwd })).url;
   if (page === null) return 3;
-  reportOpening({ opening: await openDashboard(page) }, page);
+  reportOpening(await openDashboardFromCommand(page, process.stdout), page);
   return 0;
 }
 
@@ -876,21 +875,32 @@ function startOptions(
  * `rerail state`: started, stopped or not-set-up for the checkout, for callers that cannot open SQLite (OMP runs on
  * Bun). With `--set-up`, whether its repository is set up (`set-up` or `not-set-up`); with `--never-started`, whether
  * nobody ever started, stopped or set up Rerail in this Git checkout (`never-started`, else `not-never-started`, also
- * where the database cannot be read), which OMP's session-start note asks. `--database` names the database file when a
+ * where Git or the database cannot be read), which OMP's session-start note asks. The two ask different questions, so
+ * both at once is a usage error rather than an answer to one of them. `--database` names the database file when a
  * caller configured one other than the home's default. It reads only, and starts nothing.
  */
 function runStateCommand(args: readonly string[]): number {
   const { flags, options } = parseArguments(args, { flags: ["--set-up", "--never-started"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
+  if (flags.has("--set-up") && flags.has("--never-started")) throw new Error(`rerail state takes --set-up or --never-started, not both\n\n${usage()}`);
   const databasePath = options.get("--database");
   const database = databasePath === undefined ? undefined : resolve(databasePath);
   const workspace = resolve(options.get("--repo") ?? process.cwd());
   const answer = flags.has("--never-started")
-    ? (rerailNeverStartedHere(workspace, database) ? "never-started" : "not-never-started")
+    ? (neverStartedQuietly(workspace, database) ? "never-started" : "not-never-started")
     : flags.has("--set-up")
       ? (workspaceSetUp(workspace, database) ? "set-up" : "not-set-up")
       : workspaceStartState(workspace, database);
   process.stdout.write(`${answer}\n`);
   return 0;
+}
+
+/** {@link rerailNeverStartedHere}, false where Git or the database cannot be read: OMP then shows no note. */
+function neverStartedQuietly(workspace: string, database: string | undefined): boolean {
+  try {
+    return rerailNeverStartedHere(workspace, database);
+  } catch {
+    return false;
+  }
 }
 
 /** `rerail version`, or the flags people try first. */

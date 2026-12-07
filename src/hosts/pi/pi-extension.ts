@@ -85,22 +85,21 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
     const inherited: NodeJS.ProcessEnv = { ...process.env };
     // A Merge Assist note shows the person its conflict's line rather than Pi's card of the agent's note.
     registerPiConflictRenderer(pi);
-    // The sessions that showed the person Rerail is off where they started (`noteOffHere`), so each shows it once.
+    // The sessions whose start already asked whether Rerail is off there (`noteOffHere`), so each asks, and shows it, once.
     const offHereNoted = new Set<string>();
     /**
      * Tells the person, once per session, that Rerail is off in the repository the session started in and how to turn
      * it on, where Rerail was never started there (`offHereNote`). Without it a session there shows no sign of Rerail,
      * which records nothing, though the person installed it to run there. It is a notification rather than the footer,
-     * which a repository Rerail is off in leaves empty (#298); a later turn or a re-initialisation of the same session
-     * does not repeat it.
+     * which a repository Rerail is off in leaves empty (#298). The answer holds for the session, note or not, so a later
+     * turn or a re-initialisation of it neither repeats the note nor reads the database again.
      */
     const noteOffHere = (ctx: ExtensionContext): void => {
       const sessionId = ctx.sessionManager.getSessionId();
       if (offHereNoted.has(sessionId)) return;
-      const note = offHereNote("pi", ctx.cwd, configuredDatabasePath(options, ctx.cwd));
-      if (note === undefined) return;
       offHereNoted.add(sessionId);
-      ctx.ui.notify(note, "info");
+      const note = offHereNote("pi", ctx.cwd, configuredDatabasePath(options, ctx.cwd));
+      if (note !== undefined) ctx.ui.notify(note, "info");
     };
 
     const activeRegistry = (): ConversationRuleRegistry => {
