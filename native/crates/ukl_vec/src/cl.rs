@@ -827,7 +827,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL007";
+const KEPT: &[u8; 8] = b"UKLCL008";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -5333,7 +5333,7 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// `n` bytes from `from` to `to` (at most 64 inline, else the runtime's).
     fn copy_bytes(&mut self, to: Value, from: Value, n: u32) {
-        if n > 64 {
+        if n > 160 {
             let nv = self.b.ins().iconst(I64, i64::from(n));
             self.helper(H_COPY, 3, 0, &[to, from, nv]);
             return;
@@ -5352,20 +5352,30 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn zero_bytes(&mut self, to: Value, n: u32) {
-        if n > 64 {
+        if n > 160 {
             let nv = self.b.ins().iconst(I64, i64::from(n));
             self.helper(H_ZERO, 2, 0, &[to, nv]);
             return;
         }
-        let z = self.b.ins().iconst(I64, 0);
         let mut at = 0u32;
-        while n - at >= 8 {
-            self.b.ins().store(mf(), z, to, at as i32);
-            at += 8;
+        if n >= 16 {
+            let z8 = self.b.ins().iconst(I8, 0);
+            let zv = self.b.ins().splat(I8X16, z8);
+            while n - at >= 16 {
+                self.b.ins().store(mf(), zv, to, at as i32);
+                at += 16;
+            }
         }
-        while at < n {
-            self.b.ins().istore8(mf(), z, to, at as i32);
-            at += 1;
+        if at < n {
+            let z = self.b.ins().iconst(I64, 0);
+            while n - at >= 8 {
+                self.b.ins().store(mf(), z, to, at as i32);
+                at += 8;
+            }
+            while at < n {
+                self.b.ins().istore8(mf(), z, to, at as i32);
+                at += 1;
+            }
         }
     }
 
@@ -5870,19 +5880,89 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             O::Copy | O::Zero => {
                 let n = m.0;
-                let k = self.mask(if i.op == O::Copy { i.c } else { i.b });
                 let copy = i.op == O::Copy;
-                let to = self.lane_addrs(i.a);
-                let from = if copy { self.lane_addrs(i.b) } else { Err(Vec::new()) };
-                self.each_lane(&k, &mut |g, j| {
-                    let t = g.lane_addr(&to, j);
-                    if copy {
-                        let f = g.lane_addr(&from, j);
-                        g.copy_bytes(t, f, n);
+                let mask_v = if copy { i.c } else { i.b };
+                let full = self.all(mask_v) || (self.w == 1 && mask_v == self.entry_v && self.kernel);
+                // Uniform destination (and uniform source when copying): execute a single copy/zero
+                // (guarded once by `any(mask)` if partial) rather than repeating it `w` times!
+                if let Rp::U(t) = self.rp(i.a) {
+                    let uniform_src = if copy {
+                        match self.rp(i.b) {
+                            Rp::U(f) => Some(Some(f)),
+                            _ => None,
+                        }
                     } else {
-                        g.zero_bytes(t, n);
+                        Some(None)
+                    };
+                    if let Some(src) = uniform_src {
+                        if full {
+                            match src {
+                                Some(f) => self.copy_bytes(t, f, n),
+                                None => self.zero_bytes(t, n),
+                            }
+                        } else {
+                            let k = self.mask(mask_v);
+                            let any = self.any(&k);
+                            let (go, done) = (self.b.create_block(), self.b.create_block());
+                            self.b.ins().brif(any, go, &[], done, &[]);
+                            self.b.switch_to_block(go);
+                            self.splats.clear();
+                            self.masks64.clear();
+                            match src {
+                                Some(f) => self.copy_bytes(t, f, n),
+                                None => self.zero_bytes(t, n),
+                            }
+                            self.b.ins().jump(done, &[]);
+                            self.b.switch_to_block(done);
+                            self.splats.clear();
+                            self.masks64.clear();
+                        }
+                        return Ok(Rp::None);
                     }
-                });
+                }
+                let to = self.lane_addrs(i.a);
+                if full {
+                    if copy && n <= 160 && let Rp::U(f) = self.rp(i.b) {
+                        // Uniform source into per-lane destinations under full mask: preload source chunks once.
+                        let mut parts = Vec::new();
+                        let mut at = 0u32;
+                        for (size, ty) in [(16u32, I8X16), (8, I64), (4, I32), (2, I16), (1, I8)] {
+                            while n - at >= size {
+                                parts.push((at as i32, self.b.ins().load(ty, mf(), f, at as i32)));
+                                at += size;
+                            }
+                        }
+                        for j in 0..w {
+                            let t = self.lane_addr(&to, j);
+                            for &(o, v) in &parts {
+                                self.b.ins().store(mf(), v, t, o);
+                            }
+                        }
+                    } else {
+                        let from = if copy { self.lane_addrs(i.b) } else { Err(Vec::new()) };
+                        for j in 0..w {
+                            let t = self.lane_addr(&to, j);
+                            if copy {
+                                let f = self.lane_addr(&from, j);
+                                self.copy_bytes(t, f, n);
+                            } else {
+                                self.zero_bytes(t, n);
+                            }
+                        }
+                    }
+                } else {
+                    let k = self.mask(mask_v);
+                    let from = if copy { self.lane_addrs(i.b) } else { Err(Vec::new()) };
+                    self.each_lane(&k, &mut |g, j| {
+                        let t = g.lane_addr(&to, j);
+                        if copy {
+                            let f = g.lane_addr(&from, j);
+                            g.copy_bytes(t, f, n);
+                        } else {
+                            g.zero_bytes(t, n);
+                        }
+                    });
+                }
                 Rp::None
             }
             O::Lid | O::Gid if i.shape == Shape::Uniform => {
@@ -6379,7 +6459,10 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             O::Prefetch => {
                 // Non-faulting L1 read prefetch (`prefetcht0` on x64, `prfm pldl1keep` on AArch64):
-                // safe on inactive lanes without masking because hardware prefetches never trap.
+                // emit for uniform and strided/contiguous addresses (zero lane-extract overhead).
+                // For unstrided per-lane gather addresses, match AOT preludes (`neon/w*.rs` is a no-op
+                // to avoid saturating issue width with `W` scalar extract+mul+add+prfm ops; x86-64
+                // prefetches lane 0 as a lightweight single-op hint without 512-bit extract churn).
                 match self.rp(i.a) {
                     Rp::U(a) => {
                         self.b.ins().prefetch(a);
@@ -6408,31 +6491,17 @@ impl<'a, 'b> Cg<'a, 'b> {
                                     self.b.ins().prefetch(p);
                                     j += stride_lanes;
                                 }
-                            } else {
-                                let idx128 = if self.r.bits > 128 { Some(self.narrow_parts(&a.idx)) } else { None };
-                                for j in 0..w {
-                                    let o = if let Some(ref p128) = idx128 {
-                                        self.b.ins().extractlane(p128[(j / 4) as usize], (j % 4) as u8)
-                                    } else {
-                                        self.extract(&a.idx, a.from, j)
-                                    };
-                                    let o = if a.from.signed() { self.b.ins().sextend(I64, o) } else { self.b.ins().uextend(I64, o) };
-                                    let o = self.times(o, a.scale);
-                                    let p = self.b.ins().iadd(a.base, o);
-                                    self.b.ins().prefetch(p);
-                                }
+                            } else if cfg!(target_arch = "x86_64") {
+                                let o = self.extract(&a.idx, a.from, 0);
+                                let o = if a.from.signed() { self.b.ins().sextend(I64, o) } else { self.b.ins().uextend(I64, o) };
+                                let o = self.times(o, a.scale);
+                                let p = self.b.ins().iadd(a.base, o);
+                                self.b.ins().prefetch(p);
                             }
-                        } else {
+                        } else if cfg!(target_arch = "x86_64") {
                             let pa = self.lanes(i.a, M::PTR);
-                            if w == 1 {
-                                self.b.ins().prefetch(pa[0]);
-                            } else {
-                                let pa128 = if self.r.bits > 128 { self.narrow_parts(&pa) } else { pa };
-                                for j in 0..w {
-                                    let p = self.b.ins().extractlane(pa128[(j / 2) as usize], (j % 2) as u8);
-                                    self.b.ins().prefetch(p);
-                                }
-                            }
+                            let p = if w == 1 { pa[0] } else { self.extract(&pa, M::PTR, 0) };
+                            self.b.ins().prefetch(p);
                         }
                     }
                 }
