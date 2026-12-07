@@ -556,11 +556,24 @@ test("Back and Forward between repositories without hashchange still let links u
   const history = sidenav.getByRole("button", { name: "By rule", exact: true });
   const overview = sidenav.getByRole("button", { name: "Overview", exact: true });
   const at = (key: string, view: string) => (url: URL) => url.searchParams.get("repository") === key && url.hash === `#${view}`;
+  const picker = page.locator("#repopick");
+  const switchRepo = picker.getByRole("button", { name: "storefront", exact: true });
+  const repositories = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repositories", async route => {
+    await repositories.promise;
+    await route.continue();
+  });
 
-  await page.goto(await rerail.dashboard("multi-repo"));
-  await history.click();
-  await expect(page).toHaveURL(at(primary, "history"));
-  await page.locator("#repopick .repopill").click();
+  try {
+    await page.goto(await rerail.dashboard("multi-repo"));
+    await history.click();
+    await expect(page).toHaveURL(at(primary, "history"));
+    await expect(picker.getByText("storefront", { exact: true })).toBeVisible();
+    await expect(switchRepo).toHaveCount(0);
+  } finally {
+    repositories.resolve();
+  }
+  await switchRepo.click();
   await page.locator(`#repolayer [role="option"][data-i="${billing.repositoryKey}"]`).click();
   await expect(page).toHaveURL(at(billing.repositoryKey, "overview"));
   await page.goBack();
