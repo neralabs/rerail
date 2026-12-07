@@ -705,24 +705,42 @@ impl Tape for F17<'_> {
         let codes = &b[self.t.at[6]..self.t.at[6] + n];
         let (cut, per, _) = self.lang.device();
         let (starts, entries) = (u32_at(b, self.t.at[1]) as usize, u32_at(b, self.t.at[1] + 4) as usize);
-        let mut m = [0u64; super::PART / 64];
-        for blk in 0..n.div_ceil(super::PART) {
+        const BATCH_PARTS: usize = 64; // 64 KB contiguous run per SME2 streaming entry
+        const WORDS_PER_PART: usize = super::PART / 64;
+        let mut batch_m = [0u64; BATCH_PARTS * WORDS_PER_PART];
+        let total_blks = n.div_ceil(super::PART);
+        let mut blk = 0usize;
+        while blk < total_blks {
             if !block(blk as u32) {
+                blk += 1;
                 continue;
             }
-            let (from, to) = (blk * super::PART, ((blk + 1) * super::PART).min(n));
-            super::code_groups(&codes[from..to], &byte, &mut m);
+            // Coalesce contiguous accepted `PART` blocks (up to 64 KB) into one bulk SME2/AVX-512 scan.
+            let run_start = blk;
+            let mut run_end = blk + 1;
+            while run_end < total_blks && run_end - run_start < BATCH_PARTS && block(run_end as u32) {
+                run_end += 1;
+            }
+            let from = run_start * super::PART;
+            let to = (run_end * super::PART).min(n);
+            let run_words = (to - from).div_ceil(64);
+            super::code_groups_bulk(&codes[from..to], &byte, &mut batch_m[..run_words]);
             if tail {
-                for e in u32_at(b, starts + 4 * blk)..u32_at(b, starts + 4 * blk + 4) {
-                    let at = entries + 8 * e as usize;
-                    let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
-                    let number = cut + (u32::from(codes[x]) - cut) * per + low;
-                    m[(x - from) / 64] |= u64::from(set.contains(number)) << ((x - from) % 64);
+                for b_idx in run_start..run_end {
+                    let b_from = b_idx * super::PART;
+                    let w_base = (b_idx - run_start) * WORDS_PER_PART;
+                    for e in u32_at(b, starts + 4 * b_idx)..u32_at(b, starts + 4 * b_idx + 4) {
+                        let at = entries + 8 * e as usize;
+                        let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
+                        let number = cut + (u32::from(codes[x]) - cut) * per + low;
+                        batch_m[w_base + (x - b_from) / 64] |= u64::from(set.contains(number)) << ((x - b_from) % 64);
+                    }
                 }
             }
-            for (k, &word) in m[..(to - from).div_ceil(64)].iter().enumerate() {
+            for (k, &word) in batch_m[..run_words].iter().enumerate() {
                 f(from + 64 * k, word);
             }
+            blk = run_end;
         }
     }
 }

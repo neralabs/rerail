@@ -66,24 +66,18 @@ pub fn low_nibbles(a: V) -> V {
     a & V::splat(15)
 }
 
-/// Byte by byte, `table[i]` for each nibble `i` of `idx`: a 16-byte table's `swizzle_dyn` of each 16 bytes (NEON's
-/// `tbl`, `pshufb`).
+/// Byte by byte, `table[i]` for each nibble `i` of `idx`: uses `rerail-simd::Simd::lookup_table16`
+/// directly (NEON 4× `vqtbl1q_u8`, AVX2 2× `_mm256_shuffle_epi8`, AVX-512BW `_mm512_shuffle_epi8`)
+/// with zero intermediate array copies.
 #[inline(always)]
 pub fn lookup_16(idx: V, table: &[u8; 16]) -> V {
-    let t = Simd::<u8, 16>::from_array(*table);
-    let i = idx.to_array();
-    let mut o = [0u8; 64];
-    for k in 0..4 {
-        let q: [u8; 16] = i[16 * k..16 * k + 16].try_into().expect("16 bytes");
-        t.swizzle_dyn(Simd::from_array(q)).copy_to_slice(&mut o[16 * k..]);
-    }
-    V::from_array(o)
+    idx.lookup_table16(table)
 }
 
 /// Bit `i`: byte `i` is not 0.
 #[inline(always)]
 pub fn nonzero(a: V) -> u64 {
-    a.simd_ne(V::splat(0)).to_bitmask()
+    a.nonzero_bitmask()
 }
 
 /// Bit `i`: byte `i`'s high bit (of a compare's result: it is true).
@@ -95,7 +89,7 @@ pub fn to_bitmask(a: V) -> u64 {
 /// True where `a & b` is not zero: a class test kept as a vector, so tests are combined before one `to_bitmask`.
 #[inline(always)]
 pub fn test(a: V, b: V) -> V {
-    ones((a & b).simd_ne(V::splat(0)))
+    a.bit_test_bytes(b)
 }
 
 /// True where a byte is `x` or above, unsigned.

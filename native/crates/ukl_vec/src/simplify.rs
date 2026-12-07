@@ -79,6 +79,7 @@ fn pure(op: O) -> bool {
             | O::Cast
             | O::Select
             | O::First
+            | O::LanesAllEqual
             | O::MaskOf
             | O::MAnd
             | O::MOr
@@ -246,7 +247,7 @@ impl<'a> S<'a> {
                 let mut i = self.f.insts[x as usize];
                 let numbered = matches!(
                     i.op,
-                    O::Bin | O::Un | O::Cast | O::Select | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Lane | O::Gid | O::Lid | O::GroupInfo | O::Global | O::Shared | O::FrameAddr | O::LaneOp
+                    O::Bin | O::Un | O::Cast | O::Select | O::First | O::LanesAllEqual | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Lane | O::Gid | O::Lid | O::GroupInfo | O::Global | O::Shared | O::FrameAddr | O::LaneOp
                 );
                 if !numbered {
                     continue;
@@ -377,6 +378,7 @@ impl<'a> S<'a> {
             O::Select if all(self, i.a) || i.b == i.c || self.is(i.c, O::Undef) => Some(i.b),
             O::Select if none(self, i.a) => Some(i.c),
             O::First if self.inst(i.a).shape == Shape::Uniform => Some(i.a),
+            O::LanesAllEqual if self.inst(i.a).shape == Shape::Uniform => Some(self.constant(M::B, 1)),
             // A shuffle of a uniform value of the entry block (every chunk's the same): the value.
             O::Shuffle if i.sub == Builtin::SubGroupShuffle as u8 && self.inst(i.a).shape == Shape::Uniform && self.f.blocks[0].insts.contains(&self.resolve(i.a)) => Some(i.a),
             O::Br => match self.known(i.a) {

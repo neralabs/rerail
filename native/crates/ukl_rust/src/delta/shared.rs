@@ -1,7 +1,7 @@
 //! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,
 //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -12,11 +12,17 @@ use rerail_ukl_lanes::neon::w8::*;
 #[inline(always)]
 pub(super) unsafe fn l64(a: R<4>) -> [u64; 8] {
 	let x = words4(a);
-	core::array::from_fn(|j| x[j] as u64 | (x[j + 8] as u64) << 32)
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = x[j] as u64 | (x[j + 8] as u64) << 32; j += 1; }
+	_o
 }
 #[inline(always)]
 pub(super) unsafe fn r64(a: [u64; 8]) -> R<4> {
-	regs4(core::array::from_fn(|j| if j < 8 { a[j] as u32 } else { (a[j - 8] >> 32) as u32 }))
+	let mut _o = [0u32; 16];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = a[j] as u32; _o[j + 8] = (a[j] >> 32) as u32; j += 1; }
+	regs4(_o)
 }
 /// The first lane mask `k` has on (none: 0).
 #[inline(always)]
@@ -39,13 +45,19 @@ pub(super) unsafe fn base_on(k: &R<2>, b: u64) -> *const u8 {
 #[inline(always)]
 pub(super) unsafe fn at(b: u64, i: R<2>, s: u64) -> [u64; 8] {
 	let i = words2(i);
-	core::array::from_fn(|j| b.wrapping_add((i[j] as u64).wrapping_mul(s)))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = b.wrapping_add((i[j] as u64).wrapping_mul(s)); j += 1; }
+	_o
 }
 /// Each lane's 64-bit value at `b`, lane `j`'s at `b + 8 j` (memory's order, as a lane's pointer reads it), and
 /// back: the registers hold the lanes' low halves, then their high halves.
 #[inline(always)]
 pub(super) unsafe fn ld64n(b: u64) -> R<4> {
-	r64(core::array::from_fn(|j| (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned()))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = (b.wrapping_add(8 * j as u64) as *const u64).read_unaligned(); j += 1; }
+	r64(_o)
 }
 #[inline(always)]
 pub(super) unsafe fn st64n(b: u64, v: R<4>) {
@@ -57,7 +69,10 @@ pub(super) unsafe fn st64n(b: u64, v: R<4>) {
 /// Each lane's address `b` and its lane times `s`, as lanes of 64 bits.
 #[inline(always)]
 pub(super) unsafe fn fla(b: u64, s: u64) -> R<4> {
-	r64(core::array::from_fn(|j| b.wrapping_add((j as u64).wrapping_mul(s))))
+	let mut _o = [0u64; 8];
+	let mut j = 0usize;
+	while j < 8 { _o[j] = b.wrapping_add((j as u64).wrapping_mul(s)); j += 1; }
+	r64(_o)
 }
 /// Each running lane of `k`'s `n` bytes copied from `f[j]` to `t[j]`, in lane order.
 #[inline(always)]
@@ -121,6 +136,71 @@ pub(super) unsafe fn scratch(need: usize) -> *mut u8 {
 	})
 }
 
+/// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
+/// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
+pub(super) unsafe fn cpyw(t: u64, f: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
+		let a: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(s.add(4 * r)); r += 1; } R(_o) };
+		let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(d.add(4 * r)); r += 1; } R(_o) };
+		let v: R<2> = bsl_r(*k, a, o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places zeroed (`cpyw`).
+pub(super) unsafe fn zrow(t: u64, k: &R<2>, n: usize) {
+	for c in (0..n).step_by(4) {
+		let d = (t as usize + 32 * c) as *mut u32;
+		let o: R<2> = { let mut _o = [Z; 2]; let mut r = 0usize; while r < 2 { _o[r] = vld1q_u32(d.add(4 * r)); r += 1; } R(_o) };
+		let v: R<2> = bsl_r(*k, R([vdupq_n_u32(0); 2]), o);
+		for r in 0..2 {
+			vst1q_u32(d.add(4 * r), v.0[r]);
+		}
+	}
+}
+/// Woven places at each lane's own address (`cpyw`).
+#[inline(always)]
+pub(super) unsafe fn cpywg(t: [u64; 8], f: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::copy((f[j] as usize + 32 * c) as *const u8, (t[j] as usize + 32 * c) as *mut u8, 4);
+			}
+		}
+	}
+}
+#[inline(always)]
+pub(super) unsafe fn zrowg(t: [u64; 8], k: &R<2>, n: usize) {
+	let b = bits(k);
+	for j in 0..8 {
+		if b >> j & 1 != 0 {
+			for c in (0..n).step_by(4) {
+				core::ptr::write_bytes((t[j] as usize + 32 * c) as *mut u8, 0, 4);
+			}
+		}
+	}
+}
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
+#[inline(never)]
+pub(super) unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
+		if each {
+			for lane in 0..8 {
+				core::ptr::copy(s, fp.add(off + lane * n), n);
+			}
+		} else {
+			core::ptr::copy(s, fp.add(off), n);
+		}
+	}
+}
 /// What a function of the kernel reads of its launch: its group's, its chunk's first thread, its lanes' frame, the
 /// group's threadgroup memory, the kernel's arguments.
 #[derive(Clone, Copy)]
@@ -205,3 +285,13 @@ pub(super) use super::shared_70::*;
 pub(super) use super::shared_71::*;
 pub(super) use super::shared_72::*;
 pub(super) use super::shared_73::*;
+pub(super) use super::shared_74::*;
+pub(super) use super::shared_75::*;
+pub(super) use super::shared_76::*;
+pub(super) use super::shared_77::*;
+pub(super) use super::shared_78::*;
+pub(super) use super::shared_79::*;
+pub(super) use super::shared_80::*;
+pub(super) use super::shared_81::*;
+pub(super) use super::shared_82::*;
+pub(super) use super::shared_83::*;

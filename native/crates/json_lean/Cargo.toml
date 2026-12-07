@@ -8,6 +8,8 @@ description = "simdjson's arm64 stage 1 and our stage 2 (kernel.inc), translated
 [dependencies]
 # The tape, the kinds and the refusals the C++ kernel gives: the translation gives the same.
 rerail-simdjson = { path = "../simdjson" }
+rerail-simd = { path = "../simd" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 
 [dev-dependencies]
 rerail-simdjson-native = { path = "../simdjson_native" }

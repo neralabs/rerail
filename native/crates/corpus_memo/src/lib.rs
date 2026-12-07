@@ -108,6 +108,7 @@ pub mod code_rule_dsl {
                 pub mod maintain;
                 pub mod matchers;
                 pub mod memo;
+                pub mod memo_layer;
                 pub mod own;
                 pub mod owner;
                 pub mod scoping;

@@ -99,7 +99,7 @@ pub struct FuncPressure {
 /// The 32-bit lanes a vector register holds at width `w`: 8 where `cl` uses 256-bit registers (x86-64 with AVX2, 8
 /// lanes or more, decision 0755), else 4.
 pub fn register_lanes(w: u32) -> u32 {
-    if crate::cl::wide_registers(w) { 8 } else { 4 }
+    crate::cl::wide_bits(w) / 32
 }
 
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
@@ -599,7 +599,13 @@ pub const WEIGHTS: Weights = Weights {
 /// The cost a lane of the kernel's functions at width `WIDTHS[k]`, the target's `files` (in cycles, per lane, each
 /// operation and spill times how often its block runs).
 pub fn lane_cost(ps: &[FuncPressure], k: usize, files: Files) -> f64 {
-    lane_parts(ps, k, files).iter().map(|c| c.cycles(&WEIGHTS)).sum()
+    lane_cost_for(ps, k, files, 32)
+}
+
+/// `lane_cost`, when the SIMD group runs at `sg_lanes` lanes (a power of two in `1..=32`): below `sg_lanes` a
+/// cross-lane kernel chunks, at `sg_lanes` it does not.
+pub fn lane_cost_for(ps: &[FuncPressure], k: usize, files: Files, sg_lanes: u32) -> f64 {
+    lane_parts_for(ps, k, files, sg_lanes).iter().map(|c| c.cycles(&WEIGHTS)).sum()
 }
 
 /// A function's work a lane at a width (`lane_parts`), by its parts, each times how often its block runs: what
@@ -726,6 +732,11 @@ pub fn parts_json(ps: &[FuncPressure], w: u32, files: Files) -> String {
 
 /// Each function's `LaneCost` at width `WIDTHS[k]`.
 pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> {
+    lane_parts_for(ps, k, files, 32)
+}
+
+/// `lane_parts` for a SIMD group of `sg_lanes` lanes (`1..=32`).
+pub fn lane_parts_for(ps: &[FuncPressure], k: usize, files: Files, sg_lanes: u32) -> Vec<LaneCost> {
     let w = WIDTHS[k];
     let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
     ps.iter()
@@ -744,7 +755,7 @@ pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> 
             let spilled: f64 = peak.iter().map(|r| r.1 * r.2).sum();
             let spilled_carried: f64 = p.carried.iter().map(|&(fr, at)| fr * over(at[k])).sum();
             let wide = w >= 2;
-            let chunked = w < 32;
+            let chunked = w < sg_lanes;
             let w = f64::from(w);
             LaneCost {
                 // At more than one lane a byte access some bytes apart is a window's load and its shuffle: two.
@@ -787,9 +798,19 @@ pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
 /// The width a kernel runs at on a target of `files`: the least cost a lane, the widest of equal ones (fewer
 /// chunks, each its call and its masks).
 pub fn width(ps: &[FuncPressure], files: Files) -> u32 {
+    width_for(ps, files, 32)
+}
+
+/// `width`, capped to a SIMD group of `sg_lanes` lanes (`1, 2, 4, 8, 16, 32`): never compiles wider than the
+/// launch's threads per SIMD group, and avoids chunking when `w == sg_lanes`.
+pub fn width_for(ps: &[FuncPressure], files: Files, sg_lanes: u32) -> u32 {
+    let cap = sg_lanes.clamp(1, 32);
     let mut best = (f64::INFINITY, 1);
     for k in (0..WIDTHS.len()).rev() {
-        let c = lane_cost(ps, k, files);
+        if WIDTHS[k] > cap {
+            continue;
+        }
+        let c = lane_cost_for(ps, k, files, cap);
         if c < best.0 {
             best = (c, WIDTHS[k]);
         }

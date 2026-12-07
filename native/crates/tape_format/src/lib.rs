@@ -1006,27 +1006,27 @@ impl<L: Layout> Writer<L> {
         let w = self.layout.widths();
         let mut k = 0;
         if w.size == 2 && w.tail == 2 && !w.from_start {
-            // Eight nodes at once: their sizes and tails widened from their cells, and each closed node's end its last
-            // descendant's start (a gather) and its tail.
+            // Sixteen nodes at once (256-bit u16 load widened to 512-bit u32): their sizes and tails widened from
+            // their cells, and each closed node's end its last descendant's start and its tail.
             use rerail_simd::prelude::*;
-            let (zero, one) = (u32x8::splat(0), u32x8::splat(1));
-            // Eight cells of a two-byte column, widened: one load.
-            // SAFETY: `c + 8 <= a + n <= cap`, and the column holds `cap` two-byte cells (`cells`).
-            let cell16 = |col: *mut u8, c: usize| unsafe { u16x8::from_array(std::ptr::read_unaligned(col.add(2 * c).cast::<[u16; 8]>())).cast::<u32>() };
+            let (zero, one) = (u32x16::splat(0), u32x16::splat(1));
+            // Sixteen cells of a two-byte column, widened: one wide load.
+            // SAFETY: `c + 16 <= a + n <= cap`, and the column holds `cap` two-byte cells (`cells`).
+            let cell16 = |col: *mut u8, c: usize| unsafe { u16x16::from_array(std::ptr::read_unaligned(col.add(2 * c).cast::<[u16; 16]>())).cast::<u32>() };
             let starts = self.cells.starts;
-            while k + 8 <= n {
+            while k + 16 <= n {
                 let c = a + k;
                 let size = cell16(self.cells.size, c);
                 let open = size.simd_eq(zero);
-                let at = u32x8::from_array(std::array::from_fn(|q| (c + q) as u32));
+                let at = u32x16::from_array(std::array::from_fn(|q| (c + q) as u32));
                 let last = open.select(at, at + size - one);
                 // Each node's last descendant's start, a load a node: a closed node's subtree is the window's.
                 // SAFETY: each `last` is a cell of the window, below `cap` (`starts` holds `cap` cells).
-                let from = u32x8::from_array(std::array::from_fn(|q| unsafe { *starts.add(last[q] as usize) }));
+                let from = u32x16::from_array(std::array::from_fn(|q| unsafe { *starts.add(last[q] as usize) }));
                 let end = from + cell16(self.cells.tail, c);
                 sizes.extend_from_slice(&size.to_array());
                 ends.extend_from_slice(&open.select(zero, end).to_array());
-                k += 8;
+                k += 16;
             }
         }
         for q in k..n {

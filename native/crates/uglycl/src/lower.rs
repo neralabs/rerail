@@ -29,8 +29,12 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg {
     Param(usize),
+    ParamSlice(usize, u64),
     Word(usize),
     Room(usize),
+    RoomSlice(usize, u64),
+    Buffer(usize),
+    BufferSlice(usize, u64),
     QueueSlots(usize),
     QueueControl(usize),
     Sel(usize),
@@ -88,6 +92,8 @@ pub struct Layout {
     pub words: Vec<u32>,
     pub queues: Vec<(u32, u32)>,
     pub rooms: Vec<RoomLayout>,
+    /// Each program-owned working buffer's byte length (`(buffer ...)`).
+    pub buffers: Vec<u64>,
     pub sels: usize,
     /// Whether the run needs the device's runtime (`Checked::device`).
     pub device: bool,
@@ -169,7 +175,7 @@ pub trait Launcher {
     /// The run's memory, before its first launch: a launcher without the device's runtime takes no program that
     /// needs it.
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
-        if layout.device { Err("the program decides on the device (words, rooms, queues, gates, launches by kind, the library): this launcher has no runtime".into()) } else { Ok(()) }
+        if layout.device || !layout.buffers.is_empty() { Err("the program decides on the device (words, buffers, rooms, queues, gates, launches by kind, the library): this launcher has no runtime".into()) } else { Ok(()) }
     }
     /// The gate's `code`, run by one thread on the device after the launches before it.
     fn gate(&mut self, _code: &[u32]) -> Result<(), String> {
@@ -336,6 +342,11 @@ fn layout(c: &Checked, env: &Env, kept: &Rooms) -> Result<(Layout, Slots), Strin
         let capacity = gate::word(cap as i64, &format!("room {}'s capacity", r.name))?;
         l.rooms.push(RoomLayout { control: s.take(2, 2), capacity, element_bytes: r.element_bytes, bytes: cap * u64::from(r.element_bytes) });
     }
+    for b in &c.buffers {
+        let count = host(&b.count, &format!("buffer {}'s count", b.name))?;
+        let count = u64::try_from(count).map_err(|_| format!("buffer {}'s count is {count}", b.name))?;
+        l.buffers.push(count * u64::from(b.element_bytes));
+    }
     let bytes: u64 = l.rooms.iter().map(|r| r.bytes).sum();
     if bytes > kept.budget {
         return Err(format!("its rooms need {bytes} bytes, past the run's budget of {} bytes", kept.budget));
@@ -463,17 +474,21 @@ impl Walk<'_> {
         }
     }
 
-    fn arg(&self, r: Ref, sel: Option<Arg>, info: Option<u32>) -> Result<Arg, String> {
-        Ok(match r {
-            Ref::Param(i) => Arg::Param(i),
-            Ref::Word(w) => Arg::Control(self.layout.words[w]),
-            Ref::Room(r) => Arg::Room(r),
-            Ref::QueueSlots(q) => Arg::QueueSlots(q),
-            Ref::QueueControl(q) => Arg::Control(self.layout.queues[q].0),
-            Ref::RoomControl(r) => Arg::Control(self.layout.rooms[r].control),
-            Ref::Scratch => Arg::Scratch,
-            Ref::KindSel => sel.ok_or("an arm's items outside its launch by kind")?,
-            Ref::KindInfo => Arg::Control(info.ok_or("an arm's range outside its launch by kind")?),
+    fn arg(&self, r: Ref, byte_offset: Option<u64>, sel: Option<Arg>, info: Option<u32>) -> Result<Arg, String> {
+        Ok(match (r, byte_offset) {
+            (Ref::Param(i), None) => Arg::Param(i),
+            (Ref::Param(i), Some(off)) => Arg::ParamSlice(i, off),
+            (Ref::Word(w), _) => Arg::Control(self.layout.words[w]),
+            (Ref::Room(r), None) => Arg::Room(r),
+            (Ref::Room(r), Some(off)) => Arg::RoomSlice(r, off),
+            (Ref::Buffer(b), None) => Arg::Buffer(b),
+            (Ref::Buffer(b), Some(off)) => Arg::BufferSlice(b, off),
+            (Ref::QueueSlots(q), _) => Arg::QueueSlots(q),
+            (Ref::QueueControl(q), _) => Arg::Control(self.layout.queues[q].0),
+            (Ref::RoomControl(r), _) => Arg::Control(self.layout.rooms[r].control),
+            (Ref::Scratch, _) => Arg::Scratch,
+            (Ref::KindSel, _) => sel.ok_or("an arm's items outside its launch by kind")?,
+            (Ref::KindInfo, _) => Arg::Control(info.ok_or("an arm's range outside its launch by kind")?),
         })
     }
 
@@ -481,6 +496,9 @@ impl Walk<'_> {
     fn named_buffer(&self, n: &str) -> Result<Arg, String> {
         if let Some(i) = self.c.param(n) {
             return Ok(Arg::Param(i));
+        }
+        if let Some(b) = self.c.buffers.iter().position(|b| b.name == n) {
+            return Ok(Arg::Buffer(b));
         }
         match self.c.rooms.iter().position(|r| r.name == n) {
             Some(r) => Ok(Arg::Room(r)),
@@ -643,8 +661,16 @@ impl Walk<'_> {
         }
         let s = &self.c.sites[site];
         let mut buffers = Vec::with_capacity(s.buffers.len());
-        for (row, r) in &s.buffers {
-            buffers.push((*row, self.arg(*r, sel, info)?));
+        for (idx, (row, r)) in s.buffers.iter().enumerate() {
+            let byte_off = match s.slices.iter().find(|(i, _, _)| *i == idx) {
+                Some((_, expr, elem_bytes)) => {
+                    let elems = expr.eval(&self.env).map_err(|e| format!("{}'s #:{row} slice offset: {e}", s.kernel.name))?;
+                    let elems = u64::try_from(elems).map_err(|_| format!("{}'s #:{row} slice offset is negative ({elems})", s.kernel.name))?;
+                    Some(elems * u64::from(*elem_bytes))
+                }
+                None => None,
+            };
+            buffers.push((*row, self.arg(*r, byte_off, sel, info)?));
         }
         let mut scalars = Vec::with_capacity(s.scalars.len());
         for (row, e) in &s.scalars {

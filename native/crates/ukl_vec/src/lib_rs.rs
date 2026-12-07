@@ -608,6 +608,10 @@ impl<'a> Fun<'a> {
                     | Builtin::AtomicCmpxchg
                     | Builtin::AtomicInc
                     | Builtin::AtomicDec
+                    | Builtin::LocalAtomicAdd
+                    | Builtin::LocalAtomicSub
+                    | Builtin::LocalAtomicInc
+                    | Builtin::LocalAtomicDec
             ),
             Kind::Call => self.lane_free(v.w(i, 0), seen),
             _ => true,
@@ -778,7 +782,7 @@ impl<'a> Fun<'a> {
                     if matches!(b, Builtin::Barrier | Builtin::Yield | Builtin::SubGroupBarrier) {
                         return Err("a barrier".into());
                     }
-                    if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs) {
+                    if matches!(b, Builtin::Fma | Builtin::Sqrt | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::LocalAtomicInc | Builtin::LocalAtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown | Builtin::ClockNs | Builtin::Prefetch | Builtin::LanesAllEqual | Builtin::LanesFirst) {
                         return Err(format!("{b:?}"));
                     }
                 }

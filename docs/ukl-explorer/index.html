@@ -698,13 +698,27 @@ against the interpreter oracle right in your browser.</p></div>
     return { ...compareOutputs(kernelName, got, run.want), ms, got };
   }
 
-  // ---- 2. Direct `.wasm` SIMD128 binary runner (ukl_vec::wasm, zero imports) ----
+  // ---- 2. Direct `.wasm` SIMD128 (+ auto-detected Relaxed-SIMD) binary runner (ukl_vec::wasm, zero imports) ----
+
+  // Minimal 34-byte WASM module containing `f32x4.relaxed_madd` (0xFD 0x85 0x02) to feature-detect Relaxed SIMD.
+  const HAS_RELAXED_SIMD = (() => {
+    try {
+      const mod = new Uint8Array([
+        0x00,0x61,0x73,0x6d, 0x01,0x00,0x00,0x00,
+        0x01,0x06,0x01,0x60,0x01,0x7b,0x01,0x7b,
+        0x03,0x02,0x01,0x00,
+        0x0a,0x0c,0x01,0x0a,0x00, 0x20,0x00, 0x20,0x00, 0x20,0x00, 0xfd,0x85,0x02, 0x0b,
+      ]);
+      return WebAssembly.validate(mod);
+    } catch { return false; }
+  })();
 
   const directCache = new Map();
   async function runDirectWasmKernel(v, reps) {
     let inst = directCache.get(v.kernel);
     if (!inst) {
-      const bin = Uint8Array.from(atob(v.wasm_bin), c => c.charCodeAt(0));
+      const b64 = (HAS_RELAXED_SIMD && v.wasm_relaxed_bin) ? v.wasm_relaxed_bin : v.wasm_bin;
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
       const res = await WebAssembly.instantiate(bin, {});
       inst = res.instance;
       directCache.set(v.kernel, inst);

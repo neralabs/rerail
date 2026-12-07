@@ -298,17 +298,22 @@ impl State {
         // The block's gathered bits into the document's words and, where kept, the block's.
         let flush = |this: &Self, acc: &mut [u64; WORDS], block: u32| {
             let base = this.part(part::PRESENCE);
+            let blk_base = base + 8 * words * (1 + block as usize);
             for (w, a) in acc[..words].iter_mut().enumerate() {
+                let bits = *a;
+                if bits == 0 {
+                    continue;
+                }
+                *a = 0;
                 // SAFETY: the presence's words, the document's and each block's to the run's (`begin_run`).
                 unsafe {
                     let at = base + 8 * w;
-                    st64(at, ld64(at) | *a);
+                    st64(at, ld64(at) | bits);
                     if blocks {
-                        let at = base + 8 * words * (1 + block as usize) + 8 * w;
-                        st64(at, ld64(at) | *a);
+                        let at = blk_base + 8 * w;
+                        st64(at, ld64(at) | bits);
                     }
                 }
-                *a = 0;
             }
         };
         for (j, &number) in numbers.iter().enumerate() {
@@ -808,21 +813,45 @@ impl State {
                 }
                 j += 1;
             }
-            // 2c. Each node's line, in order (the line cursor moves forward).
+            // 2c. Each node's line, in order: keep the line cursor & line-group pointer in registers
+            // across the run (eliminates per-node `Vars` copies, `prev_line` loads/stores, and divides).
             if lines {
+                let v0 = *self.vars();
+                let (mut line_at, mut line_from, mut next_line, mut prev_line) = (v0.line_at, v0.line_from, v0.next_line, v0.prev_line);
+                let (mut lg, mut lk) = self.line_group(i0);
                 for j in 0..nn {
-                    let i = i0 + j as u32;
-                    let line = self.advance17(starts[j]);
-                    let (lg, lk) = self.line_group(i);
-                    if lk == 0 {
-                        st32(lg, line);
-                    } else {
-                        let step = line.wrapping_sub(self.vars().prev_line);
-                        self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
+                    let start = starts[j];
+                    if start < line_from {
+                        line_at = r16::line(self.newline_index(), &TapeView::default(), start);
+                        line_from = r16::line_start(self.newline_index(), &TapeView::default(), line_at);
+                        next_line = self.next_of(line_at);
                     }
-                    self.vars_mut().prev_line = line;
-                    line_of[j] = line;
+                    while start >= next_line {
+                        line_at += 1;
+                        line_from = next_line;
+                        next_line = self.next_of(line_at);
+                    }
+                    if lk == 0 {
+                        st32(lg, line_at);
+                    } else {
+                        let step = line_at.wrapping_sub(prev_line);
+                        if step < u32::from(ESCAPE) {
+                            st8(lg + LINE_STEPS + lk, step);
+                        } else {
+                            st8(lg + LINE_STEPS + lk, u32::from(ESCAPE));
+                            self.escape(SIDE_LINES, i0 + j as u32, step)?;
+                        }
+                    }
+                    prev_line = line_at;
+                    line_of[j] = line_at;
+                    lk += 1;
+                    if lk == LINE_GROUP as usize {
+                        lg += LINE;
+                        lk = 0;
+                    }
                 }
+                let v = self.vars_mut();
+                (v.line_at, v.line_from, v.next_line, v.prev_line) = (line_at, line_from, next_line, prev_line);
             }
             // 2d. The presence: each block's nodes' bits gathered in words of their own, then set in the document's
             // and the block's at once; an error's or a fault's node listed, in order.

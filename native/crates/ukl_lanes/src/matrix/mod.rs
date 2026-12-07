@@ -21,6 +21,45 @@ pub mod sme2 {
         pub fn ukl_sme2_mma_bf16(c: *mut f32, a: *const u16, lda: u32, b: *const u16, ldb: u32, k: u32);
         pub fn ukl_sme2_mma_i8(c: *mut i32, a: *const i8, lda: u32, b: *const i8, ldb: u32, k: u32);
         pub fn ukl_sme2_mma_b1(c: *mut i32, a: *const u64, lda: u32, b: *const u64, ldb: u32, k_words: u32);
+
+        // P4: 512-bit Streaming SVE2 non-GEMM vector kernels
+        pub fn ukl_sme2_popcnt_u32(dst: *mut u32, src: *const u32, n: usize);
+        pub fn ukl_sme2_popcnt_sum_u64(src: *const u64, n: usize) -> u64;
+        pub fn ukl_sme2_prefix_sum_u32(dst: *mut u32, src: *const u32, n: usize);
+        pub fn ukl_sme2_count_eq_u8(src: *const u8, n: usize, needle: u8) -> usize;
+        pub fn ukl_sme2_find_eq_masks_u8(out_masks: *mut u64, src: *const u8, n: usize, needle: u8) -> usize;
+        pub fn ukl_sme2_find_crlf_masks_u8(out_masks: *mut u64, src: *const u8, n: usize) -> usize;
+        pub fn ukl_sme2_fma_f32(dst: *mut f32, a: *const f32, b: *const f32, c: *const f32, n: usize);
+        pub fn ukl_sme2_eor3_u32(dst: *mut u32, a: *const u32, b: *const u32, c: *const u32, n: usize);
+
+        // P5: ZA Transpose & 512-bit AoS<->SoA
+        pub fn ukl_sme2_transpose_16x16_u32(dst: *mut u32, dst_stride: u32, src: *const u32, src_stride: u32);
+        pub fn ukl_sme2_transpose_16x16_u32_batch(dst: *mut u32, src: *const u32, num_tiles: usize);
+        pub fn ukl_sme2_transpose_64x64_u8(dst: *mut u8, dst_stride: u32, src: *const u8, src_stride: u32);
+        pub fn ukl_sme2_transpose_64x64_u8_batch(dst: *mut u8, src: *const u8, num_tiles: usize);
+        pub fn ukl_sme2_aos4_to_soa4_u32(out0: *mut u32, out1: *mut u32, out2: *mut u32, out3: *mut u32, src: *const u32, n: usize);
+        pub fn ukl_sme2_soa4_to_aos4_u32(dst: *mut u32, in0: *const u32, in1: *const u32, in2: *const u32, in3: *const u32, n: usize);
+
+        // P6: Hardware 64-byte LUT Classification (svtbl_u8 & svtbl2_u8)
+        pub fn ukl_sme2_classify_u4(dst: *mut u8, src: *const u8, n: usize, lut16: *const u8);
+        pub fn ukl_sme2_classify_ascii128(dst: *mut u8, src: *const u8, n: usize, lut128: *const u8);
+
+        // P8: Parallel 16x16 prefix scan via ZA
+        pub fn ukl_sme2_scan16_rows_u32(dst: *mut u32, dst_stride: u32, src: *const u32, src_stride: u32);
+        pub fn ukl_sme2_scan16_rows_u32_batch(dst: *mut u32, src: *const u32, num_tiles: usize);
+        pub fn ukl_sme2_scan16_rows_f32(dst: *mut f32, dst_stride: u32, src: *const f32, src_stride: u32);
+        pub fn ukl_sme2_scan16_rows_f32_batch(dst: *mut f32, src: *const f32, num_tiles: usize);
+        pub fn ukl_sme2_match_byteset256_masks_u8(
+            out_masks: *mut u64,
+            codes: *const u8,
+            n: usize,
+            mem256: *const u8,
+            has_hi: u32,
+        );
+        pub fn ukl_sme2_sort_u64_blocks_16x8(src: *const u64, dst: *mut u64, num_blocks: usize);
+        pub fn ukl_sme2_key_mix_u64(h: *mut u64, v: *const u64, n: usize);
+        pub fn ukl_sme2_key_mix_const_u64(h: *mut u64, val: u64, n: usize);
+        pub fn ukl_sme2_bitmap_op_popcnt_u64(dst: *mut u64, src: *const u64, n: usize, op: u32) -> u64;
     }
 }
 
@@ -33,7 +72,23 @@ pub enum Backend {
 }
 
 /// Whether the CPU has 512-bit SME2 (`svcntw() == 16`) compiled in and enabled by the OS.
+/// Cached atomically after the first probe to avoid `sysctlbyname`/`getauxval` and `smstart`/`smstop`
+/// overhead on hot calls.
+#[inline(always)]
 pub fn sme2_available() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    let v = CACHED.load(Ordering::Relaxed);
+    if v != 0 {
+        return v == 2;
+    }
+    let ok = probe_sme2_available();
+    CACHED.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+    ok
+}
+
+#[cold]
+fn probe_sme2_available() -> bool {
     #[cfg(all(ukl_sme2, target_arch = "aarch64", target_os = "macos"))]
     {
         unsafe extern "C" {

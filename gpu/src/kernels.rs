@@ -394,6 +394,16 @@ impl<B: GridBindContext> Launch<'_, B> {
         self
     }
 
+    /// A ray-tracing acceleration structure for an `RTACCEL` row.
+    pub fn accel(mut self, name: &str, accel: &crate::device::AccelerationStructure) -> Self {
+        if let Some(i) = self.index(name)
+            && let Err(e) = self.ctx.set_acceleration_structure(i, accel)
+        {
+            self.error.get_or_insert(e);
+        }
+        self
+    }
+
     /// The blocks the kernel reaches by reference (`<ukl/blocks.h>`, decision 0749), by slot: `blk0` is
     /// `blocks[0]`, a slot past them bound to slot 0's, and `row` their descriptors' row (`blkd`: two words a slot of
     /// `BLOCK_SLOTS`, each block's descriptor and its buffer's offset from its first byte; 0 past the used slots).

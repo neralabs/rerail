@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Shuffle in `ukl_tg_exclusive_sum`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use core::arch::aarch64::*;
@@ -28,8 +28,8 @@ pub unsafe fn merge_pscan_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		for lane in 0..8 { core::ptr::copy(argv.wrapping_add(5).read_unaligned(), fp.add(1792 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(6).read_unaligned(), fp.add(2048 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(10).read_unaligned(), fp.add(3072 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(16).read_unaligned(), fp.add(4608 + lane * 8), 8); } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(17).read_unaligned(), fp.add(4864 + lane * 8), 8); } core::ptr::copy(argv.wrapping_add(20).read_unaligned(), fp.add(5632), 8); for lane in 0..8 { core::ptr::copy(argv.wrapping_add(23).read_unaligned(), fp.add(6400 + lane * 8), 8); } 
+		fill(fp, argv, &[(5, 1792, 8, true, true), (6, 2048, 8, true, true), (10, 3072, 8, true, true), (16, 4608, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i9259f765e7cd7af8(cx);
+		ia42dc7d69f8a7621(cx);
 	}
 }

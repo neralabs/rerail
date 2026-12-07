@@ -538,7 +538,13 @@ impl Version {
         self.down().find(|im| r.0 >= im.rel_base()).expect("a relation of the stack").rel_atom(r)
     }
     pub fn rel_name(&self, r: RelId) -> &str {
-        self.text(self.rel_atom(r))
+        let mut it = self.down();
+        let im = it.find(|im| r.0 >= im.rel_base()).expect("a relation of the stack");
+        let a = im.rel_atom(r);
+        if a.0 >= im.atom_base() {
+            return im.text(a);
+        }
+        it.find(|anc| a.0 >= anc.atom_base()).expect("an atom of the stack").text(a)
     }
 
     // -- rules --

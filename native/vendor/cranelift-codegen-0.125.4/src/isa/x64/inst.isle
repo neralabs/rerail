@@ -987,6 +987,12 @@
 (decl pure has_avx512f () bool)
 (extern constructor has_avx512f has_avx512f)
 
+(decl pure has_avx512bw () bool)
+(extern constructor has_avx512bw has_avx512bw)
+
+(decl pure has_avx512vpopcntdq () bool)
+(extern constructor has_avx512vpopcntdq has_avx512vpopcntdq)
+
 (decl pure has_avx512bitalg () bool)
 (extern constructor has_avx512bitalg has_avx512bitalg)
 
@@ -1392,6 +1398,10 @@
 ;; A 256-bit vector's 32 bytes (rerail's patch, decision 0755).
 (rule 3 (x64_load (ty_vec256 _) addr _ext_kind)
       (x64_vmovdqu_ay addr))
+
+;; A 512-bit vector's 64 bytes (rerail's patch: AVX-512).
+(rule 4 (x64_load (ty_vec512 _) addr _ext_kind)
+      (x64_vmovdqu64_az addr))
 
 (decl x64_mov (SyntheticAmode) Reg)
 (spec (x64_mov addr)

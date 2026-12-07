@@ -168,6 +168,8 @@ pub const NO_SLOT: u32 = u32::MAX;
 /// A loop's `UKL_LIKELY`: its lanes go on together, so rounds where all do are worth a test.
 pub const IF_LIKELY: u32 = 1;
 pub const IF_UNLIKELY: u32 = 2;
+pub const LOOP_UNROLL_2: u32 = 4;
+pub const LOOP_UNROLL_4: u32 = 8;
 
 impl Kind {
     pub const LAST: u16 = Kind::Case as u16;
@@ -261,6 +263,13 @@ pub enum Builtin {
     AtomicCmpxchg,
     AtomicInc,
     AtomicDec,
+    /// Workgroup-local (`RWLOCAL` / threadgroup) lane-ordered non-atomic RMWs on CPU: all lanes of a
+    /// workgroup run on one CPU thread, so no cross-thread hardware `LOCK XADD` is needed while preserving
+    /// lane-collision ordering across lanes in the same SIMD group.
+    LocalAtomicAdd,
+    LocalAtomicSub,
+    LocalAtomicInc,
+    LocalAtomicDec,
     AtomicLoad,
     AtomicStore,
     /// Bit counts, of the argument's type.
@@ -274,6 +283,8 @@ pub enum Builtin {
     Max,
     /// `a * b + c`, rounded once (`__ukl_fma`, and what a floating `a * b + c` contracts to).
     Fma,
+    /// IEEE-754 square root (`__ukl_sqrt`): hardware `vsqrtq_f32` / `_mm256_sqrt_ps` / `_mm512_sqrt_ps` / `f32x4.sqrt`.
+    Sqrt,
     /// A condition most lanes take, or few do (`UKL_LIKELY`, `UKL_UNLIKELY`): the condition, its hint the `if`'s
     /// (`lower`), never a node of a tape.
     Likely,
@@ -281,12 +292,20 @@ pub enum Builtin {
     /// The device's clock in nanoseconds (`__ukl_clock_ns`, `ukl_clock_ns`'s for a trace): the host's monotonic
     /// clock (`crate::clock_ns`), read once by the SIMD group where it is reached. Each read its own (an effect).
     ClockNs,
+    /// Software L1 prefetch hint (`__ukl_prefetch`, `ukl_prefetch(ptr)`): decouples address generation from
+    /// indirect loads on CPU AOT without forcing cross-lane synchronization.
+    Prefetch,
+    /// Chunk-local uniformity test (`__ukl_lanes_all_equal`): true iff every active lane in the current SIMD chunk
+    /// holds the same `u32` value (statically `Shape::Uniform`, zero cross-chunk sync).
+    LanesAllEqual,
+    /// First active lane's `u32` value in the current SIMD chunk (`__ukl_lanes_first`): statically `Shape::Uniform`.
+    LanesFirst,
 }
 
 impl Builtin {
     pub fn of(w: u32) -> Builtin {
-        assert!(w <= Builtin::ClockNs as u32, "a builtin: {w}");
-        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `ClockNs` in order.
+        assert!(w <= Builtin::LanesFirst as u32, "a builtin: {w}");
+        // SAFETY: `Builtin` is `repr(u32)`, its values 0 to `LanesFirst` in order.
         unsafe { std::mem::transmute::<u32, Builtin>(w) }
     }
 
@@ -335,6 +354,10 @@ impl Builtin {
             "__ukl_atomic_cas" => Builtin::AtomicCmpxchg,
             "__ukl_atomic_inc" => Builtin::AtomicInc,
             "__ukl_atomic_dec" => Builtin::AtomicDec,
+            "__ukl_local_atomic_add" => Builtin::LocalAtomicAdd,
+            "__ukl_local_atomic_sub" => Builtin::LocalAtomicSub,
+            "__ukl_local_atomic_inc" => Builtin::LocalAtomicInc,
+            "__ukl_local_atomic_dec" => Builtin::LocalAtomicDec,
             "__ukl_atomic_load" => Builtin::AtomicLoad,
             "__ukl_atomic_store" => Builtin::AtomicStore,
             "__ukl_popcount" => Builtin::Popcount,
@@ -343,9 +366,13 @@ impl Builtin {
             "__ukl_min" => Builtin::Min,
             "__ukl_max" => Builtin::Max,
             "__ukl_fma" => Builtin::Fma,
+            "__ukl_sqrt" => Builtin::Sqrt,
             "__ukl_likely" => Builtin::Likely,
             "__ukl_unlikely" => Builtin::Unlikely,
             "__ukl_clock_ns" => Builtin::ClockNs,
+            "__ukl_prefetch" => Builtin::Prefetch,
+            "__ukl_lanes_all_equal" => Builtin::LanesAllEqual,
+            "__ukl_lanes_first" => Builtin::LanesFirst,
             _ if as_type(name).is_some() => Builtin::As,
             _ => return None,
         })
