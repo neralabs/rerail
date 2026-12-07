@@ -19,6 +19,7 @@ import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/present
 import { answering, countingDaemon, type CountingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+import { gitRepository } from "../../support/repository-setup.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startChurn } from "../../support/processes/churn.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
@@ -889,6 +890,27 @@ describe("Claude Code one-shot hook", () => {
 
     startTestRepository(root, hookOptions(root).databasePath);
     stopTestRepository(root, hookOptions(root).databasePath);
+    expect(await runClaudeHook(start, hookOptions(root))).toEqual({});
+    expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
+  });
+
+  it("says once, at a session's start, that Rerail is off in a Git repository nobody ever started it in, writing nothing", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const { databasePath } = hookOptions(root);
+    const repository = gitRepository(join(root, "acme-api"));
+    const nested = join(repository, "src");
+    await mkdir(nested);
+    const common = { session_id: "claude-session", cwd: nested };
+    const start = { ...common, hook_event_name: "SessionStart" as const, source: "startup" };
+
+    expect(await runClaudeHook(start, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
+    await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
+    // Only the start says it: every later hook of the session stays silent.
+    expect(await runClaudeHook({ ...common, hook_event_name: "UserPromptSubmit", prompt_id: "p1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+
+    // A repository the person stopped stays silent at its start too.
+    startTestRepository(repository, databasePath);
+    stopTestRepository(repository, databasePath);
     expect(await runClaudeHook(start, hookOptions(root))).toEqual({});
     expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
   });

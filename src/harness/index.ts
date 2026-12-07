@@ -8,6 +8,8 @@ export { bindSteerReceipt, type HookInput, type HookOptions, type HookOutput, ho
 export { olderNodeStep, pendingPath, withPendingFileLock, withSessionLock } from "./hook-adapter.js";
 export { launcherRecordedNode } from "./launcher-node.js";
 export { HOOK_FAILURES_FILE, hookFailureLines } from "./hook-failures.js";
+export { offHereLine } from "./off-here-line.js";
+export { offHereNote } from "./off-here.js";
 export { createNativeSession, NativeSessionClient } from "./native-session-client.js";
 export { MANAGED_SKILL_MARKER } from "./rerail-command-files.js";
 export { registerHostCommands, type HostCommandContext, type HostCommandHost } from "./host-commands.js";

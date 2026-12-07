@@ -8,12 +8,13 @@ import { type AdapterDelivery, codeRuleSchema, conflictNote, NativeCodeRuleEnfor
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, HOOK_FAILURES_FILE, hostShell, pendingPath, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { bindSteerReceipt, HOOK_FAILURES_FILE, hostShell, offHereLine, pendingPath, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
+import { gitRepository } from "../../support/repository-setup.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
@@ -96,6 +97,52 @@ describe("Codex one-shot hook", () => {
     stopTestRepository(root, hookOptions(root).databasePath);
     expect(await runCodexHook(start, hookOptions(root))).toEqual({});
     expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
+  });
+
+  it("says once, at a session's start, that Rerail is off in a Git repository nobody ever started it in, writing nothing", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const { databasePath } = hookOptions(root);
+    const repository = gitRepository(join(root, "acme-api"));
+    const nested = join(repository, "src");
+    await mkdir(nested);
+    const common = { session_id: "codex-session", cwd: nested };
+    const start = { ...common, hook_event_name: "SessionStart", source: "startup" };
+
+    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · $rerail-start turns it on · $rerail-stop hides this note" });
+    await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
+    // Only the start says it: every later hook of the session stays silent.
+    expect(await runCodexHook({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+
+    // Another repository started in the same database leaves this one never started.
+    startTestRepository(gitRepository(join(root, "acme-web")), databasePath);
+    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
+    expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
+  });
+
+  it("stays silent at a session's start in a repository the person stopped, outside Git, and in the home folder", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const { databasePath } = hookOptions(root);
+    const startIn = (cwd: string) => runCodexHook({ session_id: "codex-session", cwd, hook_event_name: "SessionStart", source: "startup" }, hookOptions(root));
+
+    expect(await startIn(root)).toEqual({});
+
+    const stopped = gitRepository(join(root, "acme-api"));
+    startTestRepository(stopped, databasePath);
+    stopTestRepository(stopped, databasePath);
+    expect(await startIn(stopped)).toEqual({});
+
+    const home = gitRepository(join(root, "me"));
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      expect(await startIn(home)).toEqual({});
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 
 
