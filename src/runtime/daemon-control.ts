@@ -2095,7 +2095,7 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
 
 function detachedOptions(launch: DetachedLaunch, log: number): SpawnOptions {
   if (!launch.watchTls) return { detached: true, stdio: ["ignore", log, log], cwd: launch.cwd, env: launch.env };
-  // Use the daemon's unused stdin slot instead of claiming a new descriptor in a command that accepts /dev/fd paths.
+  // Use the unused stdin slot so IPC does not overwrite a descriptor inherited from Bash on Linux.
   const env = { ...launch.env, [TLS_START_CHANNEL]: "1" };
   return { detached: true, stdio: ["ipc", log, log], cwd: launch.cwd, env };
 }

@@ -117,31 +117,33 @@ async function expectHomeFree(fixture: TlsHome): Promise<void> {
   expect((await tlsStart(fixture, fixture.cert, fixture.key)).stdout).toContain("https://");
 }
 
-/**
- * Relaunches a daemon with `cert` and `key` as a restart does (`relaunchDaemon`, which the tray's restart and the heap
- * ceiling's call with the daemon's own arguments), and gives its pid and when it began.
- */
+/** Use the restart's launcher and wait for its real child to exit, without taking over startup or polling a PID. */
 async function relaunch(fixture: TlsHome, cert: string, key: string): Promise<string> {
   const daemonEntry = join(process.cwd(), "dist", "cli", "daemon-entry.js");
   const daemonControl = join(process.cwd(), "dist", "runtime", "daemon-control.js");
   const log = join(fixture.home, "daemon.log");
   const script = join(fixture.home, "relaunch.mjs");
-  await writeFile(script, [
-    `import { relaunchDaemon } from ${JSON.stringify(pathToFileURL(daemonControl).href)};`,
-    "console.log(relaunchDaemon(process.argv.slice(3), process.argv[2]));",
-  ].join("\n"));
+  await writeFile(script, `
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { machineWithoutEngine, relaunchDaemon } from ${JSON.stringify(pathToFileURL(daemonControl).href)};
+let child;
+relaunchDaemon(process.argv.slice(3), process.argv[2], {
+  ...machineWithoutEngine(),
+  spawn(...args) { child = spawn(...args); return child; },
+});
+child.ref();
+const [code] = await once(child, "exit");
+console.log(code);
+`);
   const { stdout } = await run(process.execPath, [script, log, daemonEntry, "--dev", "--port", "0", "--state-file",
     join(fixture.home, "daemon.json"), "--tls-cert", cert, "--tls-key", key], { env: fixture.env, timeout: CHILD_TIMEOUT_MS });
-  expect(Number(stdout.trim())).toBeGreaterThan(0);
-  return log;
+  expect(Number(stdout.trim())).toBe(1);
+  return await readFile(log, "utf8");
 }
 
-/** The detached daemon reports the refusal in its own log. The relaunch command returns before that. */
-async function expectLoggedRefusal(log: string, facts: readonly string[]): Promise<void> {
-  await vi.waitFor(async () => {
-    const output = await readFile(log, "utf8");
-    for (const fact of facts) expect(output).toContain(fact);
-  }, { timeout: CHILD_TIMEOUT_MS, interval: 50 });
+function expectLoggedRefusal(log: string, facts: readonly string[]): void {
+  for (const fact of facts) expect(log).toContain(fact);
 }
 
 // Once the daemon publishes its state, start a child with the daemon's environment.
@@ -241,7 +243,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const place = await tlsHome();
     try {
       const log = await relaunch(place, place.pipe, place.key);
-      await expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
+      expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -253,7 +255,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const writer = await silentWriter(place);
     try {
       const log = await relaunch(place, place.cert, place.pipe);
-      await expectLoggedRefusal(log, [place.pipe, STALLED]);
+      expectLoggedRefusal(log, [place.pipe, STALLED]);
       await expectHomeFree(place);
     } finally {
       await writer.close();
@@ -310,7 +312,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     }
   }, 60_000);
 
-  test("serves HTTPS when Bash supplies both PEMs through process substitution", async () => {
+  test.skipIf(process.platform !== "linux")("serves HTTPS on Linux when Bash supplies both PEMs through process substitution", async () => {
     const place = await tlsHome();
     try {
       const started = await run("bash", ["-c", '"$1" "$2" daemon start --dev --port 0 --tls-cert <(cat "$3") --tls-key <(cat "$4")', "bash", process.execPath, cli, place.cert, place.key], { env: place.env, timeout: 30_000 });

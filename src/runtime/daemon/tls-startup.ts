@@ -83,8 +83,7 @@ const DAEMON_READS: TlsReadBounds = {
 /**
  * Both PEM files, read together. On Unix each is opened without waiting and read under one deadline that covers both
  * opens and both reads: a regular file is read whole, a pipe with no writer is refused at once, and a pipe whose writer
- * is running (a FIFO's, or Bash's `<(...)`) is read to its end, or refused at the deadline, by name. Windows reads as
- * before: it has no FIFO a path names.
+ * is running is read to its end or refused by name at the deadline. Windows reads as before: it has no FIFO a path names.
  */
 export async function readTlsPem(inputs: readonly [TlsInput, TlsInput], report?: TlsStartupReporter, bounds = DAEMON_READS): Promise<[string, string]> {
   if (process.platform === "win32") return await Promise.all([readFile(inputs[0].file, "utf8"), readFile(inputs[1].file, "utf8")]);
