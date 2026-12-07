@@ -1299,6 +1299,8 @@ jobs:
       - name: Build the package
         run: npm run build:js
 
+      # Kept 3 days, as native-tests: a re-run of a run's failed jobs downloads the artifacts its other jobs uploaded,
+      # and one on a Monday follows a Friday's run. At 1 day that re-run failed with "Artifact not found" (47419209045).
       - name: Upload the built package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1309,7 +1311,7 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
   # Every shard reads every pack's test data (packs.test.ts, complexity-rules.test.ts and the native tests share them),
   # restored from what the test-data job saved. Runs the test files select-tests chose (all of them, or `unit-tests`),
@@ -1459,7 +1461,7 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
       - name: Upload the engine for later runs
         if: steps.engine.outputs.hit != 'true'
@@ -1832,7 +1834,7 @@ jobs:
           name: conformance-results-${{ matrix.shard }}
           path: ${{ runner.temp }}/conformance-results/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
   # Runs when a shard failed too, so the conformance check fails on the missing results and the comment says the run
   # produced no summary. The script tests and reference examples run on every pull request; the conformance steps when
@@ -2200,7 +2202,7 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
       - name: Upload the engine for later runs
         if: steps.engine.outputs.hit != 'true'
