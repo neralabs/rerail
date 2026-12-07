@@ -122,7 +122,12 @@ struct Fixture {
     /// `PLACES` + `SIDE_PLACES`, `aux_index`, and trailing `E_AT` E-list + granule list).
     f17p_bytes: Vec<u8>,
     f17p_view: TapeView,
-    /// Full Format `17` (`places: true, lines: true`, stride = 12, `LINE_GROUPS_AT != 0`).
+    /// Format `17l` (`places: false, lines: true`, stride = 15, `LINE_GROUPS_AT != 0` with
+    /// `SIDE_LINES`/`SIDE_ENDS`, places resolved via `aux_index`).
+    f17l_bytes: Vec<u8>,
+    f17l_view: TapeView,
+    /// Format `17` / `17lp` (`places: true, lines: true`, stride = 12, both `PLACES` and
+    /// `LINE_GROUPS_AT != 0` + `SIDE_LINES`/`SIDE_ENDS` + `aux_index` + `E_AT`).
     f17_bytes: Vec<u8>,
     f17_view: TapeView,
     f16z_bytes: Vec<u8>,
@@ -183,7 +188,14 @@ fn make_fixture(n_leaves: usize) -> Fixture {
     nodes.push(Node { number: 3, start: 0, end: 0, subtree_end: total_nodes });
     for i in 0..n_leaves {
         let start = source.len() as u64;
-        if i % 5 == 0 {
+        if i == 10 {
+            // 5 newlines inside one leaf so `17l` / `17lp` emit `SIDE_ENDS` (>= 3 lines end delta).
+            source.extend_from_slice(b"multi\nline\ntoken\nwith\nfive\nlines\n");
+        } else if i == 25 {
+            // > 255 newlines in one gap so `17l` / `17lp` emit `SIDE_LINES` (line step >= 255).
+            source.extend(std::iter::repeat_n(b'\n', 260));
+            source.extend_from_slice(b"far_line ");
+        } else if i % 5 == 0 {
             source.extend_from_slice(b"ident_long_token\n");
         } else {
             source.extend_from_slice(b"x ");
@@ -228,16 +240,29 @@ fn make_fixture(n_leaves: usize) -> Fixture {
     assert_eq!(f17p_view.stride, rt::f17::GROUP, "17p stride must be 12");
     assert_eq!(f17p_view.columns[4], 0, "17p must not hold line groups");
 
-    // Genuine Format `17` (`places: true, lines: true`, stride = 12, `LINE_GROUPS_AT != 0`) + aux.
+    // Genuine Format `17l` (`places: false, lines: true`, stride = 15, `LINE_GROUPS_AT != 0`) + aux.
+    let mut w17l = f16::write_present(&lang, nodes.len(), &source, Terminators::Lf, 0, crate::Format::F17L, |i| nodes[i]).unwrap();
+    w17l.lay_aux(&aux).unwrap();
+    let Written::F17(t17l) = w17l else { panic!("expected F17L") };
+    let f17l_bytes = t17l.bytes().to_vec();
+    let f17l_view = t17l.view(&lang).unwrap();
+    assert_eq!(f17l_view.columns[3], 0, "17l must not hold inline places");
+    assert_eq!(f17l_view.stride, rt::f17::GROUP_NO_PLACES, "17l stride must be 15");
+    assert_ne!(f17l_view.columns[4], 0, "17l must hold line groups");
+
+    // Genuine Format `17` / `17lp` (`places: true, lines: true`, stride = 12, `LINE_GROUPS_AT != 0`) + aux + E_AT.
     let mut w17 = f16::write_present(&lang, nodes.len(), &source, Terminators::Lf, 0, crate::Format::F17_ALL, |i| nodes[i]).unwrap();
     w17.lay_aux(&aux).unwrap();
-    let Written::F17(t17) = w17 else { panic!("expected F17_ALL") };
-    let f17_bytes = t17.bytes().to_vec();
+    let Written::F17(t17_base) = w17 else { panic!("expected F17_ALL") };
+    let mut f17_bytes = t17_base.bytes().to_vec();
+    append_synthetic_e_and_g(&mut f17_bytes, nodes.len());
+    let t17 = g17::Tape17::from_bytes(&f17_bytes).unwrap();
     let f17_view = t17.view(&lang).unwrap();
-    assert_eq!(f17_view.columns[3], 1, "17 must hold inline places");
-    assert_ne!(f17_view.columns[4], 0, "17 must hold line groups");
+    assert_eq!(f17_view.columns[3], 1, "17lp must hold inline places");
+    assert_eq!(f17_view.stride, rt::f17::GROUP, "17lp stride must be 12");
+    assert_ne!(f17_view.columns[4], 0, "17lp must hold line groups");
 
-    Fixture { lang, f16_bytes, f16_view, f17p_bytes, f17p_view, f17_bytes, f17_view, f16z_bytes, f16z_view }
+    Fixture { lang, f16_bytes, f16_view, f17p_bytes, f17p_view, f17l_bytes, f17l_view, f17_bytes, f17_view, f16z_bytes, f16z_view }
 }
 
 // ---- Multi-engine exercise: Rust reads + CLIF JIT + vectorized lanes.rs ------------------------------
@@ -554,6 +579,79 @@ fn whitebox_f17p_held_places_e_list_granules_and_stride_mismatch() {
 }
 
 #[test]
+fn whitebox_f17l_and_17lp_line_groups_and_aux_fallback() {
+    let fix = make_fixture(280);
+    let reads = rerail_clif::jit::Reads::new();
+    let jit = JitFns::from(&reads);
+
+    // Confirm valid 17l (stride=15, places via aux) and 17lp (stride=12, inline places) line groups,
+    // SIDE_LINES (260-line jump at node 26), and SIDE_ENDS (5-line leaf at node 11).
+    assert!(fix.f17l_view.prove_f17_groups().is_some());
+    assert!(fix.f17l_view.prove_f17_line_groups().is_some());
+    assert!(fix.f17_view.prove_f17_groups().is_some());
+    assert!(fix.f17_view.prove_f17_line_groups().is_some());
+    assert!(fix.f17p_view.prove_f17_line_groups().is_none());
+
+    let s17l_ok = rt::f17::S { t: &fix.f17l_bytes, v: &fix.f17l_view };
+    let s17lp_ok = rt::f17::S { t: &fix.f17_bytes, v: &fix.f17_view };
+    for i in [0u32, 1, 11, 25, 26, 47, 48, 240, 279] {
+        assert_eq!(s17l_ok.line(i), s17lp_ok.line(i), "17l vs 17lp start line mismatch at {i}");
+        assert_eq!(s17l_ok.end_line(i), s17lp_ok.end_line(i), "17l vs 17lp end line mismatch at {i}");
+        // 17l has no inline places (`None`), so `jit.place` falls back to `aux_index` and must match 17lp.
+        assert!(s17l_ok.place(i).is_none());
+        let p_17l = (jit.place)(fix.f17l_bytes.as_ptr(), &fix.f17l_view, std::ptr::null(), i);
+        let p_17lp = (jit.place)(fix.f17_bytes.as_ptr(), &fix.f17_view, std::ptr::null(), i);
+        assert_eq!(p_17l, p_17lp, "17l aux-fallback place vs 17lp inline place mismatch at {i}");
+    }
+
+    // Mutate `LINE_GROUPS` (`from = u32::MAX`, `steps = ESCAPE`, `ends = 0xFF` -> 3 = escaped to SIDE_ENDS)
+    // and corrupt `SIDE_LINES`/`SIDE_ENDS` directory entries under leading + trailing PROT_NONE guard pages.
+    for (bytes, view) in [(&fix.f17l_bytes, &fix.f17l_view), (&fix.f17_bytes, &fix.f17_view)] {
+        for mut guarded in [GuardedBoth::trailing(bytes), GuardedBoth::leading(bytes)] {
+            {
+                let b = guarded.as_mut_slice();
+                let lg = view.columns[4] as usize;
+                let lg_count = (view.nodes as usize).div_ceil(rt::f17::LINE_GROUP as usize);
+                for g in 0..lg_count {
+                    let off = lg + g * rt::f17::LINE;
+                    if off + rt::f17::LINE <= b.len() {
+                        // `from = u32::MAX` tests saturating `k + 1` in `view_reads` + wrapping_add safety.
+                        b[off..off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+                        // All line steps escaped (0xFF -> SIDE_LINES) and all 2-bit ends = 3 (0xFF -> SIDE_ENDS).
+                        b[off + 4..off + rt::f17::LINE].fill(0xFF);
+                    }
+                }
+                // Corrupt SIDE_LINES (6) and SIDE_ENDS (7) side table entries to OOB u32::MAX.
+                let side_at = view.columns[1] as usize;
+                for f in [rt::f17::SIDE_LINES, rt::f17::SIDE_ENDS] {
+                    let tbl = side_at + 8 * f;
+                    if tbl + 8 <= b.len() {
+                        b[tbl..tbl + 8].fill(0xFF);
+                    }
+                }
+            }
+            exercise_all_three_engines(guarded.as_slice(), view, &jit);
+            let s = rt::f17::S { t: guarded.as_slice(), v: view };
+            let vt = ViewTape::new(guarded.as_slice(), view, std::ptr::null());
+            for i in [0u32, 1, 11, 26, 47, 48, view.nodes - 1, u32::MAX] {
+                let _ = s.line(i);
+                let _ = s.end_line(i);
+                let _ = vt.held_line(i, false).map(|k| k.saturating_add(1));
+                let _ = vt.held_line(i, true).map(|k| k.saturating_add(1));
+            }
+        }
+        // Corrupt `columns[4]` (line groups offset) to near u32::MAX -> must return None, never panic/OOB.
+        let g = GuardedBoth::trailing(bytes);
+        let mut bad_lg_view = *view;
+        bad_lg_view.columns[4] = u32::MAX - 16;
+        assert!(bad_lg_view.prove_f17_line_groups().is_none());
+        let s = rt::f17::S { t: g.as_slice(), v: &bad_lg_view };
+        assert!(s.line(0).is_none());
+        assert!(s.end_line(0).is_none());
+    }
+}
+
+#[test]
 fn whitebox_f16_quadratic_parent_chain_and_corrupt_side() {
     // 400 flat siblings under root (>> K=16): corrupt sizes/slots so every slot says "sibling link",
     // verifying `parent` is O(K) capped and never O(N^2), AND corrupt `parts` to u32::MAX against PROT_NONE.
@@ -621,7 +719,8 @@ fn whitebox_newlines_and_aux_toctou_corruption() {
     let jit = JitFns::from(&reads);
     for (label, bytes, view) in [
         ("f17p", &fix.f17p_bytes, &fix.f17p_view),
-        ("f17", &fix.f17_bytes, &fix.f17_view),
+        ("f17l", &fix.f17l_bytes, &fix.f17l_view),
+        ("f17lp", &fix.f17_bytes, &fix.f17_view),
         ("f16", &fix.f16_bytes, &fix.f16_view),
     ] {
         // Case A: corrupt newline header (`l = 32`, `words = u32::MAX`, `zs = u32::MAX`, `os = 0`).
@@ -731,7 +830,8 @@ fn toctou_live_mutation_sweep_with_guard_pages() {
 
     for (_fmt, bytes, view) in [
         ("f17p", &fix.f17p_bytes, &fix.f17p_view),
-        ("f17", &fix.f17_bytes, &fix.f17_view),
+        ("f17l", &fix.f17l_bytes, &fix.f17l_view),
+        ("f17lp", &fix.f17_bytes, &fix.f17_view),
         ("f16", &fix.f16_bytes, &fix.f16_view),
         ("f16z", &fix.f16z_bytes, &fix.f16z_view),
     ] {
@@ -895,7 +995,8 @@ fn device_reads_survive_post_load_tape_mutation() {
 
     for (fmt, bytes, view) in [
         ("f17p", &fix.f17p_bytes, &fix.f17p_view),
-        ("f17", &fix.f17_bytes, &fix.f17_view),
+        ("f17l", &fix.f17l_bytes, &fix.f17l_view),
+        ("f17lp", &fix.f17_bytes, &fix.f17_view),
         ("f16", &fix.f16_bytes, &fix.f16_view),
         ("f16z", &fix.f16z_bytes, &fix.f16z_view),
     ] {

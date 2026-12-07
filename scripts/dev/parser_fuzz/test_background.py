@@ -560,6 +560,6 @@ class BackgroundFuzzerTest(unittest.TestCase):
             db.close()
             self.assertEqual(
                 cfg["targets"],
-                ["mapped-tape-f17p", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"],
+                ["mapped-tape-f17p", "mapped-tape-f17l", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"],
             )
             self.assertEqual(cfg["max_len"], 16384)

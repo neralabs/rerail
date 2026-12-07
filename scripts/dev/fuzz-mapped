@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Start, stop, build, inspect, and merge preemptible background mapped-structure fuzzers.
 
-Mirrors `scripts/dev/fuzz-background` (parser fuzzing), restricted by default to the six
-memory-mapped hardening targets (`mapped-tape-f17p`, `mapped-tape-f17`, `mapped-tape-f16`,
-`mapped-tape-f16z`, `mapped-aux-newlines`, `mapped-blocks`) with a 16 KiB default `--max-len`
-and `mapped-fuzz` as the default farm idle job name.
+Mirrors `scripts/dev/fuzz-background` (parser fuzzing), restricted by default to the seven
+memory-mapped hardening targets (`mapped-tape-f17p`, `mapped-tape-f17l`, `mapped-tape-f17`,
+`mapped-tape-f16`, `mapped-tape-f16z`, `mapped-aux-newlines`, `mapped-blocks`) with a 16 KiB
+default `--max-len` and `mapped-fuzz` as the default farm idle job name.
 """
 
 import sys

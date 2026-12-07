@@ -35,7 +35,7 @@ TREES = PRIORITY + [
     "sql",
 ]
 AOT_TARGETS = ["aot-rr", "aot-python", "aot-json", "aot-kotlin", "aot-uglycl"]
-MAPPED_TARGETS = ["mapped-tape-f17p", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"]
+MAPPED_TARGETS = ["mapped-tape-f17p", "mapped-tape-f17l", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"]
 READERS = {"reader-vector": "vector", "reader-metal": "device", "reader-cuda": "device"}
 PREFIX = "RERAIL_FUZZ_EVENT "
 DB = "campaign.sqlite3"

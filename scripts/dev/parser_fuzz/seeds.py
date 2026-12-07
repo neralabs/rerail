@@ -90,6 +90,12 @@ def load_seeds(extra=None):
             ("mapped/f17p-stride-mismatch", b"\x0f\x01\x01\xff\x03\x80\x00\x02\x30\x00"),
             ("mapped/f17p-raw-magic", b"RR17" + b"\x00" * 56 + b"\x01\x00\x00\x00" + b"\x00" * 64),
         ],
+        "mapped-tape-f17l": [
+            ("mapped/f17l-empty", b""),
+            ("mapped/f17l-line-groups-ff", b"\x03\x80\x00\x02\x40\x00\x03\xc0\x00\x02\x24\x00"),
+            ("mapped/f17l-side-lines-ends", b"\x02\x30\x00\x02\x38\x00\x03\x90\x00\x00\x00\x00\xff"),
+            ("mapped/f17l-raw-magic", b"RR17" + b"\x00" * 60 + b"\x00\x04\x00\x00" + b"\x00" * 60),
+        ],
         "mapped-tape-f17": [
             ("mapped/f17-empty", b""),
             ("mapped/f17-step-same", b"\x00\x20\x00\xfe\x00\x28\x00\xff\x02\x10\x00"),

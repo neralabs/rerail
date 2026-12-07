@@ -24,7 +24,11 @@ pub enum MappedTarget {
     /// Default engine tape format: Format `17p` (`places: true, lines: false`, stride = 12,
     /// inline `PLACES` + `SIDE_PLACES`, `aux_index`, and `E_AT` E-list + granule list).
     TapeF17P,
-    /// Full Format `17` (`places: true, lines: true`, `LINE_GROUPS_AT != 0`).
+    /// Format `17l` (`places: false, lines: true`, stride = 15, `LINE_GROUPS_AT != 0` with
+    /// `SIDE_LINES`/`SIDE_ENDS`, places via `aux_index`).
+    TapeF17L,
+    /// Format `17` / `17lp` (`places: true, lines: true`, stride = 12, both `PLACES` and
+    /// `LINE_GROUPS_AT != 0` + `aux_index` + `E_AT`).
     TapeF17,
     TapeF16,
     TapeF16Z,
@@ -35,6 +39,7 @@ pub enum MappedTarget {
 impl MappedTarget {
     pub const ALL: &'static [MappedTarget] = &[
         MappedTarget::TapeF17P,
+        MappedTarget::TapeF17L,
         MappedTarget::TapeF17,
         MappedTarget::TapeF16,
         MappedTarget::TapeF16Z,
@@ -45,6 +50,7 @@ impl MappedTarget {
     pub fn label(self) -> &'static str {
         match self {
             MappedTarget::TapeF17P => "mapped-tape-f17p",
+            MappedTarget::TapeF17L => "mapped-tape-f17l",
             MappedTarget::TapeF17 => "mapped-tape-f17",
             MappedTarget::TapeF16 => "mapped-tape-f16",
             MappedTarget::TapeF16Z => "mapped-tape-f16z",
@@ -64,6 +70,8 @@ struct SharedFixture {
     f16_view: TapeView,
     f17p_bytes: Vec<u8>,
     f17p_view: TapeView,
+    f17l_bytes: Vec<u8>,
+    f17l_view: TapeView,
     f17_bytes: Vec<u8>,
     f17_view: TapeView,
     f16z_bytes: Vec<u8>,
@@ -156,7 +164,14 @@ fn fixture() -> &'static SharedFixture {
         nodes.push(Node { number: 3, start: 0, end: 0, subtree_end: n_leaves + 1 });
         for i in 0..n_leaves {
             let start = source.len() as u64;
-            if i % 4 == 0 {
+            if i == 10 {
+                // Multi-line leaf so `17l` / `17lp` emit `SIDE_ENDS`.
+                source.extend_from_slice(b"multi\nline\nleaf\nwith\nfive\n");
+            } else if i == 25 {
+                // > 255 newlines in one step so `17l` / `17lp` emit `SIDE_LINES`.
+                source.extend(std::iter::repeat_n(b'\n', 260));
+                source.extend_from_slice(b"far ");
+            } else if i % 4 == 0 {
                 source.extend_from_slice(b"tok_line\n");
             } else {
                 source.extend_from_slice(b"ab ");
@@ -231,7 +246,23 @@ fn fixture() -> &'static SharedFixture {
         let t17p = g17::Tape17::from_bytes(&f17p_bytes).unwrap();
         let f17p_view = t17p.view(&lang).unwrap();
 
-        // Genuine Format `17` (`places: true, lines: true`, `LINE_GROUPS_AT != 0`) + aux.
+        // Genuine Format `17l` (`places: false, lines: true`, stride = 15, `LINE_GROUPS_AT != 0`) + aux.
+        let mut w17l = f16::write_present(
+            &lang,
+            nodes.len(),
+            &source,
+            Terminators::Lf,
+            0,
+            rerail_tape_format::Format::F17L,
+            |i| nodes[i],
+        )
+        .unwrap();
+        w17l.lay_aux(&aux_bytes).unwrap();
+        let Written::F17(t17l) = w17l else { panic!("expected F17L") };
+        let f17l_bytes = t17l.bytes().to_vec();
+        let f17l_view = t17l.view(&lang).unwrap();
+
+        // Genuine Format `17` / `17lp` (`places: true, lines: true`, stride = 12, `LINE_GROUPS_AT != 0`) + aux + E_AT.
         let mut w17 = f16::write_present(
             &lang,
             nodes.len(),
@@ -243,8 +274,10 @@ fn fixture() -> &'static SharedFixture {
         )
         .unwrap();
         w17.lay_aux(&aux_bytes).unwrap();
-        let Written::F17(t17) = w17 else { panic!("expected F17_ALL") };
-        let f17_bytes = t17.bytes().to_vec();
+        let Written::F17(t17_base) = w17 else { panic!("expected F17_ALL") };
+        let mut f17_bytes = t17_base.bytes().to_vec();
+        append_synthetic_e_and_g(&mut f17_bytes, nodes.len());
+        let t17 = g17::Tape17::from_bytes(&f17_bytes).unwrap();
         let f17_view = t17.view(&lang).unwrap();
 
         let lines_bytes = newlines::Lines::of(&source, Terminators::Lf).bytes().to_vec();
@@ -275,6 +308,8 @@ fn fixture() -> &'static SharedFixture {
             f16_view,
             f17p_bytes,
             f17p_view,
+            f17l_bytes,
+            f17l_view,
             f17_bytes,
             f17_view,
             f16z_bytes,
@@ -598,19 +633,59 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
             }
             Ok(())
         }
-        MappedTarget::TapeF17 => {
-            // Mode 1: Raw arbitrary bytes parsed as F17 (places + line groups)
+        MappedTarget::TapeF17L => {
+            // Mode 1: Raw arbitrary bytes parsed as Format 17l (stride=15, line groups, places via aux)
             if let Ok(t17) = g17::Tape17::from_bytes(bytes)
                 && let Ok(v) = t17.view(&fix.lang)
             {
-                check_tape_reads("f17-raw", bytes, &v, &fix.jit)?;
-                exercise_f17_extras("f17-raw", bytes, &v, &fix.lang)?;
+                check_tape_reads("f17l-raw", bytes, &v, &fix.jit)?;
+                exercise_f17_extras("f17l-raw", bytes, &v, &fix.lang)?;
             }
-            // Mode 2: TOCTOU post-load mutation of valid F17 tape (view constructed BEFORE mutation!)
-            let mut mutated = fix.f17_bytes.clone();
+            // Mode 2: TOCTOU post-load mutation of genuine Format 17l (stride=15 + LINE_GROUPS + SIDE_LINES/ENDS + aux)
+            let mut mutated = fix.f17l_bytes.clone();
             apply_mutations(&mut mutated, bytes);
-            check_tape_reads("f17-toctou", &mutated, &fix.f17_view, &fix.jit)?;
-            exercise_f17_extras("f17-toctou", &mutated, &fix.f17_view, &fix.lang)?;
+            check_tape_reads("f17l-toctou", &mutated, &fix.f17l_view, &fix.jit)?;
+            exercise_f17_extras("f17l-toctou", &mutated, &fix.f17l_view, &fix.lang)?;
+            Ok(())
+        }
+        MappedTarget::TapeF17 => {
+            use rerail_tape_format::tape::{CodeSet, Tape};
+            // Mode 1: Raw arbitrary bytes parsed as Format 17 / 17lp (places + line groups + E_AT)
+            if let Ok(t17) = g17::Tape17::from_bytes(bytes)
+                && let Ok(v) = t17.view(&fix.lang)
+            {
+                check_tape_reads("f17lp-raw", bytes, &v, &fix.jit)?;
+                exercise_f17_extras("f17lp-raw", bytes, &v, &fix.lang)?;
+            }
+            // Mode 2: TOCTOU post-load mutation of genuine Format 17lp (open reader BEFORE mutating)
+            let mut mutated = fix.f17_bytes.clone();
+            {
+                let mut_ptr = mutated.as_mut_ptr();
+                let mut_len = mutated.len();
+                let reader = g17::read_in_place(&mutated, &fix.lang).expect("valid 17lp fixture");
+                // SAFETY: exclusive ownership of `mutated` inside this scope; simulates concurrent mmap mutation.
+                unsafe {
+                    apply_mutations(std::slice::from_raw_parts_mut(mut_ptr, mut_len), bytes);
+                }
+                for i in [0usize, 1, 11, 26, 48, 240, 260] {
+                    if i < reader.len() {
+                        let _ = reader.held_place(i);
+                        let _ = reader.held_line(i);
+                        let _ = reader.held_end_line(i);
+                        let _ = reader.held_e(i);
+                        let _ = reader.held_e_escaped(i);
+                    }
+                }
+                if let Some(gl) = reader.held_g_len() {
+                    for k in 0..gl.min(32) {
+                        let _ = reader.held_g(k);
+                    }
+                }
+                let set = CodeSet::Few(&[290]);
+                reader.match_groups_in(&set, &|_| true, |_, _| {});
+            }
+            check_tape_reads("f17lp-toctou", &mutated, &fix.f17_view, &fix.jit)?;
+            exercise_f17_extras("f17lp-toctou", &mutated, &fix.f17_view, &fix.lang)?;
             Ok(())
         }
         MappedTarget::TapeF16 => {

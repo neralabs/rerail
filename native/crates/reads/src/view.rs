@@ -111,11 +111,23 @@ impl TapeView {
 
     /// Hoisted overflow & bounds proof for format-17 64-byte node groups (`columns[0] + groups * 64 <= tape_len`).
     pub fn prove_f17_groups(&self) -> Option<crate::LinearProof> {
-        if self.stride == 0 {
+        let max_stride = if self.columns[3] != 0 { crate::tape::f17::GROUP } else { crate::tape::f17::GROUP_NO_PLACES };
+        if self.stride == 0 || self.stride > max_stride {
             return None;
         }
         let groups = ((u64::from(self.nodes) + u64::from(self.stride) - 1) / u64::from(self.stride)) as u32;
         crate::LinearProof::new(self.columns[0], groups, 64, self.tape_len)
+    }
+
+    /// Hoisted proof that all Format `17l` / `17` (`17lp`) line groups (`columns[4]`, 48 nodes per 64-byte line)
+    /// lie within `tape_len` without overflow. Returns `None` if line groups are absent (`columns[4] == 0`) or OOB.
+    pub fn prove_f17_line_groups(&self) -> Option<crate::LinearProof> {
+        if self.columns[4] == 0 {
+            return None;
+        }
+        let lg = crate::tape::f17::LINE_GROUP;
+        let groups = ((u64::from(self.nodes) + u64::from(lg) - 1) / u64::from(lg)) as u32;
+        crate::LinearProof::new(self.columns[4], groups, 64, self.tape_len)
     }
 }
 

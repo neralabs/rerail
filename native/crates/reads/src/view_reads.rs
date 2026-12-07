@@ -469,7 +469,7 @@ impl<'a> Doc<'a> {
             0 => self.node_id(l),
             _ => {
                 let x = self.x_of(l, x);
-                i64::from(self.tape.held_line(x, false).map_or_else(|| lines_line(self.lines, self.tape.start(x)), |k| k + 1))
+                i64::from(self.tape.held_line(x, false).map_or_else(|| lines_line(self.lines, self.tape.start(x)), |k| k.saturating_add(1)))
             }
         }
     }
@@ -845,18 +845,18 @@ impl<'a> Doc<'a> {
         let (s, e) = self.placed_loc(l);
         // A node's line where its tape holds it, unless its span is placed elsewhere (an embedder's program's in its
         // host): the same as the newline index's line of its start or end.
-        let held = |end: bool| (self.entry.placement == 0 && l < self.entry.nodes).then(|| self.tape.held_line(self.tape_node(l), end)).flatten().map(|k| k + 1);
+        let held = |end: bool| (self.entry.placement == 0 && l < self.entry.nodes).then(|| self.tape.held_line(self.tape_node(l), end)).flatten().map(|k| k.saturating_add(1));
         if place == Place::Report {
             let at = if col <= 2 { s } else { e };
             let line = held(col > 2).unwrap_or_else(|| self.loc_line(at));
-            return i64::from(if col % 2 == 1 { line } else { at.wrapping_sub(self.loc_start(line - 1)).wrapping_add(1) });
+            return i64::from(if col % 2 == 1 { line } else { at.wrapping_sub(self.loc_start(line.saturating_sub(1))).wrapping_add(1) });
         }
         let line = held(false).unwrap_or_else(|| self.loc_line(s));
         i64::from(match place {
             Place::Line => line,
             // The line holding its end offset: a span ending with a terminator ends on the line after it.
             Place::EndLine => held(true).unwrap_or_else(|| self.loc_line(e)),
-            _ => s.wrapping_sub(self.loc_start(line - 1)),
+            _ => s.wrapping_sub(self.loc_start(line.saturating_sub(1))),
         })
     }
 
