@@ -98,7 +98,8 @@ export function sharedTitle(x) {
   const elsewhere = x.claimantsElsewhere ?? 0;
   if (elsewhere === 0) return `Shared: edits from ${listed(names)} were in this change, so it counts in each one’s session and once in the rule’s figures.`;
   const others = elsewhere === 1 ? "a session of another repository" : `${elsewhere} sessions of other repositories`;
-  return `Shared: edits from ${listed([...names, others])} were in this change. Here it counts in this repository’s ${plural(names.length, "session")} and once in the rule’s figures.`;
+  const here = names.length === 0 ? "in none of this repository’s sessions," : `in this repository’s ${plural(names.length, "session")}`;
+  return `Shared: edits from ${listed([...names, others])} were in this change. Here it counts ${here} and once in the rule’s figures.`;
 }
 
 /** "a", "a and b", "a, b and c"; "more than one agent" for none. */

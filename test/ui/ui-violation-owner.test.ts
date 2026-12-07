@@ -39,6 +39,9 @@ describe("who a violation is credited to", () => {
       .toBe("Shared: edits from claude-11111111 and 2 sessions of other repositories were in this change. Here it counts in this repository’s session and once in the rule’s figures.");
     expect(violationOwner({ ...shared, claimantsElsewhere: 0 }).title)
       .toBe("Shared: edits from claude-11111111 were in this change, so it counts in each one’s session and once in the rule’s figures.");
+    // Recorded here, and claimed by sessions of other repositories alone: it counts in none of this repository's.
+    expect(violationOwner({ ...shared, claimants: [], claimantsElsewhere: 2 }).title)
+      .toBe("Shared: edits from 2 sessions of other repositories were in this change. Here it counts in none of this repository’s sessions, and once in the rule’s figures.");
   });
 
   it("names the checkout or worktree a violation's check ran in by its folder, with its full path to hover", () => {

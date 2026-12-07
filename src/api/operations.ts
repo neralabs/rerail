@@ -489,15 +489,16 @@ function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: Rul
   }
 }
 
-/**
- * The sessions whose steers and notes mark a page of `violations_list`: a session's list marks what reached its own
- * agent (`sessionId`), as its row counts it; any other list, what reached an agent of each violation's session, or of
- * a session that claimed its tie (`claimants`), as the rule's figures count it.
- */
 /** `violations_list`'s query, with the filters its input leaves out left out. */
 function violationHistoryQuery({ since, limit, cursor, ruleId, sessionId, attribution }: { [K in keyof ViolationHistoryQuery]: ViolationHistoryQuery[K] | undefined } & { since: number }): ViolationHistoryQuery {
-  const given = Object.entries({ limit, cursor, ruleId, sessionId, attribution }).filter(([, value]) => value !== undefined);
-  return { since, ...Object.fromEntries(given) };
+  return {
+    since,
+    ...(limit === undefined ? {} : { limit }),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(ruleId === undefined ? {} : { ruleId }),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(attribution === undefined ? {} : { attribution }),
+  };
 }
 
 /**
@@ -526,6 +527,11 @@ function scopedClaimants(stores: RerailApiStores, auditIds: readonly string[], i
   return { claimants, elsewhere };
 }
 
+/**
+ * The sessions whose steers and notes mark a page of `violations_list`: a session's list marks what reached its own
+ * agent (`sessionId`), as its row counts it; any other list, what reached an agent of each violation's session, or of
+ * a session that claimed its tie (`claimants`), as the rule's figures count it.
+ */
 function steeredSessions(violations: ReadonlyArray<{ sessionId: string | null; auditId: string }>, claimants: ReadonlyMap<string, readonly AgentRef[]>, sessionId: string | undefined): string[] {
   if (sessionId !== undefined) return [sessionId];
   return [...new Set(violations.flatMap(v => (v.sessionId !== null ? [v.sessionId] : (claimants.get(v.auditId) ?? []).map(c => c.sessionId))))];
