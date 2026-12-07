@@ -302,10 +302,23 @@ describe("Pi conversation-rules extension", () => {
       expect(notes).toEqual([]);
     });
 
-    it("says nothing in a folder outside Git", async () => {
-      const { harness, notes } = harnessIn(folder({ git: false }));
+    it("says nothing in a folder outside Git, and keeps that answer for the session", async () => {
+      const cwd = folder({ git: false });
+      const { harness, notes } = harnessIn(cwd);
       await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, harness.context);
       expect(notes).toEqual([]);
+
+      // The folder becomes a Git repository Rerail was never started in. A check now would show the note, but the
+      // session's answer is settled: Pi initialising it again does not read the database again, nor say it.
+      execFileSync("git", ["init", "--quiet", cwd]);
+      await harness.handlers.get("session_tree")?.({ type: "session_tree" }, harness.context);
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "reload" }, harness.context);
+      expect(notes).toEqual([]);
+
+      // A new session asks again, and is told.
+      const next = { ...harness.context, sessionManager: { ...harness.context.sessionManager, getSessionId: () => "pi-next-session" } } as ExtensionContext;
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "new" }, next);
+      expect(notes).toEqual([offHereLine("pi")]);
     });
 
     it("says nothing where Rerail is started, and attaches as before", async () => {

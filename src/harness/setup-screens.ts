@@ -348,13 +348,18 @@ function onAlready(startedRepos: readonly string[]): string | undefined {
 /**
  * T2's finished line (terminal), under the banner that names the version; the line C3 opens with (agent, json).
  * `startedRepos`: the repos Rerail is on in already, as an install over an earlier version run outside them finds
- * them; with none, the first run's words.
+ * them; with none, the first run's words; undefined where they could not be read, so the line claims neither. No
+ * default: a default would turn that undefined into none, the claim it must not make.
  */
-export function renderInstalled(lane: SetupLane, startedRepos: readonly string[] = []): string {
-  const on = onAlready(startedRepos);
-  if (lane !== "terminal") return lines([on === undefined ? "Rerail is installed. Nothing is on yet, and your code is untouched." : `Rerail is installed. It is already ${on}.`]);
+export function renderInstalled(lane: SetupLane, startedRepos: readonly string[] | undefined): string {
+  const on = startedRepos === undefined ? undefined : onAlready(startedRepos);
+  if (lane !== "terminal") {
+    if (startedRepos === undefined) return lines(["Rerail is installed."]);
+    return lines([on === undefined ? "Rerail is installed. Nothing is on yet, and your code is untouched." : `Rerail is installed. It is already ${on}.`]);
+  }
   const style = styleFor(lane);
-  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed ${style.dim(on === undefined ? "· nothing is on yet, your code is untouched" : `· already ${on}`)}`]);
+  const clause = startedRepos === undefined ? "" : ` ${style.dim(on === undefined ? "· nothing is on yet, your code is untouched" : `· already ${on}`)}`;
+  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed${clause}`]);
 }
 
 // ── T2 · On PATH ───────────────────────────────────────────────────────────
@@ -1420,16 +1425,18 @@ export function pickPacksQuestion(input: PickPacksInput, lane: SetupLane): Quest
 
 /**
  * E5: installed and connected, on in no repo here; how to start it later. `startedRepos`: the repos Rerail is on in
- * already, which a run from a folder outside them (the home folder) still names.
+ * already, which a run from a folder outside them (the home folder) still names; undefined where they could not be
+ * read, so the summary claims neither that it is on somewhere nor that it is on nowhere.
  */
-export function renderSkipped(agents: AgentsConnection, lane: SetupLane, startedRepos: readonly string[] = []): string {
+export function renderSkipped(agents: AgentsConnection, lane: SetupLane, startedRepos: readonly string[] | undefined): string {
   const style = styleFor(lane);
   const { connected } = agents;
   const start = connected.length === 0
     ? summaryRow("Start", ["Run rerail start in one of your repos.", "Rerail asks, suggests rule packs, and starts there."])
     : summaryRow("Start", [`Open a session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+  const where = startedRepos === undefined ? undefined : onAlready(startedRepos) ?? "not on in any repo yet";
   const summary = [
-    bullet(`Rerail is installed · ${onAlready(startedRepos) ?? "not on in any repo yet"}`, style),
+    bullet(where === undefined ? "Rerail is installed" : `Rerail is installed · ${where}`, style),
     ...connectionNotes(agents, style),
     "",
     ...agentStepRows(agents),

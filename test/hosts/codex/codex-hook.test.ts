@@ -1,6 +1,6 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallEffect } from "../../../src/engine/index.js";
 import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
@@ -14,6 +14,9 @@ import { gitRepository } from "../../support/repository-setup.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function delivery(requested: AdapterDelivery["requested"], content: string, ruleIds: readonly string[] = [], rules = steeredRules(ruleIds)): AdapterDelivery {
   return { sessionId: "codex-session", requested, mechanism: "additional-context", content, ruleIds, rules };
@@ -111,17 +114,9 @@ describe("Codex one-shot hook", () => {
     expect(await startIn(stopped)).toEqual({});
 
     const home = gitRepository(join(root, "me"));
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
-      expect(await startIn(home)).toEqual({});
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    expect(await startIn(home)).toEqual({});
   });
 
 
