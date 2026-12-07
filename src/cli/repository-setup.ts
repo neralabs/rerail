@@ -150,12 +150,11 @@ export type DashboardPage = "rules";
 export type DashboardDaemon = "active" | "running";
 
 /**
- * How set-up shows a dashboard page. `link`: the link alone. `here`: set-up opens it in a browser, with a one-time code
- * in the link it hands the opener, for a person at a terminal. `daemon`: the daemon opens it, with a code it mints and
- * hands its own opener, for a coding agent's run: the agent reads set-up's output and chose its environment, so the
- * code must reach neither, and the link set-up prints carries none.
+ * How set-up shows a dashboard page. `link`: the link alone. `open`: the daemon also opens it, with a code it mints and
+ * hands its own opener, so the code reaches neither set-up's output (which a coding agent may read) nor an opener its
+ * environment chose, the link set-up prints carries none, and the browser it connects is remembered.
  */
-export type DashboardOpen = "link" | "here" | "daemon";
+export type DashboardOpen = "link" | "open";
 
 /** What set-up needs from the machine; the CLI builds it (`setupEnvironment`), tests fake it. */
 export interface SetupEnvironment {
@@ -567,12 +566,10 @@ function dashboardScope(run: Run, repository: Repository): RulesDashboardScope {
 
 /**
  * Step 6: what is on, how to try it, the link to manage rules, and the other started repos. `firstStart`: this run
- * started the repository, so the person gets the dashboard in their browser: at a terminal set-up opens it; in a coding
- * agent's run (the agent lane and `--json`) the daemon opens it, so the link that connects the browser reaches neither
- * the agent's output nor an opener its environment chose, and the link set-up prints is the plain one.
+ * started the repository, so the person gets the dashboard in their browser, which the daemon opens in every lane.
  */
 async function summary(run: Run, repository: Repository, firstStart: boolean, agents: AgentsConnection): Promise<SetupOutcome> {
-  const open: DashboardOpen = !firstStart ? "link" : run.io.lane === "terminal" ? "here" : "daemon";
+  const open: DashboardOpen = firstStart ? "open" : "link";
   const scope = dashboardScope(run, repository);
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);

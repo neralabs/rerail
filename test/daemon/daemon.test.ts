@@ -1870,12 +1870,25 @@ describe("Rerail daemon", () => {
       return await rawRequest(daemon, "/access/resume", { method: "POST", headers, body: JSON.stringify({ key, challenge, signature: await sign(challenge) }) });
     };
 
-    // The page a link's code connects gives its key's public half with the code.
-    const first = await start({ browserKeysFile }, true);
-    const exchanged = await rawRequest(first, "/access/token", {
-      method: "POST", headers: { ...page(first), "x-rerail-access-code": first.dashboardCode() }, body: JSON.stringify({ publicKey }),
+    // Whoever holds the capability, or reads a link a command printed, gets a code that registers no key: it could
+    // otherwise keep access past every restart with a key of its own.
+    const opened: string[] = [];
+    const first = await start({ browserKeysFile, openPage: async (link) => { opened.push(link); return { opening: "system-browser" }; } }, true);
+    const capability = first.state().accessToken!;
+    const exchange = async (code: string) => await rawRequest(first, "/access/token", {
+      method: "POST", headers: { ...page(first), "x-rerail-access-code": code }, body: JSON.stringify({ publicKey }),
     });
-    expect(exchanged).toMatchObject({ status: 200, body: { accessToken: first.state().accessToken, browserKey: expect.any(String) } });
+    const printed = await rawRequest(first, "/access/code", { method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability } });
+    expect(await exchange((printed.body as { code: string }).code)).toEqual({ status: 200, body: { accessToken: capability } });
+    expect(existsSync(browserKeysFile)).toBe(false);
+
+    // The page the daemon's own opener was handed gives its key's public half with that link's code, which no caller saw.
+    const asked = await rawRequest(first, "/access/open", {
+      method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability }, body: JSON.stringify({ page: first.url }),
+    });
+    expect(asked).toEqual({ status: 200, body: { opening: "system-browser" } });
+    const exchanged = await exchange(new URL(opened[0]!).searchParams.get("rerail-access")!);
+    expect(exchanged).toMatchObject({ status: 200, body: { accessToken: capability, browserKey: expect.any(String) } });
     const { browserKey } = exchanged.body as { browserKey: string };
     const { port } = first;
     await first.close();

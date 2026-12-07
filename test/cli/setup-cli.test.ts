@@ -1363,25 +1363,32 @@ describe("the daemon set-up links the dashboard to", () => {
     expect(link).toMatchObject({ url: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${port ?? 4737}/.*#rules$`, "u")), linkOnly: true });
   });
 
-  // A coding agent reads set-up's output and chose its environment: the daemon opens the page with a code it mints and
-  // hands its own opener, and set-up shows the plain link, opened or not.
-  it("has the daemon open the page for a coding agent's run, and shows the link without a code", async () => {
+  // Set-up's output can be a coding agent's to read, and its environment the agent's: the daemon opens the page with a
+  // code it mints and hands its own opener, and set-up shows the plain link, opened or not. Whether a display or an
+  // opener is there is the daemon's to say, not this process's environment; over SSH the daemon is remote too.
+  it("has the daemon open the page, shows the link without a code, and asks nothing over SSH", async () => {
     const { context, packageRoot } = await fixture();
     vi.stubEnv("RERAIL_AUTOSTART", "1");
-    for (const [name, value] of Object.entries({ BROWSER: "", DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" })) vi.stubEnv(name, value);
+    for (const [name, value] of Object.entries({ BROWSER: "", DISPLAY: "", WAYLAND_DISPLAY: "", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" })) vi.stubEnv(name, value);
     daemonStop.lookup = foundDaemon(await realpath(packageRoot), false);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
     daemonOpen.asked = [];
     const scope = { repositoryKey: "repo", checkoutPath: null };
     const plain = expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/(?:(?!rerail-access)[^#])*#rules$/u);
+    const open = async () => await setupEnvironment(context).dashboard(scope, "rules", "open", "active");
 
     daemonOpen.answer = { opening: "system-browser" };
-    expect(await setupEnvironment(context).dashboard(scope, "rules", "daemon", "active")).toEqual({ url: plain, browserOpened: true });
+    expect(await open()).toEqual({ url: plain, browserOpened: true });
     daemonOpen.answer = { opening: "none", reason: "no opener could start" };
-    expect(await setupEnvironment(context).dashboard(scope, "rules", "daemon", "active"))
-      .toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon could not open a browser (no opener could start)" });
-    expect(daemonOpen.asked).toEqual([{ page: plain, home: context.home }, { page: plain, home: context.home }]);
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon could not open a browser (no opener could start)" });
+    daemonOpen.answer = { opening: "unanswered" };
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon did not open the dashboard" });
+    expect(daemonOpen.asked).toEqual(Array.from({ length: 3 }, () => ({ page: plain, home: context.home })));
+
+    vi.stubEnv("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22");
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "this looks like a remote session" });
+    expect(daemonOpen.asked).toHaveLength(3);
     expect(daemonStop.starts).toEqual([]);
   });
 

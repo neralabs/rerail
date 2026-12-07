@@ -234,8 +234,8 @@ The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an 
 
 - **Address:** `127.0.0.1:4737` by default; other addresses need `--allow-remote` (`src/daemon/daemon.ts`).
 - **Capability:** a random value readable only by you, new at every daemon start; your browser gets it through a
-  one-time code in the link `rerail daemon start` prints or `rerail manage` opens, and after a restart with a key the
-  daemon remembers for that browser.
+  one-time code in the link `rerail daemon start` prints or `rerail manage` opens, and after a restart, in a browser
+  the daemon opened, with a key the daemon remembers for that browser.
 
 <details>
 <summary>Status codes, capability scope and remote exposure</summary>
@@ -246,8 +246,8 @@ The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an 
 
 The browser keeps the capability in that page's storage, unreadable by other sites or local servers. The link's code
 opens the dashboard once, within 5 minutes, so a link your browser's history keeps opens nothing later. The key that
-gets a browser each new capability stays in that browser, which cannot export it; the daemon keeps only its public
-half (`browser-keys.json`).
+gets a browser each new capability stays in that browser's profile, which the page's scripts cannot export it from
+but a program that reads the profile can; the daemon keeps only its public half (`browser-keys.json`).
 
 This blocks other users and sandboxed programs that reach localhost from reading your history or changing your rules.
 It does not block programs running as you; they can read the file.

@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, verify } from "node:crypto";
+import { createHmac, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { replaceFile } from "../engine/file-replace.js";
 
@@ -8,8 +8,6 @@ export const REMEMBERED_BROWSERS_MAX = 16;
 export const REMEMBERED_BROWSER_IDLE_MS = 30 * 24 * 60 * 60_000;
 /** How long a challenge can be signed and sent back. */
 const CHALLENGE_TTL_MS = 60_000;
-/** The most challenges waiting at once; issuing past it forgets the oldest. */
-const MAX_CHALLENGES = 16;
 
 /** A P-256 public key as a browser's WebCrypto exports it (JWK), only the fields that name it. */
 interface BrowserPublicKey {
@@ -28,108 +26,147 @@ interface RememberedBrowser {
   usedAt: number;
 }
 
-/** Why a resume was refused: the challenge was not one waiting, or the key, its origin or its signature was not. */
+/** Why a resume was refused: the challenge was not one this issued and unspent, or the key, its origin or its signature was not. */
 export type ResumeRefusal = "challenge-invalid" | "browser-key-refused";
 
 /**
  * The browsers a person connected to this home's daemon, so a page in one gets each new start's capability without a
- * new link. A browser connects with a one-time code, and with it gives the public half of a key whose private half
- * its WebCrypto made unextractable; the daemon keeps that half, with the origin it was given on, in a 0600 file of
- * the home. After a restart the page signs a challenge the daemon issued, and gets the new capability only on that
- * same origin: a program holding the old port while the daemon listens on another holds that origin's pages, so it can
- * have a challenge signed, but this daemon is not on that origin and refuses it. A browser unused for
- * {@link REMEMBERED_BROWSER_IDLE_MS} is forgotten, and at most {@link REMEMBERED_BROWSERS_MAX} are kept.
+ * new link. A browser the daemon's own opener connected (a code issued to remember it, `DashboardAccessCodes`) gives
+ * the public half of a key whose private half its WebCrypto made unextractable; the daemon keeps that half, with the
+ * origin it was given on, in a 0600 file of the home. After a restart the page signs a challenge the daemon issued, and
+ * gets the new capability only on that same origin: a program holding the old port while the daemon listens on
+ * another holds that origin's pages, so it can have a challenge signed, but this daemon is not on that origin and
+ * refuses it. A browser unused for {@link REMEMBERED_BROWSER_IDLE_MS} is forgotten, and at most
+ * {@link REMEMBERED_BROWSERS_MAX} are kept.
+ *
+ * The file is the list: each use reads it anew, so deleting it, or a browser's entry, forgets those browsers at once,
+ * and no write puts one back. Uses run one after another. Challenges are kept nowhere: each carries its expiry and this
+ * start's MAC of it, so no number of requests pushes out the one a page is signing; one that admitted a browser is
+ * spent until it expires.
  */
 export class RememberedBrowsers {
   readonly #file: string;
   readonly #now: () => number;
-  #browsers: RememberedBrowser[];
-  /** Each waiting challenge and when it expires, oldest first. */
-  readonly #challenges = new Map<string, number>();
-  /** The last write of the file: writes go one after another, each the whole list at its time. */
-  #writing: Promise<void> = Promise.resolve();
+  /** This start's key for its challenges' MACs: a challenge from another start, or made up, is refused. */
+  readonly #challengeKey = randomBytes(32);
+  /** Each challenge that admitted a browser, until it expires. */
+  readonly #spent = new Map<string, number>();
+  /** The last use of the file: uses go one after another, so none reads a list another is about to replace. */
+  #using: Promise<unknown> = Promise.resolve();
 
-  private constructor(file: string, browsers: RememberedBrowser[], now: () => number) {
+  constructor(file: string, { now = Date.now }: { now?: () => number } = {}) {
     this.#file = file;
-    this.#browsers = browsers;
     this.#now = now;
-  }
-
-  /** The browsers `file` remembers; none when it is missing or unreadable, which the next write replaces. */
-  static async load(file: string, now: () => number = Date.now): Promise<RememberedBrowsers> {
-    let browsers: RememberedBrowser[] = [];
-    try {
-      const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-      const listed = typeof parsed === "object" && parsed !== null && "browsers" in parsed && Array.isArray(parsed.browsers) ? parsed.browsers : [];
-      browsers = listed.filter(isRememberedBrowser);
-    } catch {}
-    return new RememberedBrowsers(file, browsers, now);
   }
 
   /**
    * Remembers the browser whose key `publicKey` names, as given on `origin`, in place of the key `replaces` names (the
    * one that browser kept before), and answers the id it is known by; undefined when `publicKey` is not a P-256 public
-   * key. The caller has checked the person connected this browser (a one-time code).
+   * key. The caller has checked that the daemon's own opener connected this browser.
    */
   async remember(publicKey: unknown, origin: string, replaces?: unknown): Promise<string | undefined> {
     const key = browserPublicKey(publicKey);
     if (key === undefined) return undefined;
-    const now = this.#now();
-    const id = randomBytes(16).toString("base64url");
-    const kept = this.#live(now)
-      .filter(browser => browser.id !== replaces)
-      .sort((a, b) => b.usedAt - a.usedAt)
-      .slice(0, REMEMBERED_BROWSERS_MAX - 1);
-    this.#browsers = [...kept, { id, origin, publicKey: key, addedAt: now, usedAt: now }];
-    await this.#write();
-    return id;
+    return await this.#use(async () => {
+      const now = this.#now();
+      const id = randomBytes(16).toString("base64url");
+      const kept = (await this.#live(now))
+        .filter(browser => browser.id !== replaces)
+        .sort((a, b) => b.usedAt - a.usedAt)
+        .slice(0, REMEMBERED_BROWSERS_MAX - 1);
+      await this.#write([...kept, { id, origin, publicKey: key, addedAt: now, usedAt: now }]);
+      return id;
+    });
   }
 
-  /** A fresh challenge for a remembered browser to sign, waiting {@link CHALLENGE_TTL_MS}. */
+  /** A fresh challenge for a remembered browser to sign, good for {@link CHALLENGE_TTL_MS}. */
   challenge(): string {
-    this.#forgetExpiredChallenges();
-    const challenge = randomBytes(32).toString("base64url");
-    this.#challenges.set(challenge, this.#now() + CHALLENGE_TTL_MS);
-    if (this.#challenges.size > MAX_CHALLENGES) this.#challenges.delete(this.#challenges.keys().next().value!);
-    return challenge;
+    const signed = `${this.#now() + CHALLENGE_TTL_MS}.${randomBytes(24).toString("base64url")}`;
+    return `${signed}.${this.#mac(signed)}`;
   }
 
   /**
-   * Whether `request` (`{ key, challenge, signature }`) is a remembered browser given on `origin` signing a challenge
-   * this issued, which is used up either way; undefined when it is, else why not. An admitted browser is noted as used.
+   * Whether `request` (`{ key, challenge, signature }`) is a browser the file remembers, given on `origin`, signing an
+   * unspent challenge this issued; undefined when it is, else why not. An admitted browser is noted as used, and its
+   * challenge spent.
    */
   async resume(request: unknown, origin: string): Promise<ResumeRefusal | undefined> {
-    this.#forgetExpiredChallenges();
     if (typeof request !== "object" || request === null) return "challenge-invalid";
     const { key, challenge, signature } = request as Record<string, unknown>;
-    if (typeof challenge !== "string" || !this.#challenges.delete(challenge)) return "challenge-invalid";
-    const now = this.#now();
-    const browser = this.#live(now).find(remembered => remembered.id === key);
-    if (browser === undefined || browser.origin !== origin || typeof signature !== "string") return "browser-key-refused";
-    if (!signedBy(browser.publicKey, challenge, signature)) return "browser-key-refused";
-    browser.usedAt = now;
-    await this.#write();
-    return undefined;
-  }
-
-  /** The browsers used within {@link REMEMBERED_BROWSER_IDLE_MS} of `now`; the others are forgotten. */
-  #live(now: number): RememberedBrowser[] {
-    this.#browsers = this.#browsers.filter(browser => now - browser.usedAt < REMEMBERED_BROWSER_IDLE_MS);
-    return this.#browsers;
-  }
-
-  #forgetExpiredChallenges(): void {
-    const now = this.#now();
-    for (const [challenge, expires] of this.#challenges) if (expires <= now) this.#challenges.delete(challenge);
-  }
-
-  /** Writes the list as it is now, after any write before it; a write that fails is reported and changes nothing else. */
-  async #write(): Promise<void> {
-    const text = `${JSON.stringify({ browsers: this.#browsers }, null, 2)}\n`;
-    this.#writing = this.#writing.then(() => replaceFile(this.#file, text, { mode: 0o600 })).catch((error: unknown) => {
-      process.stderr.write(`rerail daemon: could not record the browsers it remembers in ${this.#file}: ${error instanceof Error ? error.message : String(error)}\n`);
+    if (typeof challenge !== "string" || !this.#issued(challenge)) return "challenge-invalid";
+    return await this.#use(async () => {
+      const now = this.#now();
+      if (this.#spent.has(challenge)) return "challenge-invalid";
+      const browsers = await this.#live(now);
+      const browser = browsers.find(remembered => remembered.id === key);
+      if (browser === undefined || browser.origin !== origin || typeof signature !== "string") return "browser-key-refused";
+      if (!signedBy(browser.publicKey, challenge, signature)) return "browser-key-refused";
+      this.#spent.set(challenge, Number(challenge.split(".", 1)[0]));
+      browser.usedAt = now;
+      await this.#write(browsers);
+      return undefined;
     });
-    await this.#writing;
+  }
+
+  /** Whether `challenge` is one this start issued that has not expired; spent ones past their expiry are let go. */
+  #issued(challenge: string): boolean {
+    const now = this.#now();
+    for (const [spent, expires] of this.#spent) if (expires <= now) this.#spent.delete(spent);
+    const cut = challenge.lastIndexOf(".");
+    if (cut === -1) return false;
+    const signed = challenge.slice(0, cut);
+    const mac = Buffer.from(challenge.slice(cut + 1), "base64url");
+    const expected = Buffer.from(this.#mac(signed), "base64url");
+    if (mac.length !== expected.length || !timingSafeEqual(mac, expected)) return false;
+    return Number(signed.split(".", 1)[0]) > now;
+  }
+
+  #mac(text: string): string {
+    return createHmac("sha256", this.#challengeKey).update(text).digest("base64url");
+  }
+
+  /** Runs `act` after every use before it. */
+  async #use<T>(act: () => Promise<T>): Promise<T> {
+    const result = this.#using.then(act);
+    this.#using = result.catch(() => undefined);
+    return await result;
+  }
+
+  /** The browsers the file lists now that were used within {@link REMEMBERED_BROWSER_IDLE_MS} of `now`. */
+  async #live(now: number): Promise<RememberedBrowser[]> {
+    return (await this.#read()).filter(browser => now - browser.usedAt < REMEMBERED_BROWSER_IDLE_MS);
+  }
+
+  /** The browsers the file lists: none when it is missing; none, said in the log, when it cannot be read or parsed. */
+  async #read(): Promise<RememberedBrowser[]> {
+    let text: string;
+    try {
+      text = await readFile(this.#file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.#report("could not read", error);
+      return [];
+    }
+    try {
+      const parsed: unknown = JSON.parse(text);
+      const listed = typeof parsed === "object" && parsed !== null && "browsers" in parsed && Array.isArray(parsed.browsers) ? parsed.browsers : [];
+      return listed.filter(isRememberedBrowser);
+    } catch (error) {
+      this.#report("could not parse", error);
+      return [];
+    }
+  }
+
+  /** Makes `browsers` the file's list; a write that fails is reported and changes nothing else. */
+  async #write(browsers: readonly RememberedBrowser[]): Promise<void> {
+    try {
+      await replaceFile(this.#file, `${JSON.stringify({ browsers }, null, 2)}\n`, { mode: 0o600 });
+    } catch (error) {
+      this.#report("could not record", error);
+    }
+  }
+
+  #report(what: string, error: unknown): void {
+    process.stderr.write(`rerail daemon: ${what} the browsers it remembers in ${this.#file}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 }
 

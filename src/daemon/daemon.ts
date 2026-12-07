@@ -542,19 +542,21 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
   app.use("/mcp", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/native/*", requestBodyLimit(NATIVE_BODY_LIMIT_BYTES));
   app.get("/healthz", context => context.json(health()));
-  // A Rerail process holding the capability asks for a dashboard link's one-time code here; the link never carries the
-  // capability itself.
+  // A Rerail process holding the capability asks for a dashboard link's one-time code here, for a link it prints; the
+  // link never carries the capability itself. Such a code connects a browser until this daemon stops and remembers
+  // none: the caller saw it, and anything that holds the capability can ask for one.
   app.post(DAEMON_ACCESS_CODE_PATH, (context) => {
     context.header("cache-control", "no-store");
     return context.json({ code: accessCodes.issue() });
   });
-  // A command whose output a coding agent reads has the daemon open its dashboard: the link's code is minted and used
-  // here, so it never reaches that output, and the daemon's own opener and environment open it.
+  // A Rerail command asks the daemon to open its dashboard: the link's code is minted and used here, so it never
+  // reaches the command or its output, and the daemon's own opener and environment open it. No caller sees that code,
+  // so the browser it connects is remembered (`RememberedBrowsers`).
   app.post(DAEMON_OPEN_PATH, async (context) => {
     const state = { url: stores.dashboardOrigin() };
     const request = dashboardOpenRequest(state, await context.req.json().catch(() => undefined));
     if (request === undefined) return context.json({ error: "invalid-request", message: "Give the page of this daemon's dashboard to open." }, 400);
-    const link = dashboardLink(state, accessCodes.issue(), request.page);
+    const link = dashboardLink(state, accessCodes.issue({ remember: true }), request.page);
     const { opening, reason } = await (options.openPage ?? openLinkForCommand)(link, request.orcaTabId);
     return context.json(reason === undefined ? { opening } : { opening, reason });
   });
@@ -791,7 +793,7 @@ export class RerailDaemon {
     const tlsFingerprint256 = options.tls === undefined ? undefined : certificateFingerprint(options.tls.cert);
     const { bindHost, publicHosts, remote } = daemonHosts(options);
     // A daemon reachable off loopback remembers no browser: it does not keep its capability in the home either.
-    const browsers = remote || options.browserKeysFile === undefined ? undefined : await RememberedBrowsers.load(options.browserKeysFile);
+    const browsers = remote || options.browserKeysFile === undefined ? undefined : new RememberedBrowsers(options.browserKeysFile);
     const { accessToken, earlier: earlierTokens } = await daemonAccessToken(options, remote);
     const { uiRoot, ui } = daemonUi(options);
     // A main build's entry point (`runRerailDaemon`) takes the main-instance lease before this start; a checkout or npx
@@ -1036,9 +1038,12 @@ export class RerailDaemon {
     };
   }
 
-  /** A one-time code for a dashboard link to this daemon (`dashboardLink`), for a browser of the person's own. */
+  /**
+   * A one-time code for a dashboard link to this daemon (`dashboardLink`) that this process opens itself (the tray),
+   * for a browser of the person's own: no other process sees it, so it remembers the browser it connects.
+   */
   dashboardCode(): string {
-    return this.#accessCodes.issue();
+    return this.#accessCodes.issue({ remember: true });
   }
 
   health(): DaemonHealth {
@@ -1684,11 +1689,12 @@ async function packageVersion(): Promise<string> {
  * from the layers above the daemon, the record check of the home's one daemon, which only `runHomeDaemon` sets, and why
  * it serves this computer alone, which only `serveRerailDaemon`'s loopback restart sets. `tray` starts the tray icon
  * for the daemon once it listens (`startDaemonTray`), and is closed with it: the process's daemon alone has one, never
- * a `RerailDaemon` a test or a check constructs.
+ * a `RerailDaemon` a test or a check constructs. `openPage` is the dashboard's browser specs' alone
+ * (`e2e/support/opener-daemon.ts`); the product's entry point passes none, and the daemon opens with its own opener.
  */
 type RerailDaemonServices = Pick<
   RerailDaemonOptions,
-  "codingAgents" | "publishedRulePacks" | "lateChecked" | "updateChecks" | "statusLines" | "recordCheck" | "homeLease" | "remoteRefused"
+  "codingAgents" | "publishedRulePacks" | "lateChecked" | "updateChecks" | "statusLines" | "recordCheck" | "homeLease" | "remoteRefused" | "openPage"
 > & { tray?: (daemon: TrayDaemon) => TrayHandle | undefined };
 
 /**

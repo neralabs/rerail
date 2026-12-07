@@ -164,7 +164,7 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     const done = await runSetupStep(requestFrom(start.next.args, setup, environment));
     expect(done).toMatchObject({ step: "done", question: null });
     // Set-up ends on the active install's daemon, replacing one of another package.
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "daemon", daemon: "active" })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "open", daemon: "active" })]);
     expect(done.screen).toContain("http://127.0.0.1:4737/#rules");
     expect(done.screen).toContain("Opening in your browser.");
   });

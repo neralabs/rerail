@@ -30,10 +30,11 @@ function apiUrl(path) {
 
 /*
  * This browser's key, so it stays connected across daemon starts (threat-model.md B1, Remembered browsers). When a
- * link's one-time code connects the browser, the page makes an ECDSA P-256 key pair whose private half WebCrypto keeps
- * unextractable, gives the daemon the public half with the code, and keeps the private half in this origin's IndexedDB
- * and the id the daemon gave it in localStorage. After a restart, the page signs the daemon's challenge with it and
- * gets the new capability (`admitted`). Clearing this site's data forgets it.
+ * link the daemon opened itself connects the browser, the page makes an ECDSA P-256 key pair whose private half
+ * WebCrypto keeps from scripts (the browser still saves it in its profile), gives the daemon the public half with the
+ * code, and keeps the private half in this origin's IndexedDB under the id the daemon gave it, and that id in
+ * localStorage. After a restart, the page signs the daemon's challenge with it and gets the new capability
+ * (`admitted`). Clearing this site's data forgets it.
  */
 
 /** Where this origin's storage keeps the id the daemon knows this browser's key by. */
@@ -41,7 +42,6 @@ const BROWSER_KEY_ID = "rerail-browser-key";
 
 const KEY_DATABASE = "rerail";
 const KEY_STORE = "keys";
-const KEY_ENTRY = "browser";
 
 function openKeyDatabase() {
   return new Promise((resolve, reject) => {
@@ -52,14 +52,14 @@ function openKeyDatabase() {
   });
 }
 
-/** Runs `act` on the key store in one transaction of `mode`, and answers what its request read once that commits. */
+/** Runs `act` on the key store in one transaction of `mode`, and answers what its last request read once that commits. */
 async function inKeyStore(mode, act) {
   const database = await openKeyDatabase();
   try {
     return await new Promise((resolve, reject) => {
       const transaction = database.transaction(KEY_STORE, mode);
       const request = act(transaction.objectStore(KEY_STORE));
-      transaction.oncomplete = () => resolve(request.result);
+      transaction.oncomplete = () => resolve(request?.result);
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
     });
@@ -69,17 +69,19 @@ async function inKeyStore(mode, act) {
 }
 
 /**
- * A new key pair for this browser: the public half as the JWK the daemon takes, and `keep(id)`, which keeps the private
- * half and the id once the daemon remembered it. Rejects where WebCrypto or IndexedDB is missing.
+ * A new key pair for this browser: the public half as the JWK the daemon takes, and `keep(id, replaces)`, which keeps
+ * the private half under `id` once the daemon remembered it, names it this browser's key, and drops the one it
+ * replaces. Rejects where WebCrypto or IndexedDB is missing.
  */
 async function newBrowserKey() {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
   const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey);
   return {
     publicKey: { kty, crv, x, y },
-    keep: async id => {
-      await inKeyStore("readwrite", store => store.put(pair.privateKey, KEY_ENTRY));
+    keep: async (id, replaces) => {
+      await inKeyStore("readwrite", store => store.put(pair.privateKey, id));
       localStorage.setItem(BROWSER_KEY_ID, id);
+      if (replaces !== null && replaces !== id) await inKeyStore("readwrite", store => store.delete(replaces)).catch(() => undefined);
     },
   };
 }
@@ -93,11 +95,12 @@ function hasBrowserKey() {
   }
 }
 
-/** `challenge` signed with this browser's key, as the daemon takes it (`{ key, challenge, signature }`); null without one. */
-async function signedChallenge(challenge) {
-  const key = localStorage.getItem(BROWSER_KEY_ID);
-  if (key === null) return null;
-  const privateKey = await inKeyStore("readonly", store => store.get(KEY_ENTRY));
+/**
+ * `challenge` signed with this browser's key, as the daemon takes it (`{ key, challenge, signature }`); null when the
+ * key its id names is gone.
+ */
+async function signedChallenge(key, challenge) {
+  const privateKey = await inKeyStore("readonly", store => store.get(key));
   if (!(privateKey instanceof CryptoKey)) return null;
   const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, new TextEncoder().encode(challenge)));
   let text = "";
@@ -105,10 +108,13 @@ async function signedChallenge(challenge) {
   return { key, challenge, signature: btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "") };
 }
 
-/** Forgets this browser's key, which the daemon no longer remembers. */
-async function forgetBrowserKey() {
-  localStorage.removeItem(BROWSER_KEY_ID);
-  await inKeyStore("readwrite", store => store.delete(KEY_ENTRY)).catch(() => undefined);
+/**
+ * Forgets the key `key` names, which the daemon no longer remembers, and the id of it, unless another tab has made
+ * another key this browser's meanwhile.
+ */
+async function forgetBrowserKey(key) {
+  if (localStorage.getItem(BROWSER_KEY_ID) === key) localStorage.removeItem(BROWSER_KEY_ID);
+  await inKeyStore("readwrite", store => store.delete(key)).catch(() => undefined);
 }
 
 /**
@@ -116,7 +122,8 @@ async function forgetBrowserKey() {
  * this origin's storage; whether it did. Only the daemon's answer is stored: a code it refuses (used already, expired,
  * or never issued, as a link another site sent the browser to carries) leaves the capability this browser holds in
  * place, so it keeps working. With it the page gives the public half of a new key for this browser, in place of the
- * one it kept, so the daemon's next start lets it in without a link.
+ * one it kept; a daemon that opened the link itself remembers it, so its next start lets this browser in without a
+ * link. A link a command printed connects the browser until the daemon stops, and the daemon names no key for it.
  */
 export async function adoptAccessCode(code) {
   if (typeof code !== "string" || code === "") return false;
@@ -132,7 +139,7 @@ export async function adoptAccessCode(code) {
     const body = await response.json();
     if (typeof body?.accessToken !== "string" || body.accessToken === "") return false;
     localStorage.setItem(ACCESS_KEY, body.accessToken);
-    if (key !== null && typeof body.browserKey === "string") await key.keep(body.browserKey).catch(() => undefined);
+    if (key !== null && typeof body.browserKey === "string") await key.keep(body.browserKey, replaces).catch(() => undefined);
     return true;
   } catch {
     return false;
@@ -151,21 +158,22 @@ const ACCESS_RESUME_PATH = "/access/resume";
 async function resumeAccess() {
   if (!hasBrowserKey()) return false;
   try {
+    const key = localStorage.getItem(BROWSER_KEY_ID);
     const asked = await fetch(new URL(ACCESS_CHALLENGE_PATH, location.origin), { method: "POST" });
     if (!asked.ok) return false;
     const { challenge } = await asked.json();
     if (typeof challenge !== "string") return false;
-    const signed = await signedChallenge(challenge);
+    const signed = await signedChallenge(key, challenge);
     // An id whose key this browser lost (its storage partly cleared) can never sign: drop it, and ask for a link.
     if (signed === null) {
-      await forgetBrowserKey();
+      await forgetBrowserKey(key);
       return false;
     }
     const response = await fetch(new URL(ACCESS_RESUME_PATH, location.origin), {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(signed),
     });
     const body = await response.json().catch(() => null);
-    if (body?.error === "browser-key-refused") await forgetBrowserKey();
+    if (body?.error === "browser-key-refused") await forgetBrowserKey(key);
     if (!response.ok || typeof body?.accessToken !== "string" || body.accessToken === "") return false;
     localStorage.setItem(ACCESS_KEY, body.accessToken);
     return true;

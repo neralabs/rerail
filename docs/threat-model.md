@@ -148,8 +148,9 @@ a secret token sent as `x-rerail-access`, on every request.
     challenge and resume (`POST /access/challenge`, `POST /access/resume`, below) go without it.
   - Compared by SHA-256 of both values with `timingSafeEqual` (`sameSecret` in `src/runtime/daemon-control.ts`).
   - 32 random bytes, minted at every start (`daemonAccessToken`, `src/daemon/daemon.ts`), so a capability a process
-    captured stops working with the daemon that minted it. A loopback daemon also writes it to the home's
-    `access-token` file, 0600 via a temp file and rename; a remote or public-host daemon does not.
+    captured stops working with the daemon that minted it, and so does a code a caller was given: neither registers a
+    remembered browser (below). A loopback daemon also writes it to the home's `access-token` file, 0600 via a temp
+    file and rename; a remote or public-host daemon does not.
 - **Engine socket.** Hooks send events to `POST /events`, and, while another process holds the database's write lock,
   the receipt of a steer their answer carried to `POST /receipts`, on a Unix socket in a per-user 0700 folder (T14).
   - The engine service (`startEngineService`, `src/runtime/engine-service.ts`) requires the capability as
@@ -181,17 +182,28 @@ a secret token sent as `x-rerail-access`, on every request.
     only what the daemon answers in its origin's `localStorage` (`ui/index.html`, `adoptAccessCode` in `ui/api.js`):
     a code the daemon refuses, as a link another site sends the browser to carries, leaves the stored capability in
     place.
-  - **Remembered browsers** (`RememberedBrowsers`, `src/api/remembered-browsers.ts`; `ui/api.js`). With the
-    code, a page on the dashboard's own origin gives the public half of an ECDSA P-256 key its WebCrypto made
-    unextractable; the daemon keeps it with that origin in the home's `browser-keys.json` (0600; where set-up isolates
-    the home, a coding agent's file tools may not write there). After a restart, the page's first `401` asks for a
-    challenge (32 random bytes, single use, 60 s, at most 16 waiting) and sends it back signed; the daemon answers the
-    new capability only for a key it remembers, given on the exact origin it now serves, with a valid signature. Both
-    requests need the dashboard's own `Origin` (403 otherwise). Each start still mints a new capability; what carries
-    over is the browser's key, which no process outside the browser holds. Keys unused for 30 days are forgotten, at
-    most 16 are kept, and a browser connected again replaces its key. A daemon reachable off loopback remembers none.
-    Whoever can write the home can add a key, as they can read the capability; clearing the site's data or deleting
-    `browser-keys.json` forgets browsers.
+  - **Remembered browsers** (`RememberedBrowsers`, `src/api/remembered-browsers.ts`; `ui/api.js`). A code is issued
+    to remember its browser only where no caller sees it: the daemon's own opener gets the link (`POST /access/open`,
+    which every Rerail command that opens the dashboard uses, and the tray). A code a caller is given (`POST
+    /access/code`, for a link a command prints) connects a browser until the daemon stops and registers nothing, so
+    holding the capability, or reading a printed link, never buys access past a restart. With a remembering code, a
+    page on the dashboard's own origin gives the public half of an ECDSA P-256 key WebCrypto keeps from its scripts;
+    the daemon keeps it with that origin in the home's `browser-keys.json` (0600; where set-up isolates the home, a
+    coding agent's file tools may not write there). After a restart, the page's first `401` asks for a challenge and
+    sends it back signed; the daemon answers the new capability only for a key the file lists, given on the exact
+    origin it now serves, with a valid signature. Challenges carry their expiry (60 s) and this start's HMAC, so none
+    is stored and no flood of requests pushes out a page's; the one that admits a browser is spent. Both requests need
+    the dashboard's own `Origin` (403 otherwise). Each use reads the file anew, so deleting it, or an entry, forgets
+    those browsers at once. Keys unused for 30 days are forgotten, at most 16 are kept, a browser connected again
+    replaces its key, and a daemon reachable off loopback remembers none.
+  - What remains for remembered browsers: the key is a credential that lasts while it is used. "Unextractable" binds
+    the page's scripts only: the browser saves the key in its profile on disk, so a process that can read the profile
+    (one running as the person, or a sandbox that denies the Rerail home but not the profile) can recover it, forge
+    `Origin`, and get each new capability until the key goes unused for 30 days or `browser-keys.json` loses it. So can
+    a process that drives that browser (an automation or an extension). A process that reads the opener's arguments
+    in the moment before the browser uses its link (`ps` on a machine that shows other users' arguments) can race the
+    browser to the code and register a key of its own; the browser then finds its link used. Whoever can write the
+    home can add a key, as they can read the capability.
   - Page files carry `referrer-policy: no-referrer`; HTML carries `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
   - `ui/` has no `innerHTML` or `eval` sinks; untrusted text renders via `textContent` (`ui/dom.js`).
 - **Static files** must resolve under the UI root (the `serveStatic` handler in `daemon.ts`).
