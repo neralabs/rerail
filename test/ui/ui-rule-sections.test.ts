@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { data, keptPacks, ruleSections, ui } from "../../ui/state.js";
+import { data, editIsCopy, keptPacks, matches, ruleSections, ui } from "../../ui/state.js";
+import { historyOrigin } from "../../ui/history-model.js";
+import { pageWhereFilters } from "../../ui/pack-model.js";
 import { attachedPacksOf } from "../../ui/poll.js";
 
 type SourceKind = "pack" | "rerail_rule" | "library_rule";
@@ -13,7 +15,7 @@ interface StoredRule {
   rule: { id: string; mode: string; clauses: unknown[] };
 }
 
-/** A rule as `poll.js` stores it: present through a pack, added on its own, or created by you. */
+/** A rule as `poll.js` stores it: present through a pack, added on its own, or kept on this computer (the library). */
 const fileRule = (id: string, kind: SourceKind, sourceId: string = id): StoredRule => ({
   kind: "file",
   origin: kind === "library_rule" ? "user" : "pack",
@@ -50,7 +52,7 @@ afterEach(() => {
 });
 
 describe("Rules sections", () => {
-  it("puts Created rules first, then each added pack in Rerail's order with its own groups, then rules added on their own", () => {
+  it("puts Custom rules first, then each added pack in Rerail's order with its own groups, then rules added on their own", () => {
     data.packs = [
       pack("tslint", "TSLint", [["tslint:triple-equals", "TSLint"], ["tslint:no-console", "TSLint"]]),
       pack("acme", "acme", [["acme-api:backend-conditional", "acme-api"], ["acme-sql:hand-rolled-sql", "acme-sql"]]),
@@ -77,7 +79,7 @@ describe("Rules sections", () => {
     expect(sections[3]!.groups.map(g => g.name)).toEqual(["acme-spirit"]);
   });
 
-  it("keeps an empty Created rules section", () => {
+  it("keeps an empty Custom rules section", () => {
     data.packs = [pack("tslint", "TSLint", [["tslint:triple-equals", "TSLint"]])];
     load([fileRule("tslint:triple-equals", "pack", "tslint")]);
 
@@ -101,6 +103,61 @@ describe("Rules sections", () => {
     load([fileRule("acme-sql-raw", "rerail_rule")]);
 
     expect(ruleSections()[1]!.groups.map(g => g.name)).toEqual(["Acme SQL · By @acme · not reviewed"]);
+  });
+});
+
+describe("Custom rules", () => {
+  /** The checkout's own rules (`.rerail/rules`), as `GET /api/rule-packs?checkout=` lists them: the pack `worktree`. */
+  const ownRules = (...ruleIds: string[]) => pack("worktree", "This repository's own rules", ruleIds.map(id => [id, "Other"]), "worktree");
+  const custom = () => ruleSections()[0]!.groups[0]!;
+
+  it("lists the checkout's own rules beside the ones kept on this computer, in one section and not as a pack", () => {
+    data.packs = [pack("tslint", "TSLint", [["tslint:no-console", "TSLint"]]), ownRules("money-in-cents")];
+    load([fileRule("tslint:no-console", "pack", "tslint"), fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+
+    expect(ruleSections().map(s => s.key)).toEqual(["mine", "pack:tslint"]);
+    expect([custom().name, ids(custom().all)]).toEqual(["Custom rules", ["money-in-cents", "mine:todo"]]);
+  });
+
+  it("leaves an installed pack that holds the id worktree a pack: only the checkout's own rules have that publisher", () => {
+    data.packs = [pack("worktree", "Worktree helpers", [["wt:a", "Other"]], "@acme")];
+    load([fileRule("wt:a", "pack", "worktree")]);
+
+    expect(ruleSections().map(s => s.key)).toEqual(["mine", "pack:worktree"]);
+    expect(custom().all).toEqual([]);
+  });
+
+  it("offers Where it lives in the Filter with counts once it has rules in both places, and filters by it", () => {
+    data.packs = [ownRules("money-in-cents", "cart-service")];
+    load([fileRule("money-in-cents", "pack", "worktree"), fileRule("cart-service", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+    const shown = (filter: string) => { ui.filter = filter; return ids(custom().all.filter(matches)); };
+
+    expect(pageWhereFilters(custom().all)).toEqual([["where:repo", "In the repo (2)"], ["where:computer", "On this computer (1)"]]);
+    expect(shown("where:repo")).toEqual(["money-in-cents", "cart-service"]);
+    expect(shown("where:computer")).toEqual(["mine:todo"]);
+  });
+
+  it("offers no Where it lives while every rule lives in one place, as on a pack's page", () => {
+    data.packs = [pack("tslint", "TSLint", [["tslint:no-console", "TSLint"]]), ownRules("money-in-cents")];
+    load([fileRule("tslint:no-console", "pack", "tslint"), fileRule("money-in-cents", "pack", "worktree")]);
+
+    expect(pageWhereFilters(custom().all)).toEqual([]);
+    expect(pageWhereFilters(ruleSections()[1]!.groups[0]!.all)).toEqual([]);
+  });
+
+  it("is where History says a custom rule comes from, in the repo or on this computer", () => {
+    data.packs = [ownRules("money-in-cents")];
+    load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+
+    expect(["money-in-cents", "mine:todo"].map(historyOrigin)).toEqual(["Custom rules", "Custom rules"]);
+  });
+
+  it("are changed in place by Edit with coding agent, the repo's file included: only a pack's rule is saved as a copy", () => {
+    data.packs = [pack("tslint", "TSLint", [["tslint:no-console", "TSLint"]]), ownRules("money-in-cents")];
+    load([fileRule("tslint:no-console", "pack", "tslint"), fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+    const copies = (id: string) => editIsCopy((data.rules as Map<string, object>).get(id)!);
+
+    expect(["tslint:no-console", "money-in-cents", "mine:todo"].map(copies)).toEqual([true, false, false]);
   });
 });
 

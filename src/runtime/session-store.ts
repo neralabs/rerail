@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import type { AdapterSession, AgentRef } from "../engine/adapter-contract.js";
+import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -1462,6 +1462,24 @@ export function lastObservedEventAt(databasePath: string): number | null {
     return row?.at ?? null;
   } catch {
     return null;
+  } finally {
+    database?.$client.close();
+  }
+}
+
+/**
+ * Which of `hosts` the Rerail database at `databasePath` holds a session of, read without writing in one pass; undefined
+ * when it cannot be read. `rerail status` reads only Rerail's own records to tell that a coding agent's hooks or
+ * extension never reached it.
+ */
+export function hostsWithSessions(databasePath: string, hosts: readonly RerailHost[]): ReadonlySet<RerailHost> | undefined {
+  let database: RerailDatabase | undefined;
+  try {
+    database = openRerailDatabase(databasePath, { readonly: true });
+    const rows = database.selectDistinct({ host: sessions.host }).from(sessions).where(inArray(sessions.host, [...hosts])).all();
+    return new Set(rows.map(row => row.host));
+  } catch {
+    return undefined;
   } finally {
     database?.$client.close();
   }

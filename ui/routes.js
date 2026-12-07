@@ -3,7 +3,7 @@
  *
  * The query names the repository the page shows (`?repository=<key>&checkout=<path>`) and the selected session
  * (`sessionId=<id>`, with the `host` it ran in); every route keeps that scope. The hash names the view: `#overview`
- * (the default), `#pack/<packId>`, `#created` (rules created by you), `#packs` (the catalog), `#packs?review=1` (the
+ * (the default), `#pack/<packId>`, `#created` (Custom rules), `#packs` (the catalog), `#packs?review=1` (the
  * review before starting), `#create`, `#history` (`?rule=<id>` narrows it to one rule, `?outcome=logged|steered|declined` sets
  * its chip, `?attribution=unattributed` lists only the rule's violations no agent claimed), `#sessions`
  * (`?filter=violations|declined` sets its chip; an old `in-progress` opens All), `#settings`

@@ -4,6 +4,7 @@
  * repository that are not added yet; with none, the section is left out.
  */
 import { h, setContent, icon } from "../dom.js";
+import { CUSTOM_RULES } from "../derive.js";
 import { data, ui, repoName } from "../state.js";
 import { failed } from "../format.js";
 import { loadRecommendations } from "../poll.js";
@@ -36,13 +37,16 @@ function placesToStart(suggestions) {
 }
 
 export function render(root) {
-  const suggestions = createSuggestions(data.recommendations, data.attachedPacks, data.packs);
-  setContent(root, JSON.stringify(["create", suggestions]), () => h("div.cpage.pbody", null,
+  const suggestions = createSuggestions(data.recommendations, data.attachedPacks, data.packs), repo = repoName();
+  setContent(root, JSON.stringify(["create", suggestions, repo]), () => h("div.cpage.pbody", null,
     h("h1", null, "Create a rule"),
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),
     commandBlock(CREATE_COMMAND),
     h("p.pintro", null, "Your coding agent writes a rule in your own words, changes one, or gets rule suggestions for this repo from its sessions and standards. Each is tested on this repo and read back before it’s added."),
-    h("p.pintro", null, "It lands under Created by you, switched on, and its violations show in History."),
+    // Where a new rule goes: the repo first, where it is shared through Git; this computer only when the person asks.
+    h("p.pintro", null, `A new rule goes in ${repo ? `${repo}’s` : "the repo’s"} `, h("span.mono", null, ".rerail/rules"),
+      " folder, where everyone using Rerail in this repo gets it. You can also keep a rule on this computer only. Your coding agent asks which you want. New rules are listed in ",
+      h("b", null, CUSTOM_RULES), "."),
     placesToStart(suggestions)));
 }
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -44,8 +45,8 @@ import {
   type AdapterEvent,
 } from "../../../src/engine/index.js";
 import { createPiConversationRulesExtension } from "../../../src/hosts/pi/pi-extension.js";
-import { EVENTS_DROPPED_ENTRY_TYPE, MATCH_ENTRY_TYPE, TURN_ENTRY_TYPE, RerailRuntime, SqliteSessionStore } from "../../../src/runtime/index.js";
-import type { HostCommandContext } from "../../../src/harness/index.js";
+import { EVENTS_DROPPED_ENTRY_TYPE, MATCH_ENTRY_TYPE, TURN_ENTRY_TYPE, RerailRuntime, SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/index.js";
+import { offHereLine, type HostCommandContext } from "../../../src/harness/index.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -254,6 +255,72 @@ describe("Pi conversation-rules extension", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  describe("at the start of a session where Rerail is off", () => {
+    /** A folder of its own, outside the harness's checkout, in which Rerail recorded nothing; a Git repository with `git`. */
+    function folder({ git }: { git: boolean }): string {
+      const cwd = mkdtempSync(join(tmpdir(), "rerail-pi-off-"));
+      temporaryDirectories.push(cwd);
+      if (git) execFileSync("git", ["init", "--quiet", cwd]);
+      return cwd;
+    }
+    /** The harness's Pi in `cwd`, with the notifications it shows the person collected in `notes`. */
+    function harnessIn(cwd: string): { harness: PiHarness; notes: string[] } {
+      const harness = createHarness();
+      const notes: string[] = [];
+      Object.assign(harness.context, { cwd, ui: { notify: (message: string) => { notes.push(message); } } });
+      createPiConversationRulesExtension({ modelPath: resolve("model"), registerTool: false, registerCommand: false })(harness.pi);
+      return { harness, notes };
+    }
+
+    it("says once per session that Rerail is off in a Git repository it was never started in, and how to turn it on", async () => {
+      const { harness, notes } = harnessIn(folder({ git: true }));
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, harness.context);
+      expect(notes).toEqual([offHereLine("pi")]);
+      expect(notes).toEqual(["Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note"]);
+
+      // A turn, and Pi initialising the same session again, do not repeat it.
+      await harness.handlers.get("input")?.({ type: "input", text: "Hello.", source: "interactive" }, harness.context);
+      await harness.handlers.get("before_agent_start")?.({ type: "before_agent_start", prompt: "Hello." }, harness.context);
+      await harness.handlers.get("session_tree")?.({ type: "session_tree" }, harness.context);
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "reload" }, harness.context);
+      expect(notes).toHaveLength(1);
+
+      // Another session is told again.
+      const next = { ...harness.context, sessionManager: { ...harness.context.sessionManager, getSessionId: () => "pi-next-session" } } as ExtensionContext;
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "new" }, next);
+      expect(notes).toEqual([offHereLine("pi"), offHereLine("pi")]);
+    });
+
+    it("says nothing in a repository the person stopped Rerail in", async () => {
+      const cwd = folder({ git: true });
+      const { harness, notes } = harnessIn(cwd);
+      startTestRepository(cwd);
+      stopTestRepository(cwd);
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, harness.context);
+      expect(notes).toEqual([]);
+    });
+
+    it("says nothing in a folder outside Git", async () => {
+      const { harness, notes } = harnessIn(folder({ git: false }));
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, harness.context);
+      expect(notes).toEqual([]);
+    });
+
+    it("says nothing where Rerail is started, and attaches as before", async () => {
+      const cwd = folder({ git: true });
+      const { harness, notes } = harnessIn(cwd);
+      startTestRepository(cwd);
+      await harness.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, harness.context);
+      expect(notes).toEqual([]);
+      const reader = new SqliteSessionReader(defaultRerailDatabasePath());
+      try {
+        expect(reader.session("pi-test-session")).toBeDefined();
+      } finally {
+        reader.close();
+      }
+    });
   });
 
   it.each([
