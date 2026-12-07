@@ -119,6 +119,19 @@ fn ship(name: &str, text: &str, defines: &[(&str, &str)]) {
     }
 }
 
+/// A development hook, the WGSL census: where `RERAIL_WGSL_CENSUS` names a file, each program compiled in this process
+/// is also printed as WGSL (`rerail_ukl_vec::wgsl::census`) and its line appended to the file.
+fn census(name: &str, text: &str, defines: &[(&str, &str)]) {
+    let Some(path) = std::env::var_os("RERAIL_WGSL_CENSUS") else { return };
+    let line = rerail_ukl_vec::wgsl::census(name, text, defines, 32);
+    static FILE: Mutex<()> = Mutex::new(());
+    let _held = FILE.lock().unwrap_or_else(|p| p.into_inner());
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// A compiled program: its library, and its functions as they are asked for.
 pub struct Program {
     /// The device it is compiled for: the process's.
@@ -159,6 +172,7 @@ fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'stat
     slot.get_or_init(|| {
         let shared = crate::shared::get().ok_or("no device")?;
         ship(name, text, defines);
+        census(name, text, defines);
         let started = std::time::Instant::now();
         // The join program does not run on the CPU: setfix's classes are the CPU's joins (decision 0724).
         if shared.device.is_cpu() && rerail_ukl_rust::is_join_program(text, defines) {

@@ -7,7 +7,7 @@ description = "UKL on the CPU as vector code between sync points (decision 0567)
 
 [features]
 # The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
-test-hooks = ["rerail-ukl/test-hooks", "rerail-c-lean/test-hooks", "rerail-tape-format/test-hooks"]
+test-hooks = ["rerail-ukl/test-hooks", "rerail-c-lean/test-hooks", "rerail-tape-format/test-hooks", "dep:naga"]
 
 [dependencies]
 # `std::simd`'s interface on stable: the vector runner's lane masks (`run::tomask`).
@@ -28,6 +28,8 @@ cranelift-frontend = "=0.125.4"
 cranelift-module = "=0.125.4"
 cranelift-native = "=0.125.4"
 cranelift-jit = "=0.125.4"
+# The WGSL census's validation (`wgsl::census`, a development hook of the tests' builds).
+naga = { version = "=30.0.2", features = ["wgsl-in"], optional = true }
 
 [dev-dependencies]
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
