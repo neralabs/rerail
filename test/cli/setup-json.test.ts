@@ -156,7 +156,7 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
   });
 
-  it("never opens a browser, since a coding agent runs it, and ends on the dashboard's link instead", async () => {
+  it("has the daemon open the dashboard, since a coding agent runs it, and ends on the dashboard's plain link", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment();
     const packs = await runSetupStep(request(setup, environment, { answer: "yes", repo: setup.repo }));
@@ -164,9 +164,9 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     const done = await runSetupStep(requestFrom(start.next.args, setup, environment));
     expect(done).toMatchObject({ step: "done", question: null });
     // Set-up ends on the active install's daemon, replacing one of another package.
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: false, daemon: "active" })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "daemon", daemon: "active" })]);
     expect(done.screen).toContain("http://127.0.0.1:4737/#rules");
-    expect(done.screen).not.toContain("Opening in your browser.");
+    expect(done.screen).toContain("Opening in your browser.");
   });
 
   it("installs, connects and turns on nothing when the person answers not now", async () => {
@@ -235,7 +235,7 @@ describe("rerail start --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(step).toMatchObject({ step: "done", question: null });
     expect(step.screen.split("\n").at(-1)).toBe("  http://127.0.0.1:4737/#rules");
     // From whichever daemon runs, as `rerail start` without `--json` ends.
-    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: false, daemon: "running" });
+    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: "link", daemon: "running" });
   });
 
   // A daemon that refused or failed its start, or under RERAIL_AUTOSTART=0 one that runs but does not answer: the link

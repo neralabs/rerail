@@ -37,6 +37,7 @@ import {
   autostartOffLine,
   browserOff,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   daemonServesPackage,
@@ -50,6 +51,7 @@ import {
   MACHINE_WITHOUT_ENGINE,
   mainInstanceHolderRuns,
   openDashboard,
+  openDashboardThroughDaemon,
   OtherDaemonKeptError,
   processAlive,
   START_LOCK_DIR,
@@ -58,6 +60,7 @@ import {
   startingDaemonNoticeTo,
   STOP_ANSWERS,
   stopDaemon,
+  type CommandOpening,
   type DaemonLookup,
   type DaemonMachine,
   type DaemonState,
@@ -84,7 +87,7 @@ import { pinnedNodePath } from "../setup/node-path.js";
 import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
 import { TerminalInput } from "./setup-menu.js";
-import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
+import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardOpen, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
 import { workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
@@ -538,6 +541,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   DAEMON_STATE_FILE,
   DAEMON_PORT_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   UNTAKEN_EVENTS_DIR,
   LOCKS_DIR,
   START_LOCK_DIR,
@@ -1336,13 +1340,25 @@ export function setupEnvironment(context: SetupContext, port?: number): SetupEnv
         return linkWithoutDaemon(pageUrl(`http://127.0.0.1:${port ?? DEFAULT_DAEMON_PORT}/`, scope, page), error);
       }
       const url = pageUrl(origin, scope, page);
-      if (!open) return { url, browserOpened: false, linkOnly: true };
+      if (open === "link") return { url, browserOpened: false, linkOnly: true };
       const reason = noBrowserReason(process.env, process.platform);
       if (reason !== undefined) return { url, browserOpened: false, noBrowserReason: reason };
+      if (open === "daemon") return daemonOpenedLink(url, await openDashboardThroughDaemon(url, context.home));
       if (await openDashboard(url) !== "none") return { url, browserOpened: true };
       return { url, browserOpened: false, noBrowserReason: "no browser could be opened here; to sign in, run `rerail manage` in a terminal of your own" };
     },
   };
+}
+
+/**
+ * The link set-up shows once it asked the daemon to open `url` ({@link DashboardOpen}'s `daemon`): opened, or why not.
+ * The daemon answers where the page went and never the link it opened, so `url` stays the plain one.
+ */
+function daemonOpenedLink(url: string, { opening, reason }: CommandOpening): DashboardLink {
+  if (opening === "orca-tab" || opening === "system-browser") return { url, browserOpened: true };
+  if (opening === "not-opened") return { url, browserOpened: false, noBrowserReason: "BROWSER is set to none" };
+  if (opening === "none") return { url, browserOpened: false, noBrowserReason: `the Rerail daemon could not open a browser${reason === undefined ? "" : ` (${reason})`}` };
+  return { url, browserOpened: false, noBrowserReason: "the Rerail daemon did not open the dashboard" };
 }
 
 /**

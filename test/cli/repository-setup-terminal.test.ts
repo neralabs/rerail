@@ -38,7 +38,7 @@ describe("set-up in a terminal", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(io.text()).toContain("Good to know");
     expect(io.text()).not.toContain("optional");
     // A person at a terminal gets the dashboard in their browser.
-    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: true }]);
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "here" }]);
   });
 
   it("shows the link and says why when no browser can open", async () => {

@@ -1001,16 +1001,20 @@ The page says "Connect this browser to Rerail" in place of every view. Run `rera
 `rerail daemon start --open`) in a terminal to open the page with a one-time code that gives this browser the
 daemon's access capability, a secret every request needs. The page that asked then continues on its own. If it opens
 in a browser other than the one you want, paste the link it prints into that one; it works once, within 5 minutes.
+Rerail then remembers that browser, so it stays connected when the daemon restarts.
 
 <details>
 <summary>Why the link is needed, scripts, and a refused capability</summary>
 
 Every data request needs the capability. The browser keeps it once you open the link `rerail manage` opens or
 `rerail daemon start` prints. A bookmark, a new browser or profile, cleared site data, a link used already or more
-than 5 minutes old, or a link pasted from an agent's session has none.
+than 5 minutes old, a link pasted from an agent's session, or a dashboard on another port than the one it connected
+on has none.
 
-- **After every daemon start** the capability is new, on loopback too, so a browser that held the last one asks
-  again: open a new link. Each link `rerail manage` or `rerail daemon start` gives is new too.
+- **After a daemon start** the capability is new, on loopback too. A browser connected before gets it without a link:
+  it signs a challenge with a key the daemon remembers. It is asked again if the daemon now listens on another port,
+  if it went unused for 30 days, if 16 other browsers connected since, or if its site data was cleared. Deleting
+  `browser-keys.json` in the Rerail home makes the daemon forget every browser from its next start.
 - **Piped output** (as a coding agent's shell runs commands) prints no link: `rerail manage` and
   `rerail daemon start --open` have the daemon open the dashboard, so the code never reaches the output.
 - **`curl` and scripts** send it as the `x-rerail-access` header, read from `accessToken` in `daemon.json`. Without

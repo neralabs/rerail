@@ -58,7 +58,7 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
     expect(selected(setup)).toEqual(TS_PACKS);
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
-    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: false }]);
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "daemon" }]);
     expect(started.text()).toContain(`Rerail is on in acme-api · 1 rule pack, ${enabledRules(setup)} rules`);
     const firstStart = startRows(setup);
 
@@ -69,18 +69,18 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(startRows(setup)).toEqual(firstStart);
     expect(selected(setup)).toEqual(TS_PACKS);
     expect(environment.connections).toHaveLength(1);
-    expect(environment.pages.at(-1)).toMatchObject({ repoRoot: setup.repo, page: "rules", open: false });
+    expect(environment.pages.at(-1)).toMatchObject({ repoRoot: setup.repo, page: "rules", open: "link" });
   });
 
-  it("opens no browser when it starts Rerail, and shows the dashboard's link instead", async () => {
+  it("has the daemon open the dashboard when it starts Rerail, and shows the plain link with it", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment();
     const started = agentIo();
-    // A coding agent may run set-up where no one watches the screen, or in a sandbox.
+    // The coding agent reads set-up's output: the daemon opens the page, so the link that connects a browser is not in it.
     expect(await runSetup(started, request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }))).toMatchObject({ status: "started" });
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: false })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "daemon" })]);
     expect(started.text()).toContain("http://127.0.0.1:4737/#rules");
-    expect(started.text()).not.toContain("Opening in your browser.");
+    expect(started.text()).toContain("Opening in your browser.");
   });
 
   it("goes straight to the confirm question where an earlier set-up offered the review and nothing changed there", async () => {

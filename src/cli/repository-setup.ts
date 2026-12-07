@@ -149,6 +149,14 @@ export type DashboardPage = "rules";
  */
 export type DashboardDaemon = "active" | "running";
 
+/**
+ * How set-up shows a dashboard page. `link`: the link alone. `here`: set-up opens it in a browser, with a one-time code
+ * in the link it hands the opener, for a person at a terminal. `daemon`: the daemon opens it, with a code it mints and
+ * hands its own opener, for a coding agent's run: the agent reads set-up's output and chose its environment, so the
+ * code must reach neither, and the link set-up prints carries none.
+ */
+export type DashboardOpen = "link" | "here" | "daemon";
+
 /** What set-up needs from the machine; the CLI builds it (`setupEnvironment`), tests fake it. */
 export interface SetupEnvironment {
   /** Coding agents installed on this computer. */
@@ -168,11 +176,11 @@ export interface SetupEnvironment {
   /** Record their answer: yes is kept, no takes back an earlier yes. */
   setSessionsApproved(approved: boolean): Promise<void>;
   /**
-   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: try a
-   * browser (E6 says why none opened). False when an earlier run already opened it, so a re-run shows the link alone,
-   * and whenever a coding agent runs set-up (the agent lane and `--json`). `daemon`: which running daemon it keeps.
+   * A dashboard page scoped to `scope`'s repository and checkout; the link is always returned. `open`: how to show it
+   * ({@link DashboardOpen}); where a browser was tried and none opened, E6 says why. `daemon`: which running daemon it
+   * keeps.
    */
-  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: boolean, daemon: DashboardDaemon): Promise<DashboardLink>;
+  dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
 }
@@ -559,11 +567,12 @@ function dashboardScope(run: Run, repository: Repository): RulesDashboardScope {
 
 /**
  * Step 6: what is on, how to try it, the link to manage rules, and the other started repos. `firstStart`: this run
- * started the repository, so a person at a terminal gets the dashboard in their browser. A coding agent's run (the
- * agent lane and `--json`) gets the link alone, since it may run where no one watches the screen, or in a sandbox.
+ * started the repository, so the person gets the dashboard in their browser: at a terminal set-up opens it; in a coding
+ * agent's run (the agent lane and `--json`) the daemon opens it, so the link that connects the browser reaches neither
+ * the agent's output nor an opener its environment chose, and the link set-up prints is the plain one.
  */
 async function summary(run: Run, repository: Repository, firstStart: boolean, agents: AgentsConnection): Promise<SetupOutcome> {
-  const open = firstStart && run.io.lane === "terminal";
+  const open: DashboardOpen = !firstStart ? "link" : run.io.lane === "terminal" ? "here" : "daemon";
   const scope = dashboardScope(run, repository);
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);
@@ -1187,7 +1196,7 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   io.say(previous === "started"
     ? `● Rerail is already on in ${name}. ${rulesNoun(ruleCount)}.`
     : `● Rerail is on in ${name}. ${rulesNoun(ruleCount)}, as you left them.`);
-  const link = await options.environment.dashboard(scope, "rules", false, "running");
+  const link = await options.environment.dashboard(scope, "rules", "link", "running");
   for (const line of dashboardLines(link)) io.say(line);
   return { previous, setUpRan: false, repositoryName: name, ruleCount, cancelled: false, status: "started" };
 }

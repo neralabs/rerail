@@ -206,7 +206,7 @@ SQLite side files inherit the database's mode.
 
 On macOS and Linux, Rerail removes group and other access from these when it opens one your user owns, fixing old
 releases or loose umasks. Covered: home and cache folders, `rerail.sqlite*` (pre-update copies too),
-`content-v5.sqlite*` (the `.objects`, `.frames` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `daemon.log`, `claude-status-lines/`, `created-rules/`. It never follows symlinks or
+`content-v5.sqlite*` (the `.objects`, `.frames` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `browser-keys.json`, `daemon.log`, `claude-status-lines/`, `created-rules/`. It never follows symlinks or
 touches other users' files.
 
 </details>
@@ -234,7 +234,8 @@ The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an 
 
 - **Address:** `127.0.0.1:4737` by default; other addresses need `--allow-remote` (`src/daemon/daemon.ts`).
 - **Capability:** a random value readable only by you, new at every daemon start; your browser gets it through a
-  one-time code in the link `rerail daemon start` prints or `rerail manage` opens.
+  one-time code in the link `rerail daemon start` prints or `rerail manage` opens, and after a restart with a key the
+  daemon remembers for that browser.
 
 <details>
 <summary>Status codes, capability scope and remote exposure</summary>
@@ -244,7 +245,9 @@ The daemon serves the dashboard, API and an MCP endpoint on loopback, behind an 
 - **`401`** without the capability (`access-token` in `~/.rerail`, and `daemon.json`).
 
 The browser keeps the capability in that page's storage, unreadable by other sites or local servers. The link's code
-opens the dashboard once, within 5 minutes, so a link your browser's history keeps opens nothing later.
+opens the dashboard once, within 5 minutes, so a link your browser's history keeps opens nothing later. The key that
+gets a browser each new capability stays in that browser, which cannot export it; the daemon keeps only its public
+half (`browser-keys.json`).
 
 This blocks other users and sandboxed programs that reach localhost from reading your history or changing your rules.
 It does not block programs running as you; they can read the file.

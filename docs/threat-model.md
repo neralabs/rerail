@@ -144,7 +144,8 @@ a secret token sent as `x-rerail-access`, on every request.
 - **Access capability** (`accessCapability`, `src/api/http.ts`):
   - Required as `x-rerail-access` on every request, including `/healthz`, `/openapi.json`, `/api/*`, `/mcp`,
     `/native/session` and `/native/shutdown`. Only GET and HEAD of the page's own static files (`PUBLIC_PAGE_FILE`),
-    and the exchange of a dashboard link's one-time code (`POST /access/token`, below), go without it.
+    the exchange of a dashboard link's one-time code (`POST /access/token`, below), and a remembered browser's
+    challenge and resume (`POST /access/challenge`, `POST /access/resume`, below) go without it.
   - Compared by SHA-256 of both values with `timingSafeEqual` (`sameSecret` in `src/runtime/daemon-control.ts`).
   - 32 random bytes, minted at every start (`daemonAccessToken`, `src/daemon/daemon.ts`), so a capability a process
     captured stops working with the daemon that minted it. A loopback daemon also writes it to the home's
@@ -180,6 +181,17 @@ a secret token sent as `x-rerail-access`, on every request.
     only what the daemon answers in its origin's `localStorage` (`ui/index.html`, `adoptAccessCode` in `ui/api.js`):
     a code the daemon refuses, as a link another site sends the browser to carries, leaves the stored capability in
     place.
+  - **Remembered browsers** (`RememberedBrowsers`, `src/api/remembered-browsers.ts`; `ui/api.js`). With the
+    code, a page on the dashboard's own origin gives the public half of an ECDSA P-256 key its WebCrypto made
+    unextractable; the daemon keeps it with that origin in the home's `browser-keys.json` (0600; where set-up isolates
+    the home, a coding agent's file tools may not write there). After a restart, the page's first `401` asks for a
+    challenge (32 random bytes, single use, 60 s, at most 16 waiting) and sends it back signed; the daemon answers the
+    new capability only for a key it remembers, given on the exact origin it now serves, with a valid signature. Both
+    requests need the dashboard's own `Origin` (403 otherwise). Each start still mints a new capability; what carries
+    over is the browser's key, which no process outside the browser holds. Keys unused for 30 days are forgotten, at
+    most 16 are kept, and a browser connected again replaces its key. A daemon reachable off loopback remembers none.
+    Whoever can write the home can add a key, as they can read the capability; clearing the site's data or deleting
+    `browser-keys.json` forgets browsers.
   - Page files carry `referrer-policy: no-referrer`; HTML carries `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
   - `ui/` has no `innerHTML` or `eval` sinks; untrusted text renders via `textContent` (`ui/dom.js`).
 - **Static files** must resolve under the UI root (the `serveStatic` handler in `daemon.ts`).
@@ -671,7 +683,11 @@ point at that process now. Dashboard links are made for the port the daemon list
   and a stop or a hook's start ends it. No capability goes to it or to whoever holds the pipe's name and the port.
 - A port squatter also serves the origin `http://127.0.0.1:4737`. It can read that origin's `localStorage`, which
   holds the capability of the daemon that last served it, and an open dashboard tab sends it that capability; neither
-  opens a daemon started since. It can also show a page that passes for the dashboard.
+  opens a daemon started since. Its pages can also have a remembered browser's key sign a challenge (B1), which no
+  daemon accepts while the squatter holds that origin: the daemon then listens on another port, and accepts a key
+  only on the origin it was given on. It can also show a page that passes for the dashboard, and register a service
+  worker on that origin, which outlives it: once the daemon serves that port again, the worker can stand in for the
+  page, and gets the code of a link the person opens there, or the capability a remembered browser's key gets.
 
 **What would close it:** on macOS and Linux, the same challenge on the engine socket before the probe; and a
 challenge the HTTP listener itself answers before any request carries the capability.

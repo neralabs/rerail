@@ -16,7 +16,7 @@ import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
-  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
+  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
   relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
@@ -37,6 +37,7 @@ import { getRequestListener } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { accessCapability, createRerailApi, DashboardAccessCodes, hostAllowlist, publicHostSet, requestBodyLimit } from "../api/http.js";
+import { RememberedBrowsers } from "../api/remembered-browsers.js";
 import { createRerailMcpHandler } from "../api/mcp.js";
 import type { RerailApiStores } from "../api/operation.js";
 import type { PublishedRulePackReader } from "../engine/catalog/rule-packs.js";
@@ -144,6 +145,11 @@ export interface RerailDaemonOptions {
    * written. Every start mints a new capability either way.
    */
   accessTokenFile?: string;
+  /**
+   * Where a loopback daemon keeps the browsers a person connected (`RememberedBrowsers`), which get each start's
+   * capability without a new link. Omitted, or for a daemon reachable from other machines, it remembers none.
+   */
+  browserKeysFile?: string;
   /** The access capability to require, in place of a recorded or minted one; embedding and tests pass their own. */
   accessToken?: string;
   /**
@@ -465,7 +471,8 @@ function daemonHosts(options: RerailDaemonOptions): { bindHost: string; publicHo
  * loopback another user of the machine, or a sandboxed process allowed localhost, reaches the socket as the person
  * would. Every start mints a new one, so a capability another process captured (an open dashboard tab sends it to
  * whatever listens on the daemon's old port once the daemon stops) stops working with the daemon that minted it; open
- * tabs then need a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
+ * tabs of a browser the daemon remembers get the new one by signing a challenge (`RememberedBrowsers`), and others need
+ * a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
  * off loopback (`--allow-remote`, or a `--public-host` a reverse proxy forwards) leaves that file alone.
  *
  * `earlier`: the capabilities the home's earlier starts recorded, read before this start replaces them: the access-token
@@ -519,16 +526,18 @@ function addressedBody(body: unknown): body is { workspaceRoot: string } {
   return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
 }
 
-/** What the HTTP app serves. `health` asks the daemon the app ends up behind. */
-function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
+/** What the HTTP app serves. `health` asks the daemon the app ends up behind; `browsers`, a loopback daemon's alone. */
+function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
   stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string;
-  accessCodes: DashboardAccessCodes; nativeToken: string; sessions: NativeSessionServer; workspaceRoot: string; uiRoot: string | undefined;
-  health: () => ReturnType<RerailDaemon["health"]>;
+  accessCodes: DashboardAccessCodes; browsers: RememberedBrowsers | undefined; nativeToken: string; sessions: NativeSessionServer;
+  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>;
 }): Hono {
   const mcp = createRerailMcpHandler(stores, operations, { version: options.version, publicHosts });
   const app = new Hono();
   app.use("*", hostAllowlist(publicHosts));
-  app.use("*", accessCapability(accessToken, accessCodes));
+  // The access routes read their bodies before the capability is checked, so their limit comes first.
+  app.use("/access/*", requestBodyLimit(API_BODY_LIMIT_BYTES));
+  app.use("*", accessCapability(accessToken, accessCodes, browsers === undefined ? undefined : { browsers, origin: () => stores.dashboardOrigin() }));
   app.use("/api/*", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/mcp", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/native/*", requestBodyLimit(NATIVE_BODY_LIMIT_BYTES));
@@ -541,7 +550,6 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nat
   });
   // A command whose output a coding agent reads has the daemon open its dashboard: the link's code is minted and used
   // here, so it never reaches that output, and the daemon's own opener and environment open it.
-  app.use(DAEMON_OPEN_PATH, requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.post(DAEMON_OPEN_PATH, async (context) => {
     const state = { url: stores.dashboardOrigin() };
     const request = dashboardOpenRequest(state, await context.req.json().catch(() => undefined));
@@ -782,6 +790,8 @@ export class RerailDaemon {
     // Before anything is opened or bound: a file that holds no certificate is the start's whole failure.
     const tlsFingerprint256 = options.tls === undefined ? undefined : certificateFingerprint(options.tls.cert);
     const { bindHost, publicHosts, remote } = daemonHosts(options);
+    // A daemon reachable off loopback remembers no browser: it does not keep its capability in the home either.
+    const browsers = remote || options.browserKeysFile === undefined ? undefined : await RememberedBrowsers.load(options.browserKeysFile);
     const { accessToken, earlier: earlierTokens } = await daemonAccessToken(options, remote);
     const { uiRoot, ui } = daemonUi(options);
     // A main build's entry point (`runRerailDaemon`) takes the main-instance lease before this start; a checkout or npx
@@ -844,7 +854,7 @@ export class RerailDaemon {
       const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
-      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
+      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
       const server = createDaemonServer(options, app);
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
@@ -1894,6 +1904,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     publicHosts: arguments_.publicHosts,
     portFile: join(defaultRerailHome(), DAEMON_PORT_FILE),
     accessTokenFile: join(defaultRerailHome(), DAEMON_ACCESS_TOKEN_FILE),
+    browserKeysFile: join(defaultRerailHome(), DAEMON_BROWSER_KEYS_FILE),
     uiRoot,
     dev,
     ...daemonServices,

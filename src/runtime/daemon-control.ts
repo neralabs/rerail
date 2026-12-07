@@ -51,6 +51,7 @@ import {
 } from "../engine/process-liveness.js";
 import {
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   defaultRerailHome,
@@ -139,6 +140,17 @@ export const DAEMON_ACCESS_CODE_PATH = "/access/code";
  * `{ accessToken }` once for each code it issued, within {@link DASHBOARD_CODE_TTL_MS}, and refuses (401) every other.
  */
 export const DAEMON_ACCESS_EXCHANGE_PATH = "/access/token";
+/**
+ * `POST` from a page of the dashboard's own origin, without the capability: the daemon answers `{ challenge }`, for a
+ * browser it remembers to sign ({@link DAEMON_ACCESS_RESUME_PATH}).
+ */
+export const DAEMON_ACCESS_CHALLENGE_PATH = "/access/challenge";
+/**
+ * `POST` from a page of the dashboard's own origin, without the capability, with `{ key, challenge, signature }`: the
+ * daemon answers `{ accessToken }` when a browser it remembers, given on this origin, signed that challenge, and
+ * refuses (401) otherwise (`RememberedBrowsers`).
+ */
+export const DAEMON_ACCESS_RESUME_PATH = "/access/resume";
 /** How long a dashboard link's one-time code can be exchanged for the capability. */
 export const DASHBOARD_CODE_TTL_MS = 5 * 60_000;
 
@@ -544,7 +556,7 @@ export function nodeExecutable(platform: NodeJS.Platform = process.platform): st
   throw new Error("Rerail runs its CLI under Node.js, and no node.exe is on PATH");
 }
 
-export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
+export { DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_STATE_FILE };
 /** The lock a daemon start holds, `locks/start.lock` in the Rerail home. */
 const START_LOCK = "start";
 /**

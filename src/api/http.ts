@@ -4,6 +4,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
+import type { RememberedBrowsers } from "./remembered-browsers.js";
 import {
   codeRuleAstRelationSchema,
   codeRuleAstRuleSchema,
@@ -21,9 +22,11 @@ import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-s
 import { conversationRuleSchema, matchConditionSchema, sampleSourceSchema } from "../engine/catalog/rule-schema.js";
 import { auditControlsSchema, auditRequestSchema } from "../engine/audit/audit-control-schema.js";
 import {
+  DAEMON_ACCESS_CHALLENGE_PATH,
   DAEMON_ACCESS_CODE_HEADER,
   DAEMON_ACCESS_EXCHANGE_PATH,
   DAEMON_ACCESS_HEADER,
+  DAEMON_ACCESS_RESUME_PATH,
   DASHBOARD_CODE_TTL_MS,
   sameSecret,
 } from "../runtime/daemon-control.js";
@@ -239,6 +242,12 @@ function codeDigest(code: string): string {
   return createHash("sha256").update(code).digest("hex");
 }
 
+/** How the access check reaches the browsers a loopback daemon remembers: the store, and the dashboard's own origin. */
+export interface RememberedBrowserAccess {
+  readonly browsers: RememberedBrowsers;
+  origin(): string;
+}
+
 /**
  * The capability every request must carry as `x-rerail-access`, but the page's own files and the exchange of a
  * dashboard link's one-time code. `Host` and `Origin` say where a request claims to come from, which any client can
@@ -249,12 +258,33 @@ function codeDigest(code: string): string {
  * so no other site can forge one either. The page keeps the capability in its origin's storage, from the exchange of
  * the code in the link that opened it (`POST` {@link DAEMON_ACCESS_EXCHANGE_PATH} with the code in
  * {@link DAEMON_ACCESS_CODE_HEADER}), which answers the capability once per code `codes` issued and 401 otherwise.
+ *
+ * Where `remembered` is given (a loopback daemon of a home), a page on the dashboard's own origin also gives the
+ * public half of its browser's key with the code, and the answer names the key (`browserKey`). After a restart, that
+ * page gets the new capability from a challenge ({@link DAEMON_ACCESS_CHALLENGE_PATH}) its key signs
+ * ({@link DAEMON_ACCESS_RESUME_PATH}), with no link ({@link RememberedBrowsers}). Both answer only a request whose
+ * `Origin` is the dashboard's own; any other is refused (403).
  */
-export function accessCapability(token: string, codes: DashboardAccessCodes): MiddlewareHandler {
+export function accessCapability(token: string, codes: DashboardAccessCodes, remembered?: RememberedBrowserAccess): MiddlewareHandler {
   return async (context, next) => {
     if (context.req.method === "POST" && context.req.path === DAEMON_ACCESS_EXCHANGE_PATH) {
       context.header("cache-control", "no-store");
       if (!codes.redeem(context.req.header(DAEMON_ACCESS_CODE_HEADER))) return context.json({ error: "access-code-invalid", message: ACCESS_CODE_INVALID }, 401);
+      let browserKey: string | undefined;
+      if (remembered !== undefined && context.req.header("origin") === remembered.origin()) {
+        const body = await requestBody(context);
+        browserKey = await remembered.browsers.remember(body?.publicKey, remembered.origin(), body?.replaces);
+      }
+      return context.json(browserKey === undefined ? { accessToken: token } : { accessToken: token, browserKey });
+    }
+    if (remembered !== undefined && context.req.method === "POST"
+      && (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH || context.req.path === DAEMON_ACCESS_RESUME_PATH)) {
+      context.header("cache-control", "no-store");
+      const origin = remembered.origin();
+      if (context.req.header("origin") !== origin) return context.json({ error: "access-origin-forbidden" }, 403);
+      if (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH) return context.json({ challenge: remembered.browsers.challenge() });
+      const refused = await remembered.browsers.resume(await requestBody(context), origin);
+      if (refused !== undefined) return context.json({ error: refused, message: ACCESS_RESUME_REFUSED }, 401);
       return context.json({ accessToken: token });
     }
     const pageFile = (context.req.method === "GET" || context.req.method === "HEAD") && PUBLIC_PAGE_FILE.test(context.req.path);
@@ -266,6 +296,15 @@ export function accessCapability(token: string, codes: DashboardAccessCodes): Mi
     }
     return context.json({ error: "access-required", message: ACCESS_REQUIRED }, 401);
   };
+}
+
+/** What a resume that was refused is told: the browser has to be connected again from a fresh link. */
+const ACCESS_RESUME_REFUSED = "This browser is not one the Rerail daemon remembers. Run rerail manage to connect it.";
+
+/** A request's JSON body as an object's fields, or undefined when it has none. */
+async function requestBody(context: Context): Promise<Record<string, unknown> | undefined> {
+  const body: unknown = await context.req.json().catch(() => undefined);
+  return typeof body === "object" && body !== null ? body as Record<string, unknown> : undefined;
 }
 
 /**
