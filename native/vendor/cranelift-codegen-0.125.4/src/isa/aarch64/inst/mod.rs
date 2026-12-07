@@ -1680,18 +1680,32 @@ impl Inst {
                 format!("ccmp {rn}, {imm}, {nzcv}, {cond}")
             }
             &Inst::AtomicRMW {
-                rs, rt, rn, ty, op, ..
+                rs,
+                rt,
+                rn,
+                ty,
+                op,
+                flags,
             } => {
-                let op = match op {
-                    AtomicRMWOp::Add => "ldaddal",
-                    AtomicRMWOp::Clr => "ldclral",
-                    AtomicRMWOp::Eor => "ldeoral",
-                    AtomicRMWOp::Set => "ldsetal",
-                    AtomicRMWOp::Smax => "ldsmaxal",
-                    AtomicRMWOp::Umax => "ldumaxal",
-                    AtomicRMWOp::Smin => "ldsminal",
-                    AtomicRMWOp::Umin => "lduminal",
-                    AtomicRMWOp::Swp => "swpal",
+                let op = match (op, flags.can_move()) {
+                    (AtomicRMWOp::Add, false) => "ldaddal",
+                    (AtomicRMWOp::Add, true) => "ldadd",
+                    (AtomicRMWOp::Clr, false) => "ldclral",
+                    (AtomicRMWOp::Clr, true) => "ldclr",
+                    (AtomicRMWOp::Eor, false) => "ldeoral",
+                    (AtomicRMWOp::Eor, true) => "ldeor",
+                    (AtomicRMWOp::Set, false) => "ldsetal",
+                    (AtomicRMWOp::Set, true) => "ldset",
+                    (AtomicRMWOp::Smax, false) => "ldsmaxal",
+                    (AtomicRMWOp::Smax, true) => "ldsmax",
+                    (AtomicRMWOp::Umax, false) => "ldumaxal",
+                    (AtomicRMWOp::Umax, true) => "ldumax",
+                    (AtomicRMWOp::Smin, false) => "ldsminal",
+                    (AtomicRMWOp::Smin, true) => "ldsmin",
+                    (AtomicRMWOp::Umin, false) => "lduminal",
+                    (AtomicRMWOp::Umin, true) => "ldumin",
+                    (AtomicRMWOp::Swp, false) => "swpal",
+                    (AtomicRMWOp::Swp, true) => "swp",
                 };
 
                 let size = OperandSize::from_ty(ty);
@@ -1746,12 +1760,20 @@ impl Inst {
                 )
             }
             &Inst::AtomicCAS {
-                rd, rs, rt, rn, ty, ..
+                rd,
+                rs,
+                rt,
+                rn,
+                ty,
+                flags,
             } => {
-                let op = match ty {
-                    I8 => "casalb",
-                    I16 => "casalh",
-                    I32 | I64 => "casal",
+                let op = match (ty, flags.can_move()) {
+                    (I8, false) => "casalb",
+                    (I8, true) => "casb",
+                    (I16, false) => "casalh",
+                    (I16, true) => "cash",
+                    (I32 | I64, false) => "casal",
+                    (I32 | I64, true) => "cas",
                     _ => panic!("Unsupported type: {ty}"),
                 };
                 let size = OperandSize::from_ty(ty);

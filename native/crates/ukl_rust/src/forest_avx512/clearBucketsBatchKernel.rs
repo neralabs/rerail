@@ -15,8 +15,8 @@ use super::shared::*;
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn clearBucketsBatchKernel_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
@@ -29,9 +29,9 @@ pub unsafe fn clearBucketsBatchKernel_w16(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 16 <= n {
-			i15a2201e292f4e30(cx);
+			id29007a184e7596a(cx);
 		} else {
-			i8e45130bb51adb92(cx, clt_r(iota(lid0), splat(n)));
+			i0b01b546c1c8d610(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

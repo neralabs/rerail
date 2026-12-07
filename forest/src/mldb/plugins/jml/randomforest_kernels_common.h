@@ -3767,6 +3767,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
         ROBUFFER(uint32_t) pMask = treeMask + partition * maskWords;
         int64_t aSum = (int64_t)a0 + (int64_t)a1;
         const int64_t baseVar = (isVariance && aSum > 0) ? ((int64_t)a0 * (int64_t)a1 / aSum) : 0;
+        const int32_t minLeaf = max((int32_t)(criterion >> 8), 1);
         float bestScore = INFINITY;
         int32_t bestIdx = -1;
         int32_t best0 = 0, best1 = 0, bestC = 0;
@@ -3779,7 +3780,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
                 int32_t p0 = rfSimdPrefixIncI32(w0, lane);
                 int32_t p1 = rfSimdPrefixIncI32(w1, lane);
                 int32_t pc = rfSimdPrefixIncI32(wc, lane);
-                if (wc > 0 && pc < ac) {
+                if (wc > 0 && pc >= minLeaf && (ac - pc) >= minLeaf) {
                     float sc = scoreSplitScalars(p0, p1, pc, a0, a1, ac, baseVar, criterion);
                     if (sc < bestScore) {
                         bestScore = sc;
@@ -3811,7 +3812,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
                     pre0 = rfSimdShuffleI32(p0, (uint16_t)(RF_SIMD_W - 1u));
                     pre1 = rfSimdShuffleI32(p1, (uint16_t)(RF_SIMD_W - 1u));
                     preC = rfSimdShuffleI32(pc, (uint16_t)(RF_SIMD_W - 1u));
-                    if (wc > 0 && pc < ac) {
+                    if (wc > 0 && pc >= minLeaf && (ac - pc) >= minLeaf) {
                         float sc = scoreSplitScalars(p0, p1, pc, a0, a1, ac, baseVar, criterion);
                         if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)b < bestIdx)) {
                             bestScore = sc;
@@ -3837,7 +3838,7 @@ getPartitionSplitsOrdinalBatchImpl) (uint32_t curBatch,
                 uint32_t b = start + lane;
                 if (b < numBuckets) {
                     int32_t wc = myW[b].count;
-                    if (wc > 0 && wc < ac) {
+                    if (wc >= minLeaf && (ac - wc) >= minLeaf) {
                         int32_t w0 = myW[b].vals[0];
                         int32_t w1 = myW[b].vals[1];
                         float sc = scoreSplitScalars(w0, w1, wc, a0, a1, ac, baseVar, criterion);
@@ -3994,6 +3995,151 @@ getPartitionSplitsSubsetBatchImpl) (uint32_t curBatch,
     ROBUFFER(W) treeBuckets = buckets + slot * width * maxNab;
     ROBUFFER(W) treeWAll = wAll + slot * width;
     RWBUFFER(CompactPartitionSplit) treeOut = featurePartitionSplits + slot * width * maxNaf;
+
+#if RF_HAS_WARP_SHUFFLE
+    if (!ordinal && subsets && (uint32_t)lsz0 == RF_SIMD_W) {
+        const uint32_t lane = (uint32_t)lid0;
+        const bool isVariance = ((criterion & 0xffu) == SPLIT_CRITERION_VARIANCE);
+        const int32_t minLeaf = max((int32_t)(criterion >> 8), 1);
+        for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
+            int32_t a0 = treeWAll[partition].vals[0];
+            int32_t a1 = treeWAll[partition].vals[1];
+            int32_t ac = treeWAll[partition].count;
+            if (ac == 0 || a0 == 0 || a1 == 0 || numBuckets > MAX_CATEGORICAL_BUCKETS) {
+                if (lane == 0u) {
+                    RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                    out->score = INFINITY;
+                    out->feature = -1;
+                    out->value = -1;
+                }
+                continue;
+            }
+            ROBUFFER(W) myW = treeBuckets + (totalBuckets * partition) + bucketStart;
+            // 1) SIMD ballot compaction of non-empty buckets directly into contiguous wRanked[0..m].
+            uint32_t m = 0u;
+            for (uint32_t start = 0u;  start < numBuckets;  start += RF_SIMD_W) {
+                uint32_t b = start + lane;
+                int32_t wc = (b < numBuckets) ? myW[b].count : 0;
+                uint32_t nz = rfSimdBallot(wc > 0);
+                if (nz != 0u) {
+                    uint32_t pos = m + ukl_prefix_exclusive_sum_bitmask(nz, (uint16_t)lane);
+                    if (wc > 0) {
+                        wRanked[pos].w.vals[0] = myW[b].vals[0];
+                        wRanked[pos].w.vals[1] = myW[b].vals[1];
+                        wRanked[pos].w.count   = wc;
+                        wRanked[pos].index     = (int32_t)b;
+                    }
+                    m += ukl_popcount(nz);
+                }
+            }
+            if (m <= 1u) {
+                if (lane == 0u) {
+                    RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                    out->score = INFINITY;
+                    out->feature = -1;
+                    out->value = -1;
+                }
+                continue;
+            }
+            ukl_threadgroup_barrier();
+            // 2) Contiguous rank sort over wRanked[0..m]: inner loop index `u` is uniform across all lanes
+            //    (3 uniform L1 loads per u instead of 16 scattered double-indirected gathers).
+            for (uint32_t t = lane;  t < m;  t += RF_SIMD_W) {
+                int32_t bi = wRanked[t].index;
+                int64_t ti = (int64_t)wRanked[t].w.vals[1];
+                int64_t si = (int64_t)wRanked[t].w.vals[0] + ti;
+                uint32_t rank = 0u;
+                for (uint32_t u = 0u;  u < m;  ++u) {
+                    int32_t bj = wRanked[u].index;
+                    int64_t tj = (int64_t)wRanked[u].w.vals[1];
+                    int64_t sj = (int64_t)wRanked[u].w.vals[0] + tj;
+                    int64_t l = tj * si, r = ti * sj;
+                    if (l < r || (l == r && bj < bi))
+                        ++rank;
+                }
+                ranked[rank] = (uint16_t)t;
+            }
+            ukl_threadgroup_barrier();
+            // 3) SIMD prefix sum + minLeaf-filtered scoring directly from L1 wRanked (zero global reload, zero prefixSumW barriers).
+            int64_t aSum = (int64_t)a0 + (int64_t)a1;
+            const int64_t baseVar = (isVariance && aSum > 0) ? ((int64_t)a0 * (int64_t)a1 / aSum) : 0;
+            float bestScore = INFINITY;
+            int32_t bestIdx = -1;
+            int32_t best0 = 0, best1 = 0, bestC = 0;
+            int32_t pre0 = 0, pre1 = 0, preC = 0;
+            for (uint32_t start = 0u;  start < m;  start += RF_SIMD_W) {
+                uint32_t k = start + lane;
+                int32_t w0 = 0, w1 = 0, wc = 0;
+                if (k < m) {
+                    uint32_t idx = (uint32_t)ranked[k];
+                    w0 = wRanked[idx].w.vals[0];
+                    w1 = wRanked[idx].w.vals[1];
+                    wc = wRanked[idx].w.count;
+                }
+                int32_t p0 = pre0 + rfSimdPrefixIncI32(w0, lane);
+                int32_t p1 = pre1 + rfSimdPrefixIncI32(w1, lane);
+                int32_t pc = preC + rfSimdPrefixIncI32(wc, lane);
+                pre0 = rfSimdShuffleI32(p0, (uint16_t)(RF_SIMD_W - 1u));
+                pre1 = rfSimdShuffleI32(p1, (uint16_t)(RF_SIMD_W - 1u));
+                preC = rfSimdShuffleI32(pc, (uint16_t)(RF_SIMD_W - 1u));
+                if (k < m && pc >= minLeaf && (ac - pc) >= minLeaf) {
+                    float sc = scoreSplitScalars(p0, p1, pc, a0, a1, ac, baseVar, criterion);
+                    if (sc < bestScore || (sc == bestScore && bestIdx >= 0 && (int32_t)k < bestIdx)) {
+                        bestScore = sc;
+                        bestIdx = (int32_t)k;
+                        best0 = p0; best1 = p1; bestC = pc;
+                    }
+                }
+            }
+            // 4) Zero-shared-memory butterfly XOR argmin reduction.
+            for (uint16_t d = (uint16_t)(RF_SIMD_W >> 1u);  d > 0u;  d >>= 1) {
+                int32_t iOther  = rfSimdShuffleXorI32(bestIdx, d);
+                float   sOther  = rfSimdShuffleXorF32(bestScore, d);
+                int32_t v0Other = rfSimdShuffleXorI32(best0, d);
+                int32_t v1Other = rfSimdShuffleXorI32(best1, d);
+                int32_t cOther  = rfSimdShuffleXorI32(bestC, d);
+                if (iOther >= 0 && (bestIdx < 0 || sOther < bestScore || (sOther == bestScore && iOther < bestIdx))) {
+                    bestScore = sOther;
+                    bestIdx = iOther;
+                    best0 = v0Other;
+                    best1 = v1Other;
+                    bestC = cOther;
+                }
+            }
+            if (lane == 0u) {
+                RWBUFFER(CompactPartitionSplit) out = treeOut + partition * (uint32_t)naf + fidx;
+                if (bestIdx < 0 || bestScore == INFINITY) {
+                    out->score = INFINITY;
+                    out->feature = -1;
+                    out->value = -1;
+                }
+                else {
+                    out->score = bestScore;
+                    out->feature = (int16_t)f;
+                    out->value = (int16_t)(bestIdx + 1);
+                    out->left.vals[0] = best0;
+                    out->left.vals[1] = best1;
+                    out->left.count   = bestC;
+                    out->right.vals[0] = a0 - best0;
+                    out->right.vals[1] = a1 - best1;
+                    out->right.count   = ac - bestC;
+                    uint32_t subWords[CATEGORY_SET_WORDS];
+                    for (uint32_t w = 0u;  w < CATEGORY_SET_WORDS;  ++w)
+                        subWords[w] = 0u;
+                    for (int32_t k = 0;  k <= bestIdx;  ++k) {
+                        uint32_t origB = (uint32_t)wRanked[ranked[k]].index;
+                        subWords[origB >> 5u] |= 1u << (origB & 31u);
+                    }
+                    RWBUFFER(uint32_t) subDst = featureSubsets + ((slot * width + partition) * maxSubNaf + sidx) * CATEGORY_SET_WORDS;
+                    for (uint32_t w = 0u;  w < CATEGORY_SET_WORDS;  ++w)
+                        subDst[w] = subWords[w];
+                }
+            }
+            ukl_threadgroup_barrier();
+        }
+        SYNC_RETURN();
+    }
+#endif
 
     for (uint32_t partition = partWorkerId;  partition < numActivePartitions;  partition += partWorkerSize) {
         W pAll = treeWAll[partition];
@@ -4610,6 +4756,7 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
     const uint32_t blockId = ukl_simdgroup_broadcast_first(gid0 / RF_SIMD_W, (uint16_t)simdgroup_lane, simdgroup_scratch);
     const uint32_t numBlocks = gsz0 / RF_SIMD_W;
     const uint32_t totalRowBlocks = (numRows + 31u) >> 5u;
+    uint32_t localCount = 0u;
 
     for (uint32_t rowBlock = blockId;  rowBlock < totalRowBlocks;  rowBlock += numBlocks) {
         if (depth != 0u && (((rowBlocks[rowBlock >> 5u] >> (rowBlock & 31u)) & 1u) == 0u))
@@ -4625,6 +4772,75 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
                    ? (uint16_t)-1 : 0u);
             uint16_t partition = oldPartition;
 
+#if RF_HAS_WARP_SHUFFLE
+            bool alive = r < numRows && partition != (uint16_t)-1;
+            uint32_t aliveMask = rfSimdBallot(alive);
+            if (aliveMask != 0u) {
+                uint32_t firstLane = ukl_popcount((aliveMask & (0u - aliveMask)) - 1u);
+                uint32_t firstP = depth == 0u ? 0u : (uint32_t)rfSimdShuffleI32((int32_t)partition, (uint16_t)firstLane);
+                bool allSame = depth == 0u || (rfSimdBallot(alive && (uint32_t)partition != firstP) == 0u);
+                if (allSame) {
+                    int32_t iLeft  = pInfo[firstP].left;
+                    int32_t iRight = pInfo[firstP].right;
+                    if (iLeft == -1 || iRight == -1) {
+                        if (alive) partition = (uint16_t)-1;
+                    }
+                    else {
+                        uint32_t fv = (CAST_ROBUFFER(levelSplits + firstP, uint32_t))[1];
+                        uint32_t splitFeature = fv & 0xffffu;
+                        uint32_t splitValue = fv >> 16u;
+                        uint32_t kind = featureIsOrdinal[splitFeature];
+                        ROBUFFER(uint32_t) splitBucketData = bucketData + bucketDataOffsets[splitFeature];
+                        uint32_t splitBucketBits = bucketEntryBits[splitFeature];
+                        uint32_t bucketMask = (1u << splitBucketBits) - 1u;
+                        ROBUFFER(uint32_t) subPtr = kind == 2u
+                            ? (packedSubsets + levelSplits[firstP].subsetIdx * CATEGORY_SET_WORDS)
+                            : packedSubsets;
+                        if (alive) {
+                            uint32_t bitNum = splitBucketBits * r;
+                            uint32_t wn = bitNum >> 5u;
+                            uint32_t wo = bitNum & 31u;
+                            uint32_t bval = splitBucketData[wn] >> wo;
+                            if (wo + splitBucketBits > 32u) {
+                                bval |= splitBucketData[wn + 1u] << (32u - wo);
+                            }
+                            uint32_t bucket = bval & bucketMask;
+                            uint32_t side = kind == 1u ? (uint32_t)(bucket >= splitValue)
+                                : kind == 2u ? (uint32_t)(!inCategorySet(subPtr, (uint16_t)bucket))
+                                : (uint32_t)(bucket != splitValue);
+                            partition = (uint16_t)(side ? iRight : iLeft);
+                        }
+                    }
+                }
+                else if (alive) {
+                    int32_t iLeft  = pInfo[partition].left;
+                    int32_t iRight = pInfo[partition].right;
+                    if (iLeft == -1 || iRight == -1) {
+                        partition = (uint16_t)-1;
+                    }
+                    else {
+                        uint32_t fv = (CAST_ROBUFFER(levelSplits + partition, uint32_t))[1];
+                        uint32_t splitFeature = fv & 0xffffu;
+                        uint32_t splitValue = fv >> 16u;
+                        uint32_t kind = featureIsOrdinal[splitFeature];
+                        ROBUFFER(uint32_t) splitBucketData = bucketData + bucketDataOffsets[splitFeature];
+                        uint32_t splitBucketBits = bucketEntryBits[splitFeature];
+                        uint32_t bitNum = splitBucketBits * r;
+                        uint32_t wn = bitNum >> 5u;
+                        uint32_t wo = bitNum & 31u;
+                        uint32_t bval = splitBucketData[wn] >> wo;
+                        if (wo + splitBucketBits > 32u) {
+                            bval |= splitBucketData[wn + 1u] << (32u - wo);
+                        }
+                        uint32_t bucket = bval & ((1u << splitBucketBits) - 1u);
+                        uint32_t side = kind == 1u ? (uint32_t)(bucket >= splitValue)
+                            : kind == 2u ? (uint32_t)(!inCategorySet(packedSubsets + levelSplits[partition].subsetIdx * CATEGORY_SET_WORDS, (uint16_t)bucket))
+                            : (uint32_t)(bucket != splitValue);
+                        partition = (uint16_t)(side ? iRight : iLeft);
+                    }
+                }
+            }
+#else
             if (r < numRows && partition != (uint16_t)-1) {
                 int32_t iLeft  = pInfo[partition].left;
                 int32_t iRight = pInfo[partition].right;
@@ -4652,6 +4868,7 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
                     partition = (uint16_t)(side ? iRight : iLeft);
                 }
             }
+#endif
 
             bool direction = r < numRows && partition != oldPartition && partition != (uint16_t)-1;
             if (r < numRows && partition != storedPartition)
@@ -4663,10 +4880,16 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
             uint16_t numDirections = (uint16_t)ukl_popcount(simdDirections);
             if (numDirections != 0u) {
                 uint32_t nonZeroDirectionBase = 0u;
-                if (simdgroup_lane == 0u) {
-                    nonZeroDirectionBase = atom_add(nonZeroCount, (uint32_t)numDirections);
+                if (numBlocks == 1u) {
+                    nonZeroDirectionBase = localCount;
+                    localCount += (uint32_t)numDirections;
                 }
-                nonZeroDirectionBase = ukl_simdgroup_broadcast_first(nonZeroDirectionBase, (uint16_t)simdgroup_lane, simdgroup_scratch);
+                else {
+                    if (simdgroup_lane == 0u) {
+                        nonZeroDirectionBase = atom_add(nonZeroCount, (uint32_t)numDirections);
+                    }
+                    nonZeroDirectionBase = ukl_simdgroup_broadcast_first(nonZeroDirectionBase, (uint16_t)simdgroup_lane, simdgroup_scratch);
+                }
                 uint32_t n = ukl_prefix_exclusive_sum_bitmask(simdDirections, (uint16_t)simdgroup_lane);
                 if (direction) {
                     uint16_t smallPartitionIndex = ssi[partition];
@@ -4680,8 +4903,16 @@ updatePartitionNumbersBatchImpl) (uint32_t curBatch,
             }
         }
         if (anyAliveBlock == 0u && simdgroup_lane == 0u) {
-            rfAtomicAnd(CAST_RWBUFFER(rowBlocks + (rowBlock >> 5u), atomic_uint), ~(1u << (rowBlock & 31u)));
+            if (numBlocks == 1u) {
+                rowBlocks[rowBlock >> 5u] &= ~(1u << (rowBlock & 31u));
+            }
+            else {
+                rfAtomicAnd(CAST_RWBUFFER(rowBlocks + (rowBlock >> 5u), atomic_uint), ~(1u << (rowBlock & 31u)));
+            }
         }
+    }
+    if (numBlocks == 1u && localCount != 0u && simdgroup_lane == 0u) {
+        atom_add(nonZeroCount, localCount);
     }
 #else
     const uint16_t simdgroup_lane = lid0 & 31u;

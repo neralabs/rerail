@@ -15,8 +15,8 @@ use super::shared::*;
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn predictValuesForestKernel_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
@@ -38,7 +38,7 @@ pub unsafe fn predictValuesForestKernel_w16(argv: *const *const u8, l: &Launch) 
 				continue;
 			}
 			let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 32768), tg, argv };
-			let next = if lid0 + 16 <= n { i53fe65ab8c926c75(cx, st) } else { i6164abd77d2bf8e0(cx, clt_r(iota(lid0), splat(n)), st) };
+			let next = if lid0 + 16 <= n { icc8393857157a537(cx, st) } else { iacddc06542e9609d(cx, clt_r(iota(lid0), splat(n)), st) };
 			(st as *mut u32).write(next);
 			more |= next != 4294967295;
 		}

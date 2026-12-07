@@ -646,7 +646,8 @@ fn width_mask(m: M) -> i64 {
 
 /// Compiles kernel `ssa` (named `name`) at width `w`, or for `w` 0 the width its register pressure chooses
 /// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. For launches that
-/// fill a SIMD group's 32 lanes (`compile_sg` for fewer).
+/// fill a SIMD group's 32 lanes (`compile_sg` for fewer). A kernel with a cross-lane operation below 32 lanes runs
+/// its SIMD groups as chunks (`Compiled::chunked`); one that calls a function with one runs at 32 lanes only.
 pub fn compile(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
     compile_with(ssa, name, w, 32, places, false)
 }
@@ -2894,6 +2895,26 @@ impl<'a, 'b> Cg<'a, 'b> {
         self.b.ins().load(I32, mf(), at, XWORD)
     }
 
+    /// Whether any chunk has a non-zero uniform boolean `v` (used when an `O::Any` was reloaded across a region).
+    fn x_any_bool(&mut self, v: Value) -> Value {
+        let bit = self.b.ins().icmp_imm(IntCC::NotEqual, v, 0);
+        let bit = self.b.ins().uextend(I32, bit);
+        let at = self.x_half();
+        let word = self.b.ins().load(I32, mf(), at, XWORD);
+        let l0 = self.b.ins().ireduce(I32, self.lane0);
+        let ours = self.b.ins().iconst(I32, ((1u64 << self.w) - 1) as i64);
+        let ours = self.b.ins().ishl(ours, l0);
+        let keep = self.b.ins().band_not(word, ours);
+        let mine = self.b.ins().ishl(bit, l0);
+        let word = self.b.ins().bor(keep, mine);
+        self.b.ins().store(mf(), word, at, XWORD);
+        self.x_wait();
+        let at = self.x_read();
+        let word = self.b.ins().load(I32, mf(), at, XWORD);
+        let c = self.b.ins().icmp_imm(IntCC::NotEqual, word, 0);
+        self.b.ins().uextend(I64, c)
+    }
+
     /// A branch's decision `c` (of block `cur_block`'s `Br` or `Switch`, its mask `mask`), the SIMD group's where
     /// the function runs a chunk and what it branches to reaches the group's operations: a lane of a mask any of the
     /// group's chunks has; an agreed one or a constant as it is; any other value the leading chunk's.
@@ -2904,9 +2925,45 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
         let i = *self.f.inst(c);
         match i.op {
-            O::Any => self.x_any(i.a),
+            O::Any => {
+                if !self.reloaded.contains(&(self.region, c)) && !matches!(self.vals[i.a as usize], Rp::None) {
+                    self.x_any(i.a)
+                } else {
+                    self.x_any_bool(v)
+                }
+            }
             O::Agree | O::Const | O::AnyGroup => v,
-            _ => self.x_leader(v, mask),
+            _ => {
+                let mut cur = c;
+                let mut neg = false;
+                while !self.reloaded.contains(&(self.region, cur)) {
+                    let ci = *self.f.inst(cur);
+                    if ci.op == O::Cast && ci.shape == Shape::Uniform {
+                        cur = ci.a;
+                    } else if ci.op == O::Un && ci.shape == Shape::Uniform && Op::of(u32::from(ci.sub)) == Op::Not {
+                        neg = !neg;
+                        cur = ci.a;
+                    } else {
+                        break;
+                    }
+                }
+                if self.f.inst(cur).op == O::Any {
+                    let a = self.f.inst(cur).a;
+                    let any = if !self.reloaded.contains(&(self.region, cur)) && !matches!(self.vals[a as usize], Rp::None) {
+                        self.x_any(a)
+                    } else {
+                        let cv = self.u(cur);
+                        self.x_any_bool(cv)
+                    };
+                    if neg {
+                        self.b.ins().bxor_imm(any, 1)
+                    } else {
+                        any
+                    }
+                } else {
+                    self.x_leader(v, mask)
+                }
+            }
         }
     }
 
@@ -5918,7 +5975,11 @@ impl<'a, 'b> Cg<'a, 'b> {
                 b.ins().uextend(I64, v)
             }
         };
+        // UKL atomics have Relaxed ordering (matching rsa.rs `Ordering::Relaxed`). Setting
+        // `can_move` on atomic_rmw/atomic_cas tells our vendored AArch64 LSE emitter to emit
+        // relaxed `ldadd`/`cas` instead of SeqCst `ldaddal`/`casal` (ignored by GVN on writes).
         let af = MemFlags::new();
+        let raf = MemFlags::new().with_can_move();
         let old = match bi {
             Builtin::AtomicLoad => self.b.ins().atomic_load(ty, af, ptr),
             Builtin::AtomicStore => {
@@ -5928,35 +5989,35 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             Builtin::AtomicAdd => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Add, ptr, xv)
             }
             Builtin::AtomicSub => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Sub, ptr, xv)
             }
             Builtin::AtomicAnd => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::And, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::And, ptr, xv)
             }
             Builtin::AtomicOr => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Or, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Or, ptr, xv)
             }
             Builtin::AtomicXor => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xor, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Xor, ptr, xv)
             }
             Builtin::AtomicXchg => {
                 let xv = to_ty(&mut self.b, x);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Xchg, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Xchg, ptr, xv)
             }
             Builtin::AtomicInc => {
                 let one = self.b.ins().iconst(ty, 1);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Add, ptr, one)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Add, ptr, one)
             }
             Builtin::AtomicDec => {
                 let one = self.b.ins().iconst(ty, 1);
-                self.b.ins().atomic_rmw(ty, af, ir::AtomicRmwOp::Sub, ptr, one)
+                self.b.ins().atomic_rmw(ty, raf, ir::AtomicRmwOp::Sub, ptr, one)
             }
             Builtin::LocalAtomicAdd => {
                 let xv = to_ty(&mut self.b, x);
@@ -5987,17 +6048,17 @@ impl<'a, 'b> Cg<'a, 'b> {
             Builtin::AtomicMin => {
                 let xv = to_ty(&mut self.b, x);
                 let op = if m.signed() { ir::AtomicRmwOp::Smin } else { ir::AtomicRmwOp::Umin };
-                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, op, ptr, xv)
             }
             Builtin::AtomicMax => {
                 let xv = to_ty(&mut self.b, x);
                 let op = if m.signed() { ir::AtomicRmwOp::Smax } else { ir::AtomicRmwOp::Umax };
-                self.b.ins().atomic_rmw(ty, af, op, ptr, xv)
+                self.b.ins().atomic_rmw(ty, raf, op, ptr, xv)
             }
             _ => {
                 let xv = to_ty(&mut self.b, x);
                 let yv = to_ty(&mut self.b, y);
-                self.b.ins().atomic_cas(af, ptr, xv, yv)
+                self.b.ins().atomic_cas(raf, ptr, xv, yv)
             }
         };
         from_ty(&mut self.b, old)
@@ -6768,9 +6829,6 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Some(r) => self.b.ins().band(r, on),
                         None => on,
                     };
-                    // Unchunked below 32 lanes, a lane past the width is off (no bit of it in `bits`): its load kept
-                    // in the stack slot of the width's lanes.
-                    let src = if l0.is_none() && w < 32 { self.b.ins().band_imm(src, i64::from(w) - 1) } else { src };
                     let s64 = self.b.ins().uextend(I64, src);
                     let off = self.b.ins().imul_imm(s64, size);
                     let at = self.b.ins().iadd(base, off);
@@ -7348,7 +7406,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                 self.b.ins().jump(self.blocks[to], &ba);
                 Rp::None
             }
-            O::Br if {
+            O::Br if !(self.chunked && self.group_dec[self.cur_block]) && {
                 let mut c = i.a;
                 while !self.reloaded.contains(&(self.region, c)) && self.f.inst(c).op == O::Cast && self.f.inst(c).shape == Shape::Uniform {
                     c = self.f.inst(c).a;

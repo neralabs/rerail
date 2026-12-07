@@ -29,6 +29,6 @@ pub unsafe fn consolidate_xpasses_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true, true), (10, 3072, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, true, true), (26, 7168, 8, true, true), (27, 7424, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		id4c222bf098d4d78(cx);
+		ica732285bac5d5f0(cx);
 	}
 }

@@ -29,6 +29,6 @@ pub unsafe fn wave_source_count_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(0, 0, 8, true, true), (2, 512, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, true, true), (5, 1792, 8, true, true), (7, 2304, 8, true, true), (12, 3584, 8, true, true), (18, 5120, 8, false, true), (20, 5632, 8, false, true), (21, 5888, 8, true, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true), (26, 7168, 8, true, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i2e5a880fc2df9623(cx);
+		i1e38a900330fea60(cx);
 	}
 }

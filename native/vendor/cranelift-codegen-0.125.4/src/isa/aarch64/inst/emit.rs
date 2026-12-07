@@ -545,7 +545,14 @@ fn enc_dmb_ish() -> u32 {
     0xD5033BBF
 }
 
-fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -> u32 {
+fn enc_lse_rmw(
+    ty: Type,
+    op: AtomicRMWOp,
+    rs: Reg,
+    rt: Writable<Reg>,
+    rn: Reg,
+    acq_rel: bool,
+) -> u32 {
     assert!(machreg_to_gpr(rt.to_reg()) != 31);
     let sz = match ty {
         I64 => 0b11,
@@ -569,8 +576,10 @@ fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -
         AtomicRMWOp::Umin => 0b111,
         AtomicRMWOp::Swp => 0b000,
     };
-    0b00_111_000_111_00000_0_000_00_00000_00000
+    let ar = if acq_rel { 0b11 << 22 } else { 0 };
+    0b00_111_000_001_00000_0_000_00_00000_00000
         | (sz << 30)
+        | ar
         | (machreg_to_gpr(rs) << 16)
         | bit15 << 15
         | (op << 12)
@@ -635,11 +644,13 @@ fn enc_stlxr(ty: Type, rs: Writable<Reg>, rt: Reg, rn: Reg) -> u32 {
         | machreg_to_gpr(rt)
 }
 
-fn enc_cas(size: u32, rs: Writable<Reg>, rt: Reg, rn: Reg) -> u32 {
+fn enc_cas(size: u32, rs: Writable<Reg>, rt: Reg, rn: Reg, acq_rel: bool) -> u32 {
     debug_assert_eq!(size & 0b11, size);
+    let ar = if acq_rel { (1 << 22) | (1 << 15) } else { 0 };
 
-    0b00_0010001_1_1_00000_1_11111_00000_00000
+    0b00_0010001_0_1_00000_0_11111_00000_00000
         | size << 30
+        | ar
         | machreg_to_gpr(rs.to_reg()) << 16
         | machreg_to_gpr(rn) << 5
         | machreg_to_gpr(rt)
@@ -1459,7 +1470,7 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_acq_rel(ty, op, rs, rt, rn));
+                sink.put4(enc_lse_rmw(ty, op, rs, rt, rn, !flags.can_move()));
             }
             &Inst::AtomicRMWLoop { ty, op, flags, .. } => {
                 /* Emit this:
@@ -1659,7 +1670,7 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_cas(size, rd, rt, rn));
+                sink.put4(enc_cas(size, rd, rt, rn, !flags.can_move()));
             }
             &Inst::AtomicCASLoop { ty, flags, .. } => {
                 /* Emit this:

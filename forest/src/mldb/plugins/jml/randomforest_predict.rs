@@ -664,6 +664,26 @@ impl DeviceForest {
             return Ok((Vec::new(), 0.0));
         }
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        if Self::use_unified_scalar(&shared.device, num_rows) && self.use_fused() {
+            let categorical: Vec<bool> = columns.iter().map(|c| matches!(c, PredictColumn::Buckets(_))).collect();
+            return self.predict_direct_unified_scalar(b, &categorical, num_rows, |numbers, codes, stride| {
+                let (mut num_at, mut code_at) = (0usize, 0usize);
+                for c in columns {
+                    match c {
+                        PredictColumn::Numbers(v) => {
+                            let at = num_at * stride;
+                            numbers[at..at + v.len()].copy_from_slice(v);
+                            num_at += 1;
+                        }
+                        PredictColumn::Buckets(v) => {
+                            let at = code_at * stride;
+                            codes[at..at + v.len()].copy_from_slice(v);
+                            code_at += 1;
+                        }
+                    }
+                }
+            });
+        }
         if rerail_gpu::vec::on(&shared.device) {
             let categorical: Vec<bool> = columns.iter().map(|c| matches!(c, PredictColumn::Buckets(_))).collect();
             return self.predict_direct_timed(b, &categorical, num_rows, |numbers, codes, stride| {
@@ -961,6 +981,9 @@ impl DeviceForest {
             return Ok((Vec::new(), 0.0));
         }
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
+        if Self::use_unified_scalar(&shared.device, num_rows) && self.use_fused() {
+            return self.predict_values_unified_scalar(b, columns, num_rows);
+        }
         let is_cpu = rerail_gpu::vec::on(&shared.device);
         let mut scratch = self.scratch.lock().map_err(|_| "a prediction panicked")?;
         let words: Vec<usize> = if is_cpu && self.use_fused() {
@@ -1145,20 +1168,26 @@ impl DeviceForest {
         self.launch(scratch, &d_data, num_rows, stride)
     }
 
-    /// Whether small batches on Apple Silicon unified memory (`Metal`) should execute UglyKL's scalar AOT
-    /// (`rerail_ukl_rust::forest_scalar`) directly over the shared Metal forest buffers, avoiding the ~250 us
-    /// GPU command-buffer round-trip while staying 100% on the compiled UglyKL kernel (no hand-coded Rust).
+    /// Whether small batches on Apple Silicon unified memory (`Metal`) or host-memory CPU (`rerail_gpu::vec`)
+    /// should execute UglyKL's scalar AOT (`rerail_ukl_rust::forest_scalar`) directly over the resident buffers,
+    /// avoiding the ~110-120 us Metal command-buffer round-trip (and CPU queue/plan dispatch overhead at tiny batches)
+    /// while staying 100% on the compiled UglyKL kernel (no hand-coded Rust).
     fn use_unified_scalar(device: &crate::device::Device, num_rows: usize) -> bool {
+        const UNIFIED_SCALAR_MAX_ROWS: usize = 64;
+        if num_rows > UNIFIED_SCALAR_MAX_ROWS {
+            return false;
+        }
+        if rerail_gpu::vec::on(device) {
+            return true;
+        }
         #[cfg(target_os = "macos")]
         {
-            const UNIFIED_SCALAR_MAX_ROWS: usize = 32;
             static ALLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let allow = *ALLOW.get_or_init(|| !std::env::var("RERAIL_METAL_SMALL_BATCH").is_ok_and(|v| v == "0"));
-            allow && device.metal().is_some() && num_rows <= UNIFIED_SCALAR_MAX_ROWS
+            allow && device.metal().is_some()
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (device, num_rows);
             false
         }
     }
@@ -1281,7 +1310,14 @@ impl DeviceForest {
         }
         let ncat = categorical.iter().filter(|&&c| c).count();
         let nnum = categorical.len() - ncat;
-        let mut desc = [0u32; 16 * ROW_BUCKET_WORDS];
+        let mut desc_stack = [0u32; 32 * ROW_BUCKET_WORDS];
+        let mut desc_vec = Vec::new();
+        let desc: &mut [u32] = if categorical.len() <= 32 {
+            &mut desc_stack[..categorical.len() * ROW_BUCKET_WORDS]
+        } else {
+            desc_vec.resize(categorical.len() * ROW_BUCKET_WORDS, 0);
+            &mut desc_vec
+        };
         let mut numbers = vec![0.0f64; nnum.max(1) * num_rows];
         let mut codes = vec![0u32; ncat.max(1) * num_rows];
         write(&mut numbers, &mut codes, num_rows);
@@ -1315,6 +1351,113 @@ impl DeviceForest {
         let p_codes = codes.as_ptr() as u64;
         let p_splits = b.split_keys.contents() as u64;
         let p_tables = (&raw const dummy_table) as u64;
+        let p_nodes = self.nodes.contents() as u64;
+        let p_subsets = self.subsets.contents() as u64;
+        let p_fts = self.forest_tree_start.contents() as u64;
+        let p_roots = self.roots.contents() as u64;
+        let p_weights = self.weights.contents() as u64;
+        let p_leaves = self.leaves.contents() as u64;
+        let p_out = out.as_mut_ptr() as u64;
+        let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
+        let argv: [*const u8; 15] = [
+            (&raw const args).cast(),
+            (&raw const p_cols).cast(),
+            (&raw const p_nums).cast(),
+            (&raw const p_codes).cast(),
+            (&raw const p_splits).cast(),
+            (&raw const p_tables).cast(),
+            (&raw const p_nodes).cast(),
+            (&raw const p_subsets).cast(),
+            (&raw const p_fts).cast(),
+            (&raw const p_roots).cast(),
+            (&raw const p_weights).cast(),
+            (&raw const p_leaves).cast(),
+            (&raw const p_out).cast(),
+            (&raw const counts).cast(),
+            (&raw const first).cast(),
+        ];
+        let secs = Self::run_scalar_w1(Self::scalar_predict_kernels().1, &argv, items);
+        if out.iter().any(|v| v[0].is_nan()) {
+            return Err("a walk did not reach a leaf".into());
+        }
+        Ok((out, secs))
+    }
+
+    /// Lock-free UglyKL `forest_scalar::predictValuesForest1LaneKernel_w1` for `predict_values` over resident
+    /// Metal unified-memory or CPU buffers (`num_rows <= UNIFIED_SCALAR_MAX_ROWS`).
+    fn predict_values_unified_scalar(
+        &self,
+        b: &DeviceBucketizer,
+        columns: &[ColumnData],
+        num_rows: usize,
+    ) -> Result<(Vec<[f32; 2]>, f64), String> {
+        #[repr(C)]
+        struct PredictValuesForest1LaneArgs {
+            num_items: u32,
+            num_forests: u32,
+            num_features: u32,
+            max_depth: u32,
+            lanes_per_row: u32,
+        }
+        let (mut num_numbers, mut num_codes, mut num_table) = (0usize, 0usize, 0usize);
+        for c in columns {
+            match c {
+                ColumnData::Numeric(v) => num_numbers += v.len(),
+                ColumnData::Categorical { codes, names } => {
+                    num_codes += codes.len();
+                    num_table += names.len() + 1;
+                }
+            }
+        }
+        let mut desc_stack = [0u32; 32 * ROW_BUCKET_WORDS];
+        let mut desc_vec = Vec::new();
+        let desc: &mut [u32] = if columns.len() <= 32 {
+            &mut desc_stack[..columns.len() * ROW_BUCKET_WORDS]
+        } else {
+            desc_vec.resize(columns.len() * ROW_BUCKET_WORDS, 0);
+            &mut desc_vec
+        };
+        let mut numbers = vec![0.0f64; num_numbers.max(1)];
+        let mut codes_out = vec![0u32; num_codes.max(1)];
+        let mut tables = vec![0u32; num_table.max(1)];
+        let (mut at_number, mut at_code, mut at_table) = (0usize, 0usize, 0usize);
+        for (i, (c, bc)) in columns.iter().zip(&b.columns).enumerate() {
+            let d = &mut desc[i * ROW_BUCKET_WORDS..(i + 1) * ROW_BUCKET_WORDS];
+            d[1] = bc.bits;
+            d[7] = num_rows as u32;
+            match c {
+                ColumnData::Numeric(v) => {
+                    numbers[at_number..at_number + v.len()].copy_from_slice(v);
+                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (0, at_number as u32, bc.num_splits, bc.split_start, bc.numeric_offset, bc.null_bucket);
+                    at_number += v.len();
+                }
+                ColumnData::Categorical { codes, names } => {
+                    codes_out[at_code..at_code + codes.len()].copy_from_slice(codes);
+                    let t = &mut tables[at_table..at_table + names.len() + 1];
+                    for (e, name) in t.iter_mut().zip(names) {
+                        *e = bc.strings.get(name.as_str()).copied().unwrap_or(bc.unseen);
+                    }
+                    t[names.len()] = bc.null_bucket;
+                    (d[0], d[2], d[3], d[4], d[5], d[6]) = (1, at_code as u32, names.len() as u32, at_table as u32, 0, bc.null_bucket);
+                    at_code += codes.len();
+                    at_table += names.len() + 1;
+                }
+            }
+        }
+        let items = num_rows * self.num_forests as usize;
+        let mut out = vec![[0.0f32; 2]; items];
+        let args = PredictValuesForest1LaneArgs {
+            num_items: items as u32,
+            num_forests: self.num_forests,
+            num_features: self.num_features as u32,
+            max_depth: self.max_depth + 1,
+            lanes_per_row: 1,
+        };
+        let p_cols = desc.as_ptr() as u64;
+        let p_nums = numbers.as_ptr() as u64;
+        let p_codes = codes_out.as_ptr() as u64;
+        let p_splits = b.split_keys.contents() as u64;
+        let p_tables = tables.as_ptr() as u64;
         let p_nodes = self.nodes.contents() as u64;
         let p_subsets = self.subsets.contents() as u64;
         let p_fts = self.forest_tree_start.contents() as u64;
@@ -2311,7 +2454,7 @@ mod tests {
         let b = DeviceBucketizer::new(&fs).unwrap();
         let (test, _) = columns(3000, 9);
         let mut armed_before = 0;
-        for (k, n) in [33usize, 1, 64, 7, 700, 3000, 2, 3000].into_iter().enumerate() {
+        for (k, n) in [100usize, 1, 64, 80, 700, 3000, 2, 3000].into_iter().enumerate() {
             let part: Vec<Vec<CellValue>> = test.iter().map(|c| c[k..k + n.min(3000 - k)].to_vec()).collect();
             let n = part[0].len();
             let mut values: Vec<ColumnData> = part.iter().enumerate().map(|(i, c)| ColumnData::from_values(&format!("c{i}"), c).unwrap()).collect();
@@ -2329,7 +2472,7 @@ mod tests {
             if k == 3 {
                 eprintln!("an armed prediction 20 ms after arming: {:.3} ms of the GPU", gpu * 1e3);
             }
-            if !crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device)) {
+            if !crate::gpu::shared::get().is_some_and(|s| rerail_gpu::vec::on(&s.device) || DeviceForest::use_unified_scalar(&s.device, n)) {
                 assert!(f.armed_count() > armed_before, "call {k}: armed after");
                 armed_before = f.armed_count();
             }

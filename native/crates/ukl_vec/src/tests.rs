@@ -1162,8 +1162,8 @@ fn a_kernel_launched_in_groups_of_8_compiles_for_8_lanes() {
 }
 
 /// A kernel whose callee shuffles, sums and ballots its SIMD group's lanes, launched in groups of 8 threads: compiled
-/// at the 8 lanes they fill (not the 32 a cross-lane callee took), its SIMD group one chunk, unchunked; each lane's
-/// as interpreted, a shuffle from a lane past the 8 (none runs there) included.
+/// at the SIMD group's 8 lanes (not the 32 a cross-lane callee took), one chunk, unchunked; each lane's as
+/// interpreted, a shuffle from a lane past the 8 (none runs there) included.
 #[test]
 fn a_cross_lane_callee_in_groups_of_8_runs_at_8_lanes() {
     let (p, k) = kernel_of_with(

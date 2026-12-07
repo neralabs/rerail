@@ -27,9 +27,9 @@ pub unsafe fn predictForest1LaneKernel_w1(argv: *const *const u8, l: &Launch) {
 		
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
 		if lid0 + 1 <= n {
-			i9a600070e48098b7(cx);
+			iafbebfc76302a0b0(cx);
 		} else {
-			i3dd4ab89cf631476(cx, clt_r(iota(lid0), splat(n)));
+			i5f23ac5bd711b84d(cx, clt_r(iota(lid0), splat(n)));
 		}
 	}
 }

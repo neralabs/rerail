@@ -151,6 +151,7 @@
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:nf nf #:maxNaf max-naf #:maxSubNaf max-sub-naf #:maxNab max-nab #:width width
             #:maxPartitions (min (shl 1 (min d 16)) width)
+            #:subsetThreads simd-w
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))
             #:activeFeatureList (slice all-active-feature-list (* b batch-size max-naf))
@@ -244,6 +245,7 @@
             #:curBatch (min batch-size (- total-trees (* b batch-size)))
             #:nf nf #:maxNaf max-naf #:maxSubNaf max-sub-naf #:maxNab max-nab #:width width
             #:maxPartitions (min (shl 1 (min d 16)) width)
+            #:subsetThreads simd-w
             #:over (part batch-state.maxActive)
             #:treeTrainingInfo (slice all-tree-training-info (* b batch-size))
             #:bucketNumbers (slice all-bucket-numbers (* b batch-size (+ nf 1)))

@@ -4,13 +4,20 @@
 //! 1. **ARM / Apple SME2** ([`Backend::Sme2`], Apple M4/M5 512-bit ZA tiles): `FMOPA` (`f32`, `f16`),
 //!    `BFMOPA` (`bf16`), `SMOPA` (`i8`), `BMOPA` (`b1`).
 //! 2. **Apple AMX** ([`Backend::AppleAmx`], Apple M1–M3 coprocessor): `FMA32` (`f32`, `f16`, `bf16`)
-//!    and `MAC16` (`i8`).
-//! 3. **Portable scalar/SIMD fallback** ([`Backend::Scalar`]): exact reference for all other targets
-//!    (x86-64, WASM, non-SME Linux ARM64).
+//!    and `MAC16` (`i8`), plus NEON `vcnt` (`b1`).
+//! 3. **x86-64 AVX-512** ([`Backend::Avx512`], Zen 5 / Sapphire Rapids / Ice Lake+): 512-bit ZMM tiles with
+//!    `vdpbf16ps` (`bf16`), `vpdpbusd` (`i8`), `vcvtph2ps`+`vfmadd231ps` (`f16`), `vpopcntq` (`b1`).
+//! 4. **ARM64 NEON / DotProd / I8MM / BF16** ([`Backend::NeonDot`], Linux ARMv8.2/v9 Cortex-X925/A725/Neoverse):
+//!    `smmla`/`sdot` (`i8`), `bfmmla` (`bf16`), `fcvtl`+FMA (`f16`), `vcnt` (`b1`).
+//! 5. **Portable scalar fallback** ([`Backend::Scalar`]): exact reference for WASM and pre-AVX-512 x86-64.
 #![allow(clippy::missing_safety_doc)]
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod amx;
+#[cfg(target_arch = "x86_64")]
+pub mod avx512;
+#[cfg(target_arch = "aarch64")]
+pub mod neon_dot;
 
 #[cfg(ukl_sme2)]
 pub mod sme2 {
@@ -72,6 +79,8 @@ pub mod sme2 {
 pub enum Backend {
     Sme2,
     AppleAmx,
+    Avx512,
+    NeonDot,
     Scalar,
 }
 
@@ -141,6 +150,18 @@ pub fn backend() -> Backend {
     {
         if amx::available() {
             return Backend::AppleAmx;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if avx512::available() {
+            return Backend::Avx512;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if neon_dot::available() {
+            return Backend::NeonDot;
         }
     }
     Backend::Scalar
@@ -281,7 +302,7 @@ pub mod scalar {
     }
 }
 
-/// `C[16×16 f32] += A[16×K f32] · B[K×16 f32]` (SME2 → Apple AMX → Scalar).
+/// `C[16×16 f32] += A[16×K f32] · B[K×16 f32]` (SME2 → Apple AMX → AVX-512 → NEON → Scalar).
 pub fn mma_f32(c: &mut [f32; 256], a: &[f32], lda: usize, b: &[f32], ldb: usize, k: usize) {
     assert!(a.len() >= 15 * lda + k && b.len() >= k.saturating_sub(1) * ldb + if k > 0 { 16 } else { 0 });
     match backend() {
@@ -289,11 +310,15 @@ pub fn mma_f32(c: &mut [f32; 256], a: &[f32], lda: usize, b: &[f32], ldb: usize,
         Backend::Sme2 => unsafe { sme2::ukl_sme2_mma_f32(c.as_mut_ptr(), a.as_ptr(), lda as u32, b.as_ptr(), ldb as u32, k as u32) },
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         Backend::AppleAmx => unsafe { amx::mma_f32(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512 => unsafe { avx512::mma_f32(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "aarch64")]
+        Backend::NeonDot => unsafe { neon_dot::mma_f32(c, a, lda, b, ldb, k) },
         _ => scalar::mma_f32(c, a, lda, b, ldb, k),
     }
 }
 
-/// `C[16×16 f32] += A[16×K f16] · B[K×16 f16]` (SME2 `FMOPA` → Apple AMX `FMA32` → Scalar).
+/// `C[16×16 f32] += A[16×K f16] · B[K×16 f16]` (SME2 `FMOPA` → Apple AMX `FMA32` → AVX-512 F16C → NEON FP16 → Scalar).
 pub fn mma_f16(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: usize, k: usize) {
     assert!(a.len() >= 15 * lda + k && b.len() >= k.saturating_sub(1) * ldb + if k > 0 { 16 } else { 0 });
     match backend() {
@@ -301,11 +326,15 @@ pub fn mma_f16(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: usize,
         Backend::Sme2 => unsafe { sme2::ukl_sme2_mma_f16(c.as_mut_ptr(), a.as_ptr(), lda as u32, b.as_ptr(), ldb as u32, k as u32) },
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         Backend::AppleAmx => unsafe { amx::mma_f16(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512 => unsafe { avx512::mma_f16(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "aarch64")]
+        Backend::NeonDot => unsafe { neon_dot::mma_f16(c, a, lda, b, ldb, k) },
         _ => scalar::mma_f16(c, a, lda, b, ldb, k),
     }
 }
 
-/// `C[16×16 f32] += A[16×K bf16] · B[K×16 bf16]` (SME2 `BFMOPA` → Apple AMX `FMA32` → Scalar).
+/// `C[16×16 f32] += A[16×K bf16] · B[K×16 bf16]` (SME2 `BFMOPA` → Apple AMX `FMA32` → AVX-512 `vdpbf16ps` → ARM64 `bfmmla` → Scalar).
 pub fn mma_bf16(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: usize, k: usize) {
     assert!(a.len() >= 15 * lda + k && b.len() >= k.saturating_sub(1) * ldb + if k > 0 { 16 } else { 0 });
     match backend() {
@@ -313,11 +342,15 @@ pub fn mma_bf16(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: usize
         Backend::Sme2 => unsafe { sme2::ukl_sme2_mma_bf16(c.as_mut_ptr(), a.as_ptr(), lda as u32, b.as_ptr(), ldb as u32, k as u32) },
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         Backend::AppleAmx => unsafe { amx::mma_bf16(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512 => unsafe { avx512::mma_bf16(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "aarch64")]
+        Backend::NeonDot => unsafe { neon_dot::mma_bf16(c, a, lda, b, ldb, k) },
         _ => scalar::mma_bf16(c, a, lda, b, ldb, k),
     }
 }
 
-/// `C[16×16 i32] += A[16×K i8] · B[K×16 i8]` (SME2 `SMOPA` → Apple AMX `MAC16` → Scalar).
+/// `C[16×16 i32] += A[16×K i8] · B[K×16 i8]` (SME2 `SMOPA` → Apple AMX `MAC16` → AVX-512 VNNI `vpdpbusd` → ARM64 `smmla`/`sdot` → Scalar).
 pub fn mma_i8(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: usize, k: usize) {
     assert!(a.len() >= 15 * lda + k && b.len() >= k.saturating_sub(1) * ldb + if k > 0 { 16 } else { 0 });
     match backend() {
@@ -325,16 +358,24 @@ pub fn mma_i8(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: usize, k:
         Backend::Sme2 => unsafe { sme2::ukl_sme2_mma_i8(c.as_mut_ptr(), a.as_ptr(), lda as u32, b.as_ptr(), ldb as u32, k as u32) },
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         Backend::AppleAmx => unsafe { amx::mma_i8(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512 => unsafe { avx512::mma_i8(c, a, lda, b, ldb, k) },
+        #[cfg(target_arch = "aarch64")]
+        Backend::NeonDot => unsafe { neon_dot::mma_i8(c, a, lda, b, ldb, k) },
         _ => scalar::mma_i8(c, a, lda, b, ldb, k),
     }
 }
 
-/// `C[16×16 i32] += popcount(A[16×k_words u64] & B[16×k_words u64])` (SME2 `BMOPA` → Scalar).
+/// `C[16×16 i32] += popcount(A[16×k_words u64] & B[16×k_words u64])` (SME2 `BMOPA` → AVX-512 `vpopcntq` → NEON `vcnt` → Scalar).
 pub fn mma_b1(c: &mut [i32; 256], a: &[u64], lda: usize, b: &[u64], ldb: usize, k_words: usize) {
     assert!(a.len() >= 15 * lda + k_words && b.len() >= 15 * ldb + k_words);
     match backend() {
         #[cfg(ukl_sme2)]
         Backend::Sme2 => unsafe { sme2::ukl_sme2_mma_b1(c.as_mut_ptr(), a.as_ptr(), lda as u32, b.as_ptr(), ldb as u32, k_words as u32) },
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512 => unsafe { avx512::mma_b1(c, a, lda, b, ldb, k_words) },
+        #[cfg(target_arch = "aarch64")]
+        Backend::NeonDot | Backend::AppleAmx => unsafe { neon_dot::mma_b1(c, a, lda, b, ldb, k_words) },
         _ => scalar::mma_b1(c, a, lda, b, ldb, k_words),
     }
 }
@@ -546,29 +587,30 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let cp = d.c as usize as *mut f32;
             let ap = d.a as usize as *const u16;
             let bp = d.b as usize as *const u16;
-            let mut tile = [0.0f32; 256];
+            let mut tiles = [[0.0f32; 256]; 4];
             let mut a_buf = [0u16; 16 * KC];
             let mut b_buf = [0u16; KC * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
                 for bj in 0..4 {
-                    let col0 = bj * 16;
-                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
-                    let mut k0 = 0usize;
-                    while k0 < k {
-                        let kn = (k - k0).min(KC);
-                        unsafe {
-                            pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn);
-                            pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, col0, k0, kn);
-                        }
+                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                }
+                let mut k0 = 0usize;
+                while k0 < k {
+                    let kn = (k - k0).min(KC);
+                    unsafe { pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn) };
+                    for bj in 0..4 {
+                        unsafe { pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, bj * 16, k0, kn) };
                         if kind == MMA_F16 {
-                            mma_f16(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                            mma_f16(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                         } else {
-                            mma_bf16(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                            mma_bf16(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                         }
-                        k0 += kn;
                     }
-                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                    k0 += kn;
+                }
+                for bj in 0..4 {
+                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }
@@ -576,25 +618,26 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let cp = d.c as usize as *mut i32;
             let ap = d.a as usize as *const i8;
             let bp = d.b as usize as *const i8;
-            let mut tile = [0i32; 256];
+            let mut tiles = [[0i32; 256]; 4];
             let mut a_buf = [0i8; 16 * KC];
             let mut b_buf = [0i8; KC * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
                 for bj in 0..4 {
-                    let col0 = bj * 16;
-                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
-                    let mut k0 = 0usize;
-                    while k0 < k {
-                        let kn = (k - k0).min(KC);
-                        unsafe {
-                            pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn);
-                            pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, col0, k0, kn);
-                        }
-                        mma_i8(&mut tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
-                        k0 += kn;
+                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                }
+                let mut k0 = 0usize;
+                while k0 < k {
+                    let kn = (k - k0).min(KC);
+                    unsafe { pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn) };
+                    for bj in 0..4 {
+                        unsafe { pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, bj * 16, k0, kn) };
+                        mma_i8(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                     }
-                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                    k0 += kn;
+                }
+                for bj in 0..4 {
+                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }
@@ -604,26 +647,26 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let ap = d.a as usize as *const u64;
             let bp = d.b as usize as *const u64;
             let kw = k / 64;
-            let mut tile = [0i32; 256];
+            let mut tiles = [[0i32; 256]; 4];
             let mut a_buf = [0u64; 16 * 16];
             let mut b_buf = [0u64; 16 * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
                 for bj in 0..4 {
-                    let col0 = bj * 16;
-                    unsafe { load_c_raw(&mut tile, cp, ldc, d.lc, row0, col0) };
-                    let mut w0 = 0usize;
-                    while w0 < kw {
-                        let wn = (kw - w0).min(16);
-                        // `mma_b1` expects A[16×wn] row-major (row r, word w at r*wn + w) and
-                        // B[16×wn] col-major (col c, word w at c*wn + w).
-                        for i in 0..16 {
-                            let r = row0 + i;
-                            for ww in 0..wn {
-                                let off = if d.la == 0 { r * lda + (w0 + ww) } else { (w0 + ww) * lda + r };
-                                a_buf[i * wn + ww] = unsafe { ap.add(off).read() };
-                            }
+                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                }
+                let mut w0 = 0usize;
+                while w0 < kw {
+                    let wn = (kw - w0).min(16);
+                    for i in 0..16 {
+                        let r = row0 + i;
+                        for ww in 0..wn {
+                            let off = if d.la == 0 { r * lda + (w0 + ww) } else { (w0 + ww) * lda + r };
+                            a_buf[i * wn + ww] = unsafe { ap.add(off).read() };
                         }
+                    }
+                    for bj in 0..4 {
+                        let col0 = bj * 16;
                         for j in 0..16 {
                             let col = col0 + j;
                             for ww in 0..wn {
@@ -631,10 +674,12 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
                                 b_buf[j * wn + ww] = unsafe { bp.add(off).read() };
                             }
                         }
-                        mma_b1(&mut tile, &a_buf[..16 * wn], wn, &b_buf[..16 * wn], wn, wn);
-                        w0 += wn;
+                        mma_b1(&mut tiles[bj], &a_buf[..16 * wn], wn, &b_buf[..16 * wn], wn, wn);
                     }
-                    unsafe { store_c_raw(&tile, cp, ldc, d.lc, row0, col0) };
+                    w0 += wn;
+                }
+                for bj in 0..4 {
+                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }
