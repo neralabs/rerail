@@ -797,7 +797,7 @@ async function probeAnswer(response: Response): Promise<DaemonProbe> {
 export interface StartedChild extends TlsStartupChild {
   readonly pid?: number | undefined;
   once(event: "error", listener: (error: Error) => void): unknown;
-  once(event: "exit", listener: (code: number | null) => void): unknown;
+  once(event: "exit", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): unknown;
   unref(): void;
 }
 
@@ -1557,7 +1557,8 @@ async function answeredLaunch(launched: LaunchedDaemon, records: LaunchRecords, 
 /**
  * Waits for the daemon `coming` names, still in its start, as a start waits for the daemon it launched (`readyDaemon`),
  * telling `control.onWaiting` first only when another process launched it: until it answers, or until it exits, which
- * this returns as how it exited. At `coming.deadline` it fails as {@link unansweredLaunch} says.
+ * this returns as how it exited. At `coming.deadline` it fails as {@link unansweredLaunch} says, and the daemon is left
+ * running.
  */
 async function answeredOrExited(control: DaemonControl, coming: ComingUp, machine: DaemonMachine): Promise<RunningDaemon | string> {
   if (!coming.launched) control.onWaiting?.(coming.pid);
@@ -1982,7 +1983,11 @@ export interface LaunchedDaemon {
    * once it is gone with no code: ended by a signal, never started, or gone where no handle kept its code.
    */
   exitCode: () => number | null | undefined;
-  tlsOpening?: (() => boolean) | undefined;
+  /**
+   * For a TLS start on macOS and Linux: the deadline (epoch ms) by which the daemon said its TLS reads settle or it
+   * refuses them and exits, while they are under way (`watchTlsStartup`).
+   */
+  tlsReadingUntil?: (() => number | undefined) | undefined;
 }
 
 /** How a launched process ended: its exit code, null where it has none, and why, as {@link LaunchedDaemon} says it. */
@@ -2068,11 +2073,11 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
   child.once("error", error => {
     exited = { code: null, reason: `could not start: ${error.message}` };
   });
-  child.once("exit", code => {
-    exited = { code, reason: `exited with code ${code ?? "signal"}` };
+  child.once("exit", (code, signal) => {
+    exited = { code, reason: code === null ? `was ended by ${signal ?? "a signal"}` : `exited with code ${code}` };
   });
   child.unref();
-  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code, tlsOpening: launch.watchTls ? watchTlsStartup(child) : undefined };
+  return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code, tlsReadingUntil: launch.watchTls ? watchTlsStartup(child) : undefined };
 }
 
 function detachedOptions(launch: DetachedLaunch, log: number): SpawnOptions {
@@ -2142,16 +2147,35 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
 }
 
 /**
- * The daemon's TLS open deadline starts when it begins opening its inputs, later than this start's deadline. A start
- * whose daemon still has an open in progress waits briefly for its log and exit, but never signals it.
+ * What a start says of the daemon it launched when that daemon has not answered within `START_TIMEOUT_MS`: how it
+ * exited, asked once more since it may have exited during the last poll; else that it may still be starting, by its
+ * pid, and that this start leaves it running, with what it wrote so far. A daemon slow to come up, on a busy machine or
+ * while another program holds a file it reads, goes on to serve: a start that said it failed would tell the person
+ * nothing runs while one does. A daemon still reading its TLS inputs said by when it settles them or refuses them and
+ * exits; that deadline starts at its first open, after this start's, so the start waits for it first (`tlsReadsSettled`).
  */
 async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
-  const opening = launched.tlsOpening;
-  if (opening?.() === true) await goneWithin(() => launched.exitReason() === undefined && opening(), KILL_TIMEOUT_MS);
+  await tlsReadsSettled(launched);
   const exit = launched.exitReason();
   if (exit !== undefined) return await exitedLaunch(exit, records);
   const output = await tailFile(records.logFile, records.logOffset, 20);
   return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+}
+
+/**
+ * How long past the deadline a daemon gave for its TLS reads (`tlsReadingUntil`) a start waits for it to log its refusal
+ * and exit: its own timer may fire late on a busy machine, and its exit takes milliseconds.
+ */
+const TLS_REFUSAL_EXIT_MS = 2_000;
+
+/**
+ * Waits while the daemon `launched` says its TLS reads are under way: until it says they settled, or it exits, or its
+ * own deadline for them and {@link TLS_REFUSAL_EXIT_MS} have passed. It never signals the daemon.
+ */
+async function tlsReadsSettled(launched: LaunchedDaemon): Promise<void> {
+  const until = launched.tlsReadingUntil?.();
+  if (until === undefined) return;
+  await goneWithin(() => launched.exitReason() === undefined && launched.tlsReadingUntil?.() !== undefined, until + TLS_REFUSAL_EXIT_MS - Date.now());
 }
 
 /**

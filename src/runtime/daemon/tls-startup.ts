@@ -1,9 +1,22 @@
-import { open, readFile } from "node:fs/promises";
+import { close, constants, fstat, open, read, readFile as readOpenFile } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { Socket } from "node:net";
+import { addAbortSignal } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { START_TIMEOUT_MS } from "./daemon-waits.js";
 
 export const TLS_START_CHANNEL = "RERAIL_TLS_START_CHANNEL";
-const OPENING = "rerail-tls-opening";
-const OPENED = "rerail-tls-opened";
+
+/** What a daemon tells the start that launched it of its TLS reads: under way until `until` (epoch ms), or settled. */
+export type TlsStartupNotice = { readonly tls: "reading"; readonly until: number } | { readonly tls: "settled" };
+
+/** The notice a daemon sends as its TLS reads begin: they settle, or the daemon refuses them and exits, by `until`. */
+export function tlsReadingNotice(until: number): TlsStartupNotice {
+  return { tls: "reading", until };
+}
+
+export const TLS_SETTLED_NOTICE: TlsStartupNotice = { tls: "settled" };
 
 /** An optional channel to the child this start launched, never a PID read from disk. */
 export interface TlsStartupChild {
@@ -11,94 +24,253 @@ export interface TlsStartupChild {
   on?(event: "message", listener: (notice: unknown) => void): unknown;
 }
 
-/** Whether the child last reported a TLS open in progress. Only the daemon enforces its deadline. */
-export function watchTlsStartup(child: TlsStartupChild): () => boolean {
-  let opening = false;
+/**
+ * The deadline (epoch ms) by which the child said its TLS reads settle or it exits: undefined before it said so and once
+ * it said they settled. Only the daemon enforces it; a start waits for it.
+ */
+export function watchTlsStartup(child: TlsStartupChild): () => number | undefined {
+  let until: number | undefined;
   child.on?.("message", notice => {
-    if (notice === OPENING) opening = true;
-    if (notice === OPENED) opening = false;
+    until = readingUntil(notice);
   });
   child.channel?.unref();
-  return () => opening;
+  return () => until;
 }
 
-export type TlsStartupReporter = (opening: boolean) => void;
+function readingUntil(notice: unknown): number | undefined {
+  if (typeof notice !== "object" || notice === null || !("until" in notice)) return undefined;
+  return typeof notice.until === "number" ? notice.until : undefined;
+}
 
-/** Take the launch marker before reading the inputs or spawning children. The channel never gates an open. */
+export type TlsStartupReporter = (notice: TlsStartupNotice) => void;
+
+/** Take the launch marker before reading the inputs or spawning children. The channel never gates a read. */
 export function takeTlsStartupReporter(): TlsStartupReporter | undefined {
   const requested = process.env[TLS_START_CHANNEL];
   delete process.env[TLS_START_CHANNEL];
   if (requested !== "1" || process.send === undefined) return undefined;
-  return opening => {
-    if (process.connected) process.send?.(opening ? OPENING : OPENED, () => undefined);
+  return notice => {
+    if (process.connected) process.send?.(notice, () => undefined);
   };
 }
 
-type PemPaths = readonly [cert: string, key: string];
-type PemIndex = 0 | 1;
-
-/** Read both PEMs at once. On Unix, watch each actual open, regardless of the path's type or who started the daemon. */
-export async function readTlsPem(cert: string, key: string, report?: TlsStartupReporter): Promise<[string, string]> {
-  if (process.platform === "win32") return await Promise.all([readFile(cert, "utf8"), readFile(key, "utf8")]);
-  return await readWatched([cert, key], report);
+/** A TLS input: the path a person named, and what it is called and must hold, as its refusal says. */
+export interface TlsInput {
+  readonly file: string;
+  readonly kind: { readonly name: string; readonly holds: string };
 }
 
-async function readWatched(paths: PemPaths, report: TlsStartupReporter | undefined): Promise<[string, string]> {
-  const watch = watchOpens(paths, report);
-  const reads = [readPem(paths[0], () => watch.opened(0)), readPem(paths[1], () => watch.opened(1))] as const;
+/** How the daemon's TLS reads are bounded. The daemon's own (`DAEMON_READS`) unless a test passes others. */
+export interface TlsReadBounds {
+  /** How long both inputs may take, from the first open to the last byte. */
+  readonly waitMs: number;
+  /** Opens `file` to read it without waiting: a FIFO with no writer opens at once, a leased file fails with EAGAIN. */
+  readonly open: (file: string) => Promise<number>;
+  /** Logs `line` and ends this process, for a system call that outlived the deadline: Node's exit would wait for it. */
+  readonly end: (line: string) => void;
+}
+
+const openFile = promisify(open);
+const closeFd = promisify(close);
+const fstatFd = promisify(fstat);
+const readFd = promisify(read);
+const readWholeFd = promisify(readOpenFile);
+const DAEMON_READS: TlsReadBounds = {
+  waitMs: START_TIMEOUT_MS,
+  open: file => openFile(file, constants.O_RDONLY | constants.O_NONBLOCK),
+  end: endDaemon,
+};
+
+/**
+ * Both PEM files, read together. On Unix each is opened without waiting and read under one deadline that covers both
+ * opens and both reads: a regular file is read whole, a pipe with no writer is refused at once, and a pipe whose writer
+ * is running (a FIFO's, or Bash's `<(...)`) is read to its end, or refused at the deadline, by name. Windows reads as
+ * before: it has no FIFO a path names.
+ */
+export async function readTlsPem(inputs: readonly [TlsInput, TlsInput], report?: TlsStartupReporter, bounds = DAEMON_READS): Promise<[string, string]> {
+  if (process.platform === "win32") return await Promise.all([readFile(inputs[0].file, "utf8"), readFile(inputs[1].file, "utf8")]);
+  const reads = new TlsReads(bounds);
+  report?.(tlsReadingNotice(reads.until));
+  const both = [readInput(inputs[0], reads), readInput(inputs[1], reads)] as const;
   try {
-    return await Promise.all(reads);
+    return await Promise.all(both);
   } catch (error) {
-    // Do not reach process.exit while another read can still be in a worker thread.
-    await watch.drain(reads, error);
+    // No start is left to finish: stop the other pipe now, and let process.exit come only once no read is in a worker.
+    reads.cancel(error);
+    await Promise.allSettled(both);
     throw error;
   } finally {
-    watch.stop();
+    reads.stop();
+    report?.(TLS_SETTLED_NOTICE);
   }
 }
 
-function watchOpens(paths: PemPaths, report: TlsStartupReporter | undefined) {
-  const opening = new Set<PemIndex>([0, 1]);
-  let failure = "";
-  const timer = setTimeout(() => endTlsWait(`opening ${[...opening].map(index => paths[index]).join(" and ")}.`
-    + ` If a path is a named pipe, start its writer before retrying.${failure}`), START_TIMEOUT_MS);
-  report?.(true);
-  return {
-    opened(index: PemIndex) {
-      opening.delete(index);
-      if (opening.size !== 0) return;
-      clearTimeout(timer);
-      report?.(false);
-    },
-    stop: () => clearTimeout(timer),
-    async drain(reads: readonly Promise<string>[], error: unknown) {
-      failure = `\n${error instanceof Error ? error.message : String(error)}`;
-      // An opened pipe can carry on delivering. If its sibling failed, there is no longer a start to finish.
-      const drainTimer = setTimeout(() => endTlsWait(`finishing TLS reads after one failed.${failure}`), START_TIMEOUT_MS);
-      try {
-        await Promise.allSettled(reads);
-      } finally {
-        clearTimeout(drainTimer);
-      }
-    },
-  };
+/** Why an input is still being read at the deadline, as its refusal says. */
+const WRITER_RUNS = "its writer has not finished";
+const LEASE_HELD = "another program holds it (a lease or an oplock)";
+const SYSTEM_READS = "the system has not finished reading it";
+/** How often an open that a lease holder refused (EAGAIN) is tried again: the failed open told the holder to let go. */
+const LEASE_RETRY_MS = 100;
+
+/** The deadline of one start's TLS reads: what each input still waits on, and each system call not yet returned. */
+class TlsReads {
+  readonly until: number;
+  readonly open: (file: string) => Promise<number>;
+  readonly #stop = new AbortController();
+  readonly #waiting = new Map<TlsInput, string>();
+  readonly #calls = new Map<symbol, string>();
+  readonly #end: (line: string) => void;
+  readonly #timer: NodeJS.Timeout;
+  #failure = "";
+
+  constructor({ waitMs, open: openInput, end }: TlsReadBounds) {
+    this.until = Date.now() + waitMs;
+    this.open = openInput;
+    this.#end = end;
+    this.#timer = setTimeout(() => this.#expire(waitMs), waitMs);
+  }
+
+  get signal(): AbortSignal {
+    return this.#stop.signal;
+  }
+
+  /** Records what `input` waits on now, for the deadline's refusal. */
+  waits(input: TlsInput, why: string): void {
+    this.#waiting.set(input, why);
+  }
+
+  done(input: TlsInput): void {
+    this.#waiting.delete(input);
+  }
+
+  /** Runs one system call, remembered as `what` until it returns, so the deadline can name one that has not. */
+  async call<T>(what: string, run: () => Promise<T>): Promise<T> {
+    const id = Symbol(what);
+    this.#calls.set(id, what);
+    try {
+      return await run();
+    } finally {
+      this.#calls.delete(id);
+    }
+  }
+
+  /** Waits before `input`'s next open; rejects with the deadline's refusal once it has passed. */
+  async pause(input: TlsInput): Promise<void> {
+    this.waits(input, LEASE_HELD);
+    await delay(LEASE_RETRY_MS, undefined, { signal: this.signal }).catch(() => this.signal.throwIfAborted());
+  }
+
+  cancel(error: unknown): void {
+    this.#failure = `\n${error instanceof Error ? error.message : String(error)}`;
+    this.#stop.abort(error);
+  }
+
+  stop(): void {
+    clearTimeout(this.#timer);
+  }
+
+  #expire(waitMs: number): void {
+    const seconds = waitMs / 1_000;
+    const late = [...this.#waiting].map(([input, why]) => `The ${input.kind.name} ${input.file} did not arrive within ${seconds}s: ${why}`);
+    this.#stop.abort(new Error(late.join("\n")));
+    // Only a call in a worker thread can still be pending: a pipe read stops with the abort, and Node's exit would wait.
+    if (this.#calls.size === 0) return;
+    this.#end(`rerail daemon (pid ${process.pid}): ${[...this.#calls.values()].join(" and ")} has not returned within ${seconds}s;`
+      + ` this daemon ends itself to free the Rerail home.${this.#failure}`);
+  }
 }
 
-async function readPem(path: string, opened: () => void): Promise<string> {
-  const handle = await open(path, "r").finally(opened);
+/** What `input` holds, opened without waiting and read as its type allows (`readTlsPem`). */
+async function readInput(input: TlsInput, reads: TlsReads): Promise<string> {
+  reads.waits(input, SYSTEM_READS);
   try {
-    return await handle.readFile("utf8");
+    const fd = await openUnleased(input, reads);
+    return await readOpened(fd, input, reads);
   } finally {
-    await handle.close();
+    reads.done(input);
   }
 }
 
-function endTlsWait(detail: string): void {
+/** Opens `input` without waiting, again while another program's lease refuses it, until the deadline. */
+async function openUnleased(input: TlsInput, reads: TlsReads): Promise<number> {
+  for (;;) {
+    try {
+      return await reads.call(`opening ${input.file}`, () => reads.open(input.file));
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) throw error;
+    }
+    await reads.pause(input);
+  }
+}
+
+/** What `fd`, opened for `input`, holds: a regular file read whole, a pipe as `readPipe` reads it, nothing else. */
+async function readOpened(fd: number, input: TlsInput, reads: TlsReads): Promise<string> {
+  reads.waits(input, SYSTEM_READS);
+  const info = await reads.call(`inspecting ${input.file}`, () => fstatFd(fd)).catch(async (error: unknown) => {
+    await closeFd(fd);
+    throw error;
+  });
+  if (info.isFIFO()) return await readPipe(fd, input, reads);
+  try {
+    // A folder or a device: a folder's read fails with no path in its error, and a device can wait or never end.
+    if (!info.isFile()) throw new Error(`The ${input.kind.name} ${input.file} is not a regular file: it must be a file that holds ${input.kind.holds}`);
+    return await reads.call(`reading ${input.file}`, () => readWholeFd(fd, "utf8"));
+  } finally {
+    await closeFd(fd);
+  }
+}
+
+/**
+ * A pipe's whole text, which `fd` (opened without waiting) reads. A read on such a pipe returns at once: nothing when no
+ * program has it open to write, which is refused, else what is there or EAGAIN. The rest arrives through a socket, which
+ * waits on the system's poll rather than in a worker thread, so the deadline stops it and closes the pipe.
+ */
+async function readPipe(fd: number, input: TlsInput, reads: TlsReads): Promise<string> {
+  const first = await firstChunk(fd).catch(async (error: unknown) => {
+    await closeFd(fd);
+    throw error;
+  });
+  if (first?.length === 0) {
+    await closeFd(fd);
+    throw new Error(`The ${input.kind.name} ${input.file} is a pipe with no writer: it must be a file that holds ${input.kind.holds}, or a pipe whose writer is already running`);
+  }
+  reads.waits(input, WRITER_RUNS);
+  return (await restOfPipe(fd, first ?? Buffer.alloc(0), reads.signal)).toString("utf8");
+}
+
+/** What a pipe holds now: empty once no program has it open to write, undefined while its writer has sent nothing yet. */
+async function firstChunk(fd: number): Promise<Buffer | undefined> {
+  const buffer = Buffer.alloc(64 * 1024);
+  try {
+    const { bytesRead } = await readFd(fd, buffer, 0, buffer.length, null);
+    return buffer.subarray(0, bytesRead);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EAGAIN") return undefined;
+    throw error;
+  }
+}
+
+/** `first`, then the rest of the pipe `fd` until its writer closes it; the socket owns and closes `fd`. */
+async function restOfPipe(fd: number, first: Buffer, signal: AbortSignal): Promise<Buffer> {
+  const socket = addAbortSignal(signal, new Socket({ fd, readable: true, writable: false }));
+  const chunks = [first];
+  try {
+    for await (const chunk of socket) {
+      if (Buffer.isBuffer(chunk)) chunks.push(chunk);
+    }
+  } catch (error) {
+    // The deadline's refusal, or the other input's failure, in place of the stream's own AbortError.
+    signal.throwIfAborted();
+    throw error;
+  }
+  return Buffer.concat(chunks);
+}
+
+function endDaemon(line: string): void {
   try {
     // The daemon log is a file, so stderr writes to it synchronously on Unix, through the usual scrubber.
-    process.stderr.write(`rerail daemon (pid ${process.pid}): timed out after ${START_TIMEOUT_MS / 1_000}s ${detail}\n`);
+    process.stderr.write(`${line}\n`);
   } finally {
-    // Node's normal exit joins worker threads, including the thread that is stuck in this open or read.
     process.kill(process.pid, "SIGKILL");
   }
 }
