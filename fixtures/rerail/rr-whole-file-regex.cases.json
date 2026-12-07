@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/whole-file-bad.rerail",
+      "content": ".decl uses_imp(d: doc)\nuses_imp(d) :- node(d, n, \"module\", _, _), text(n, t), @rx_matches(t, \"import_module\") = 1.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/whole-file-good.rerail",
+      "content": ".decl uses_imp(d: doc)\nuses_imp(d) :- kind(n, \"identifier\"), text(n, \"import_module\"), docof(n, d).\n"
+    }
+  ]
+}

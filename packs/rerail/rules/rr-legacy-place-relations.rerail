@@ -1,0 +1,87 @@
+.policy "rr-legacy-place-relations" revision 1
+.description "Replace removed 0.2.x line relations and untyped engine-only place reads with typed document_line, node_line_number, and place conversions."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+.scope exclude "**/lib/core.rerail"
+
+// Rerail 0.3.0 enforces typed place reads (decision 0724 §4) and removes legacy line-splitting relations:
+//   src_line_lf / tape_line / split_line / lf_line -> document_line(d, l) / document_line_by_number(d, k, l) + line_text
+//   line(n, k)        -> node_line_number(n, k), node_to_line(n, l), line_number(l, k), token_line_number, match_line_number
+//   end_line(n, k)    -> node_end_line_number(n, k), node_to_end_line(n, l), token_end_line_number, match_end_line_number
+//   col(n, c)         -> node_start_column(n, c), token_start_column, match_start_column
+//   source(d, sp)     -> document_source(d, sp)
+//   src_line(d, k, l) -> document_line(d, l) / document_line_by_number(d, k, l)
+//   first_token(n, t) -> node_to_first_token(n, t)
+//   last_token(n, t)  -> node_to_last_token(n, t)
+//   token_before/after-> node_to_token_before/after(n, t) or token_previous/next(t, p)
+//   end_point(n, p)   -> node_to_end_position(n, p)
+
+.decl lpr_tested(x: node)
+lpr_tested(x) :- kind(tb, "test_block"), within(x, tb), (kind(x, "atom") ; kind(x, "declaration")).
+
+.decl lpr_local_decl(d: doc, rel: symbol)
+lpr_local_decl(d, rel) :- kind(x, "declaration"), !lpr_tested(x), field(x, "name", n), text(n, rel), docof(x, d).
+
+.decl lpr_removed_line(rel: symbol)
+lpr_removed_line("src_line_lf").
+lpr_removed_line("tape_line").
+lpr_removed_line("split_line").
+lpr_removed_line("lf_line").
+
+.decl lpr_engine_only(rel: symbol, replacement: symbol)
+lpr_engine_only("line", "node_line_number(n, k), node_to_line(n, l), line_number(l, k), token_line_number, or match_line_number").
+lpr_engine_only("end_line", "node_end_line_number(n, k), node_to_end_line(n, l), token_end_line_number, or match_end_line_number").
+lpr_engine_only("col", "node_start_column(n, c), token_start_column, or match_start_column").
+lpr_engine_only("source", "document_source(d, l)").
+lpr_engine_only("src_line", "document_line(d, l) or document_line_by_number(d, k, l)").
+lpr_engine_only("first_token", "node_to_first_token(n, t)").
+lpr_engine_only("last_token", "node_to_last_token(n, t)").
+lpr_engine_only("token_before", "node_to_token_before(n, t) or token_previous(t, p)").
+lpr_engine_only("token_after", "node_to_token_after(n, t) or token_next(t, x)").
+lpr_engine_only("end_point", "node_to_end_position(n, p)").
+
+.violation REMOVED_LINE_RELATION(at: node, rel: symbol) code "RR403"
+    "`{rel}` was removed in Rerail 0.3.0: use `document_line(d, l)` or `document_line_by_number(d, k, l)` with `line_number(l, k)` and `line_text(l, s)`."
+REMOVED_LINE_RELATION(a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    !lpr_tested(a), field(a, "relation", rn), text(rn, rel), lpr_removed_line(rel),
+    docof(a, d), !lpr_local_decl(d, rel).
+
+.violation UNTYPED_PLACE_RELATION(at: node, rel: symbol, replacement: symbol) code "RR404"
+    "`{rel}` is an untyped engine read refused in Rerail 0.3.0 (decision 0724): replace it with {replacement}."
+UNTYPED_PLACE_RELATION(a, rel, replacement) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    !lpr_tested(a), field(a, "relation", rn), text(rn, rel), lpr_engine_only(rel, replacement),
+    docof(a, d), !lpr_local_decl(d, rel).
+
+.test removed_and_untyped_place_relations_are_caught exactly
+    .fixture "packs/example/rules/old-lines.rerail" ```
+        .policy "old-lines" revision 1
+        .language python
+        .mode steer
+        .scope include "**/*.py"
+
+        .violation BAD_LINE(at: line) "bad"
+        BAD_LINE(sp) :- src_line_lf(d, _, sp), text(sp, t), contains("TODO", t).
+
+        .violation BAD_UNTYPED(at: node) "bad"
+        BAD_UNTYPED(n) :- kind(n, "call"), line(n, l), col(n, c), l > 1, c > 0.
+        ```
+    .expect RR403 at "packs/example/rules/old-lines.rerail":7
+    .expect RR404 at "packs/example/rules/old-lines.rerail":10
+    .expect RR404 at "packs/example/rules/old-lines.rerail":10
+.end
+
+.test typed_place_relations_pass exactly
+    .fixture "packs/example/rules/new-lines.rerail" ```
+        .policy "new-lines" revision 1
+        .language python
+        .mode steer
+        .scope include "**/*.py"
+
+        .violation GOOD_LINE(at: line) "good"
+        GOOD_LINE(sp) :- document_line(d, sp), line_text(sp, t), contains("TODO", t).
+
+        .violation GOOD_NODE(at: node) "good"
+        GOOD_NODE(n) :- kind(n, "call"), node_line_number(n, l), node_start_column(n, c), l > 1, c > 0.
+        ```
+.end

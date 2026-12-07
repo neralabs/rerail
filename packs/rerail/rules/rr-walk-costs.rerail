@@ -1,0 +1,168 @@
+.policy "rr-walk-costs" revision 1
+.description "A rule that walks the tree, or a recursion, from the wide side when the narrow side is known: say which side to start from."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Two shapes whose cost is the tree's size where it could be its depth, or every row where it could be the few asked
+// for. The planner cannot see either from statistics (its estimate of a subtree walk is an average); the rule says
+// which side to start from.
+//
+// RR301: a tree walk joined on a name too.
+//
+//   sees(u, n) :- use_of(u, x), rs_bind(s, x, n, _, _), within(u, s).
+//                 ← RR301: rs_bind gives s and x; use_of gives u and x
+//
+// Walked from s, each rs_bind row reads s's whole subtree (a function's body, a file) and keeps the few nodes named x:
+// rows of s × its size. Walked from u, it reads u's ancestors (its depth) and looks rs_bind up by (s, x). Measured on
+// 462 Rust files (2026-12-01): 170 s of CPU in `sees` before, 16 s after; `rust/names.rerail`'s `rs_pat_path`, the
+// same shape, 30 s. After a run, the profile's analysis names the same rules (MISPREDICTED_ORDER: its estimate of a
+// subtree is an average); this rule names them before one. The fix, after the rule (decision 0137):
+//
+//   .shape within bound u
+//   .shape rs_bind bound s, x
+//
+// RR302: a recursion walked from every row of its seed, read only from a few.
+//
+//   attached(a, n) :- kind(a, "attribute_item"), next_sibling(a, x), attached_via(x, n).
+//   attached_via(x, n) :- attr_or_comment(x), next_sibling(x, n), !attr_or_comment(n).
+//   attached_via(x, n) :- attr_or_comment(x), next_sibling(x, y), attr_or_comment(y), attached_via(y, n).
+//                 ← RR302: attached_via starts from every attr_or_comment (every comment in the tree);
+//                   attached asks for it only after an attribute (next_sibling)
+//
+// No join order helps: the recursion's rows are all made before a reader filters them. The fix starts the walk where
+// the reader starts:
+//
+//   attached(a, n) :- attached_from(a, n), !attr_or_comment(n).
+//   attached_from(a, x) :- kind(a, "attribute_item"), next_sibling(a, x).
+//   attached_from(a, y) :- attached_from(a, x), attr_or_comment(x), next_sibling(x, y).
+//
+// Read in one file: a reader in another file is not seen (a relation read only there is not reported).
+
+.violation subtree_walk(at: node, d: symbol, a: symbol, ar: symbol, x: symbol, dr: symbol) code "RR301"
+    "within({d}, {a}) is walked from {a}'s subtree when {ar} gives {a} with {x} and {dr} gives {d} with {x}: start from {d}'s ancestors. After the rule: `.shape within bound {d}` and `.shape {ar} bound {a}, {x}`"
+.violation walked_from_seed(at: node, rel: symbol, s: symbol) code "RR302"
+    "{rel} is walked from every {s} (nodes of some kinds, a share of the whole tree), and each of its readers gives the start by a narrower atom: walk it from the readers' starts instead, a relation of the start and each step, seeded as the readers are"
+
+// ---- clauses and their atoms -----------------------------------------------------------------------------------
+
+.decl unbound(a: node)  // an atom that binds nothing: under a negation, or an aggregate's own body
+unbound(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+unbound(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
+.decl pos_atom(c: node, a: node, rel: symbol)  // clause c's body has the binding atom a of rel
+pos_atom(c, a, rel) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b), !unbound(a),
+    field(a, "relation", r), text(r, rel).
+.decl atom_var(a: node, x: symbol, i: number)  // atom a has variable x at column i
+atom_var(a, x, i) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x).
+.decl rel_clause(c: node, rel: symbol)  // clause c is a rule of rel (its first head)
+rel_clause(c, rel) :- kind(c, "clause"), field(c, "head", h), field(h, "relation", r), text(r, rel).
+.decl head_var(c: node, x: symbol, i: number)
+head_var(c, x, i) :- kind(c, "clause"), field(c, "head", h), field(h, "arguments", al), child(al, v, i),
+    kind(v, "variable"), text(v, x).
+
+// ---- `.shape` directives: each applies to the rules of the relation of the clause just above it (decision 0137) --
+
+.decl shape_bound(st: node, rel: symbol, x: symbol)  // `.shape rel bound … x …`
+shape_bound(st, rel, x) :- kind(st, "setting"), child(st, k, 0), text(k, "shape"), child(st, r, 1), text(r, rel),
+    child(st, b, 2), text(b, "bound"), child(st, v, i), i > 2, text(v, x).
+.decl above(st: node, c: node)  // c is the clause just above setting st
+above(st, c) :- shape_bound(st, _, _), child(p, st, i), child(p, c, j), j < i, kind(c, "clause"), !clause_between(p, j, i).
+.decl clause_between(p: node, j: number, i: number)
+clause_between(p, j, i) :- shape_bound(st, _, _), child(p, st, i), child(p, c, j), kind(c, "clause"), child(p, m, k), j < k,
+    k < i, kind(m, "clause").
+.decl shaped(c: node, rel: symbol, x: symbol)  // clause c's relation's rules join rel only once x is bound
+shaped(c, rel, x) :- shape_bound(st, rel, x), above(st, c0), rel_clause(c0, h), rel_clause(c, h), docof(c, d),
+    docof(c0, d).
+
+// ---- RR301 -----------------------------------------------------------------------------------------------------
+
+// within(d, a) in clause c, with an atom of ar that gives a and a name x, and another atom of dr that gives d and the
+// same name. A name is shared by many rows, so the planner cannot join the two atoms on it and walks the tree instead.
+// When x is a node (`field(n, "object", f), within_stop(c, n, _), within(c, f)`), joining on it binds both ends and
+// within is a test: no walk.
+subtree_walk(w, d, a, ar, x, dr) :- pos_atom(c, w, "within"), atom_var(w, d, 0), atom_var(w, a, 1), d != a,
+    pos_atom(c, ka, ar), ka != w, atom_var(ka, a, _), atom_var(ka, x, _), x != a, x != d,
+    pos_atom(c, kd, dr), kd != w, kd != ka, atom_var(kd, d, _), atom_var(kd, x, _), name_var(c, x),
+    !shaped(c, "within", d).
+// name_var(c, x): clause c's x is a name: a node's text (`text(n, x)`), or a column this file declares a symbol.
+.decl name_var(c: node, x: symbol)
+name_var(c, x) :- pos_atom(c, a, "text"), atom_var(a, x, 1).
+name_var(c, x) :- pos_atom(c, a, r), atom_var(a, x, i), docof(c, d), declared(d, r, i, "symbol").
+.decl declared(d: number, rel: symbol, i: number, t: symbol)
+declared(d, rel, i, t) :- kind(dc, "declaration"), field(dc, "name", n), text(n, rel), field(dc, "columns", cl),
+    child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t), docof(dc, d).
+
+// ---- RR302 -----------------------------------------------------------------------------------------------------
+
+// Keyed by the file (`d`): this rule reads one file at a time, and a relation of symbols alone is cross-file (0677).
+.decl recursive(d: number, rel: symbol)
+recursive(d, rel) :- rel_clause(c, rel), pos_atom(c, _, rel), docof(c, d).
+// seeded(rel, s): a rule of rel takes its first column from a one-column relation s (`attr_or_comment(x)`), or from
+// every node (`kind(x, _)`).
+.decl seeded(d: number, rel: symbol, s: symbol)
+seeded(d, rel, s) :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, s), s != rel, atom_var(a, x, 0),
+    !two_columns(a), docof(c, d), kind_set(d, s).
+seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
+    field(a, "arguments", al), child(al, w, 1), kind(w, "wildcard"), docof(c, d).
+// kind_set(d, s): s is nodes of some kinds, a share of the whole tree: each of its rules in file d gives its node by
+// `kind` alone (`attr_or_comment(n) :- kind(n, k), comment_kind(k).`). A seed derived from anything narrower is a
+// demand already, and a seed defined in another file is not judged.
+.decl kind_set(d: number, s: symbol)
+kind_set(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
+    !not_kind_rule(d, s).
+.decl not_kind_rule(d: number, s: symbol)  // a rule of s gives its node by another relation too
+not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, r), r != "kind", atom_var(a, x, _).
+not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), !head_var(c, _, 0).
+.decl two_columns(a: node)
+two_columns(a) :- kind(a, "atom"), field(a, "arguments", al), child(al, _, 1).
+// reader(c, rel, y): a rule of another relation reads rel with y in its first column.
+.decl reader(c: node, rel: symbol, y: symbol)
+reader(c, rel, y) :- pos_atom(c, a, rel), rel_clause(c, h), h != rel, atom_var(a, y, 0).
+// demanded(c, rel, y, by): the reader gives y by an atom of by, which is not the seed.
+.decl demanded(c: node, rel: symbol, y: symbol, by: symbol)
+demanded(c, rel, y, by) :- reader(c, rel, y), docof(c, d), seeded(d, rel, s), pos_atom(c, b, by), by != rel, by != s,
+    atom_var(b, y, _).
+.decl undemanded(d: number, rel: symbol)  // a reader asks for every start
+undemanded(d, rel) :- reader(c, rel, y), !demanded(c, rel, y, _), docof(c, d).
+walked_from_seed(at, rel, s) :- rel_clause(rc, rel), pos_atom(rc, _, rel), field(rc, "head", at), docof(rc, d),
+    !later_step(d, rel, rc), recursive(d, rel), seeded(d, rel, s), !undemanded(d, rel), reader(c, rel, _), docof(c, d).
+.decl later_step(d: number, rel: symbol, rc: node)  // reported once: at rel's last recursive rule
+later_step(d, rel, rc) :- rel_clause(rc, rel), pos_atom(rc, _, rel), docof(rc, d), rel_clause(r2, rel), pos_atom(r2, _, rel),
+    docof(r2, d), node(_, rc, _, a, _), node(_, r2, _, b, _), b > a.
+
+.test walk_costs exactly
+    .fixture "names.rerail" ```
+        .decl use_of(u: node, x: symbol)
+        .decl rs_bind(s: node, x: symbol, n: node, site: node, f: symbol)
+        sees(u, n) :- use_of(u, x), rs_bind(s, x, n, _, _), within(u, s).
+        rs_pat_path(n) :- rs_walk(_, n), kind(n, "identifier"), text(n, x), rs_path_item(s, x), within(n, s).
+        fixed(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, _, _).
+        .shape within bound u
+        .shape rs_bind bound s, x
+        in_fn(n, f) :- kind(f, "function_item"), within(n, f).
+        both(c, g) :- row_arg(c, a), loop_region(site, g), within(c, g).
+        tested(c7, f8) :- within_stop(c7, n, _), field(n, "object", f8), within(c7, f8).
+        ```
+    .fixture "syntax.rerail" ```
+        attached(a, n) :- kind(a, "attribute_item"), next_sibling(a, x), attr_or_comment(x), attached_via(x, n).
+        attached_via(x, n) :- attr_or_comment(x), next_sibling(x, n), !attr_or_comment(n).
+        attached_via(x, n) :- attr_or_comment(x), next_sibling(x, y), attr_or_comment(y), attached_via(y, n).
+        attr_or_comment(n) :- kind(n, "attribute_item").
+        attr_or_comment(n) :- kind(n, k), comment_kind(k).
+        comment(n) :- kind(n, "line_comment").
+        narrow(x) :- kind(x, "line_comment"), asked(x).
+        walk(x, n) :- narrow(x), next_sibling(x, n).
+        walk(x, n) :- narrow(x), next_sibling(x, y), walk(y, n).
+        reads(a, n) :- kind(a, "attribute_item"), next_sibling(a, x), walk(x, n).
+        every(x, n) :- comment(x), chain(x, n).
+        chain(x, n) :- comment(x), next_sibling(x, n).
+        chain(x, n) :- comment(x), next_sibling(x, y), chain(y, n).
+        passes_to(e, e) :- kind(e, _).
+        passes_to(e, c) :- pass(e, m), passes_to(m, c).
+        names(e, y) :- result(_, e), passes_to(e, c), call_name(c, y, _).
+        ```
+    .expect RR301 at "names.rerail":3
+    .expect RR301 at "names.rerail":4
+    .expect RR302 at "syntax.rerail":3
+    .expect RR302 at "syntax.rerail":15
+.end

@@ -1,0 +1,75 @@
+.policy "ukl-sweep-one-walk" revision 1
+.description "Reach run_task from a single call site in the UKL label sweep build so inlining does not inflate GPU register allocation compile time."
+.language uglykl
+.mode steer
+.scope include "**/batch_runtime.uglykl"
+// The batch runtime's last kernel, `label_sweep`, is in build `sweep` (`UKL_BUILD(sweep, "RERAIL_SWEEP")`): the
+// interpreter with the labels its tasks mark read as they are marked. A sweep walks a file's nodes in preorder or in
+// reverse; written as two loops, one each way, each `SWEEP_NODE` inlined `run_task` again, and the M3 Max took 30 s to
+// compile the kernel (one loop over `reverse ? n - 1 - step : step`, 10 s).
+//   for (step...) SWEEP_NODE(reverse ? doc.nodes - 1u - step : step)     fine: one walk
+//   if (reverse) for (...) SWEEP_NODE(...) else for (...) SWEEP_NODE(...) UKL104 at each
+//
+// The rules read the kernel as its build compiles it: the expansion with the build's defines (`uglykl-expanded`, a
+// program the kernel embeds per build, standing at its `UKL_BUILD` line), the context `swept`. A finding stands at the
+// kernel's own bytes: a macro's code at its call.
+.violation interpreter_again(at: node) code "UKL104" "The label sweep calls the interpreter (run_task) from more than one site: each inlines it, and two walks took the M3 Max 30 s to compile (one, 10 s); walk the nodes once, either way (reverse ? n - 1 - step : step)"
+
+// call_of(c, x): c calls the function named x.
+.decl call_of(c: node, x: symbol)
+call_of(c, x) :- kind(c, "call_expression"), field(c, "function", i), kind(i, "identifier"), text(i, x).
+// fn_named(f, x): function definition f is named x.
+.decl fn_named(f: node, x: symbol)
+fn_named(f, x) :- kind(f, "function_definition"), field(f, "declarator", d), kind(d, "function_declarator"), field(d, "declarator", i), text(i, x).
+// The sweep's body: the kernel's inner function (`UKL_DEFINE_KERNEL`'s `Name_inner`).
+.decl sweep_task(c: node)
+sweep_task(c) :- call_of(c, "run_task"), fn_named(f, "label_sweep_inner"), within(c, f).
+// Counted in the call's own document `d`: the build's one translation unit.
+.decl again_in(at: node)
+again_in(c) :- sweep_task(c), node(d, c, _, _, _), n = count : { sweep_task(e), node(d, e, _, _, _) }, n > 1.
+
+// build(p, d, x): program p (document d) is the kernel's expansion in build x: it stands at the `UKL_BUILD` line that
+// names x (that line's `code` node; the expansion without a build's defines stands at the kernel's root).
+.decl build(p: node, d: number, x: symbol)
+build(p, d, x) :- kind(r, "code"), parsed(r, "uglykl-expanded", p), docof(p, d), within(u, r), kind(u, "identifier"), text(u, "UKL_BUILD"),
+    within(i, r), kind(i, "identifier"), text(i, x), x != "UKL_BUILD".
+.decl sweep_root(p: node, d: number)
+sweep_root(p, d) :- build(p, d, "sweep").
+.context swept of uglykl roots sweep_root exports again_in
+.from swept again_in
+interpreter_again(at) :- again_in(at).
+
+.test two_walks_inline_the_interpreter_twice exactly
+    .fixture "k/batch_runtime.uglykl" ```
+        #include <ukl/backend.h>
+        UKL_BUILD(sweep, "SWEEP")
+        UKL_INLINE void run_task(uint32_t node) { }
+        #ifdef SWEEP
+        UKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, "[2]", GID0, uint32_t, tid, )
+        {
+            if (words[0] != 0u) for (uint32_t step = 0u; step < words[1]; step++) run_task(words[1] - 1u - step);
+            else for (uint32_t step = 0u; step < words[1]; step++) run_task(step);
+        }
+        #endif
+        ```
+    .expect UKL104 at "k/batch_runtime.uglykl":7
+    .expect UKL104 at "k/batch_runtime.uglykl":8
+.end
+
+// One walk either way; the interpreter's other caller, outside the sweep and its build, is not the sweep's.
+.test one_walk_passes exactly
+    .fixture "k/batch_runtime.uglykl" ```
+        #include <ukl/backend.h>
+        UKL_BUILD(sweep, "SWEEP")
+        UKL_INLINE void run_task(uint32_t node) { }
+        UKL_DEFINE_KERNEL(k, run_batch, ROBUFFER, uint32_t, words, "[2]", GID0, uint32_t, tid, )
+        { run_task(tid); run_task(tid + 1u); }
+        #ifdef SWEEP
+        UKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, "[2]", GID0, uint32_t, tid, )
+        {
+            bool reverse = words[0] != 0u;
+            for (uint32_t step = 0u; step < words[1]; step++) run_task(reverse ? words[1] - 1u - step : step);
+        }
+        #endif
+        ```
+.end

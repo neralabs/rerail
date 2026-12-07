@@ -1,0 +1,129 @@
+.policy "rr-recursion-carries-a-column" revision 1
+.description "Carry the mapped value in a recursion instead of a key whose step only maps it to that value and repeats the walk."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+
+// A rule's performance, checked with rules (decision 0061). A recursive rule carries column x when its head and its
+// recursive read hold x in the same place: the walk moves the other columns, x rides along. Where the step reads x
+// only through one atom that maps it to another value y, and nothing else of the walk, the walk depends on y alone:
+// every x of one y walks the same rows, and makes the same rows over again. The data layer's dead code read so
+// (`flowd(n, p)`, a class reached for a dispatched method p, walked once per method where the walk reads p's class):
+//
+//   flowd(o, p) :- flowd(n, p), base_edges(o, n, _).
+//   flowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.     RR105 at class_id(p, pc)
+//
+//   flowk(o, pc) :- flowk(n, pc), base_edges(o, n, _).                            fine: carries the class
+//   flowk(b, pc) :- flowk(n, pc), base_edges(n, b, _), b != pc.
+//
+// A closure whose readers need every pair (`path(x, z) :- path(x, y), edge(y, z)`) carries x unread: it is no
+// finding, since what x maps to is not the rule's to know. RR105 is the case the rule itself shows: x read once,
+// for one value y read by nothing but comparisons.
+
+.violation carried_for_one_value(at: node) code "RR105" "this recursion carries a column its step reads only through this atom, for one value: every value of the column that maps to the same one walks the same rows again; carry that value instead"
+
+// rc_tested(x): a `.test` block's clause or atom: a test's program, not the file's.
+.decl rc_tested(x: node)
+rc_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "clause") ; kind(x, "atom")).
+
+// rc_head(c, h, hd): clause c derives relation h, its head atom hd.
+.decl rc_head(c: node, h: symbol, hd: node)
+rc_head(c, h, hd) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), !rc_tested(c).
+
+// rc_unbound(a): atom a binds nothing: under a negation, or in an aggregate's own body.
+.decl rc_unbound(a: node)
+rc_unbound(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+rc_unbound(a) :- kind(a, "atom"), kind(g, "aggregate"), within(a, g).
+
+// rc_atom(c, a, r): a positive read a of relation r in clause c's body.
+.decl rc_atom(c: node, a: node, r: symbol)
+rc_atom(c, a, r) :- rc_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b), !rc_unbound(a),
+    field(a, "relation", an), text(an, r).
+
+// rc_arg(a, i, x): argument i of atom a is variable x.
+.decl rc_arg(a: node, i: number, x: symbol)
+rc_arg(a, i, x) :- field(a, "arguments", al), child(al, v, i), kind(v, "variable"), text(v, x), x != "_".
+
+// rc_carried(c, r, x): clause c's recursive read r holds x where its head does.
+.decl rc_carried(c: node, r: node, x: symbol)
+rc_carried(c, r, x) :- rc_head(c, h, hd), rc_atom(c, r, h), rc_arg(hd, i, x), rc_arg(r, i, x).
+
+// rc_use(c, v, x): v is a use of variable x in clause c's body.
+.decl rc_use(c: node, v: node, x: symbol)
+rc_use(c, v, x) :- rc_head(c, _, _), field(c, "body", b), kind(v, "variable"), within(v, b), text(v, x).
+
+// rc_in_head(c, x): clause c's head holds x.
+.decl rc_in_head(c: node, x: symbol)
+rc_in_head(c, x) :- rc_head(c, _, hd), rc_arg(hd, _, x).
+
+// rc_through(c, r, g, x, y): clause c carries x (its recursive read r) and reads it in atom g beside y, g's only
+// other variable.
+.decl rc_through(c: node, r: node, g: node, x: symbol, y: symbol)
+rc_through(c, r, g, x, y) :- rc_carried(c, r, x), rc_atom(c, g, _), g != r, rc_arg(g, _, x), rc_arg(g, _, y), y != x,
+    !rc_other_var(g, x, y).
+
+// rc_other_var(g, x, y): atom g reads a variable but x and y.
+.decl rc_other_var(g: node, x: symbol, y: symbol)
+rc_other_var(g, x, y) :- rc_arg(g, _, z), rc_arg(g, _, x), rc_arg(g, _, y), z != x, z != y.
+
+// rc_x_else(c, r, g, x): the step reads x outside r and g.
+.decl rc_x_else(c: node, r: node, g: node, x: symbol)
+rc_x_else(c, r, g, x) :- rc_through(c, r, g, x, _), rc_use(c, v, x), !within(v, r), !within(v, g).
+
+// rc_y_read(c, g, y): y is read by an atom of the clause's body but g, or held by its head: the walk reads it.
+.decl rc_y_read(c: node, g: node, y: symbol)
+rc_y_read(c, g, y) :- rc_through(c, _, g, _, y), rc_in_head(c, y).
+rc_y_read(c, g, y) :- rc_through(c, _, g, _, y), field(c, "body", b), kind(a, "atom"), within(a, b), a != g,
+    kind(v, "variable"), within(v, a), text(v, y).
+
+// rc_y_compared(c, y): a comparison of clause c's body reads y: the step's use of the value it maps x to. A y read
+// by nothing makes the atom a test of x (`f(n, q) :- f_case(q, s), child(n, c, _), f(c, q)`), not a map.
+.decl rc_y_compared(c: node, y: symbol)
+rc_y_compared(c, y) :- rc_through(c, _, _, _, y), field(c, "body", b), kind(q, "comparison"), within(q, b),
+    kind(v, "variable"), within(v, q), text(v, y).
+
+carried_for_one_value(g) :- rc_through(c, r, g, x, y), !rc_x_else(c, r, g, x), !rc_y_read(c, g, y), rc_y_compared(c, y).
+
+.test a_carried_method_read_for_its_class_is_reported exactly
+    .fixture "flow.rerail" ```
+        .decl base_edges(o: symbol, b: symbol, k: number)
+        .decl class_id(m: symbol, c: symbol)
+        .decl flowd(n: symbol, p: symbol)
+        flowd(o, p) :- flowd(n, p), base_edges(o, n, _).
+        flowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.
+        ```
+    .expect RR105 at "flow.rerail":5
+.end
+
+.test a_carried_class_is_fine
+    .fixture "flow.rerail" ```
+        .decl base_edges(o: symbol, b: symbol, k: number)
+        .decl flowk(n: symbol, c: symbol)
+        flowk(o, pc) :- flowk(n, pc), base_edges(o, n, _).
+        flowk(b, pc) :- flowk(n, pc), base_edges(n, b, _), b != pc.
+        ```
+    .expect no RR105
+.end
+
+// A closure carries its source unread; one whose step joins the carried column's value with the walk reads it for
+// the walk, not for one value; one whose head keeps the value carries it already; one whose atom's other value is
+// read by nothing tests the column, maps it to nothing.
+.test closures_and_joined_values_are_fine
+    .fixture "tc.rerail" ```
+        .decl edge(a: symbol, b: symbol)
+        .decl owner(x: symbol, o: symbol)
+        .decl path(x: symbol, z: symbol)
+        path(x, z) :- path(x, y), edge(y, z).
+        .decl reach(x: symbol, z: symbol)
+        reach(x, z) :- reach(x, y), edge(y, z), owner(x, o), edge(o, z).
+        .decl kept(x: symbol, z: symbol, o: symbol)
+        kept(x, z, o) :- kept(x, y, o), edge(y, z), owner(x, o).
+        ```
+    .fixture "case.rerail" ```
+        .decl child(p: node, c: node, i: number)
+        .decl f_case(q: symbol, s: symbol)
+        .decl f(n: node, q: symbol)
+        f(n, q) :- f_case(q, s), child(n, c, _), f(c, q).
+        ```
+    .expect no RR105
+.end

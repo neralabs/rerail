@@ -1,0 +1,169 @@
+.policy "engine-device-addresses" revision 1
+.description "Store a block reference (descriptor and offset, decision 0740) instead of a raw device address in any record a device reads."
+.language rust
+.mode steer
+.scope include "native/crates/**/*.rs", "native/src/**/*.rs"
+.scope exclude "**/tests/**", "**/tests.rs", "**/*_tests.rs", "**/test_support.rs", "**/examples/**", "**/benches/**"
+// An executor's own machine state (rerail-ukl-vec's fibers: a launch's frames, arguments and shared memory, which its
+// compiled code reads as registers and stacks are read), no record of a block's.
+.scope exclude "native/crates/ukl_vec/src/exec.rs", "native/crates/ukl_vec/src/run.rs"
+// Decision 0740, step 7. A block can be mapped on the CPU and on several GPUs at once, each at its own address, and a
+// GPU binds a few buffers a launch: so a record a device reads names a block by its reference, `descriptor::refer`'s
+// (descriptor << 32 | offset), which each launch resolves through its own table of bases. An address written into a
+// record is right for one wrap of one device at most. This refuses one, where the engine writes it:
+//   v.dir = buffer.device_address()?;                       a field given a device address
+//   Rec { at: b.contents() as u64, .. }                     a pointer as a 64-bit word, into a struct's field
+//   let a = b.device_address()?; rec.home = a + 16;         through a local of the same function
+//   p.write_unaligned(b.device_address().unwrap())          a raw write
+//   rec.dir = binds.refer(b.device_address()?)?;            fine: made a reference
+//   rec.same = a.device_address() == b.device_address();    fine: compared, or tested (`.is_some()`)
+//   rec.host = b.contents() as usize;                       fine: a host's bookkeeping word, which no device reads
+// An address the encoder writes and rewrites as a reference before any launch reads it (the join program's
+// `Binds::refer_words`, a capture's relocations) is marked on the line before its statement, with why:
+//   // address (0740): <why it is never read as one>
+// Those marks are the list of what is left; it only shrinks (as 0353's `copy (0353 step N)` marks do).
+// Test code (#[cfg(test)], a tests file) is left alone: a test may name a buffer's address to check its wraps.
+
+#include "rust/rerail-native.rerail"
+//   in_native_test(n): n is inside a #[cfg(test)] module, function or impl
+
+// The function a call or a path calls: `f(…)` "f", `a::b::f(…)` "f", `x.f(…)` "f".
+.decl called(c: node, m: symbol)
+called(c, m) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), text(f, m).
+called(c, m) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "scoped_identifier"), field(f, "name", n), text(n, m).
+called(c, m) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "field", n), text(n, m).
+// A generic call, `ptr::from_ref::<T>(x)`: its function a generic_function around the path.
+called(c, m) :- kind(c, "call_expression"), field(c, "function", g), kind(g, "generic_function"), field(g, "function", f),
+    (kind(f, "scoped_identifier"), field(f, "name", n), text(n, m) ; kind(f, "identifier"), text(f, m)).
+
+// address(a): a is an address of memory: a buffer's device address, or a pointer made a 64-bit word.
+.decl address(a: node)
+address(a) :- called(a, m), (m = "device_address" ; m = "gpu_address").
+address(a) :- kind(a, "type_cast_expression"), field(a, "type", t), text(t, "u64"), field(a, "value", v), pointer(v).
+// pointer(v): `b.contents()`, `v.as_ptr()`, `ptr::from_ref(x)`, and those cast to a raw pointer first (`as *const u8`).
+.decl pointer(v: node)
+pointer(v) :- called(v, m), pointer_fn(m).
+pointer(v) :- kind(v, "type_cast_expression"), field(v, "type", t), kind(t, "pointer_type"), field(v, "value", w), pointer(w).
+.decl pointer_fn(m: symbol)
+pointer_fn("contents"). pointer_fn("as_ptr"). pointer_fn("as_mut_ptr"). pointer_fn("base_ptr"). pointer_fn("from_ref").
+pointer_fn("from_mut"). pointer_fn("addr_of"). pointer_fn("addr_of_mut").
+
+// consumed(a, v): the address a, inside the value v, is read and not kept: made a reference, found in a table,
+// compared, or tested.
+.decl consumed(a: node, v: node)
+consumed(a, v) :- address(a), kind(c, "call_expression"), within(a, c), (c = v ; within(c, v)), called(c, m), reads_address(m).
+consumed(a, v) :- address(a), kind(c, "binary_expression"), within(a, c), (c = v ; within(c, v)), op(c, o), comparison(o).
+.decl reads_address(m: symbol)
+reads_address("refer"). reads_address("of_address"). reads_address("find"). reads_address("rebind").
+reads_address("is_some"). reads_address("is_none"). reads_address("is_none_or"). reads_address("is_some_and").
+.decl comparison(o: symbol)
+comparison("=="). comparison("!="). comparison("<"). comparison("<="). comparison(">"). comparison(">=").
+
+// holds(v, a): the value v keeps an address: a itself, or within it.
+.decl holds(v: node, a: node)
+holds(v, a) :- address(a), (a = v ; within(a, v)), !consumed(a, v).
+
+// A local of a function that holds an address: `let x = <address>`, or `x = <address>`.
+.decl address_local(f: node, x: symbol)
+address_local(f, x) :- kind(l, "let_declaration"), field(l, "pattern", p), kind(p, "identifier"), text(p, x),
+    field(l, "value", v), holds(v, _), inside(l, f, "function_item").
+address_local(f, x) :- kind(w, "assignment_expression"), field(w, "left", p), kind(p, "identifier"), text(p, x),
+    field(w, "right", v), holds(v, _), inside(w, f, "function_item").
+
+// stored(v, w): w writes the value v into memory: a field's assignment (one field, or a tuple of fields), a struct
+// literal's field (`dir: v`, or `dir` for `dir: dir`), a raw pointer's write.
+.decl stored(v: node, w: node)
+stored(v, w) :- kind(w, "assignment_expression"), field(w, "left", l), kind(l, "field_expression"), field(w, "right", v).
+stored(v, w) :- kind(w, "assignment_expression"), field(w, "left", l), kind(l, "tuple_expression"),
+    has(l, _, "field_expression"), field(w, "right", v).
+stored(v, w) :- kind(w, "field_initializer"), field(w, "value", v).
+stored(v, w) :- kind(w, "shorthand_field_initializer"), child(w, v, 0).
+stored(v, w) :- kind(w, "call_expression"), called(w, m), (m = "write" ; m = "write_unaligned" ; m = "write_volatile"),
+    field(w, "arguments", l), child(l, v, 0).
+
+// kept(w, a): what w writes holds the address a, or a local of its function that holds one (reported at the local).
+.decl kept(w: node, a: node)
+kept(w, a) :- stored(v, w), holds(v, a).
+kept(w, i) :- stored(v, w), kind(i, "identifier"), (i = v ; within(i, v)), text(i, x), inside(w, f, "function_item"),
+    address_local(f, x), !named_field(i).
+// A field's name in a struct literal's shorthand or a path's segment is no read of a local.
+.decl named_field(i: node)
+named_field(i) :- child(p, i, _), (kind(p, "scoped_identifier") ; kind(p, "field_expression") ; kind(p, "generic_function")).
+
+// marked(w): the statement that holds w, the innermost item of a block (a statement or its tail expression) or arm of
+// a match, has the mark on the line before.
+.decl marked(w: node)
+marked(w) :- statement_of(w, s), next_sibling(c, s), kind(c, "line_comment"), comment(c, t),
+    match("(?s:\\s*address \\(0740\\).*)", t).
+.decl block_item(s: node)
+block_item(s) :- kind(b, "block"), child(b, s, _), !kind(s, "line_comment"), !kind(s, "block_comment").
+// A match's arm, `Over::Host(on) => v.dir = …,`, marked inside the match.
+block_item(s) :- kind(s, "match_arm").
+.decl statement_of(w: node, s: node)
+statement_of(w, s) :- stored(_, w), nearest(w, s, block_item).
+statement_of(w, w) :- stored(_, w), block_item(w).
+
+.violation DEVICE_ADDRESS_STORED(at: node) "An address written into memory a device reads: a record names a block by its reference (`descriptor::refer`, decision 0740), the same on every launch and executor, never by one wrap's address. Write the reference, or bind the buffer to the launch; a word the encoder rewrites as a reference before any launch reads it is marked `// address (0740): <why>` on the line before."
+DEVICE_ADDRESS_STORED(a) :- kept(w, a), !marked(w), !in_native_test(w).
+
+.test addresses_written_are_reported exactly
+    .fixture "native/crates/facts/src/places.rs" ```
+        fn place(b: &Buffer, v: &mut View, rec: &mut Rec, p: *mut u64) -> Option<()> {
+            v.dir = b.device_address()?;
+            let r = Rec { at: b.contents() as u64, n: 1 };
+            let a = b.device_address()?;
+            rec.home = a + 16;
+            unsafe { p.write_unaligned(b.device_address().unwrap()) };
+            (rec.x, rec.y) = (0, std::ptr::from_ref::<View>(v) as u64);
+            let dir = b.device_address()?;
+            Some(Views { dir, n: 1 })
+        }
+        ```
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":2
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":3
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":5
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":6
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":7
+    .expect DEVICE_ADDRESS_STORED at "native/crates/facts/src/places.rs":9
+.end
+
+// A reference, a comparison or a test of an address, a host's word, a marked encoder's word, a local never stored,
+// test code and a tests file pass.
+.test references_comparisons_marks_and_tests_pass exactly
+    .fixture "native/crates/device_metal/src/encode.rs" ```
+        fn encode(b: &Buffer, c: &Buffer, rec: &mut Rec, binds: &Binds) -> Result<(), Error> {
+            rec.dir = binds.refer(b.device_address().unwrap())?;
+            rec.same = b.device_address() == c.device_address();
+            rec.on = b.device_address().is_some();
+            // address (0740): rewritten as a reference before the launch (`Binds::refer_words`)
+            rec.v_set = b.device_address().unwrap();
+            rec.host = b.contents() as usize;
+            let a = b.device_address();
+            rec.n = 3;
+            Ok(())
+        }
+        fn views(b: &Buffer) -> Option<Views> {
+            let dir = b.device_address()?;
+            // address (0740): the stages' directory, made a reference by the encoder (`Binds::refer_words`)
+            Some(Views { dir, n: 1 })
+        }
+        fn apply(o: &Over, v: &mut View) {
+            match o {
+                // address (0740): a host address, read on the host only
+                Over::Host(on) => v.dir = std::ptr::from_ref::<Dir>(on) as u64,
+                Over::None => {}
+            }
+        }
+        #[cfg(test)]
+        mod tests {
+            fn wraps(b: &Buffer, r: &mut Rec) {
+                r.dir = b.device_address().unwrap();
+            }
+        }
+        ```
+    .fixture "native/crates/device_metal/src/encode/tests.rs" ```
+        fn wraps(b: &Buffer, r: &mut Rec) {
+            r.dir = b.device_address().unwrap();
+        }
+        ```
+.end

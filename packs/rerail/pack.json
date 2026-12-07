@@ -1,10 +1,10 @@
 {
   "format": "rerail.rule-pack/v1",
   "id": "rerail",
-  "name": "Rerail repository",
+  "name": "Rerail",
   "category": "repository",
-  "covers": "Steers work in the Rerail repository toward the architecture and conventions it has written down and broken before.",
-  "reason": "holds Rerail rule packs under packs/",
+  "covers": "Rules for authoring and migrating .rerail rules (including 0.2.x to 0.3.0) and for the Rerail repository, native engine, and UKL kernels.",
+  "reason": "holds .rerail rule files or Rerail rule packs",
   "match": {
     "any": [
       {
@@ -12,6 +12,12 @@
           "packs/*/pack.json"
         ],
         "label": "packs/*/pack.json files"
+      },
+      {
+        "files": [
+          "**/*.rerail"
+        ],
+        "label": ".rerail rule files"
       }
     ]
   },
@@ -119,11 +125,11 @@
       "examples": {
         "caught": {
           "path": "src/harness/setup-screens.ts",
-          "text": "export function renderNotNow(lane: SetupLane): string {\n  const start = lane === \"terminal\" ? \"rerail start\" : \"/rerail-start\";\n  return `Start Rerail in this repo whenever you’re ready with ${start}.`;\n}\n"
+          "text": "export function renderNotNow(lane: SetupLane): string {\n  const start = lane === \"terminal\" ? \"rerail start\" : \"/rerail-start\";\n  return `Start Rerail in this repo whenever you\u2019re ready with ${start}.`;\n}\n"
         },
         "passes": {
           "path": "src/harness/rerail-summary.ts",
-          "text": "const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>\n  [`○ Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];\n"
+          "text": "const notOnLines = ({ repositoryName, sigil }: RerailSummaryInput): string[] =>\n  [`\u25cb Rerail is not on in ${repositoryName}.`, `  Start it with ${sigil}rerail-start.`];\n"
         }
       }
     },
@@ -791,6 +797,678 @@
         "passes": {
           "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
           "text": "typedef struct Job {\n    Longs L;\n    Ref totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
+        }
+      }
+    },
+    {
+      "id": "rr-removed-guest-relations",
+      "document": "rules/rr-removed-guest-relations.rerail",
+      "title": "Replace removed 0.2.x guest relations and `.guests` directives for 0.3.0",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/old-vue.rerail",
+          "text": ".policy \"old-vue\" revision 1\n.language vue\n.mode steer\n.guests off\n.scope include \"**/*.vue\"\n\n.violation BAD(at: node) \"bad\"\nBAD(n) :- guest(d, h, \"javascript\"), doc_role(d, \"script\"), doc_root(d, r), within(n, r), kind(n, \"call_expression\").\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/new-vue.rerail",
+          "text": ".policy \"new-vue\" revision 1\n.language vue\n.mode steer\n.scope include \"**/*.vue\"\n\n.violation GOOD(at: node) \"good\"\nGOOD(n) :- doc_grammar(d, \"vue\"), kind(h, \"raw_text\"), parsed(h, \"javascript\", r), within(n, r), kind(n, \"call_expression\"), docof(h, d).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-legacy-place-relations",
+      "document": "rules/rr-legacy-place-relations.rerail",
+      "title": "Replace removed line relations and untyped place reads for 0.3.0",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/old-lines.rerail",
+          "text": ".policy \"old-lines\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.violation BAD_LINE(at: line) \"bad\"\nBAD_LINE(sp) :- src_line_lf(d, _, sp), text(sp, t), contains(\"TODO\", t).\n\n.violation BAD_UNTYPED(at: node) \"bad\"\nBAD_UNTYPED(n) :- kind(n, \"call\"), line(n, l), col(n, c), l > 1, c > 0.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/new-lines.rerail",
+          "text": ".policy \"new-lines\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.violation GOOD_LINE(at: line) \"good\"\nGOOD_LINE(sp) :- document_line(d, sp), line_text(sp, t), contains(\"TODO\", t).\n\n.violation GOOD_NODE(at: node) \"good\"\nGOOD_NODE(n) :- kind(n, \"call\"), node_line_number(n, l), node_start_column(n, c), l > 1, c > 0.\n"
+        }
+      }
+    },
+    {
+      "id": "rr-legacy-column-types",
+      "document": "rules/rr-legacy-column-types.rerail",
+      "title": "Use typed place (`place`/`node`/`line`/`token`/`match`) and `doc` columns for 0.3.0",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/old-types.rerail",
+          "text": ".policy \"old-types\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl file_call(d: number, n: loc)\nfile_call(d, n) :- kind(n, \"call\"), docof(n, d).\n\n.violation BAD(at: span) \"bad\"\nBAD(n) :- file_call(_, n).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/new-types.rerail",
+          "text": ".policy \"new-types\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl file_call(d: doc, n: node, depth: number)\nfile_call(d, n, 1) :- kind(n, \"call\"), docof(n, d).\n\n.violation GOOD(at: place) \"good\"\nGOOD(n) :- file_call(_, n, _).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-cross-part-reads-a-base-relation",
+      "document": "rules/rr-cross-part-reads-a-base-relation.rerail",
+      "title": "Do not read base relations directly in cross-file rules",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/cross-base.rerail",
+          "text": ".policy \"cross-base\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl dep_from(d: doc, m: symbol)\ndep_from(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl dep(a: doc, b: doc) cross_file\ndep(a, b) :- dep_from(a, m), doc(b, _, m).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/cross-derived.rerail",
+          "text": ".policy \"cross-derived\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl dep_from(d: doc, m: symbol)\ndep_from(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl mod_doc(d: doc, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\n.decl dep(a: doc, b: doc) cross_file\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-document-columns",
+      "document": "rules/rr-document-columns.rerail",
+      "title": "Declare cross-file placement and `doc` columns explicitly",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/bad-placement.rerail",
+          "text": ".policy \"bad-placement\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl exported(m: symbol) cross_file\nexported(m) :- kind(n, \"identifier\"), text(n, m).\n.violation UNUSED(at: node) \"unused\"\nUNUSED(n) :- kind(n, \"identifier\"), text(n, m), !exported(m).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/good-placement.rerail",
+          "text": ".policy \"good-placement\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl local_name(d: doc, m: symbol)\nlocal_name(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl exported(d: doc, m: symbol) cross_file staged\nexported(d, m) :- local_name(d, m).\n.violation UNUSED(at: node) \"unused\"\nUNUSED(n) :- kind(n, \"identifier\"), text(n, m), !exported(_, m).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-input-outside-repository",
+      "document": "rules/rr-input-outside-repository.rerail",
+      "title": "Keep `.input` file paths inside the repository",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "security",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/bad-input.rerail",
+          "text": ".decl secret(x: symbol)\n.input secret(IO=file, filename=\"/etc/passwd\")\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/good-input.rerail",
+          "text": ".decl facts(x: symbol)\n.input facts(IO=file, filename=\"facts.csv\")\n"
+        }
+      }
+    },
+    {
+      "id": "rr-join-by-part-of-a-name",
+      "document": "rules/rr-join-by-part-of-a-name.rerail",
+      "title": "Key a relation by its prefix instead of scanning it inside a recursion",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/slow-join.rerail",
+          "text": ".decl names(p: symbol)\n.decl up(q: symbol, p: symbol)\nup(q, p) :- up(q, c), names(p), prefix(cat(c, \".\"), p).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/fast-join.rerail",
+          "text": ".decl names(p: symbol)\n.decl names_by_parent(c: symbol, p: symbol)\nnames_by_parent(c, p) :- names(p), split_dot(p, c, _).\n.decl up(q: symbol, p: symbol)\nup(q, p) :- up(q, c), names_by_parent(c, p).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-no-node-crosses-files",
+      "document": "rules/rr-no-node-crosses-files.rerail",
+      "title": "Keep nodes, lines, matches, and tokens out of cross-file relations",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/node-cross.rerail",
+          "text": ".decl used_at(n: node, q: symbol) cross_file\nused_at(n, q) :- kind(n, \"identifier\"), text(n, q).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/name-cross.rerail",
+          "text": ".decl used_name(d: doc, q: symbol) cross_file staged\nused_name(d, q) :- kind(n, \"identifier\"), text(n, q), docof(n, d).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-node-span-columns",
+      "document": "rules/rr-node-span-columns.rerail",
+      "title": "Do not mix nodes with lines, tokens, end points, or matches in one column",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/mixed-col.rerail",
+          "text": ".decl fn_holder(f: node, h: node)\n.decl fn_head(f: node, h: node)\nfn_head(f, h) :- fn_holder(f, h).\nfn_head(f, t) :- kind(f, \"function_definition\"), first_token(f, t).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/typed-col.rerail",
+          "text": ".decl fn_holder(f: node, h: node)\n.decl fn_head(f: node, h: node)\nfn_head(f, h) :- fn_holder(f, h).\nfn_head(f, h) :- kind(f, \"function_definition\"), child(f, h, 0).\n"
+        }
+      }
+    },
+    {
+      "id": "rr-recursion-carries-a-column",
+      "document": "rules/rr-recursion-carries-a-column.rerail",
+      "title": "Carry the mapped value in a recursion instead of re-walking per key",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/flow.rerail",
+          "text": ".decl base_edges(o: symbol, b: symbol, k: number)\n.decl class_id(m: symbol, c: symbol)\n.decl flowd(n: symbol, p: symbol)\nflowd(o, p) :- flowd(n, p), base_edges(o, n, _).\nflowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/flow.rerail",
+          "text": ".decl base_edges(o: symbol, b: symbol, k: number)\n.decl flowk(n: symbol, c: symbol)\nflowk(o, pc) :- flowk(n, pc), base_edges(o, n, _).\nflowk(b, pc) :- flowk(n, pc), base_edges(n, b, _), b != pc.\n"
+        }
+      }
+    },
+    {
+      "id": "rr-strlen-of-a-text",
+      "document": "rules/rr-strlen-of-a-text.rerail",
+      "title": "Use `@text_len(n)` instead of interning `text(n, t)` only for `strlen(t)`",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/strlen-bad.rerail",
+          "text": ".decl long_id(n: node, k: number)\nlong_id(n, k) :- kind(n, \"identifier\"), text(n, t), k = strlen(t), k > 40.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/strlen-good.rerail",
+          "text": ".decl long_id(n: node, k: number)\nlong_id(n, k) :- kind(n, \"identifier\"), k = @text_len(n), k > 40.\n"
+        }
+      }
+    },
+    {
+      "id": "rr-substr-sql-numbering",
+      "document": "rules/rr-substr-sql-numbering.rerail",
+      "title": "Use 0-based start and three arguments in `@substr`",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/substr-bad.rerail",
+          "text": ".decl private_id(n: node)\nprivate_id(n) :- kind(n, \"identifier\"), text(n, t), @substr(t, 1, 1) = \"_\".\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/substr-good.rerail",
+          "text": ".decl private_id(n: node)\nprivate_id(n) :- kind(n, \"identifier\"), text(n, t), @substr(t, 0, 1) = \"_\".\n"
+        }
+      }
+    },
+    {
+      "id": "rr-walk-costs",
+      "document": "rules/rr-walk-costs.rerail",
+      "title": "Annotate wide tree walks with `.shape` so the planner starts from the narrow side",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/names.rerail",
+          "text": ".decl use_of(u: node, x: symbol)\n.decl rs_bind(s: node, x: symbol, n: node, site: node, f: symbol)\nsees(u, n) :- use_of(u, x), rs_bind(s, x, n, _, _), within(u, s).\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/names.rerail",
+          "text": ".decl use_of(u: node, x: symbol)\n.decl rs_bind(s: node, x: symbol, n: node, site: node, f: symbol)\nfixed(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, _, _).\n.shape within bound u\n.shape rs_bind bound s, x\n"
+        }
+      }
+    },
+    {
+      "id": "rr-whole-file-regex",
+      "document": "rules/rr-whole-file-regex.rerail",
+      "title": "Avoid interning a file's root text or running capturing regexes over the whole file",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/whole-file-bad.rerail",
+          "text": ".decl uses_imp(d: doc)\nuses_imp(d) :- node(d, n, \"module\", _, _), text(n, t), @rx_matches(t, \"import_module\") = 1.\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/whole-file-good.rerail",
+          "text": ".decl uses_imp(d: doc)\nuses_imp(d) :- kind(n, \"identifier\"), text(n, \"import_module\"), docof(n, d).\n"
+        }
+      }
+    },
+    {
+      "id": "engine-device-addresses",
+      "document": "rules/engine-device-addresses.rerail",
+      "title": "Store block references instead of raw device addresses in device-read records",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/facts/src/places.rs",
+          "text": "fn place(b: &Buffer, v: &mut View) -> Option<()> {\n    v.dir = b.device_address()?;\n    Some(())\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/device_metal/src/encode.rs",
+          "text": "fn encode(b: &Buffer, rec: &mut Rec, binds: &Binds) -> Result<(), Error> {\n    rec.dir = binds.refer(b.device_address().unwrap())?;\n    Ok(())\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-block-copies-kept",
+      "document": "rules/engine-block-copies-kept.rerail",
+      "title": "Read block data where it lies instead of copying rows into host collections",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/trace.rs",
+          "text": "fn held(r: &Runs) -> Vec<i64> {\n    (0..r.len()).map(|i| r.get(i, 0)).collect()\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/trace.rs",
+          "text": "fn first(r: &Runs) -> i64 {\n    r.get(0, 0)\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-block-layout-fields",
+      "document": "rules/engine-block-layout-fields.rerail",
+      "title": "Give `Pod` block layouts fixed-width fields with no pointers or `usize`/`isize`",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "data-safety",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_core/src/a.rs",
+          "text": "#[repr(C)]\npub struct Run {\n    pub at: usize,\n    pub n: u32,\n}\nunsafe impl Pod for Run {}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_core/src/a.rs",
+          "text": "#[repr(C)]\npub struct Run {\n    pub at: u32,\n    pub n: u32,\n}\nunsafe impl Pod for Run {}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-host-computes-over-blocks",
+      "document": "rules/engine-host-computes-over-blocks.rerail",
+      "title": "Compute over relation rows and traces in runner-placed operations, not host loops",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/l1.rs",
+          "text": "fn read_docs(l: &Launch) -> Vec<u32> {\n    let r = Runs::new(l.block(0));\n    (0..r.len()).map(|i| r.get(i, 4) as u32).collect()\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/l1.rs",
+          "text": "fn copy_miss(miss: &[usize]) -> Vec<usize> {\n    let mut out = Vec::new();\n    for i in 0..miss.len() { out.push(miss[i]); }\n    out\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-host-hashes",
+      "document": "rules/engine-host-hashes.rerail",
+      "title": "Hash blobs in a runner-placed operation rather than on the host",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/files.rs",
+          "text": "fn house(b: &[u8]) -> BlobId {\n    BlobId::of(b)\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/files.rs",
+          "text": "fn words(id: BlobId) -> [u64; 4] {\n    id.words()\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-host-never-sorts",
+      "document": "rules/engine-host-never-sorts.rerail",
+      "title": "Leave sorting to the Datalog program instead of sorting on the host",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "fn f(v: &mut Vec<u32>) {\n    v.sort_unstable();\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "fn f(v: &mut Vec<u32>) {\n    v.dedup();\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-128bit-clif-vectors",
+      "document": "rules/engine-no-128bit-clif-vectors.rerail",
+      "title": "Parameterize Cranelift JIT vector width instead of hardcoding 128-bit types",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/compiler/src/jit_sample.rs",
+          "text": "use cranelift_codegen::ir::types;\n\npub fn bad_jit(f: &mut Builder, p: Value) -> Value {\n    f.ins().load(types::I8X16, fl, p, 0)\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/compiler/src/jit_sample.rs",
+          "text": "pub fn good_jit(f: &mut Builder, p: Value, ty: Type) -> Value {\n    f.ins().load(ty, fl, p, 0)\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-128bit-simd-lanes",
+      "document": "rules/engine-no-128bit-simd-lanes.rerail",
+      "title": "Use wide generic SIMD shapes instead of hardcoded 128-bit lanes",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/python_aot/src/sample.rs",
+          "text": "use rerail_simd::prelude::*;\n\npub fn bad_alias(b: &[u8]) -> u64 {\n    u8x16::from_slice(b).simd_eq(u8x16::splat(0)).to_bitmask()\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/python_aot/src/sample.rs",
+          "text": "use rerail_simd::prelude::*;\n\npub fn good_wide(b: &[u8; 64]) -> u64 {\n    u8x64::from_array(*b).simd_eq(u8x64::splat(0)).to_bitmask()\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-device-readback",
+      "document": "rules/engine-no-device-readback.rerail",
+      "title": "Keep device-written blocks in device memory without host readback",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "fn flush(b: &Arc<Block>) {\n    rerail_blocks::region::whole(&b).region().sync_host();\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "fn flush(region: &Region) {\n    region.sync_device(0);\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-git-processes",
+      "document": "rules/engine-no-git-processes.rerail",
+      "title": "Read Git repositories through `gix` instead of spawning `git` processes",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "fn f() {\n    let _ = std::process::Command::new(\"git\").arg(\"status\").output();\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "fn f() {\n    let _ = gix::open(\".\");\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-global-state",
+      "document": "rules/engine-no-global-state.rerail",
+      "title": "Keep `delta_*` free of mutable global or thread-local state",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "use std::sync::atomic::AtomicU64;\nstatic NEXT: AtomicU64 = AtomicU64::new(0);\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "static PHASES: [u32; 1] = [1];\npub static NAME: &str = \"open\";\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-language-labels",
+      "document": "rules/engine-no-language-labels.rerail",
+      "title": "Keep language labels out of generic `blocks` and `delta_*` engine layers",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "fn f(lang: &str) {\n    if lang == \"python\" { return; }\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/a.rs",
+          "text": "fn f() -> &'static str {\n    \"bootstrap-l0\"\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-machine-paths",
+      "document": "rules/engine-no-machine-paths.rerail",
+      "title": "Keep local user and home paths out of engine Rust source",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "security",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/a_tests.rs",
+          "text": "fn f() {\n    let _p = \"/Users/jdoe/orca/out\";\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/a_tests.rs",
+          "text": "fn f() {\n    let _r = std::env::temp_dir().join(\"rerail-laws\");\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-opt-out-marks",
+      "document": "rules/engine-no-opt-out-marks.rerail",
+      "title": "Do not write comment marks that excuse code from engine rules",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "fn launch(slots: &[BlockId]) -> Vec<BlockId> {\n    // copy: not block data\n    slots.to_vec()\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_exec/src/op.rs",
+          "text": "/// Copies the launch's slot identifiers.\nfn launch(slots: &[BlockId]) -> Vec<BlockId> {\n    slots.to_vec()\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-raw-neon-or-arch-simd",
+      "document": "rules/engine-no-raw-neon-or-arch-simd.rerail",
+      "title": "Use generic SIMD crates instead of raw NEON or arch-specific intrinsics",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/delta_core/src/sample.rs",
+          "text": "use core::arch::aarch64::*;\n\npub fn bad_neon(p: *const u8) -> uint8x16_t {\n    unsafe { vld1q_u8(p) }\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/delta_core/src/sample.rs",
+          "text": "use rerail_simd::prelude::*;\n\npub fn good_generic(b: &[u8; 64]) -> u64 {\n    u8x64::from_array(*b).simd_eq(u8x64::splat(b'\\n')).to_bitmask()\n}\n"
+        }
+      }
+    },
+    {
+      "id": "engine-no-zeroing-on-hand-out",
+      "document": "rules/engine-no-zeroing-on-hand-out.rerail",
+      "title": "Do not zero memory on allocation or hand-out in block allocators",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/blocks/src/maps.rs",
+          "text": "fn take(base: *mut u8, bytes: usize) {\n    unsafe { std::ptr::write_bytes(base, 0, bytes) };\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/blocks/src/maps.rs",
+          "text": "fn take(room: &mut [u64]) {\n    room.fill(7);\n}\n"
+        }
+      }
+    },
+    {
+      "id": "ukl-join-one-candidate-walk",
+      "document": "rules/ukl-join-one-candidate-walk.rerail",
+      "title": "Keep each UKL join candidate walk to one body and one call site",
+      "group": "GPU kernels",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "k/join_stages.uglykl",
+          "text": "#include <ukl/backend.h>\nUKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }\nUKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {\n    for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }\n}\nUKL_INLINE void prog_item(StageP s) {\n    stage_one(s, 0u, 1u);\n    stage_one(s, 1u, 2u);\n}\n"
+        },
+        "passes": {
+          "path": "k/join_stages.uglykl",
+          "text": "#include <ukl/backend.h>\nUKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }\nUKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {\n    for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }\n}\nUKL_INLINE void prog_item(StageP s, uint32_t kind) {\n    switch (kind) { case 1u: case 2u: stage_one(s, 0u, 1u); break; }\n}\n"
+        }
+      }
+    },
+    {
+      "id": "ukl-sweep-one-walk",
+      "document": "rules/ukl-sweep-one-walk.rerail",
+      "title": "Reach `run_task` from a single loop in the UKL label sweep build",
+      "group": "GPU kernels",
+      "dimensions": {
+        "risk": "performance",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "k/batch_runtime.uglykl",
+          "text": "#include <ukl/backend.h>\nUKL_BUILD(sweep, \"SWEEP\")\nUKL_INLINE void run_task(uint32_t node) { }\n#ifdef SWEEP\nUKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, \"[2]\", GID0, uint32_t, tid, )\n{\n    if (words[0] != 0u) for (uint32_t step = 0u; step < words[1]; step++) run_task(words[1] - 1u - step);\n    else for (uint32_t step = 0u; step < words[1]; step++) run_task(step);\n}\n#endif\n"
+        },
+        "passes": {
+          "path": "k/batch_runtime.uglykl",
+          "text": "#include <ukl/backend.h>\nUKL_BUILD(sweep, \"SWEEP\")\nUKL_INLINE void run_task(uint32_t node) { }\n#ifdef SWEEP\nUKL_DEFINE_KERNEL(k, label_sweep, ROBUFFER, uint32_t, words, \"[2]\", GID0, uint32_t, tid, )\n{\n    bool reverse = words[0] != 0u;\n    for (uint32_t step = 0u; step < words[1]; step++) run_task(reverse ? words[1] - 1u - step : step);\n}\n#endif\n"
         }
       }
     }

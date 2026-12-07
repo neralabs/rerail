@@ -1,0 +1,108 @@
+.policy "ukl-join-one-candidate-walk" revision 2
+.description "Keep each UKL join candidate walk to one loop body and one call site so the GPU backend does not overflow 8-bit loop-exit numbering."
+.language uglykl
+.mode steer
+.scope include "**/join_stages.uglykl"
+// Decision 0672: Apple's G13 (the M1s) back end inlines every function of `join_run` (`UKL_LARGE` ones too), numbers
+// each inlined loop's exits across the one function, and tests an exit's number by its low byte: past 255 a thread
+// leaves its loop as though it had returned, and the engine refuses the kernel on a G13. A candidate walk, a `for`
+// loop stepping by `cand_next`, inlines the matcher tree (`cand_matches`, the views' walks) wherever it is written.
+// Five stage bodies, each its own walk, numbered the exits to 843; as one body, 195.
+//   UKL_INLINE void stage_one(...) { for (q = lo; q < hi; q = cand_next(s, how, q)) ... }   fine: a walker
+//   UKL_INLINE void scan_count_one(...) { for (...; q = cand_next(s, how, q)) ... }         UKL101: a body of its own
+//   a second walk in stage_one                                                          UKL102
+//   probes_pass(...) called from a second place                                         UKL103
+// A new stage kind is a case of `stage_one`, its lookups' and witnesses' probes `probes_pass`'s (`look_probe`).
+//
+// The rules read the kernel as the back end gets it: its expansion (`uglykl-expanded`, the program an UglyKL file
+// embeds: preprocessed with the UKL library, read as C), the context `expanded` (decision 0597). A finding stands at
+// the kernel's own bytes: a macro's code at its call, a header's at its `#include`.
+.violation walk_outside_its_body(at: node) code "UKL101" "A candidate walk (a loop stepping by cand_next) outside stage_one, look_probe, aggregate and row_strjoin: each copy inlines the matcher tree into join_run, whose loop exits the M1 numbers past 255 (decision 0672); make it a case of stage_one, its probes probes_pass's"
+.violation second_walk(at: node) code "UKL102" "A second candidate walk in one body: each inlines the matcher tree into join_run (decision 0672); walk the candidates once and branch on what each one does"
+.violation inlined_again(at: node) code "UKL103" "A walker called from more than one site: each call inlines its walk into join_run again (decision 0672); call it from one place"
+
+// The bodies the candidates are walked in, and the functions called from one site.
+.decl walker(x: symbol)
+walker("stage_one").
+walker("look_probe").
+walker("aggregate").
+walker("row_strjoin").
+.decl one_site(x: symbol)
+one_site(x) :- walker(x).
+one_site("probes_pass").
+
+// fn_named(f, x): function definition f is named x (its declarator's name; a pointer's through its pointer).
+.decl fn_named(f: node, x: symbol)
+fn_named(f, x) :- kind(f, "function_definition"), field(f, "declarator", d), kind(d, "function_declarator"), field(d, "declarator", i), text(i, x).
+fn_named(f, x) :- kind(f, "function_definition"), field(f, "declarator", p), kind(p, "pointer_declarator"), field(p, "declarator", d),
+    kind(d, "function_declarator"), field(d, "declarator", i), text(i, x).
+// call_of(c, x): c calls the function named x.
+.decl call_of(c: node, x: symbol)
+call_of(c, x) :- kind(c, "call_expression"), field(c, "function", i), kind(i, "identifier"), text(i, x).
+// walk(l, f): loop l in function f steps by cand_next (its update calls it).
+.decl walk(l: node, f: node)
+walk(l, f) :- kind(l, "for_statement"), field(l, "update", u), (call_of(u, "cand_next") ; (within(c, u), call_of(c, "cand_next"))),
+    kind(f, "function_definition"), within(l, f).
+
+.decl walk_outside_in(at: node)
+walk_outside_in(l) :- walk(l, f), fn_named(f, x), !walker(x).
+.decl second_walk_in(at: node)
+second_walk_in(l) :- walk(l, f), walk(m, f), node(_, l, _, a, _), node(_, m, _, b, _), b < a.
+// Counted in the call's own document `d`: the kernel's one translation unit.
+.decl inlined_again_in(at: node)
+inlined_again_in(c) :- call_of(c, x), one_site(x), node(d, c, _, _, _), n = count : { call_of(e, x), node(d, e, _, _, _) }, n > 1.
+
+// The rules above are the context `expanded`'s: they read the expansion's nodes. The kernel reports what they find.
+.decl kernel_root(p: node, d: number)
+kernel_root(p, d) :- kind(r, "pp"), parsed(r, "uglykl-expanded", p), docof(p, d).
+.context expanded of uglykl roots kernel_root exports walk_outside_in, second_walk_in, inlined_again_in
+.from expanded walk_outside_in, second_walk_in, inlined_again_in
+walk_outside_its_body(at) :- walk_outside_in(at).
+second_walk(at) :- second_walk_in(at).
+inlined_again(at) :- inlined_again_in(at).
+
+.test a_body_of_its_own_walks_again exactly
+    .fixture "k/join_stages.uglykl" ```
+        #include <ukl/backend.h>
+        UKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }
+        UKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {
+            for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }
+        }
+        UKL_INLINE void witness_count_one(StageP s, uint32_t lo, uint32_t hi) {
+            for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }
+            for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { }
+        }
+        UKL_INLINE void prog_item(StageP s) {
+            stage_one(s, 0u, 1u);
+            stage_one(s, 1u, 2u);
+            witness_count_one(s, 0u, 1u);
+        }
+        ```
+    .expect UKL101 at "k/join_stages.uglykl":7
+    .expect UKL101 at "k/join_stages.uglykl":8
+    .expect UKL102 at "k/join_stages.uglykl":8
+    .expect UKL103 at "k/join_stages.uglykl":11
+    .expect UKL103 at "k/join_stages.uglykl":12
+.end
+
+// The kernel's shape: one walk in each walker, each walker and the probes called once.
+.test one_walk_a_body_passes exactly
+    .fixture "k/join_stages.uglykl" ```
+        #include <ukl/backend.h>
+        UKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return q + 1u; }
+        UKL_LARGE uint32_t look_probe(StageP b, uint32_t lo, uint32_t hi) {
+            for (uint32_t q = lo; q < hi; q = cand_next(b, 0u, q)) { if (q == 3u) return q; }
+            return NONE;
+        }
+        UKL_INLINE bool probes_pass(StageP s, uint32_t n) {
+            for (uint32_t i = 0; i < n; i++) if (look_probe(s, 0u, i) == NONE) return false;
+            return true;
+        }
+        UKL_INLINE void stage_one(StageP s, uint32_t lo, uint32_t hi) {
+            for (uint32_t q = lo; q < hi; q = cand_next(s, 0u, q)) { if (!probes_pass(s, q)) continue; }
+        }
+        UKL_INLINE void prog_item(StageP s, uint32_t kind) {
+            switch (kind) { case 1u: case 2u: stage_one(s, 0u, 1u); break; }
+        }
+        ```
+.end

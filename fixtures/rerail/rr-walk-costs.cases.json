@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/names.rerail",
+      "content": ".decl use_of(u: node, x: symbol)\n.decl rs_bind(s: node, x: symbol, n: node, site: node, f: symbol)\nsees(u, n) :- use_of(u, x), rs_bind(s, x, n, _, _), within(u, s).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/names.rerail",
+      "content": ".decl use_of(u: node, x: symbol)\n.decl rs_bind(s: node, x: symbol, n: node, site: node, f: symbol)\nfixed(u, n) :- use_of(u, x), within(u, s), rs_bind(s, x, n, _, _).\n.shape within bound u\n.shape rs_bind bound s, x\n"
+    }
+  ]
+}

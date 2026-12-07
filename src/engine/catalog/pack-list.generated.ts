@@ -21,6 +21,7 @@ export const RULE_PACK_LIST: readonly { readonly id: string; readonly packageNam
   { id: "python-practice", packageName: "@neralabs/rerail-pack-python-practice" },
   { id: "python-security", packageName: "@neralabs/rerail-pack-python-security" },
   { id: "react", packageName: "@neralabs/rerail-pack-react" },
+  { id: "rerail", packageName: "@neralabs/rerail-pack-rerail" },
   { id: "rust", packageName: "@neralabs/rerail-pack-rust" },
   { id: "sql", packageName: "@neralabs/rerail-pack-sql" },
   { id: "sqlalchemy", packageName: "@neralabs/rerail-pack-sqlalchemy" },

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/bad-placement.rerail",
+      "content": ".policy \"bad-placement\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl exported(m: symbol) cross_file\nexported(m) :- kind(n, \"identifier\"), text(n, m).\n.violation UNUSED(at: node) \"unused\"\nUNUSED(n) :- kind(n, \"identifier\"), text(n, m), !exported(m).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/good-placement.rerail",
+      "content": ".policy \"good-placement\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl local_name(d: doc, m: symbol)\nlocal_name(d, m) :- kind(n, \"identifier\"), text(n, m), docof(n, d).\n.decl exported(d: doc, m: symbol) cross_file staged\nexported(d, m) :- local_name(d, m).\n.violation UNUSED(at: node) \"unused\"\nUNUSED(n) :- kind(n, \"identifier\"), text(n, m), !exported(_, m).\n"
+    }
+  ]
+}

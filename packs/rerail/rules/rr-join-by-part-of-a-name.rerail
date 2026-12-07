@@ -1,0 +1,91 @@
+.policy "rr-join-by-part-of-a-name" revision 1
+.description "Key a relation by its prefix instead of joining into it inside a recursion through a split or prefix test that scans every row."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+// A rule's performance, checked with rules (decision 0061). A join reaches a relation's rows by a value one of its
+// columns holds. A relation whose column `q` the rest of the clause reaches only through part of it is found by no
+// value: each binding of the part pairs with every row of the relation, and a test of each `q` keeps a few.
+//   res(k, q) :- …, res(k0, c), defined(_, _, q), split_dot(q, c, a).       RR107 at defined: each `c` scans `defined`
+//   up(q, p) :- up(q, c), names(p), prefix(cat(c, "."), p).                 RR107 at names: each new `c` scans `names`
+// Split the relation once into one keyed by the part, and join by it:
+//   .decl defined_in(c: symbol, a: symbol, q: symbol)
+//   defined_in(c, a, q) :- defined(_, _, q), split_dot(q, c, a).
+//   res(k, q) :- …, res(k0, c), defined_in(c, a, q).                       fine: a lookup by `c`
+// Not reported: a part no recursion binds (`pyi_sym(e, q), split_dot(q, m, x), typing_mod(m)`: each row's `q` is split
+// once and `m` looked up; `ask(m), alias(i, q), prefix(cat(m, "."), q)`: a few asks, each pairing once), both parts of
+// a split read by atoms (`q` is made from them), and a part joined to the relation by a variable too.
+
+.violation joined_by_part(at: node) code "RR107" "this relation is reached only through part of a name: each binding of the part scans all of it; split it once into a relation keyed by the part"
+
+// ---- a clause's joins -------------------------------------------------------------------------------------------
+
+// held(a): atom or test a is read under a negation or an aggregate: not one of its clause's joins.
+.decl held(a: node)
+held(a) :- (kind(g, "negation") ; kind(g, "aggregate")), within(a, g).
+// alt(a): a is one alternative's, under a disjunction.
+.decl alt(a: node)
+alt(a) :- kind(g, "disjunction"), within(a, g).
+// atom_in(c, a, r): a is a positive atom of clause c's body (an alternative's too), its relation r.
+.decl atom_in(c: node, a: node, r: symbol)
+atom_in(c, a, r) :- kind(c, "clause"), field(c, "body", b), within(a, b), kind(a, "atom"), !held(a),
+    field(a, "relation", x), name(x, r).
+// part_test(r): a relation that tests or splits a name by its parts: it joins no row by a whole value.
+.decl part_test(r: symbol)
+part_test("split_dot"). part_test("prefix"). part_test("suffix"). part_test("contains").
+// arg_var(c, a, i, s): atom a of c holds the variable s at its argument i, or inside it (`cat(m, ".")`).
+.decl arg_var(c: node, a: node, i: number, s: symbol)
+arg_var(c, a, i, s) :- atom_in(c, a, _), field(a, "arguments", l), child(l, t, i), (v = t ; within(v, t)),
+    kind(v, "variable"), name(v, s).
+// reads(c, a, s): a relation atom of c, not under a disjunction and no part test, reads s.
+.decl reads(c: node, a: node, s: symbol)
+reads(c, a, s) :- arg_var(c, a, _, s), atom_in(c, a, r), !part_test(r), !alt(a).
+// joined(c, a, b): atoms a and b of c share a variable (or two equal ones, `x = y` outside a disjunction).
+.decl same(c: node, s: symbol, t: symbol)
+same(c, s, t) :- kind(c, "clause"), field(c, "body", b), within(e, b), kind(e, "comparison"), !held(e), !alt(e),
+    text(e, x), match("(?s)[^=!<>\"]*=[^=].*", x), field(e, "left", l), kind(l, "variable"), name(l, s),
+    field(e, "right", r), kind(r, "variable"), name(r, t).
+.decl joined(c: node, a: node, b: node)
+joined(c, a, b) :- reads(c, a, s), reads(c, b, s), a != b.
+joined(c, a, b) :- reads(c, a, s), same(c, s, t), reads(c, b, t), a != b.
+joined(c, a, b) :- reads(c, a, s), same(c, t, s), reads(c, b, t), a != b.
+joined(c, a, b) :- joined(c, a, m), joined(c, m, b), a != b.
+
+// ---- the part, and the whole --------------------------------------------------------------------------------------
+
+// head_rel(c, r): clause c derives relation r.
+.decl head_rel(c: node, r: symbol)
+head_rel(c, r) :- kind(c, "clause"), field(c, "head", h), (a = h ; within(a, h)),
+    field(a, "relation", x), name(x, r).
+// recurs(c, s): s is read by an atom of c's own relation: a recursion, whose new rows drive each wave's join.
+.decl recurs(c: node, s: symbol)
+recurs(c, s) :- reads(c, b, s), atom_in(c, b, r), head_rel(c, r).
+// by_part(c, q, m): c reaches q, a whole name, by m, a part of it the clause's recursion binds: `split_dot(q, m, x)`
+// with x read by no atom (q is not made from its parts), or `prefix(cat(m, …), q)`. Each wave's new rows then drive the
+// join, and each scans the relation of q. A part from a relation the rules list (`jsx_library`, options, a module
+// list) is a few rows, each pairing once with the relation: no worse than a relation keyed by the part.
+.decl by_part(c: node, q: symbol, m: symbol)
+by_part(c, q, m) :- atom_in(c, s, "split_dot"), arg_var(c, s, 0, q), arg_var(c, s, 1, m), arg_var(c, s, 2, x),
+    !reads(c, _, x), recurs(c, m).
+by_part(c, q, m) :- atom_in(c, s, "prefix"), field(s, "arguments", l), child(l, p, 0), (kind(p, "call") ; kind(p, "functor_call")),
+    within(v, p), kind(v, "variable"), name(v, m), arg_var(c, s, 1, q), recurs(c, m).
+joined_by_part(a) :- by_part(c, q, m), reads(c, a, q), reads(c, b, m), a != b, !joined(c, a, b).
+
+.test example_caught_is_reported
+    .fixture "packs/example/rules/slow-join.rerail" ```
+        .decl names(p: symbol)
+        .decl up(q: symbol, p: symbol)
+        up(q, p) :- up(q, c), names(p), prefix(cat(c, "."), p).
+        ```
+    .expect RR107 at "packs/example/rules/slow-join.rerail":3
+.end
+
+.test example_passes_is_clean exactly
+    .fixture "packs/example/rules/fast-join.rerail" ```
+        .decl names(p: symbol)
+        .decl names_by_parent(c: symbol, p: symbol)
+        names_by_parent(c, p) :- names(p), split_dot(p, c, _).
+        .decl up(q: symbol, p: symbol)
+        up(q, p) :- up(q, c), names_by_parent(c, p).
+        ```
+.end

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "fn flush(b: &Arc<Block>) {\n    rerail_blocks::region::whole(&b).region().sync_host();\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/op.rs",
+      "content": "fn flush(region: &Region) {\n    region.sync_device(0);\n}\n"
+    }
+  ]
+}

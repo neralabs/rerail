@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/flow.rerail",
+      "content": ".decl base_edges(o: symbol, b: symbol, k: number)\n.decl class_id(m: symbol, c: symbol)\n.decl flowd(n: symbol, p: symbol)\nflowd(o, p) :- flowd(n, p), base_edges(o, n, _).\nflowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/flow.rerail",
+      "content": ".decl base_edges(o: symbol, b: symbol, k: number)\n.decl flowk(n: symbol, c: symbol)\nflowk(o, pc) :- flowk(n, pc), base_edges(o, n, _).\nflowk(b, pc) :- flowk(n, pc), base_edges(n, b, _), b != pc.\n"
+    }
+  ]
+}

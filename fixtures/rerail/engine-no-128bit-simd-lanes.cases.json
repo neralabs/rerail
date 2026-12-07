@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/python_aot/src/sample.rs",
+      "content": "use rerail_simd::prelude::*;\n\npub fn bad_alias(b: &[u8]) -> u64 {\n    u8x16::from_slice(b).simd_eq(u8x16::splat(0)).to_bitmask()\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/python_aot/src/sample.rs",
+      "content": "use rerail_simd::prelude::*;\n\npub fn good_wide(b: &[u8; 64]) -> u64 {\n    u8x64::from_array(*b).simd_eq(u8x64::splat(0)).to_bitmask()\n}\n"
+    }
+  ]
+}

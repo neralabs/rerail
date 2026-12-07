@@ -573,6 +573,27 @@ describe("the installed-pack catalog", () => {
       { path: directory, reason: "it needs a newer Rerail (>=9.0.0) than this one (0.1.0); `rerail update` installs the newest" },
     ]);
   });
+
+  it("refuses a pre-0.3.0 .rerail pack on core 0.3.0+ and keeps JSON-only packs loading", async () => {
+    const jsonOnly = await copyPack(VALID);
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+
+    const at030 = readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" });
+    expect(summary(at030)).toEqual({
+      packs: ["valid"],
+      skipped: [{
+        path: rerailPack,
+        reason: "it was written for an earlier Rerail (>=0.2.3-0) before 0.3.0's rule-language changes; `rerail packs update` installs a 0.3.0+ pack",
+      }],
+    });
+
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.3.0-0" } }));
+    expect(summary(readRuleCatalog([jsonOnly, rerailPack], { coreVersion: "0.3.0" }))).toEqual({
+      packs: ["complexity", "valid"],
+      skipped: [],
+    });
+  });
 });
 
 interface TinyRule {

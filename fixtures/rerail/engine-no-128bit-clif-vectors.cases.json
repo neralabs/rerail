@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/compiler/src/jit_sample.rs",
+      "content": "use cranelift_codegen::ir::types;\n\npub fn bad_jit(f: &mut Builder, p: Value) -> Value {\n    f.ins().load(types::I8X16, fl, p, 0)\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/compiler/src/jit_sample.rs",
+      "content": "pub fn good_jit(f: &mut Builder, p: Value, ty: Type) -> Value {\n    f.ins().load(ty, fl, p, 0)\n}\n"
+    }
+  ]
+}
