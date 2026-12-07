@@ -90,6 +90,12 @@ async function gitsStarted<T>(root: string, call: () => T | Promise<T>): Promise
 const AUDIT_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"];
 const SCAN_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", "HEAD", "--"];
 
+/**
+ * The limit of a call whose answer is compared with Git's own, not timed: on a loaded Windows runner these diffs ran
+ * past the 10 s default (CI runs 47383420790, 47349189809), and the answer was a timeout's, not a listing.
+ */
+const UNTIMED = { timeout: 60_000 };
+
 /** A state made as asked, with nothing to undo. */
 const MADE: Unopenable = { held: true, giveBack: () => undefined };
 
@@ -653,7 +659,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
       try {
         if (!state.held) context.skip();
         git(work, "update-index", `--${mark}`, "sub");
-        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
         expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, git(work, ...AUDIT_DIFF)], [0, git(work, ...SCAN_DIFF)]]);
       } finally {
@@ -1045,7 +1051,10 @@ describe("Rerail's diffs list the submodules Git's own diff lists", () => {
     const work = inEachState(root);
     await configure(work, root);
 
-    const rerail = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF), await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF)];
+    const rerail = [
+      await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED),
+      await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF, UNTIMED),
+    ];
     const own = [git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF), git(join(work, "deep"), ...AUDIT_DIFF)];
 
     expect(rerail.map(answer => answer.status)).toEqual([0, 0, 0]);
