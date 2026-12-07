@@ -201,6 +201,17 @@ describe("nightly-issue track", () => {
       // Each failed answer's body was read before the next try, so none keeps its connection open.
       assert.equal(twice.bodiesRead, 2, String(status));
     }
+    // A failed answer whose body cannot be read is tried again all the same, and reported by its status once tries run out.
+    const unreadable = (times) => {
+      const stand = failing(newer(), jobs, 502, times);
+      const fetch = async (url, options) => {
+        const response = await stand.fetch(url, options);
+        return response.ok ? response : { ...response, text: async () => Promise.reject(new Error("terminated")) };
+      };
+      return { ...stand, fetch };
+    };
+    assert.match((await track(unreadable(2), { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
+    await assert.rejects(track(unreadable(3), { folder: PASSED(), journeys: "success" }), /page=1 answered 502 \(its body could not be read: terminated\)/u);
     await assert.rejects(track(failing(newer(), jobs, 504, 3), { folder: PASSED(), journeys: "success" }), /GET https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/actions\/runs\/1300\/jobs\?filter=all&per_page=30&page=1 answered 504 Server Error/u);
     // A write that answered 502 may have been made, so it is not sent again.
     const written = failing(api([tracking(41)]), (_url, { method }) => method === "POST", 502, 1);
