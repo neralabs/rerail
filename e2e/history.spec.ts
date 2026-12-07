@@ -46,6 +46,12 @@ test.describe("History by rule over a mature repository", () => {
     const listed = Object.values(rules)
       .filter(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
     const lead = content(page).locator(".ghead.hh > p");
+    // The shown rule's violations for the new range: read beside its activity, or once the ranking is in.
+    const violations = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === "/api/violations" && url.searchParams.get("since") === since;
+    });
+    violations.catch(() => {}); // A case that fails earlier closes the page; its failure is the one reported.
 
     try {
       await page.goto(await rerail.dashboard("mature", { hash: "history" }));
@@ -61,6 +67,7 @@ test.describe("History by rule over a mature repository", () => {
     }
     await expect(lead).toHaveText(`${listed} rules with violations in the last 30 days, most first.`);
     await expect(ruleRows(page)).toHaveCount(listed);
+    await violations;
   });
 
   test("selecting a rule shows its violations and survives a reload", async ({ page, rerail }) => {
