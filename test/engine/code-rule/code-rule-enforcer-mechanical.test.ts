@@ -1176,6 +1176,34 @@ describe("mechanical code rule regressions", () => {
       const edits = { earlier: { "api/z_other.py": "other = 1\n" }, logged: { "api/z_other.py": "ANCHOR\n", ...many("ANCHOR\n") }, own: "NEEDLE\nANCHOR\n" };
       expect(await steeredAfterLog(needleWhenRule(noAnchor), `select-when-split-absent-${git}`, edits, git)).toEqual([]);
     });
+
+    // A log edit's own finding from the first request is recorded, though with storage the last request answers only
+    // for the paths it replaced: the results of an apply's earlier requests are folded into its one evaluation.
+    it("records the finding of a log edit sent in the first request", async () => {
+      const { recorder, audits } = recordingAudits();
+      const timings: string[] = [];
+      const codeRules = [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")];
+      const { root, enforcer } = await fixture({ audits: recorder, codeRules, timingLog: line => timings.push(line) });
+      const session = `first-request-finding-${git}`;
+      const logged = { "api/a_gamma.py": "GAMMA\n", ...many("safe()\n") };
+      try {
+        for (const [path, text] of Object.entries(logged)) await writeFile(join(root, path), text);
+        await writeFile(join(root, "api/a_own.py"), "NEEDLE\n");
+        if (git) {
+          execFileSync("git", ["init", "--quiet"], { cwd: root });
+          execFileSync("git", ["add", "--", "capabilities.json"], { cwd: root });
+          execFileSync("git", gitCommit, { cwd: root });
+        }
+        await enforcer.openWorkspace(session);
+        await enforcer.auditGeneratedEdits(session, {
+          revision: 1, checkpoints: ["edit"], mode: "log", edits: Object.entries(logged).map(([path, text]) => ({ path, language: "python" as const, generatedText: text })),
+        });
+        await enforcer.auditGeneratedEdits(session, { revision: 2, checkpoints: ["edit"], edits: [{ path: "api/a_own.py", language: "python", generatedText: "NEEDLE\n" }] });
+        await settled(enforcer);
+        expect(timings.some(line => line.startsWith("rerail: repository storage attached"))).toBe(git);
+        expect(auditForPath(audits, "api/a_gamma.py")?.result?.violations?.map(violation => `${violation.code}@${violation.path}`)).toEqual(["GAMMA@api/a_gamma.py"]);
+      } finally { await enforcer.close(); }
+    });
   });
 
   // The engine refuses a request past 40 MiB; two log edits of 21 MB each fit one each, so the check of them with the

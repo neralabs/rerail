@@ -770,8 +770,9 @@ fn tape_test_apply(workspace: &CodeRuleDslWorkspace, revision: u32, files: Vec<V
 }
 
 /// A buffer request's sources reach the workspace byte for byte as a JSON request's do: the same
-/// files (multibyte text, several languages, a removal) give the same result, spans included. A
-/// source that is not UTF-8, or a length that does not add up, is refused.
+/// files (multibyte text, several languages, a removal of a file the workspace holds) give the
+/// same result, spans included. A source that is not UTF-8, or a length that does not add up, is
+/// refused.
 #[test]
 fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
@@ -780,16 +781,17 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
         ("second.py", "python", "# 漢字\nprint(\"😀\")\nprint(1)\n"),
         ("web/app.ts", "typescript", "const s = \"é\";\nprint(s);\n"),
     ];
+    // Each workspace holds `gone.py`, with a violation, before the request removes it.
     let removed = ["gone.py"];
     let json_request = json!({
-        "revision": 1,
+        "revision": 2,
         "files": files.iter().map(|(path, language, source)|
             json!({ "path": path, "language": language, "source": source })).collect::<Vec<_>>(),
         "removed": removed,
     })
     .to_string();
     let metadata = json!({
-        "revision": 1,
+        "revision": 2,
         "files": files.iter().map(|(path, language, source)|
             json!({ "path": path, "language": language, "sourceBytes": source.len() })).collect::<Vec<_>>(),
         "removed": removed,
@@ -807,6 +809,12 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
         workspace
             .add_code_rule(&tape_test_code_rule(), None)
             .unwrap();
+        let seeded = tape_test_apply(
+            &workspace,
+            1,
+            vec![json!({ "path": "gone.py", "language": "python", "source": "print('gone')\n" })],
+        );
+        assert_eq!(seeded["evaluation"]["violations"][0]["path"], "gone.py");
         let mut task = WorkspaceApplyTask {
             state: Arc::clone(&workspace.state),
             closed: Arc::clone(&workspace.closed),
@@ -825,6 +833,7 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     };
     let from_buffer = apply(String::new(), Some(buffer.clone()));
     let from_json = apply(json_request, None);
+    // The result is complete (no store is attached): `gone.py`'s violation went with the file.
     let violations = from_buffer["evaluation"]["violations"].as_array().unwrap();
     assert_eq!(
         violations
