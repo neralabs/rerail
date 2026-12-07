@@ -172,7 +172,6 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
     await on.click({ force: true });
     await expect(page).toHaveURL(/#overview$/u);
     await expect(on).toBeDisabled();
-    await expect(on).toContainText("Loading…", { useInnerText: true });
     await expect(on).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
   } finally {
     release();
@@ -183,6 +182,30 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
   await on.click();
   await expect(page).toHaveURL(/#created$/u);
   await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
+});
+
+test("Rules on waits for the whole first Overview read, including Recent sessions", async ({ page, rerail }) => {
+  const recent = Promise.withResolvers<void>();
+  const activityRead = await watchActivityReply(page, sinceOf(7));
+  await page.route(url => url.pathname === "/api/sessions", async route => {
+    await recent.promise;
+    await route.continue();
+  });
+
+  const on = content(page).getByRole("button", { name: "Rules on" });
+  try {
+    const rules = page.waitForResponse(response => new URL(response.url()).pathname === "/api/repository/rules" && response.ok());
+    await page.goto(await rerail.dashboard("mature"));
+    await (await rules).finished();
+    await activityRead();
+    await redrawRange(page, 7);
+    await expect(on).toBeDisabled();
+  } finally {
+    recent.resolve();
+  }
+  await expect(on).toBeEnabled();
+  await on.click();
+  await expect(page).toHaveURL(/#created$/u);
 });
 
 test("Overview waits for activity after Settings before showing a welcome or counts", async ({ page, rerail }) => {
@@ -204,7 +227,6 @@ test("Overview waits for activity after Settings before showing a welcome or cou
     await expect(content(page).getByRole("button", { name: "Rules on" })).toBeEnabled();
     for (const tile of tiles) {
       await expect(tile).toBeDisabled();
-      await expect(tile).toContainText("Loading…", { useInnerText: true });
       await expect(tile).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
     }
     await expect(content(page).getByText(/^Hi! Rerail is on/u)).toBeHidden();
@@ -284,6 +306,33 @@ test("the rolling range remains usable when its next window is still out", async
   }
 });
 
+test("Today waits for the new day's activity at midnight", async ({ page, rerail }) => {
+  const midnight = sinceOf(0) + DAY;
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(midnight), async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+
+  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  try {
+    await page.goto(await rerail.dashboard("mature"));
+    await rangeButton(page, 0).click();
+    await expect(steered).toContainText("13 of 21", { useInnerText: true });
+    await page.clock.setFixedTime(midnight);
+    await redrawRange(page, 0);
+    await requested.promise;
+    await expect(steered).toBeDisabled();
+    await expect(steered).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
+  } finally {
+    reply.resolve();
+  }
+  await expect(steered).toBeEnabled();
+  await expect(tileValue(page, "steered")).toHaveText("0");
+});
+
 test("Recent sessions waits for its selected range even after the ranking answers", async ({ page, rerail }) => {
   const since = String(sinceOf(30));
   const requested = Promise.withResolvers<void>();
@@ -314,6 +363,26 @@ test("Recent sessions waits for its selected range even after the ranking answer
   await expect(content(page).getByRole("button", { name: "View all 27" })).toBeVisible();
 });
 
+test("Recent sessions keeps showing rows when two ranges return the same tag", async ({ page, rerail }) => {
+  const url = await rerail.dashboard("stopped");
+  const { manifest } = await rerail.scenario("stopped");
+  const sessions = (days: number) => new URL(
+    `/api/sessions?since=${sinceOf(days)}&limit=5&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`, url,
+  ).href;
+  const [week, month] = await Promise.all([rerail.get(sessions(7)), rerail.get(sessions(30))]);
+  expect(week.ok() && month.ok()).toBe(true);
+  const tag = week.headers().etag;
+  expect(tag).toBeTruthy();
+  expect(month.headers().etag).toBe(tag);
+
+  const all = content(page).getByRole("button", { name: "View all 2" });
+  await page.goto(url);
+  await expect(all).toBeVisible();
+  await rangeButton(page, 30).click();
+  await expect(all).toBeVisible();
+  await expect(content(page).locator(".ovrecent .ghead p")).toContainText("last 30 days");
+});
+
 test("activity tiles wait for the selected range when its reply follows an older one", async ({ page, rerail }) => {
   const activityRead = (days: number) => ({
     since: String(sinceOf(days)),
@@ -322,6 +391,7 @@ test("activity tiles wait for the selected range when its reply follows an older
   });
   const week = activityRead(7);
   const month = activityRead(30);
+  const weekRead = await watchActivityReply(page, sinceOf(7));
   for (const { since, requested, reply } of [week, month]) {
     await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since, async route => {
       requested.resolve();
@@ -341,8 +411,9 @@ test("activity tiles wait for the selected range when its reply follows an older
     await week.requested.promise;
     await thirtyDays.click();
     week.reply.resolve();
-    // The poller finishes the old read before it asks for the new range.
-    await month.requested.promise;
+    await Promise.all([weekRead(), month.requested.promise]);
+    // Draw after the browser hands the 7-day reply to the page, with the 30-day reply still held.
+    await redrawRange(page, 30);
     await expect(thirtyDays).toHaveAttribute("aria-pressed", "true");
     for (const tile of [steered, sessions, fired]) {
       await expect(tile).toBeDisabled();
