@@ -143,10 +143,14 @@ interface Pending {
  */
 const WORKER_MEMORY = 5 * 1024 ** 3;
 
-/** What a pool is given: its worker count, and how long one request may take before the pool fails (none by default). */
+/**
+ * What a pool is given: its worker count, how long one request may take before the pool fails (none by default), and
+ * the script each worker runs (worker.ts; a test gives one of its own).
+ */
 export interface WorkerPoolOptions {
   size?: number;
   requestLimitMs?: number;
+  worker?: string;
 }
 
 /**
@@ -167,12 +171,12 @@ export class WorkerPool {
   #failure: Error | undefined;
   readonly size: number;
 
-  constructor({ size = Math.max(1, Math.min(availableParallelism(), Math.floor(totalmem() / WORKER_MEMORY))), requestLimitMs }: WorkerPoolOptions = {}) {
+  constructor({ size = Math.max(1, Math.min(availableParallelism(), Math.floor(totalmem() / WORKER_MEMORY))), requestLimitMs, worker = WORKER }: WorkerPoolOptions = {}) {
     this.size = size;
     this.#requestLimitMs = requestLimitMs;
     for (let index = 0; index < size; index += 1) {
       // `--expose-gc`: a worker collects after each request (worker.ts).
-      const child = fork(WORKER, { execArgv: [...process.execArgv, "--expose-gc"], serialization: "advanced" });
+      const child = fork(worker, { execArgv: [...process.execArgv, "--expose-gc"], serialization: "advanced" });
       child.on("message", (response: WorkerResponse) => {
         clearTimeout(this.#limits.get(child));
         this.#limits.delete(child);
@@ -234,12 +238,19 @@ export class WorkerPool {
     return response.verdict;
   }
 
-  /** Lets the workers exit once they are idle. */
+  /** Lets the workers exit once they are idle. A request still out gets no answer, and no time limit fails it. */
   close(): void {
+    this.#clearLimits();
     for (const child of this.#children) {
       child.removeAllListeners("exit");
       if (child.connected) child.disconnect();
     }
+  }
+
+  /** Stops every request's time limit: a limit left set keeps the process alive until it ends. */
+  #clearLimits(): void {
+    for (const limit of this.#limits.values()) clearTimeout(limit);
+    this.#limits.clear();
   }
 
   #run(request: WorkerRequest): Promise<WorkerResponse> {
@@ -276,8 +287,7 @@ export class WorkerPool {
   #fail(error: Error): void {
     if (this.#failure !== undefined) return;
     this.#failure = error;
-    for (const limit of this.#limits.values()) clearTimeout(limit);
-    this.#limits.clear();
+    this.#clearLimits();
     for (const { reject } of [...this.#busy.values(), ...this.#waiting.splice(0)]) reject(error);
     this.#busy.clear();
     for (const child of this.#children) {

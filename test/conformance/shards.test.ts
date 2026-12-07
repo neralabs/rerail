@@ -1,15 +1,20 @@
 /**
  * The conformance check spread over shards (conformance/languages/shards.ts): every job runs in exactly one shard, and a
- * report is made only from a result for every job, each from one shard of the same plan.
+ * report is made only from a result for every job, each from one shard of the same plan. A worker that does not answer
+ * a request within the pool's time limit fails the pool, naming the request.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { JobResult } from "../../conformance/languages/runner.js";
-import { parseShard, readResults, shardJobs, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
+import { parseShard, readResults, shardJobs, WorkerPool, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
+
+const SILENT_WORKER = fileURLToPath(new URL("../support/processes/silent-conformance-worker.mjs", import.meta.url));
 
 /** Fixture units of three languages, interleaved as test files interleave them, then sample rules of uneven weight. */
 const JOBS: JobOutline[] = [
@@ -64,5 +69,23 @@ describe("readResults", () => {
     writeResults(directory, "pack", { index: 2, count: 2 }, 3, [1, 2], [result(1), result(2)]);
     expect(() => readResults(directory!, "pack", 3)).toThrow(/job 1 has results from another shard too/u);
     expect(() => readResults(directory!, "pack", 4)).toThrow(/results of a plan of 3 job\(s\); this one has 4/u);
+  });
+});
+
+describe("WorkerPool's request limit", () => {
+  it("fails a request its worker has not answered in time, naming the request, and every request after it", async () => {
+    const pool = new WorkerPool({ size: 1, requestLimitMs: 300, worker: SILENT_WORKER });
+    const asked = pool.own(join(tmpdir(), "some-pack"));
+    await expect(asked).rejects.toThrow(/^a conformance worker \(pid \d+\) did not answer own some-pack in 0\.005 minute\(s\)$/u);
+    await expect(pool.own(join(tmpdir(), "other-pack"))).rejects.toThrow(/did not answer own some-pack/u);
+  });
+
+  it("leaves no limit running once closed, to fail a request still out or keep the process alive", async () => {
+    const pool = new WorkerPool({ size: 1, requestLimitMs: 300, worker: SILENT_WORKER });
+    let settled = false;
+    void pool.own(join(tmpdir(), "some-pack")).then(() => { settled = true; }, () => { settled = true; });
+    pool.close();
+    await sleep(900);
+    expect(settled).toBe(false);
   });
 });

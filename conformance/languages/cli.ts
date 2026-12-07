@@ -45,6 +45,9 @@ const USAGE = `Language-pack rule conformance (T4).
                         with --check: fail, naming the request, when a worker has not answered one in this long (a
                         hung worker otherwise holds the run until something outside stops it)`;
 
+/** The longest `--request-limit`: a Node timer of more than 2^31 - 1 ms fires at once. */
+const MAX_REQUEST_LIMIT_MINUTES = Math.floor((2 ** 31 - 1) / 60_000);
+
 function formatRatio(value: number | null): string {
   return (value === null ? "-" : value.toFixed(3)).padStart(5);
 }
@@ -148,7 +151,8 @@ export function parseCli(args: readonly string[]) {
   if (values.shard !== undefined && (values.results !== undefined || values.base !== undefined || values.out !== undefined))
     throw new Error("--shard only evaluates; --results, --base and --out go with the run that reports");
   const requestLimit = values["request-limit"] === undefined ? undefined : Number(values["request-limit"]);
-  if (requestLimit !== undefined && !(requestLimit > 0)) throw new Error(`--request-limit takes a number of minutes above 0, not ${values["request-limit"]}`);
+  if (requestLimit !== undefined && !(requestLimit > 0 && requestLimit <= MAX_REQUEST_LIMIT_MINUTES))
+    throw new Error(`--request-limit takes a number of minutes above 0 and at most ${MAX_REQUEST_LIMIT_MINUTES}, not ${values["request-limit"]}`);
   return {
     values,
     directories,
