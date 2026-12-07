@@ -3,20 +3,20 @@ version: 0.3.0
 status: draft
 target_reader: >-
   A Rerail maintainer with ten minutes, who must decide from the pull request's page whether the
-  change is worth their review now, what it asks them to decide, and whether its proof holds;
-  and anyone on the team who does not read code, who must understand from the top of the page what
-  happened to a person, what changes for them, and whether it is worth fixing. And the coding agent that builds the pull request, which checks its own work against each line here
-  before it asks for that time.
+  change is worth their review now, what it asks them to decide, and whether its proof holds; and
+  anyone on the team who does not read code, who must understand from the top of the page what
+  happened to a person, what changes for them, and whether it is worth fixing. And the coding agent
+  that builds the pull request, which checks its own work against each line here before it asks for
+  that time.
 
 goal: >-
   A pull request a maintainer can decide on from its own page: one purpose that was agreed where
-  CONTRIBUTING.md asks for it, proof anyone can rerun, a short description in plain words that leads with what happened to a
-  person and shows it before and after,
-  a head that is current with main, text a reader outside the author's session understands, and an
-  author who answers review in the same pull request. The rubric states what CONTRIBUTING.md,
-  REVIEW.md and the repository's other files already require and adds what the maintainers'
-  reviews of agent-built pull requests asked for most often. It replaces none of them: where they
-  say more, they stand.
+  CONTRIBUTING.md asks for it, proof anyone can rerun, a short description in plain words that leads
+  with what happened to a person and shows it before and after, a head that is current with main,
+  text a reader outside the author's session understands, and an author who answers review in the
+  same pull request. The rubric states what CONTRIBUTING.md, REVIEW.md and the repository's other
+  files already require and adds what the maintainers' reviews of agent-built pull requests asked
+  for most often. It replaces none of them: where they say more, they stand.
 
 identity:
   id: rerail-pull-request
@@ -101,16 +101,17 @@ changelog:
       The description lens is rewritten for a reader who does not read code, and to keep
       descriptions short. New: opening.2 (the kind: bug fix, enhancement, new feature or
       maintenance), opening.3 (the person's journey: what they did, what happened, what they
-      expected), opening.4 (what it means for them, in plain words, and whether it is worth
-      fixing), opening.5 (before and after: a screenshot or recording first, a number second),
-      opening.6 (a word limit, which fails), "How it works" in opening.1 (the root cause and the fix,
-      for the reviewer, where code terms belong), body.1 (the options not chosen, in a line or two each).
-      Left: the decision question and recommendation that opened the page (old opening.2), the
-      table of intent, finding and change (old opening.3), "How it fits" (old opening.4, whose
+      expected), opening.4 (what it means for them, in plain words, and whether it is worth fixing),
+      opening.5 (before and after: a screenshot or recording first, a number second), opening.6 (a
+      word limit, which fails), "How it works" in opening.1 (the root cause and the fix, for the
+      reviewer, where code terms belong), body.1 (the options not chosen, in a sentence or two
+      each). Left: the decision question and recommendation that opened the page (old opening.2),
+      the table of intent, finding and change (old opening.3), "How it fits" (old opening.4, whose
       overlap with open work with_main.3 still asks), "Why it is worth landing" (old opening.5,
       replaced by opening.4), the map of areas and files (old body.1) and the table per decision
-      (old body.2, replaced by body.1). one_purpose.5 no longer names "How it fits". Renumbered, same meaning: old opening.6 is opening.7, old
-      body.3 is body.2, old body.4 is body.3. opening.1 names the template's new parts.
+      (old body.2, replaced by body.1). one_purpose.5 no longer names "How it fits". Renumbered,
+      same meaning: old opening.6 is opening.7, old body.3 is body.2, old body.4 is body.3.
+      opening.1 names the template's new parts.
   - version: 0.2.0
     date: '2026-11-30'
     compatibility: MODEL

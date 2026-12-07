@@ -12,6 +12,7 @@ Fixes #
 At most 200 words, for a reader who does not read code. First line: Bug fix, Enhancement, New feature or Maintenance.
 Then what happened to a person: what they did, what happened, what they expected instead. Then what it means for
 them (who meets it, what it costs them, how often) and whether it is worth fixing now. No file or function names here.
+Everything above the checklist: at most 800 words, outside folded sections.
 -->
 
 ## Before and after
