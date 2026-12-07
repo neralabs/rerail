@@ -6412,6 +6412,88 @@ fn run_observed_within(
         let tape = tape.cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
         Ok((source_id, content_digest, syntax::Document { key: *d as u32, path: path.clone(), core: format!("/c#core:{path}"), digest: *digest, facts: Arc::clone(facts), guest: None, module, tape, unpackaged: unpackaged.contains(path) }))
     };
+    let fast_build = |d: &i64, path: &String, module: &Option<Arc<str>>, content: Option<memo::Content>, u: Unbuilt| -> std::result::Result<Made, (Option<memo::Content>, Unbuilt)> {
+        if text_document(root, path, label) && !host(path) {
+            return Err((content, u));
+        }
+        if built_sources.0.read().entries.is_empty() {
+            return Err((content, u));
+        }
+        let own = if host(path) { crate::code_rule_dsl::language::label_of_path(path).unwrap_or(label) } else { label };
+        let digest = match (u.digest, u.content) {
+            (None, Some(memo::Content::Stored(_))) => {
+                use sha2::{Digest as _, Sha256};
+                Some(Sha256::digest(u.text.as_bytes()).into())
+            }
+            (d, _) => d,
+        };
+        let source_digest = digest.unwrap_or_else(|| {
+            use sha2::{Digest as _, Sha256};
+            Sha256::digest(u.text.as_bytes()).into()
+        });
+        let shared: [u8; 32] = {
+            use sha2::{Digest as _, Sha256};
+            let mut key = Sha256::new();
+            key.update(source_digest);
+            key.update(own.as_bytes());
+            key.finalize().into()
+        };
+        let fast_hit = {
+            let hit = built_sources
+                .0
+                .read()
+                .entries
+                .get(&shared)
+                .filter(|(h, _)| !keep_tapes || h.1.is_some())
+                .map(|(h, sz)| (Arc::clone(h), *sz));
+            if !nested
+                && let Some((_, sz)) = hit
+                && sz >= 4096
+            {
+                let mut inner = built_sources.0.write();
+                if let Some((_, old_sz)) = inner.entries.remove(&shared) {
+                    inner.bytes = inner.bytes.saturating_sub(old_sz);
+                }
+            }
+            hit.map(|(h, _)| h)
+        };
+        let Some(held) = fast_hit else {
+            return Err((content, u));
+        };
+        if memoised {
+            crate::code_rule_dsl::logic::profile::warm_fault("a document missed the memo", || path.clone());
+        }
+        let Unbuilt { text: source, content: source_id, tape, partial, .. } = u;
+        built_docs.lock().insert(*d);
+        if let Some(entry) = partial {
+            partials.lock().insert(*d, entry);
+            partial_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
+        if tapes.is_some() {
+            if tape.is_none()
+                && let Some((src, _)) = if host(path) { &host_text } else { &by_text }.get(&crate::content_store::HashKey::from_sha256_digest(source_digest))
+            {
+                late_sources.lock().expect("the late sources").push(*src);
+            }
+            file_tapes.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let file = core::Source { language: own.to_owned(), source };
+        let (facts, held_tape, fdigest) = held.as_ref();
+        let tape = held_tape.as_ref().cloned().map(|doc| (doc, Arc::new(file) as Arc<dyn crate::code_rule_dsl::facts::core::SourceFile>));
+        let doc = syntax::Document {
+            key: *d as u32,
+            path: path.clone(),
+            core: format!("/c#core:{path}"),
+            digest: *fdigest,
+            facts: Arc::clone(facts),
+            guest: None,
+            module: module.clone(),
+            tape,
+            unpackaged: unpackaged.contains(path),
+        };
+        Ok(Ok(Some((source_id, Err((doc, digest))))))
+    };
     // Files resolved a window at a time (`resolve`), each window decoded in parallel across the pool so large
     // warm/incremental corpora saturate all cores instead of serializing 256 files at a time.
     const WINDOW: usize = 1024;
@@ -6592,7 +6674,7 @@ fn run_observed_within(
     /// The chunk builder (decision 0100 §12): no thread of its own. Each window's files are resolved, each document
     /// built, and each chunk projected, as a job on the machine's pool; whichever job ends, or the main thread when it asks
     /// for a chunk, advances the builder: the documents taken in order and cut into chunks, handed on as cut.
-    struct Builder<'a, B, P, R> {
+    struct Builder<'a, B, F, P, R> {
         cut: parking_lot::Mutex<Cut>,
         /// Something may have changed since the builder last advanced (a job ended, or a chunk was taken).
         dirty: std::sync::atomic::AtomicBool,
@@ -6612,6 +6694,7 @@ fn run_observed_within(
         fixed_in_flight: Option<usize>,
         resolve: &'a parking_lot::Mutex<R>,
         build: &'a B,
+        fast_build: &'a F,
         project: &'a P,
         run_docs: &'a std::sync::Mutex<input_delta::Docs>,
         /// The chunks' sizes, by their order (Q314): a cut waits for its size.
@@ -6627,9 +6710,10 @@ fn run_observed_within(
         /// Signals progress to the outer sequencer, which begins and files the chunks in order.
         bell: rerail_accel::exec::Bell,
     }
-    impl<'a, B, P, R> Builder<'a, B, P, R>
+    impl<'a, B, F, P, R> Builder<'a, B, F, P, R>
     where
         B: Fn(&Docs, usize) -> Made + Sync,
+        F: Fn(&i64, &String, &Option<Arc<str>>, Option<memo::Content>, Unbuilt) -> std::result::Result<Made, (Option<memo::Content>, Unbuilt)> + Sync,
         P: Fn(Vec<syntax::Document>) -> (Result<(Sources, Vec<syntax::Document>)>, (f64, f64)) + Sync,
         R: FnMut(&[(i64, String, Option<Arc<str>>)]) -> Result<Vec<Option<Resolved>>> + Send,
     {
@@ -6793,19 +6877,34 @@ fn run_observed_within(
                     let from = thread_usage();
                     let end = (to + WINDOW).min(docs.asked.len());
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*self.resolve.lock())(&docs.asked[to..end]))).map_err(rerail_accel::exec::abort_over_budget);
-                    Self::add(&mut self.jobs_cpu.lock(), from);
                     match r {
                         Ok(Ok(r)) => {
-                            let (mut resolved, mut built) = (docs.resolved.lock(), docs.built.lock());
+                            let mut ready_built: Vec<(usize, Made)> = Vec::new();
+                            let mut misses: Vec<(usize, Option<Resolved>)> = Vec::new();
                             for (i, row) in (to..end).zip(r) {
                                 match row {
                                     Some((content, Ok(entry))) => {
                                         self.ready_hits.fetch_add(1, Relaxed);
-                                        built.insert(i, Ok(Some((content, Ok(entry)))));
+                                        ready_built.push((i, Ok(Some((content, Ok(entry))))));
                                     }
-                                    None => { built.insert(i, Ok(None)); }
-                                    miss => { resolved.insert(i, miss); }
+                                    None => {
+                                        ready_built.push((i, Ok(None)));
+                                    }
+                                    Some((content, Err(u))) => {
+                                        let (d, path, module) = &docs.asked[i];
+                                        match (self.fast_build)(d, path, module, content, u) {
+                                            Ok(made) => ready_built.push((i, made)),
+                                            Err((content, u)) => misses.push((i, Some((content, Err(u))))),
+                                        }
+                                    }
                                 }
+                            }
+                            let (mut resolved, mut built) = (docs.resolved.lock(), docs.built.lock());
+                            for (i, made) in ready_built {
+                                built.insert(i, made);
+                            }
+                            for (i, miss) in misses {
+                                resolved.insert(i, miss);
                             }
                         }
                         Ok(Err(e)) => {
@@ -6815,6 +6914,7 @@ fn run_observed_within(
                             docs.built.lock().insert(to, Err(Error::Plan("the chunk builder panicked".to_owned())));
                         }
                     }
+                    Self::add(&mut self.jobs_cpu.lock(), from);
                     docs.resolved_to.store(end, Release);
                     docs.resolving.store(false, Release);
                     self.advance(jobs);
@@ -6835,17 +6935,49 @@ fn run_observed_within(
             };
             c.spawned = c.spawned.max(horizon.min(to));
             ready.sort_by(|a, b| b.cmp(a));
-            for (_, i) in ready {
+            // Large files (>= 4 KiB) keep dedicated jobs longest-first; small files are batched (up to 8 files / 16 KiB)
+            // to cut per-file rayon scheduling, `getrusage`, and `docs.built` lock traffic during cold parses.
+            const SMALL_FILE_BYTES: usize = 4096;
+            const SMALL_BATCH_MAX_FILES: usize = 8;
+            const SMALL_BATCH_MAX_BYTES: usize = 16_384;
+            let mut small_batch: Vec<usize> = Vec::new();
+            let mut small_bytes: usize = 0;
+            let mut spawn_batch = |batch: Vec<usize>| {
                 let docs = Arc::clone(&docs);
                 self.build_jobs.fetch_add(1, Relaxed);
                 jobs.spawn("a document built", move |jobs| {
                     let from = thread_usage();
-                    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.build)(&docs, i))).unwrap_or_else(|p| { rerail_accel::exec::abort_over_budget(p); Err(Error::Plan("the chunk builder panicked".to_owned())) });
+                    let mut results: Vec<(usize, Made)> = Vec::with_capacity(batch.len());
+                    for i in batch {
+                        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.build)(&docs, i)))
+                            .unwrap_or_else(|p| { rerail_accel::exec::abort_over_budget(p); Err(Error::Plan("the chunk builder panicked".to_owned())) });
+                        results.push((i, made));
+                    }
                     Self::add(&mut self.jobs_cpu.lock(), from);
-                    docs.built.lock().insert(i, made);
+                    {
+                        let mut built = docs.built.lock();
+                        for (i, made) in results {
+                            built.insert(i, made);
+                        }
+                    }
                     self.advance(jobs);
                 });
                 progress = true;
+            };
+            for (bytes, i) in ready {
+                if bytes >= SMALL_FILE_BYTES {
+                    spawn_batch(vec![i]);
+                } else {
+                    if !small_batch.is_empty() && (small_batch.len() >= SMALL_BATCH_MAX_FILES || small_bytes + bytes > SMALL_BATCH_MAX_BYTES) {
+                        spawn_batch(std::mem::take(&mut small_batch));
+                        small_bytes = 0;
+                    }
+                    small_batch.push(i);
+                    small_bytes += bytes;
+                }
+            }
+            if !small_batch.is_empty() {
+                spawn_batch(small_batch);
             }
             // The next document is taken unless the front of what is cut holds the builder: ready and waiting for the
             // main thread, or more than `in_flight` chunks projecting.
@@ -7077,12 +7209,13 @@ fn run_observed_within(
         jobs_cpu: Default::default(),
         build_jobs: 0.into(),
         ready_hits: 0.into(),
-        ahead: builders * 8,
+        ahead: builders * 16,
         // Beside the one waiting for the main thread, as many projecting as the chunks evaluating at once.
         in_flight: &at_once_allowed,
         fixed_in_flight: t.is_some().then_some(2),
         resolve: &resolver,
         build: &build,
+        fast_build: &fast_build,
         project: &project,
         partial: &|d| partials.lock().contains_key(&d),
         run_docs,
@@ -10459,9 +10592,11 @@ fn run_observed_within(
                 let mut changed = 0usize;
                 let mut results: Vec<(String, usize, Vec<String>, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, OwnerPatch, Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>)> = Vec::new();
                 // Each input's old rows (the changed files' entries) and this run's, before any is patched.
-                #[allow(clippy::type_complexity)]
-                let mut staged: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>)> = Vec::new();
-                for rel in &rels {
+                let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
+                let exports_guard = exports.borrow();
+                let exports_ref = &*exports_guard;
+                let stage_one = |idx: usize| {
+                    let rel = &rels[idx];
                     let k = &kept[rel];
                     let width = fields.width(rel);
                     if k.source.columns().len() != width {
@@ -10481,32 +10616,41 @@ fn run_observed_within(
                             None => old.push(&[]),
                         }
                     }
-                    // This run's rows of the changed files: the sum of their new entries, one buffer a row after another.
-                    let new: Vec<i64> = {
-                        let s = exports.borrow().snapshot_own(rel, width);
-                        let all: Vector<usize> = (0..width).collect();
-                        let mut row = rerail_blocks::vector![0i64; width];
-                        let mut flat = Vec::with_capacity(s.len() * width);
-                        for r in 0..s.len() {
-                            s.row_at(r, &all, &mut row);
-                            flat.extend_from_slice(&row);
-                        }
-                        flat
-                    };
-                    staged.push((rel, g, old, new));
-                }
+                    // This run's rows of the changed files: walked segment-by-segment directly into a flat buffer.
+                    let new: Vec<i64> = exports_ref.flat_own(rel, width);
+                    // Extract node-owned document IDs in parallel alongside staging.
+                    let mut rel_owners = rustc_hash::FxHashSet::default();
+                    if matches!(memo::owner(rel), memo::Owner::Node(_)) {
+                        let w = width.max(1);
+                        rel_owners.extend(
+                            old.iter()
+                                .flat_map(|o| o.chunks_exact(w))
+                                .chain(new.chunks_exact(w))
+                                .map(|r| retain::owner_of(r, g))
+                                .filter(|o| *o < values),
+                        );
+                    }
+                    Ok((rel, g, old, new, rel_owners))
+                };
+                #[allow(clippy::type_complexity)]
+                let staged_with_owners: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>, rustc_hash::FxHashSet<i64>)> = if rels.len() > 1 {
+                    use rayon::prelude::*;
+                    crate::code_rule_dsl::logic::profile::on_cores(|| (0..rels.len()).into_par_iter().carried().map(stage_one).collect::<std::result::Result<Vec<_>, String>>())?
+                } else {
+                    (0..rels.len()).map(stage_one).collect::<std::result::Result<Vec<_>, String>>()?
+                };
+                drop(exports_guard);
                 // The documents this run evaluated: every real document a changed file's old entry or this run's rows
                 // name. A chunk evaluates its unchanged files with its changed ones, so this is more than the files
                 // the keeper counted as changed. Each such document's rows are this run's (`patch_owners`).
                 drop(_s1);
                 let _s2 = crate::code_rule_dsl::logic::profile::span(|| "the evaluated owners, patched".into());
-                let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
-                // Of the relations owned by a node: a string's owner (`memo::Owner::Text`) is no document.
-                // One owner a row, deduplicated as read: a set of every row's owner sorted millions (Q20).
                 let mut owners: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
-                for (rel, g, old, new) in staged.iter().filter(|(rel, ..)| matches!(memo::owner(rel), memo::Owner::Node(_))) {
-                    let w = fields.width(rel).max(1);
-                    owners.extend(old.iter().flat_map(|o| o.chunks_exact(w)).chain(new.chunks_exact(w)).map(|r| retain::owner_of(r, *g)).filter(|o| *o < values));
+                #[allow(clippy::type_complexity)]
+                let mut staged: Vec<(&String, usize, Vec<&[i64]>, Vec<i64>)> = Vec::with_capacity(staged_with_owners.len());
+                for (rel, g, old, new, rel_owners) in staged_with_owners {
+                    owners.extend(rel_owners);
+                    staged.push((rel, g, old, new));
                 }
                 // And the documents the cone loaded and took back (decision 0145): their kept rows go.
                 owners.extend(withdrawn.iter().copied());
