@@ -189,13 +189,13 @@ pcg_ext(".ts"). pcg_ext(".tsx"). pcg_ext(".js"). pcg_ext(".jsx"). pcg_ext(".mts"
 pcg_ext("/index.ts"). pcg_ext("/index.tsx"). pcg_ext("/index.js").
 // pcg_prisma_repo(d): a package.json of the repository lists Prisma, and neither d's package nor the root lists
 // another ORM.
-.decl pcg_prisma_repo(d: number)
+.decl pcg_prisma_repo(d: doc)
 pcg_prisma_repo(d) :- pcg_ask(r), docof(r, d), pcg_lists_prisma(1), !pcg_orm_doc(d).
 .decl pcg_lists_prisma(k: number)
 pcg_lists_prisma(1) :- package_field(_, k, _),
     (k = "dependencies/@prisma~1client" ; k = "devDependencies/@prisma~1client" ; k = "dependencies/prisma" ;
      k = "devDependencies/prisma").
-.decl pcg_orm_doc(d: number)
+.decl pcg_orm_doc(d: doc)
 pcg_orm_doc(d) :- pcg_ask(r), docof(r, d), doc(d, p, _), package_for(p, dir), (pcg_orm_pkg(dir) ; pcg_orm_pkg("")).
 .decl pcg_orm_pkg(dir: symbol)
 pcg_orm_pkg(dir) :- package_field(dir, k, _),
@@ -280,7 +280,7 @@ rbd_scalar_param(site) :- rbd_param_type(site, t), match(":\\s*(string|number|bo
 // when none is nearer).
 .decl rbd_action_param(site: node)
 rbd_action_param(site) :- rbd_action(f), docof(f, d), rbd_next_doc(d), decl_site(f, _, site, "param", "value").
-.decl rbd_next_doc(d: number)
+.decl rbd_next_doc(d: doc)
 rbd_next_doc(d) :- doc(d, p, _), package_for(p, dir), rbd_next_pkg(dir).
 rbd_next_doc(d) :- doc(d, p, _), !rbd_has_pkg(p), rbd_next_pkg("").
 .decl rbd_has_pkg(p: symbol)
@@ -328,7 +328,7 @@ rbd_wrap(e) :- kind(e, k), (k = "parenthesized_expression" ; k = "as_expression"
     k = "non_null_expression" ; k = "await_expression" ; k = "type_assertion").
 
 // rbd_test_doc(d): test code, mocks, stories and fixtures (seeds and scripts are not excluded: they take no request).
-.decl rbd_test_doc(d: number)
+.decl rbd_test_doc(d: doc)
 rbd_test_doc(d) :- path_part(d, p), (p = "__tests__" ; p = "__mocks__" ; p = "test" ; p = "tests" ; p = "e2e" ;
     p = "fixtures" ; p = "__fixtures__" ; p = "__stories__").
 rbd_test_doc(d) :- file_name(d, f), (glob("*.test.*", f) ; glob("*.spec.*", f) ; glob("*.cy.*", f) ;

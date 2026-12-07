@@ -35,7 +35,7 @@ path_source(n) :- static_prop(n, o, x), kind(o, "meta_property"), text(o, t),
     match("import\\s*\\.\\s*meta", t), (x = "dirname" ; x = "filename" ; x = "url").
 // global_written(d, x): document d writes the CommonJS global x: an assignment's, update's or for-in/of target,
 // in a destructuring pattern too (names.rerail's write_ref).
-.decl global_written(d: number, x: symbol)
+.decl global_written(d: doc, x: symbol)
 global_written(d, x) :- (x = "__dirname" ; x = "__filename"), cjs_ref(r, x), write_ref(r), docof(r, d).
 
 // next(n, e, at): source n is the left of `+` at, whose right side e follows; or n is a template at's

@@ -88,18 +88,18 @@ subtree_walk(w, d, a, ar, x, dr) :- pos_atom(c, w, "within"), atom_var(w, d, 0),
 .decl name_var(c: node, x: symbol)
 name_var(c, x) :- pos_atom(c, a, "text"), atom_var(a, x, 1).
 name_var(c, x) :- pos_atom(c, a, r), atom_var(a, x, i), docof(c, d), declared(d, r, i, "symbol").
-.decl declared(d: number, rel: symbol, i: number, t: symbol)
+.decl declared(d: doc, rel: symbol, i: number, t: symbol)
 declared(d, rel, i, t) :- kind(dc, "declaration"), field(dc, "name", n), text(n, rel), field(dc, "columns", cl),
     child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t), docof(dc, d).
 
 // ---- RR302 -----------------------------------------------------------------------------------------------------
 
 // Keyed by the file (`d`): this rule reads one file at a time, and a relation of symbols alone is cross-file (0677).
-.decl recursive(d: number, rel: symbol)
+.decl recursive(d: doc, rel: symbol)
 recursive(d, rel) :- rel_clause(c, rel), pos_atom(c, _, rel), docof(c, d).
 // seeded(rel, s): a rule of rel takes its first column from a one-column relation s (`attr_or_comment(x)`), or from
 // every node (`kind(x, _)`).
-.decl seeded(d: number, rel: symbol, s: symbol)
+.decl seeded(d: doc, rel: symbol, s: symbol)
 seeded(d, rel, s) :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, s), s != rel, atom_var(a, x, 0),
     !two_columns(a), docof(c, d), kind_set(d, s).
 seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
@@ -107,10 +107,10 @@ seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, 
 // kind_set(d, s): s is nodes of some kinds, a share of the whole tree: each of its rules in file d gives its node by
 // `kind` alone (`attr_or_comment(n) :- kind(n, k), comment_kind(k).`). A seed derived from anything narrower is a
 // demand already, and a seed defined in another file is not judged.
-.decl kind_set(d: number, s: symbol)
+.decl kind_set(d: doc, s: symbol)
 kind_set(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
     !not_kind_rule(d, s).
-.decl not_kind_rule(d: number, s: symbol)  // a rule of s gives its node by another relation too
+.decl not_kind_rule(d: doc, s: symbol)  // a rule of s gives its node by another relation too
 not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, r), r != "kind", atom_var(a, x, _).
 not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), !head_var(c, _, 0).
 .decl two_columns(a: node)
@@ -122,11 +122,11 @@ reader(c, rel, y) :- pos_atom(c, a, rel), rel_clause(c, h), h != rel, atom_var(a
 .decl demanded(c: node, rel: symbol, y: symbol, by: symbol)
 demanded(c, rel, y, by) :- reader(c, rel, y), docof(c, d), seeded(d, rel, s), pos_atom(c, b, by), by != rel, by != s,
     atom_var(b, y, _).
-.decl undemanded(d: number, rel: symbol)  // a reader asks for every start
+.decl undemanded(d: doc, rel: symbol)  // a reader asks for every start
 undemanded(d, rel) :- reader(c, rel, y), !demanded(c, rel, y, _), docof(c, d).
 walked_from_seed(at, rel, s) :- rel_clause(rc, rel), pos_atom(rc, _, rel), field(rc, "head", at), docof(rc, d),
     !later_step(d, rel, rc), recursive(d, rel), seeded(d, rel, s), !undemanded(d, rel), reader(c, rel, _), docof(c, d).
-.decl later_step(d: number, rel: symbol, rc: node)  // reported once: at rel's last recursive rule
+.decl later_step(d: doc, rel: symbol, rc: node)  // reported once: at rel's last recursive rule
 later_step(d, rel, rc) :- rel_clause(rc, rel), pos_atom(rc, _, rel), docof(rc, d), rel_clause(r2, rel), pos_atom(r2, _, rel),
     docof(r2, d), node(_, rc, _, a, _), node(_, r2, _, b, _), b > a.
 

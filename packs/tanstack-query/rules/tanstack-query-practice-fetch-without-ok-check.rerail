@@ -57,7 +57,7 @@ FetchWithoutOkCheck(c, k, op) :- fwoc_unchecked(c), fwoc_fk(c, fk), !fwoc_fk_che
 
 // fwoc_tq_doc(d): document d imports TanStack Query (@tanstack/react-query, @tanstack/query-core, @tanstack/vue-query,
 // …, or v3's react-query).
-.decl fwoc_tq_doc(d: number)
+.decl fwoc_tq_doc(d: doc)
 fwoc_tq_doc(d) :- import_binding(sp, _, s, _), match("@tanstack/(?:[a-z]+-)?query(?:-[a-z-]+)?|react-query", s),
     docof(sp, d).
 // fwoc_option(o, k, v): o is a `queryFn` or `mutationFn` option of value v; a method `queryFn() {}` is its own value.
@@ -115,7 +115,7 @@ fwoc_member_ref(b, x, s, xr) :- child(b, p, _), kind(p, "pair"), field(p, "key",
 // ---- what a file defines, and what its functions call ---------------------------------------------------------------
 // fwoc_def(d, x, n): document d's top-level x is n, a function or an object literal: its own top-level function or
 // const, or `export default`.
-.decl fwoc_def(d: number, x: symbol, n: node)
+.decl fwoc_def(d: doc, x: symbol, n: node)
 fwoc_def(d, x, n) :- top_level(s, x), fwoc_site_val(s, n), docof(s, d).
 fwoc_def(d, "default", g) :- kind(e, "export_statement"), field(e, "declaration", g), kind(g, "function_declaration"),
     match("export\\s+default\\b[\\s\\S]*", e), docof(e, d).

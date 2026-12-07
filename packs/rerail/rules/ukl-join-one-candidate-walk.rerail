@@ -53,7 +53,7 @@ second_walk_in(l) :- walk(l, f), walk(m, f), node(_, l, _, a, _), node(_, m, _, 
 inlined_again_in(c) :- call_of(c, x), one_site(x), node(d, c, _, _, _), n = count : { call_of(e, x), node(d, e, _, _, _) }, n > 1.
 
 // The rules above are the context `expanded`'s: they read the expansion's nodes. The kernel reports what they find.
-.decl kernel_root(p: node, d: number)
+.decl kernel_root(p: node, d: doc)
 kernel_root(p, d) :- kind(r, "pp"), parsed(r, "uglykl-expanded", p), docof(p, d).
 .context expanded of uglykl roots kernel_root exports walk_outside_in, second_walk_in, inlined_again_in
 .from expanded walk_outside_in, second_walk_in, inlined_again_in

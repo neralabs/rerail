@@ -360,12 +360,12 @@ fa_spec_runs("var", q, g) :- fa_spec(_, "var", q), fa_var_call(q, k), mro_method
 fa_dependency(g) :- fa_spec_runs(_, _, g).
 // fa_param's annotation and default are each unset or stripped (fa_strip). Each case is its own rule, so every row
 // reads its def's signature: a relation of unset values alone would have no file.
-.decl fa_param(f: node, p: node, x: symbol, ann: loc, d: loc)
+.decl fa_param(f: node, p: node, x: symbol, ann: place, d: place)
 fa_param(f, p, x, a, d) :- fa_sig(f, p, x, a, d), unset(a), unset(d).
 fa_param(f, p, x, a, d) :- fa_sig(f, p, x, a, d0), unset(a), fa_strip(d0, d).
 fa_param(f, p, x, a, d) :- fa_sig(f, p, x, a0, d), fa_strip(a0, a), unset(d).
 fa_param(f, p, x, a, d) :- fa_sig(f, p, x, a0, d0), fa_strip(a0, a), fa_strip(d0, d).
-.decl fa_sig(f: node, p: node, x: symbol, ann: loc, d: loc)
+.decl fa_sig(f: node, p: node, x: symbol, ann: place, d: place)
 fa_sig(f, p, x, a, d) :- sig_param(f, p, nm, _, k, a, d), (k = "pos" ; k = "kwonly" ; k = "posonly"), text(nm, x).
 .decl fa_param_dep(f: node, p: node, x: symbol, c: node)
 fa_param_dep(f, p, x, c) :- fa_param(f, p, x, _, c), fa_depends(c).

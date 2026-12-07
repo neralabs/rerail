@@ -90,7 +90,7 @@ lt_stmt_kind("alter_table"). lt_stmt_kind("create_table"). lt_stmt_kind("create_
 // lt_existing(s, d, x): at statement s of d, table x was not created before it in the same migration, nor by a
 // migration of the same folder missing from the Git base (lib's pgm_created_at, pgm_created_pending), nor locked
 // before it by the migration's own `LOCK TABLE x` in ACCESS EXCLUSIVE mode (lib's pgm_locked_at).
-.decl lt_existing(s: node, d: number, x: symbol)
+.decl lt_existing(s: node, d: doc, x: symbol)
 lt_existing(s, d, x) :- lt_cand(s, d, x), node(d, s, _, i, _), count : { pgm_created_at(d, x, j), j < i } = 0,
     pgm_mig(d, g, _), !pgm_created_pending(g, x), count : { pgm_locked_at(d, x, j, "all"), j < i } = 0.
 
@@ -110,7 +110,7 @@ lt_cand(s, d, x) :- lt_cand_w(s, d, x, _).
 .decl lt_lock(d: number, s: node, x: symbol, w: symbol)
 lt_lock(d, s, x, w) :- lt_cand_w(s, d, x, w), lt_existing(s, d, x).
 // lt_top(s, d): s is a statement of a pending migration d, not inside a function body or DO block.
-.decl lt_top(s: node, d: number)
+.decl lt_top(s: node, d: doc)
 lt_top(s, d) :- docof(s, d), pgm_pending(d), !routine_body(s).
 // lt_weak_alter(s): every action of the ALTER TABLE takes SHARE UPDATE EXCLUSIVE (lt_weak_action), which conflicts
 // with no read or write: while it waits, the table's queries do not queue behind it.
@@ -140,7 +140,7 @@ lt_action(a) :- child(p, a, _), kind(p, "alter_table"), !kind(a, "object_referen
 
 // ---- where lock_timeout is set ------------------------------------------------------------------------------------
 // lt_timeout_before(d, i): a statement before offset i of d sets a non-zero lock_timeout.
-.decl lt_timeout_before(d: number, i: number)
+.decl lt_timeout_before(d: doc, i: number)
 lt_timeout_before(d, i) :- lt_lock(d, s0, _, _), node(d, s0, _, i, _), kind(s, "statement"), node(d, s, _, j, _),
     j < i, text(s, x), lt_sets(x).
 // lt_sets(x): statement x sets lock_timeout to a non-zero value: `5s`, `500`, `0.5s`, not `0` or `'0'`.

@@ -54,7 +54,7 @@ ed_non_op("execute"). ed_non_op("bulk_insert"). ed_non_op("f"). ed_non_op("get_b
 ed_non_op("batch_alter_table"). ed_non_op("inline_literal"). ed_non_op("invoke"). ed_non_op("run_async").
 ed_non_op("implementation_for").
 // ed_schema_up(d): revision d's upgrade() (or a module-level helper it calls) runs a schema operation.
-.decl ed_schema_up(d: number)
+.decl ed_schema_up(d: doc)
 ed_schema_up(d) :- al_step(f, "upgrade"), al_call(c, m, _), !ed_non_op(m), al_in_step(c, f), docof(f, d).
 // ed_merge(d): revision d merges two or more parents (`down_revision` is a tuple or list).
 .decl ed_merge(d: number)
@@ -69,7 +69,7 @@ ed_reflect_name("table_has_column"). ed_reflect_name("table_has_index"). ed_refl
 ed_reflect_name("column_exists"). ed_reflect_name("index_exists"). ed_reflect_name("constraint_exists").
 ed_reflect_name("get_table_column").
 // ed_reflects(d): revision d's upgrade() reads the live schema before it changes it: an idempotent repair.
-.decl ed_reflects(d: number)
+.decl ed_reflects(d: doc)
 ed_reflects(d) :- al_step(f, "upgrade"), al_in_step(c, f), kind(c, "call"), field(c, "function", fn),
     ed_callee_name(fn, x), ed_reflect_name(x), docof(f, d).
 .decl ed_callee_name(fn: node, x: symbol)

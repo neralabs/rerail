@@ -30,7 +30,7 @@ again_in(c) :- sweep_task(c), node(d, c, _, _, _), n = count : { sweep_task(e), 
 
 // build(p, d, x): program p (document d) is the kernel's expansion in build x: it stands at the `UKL_BUILD` line that
 // names x (that line's `code` node; the expansion without a build's defines stands at the kernel's root).
-.decl build(p: node, d: number, x: symbol)
+.decl build(p: node, d: doc, x: symbol)
 build(p, d, x) :- kind(r, "code"), parsed(r, "uglykl-expanded", p), docof(p, d), within(u, r), kind(u, "identifier"), text(u, "UKL_BUILD"),
     within(i, r), kind(i, "identifier"), text(i, x), x != "UKL_BUILD".
 .decl sweep_root(p: node, d: number)

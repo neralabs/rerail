@@ -885,17 +885,17 @@ sa_text_call(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, q), sa_te
 .decl sa_import_module(i: node, m: symbol)
 sa_import_module(i, m) :- import_alias(i, _, m, _, _).
 sa_import_module(i, m) :- kind(i, "import_from_statement"), module_text(i, m).
-.decl sa_doc(d: number)
+.decl sa_doc(d: doc)
 sa_doc(d) :- sa_import_module(i, m), (m = "sqlalchemy" ; prefix("sqlalchemy.", m) ; m = "sqlmodel" ;
     prefix("sqlmodel.", m) ; m = "flask_sqlalchemy" ; prefix("flask_sqlalchemy.", m)), docof(i, d).
-.decl sa_test_doc(d: number)
+.decl sa_test_doc(d: doc)
 sa_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 sa_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ;
     s = "tests.py" ; s = "test.py" ; s = "conftest.py").
 // sa_migration_doc(d): an Alembic revision or env.py (`from alembic import op` / `context`), or a file under
 // migrations/versions. A module that imports `alembic.command` to run upgrades (a CLI) is no migration.
-.decl sa_migration_doc(d: number)
+.decl sa_migration_doc(d: doc)
 sa_migration_doc(d) :- ifrom(s, _, "alembic", y), (y = "op" ; y = "context"), docof(s, d).
 sa_migration_doc(d) :- doc(d, _, _), path_part(d, "versions"), (path_part(d, "migrations") ; path_part(d, "alembic") ;
     path_part(d, "revisions")).

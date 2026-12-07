@@ -22,7 +22,7 @@ silenced(s, "Remove the @ and handle the failure explicitly, by checking the ret
     kind(s, "error_suppression_expression"), !deprecation(s), !fs_call(s, _).
 silenced(s, "Recheck the outcome right after this silenced call, as in `!@mkdir($dir) && !is_dir($dir)`, or drop the @ and check the result.") :-
     fs_call(s, _), !rechecked(s), docof(s, d), !broken(d).
-.decl broken(d: number)  // document d does not parse
+.decl broken(d: doc)  // document d does not parse
 broken(d) :- kind(n, "ERROR"), docof(n, d).
 
 // @trigger_error($message, E_USER_DEPRECATED), or user_error, the level positional or named error_level:.

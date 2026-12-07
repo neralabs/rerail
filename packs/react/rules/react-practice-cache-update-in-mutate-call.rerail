@@ -61,7 +61,7 @@ unwrapped_call(m, w) :- unwrapped_call(m, x), child(w, x, _), (kind(w, "parenthe
 .decl opts_var(d: node)
 opts_var(d) :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"), text(n, x), docof(d, doc),
     passed_opts(doc, x).
-.decl passed_opts(doc: number, x: symbol)
+.decl passed_opts(doc: doc, x: symbol)
 passed_opts(doc, x) :- mutate_call(c), second_arg(a, c), kind(a, "identifier"), text(a, x), docof(c, doc).
 
 // callback(f): f is an onSuccess, onSettled or onError of per-call options: a property's value or a method.

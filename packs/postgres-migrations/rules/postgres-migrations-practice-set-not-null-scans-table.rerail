@@ -70,7 +70,7 @@ snn_text("split", t, cs, cat("Split it: first a migration with `ALTER TABLE ", t
 
 // snn_set(a, s, d, x, t, c): action a of ALTER TABLE statement s in document d is `ALTER [COLUMN] c SET NOT NULL`
 // on table x (folded, last name part); t and c are the table and column as written.
-.decl snn_set(a: node, s: node, d: number, x: symbol, t: symbol, c: node)
+.decl snn_set(a: node, s: node, d: doc, x: symbol, t: symbol, c: node)
 snn_set(a, s, d, x, t, cn) :- kind(s, "alter_table"), child(s, o, _), pgm_ref(o, x),
     text(o, t), child(s, a, _), kind(a, "alter_column"), snn_kw_seq(a), snn_col(a, cn), docof(s, d).
 .decl snn_kw_seq(a: node)  // a's keywords include SET NOT NULL in a row

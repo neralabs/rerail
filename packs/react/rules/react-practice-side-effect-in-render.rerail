@@ -36,7 +36,7 @@ dispatch(c, x) :- ser_call(c, f), kind(f, "identifier"), ser_decl(f, d), field(d
 .decl ser_call(c: node, f: node)
 ser_call(c, f) :- kind(c, "call_expression"), field(c, "function", f), ser_discarded(c), nearest(c, g, function_kind),
     (ser_render_fn(g) ; ser_init_fn(g)), docof(c, d), react_doc(d), !ser_use_server(d).
-.decl ser_use_server(d: number)  // a top-level "use server" statement
+.decl ser_use_server(d: doc)  // a top-level "use server" statement
 ser_use_server(d) :- kind(p, "program"), docof(p, d), child(p, s, _), kind(s, "expression_statement"), text(s, t),
     match("[\"']use server[\"'][\\s\\S]*", t).
 

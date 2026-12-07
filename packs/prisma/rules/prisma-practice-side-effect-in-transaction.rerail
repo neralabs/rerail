@@ -144,7 +144,7 @@ ses_direct(c, w) :- ses_call_in(c, _), callee(c, f), kind(f, "identifier"), ses_
     !prefix("next/", q), text(f, w).
 ses_direct(c, w) :- ses_call_in(c, _), callee(c, f), kind(f, "identifier"), ses_sym(f, q), ses_func(q),
     prefix("next/", q), docof(c, d), ses_next_doc(d), text(f, w).
-.decl ses_next_doc(d: number)
+.decl ses_next_doc(d: doc)
 ses_next_doc(d) :- doc(d, p, _), package_for(p, dir), ses_next_pkg(dir).
 ses_next_doc(d) :- doc(d, p, _), !ses_has_pkg(p), ses_next_pkg("").
 .decl ses_has_pkg(p: symbol)
@@ -192,7 +192,7 @@ ses_reach_cross(q, w) :- ses_fn_cand(d, q, "hop", q0, _), ses_canon(d, q0, q2), 
 ses_reach(q, w) :- ses_reach_cross(q, w).
 
 // ---- the finding -------------------------------------------------------------------------------------------------
-.decl ses_test_doc(d: number)
+.decl ses_test_doc(d: doc)
 ses_test_doc(d) :- doc(d, p, _), (glob("**/*.test.*", p) ; glob("**/*.spec.*", p) ; glob("**/__tests__/**", p) ;
     glob("**/e2e/**", p) ; glob("**/test/**", p) ; glob("**/tests/**", p)).
 // ses_tx_cand(c, k, q, w): ses_cand of a call made while a transaction callback runs, outside test code.

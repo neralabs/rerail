@@ -16,7 +16,7 @@
 //   struct Local { base: *mut u8 }    (not a Pod)                        not reported
 
 .violation POD_FIELD(at: node) code "POD_FIELD" "A block's layout holds this field: store a fixed width its values need (u32 where they fit), and refer across blocks by (descriptor, offset), never by an address."
-.decl pod_type(d: number, x: symbol)
+.decl pod_type(d: doc, x: symbol)
 pod_type(d, x) :- kind(i, "impl_item"), match("(?s:.*?)\\bunsafe\\s+impl\\b(?s:.*)", i), field(i, "trait", t),
     match("(?:[A-Za-z_$][A-Za-z0-9_]*::)*Pod", t), field(i, "type", ty), kind(ty, "type_identifier"), text(ty, x), docof(i, d).
 .decl field_type(f: node, t: node)

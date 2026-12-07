@@ -84,11 +84,11 @@ own_block(b) :- field(s, "body", b), kind(s, k), (function_kind(k) ; k = "class_
 .decl named_fx(f: node, x: symbol)
 named_fx(f, x) :- kind(f, k), (k = "function_expression" ; k = "generator_function"), field(f, "name", n), text(n, x).
 // first_scope(d, s): the module's first child scope; first_child(s, c): the first scope directly inside s.
-.decl top_scope(d: number, s: node)
+.decl top_scope(d: doc, s: node)
 top_scope(d, s) :- escope(s), !scope_up(s, _), docof(s, d).
 .decl scope_up(c: node, s: node)  // s is the scope c is directly in
 scope_up(c, s) :- escope(c), nearest(c, s, escope).
-.decl first_scope(d: number, s: node)
+.decl first_scope(d: doc, s: node)
 first_scope(d, s) :- doc(d, _, _), a = min b : { top_scope(d, t), node(d, t, _, b, _) }, top_scope(d, s),
     node(d, s, _, a, _).
 .decl first_child(s: node, c: node)

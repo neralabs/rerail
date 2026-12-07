@@ -139,7 +139,7 @@
 #include "python/calls.rerail"   // call_arg, posarg, callee; calls/call_target over symbols: the call graph to helpers
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl pt_test_doc(d: number)
+.decl pt_test_doc(d: doc)
 pt_test_doc(d) :- doc(d, _, _), (path_part(d, "tests") ; path_part(d, "test") ; path_part(d, "testing") ;
     path_part(d, "unittests")).
 pt_test_doc(d) :- file_name(d, s), (glob("test_*.py", s) ; glob("*_tests.py", s) ; glob("*_test.py", s) ;

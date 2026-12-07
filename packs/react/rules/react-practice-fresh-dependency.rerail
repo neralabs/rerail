@@ -93,7 +93,7 @@ memoized(fn) :- dep_fn(_, fn), child(a, fn, _), kind(a, "arguments"), child(c, a
     child(a2, c, _), kind(a2, "arguments"), child(m, a2, _), memo_call(m).
 memoized(fn) :- dep_fn(_, fn), (field(fn, "name", n) ; field(d, "value", fn), kind(d, "variable_declarator"),
     field(d, "name", n)), kind(n, "identifier"), text(n, t), docof(fn, doc), memo_arg(doc, t).
-.decl memo_arg(doc: number, t: symbol)
+.decl memo_arg(doc: doc, t: symbol)
 memo_arg(doc, t) :- memo_call(m), field(m, "arguments", a), first_named(a, i), kind(i, "identifier"), text(i, t),
     docof(m, doc).
 .decl memo_call(m: node)

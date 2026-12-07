@@ -83,31 +83,31 @@ core_decl(f, rel) :- kind(d, "declaration"), field(d, "name", n), text(n, rel), 
 // reads_in(f, h, x): in rule file f, a clause of h reads x (positively, negated, or in an aggregate). By the file:
 // relation names are a program's, and across the tree one name is many relations (`root`, `named`, `decl`), whose
 // reads made cycles no program has.
-.decl reads_in(f: number, h: symbol, x: symbol)
+.decl reads_in(f: doc, h: symbol, x: symbol)
 reads_in(f, h, x) :- kind(c, "clause"), docof(c, f), field(c, "head", hd), field(hd, "relation", r), text(r, h),
     field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", ar), text(ar, x).
 
 // node_rel_in(f, rel): file f declares rel with a node, line, match or token column (by the file: one name is
 // many relations across the tree).
-.decl node_rel_in(f: number, rel: symbol)
+.decl node_rel_in(f: doc, rel: symbol)
 node_rel_in(f, rel) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), docof(d, f), field(d, "name", n),
     text(n, rel), field(d, "columns", cl), child(cl, col, _), field(col, "type", ty), field(ty, "name", tn), text(tn, t),
     (t = "node" ; t = "line" ; t = "match" ; t = "token").
 
 // unplaced_rule(f, y): in file f, a clause of y reads no located relation: its rows are of no file (`holds(rel, i,
 // "node") :- declared(rel, i, "node")`, declarations read from every file). Its relation is the cross part's.
-.decl unplaced_rule(f: number, y: symbol)
+.decl unplaced_rule(f: doc, y: symbol)
 unplaced_rule(f, y) :- kind(c, "clause"), docof(c, f), field(c, "head", hd), field(hd, "relation", r), text(r, y),
     field(c, "body", b), count : { kind(a, "atom"), within(a, b), field(a, "relation", ar), text(ar, x), located_col(x) } = 0.
 
 // unplaced_read(f, y): in file f, a relation of nodes reads y, a relation with no location column (not core's), one
 // of whose rules reads no located relation.
-.decl unplaced_read(f: number, y: symbol)
+.decl unplaced_read(f: doc, y: symbol)
 unplaced_read(f, y) :- reads_in(f, h, y), node_rel_in(f, h), declared(_, y), !located_col(y), !core_decl(_, y), unplaced_rule(f, y).
 
 // reach(f, y, x): in file f, unplaced_read y reads x, directly or through the relations it reads there (from those
 // alone: the closure of every relation was the whole tree's pairs, past 4 GB).
-.decl reach(f: number, y: symbol, x: symbol)
+.decl reach(f: doc, y: symbol, x: symbol)
 reach(f, y, x) :- unplaced_read(f, y), reads_in(f, y, x).
 reach(f, y, x) :- reach(f, y, z), reads_in(f, z, x).
 

@@ -53,7 +53,7 @@ ServerActionViaHelper(n, g, x, w) :- saqf_client_fn(v), saqf_part(v, n), saqf_he
 // saqf_next_doc(d): document d's package (its nearest package.json; the workspace root's for a file under no other)
 // depends on Next.js, whose Server Actions run one at a time. An `app/` folder is no proof: React Router, Remix and
 // Vite apps use one too, and a 'use server' module outside Next.js is not this runtime.
-.decl saqf_next_doc(d: number)
+.decl saqf_next_doc(d: doc)
 saqf_next_doc(d) :- doc(d, f, _), package_for(f, dir), saqf_dep_list(l), package_field(dir, cat(l, "/next"), _).
 .decl saqf_dep_list(l: symbol)
 saqf_dep_list("dependencies"). saqf_dep_list("devDependencies"). saqf_dep_list("peerDependencies").
@@ -61,7 +61,7 @@ saqf_dep_list("dependencies"). saqf_dep_list("devDependencies"). saqf_dep_list("
 // ---- TanStack Query and its queryFn ------------------------------------------------------------------------------
 // saqf_tq_doc(d): d imports @tanstack/react-query, @tanstack/query-core, another @tanstack/*-query package or v3's
 // react-query.
-.decl saqf_tq_doc(d: number)
+.decl saqf_tq_doc(d: doc)
 saqf_tq_doc(d) :- import_spec(i, s), docof(i, d),
     match("@tanstack/([a-z]+-)?query(-[a-z-]+)?(/.*)?|react-query(/.*)?", s).
 // saqf_fn(o, v): object o, in a TanStack Query file, has a queryFn v: `queryFn: v`, `queryFn() {}` (v the
@@ -83,10 +83,10 @@ saqf_client_fn(v) :- saqf_fn(o, v), !saqf_server_site(o).
 saqf_server_site(o) :- saqf_fn(o, _), docof(o, d), !saqf_directive_doc(d, "use client"), saqf_server_doc(d).
 saqf_server_site(o) :- saqf_fn(o, _), docof(o, d), !saqf_directive_doc(d, "use client"), saqf_prefetch_arg(o),
     !saqf_in_hook(o).
-.decl saqf_server_doc(d: number)
+.decl saqf_server_doc(d: doc)
 saqf_server_doc(d) :- saqf_directive_doc(d, "use server").
 saqf_server_doc(d) :- import_spec(i, "server-only"), docof(i, d).
-.decl saqf_directive_doc(d: number, x: symbol)
+.decl saqf_directive_doc(d: doc, x: symbol)
 saqf_directive_doc(d, x) :- program(d, p), directive(p, _, x), (x = "use client" ; x = "use server").
 .decl saqf_prefetch_arg(o: node)
 saqf_prefetch_arg(o) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),

@@ -282,7 +282,7 @@ sec_route_param(f, x, p) :- sec_route(f, "flask"), sec_route_decorator(f, _, pat
     !contains(cat("float:", cat(x, ">")), path), !contains(cat("uuid:", cat(x, ">")), path).
 // sec_fixed_param(a, dv): a FastAPI parameter, by annotation a and default dv, admits only fixed words or digits:
 // `Query("asc", pattern="^(asc|desc)$")`, `Annotated[str, Path(pattern=…)]`, `regex=` before FastAPI 0.100.
-.decl sec_fixed_param(a: loc, dv: loc)
+.decl sec_fixed_param(a: place, dv: place)
 sec_fixed_param(a, dv) :- sig_param(_, _, _, _, _, a, dv), unparen(dv, c), sec_fixed_pattern_call(c).
 sec_fixed_param(a, dv) :- sig_param(_, _, _, _, _, a, dv), sec_ann(a, t), has(t, c, "call"), sec_fixed_pattern_call(c).
 // sec_fixed_pattern_call(c): `Query/Path/Header/Cookie/Form/Body/Field(…, pattern=…)` (or `regex=`) whose pattern is

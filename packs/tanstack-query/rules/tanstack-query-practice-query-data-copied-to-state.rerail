@@ -61,7 +61,7 @@ QueryDataCopiedToState(k, m) :- qdc_effect_copy(k, s, cs, cx, cn), !qdc_set_else
 // workspace root's for a file under no other) depends on TanStack Query (`@tanstack/react-query`, v3's
 // `react-query`) or tRPC's React Query integration, so an `x.y.useQuery()` there is tRPC's TanStack hook and not
 // another SDK's.
-.decl qdc_tq_pkg(d: number)
+.decl qdc_tq_pkg(d: doc)
 qdc_tq_pkg(d) :- doc(d, f, _), package_for(f, dir), qdc_tq_dep(dir).
 qdc_tq_pkg(d) :- import_binding(sp, _, src, _), qdc_pkg(src), docof(sp, d).
 .decl qdc_tq_dep(dir: symbol)

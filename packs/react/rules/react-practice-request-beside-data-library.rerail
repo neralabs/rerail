@@ -120,7 +120,7 @@ rbl_setup("ApolloLink"). rbl_setup("SWRConfig"). rbl_setup("RelayEnvironmentProv
 rbl_setup("Network"). rbl_setup("RecordSource"). rbl_setup("Store").
 // rbl_gate(d, m): document d imports library m at the top level for a value (a namespace, a default, or a named
 // import other than setup and types), or requires it into a top-level variable that is not only setup.
-.decl rbl_gate(d: number, m: symbol)
+.decl rbl_gate(d: doc, m: symbol)
 rbl_gate(d, m) :- kind(p, "program"), docof(p, d), child(p, i, _), kind(i, "import_statement"), text(i, t),
     !match("import\\s+type\\b[\\s\\S]*", t), field(i, "source", s), str(s, m), rbl_lib(m), rbl_value_import(i).
 .decl rbl_value_import(i: node)

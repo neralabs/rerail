@@ -178,7 +178,7 @@ pgm_dz_out(p, cat(c, "drizzle")) :- pgm_dz_kind(p, _), match("(?<c>(?:.*/)?)[^/]
 // pgm_runner(d, r): "drizzle" when drizzle-kit wrote the folder (pgm_drizzle: drizzle-kit migrate and drizzle-orm's
 // migrate() run every pending migration in one transaction); "prisma" for `…/migrations/<dir>/migration.sql` (before
 // 7.4, Prisma sends a file as one batch, which PostgreSQL runs as one transaction); else "plain".
-.decl pgm_runner(d: number, r: symbol)
+.decl pgm_runner(d: doc, r: symbol)
 pgm_runner(d, "drizzle") :- doc(d, p, _), pgm_drizzle(p).
 pgm_runner(d, "prisma") :- doc(d, p, _), glob("**/migrations/*/migration.sql", p), !pgm_drizzle(p).
 pgm_runner(d, "plain") :- doc(d, p, _), !glob("**/migrations/*/migration.sql", p), !pgm_drizzle(p).
@@ -238,7 +238,7 @@ pgm_partitioned(g, x) :- pgm_partitioned_at(_, g, x).
 // and EXCLUSIVE (every write waits), else "weak". PostgreSQL takes it only inside a transaction block and holds it to
 // the end of that transaction, so a migration that takes "all" has chosen to stop the table for its whole run, and
 // its later statements on the table wait for no other session.
-.decl pgm_locked_at(d: number, x: symbol, i: number, m: symbol)
+.decl pgm_locked_at(d: doc, x: symbol, i: number, m: symbol)
 pgm_locked_at(d, x, i, m) :- kind(e, "statement"), text(e, s), match("(?is)\\s*lock\\b.*", s), pgm_lock_mode(e, m),
     within(o, e), pgm_ref(o, x), node(d, e, _, i, _).
 .decl pgm_lock_mode(e: node, m: symbol)
@@ -249,13 +249,13 @@ pgm_lock_mode(e, "writes") :- kind(e, "statement"), text(e, s), match("(?is)\\s*
 pgm_lock_mode(e, "weak") :- kind(e, "statement"), text(e, s), match("(?is)\\s*lock\\b.*", s),
     match("(?is).*\\bin\\s+(?:access\\s+share|row\\s+share|row\\s+exclusive|share\\s+update\\s+exclusive)\\s+mode\\b.*", s).
 // pgm_cleared_at(d, x, i): document d empties table x at offset i: TRUNCATE, or DELETE FROM x with no WHERE.
-.decl pgm_cleared_at(d: number, x: symbol, i: number)
+.decl pgm_cleared_at(d: doc, x: symbol, i: number)
 pgm_cleared_at(d, x, i) :- kind(e, "statement"), child(e, k, _), kind(k, "keyword_truncate"), pgm_target(e, x),
     node(d, e, _, i, _).
 pgm_cleared_at(d, x, i) :- kind(e, "statement"), child(e, k, _), kind(k, "delete"), child(e, f, _), kind(f, "from"),
     count : { child(f, w, _), kind(w, "where") } = 0, child(f, o, _), pgm_ref(o, x), node(d, e, _, i, _).
 // pgm_required_at(d, x, i): the ALTER TABLE at offset i of d adds table x a column pgm_required.
-.decl pgm_required_at(d: number, x: symbol, i: number)
+.decl pgm_required_at(d: doc, x: symbol, i: number)
 pgm_required_at(d, x, i) :- kind(e, "alter_table"), pgm_target(e, x), child(e, c, _), kind(c, "add_column"),
     child(c, cd, _), pgm_required(cd), node(d, e, _, i, _).
 .decl pgm_new_table(s: node, x: symbol)
