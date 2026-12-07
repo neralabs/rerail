@@ -96,7 +96,7 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
 export function workspaceNeverStarted(location: RepositoryIdentityLocation, databasePath = defaultRerailDatabasePath()): boolean {
   if (!location.git) return false;
   if (!existsSync(databasePath)) return true;
-  return readOnly(databasePath, database => !hasStartTables(database) || !startEverRecorded(database, lookupCheckoutAt(database, location))) ?? false;
+  return quietRead(databasePath, database => !hasStartTables(database) || !startEverRecorded(database, lookupCheckoutAt(database, location))) ?? false;
 }
 
 /**
@@ -105,7 +105,7 @@ export function workspaceNeverStarted(location: RepositoryIdentityLocation, data
  */
 export function startedRepositories(databasePath = defaultRerailDatabasePath()): string[] {
   if (!existsSync(databasePath)) return [];
-  return readOnly(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []) ?? [];
+  return quietRead(databasePath, database => hasStartTables(database) ? startedRepositoryNames(database) : []) ?? [];
 }
 
 /** Whether Rerail has recorded a checkout, and the ids of the packs added to its repository, in any folder. */
@@ -183,7 +183,10 @@ export function readOnlyStartState(workspace: string, databasePath = defaultRera
     hasStartTables(database) ? stateOf(shownCheckoutStatus(database, lookupCheckout(database, workspace))) : undefined);
 }
 
-/** `read` over a read-only connection; undefined when the database cannot be opened or read. */
+/**
+ * `read` over a read-only connection; undefined when the database cannot be opened. An error `read` throws once it is
+ * open (a refused clone id file, a query that fails) reaches the caller, which says what it means.
+ */
 function readOnly<T>(databasePath: string, read: (database: RerailDatabase) => T): T | undefined {
   let database: RerailDatabase;
   try {
@@ -195,6 +198,19 @@ function readOnly<T>(databasePath: string, read: (database: RerailDatabase) => T
     return read(database);
   } finally {
     database.$client.close();
+  }
+}
+
+/**
+ * {@link readOnly} for a check whose doubt must say nothing (a session-start note, set-up's line on where Rerail is
+ * on): undefined also when `read` fails once the database is open (busy past its timeout, a damaged page, an older
+ * schema), so the caller falls back to telling the person nothing rather than failing where it used to be silent.
+ */
+function quietRead<T>(databasePath: string, read: (database: RerailDatabase) => T): T | undefined {
+  try {
+    return readOnly(databasePath, read);
+  } catch {
+    return undefined;
   }
 }
 
@@ -442,8 +458,12 @@ function turnOffOneRuleLines(steered: readonly string[]): string[] {
  *
  * In a Git checkout nobody ever started, stopped or set up Rerail in, the stop is recorded all the same: that is how the
  * person answers the session-start note saying Rerail is off there, which goes quiet once a stop is on record
- * ({@link workspaceNeverStarted}). A folder outside Git and the home folder are no repository Rerail would start in, so
- * there is nothing to stop and nothing is recorded.
+ * ({@link workspaceNeverStarted}). A coding agent's stop of such a checkout is taken even where its repository was found
+ * by its remote alone, which no person accepted it into ({@link refuseUnacceptedForAgent}): stopping one checkout turns
+ * nothing on and changes nothing of the repository, and refusing it would leave the note offering a command that fails
+ * (a second clone of a repository a person stopped in another). The checkout stays unaccepted. A stop of the whole
+ * repository is still refused there. A folder outside Git and the home folder are no repository Rerail would start
+ * in, so there is nothing to stop and nothing is recorded.
  */
 export function stopRerail(workspace: string, io: RepositorySetupIo, options: RepositoryStopOptions = {}): RepositoryStartState {
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
@@ -466,7 +486,7 @@ export function stopRerail(workspace: string, io: RepositorySetupIo, options: Re
     neverStarted = !startEverRecorded(database, known);
     const by = cliRecordedBy();
     const checkout = recordCheckout(database, workspace, by);
-    refuseUnacceptedForAgent(database, checkout, by);
+    if (!neverStarted || wholeRepository) refuseUnacceptedForAgent(database, checkout, by);
     setStarted(database, checkout, false, wholeRepository);
     const session = options.session;
     steered = neverStarted || session?.sessionId === undefined ? [] : sessionSteeredRules({ database, log: options.log ?? process.stderr }, session.host, session.sessionId);
